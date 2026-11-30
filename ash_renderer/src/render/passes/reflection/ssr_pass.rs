@@ -24,8 +24,15 @@ use crate::render::Context;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
-/// 步进 compute 的 push 字节数（`PushSsr`：4×u32 尺寸 + u32 步数 + u32 填充 + 5×f32 + 1×填充）。
-pub const SSR_PUSH_BYTES: usize = 48;
+/// 步进 compute 的 push 字节数。布局（与 shader `PushSsr` 一一对应）：
+/// 0..24  = 4×u32 尺寸 + u32 步数 + u32 填充；
+/// 24..44 = 5×f32 参数（max_t/thickness/roughness_cutoff/edge_fade/intensity）；
+/// 44..48 = u32 填充；
+/// 48..112 = prev_view_proj（mat4x4，偏移 48 满足 16B 对齐）；
+/// 112..120 = jitter（vec2，半分辨率像素单位）；
+/// 120..124 = temporal_weight（0 = 时域关闭）；
+/// 124..128 = u32 填充。
+pub const SSR_PUSH_BYTES: usize = 128;
 
 /// 半分辨率世界空间步进：读 G-buffer 与 HDR 拷贝，写半分辨率反射图。
 pub(crate) static SSR_PIPELINE: PipelineDesc = PipelineDesc {
@@ -75,6 +82,8 @@ pub struct SsrFrameDraw {
     storage_set: DescSet,
     half: vk::Extent2D,
     push: [u8; SSR_PUSH_BYTES],
+    /// 历史图句柄 `[读颜色, 读视距, 写颜色, 写视距]`；录制前用它们排跨帧内存序。
+    history: [vk::Image; 4],
 }
 
 impl SsrFrameDraw {
@@ -85,6 +94,7 @@ impl SsrFrameDraw {
         storage_set: DescSet,
         half: vk::Extent2D,
         push: [u8; SSR_PUSH_BYTES],
+        history: [vk::Image; 4],
     ) -> Self {
         Self {
             march: pipelines.march(),
@@ -93,11 +103,52 @@ impl SsrFrameDraw {
             storage_set,
             half,
             push,
+            history,
         }
     }
 
     /// 录一段 dispatch；末尾把反射图从「compute 写」转成「compute|片元读」，供合成 pass 采样。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
+        // 历史图在帧与帧之间只换访问角色（布局恒 GENERAL）：读 → 上一帧的 storage 写；
+        // 写 → 两帧前的采样读。逐个排一次 COMPUTE→COMPUTE 内存屏障，避免在飞帧缓存。
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let barriers: Vec<vk::ImageMemoryBarrier> = self
+            .history
+            .iter()
+            .enumerate()
+            .map(|(i, image)| {
+                let (src, dst) = if i < 2 {
+                    (vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::SHADER_READ)
+                } else {
+                    (vk::AccessFlags::SHADER_READ, vk::AccessFlags::SHADER_WRITE)
+                };
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::GENERAL)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(*image)
+                    .subresource_range(range)
+                    .src_access_mask(src)
+                    .dst_access_mask(dst)
+            })
+            .collect();
+        unsafe {
+            device.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barriers,
+            );
+        }
         self.march.record_grid(
             device,
             cb,

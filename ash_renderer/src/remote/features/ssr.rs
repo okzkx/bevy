@@ -46,6 +46,8 @@ struct SetParams {
     roughness_cutoff: Option<f32>,
     edge_fade: Option<f32>,
     intensity: Option<f32>,
+    temporal: Option<bool>,
+    temporal_weight: Option<f32>,
 }
 
 /// `ssr_stats` 的可省字段。
@@ -74,9 +76,11 @@ pub(crate) fn ssr_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
         && p.roughness_cutoff.is_none()
         && p.edge_fade.is_none()
         && p.intensity.is_none()
+        && p.temporal.is_none()
+        && p.temporal_weight.is_none()
     {
         return Err(invalid_params(
-            "params 缺失：需要 enabled / steps / max_distance_m / thickness_m / roughness_cutoff / edge_fade / intensity 之一",
+            "params 缺失：需要 enabled / steps / max_distance_m / thickness_m / roughness_cutoff / edge_fade / intensity / temporal / temporal_weight 之一",
         ));
     }
     let mut settings = res_mut::<ReflectionSettings>(world)?;
@@ -111,6 +115,11 @@ pub(crate) fn ssr_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
     {
         return Err(invalid_params("intensity 需在 [0, 4] 内"));
     }
+    if let Some(v) = p.temporal_weight
+        && !(v.is_finite() && (0.0..=0.995).contains(&v))
+    {
+        return Err(invalid_params("temporal_weight 需在 [0, 0.995] 内"));
+    }
     if let Some(v) = p.enabled {
         settings.enabled = v;
     }
@@ -132,6 +141,12 @@ pub(crate) fn ssr_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
     if let Some(v) = p.intensity {
         settings.intensity = v;
     }
+    if let Some(v) = p.temporal {
+        settings.temporal = v;
+    }
+    if let Some(v) = p.temporal_weight {
+        settings.temporal_weight = v;
+    }
     Ok(json!({
         "enabled": settings.enabled,
         "steps": settings.steps,
@@ -140,6 +155,8 @@ pub(crate) fn ssr_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
         "roughness_cutoff": settings.roughness_cutoff,
         "edge_fade": settings.edge_fade,
         "intensity": settings.intensity,
+        "temporal": settings.temporal,
+        "temporal_weight": settings.temporal_weight,
     }))
 }
 
@@ -182,6 +199,8 @@ pub(crate) fn ssr_stats(In(params): In<Option<Value>>, world: &mut World) -> Brp
             "roughness_cutoff": roughness_cutoff,
             "edge_fade": edge_fade,
             "intensity": intensity,
+            "temporal": settings.temporal,
+            "temporal_weight": settings.temporal_weight,
             "ssr_ms": ssr_ms,
             "hit_ratio": Value::Null,
             "mean_w": Value::Null,
@@ -227,6 +246,8 @@ pub(crate) fn ssr_stats(In(params): In<Option<Value>>, world: &mut World) -> Brp
         "roughness_cutoff": roughness_cutoff,
         "edge_fade": edge_fade,
         "intensity": intensity,
+        "temporal": settings.temporal,
+        "temporal_weight": settings.temporal_weight,
         "ssr_ms": ssr_ms,
         "hit_ratio": hit_ratio,
         "mean_w": mean_w,

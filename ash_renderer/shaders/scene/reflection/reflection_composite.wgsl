@@ -39,19 +39,62 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let base = textureSampleLevel(hdr_copy, gbuf_sampler, in.uv, 0.0);
     // 半分辨率反射图手写双线性上采样：storage 图停在 GENERAL 布局，不能配 sampler，
     // 四邻域 textureLoad 加权即可消掉半分辨率的阶梯（判定 4 的「无拉丝/块状」靠它）。
+    // 权重再按深度相似度收紧：轮廓处两半分辨率的邻居分属球面与地面（深度差一个球），
+    // 纯双线性会把地面的反射糊到球面上，表现为球边一圈半透明外壳。
     let half = vec2f(textureDimensions(reflection));
     let texel = in.uv * half - vec2f(0.5);
     let i0 = vec2i(floor(texel));
     let f = texel - floor(texel);
     let hi = vec2i(half) - vec2i(1);
-    let r00 = textureLoad(reflection, clamp(i0, vec2i(0), hi), 0);
-    let r10 = textureLoad(reflection, clamp(i0 + vec2i(1, 0), vec2i(0), hi), 0);
-    let r01 = textureLoad(reflection, clamp(i0 + vec2i(0, 1), vec2i(0), hi), 0);
-    let r11 = textureLoad(reflection, clamp(i0 + vec2i(1, 1), vec2i(0), hi), 0);
-    let r = mix(mix(r00, r10, f.x), mix(r01, r11, f.x), f.y);
-    let w = clamp(r.a, 0.0, 1.0);
-    // 背景（天空）不参与：深度清 0 的像素原样输出，避免天空上叠反射
     let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0).r;
+    // 核宽度按表面朝向分档：平面地板（法线朝上）用 5×5，把半分辨率二进制命中的
+    // 覆盖率噪声抹平；球面这类曲面用 3×3，否则 5×5 会跨着轮廓把反射采样成一串珠子。
+    let n_raw0 = textureSampleLevel(normal_tex, gbuf_sampler, in.uv, 0.0).xyz;
+    let radius = select(1, 2, abs(normalize(n_raw0).y) > 0.9);
+    var csum = vec3f(0.0);
+    var wsum = 0.0;
+    // 权重通道单独累积：只有真正命中（a > 0）的邻居才允许贡献颜色。未命中的邻居存的是
+    // 0，若按几何权重一起平均，就会把命中色拉黑，在反射边界留下一圈暗色毛刺。
+    var wacc = 0.0;
+    // 5×5 帐篷权重（半分辨率整像素步长的更宽核）：
+    //   - 半分辨率的命中是「每格一次」的二进制结果，2×2 双线性会在反射区边界留下逐格
+    //     明暗交替的锯齿；3×3 只能软化一格，掠射角下的长条毛刺还会漏出来；
+    //   - 5×5（±2 半分辨率 texel ≈ ±4 屏幕像素）+ 深度相似度门控，边界才真正变成一段
+    //     覆盖率渐变，又不会跨过轮廓把别的表面糊进来。
+    for (var oy = -radius; oy <= radius; oy = oy + 1) {
+        for (var ox = -radius; ox <= radius; ox = ox + 1) {
+            let o = vec2i(ox, oy);
+            let ip = clamp(i0 + o, vec2i(0), hi);
+            let d = vec2f(texel - vec2f(i0 + o) - vec2f(0.5));
+            let inv = 1.0 / f32(max(radius, 1));
+            let bw = max(0.0, 1.0 - abs(d.x) * inv) * max(0.0, 1.0 - abs(d.y) * inv);
+            if (bw <= 0.0) {
+                continue;
+            }
+            let tuv = (vec2f(ip) + vec2f(0.5)) / half;
+            let td = textureSampleLevel(depth_tex, gbuf_sampler, tuv, 0.0).r;
+            // 天空邻居不参与（否则反射会被糊上天空色）；深度差超过 5%（reverse-Z 深度不是
+            // 线性量，用相对容差即可判轮廓两侧）的邻居也剔除。
+            var sim = 0.0;
+            if (td > 1e-6 && depth > 1e-6) {
+                sim = select(0.0, 1.0, abs(td - depth) < max(1e-4, depth * 0.05));
+            }
+            let wgt = bw * sim;
+            let rc = textureLoad(reflection, ip, 0);
+            let wa = wgt * clamp(rc.a, 0.0, 1.0);
+            csum = csum + rc.rgb * wa;
+            wacc = wacc + wa;
+            wsum = wsum + wgt;
+        }
+    }
+    // 命中色按「命中权重」归一，覆盖率按「几何权重」归一：前者不被未命中邻居污染，
+    // 后者让半分辨率边界变成一段柔和的覆盖率渐变（而不是逐格二值跳变）。
+    var r = vec3f(0.0);
+    var w = 0.0;
+    if (wacc > 1e-5) {
+        r = csum / wacc;
+        w = clamp(wacc / max(wsum, 1e-5), 0.0, 1.0);
+    }
     if (depth <= 1e-6 || w <= 0.0) {
         return base;
     }

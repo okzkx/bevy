@@ -32,10 +32,29 @@ const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 /// 反射图格式：HDR 命中色 + 权重需要一个带 alpha 的浮点格式，与 HDR 中间目标同格式。
 pub const REFLECTION_FORMAT: vk::Format = HDR_FORMAT;
 
-/// 步进 compute 的写目标集：b0 = 该帧槽的半分辨率反射图。
+/// 反射深度历史格式：R32F（Vulkan 必备的 storage 格式），存「反射像素表面到相机的
+/// 视距（clip.w，米）」，用于重投影时判定历史是否属于同一表面。
+pub const HISTORY_DEPTH_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
+
+/// 步进 compute 的目标集：
+/// - b0 = 该帧槽的半分辨率反射图（本帧结果，合成 pass 采样）；
+/// - b1 = 该帧槽的历史颜色+权重（上一帧同槽，采样读）；rgb = 反射色，a = 权重；
+/// - b2 = 该帧槽的历史视距（上一帧同槽，采样读）；
+/// - b3 = 该帧槽的新历史颜色+权重（storage 写，下一帧读）；
+/// - b4 = 该帧槽的新历史视距（storage 写，下一帧读）。
+///
+/// 历史按「帧槽 × 奇偶」双缓冲：同槽上一帧写的那张是这一帧的读源，另一张是这一帧的写目标。
+/// 双缓冲是必须的——读和写不能是同一张图（同 dispatch 内读写同一 image 是反馈环，
+/// 校验层直接报 VUID），而单张历史在帧槽轮转下会被在飞帧同时读写。
 pub(crate) static REFLECTION_STORAGE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "reflection_storage",
-    &[BindingDesc::new(0, DescKind::StorageImage, COMPUTE)],
+    &[
+        BindingDesc::new(0, DescKind::StorageImage, COMPUTE),
+        BindingDesc::new(1, DescKind::SampledImage, COMPUTE),
+        BindingDesc::new(2, DescKind::SampledImage, COMPUTE),
+        BindingDesc::new(3, DescKind::StorageImage, COMPUTE),
+        BindingDesc::new(4, DescKind::StorageImage, COMPUTE),
+    ],
 );
 
 /// 反射合成 pass 的采样集：b0 = 该帧槽的半分辨率反射图，b1 = 该帧槽的 `hdr_copy`。
@@ -71,11 +90,20 @@ pub struct ReflectionTargets {
     full_size: vk::Extent2D,
     half: Vec<ColorTarget>,
     copy: Vec<ColorTarget>,
-    storage_sets: Vec<vk::DescriptorSet>,
+    /// 每帧槽两套历史（奇偶双缓冲）：[槽][parity]。
+    history_color: Vec<[ColorTarget; 2]>,
+    history_depth: Vec<[ColorTarget; 2]>,
+    storage_sets: Vec<[vk::DescriptorSet; 2]>,
     sample_sets: Vec<vk::DescriptorSet>,
     transition_pool: vk::CommandPool,
     /// 最近一次被步进写过的帧槽；`None` = 还没写过（`ssr_stats` 不读）。
     written_slot: Option<usize>,
+    /// 每帧槽的时域奇偶：决定本帧读哪张历史、写哪张。
+    history_parity: [usize; MAX_FRAMES_IN_FLIGHT],
+    /// 每帧槽上一帧的 view_proj（重投影矩阵；未写过时为单位阵）。
+    history_prev: [bevy::math::Mat4; MAX_FRAMES_IN_FLIGHT],
+    /// 抖动序列的帧号（每帧 +1，与帧槽无关）。
+    history_frame: u32,
 }
 
 impl ReflectionTargets {
@@ -95,29 +123,40 @@ impl ReflectionTargets {
             full_size: vk::Extent2D::default(),
             half: Vec::new(),
             copy: Vec::new(),
+            history_color: Vec::new(),
+            history_depth: Vec::new(),
             storage_sets: Vec::new(),
             sample_sets: Vec::new(),
             transition_pool: vk::CommandPool::null(),
             written_slot: None,
+            history_parity: [0; MAX_FRAMES_IN_FLIGHT],
+            history_prev: [bevy::math::Mat4::IDENTITY; MAX_FRAMES_IN_FLIGHT],
+            history_frame: 0,
         };
         this.storage_layout = REFLECTION_STORAGE_SET_DESC.create(device)?;
-        let storage_sizes = REFLECTION_STORAGE_SET_DESC.pool_sizes_vec(MAX_FRAMES_IN_FLIGHT as u32);
+        // 历史按「帧槽 × 奇偶」双缓冲：槽数 × 2 套步进目标集。
+        let storage_count = (MAX_FRAMES_IN_FLIGHT * 2) as u32;
+        let storage_sizes = REFLECTION_STORAGE_SET_DESC.pool_sizes_vec(storage_count);
         this.storage_pool = unsafe {
             device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(MAX_FRAMES_IN_FLIGHT as u32)
+                    .max_sets(storage_count)
                     .pool_sizes(&storage_sizes),
                 None,
             )?
         };
-        let storage_layouts = [this.storage_layout; MAX_FRAMES_IN_FLIGHT];
-        this.storage_sets = unsafe {
+        let storage_layouts = vec![this.storage_layout; storage_count as usize];
+        let flat = unsafe {
             device.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()
                     .descriptor_pool(this.storage_pool)
                     .set_layouts(&storage_layouts),
             )?
         };
+        this.storage_sets = flat
+            .chunks_exact(2)
+            .map(|pair| [pair[0], pair[1]])
+            .collect();
         this.sample_layout = REFLECTION_SAMPLE_SET_DESC.create(device)?;
         let sample_sizes = REFLECTION_SAMPLE_SET_DESC.pool_sizes_vec(MAX_FRAMES_IN_FLIGHT as u32);
         this.sample_pool = unsafe {
@@ -170,15 +209,60 @@ impl ReflectionTargets {
             let copy = ColorTarget::new(ctx, full_size, HDR_FORMAT, false, "SSR HDR 拷贝")?;
             self.half.push(half);
             self.copy.push(copy);
+            self.history_color.push([
+                ColorTarget::new_storage_sampled(
+                    ctx,
+                    half_size,
+                    REFLECTION_FORMAT,
+                    "SSR 时域颜色历史 A",
+                )?,
+                ColorTarget::new_storage_sampled(
+                    ctx,
+                    half_size,
+                    REFLECTION_FORMAT,
+                    "SSR 时域颜色历史 B",
+                )?,
+            ]);
+            self.history_depth.push([
+                ColorTarget::new_storage_sampled(
+                    ctx,
+                    half_size,
+                    HISTORY_DEPTH_FORMAT,
+                    "SSR 时域视距历史 A",
+                )?,
+                ColorTarget::new_storage_sampled(
+                    ctx,
+                    half_size,
+                    HISTORY_DEPTH_FORMAT,
+                    "SSR 时域视距历史 B",
+                )?,
+            ]);
         }
         // 反射图以 UNDEFINED 建好之后一次迁到 GENERAL 并一直留着：步进写、合成读都在
         // GENERAL，省掉每帧布局迁移（同 SSAO 两张 AO 图的做法）。
-        let images: Vec<vk::Image> = self.half.iter().map(ColorTarget::image).collect();
-        self.transition_from_undefined(ctx, &images)?;
+        let mut images: Vec<vk::Image> = self.half.iter().map(ColorTarget::image).collect();
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut writer = DescriptorWriter::new(&REFLECTION_STORAGE_SET_DESC, self.storage_sets[slot]);
-            writer.image(0, self.half[slot].view(), vk::ImageLayout::GENERAL);
-            writer.submit(device)?;
+            images.extend(self.history_color[slot].iter().map(ColorTarget::image));
+            images.extend(self.history_depth[slot].iter().map(ColorTarget::image));
+        }
+        self.transition_from_undefined(ctx, &images)?;
+        // 历史图清成 0：视距 0 表示「没有可用历史」，颜色 0 只是占位。
+        self.clear_images_zero(ctx, half_size)?;
+        for slot in 0..MAX_FRAMES_IN_FLIGHT {
+            for parity in 0..2usize {
+                let other = 1 - parity;
+                let mut writer = DescriptorWriter::new(
+                    &REFLECTION_STORAGE_SET_DESC,
+                    self.storage_sets[slot][parity],
+                );
+                writer.image(0, self.half[slot].view(), vk::ImageLayout::GENERAL);
+                // 读源 = 上一帧同奇偶写的那张；写目标 = 另一张。
+                writer.image(1, self.history_color[slot][parity].view(), vk::ImageLayout::GENERAL);
+                writer.image(2, self.history_depth[slot][parity].view(), vk::ImageLayout::GENERAL);
+                writer.image(3, self.history_color[slot][other].view(), vk::ImageLayout::GENERAL);
+                writer.image(4, self.history_depth[slot][other].view(), vk::ImageLayout::GENERAL);
+                writer.submit(device)?;
+            }
             let mut writer =
                 DescriptorWriter::new(&REFLECTION_SAMPLE_SET_DESC, self.sample_sets[slot]);
             writer.image(0, self.half[slot].view(), vk::ImageLayout::GENERAL);
@@ -189,6 +273,10 @@ impl ReflectionTargets {
         }
         self.half_size = half_size;
         self.full_size = full_size;
+        // 重建后历史图已清零：奇偶归零、上一帧矩阵归单位阵，首帧全部判无效。
+        self.history_parity = [0; MAX_FRAMES_IN_FLIGHT];
+        self.history_prev = [bevy::math::Mat4::IDENTITY; MAX_FRAMES_IN_FLIGHT];
+        self.history_frame = 0;
         Ok(())
     }
 
@@ -270,17 +358,93 @@ impl ReflectionTargets {
         result
     }
 
-    fn drop_transition_pool(&mut self) {
-        if self.transition_pool != vk::CommandPool::null() {
-            unsafe { self.device.destroy_command_pool(self.transition_pool, None) };
-            self.transition_pool = vk::CommandPool::null();
+    /// 一次性把所有历史图清成 0（GENERAL 布局，建好就调；之后历史视距 0 = 无效）。
+    fn clear_images_zero(&mut self, ctx: &Context, _extent: vk::Extent2D) -> Result<()> {
+        let device = &ctx.device;
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let clear = vk::ClearColorValue {
+            float32: [0.0, 0.0, 0.0, 0.0],
+        };
+        let pool = unsafe {
+            device.create_command_pool(
+                &vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(ctx.queue_family_index)
+                    .flags(vk::CommandPoolCreateFlags::TRANSIENT),
+                None,
+            )?
+        };
+        let mut result = Ok(());
+        unsafe {
+            let done = (|| -> Result<()> {
+                let cbs = device.allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )?;
+                let cb = cbs[0];
+                device.begin_command_buffer(
+                    cb,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
+                let mut images: Vec<vk::Image> = Vec::new();
+                for slot in 0..MAX_FRAMES_IN_FLIGHT {
+                    images.extend(self.history_color[slot].iter().map(ColorTarget::image));
+                    images.extend(self.history_depth[slot].iter().map(ColorTarget::image));
+                }
+                for image in images {
+                    device.cmd_clear_color_image(
+                        cb,
+                        image,
+                        vk::ImageLayout::GENERAL,
+                        &clear,
+                        std::slice::from_ref(&range),
+                    );
+                }
+                device.end_command_buffer(cb)?;
+                let cbs_to_submit = [cb];
+                let submit = vk::SubmitInfo::default().command_buffers(&cbs_to_submit);
+                device.queue_submit(ctx.queue, &[submit], vk::Fence::null())?;
+                device.queue_wait_idle(ctx.queue)?;
+                Ok(())
+            })();
+            if done.is_err() {
+                result = done;
+            }
+            device.destroy_command_pool(pool, None);
         }
+        result
+    }
+
+    /// 指定帧槽与奇偶的历史图句柄数组：`[读颜色, 读视距, 写颜色, 写视距]`（barrier 用）。
+    #[must_use]
+    pub fn history_images(&self, slot: usize, parity: usize) -> [vk::Image; 4] {
+        let other = 1 - parity;
+        [
+            self.history_color[slot][parity].image(),
+            self.history_depth[slot][parity].image(),
+            self.history_color[slot][other].image(),
+            self.history_depth[slot][other].image(),
+        ]
     }
 
     /// 存储集布局（登记进 `SetLayouts` 给步进管线对账）。
     #[must_use]
     pub fn storage_layout(&self) -> SetLayout {
         SetLayout::new(&REFLECTION_STORAGE_SET_DESC, self.storage_layout)
+    }
+
+    fn drop_transition_pool(&mut self) {
+        if self.transition_pool != vk::CommandPool::null() {
+            unsafe { self.device.destroy_command_pool(self.transition_pool, None) };
+            self.transition_pool = vk::CommandPool::null();
+        }
     }
 
     /// 采样集布局（登记进 `SetLayouts` 给合成管线对账）。
@@ -294,8 +458,27 @@ impl ReflectionTargets {
     /// # Panics
     /// `slot` 必须小于 `MAX_FRAMES_IN_FLIGHT`（由帧池轮转保证）。
     #[must_use]
-    pub fn storage_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&REFLECTION_STORAGE_SET_DESC, self.storage_sets[slot])
+    pub fn storage_set(&self, slot: usize, parity: usize) -> DescSet {
+        DescSet::new(&REFLECTION_STORAGE_SET_DESC, self.storage_sets[slot][parity])
+    }
+
+    /// 本帧该槽的时域参数：`(奇偶, 上一帧 view_proj, 抖动序列帧号)`。
+    ///
+    /// 首帧（或 resize 后）`history_prev` 是单位阵、历史视距全 0，shader 会判无效并直取本帧。
+    #[must_use]
+    pub fn history_frame(&self, slot: usize) -> (usize, bevy::math::Mat4, u32) {
+        (
+            self.history_parity[slot],
+            self.history_prev[slot],
+            self.history_frame,
+        )
+    }
+
+    /// 推进该槽的时域状态：奇偶翻转、记下本帧 view_proj。
+    pub fn advance_history(&mut self, slot: usize, view_proj: bevy::math::Mat4) {
+        self.history_parity[slot] ^= 1;
+        self.history_prev[slot] = view_proj;
+        self.history_frame = self.history_frame.wrapping_add(1);
     }
 
     /// 指定帧槽的合成采样集。

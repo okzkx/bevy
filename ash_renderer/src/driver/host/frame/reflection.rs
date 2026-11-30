@@ -18,7 +18,7 @@ use crate::render::{
 };
 
 /// 步进 push 的字节数（与 `shaders/scene/reflection/ssr.wgsl` 的 `PushSsr` 同形）。
-const PUSH_BYTES: usize = 48;
+const PUSH_BYTES: usize = 128;
 
 /// 反射取用束：设置 + 三条管线（都恒插入，开关只决定录不录）。
 #[derive(SystemParam)]
@@ -32,7 +32,8 @@ pub(super) struct ReflectionInput<'w> {
 /// 组装本帧反射录制束；关档 / 调试视图 / 尺寸为零返回 `None`。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_reflection(
-    targets: &ReflectionTargets,
+    targets: &mut ReflectionTargets,
+    view_proj: bevy::math::Mat4,
     input: &ReflectionInput,
     mode: RenderMode,
     slot: usize,
@@ -55,15 +56,24 @@ pub(super) fn prepare_reflection(
         return None;
     }
     let copy = targets.copy_target(slot);
+    let (parity, prev_view_proj, frame_no) = targets.history_frame(slot);
+    let jitter = [halton(frame_no.wrapping_add(1), 2) - 0.5, halton(frame_no.wrapping_add(1), 3) - 0.5];
     let march = SsrFrameDraw::new(
         &input.pipelines,
         frame_set,
         gbuffer_set,
-        targets.storage_set(slot),
+        targets.storage_set(slot, parity),
         half,
-        reflection_push(extent, half, &input.settings),
+        reflection_push(
+            extent,
+            half,
+            &input.settings,
+            prev_view_proj,
+            jitter,
+        ),
+        targets.history_images(slot, parity),
     );
-    Some(ReflectionFrameDraw::new(
+    let draw = ReflectionFrameDraw::new(
         march,
         hdr_image,
         hdr_view,
@@ -74,7 +84,10 @@ pub(super) fn prepare_reflection(
         input.composite.rec(),
         gbuffer_set,
         [frame_set, gbuffer_set, ibl_set, targets.sample_set(slot)],
-    ))
+    );
+    // 本帧录完才推进时域状态：历史读源是「上一帧写的」，写目标是另一张。
+    targets.advance_history(slot, view_proj);
+    Some(draw)
 }
 
 /// 打包 `PushSsr`：4×u32 尺寸、u32 步数、u32 填充、5×f32 参数、u32 填充 = 48 B。
@@ -82,6 +95,8 @@ fn reflection_push(
     full: vk::Extent2D,
     half: vk::Extent2D,
     settings: &ReflectionSettings,
+    prev_view_proj: bevy::math::Mat4,
+    jitter: [f32; 2],
 ) -> [u8; PUSH_BYTES] {
     let mut out = [0u8; PUSH_BYTES];
     let words: [u32; 6] = [
@@ -105,5 +120,33 @@ fn reflection_push(
     for (i, f) in floats.iter().enumerate() {
         out[24 + i * 4..28 + i * 4].copy_from_slice(&f.to_ne_bytes());
     }
+    // 48..112：上一帧 view_proj（列主序，与 Mat4::to_cols_array 一致）。
+    for (i, v) in prev_view_proj.to_cols_array().iter().enumerate() {
+        out[48 + i * 4..52 + i * 4].copy_from_slice(&v.to_ne_bytes());
+    }
+    // 112..120：本帧抖动（半分辨率像素单位，中心采样为 0）。
+    for (i, v) in jitter.iter().enumerate() {
+        out[112 + i * 4..116 + i * 4].copy_from_slice(&v.to_ne_bytes());
+    }
+    // 120..124：历史权重；0 = 时域关闭（shader 直取本帧）。
+    let weight = if settings.temporal {
+        settings.temporal_weight.clamp(0.0, 0.995)
+    } else {
+        0.0
+    };
+    out[120..124].copy_from_slice(&weight.to_ne_bytes());
     out
+}
+
+/// Halton 低差异序列（base 2/3）：抖动在 [0,1)，减去 0.5 得到像素内偏移。
+fn halton(index: u32, base: u32) -> f32 {
+    let mut f = 1.0f32;
+    let mut r = 0.0f32;
+    let mut i = index;
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
 }

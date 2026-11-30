@@ -147,7 +147,10 @@ impl ColorTarget {
             format,
             vk::ImageUsageFlags::STORAGE
                 | vk::ImageUsageFlags::SAMPLED
-                | vk::ImageUsageFlags::TRANSFER_SRC,
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                // TRANSFER_DST：历史图建好后一次性清成 0（vkCmdClearColorImage），
+                // 让「从没写过」的历史严格等于无效（深度 0）。
+                | vk::ImageUsageFlags::TRANSFER_DST,
             vk::ImageAspectFlags::COLOR,
         )?;
         Ok(Self {

@@ -45,6 +45,11 @@ pub struct ReflectionSettings {
     pub edge_fade: f32,
     /// 反射强度：乘进权重 w（`0..=1` 再乘命中色），0 等于关档。
     pub intensity: f32,
+    /// 时域累积（SSR 内部历史帧重投影）：每帧抖动步进起点，命中色与权重与上一帧
+    /// 重投影混合。首次开启或尺寸重建后历史无效，等价于逐帧计算。
+    pub temporal: bool,
+    /// 历史权重（0.9 = 上一帧占 90%，约 10 帧收敛）。时域关闭时不生效。
+    pub temporal_weight: f32,
 }
 
 impl Default for ReflectionSettings {
@@ -57,6 +62,8 @@ impl Default for ReflectionSettings {
             roughness_cutoff: 0.35,
             edge_fade: 0.10,
             intensity: 1.0,
+            temporal: true,
+            temporal_weight: 0.98,
         }
     }
 }
