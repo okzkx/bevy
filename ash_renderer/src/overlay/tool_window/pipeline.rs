@@ -1,12 +1,9 @@
 //! 渲染管线总览页（10.5 新首页）：把 `record.rs` 的九段录制顺序摊成一条链，
 //! 每行显示本帧状态、已打点的 GPU 耗时、可写开关与详情入口。
 //!
-//! 数据来源：状态与原因来自 [`FrameTrace`]（`draw_frame` 每帧按既有门控填，
-//! 只读、不反向控制）；耗时来自 [`PerfLedger::latest`]，只给有 `TimestampPoint`
-//! 的段，子段标"—"表示并入父段，不伪造读数。
-//!
-//! 开关边界：只写既有 `*Settings.enabled`（RT 调试图写 `debug`），骨架段
-//!（①/④/合成/⑧ 骨架/⑨/⑥）锁定为常开，不提供 framegraph 级跳过。
+//! 顶部附带「核心画面 Feature 速控条」，无需滚动就能直接看到并开关 IBL / SCGI /
+//! SSAO / SSR / 阴影 / 天空 / Bloom / Tonemap / SMAA / 光线求交；链中「② compute
+//! 前置」的 10 个子步骤默认收起（可一键展开），使 ①～⑨ 整条主渲染管线在首屏完整可见。
 
 use bevy::prelude::*;
 
@@ -20,13 +17,16 @@ use crate::render::{
 /// 管线总览的跨帧 UI 状态（子行折叠）。
 #[derive(Resource)]
 pub(in crate::overlay) struct PipelinePageState {
-    /// 合成/⑧ 下的 feature 子行是否展开。
+    /// ② compute 前置下的 10 个子步骤是否展开（默认收起，保证首屏直接看到 ①～⑨ 全链与 SSAO/SSR）。
+    pub(in crate::overlay) compute_open: bool,
+    /// 合成 / ⑧ 下的 feature 子行是否展开（默认展开）。
     pub(in crate::overlay) features_open: bool,
 }
 
 impl Default for PipelinePageState {
     fn default() -> Self {
         Self {
+            compute_open: false,
             features_open: true,
         }
     }
@@ -52,274 +52,284 @@ enum Toggle {
     Smaa,
 }
 
+/// 子行折叠分组。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubGroup {
+    None,
+    /// ② compute 前置的 10 项子步骤。
+    Compute,
+    /// 合成 / ⑧ 下的 feature 子行。
+    Feature,
+}
+
 /// 链行静态规格：顺序 = 展示顺序（子行紧跟在父行之后）。
 #[derive(Clone, Copy)]
 struct RowSpec {
     id: SegmentId,
-    /// 子行缩进 + "└" 前缀。
-    indent: bool,
+    /// 归属哪个折叠子组（`None` = 顶层主段）。
+    group: SubGroup,
     toggle: Option<Toggle>,
     detail: Option<ToolPage>,
     /// 锁定行：显"常开"并给出原因。
     lock: Option<&'static str>,
     /// 无开关但非骨架：显这段文字（如"随③"/"自动"）。
     note: Option<&'static str>,
-    /// 可折叠父行（合成/⑧）。
-    expandable: bool,
+    /// 若本行是可折叠父行，对应控制的折叠组。
+    expand_target: SubGroup,
 }
 
 const SPECS: &[RowSpec] = &[
     RowSpec {
         id: SegmentId::FrameStart,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: None,
         lock: Some("骨架：进场 + 计时起点，每帧都录"),
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
+    },
+    RowSpec {
+        id: SegmentId::ComputeTotal,
+        group: SubGroup::None,
+        toggle: None,
+        detail: None,
+        lock: Some("骨架：② compute 前置总段（点击左侧 ▶/▼ 展开 10 项子步骤）"),
+        note: None,
+        expand_target: SubGroup::Compute,
     },
     RowSpec {
         id: SegmentId::Ibl,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: Some(Toggle::Ibl),
         detail: Some(ToolPage::Gi),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::RayTracingTlas,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: Some(Toggle::RayTracingTlas),
         detail: Some(ToolPage::RayTracing),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::RayTracingDebug,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: Some(Toggle::RayTracingDebug),
         detail: Some(ToolPage::RayTracing),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::FrustumCull,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: Some(Toggle::Cull),
         detail: Some(ToolPage::Culling),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::HiZOcclusion,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: Some(Toggle::Occlusion),
         detail: Some(ToolPage::Culling),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Lod,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: Some(Toggle::Lod),
         detail: Some(ToolPage::Culling),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Indirect,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: None,
         detail: Some(ToolPage::Culling),
         lock: None,
         note: Some("自动"),
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::ShadowCommands,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: None,
         detail: Some(ToolPage::Shadow),
         lock: None,
         note: Some("随③"),
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::ClusterBuild,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: None,
         detail: Some(ToolPage::Shadow),
         lock: None,
         note: Some("自动"),
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::TransparentCollect,
-        indent: false,
+        group: SubGroup::Compute,
         toggle: None,
         detail: None,
         lock: None,
         note: Some("自动"),
-        expandable: false,
-    },
-    RowSpec {
-        id: SegmentId::ComputeTotal,
-        indent: false,
-        toggle: None,
-        detail: None,
-        lock: Some("骨架：② compute 小计"),
-        note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::ShadowDepth,
-        indent: false,
+        group: SubGroup::None,
         toggle: Some(Toggle::Shadow),
         detail: Some(ToolPage::Shadow),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::GBuffer,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: Some(ToolPage::Shading),
         lock: Some("骨架：④ G-buffer，每帧都录"),
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Scgi,
-        indent: false,
+        group: SubGroup::None,
         toggle: Some(Toggle::Gi),
         detail: Some(ToolPage::Gi),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Ssao,
-        indent: false,
+        group: SubGroup::None,
         toggle: Some(Toggle::Ssao),
         detail: Some(ToolPage::Ssao),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Composite,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: None,
         lock: Some("骨架：HDR 合成，含天空背景"),
         note: None,
-        expandable: true,
+        expand_target: SubGroup::Feature,
     },
     RowSpec {
         id: SegmentId::SubSky,
-        indent: true,
+        group: SubGroup::Feature,
         toggle: Some(Toggle::Sky),
         detail: Some(ToolPage::Sky),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::SubExposure,
-        indent: true,
+        group: SubGroup::Feature,
         toggle: None,
         detail: Some(ToolPage::Color),
         lock: None,
         note: Some("随模式"),
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::SubColorScope,
-        indent: true,
+        group: SubGroup::Feature,
         toggle: Some(Toggle::ColorScope),
         detail: Some(ToolPage::Color),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Ssr,
-        indent: false,
+        group: SubGroup::None,
         toggle: Some(Toggle::Ssr),
         detail: Some(ToolPage::Ssr),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::TransparentForward,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: None,
         lock: None,
         note: Some("自动"),
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::HiZReduce,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: None,
         lock: Some("骨架：⑥ Hi-Z 归约"),
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Bloom,
-        indent: false,
+        group: SubGroup::None,
         toggle: Some(Toggle::Bloom),
         detail: Some(ToolPage::Post),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::PostProcess,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: None,
         lock: Some("骨架：⑧ tonemap + SMAA + UI"),
         note: None,
-        expandable: true,
+        expand_target: SubGroup::Feature,
     },
     RowSpec {
         id: SegmentId::SubTonemap,
-        indent: true,
+        group: SubGroup::Feature,
         toggle: Some(Toggle::Tonemap),
         detail: Some(ToolPage::Post),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::SubSmaa,
-        indent: true,
+        group: SubGroup::Feature,
         toggle: Some(Toggle::Smaa),
         detail: Some(ToolPage::Post),
         lock: None,
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
     RowSpec {
         id: SegmentId::Submit,
-        indent: false,
+        group: SubGroup::None,
         toggle: None,
         detail: None,
         lock: Some("骨架：⑨ 出场 + 提交"),
         note: None,
-        expandable: false,
+        expand_target: SubGroup::None,
     },
 ];
 
@@ -359,6 +369,36 @@ impl PipelinePage<'_> {
             ui.separator();
             ui.monospace(mode_name(self.mode));
         });
+
+        // —— 顶部：核心画面 Feature 速控条（不滚动即可一眼看齐并开关所有主要 Feature）
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("核心 Feature 速控：");
+                ui.checkbox(&mut self.ibl.enabled, "IBL 环境光");
+                ui.checkbox(&mut self.gi.enabled, "SCGI 表面缓存");
+                ui.checkbox(&mut self.ssao.enabled, "SSAO 遮蔽");
+                ui.checkbox(&mut self.reflection.enabled, "SSR 反射");
+                ui.checkbox(&mut self.shadow.enabled, "阴影");
+                ui.checkbox(&mut self.sky.enabled, "天空背景");
+                ui.checkbox(&mut self.bloom.enabled, "Bloom 泛光");
+                ui.checkbox(&mut self.bloom.tonemap, "Tonemap");
+                ui.checkbox(&mut self.smaa.enabled, "SMAA 抗锯齿");
+                if let Some(rt) = self.ray_tracing.as_deref_mut() {
+                    ui.checkbox(&mut rt.enabled, "光线求交 TLAS");
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.small("剔除与调试：");
+                ui.checkbox(&mut self.cull.enabled, "视锥剔除");
+                ui.checkbox(&mut self.occlusion.enabled, "Hi-Z 遮挡");
+                ui.checkbox(&mut self.lod.enabled, "GPU LOD");
+                ui.checkbox(&mut self.color_scope.enabled, "颜色校验");
+                if let Some(rt) = self.ray_tracing.as_deref_mut() {
+                    ui.checkbox(&mut rt.debug, "RT 调试图");
+                }
+            });
+        });
+
         ui.horizontal_wrapped(|ui| {
             ui.small("图例");
             for state in [
@@ -373,37 +413,68 @@ impl PipelinePage<'_> {
                     format!("{} {}", state.glyph(), state.label()),
                 );
             }
-            ui.small("· 点 ▼/▶ 折叠子行；悬停行首看跳过原因");
+            ui.separator();
+            let compute_btn = if self.state.compute_open {
+                "▼ 收起 ② compute 子步骤(10)"
+            } else {
+                "▶ 展开 ② compute 子步骤(10)"
+            };
+            if ui.small_button(compute_btn).clicked() {
+                self.state.compute_open = !self.state.compute_open;
+            }
+            let feat_btn = if self.state.features_open {
+                "▼ 收起合成/后处理子项(5)"
+            } else {
+                "▶ 展开合成/后处理子项(5)"
+            };
+            if ui.small_button(feat_btn).clicked() {
+                self.state.features_open = !self.state.features_open;
+            }
         });
         ui.separator();
         egui::Grid::new("渲染管线链表")
             .num_columns(4)
             .striped(true)
-            .spacing([10.0, 4.0])
+            .spacing([10.0, 3.0])
             .show(ui, |ui| {
-                ui.strong("段");
-                ui.strong("ms");
+                ui.strong("阶段 / Pass & Feature");
+                ui.strong("GPU ms");
                 ui.strong("开关");
                 ui.strong("详情");
                 ui.end_row();
                 for spec in SPECS {
-                    if spec.indent && !self.state.features_open {
+                    let hidden = match spec.group {
+                        SubGroup::None => false,
+                        SubGroup::Compute => !self.state.compute_open,
+                        SubGroup::Feature => !self.state.features_open,
+                    };
+                    if hidden {
                         continue;
                     }
+                    let indent = spec.group != SubGroup::None;
                     let status = self.trace.status(spec.id);
                     ui.horizontal(|ui| {
-                        if spec.indent {
+                        if indent {
                             ui.add_space(18.0);
                         }
-                        if spec.expandable {
-                            let arrow = if self.state.features_open { "▼" } else { "▶" };
-                            if ui.small_button(arrow).clicked() {
-                                self.state.features_open = !self.state.features_open;
+                        match spec.expand_target {
+                            SubGroup::None => {}
+                            SubGroup::Compute => {
+                                let arrow = if self.state.compute_open { "▼" } else { "▶" };
+                                if ui.small_button(arrow).clicked() {
+                                    self.state.compute_open = !self.state.compute_open;
+                                }
+                            }
+                            SubGroup::Feature => {
+                                let arrow = if self.state.features_open { "▼" } else { "▶" };
+                                if ui.small_button(arrow).clicked() {
+                                    self.state.features_open = !self.state.features_open;
+                                }
                             }
                         }
                         ui.colored_label(status_color(status.state), status.state.glyph())
                             .on_hover_text(status.reason.unwrap_or(status.state.label()));
-                        let name = if spec.indent {
+                        let name = if indent {
                             format!("└ {}", spec.id.label())
                         } else {
                             spec.id.label().to_string()
@@ -438,8 +509,6 @@ impl PipelinePage<'_> {
                         ui.weak(spec.note.unwrap_or("自动"));
                     }
                     if let Some(page) = spec.detail {
-                        // 用 link 而不是带框按钮：28 行每帧都要画，按钮的边框/交互层
-                        // 是这张表里最贵的一列；link 的点击语义不变。
                         if ui.link("详情").clicked() {
                             jump = Some(page);
                         }
@@ -450,7 +519,7 @@ impl PipelinePage<'_> {
                 }
             });
         ui.separator();
-        ui.small("顺序 = record.rs 的九段录制顺序；② 内子段没有独立时间点，只给 ② 小计。");
+        ui.small("顺序 = record.rs 的九段录制顺序；点击「② compute 前置」左侧 ▶ 可展开 IBL/TLAS/剔除/LOD 等 10 个子步骤。");
         jump.unwrap_or(ToolPage::Pipeline)
     }
 
@@ -492,14 +561,14 @@ fn mode_name(mode: RenderMode) -> &'static str {
         RenderMode::Unlit => "Unlit",
         RenderMode::Normal => "Normal",
         RenderMode::Position => "Position",
+        RenderMode::Depth => "Depth",
         RenderMode::Metallic => "Metallic",
         RenderMode::Roughness => "Roughness",
-        RenderMode::AmbientOcclusion => "材质 AO",
+        RenderMode::AmbientOcclusion => "AO(材质)",
         RenderMode::Reflectance => "Reflectance",
-        RenderMode::Depth => "Depth",
         RenderMode::IblDiffuse => "IBL 漫反射",
         RenderMode::IblSpecular => "IBL 高光",
-        RenderMode::ProbeBuckets => "Probe 桶",
+        RenderMode::ProbeBuckets => "探针 16 桶",
         RenderMode::Ssao => "SSAO",
     }
 }
