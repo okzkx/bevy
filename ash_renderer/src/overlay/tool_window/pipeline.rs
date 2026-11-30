@@ -82,7 +82,7 @@ const SPECS: &[RowSpec] = &[
         id: SegmentId::Ibl,
         indent: false,
         toggle: Some(Toggle::Ibl),
-        detail: Some(ToolPage::Ibl),
+        detail: Some(ToolPage::Gi),
         lock: None,
         note: None,
         expandable: false,

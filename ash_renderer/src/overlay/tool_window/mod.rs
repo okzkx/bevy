@@ -17,7 +17,6 @@ pub(super) mod culling;
 pub(super) mod entity_tree;
 pub(super) mod frame_stats;
 pub(super) mod gi;
-pub(super) mod ibl;
 pub(super) mod monitor;
 pub(super) mod persist;
 pub(super) mod pipeline;
@@ -47,7 +46,6 @@ use entity_tree::{
 };
 use frame_stats::{ChunkRows, FpsMeter, FrameStatsPage, PerfPanelCache, RendererStats};
 use gi::GiPage;
-use ibl::IblPage;
 use monitor::MonitorPage;
 use pipeline::{PipelinePage, PipelinePageState};
 use post::PostPage;
@@ -63,7 +61,6 @@ use ssr::SsrPage;
 pub(in crate::overlay) enum ToolPage {
     Pipeline,
     RayTracing,
-    Ibl,
     Culling,
     Shadow,
     Shading,
@@ -83,11 +80,10 @@ impl ToolPage {
         match self {
             Self::Pipeline => "渲染管线",
             Self::RayTracing => "光线求交",
-            Self::Ibl => "环境光照 IBL",
             Self::Culling => "剔除与 LOD",
             Self::Shadow => "阴影",
             Self::Shading => "着色模式",
-            Self::Gi => "表面缓存 GI",
+            Self::Gi => "全局光照（IBL / GI）",
             Self::Ssao => "环境光遮蔽 SSAO",
             Self::Sky => "程序化天空盒",
             Self::Color => "颜色校验",
@@ -99,12 +95,11 @@ impl ToolPage {
         }
     }
 
-    /// 落盘用的稳定键（改中文标题不影响恢复）。
+    /// 落盘用的稳定键（改中文标题不影响恢复；旧 `"ibl"` 键兼容跳到合并页）。
     fn persist_key(self) -> &'static str {
         match self {
             Self::Pipeline => "pipeline",
             Self::RayTracing => "ray_tracing",
-            Self::Ibl => "ibl",
             Self::Culling => "culling",
             Self::Shadow => "shadow",
             Self::Shading => "shading",
@@ -124,11 +119,10 @@ impl ToolPage {
         Some(match key {
             "pipeline" => Self::Pipeline,
             "ray_tracing" => Self::RayTracing,
-            "ibl" => Self::Ibl,
             "culling" => Self::Culling,
             "shadow" => Self::Shadow,
             "shading" => Self::Shading,
-            "gi" => Self::Gi,
+            "gi" | "ibl" => Self::Gi,
             "ssao" => Self::Ssao,
             "sky" => Self::Sky,
             "color" => Self::Color,
@@ -149,7 +143,6 @@ const GROUPS: &[(&str, &[ToolPage])] = &[
         "渲染功能",
         &[
             ToolPage::RayTracing,
-            ToolPage::Ibl,
             ToolPage::Culling,
             ToolPage::Shadow,
             ToolPage::Shading,
@@ -555,13 +548,6 @@ impl ToolWindowParams<'_, '_> {
                 .show(body);
                 page
             }
-            ToolPage::Ibl => {
-                IblPage {
-                    ibl: &mut self.ibl_settings,
-                }
-                .show(body);
-                page
-            }
             ToolPage::Shadow => {
                 ShadowPage {
                     shadow: &mut self.shadow_settings,
@@ -595,7 +581,9 @@ impl ToolWindowParams<'_, '_> {
             }
             ToolPage::Gi => {
                 GiPage {
+                    ibl: &mut self.ibl_settings,
                     gi: &mut self.gi_settings,
+                    trace: &self.frame_trace,
                 }
                 .show(body);
                 page

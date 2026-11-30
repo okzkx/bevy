@@ -1,18 +1,23 @@
-//! 表面缓存（9.5/9.6）页：总开关、调试视图与形态、法线来源、播种/整理参数，9.6 起再补
-//! 估计开关与全部估计参数（样本档/预热/短滞后/多跳/预算/自发光强度/清单条数）。控件就地写
-//! [`GiSettings`]；`draw_frame` 每帧照资源写 GI UBO / 组装 ④.5 段，改参下一帧生效。
-//! BRP `gi_set` 写同一份，面板手动切与 AI 调参互不冲突——**面板是默认入口**，BRP 是脚本通道。
+//! 环境光照与全局光照（IBL + 表面缓存 SCGI）合并页：
 //!
-//! 勾上总开关时若还没选视图（view=0），自动切到覆盖图（view=1）；勾上估计开关时若还没选视图，
-//! 自动切到辐照度视图（view=10）——否则开了也看不到任何视觉变化。这是面板的便利默认；
-//! BRP 侧保持"view>0 才画"的原样语义。Volume/池规格（Size/Res/级联/容量）只能在关态改，
-//! 面板不提供，走 BRP `gi_set`。
+//! 合成阶段的环境漫反射在「远场天空探针（IBL）」与「表面缓存 SCGI」之间切换（Volume 外 /
+//! 未命中像素由覆盖率 `a` 自动平滑回退 IBL 漫反射），环境高光始终由 IBL 预滤波 cubemap
+//! 提供。因此将两套界面合并为同一面板，顶部提供三档全局光照方案一键切换：
+//!
+//! - **关闭环境光（常量 Ambient）**：`ibl.enabled = false, gi.enabled = false`
+//! - **仅天空探针 IBL（SH-L2 / 16 桶）**：`ibl.enabled = true, gi.enabled = false`
+//! - **表面缓存 GI（SCGI 漫反射 + IBL 高光/兜底）**：`ibl.enabled = true, gi.enabled = true, gi.estimation = true, gi.scgi = true`
+//!
+//! 下方分卡片整理「环境光照底座（IBL）」「表面缓存 GI 核心」「空间与时域滤波」「缓存维护与调试视图」。
+//! 控件就地写 [`IblSettings`] 与 [`GiSettings`]；BRP `ibl_set` / `gi_set` 写同一份资源。
 
-use crate::render::GiSettings;
+use crate::render::{
+    FrameTrace, GiSettings, IblSettings, SegmentId, TraceState, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+};
 
 /// 视图号 → 名称（与 `gi_cell.wgsl` 的 `view_color` 编号一致）。
 const VIEWS: &[(u32, &str)] = &[
-    (0, "关（不画视图）"),
+    (0, "关（正常渲染，不画调试视图）"),
     (1, "覆盖（有 patch 绿 / 无 patch 红 / 出 Volume 蓝）"),
     (2, "级联"),
     (3, "方向桶"),
@@ -27,164 +32,354 @@ const VIEWS: &[(u32, &str)] = &[
     (12, "更新次数（收敛程度）"),
     (13, "rank 分布（0 屏幕播种 / 1 bounce）"),
     (14, "屏幕辐照度（SCGI 求值 × 曝光）"),
-    (15, "覆盖率 a（0 = 不接管 / 1 = 完全接管）"),
+    (15, "覆盖率 a（0 = IBL 兜底 / 1 = SCGI 接管）"),
 ];
 
 /// 形态名（0 覆盖图 / 1 覆盖图+方片 / 2 只方片）。
 const FORMS: &[(u32, &str)] = &[(0, "覆盖图"), (1, "覆盖图 + 方片"), (2, "只方片")];
 
-/// 表面缓存页的一次构建输入（控件就地写资源）。
+/// 顶部三档环境/全局光照方案。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnvGiScheme {
+    /// 关闭 IBL 与 SCGI，回退常量 ambient。
+    ConstantAmbient,
+    /// 仅启用远场天空探针 IBL（漫反射 SH/16 桶 + 高光 cubemap）。
+    IblOnly,
+    /// 启用表面缓存 SCGI 接管漫反射，IBL 负责高光与 Volume 外兜底。
+    SurfaceCacheGi,
+}
+
+/// 环境光与全局光照（IBL + SCGI）合并页的一次构建输入。
 pub(in crate::overlay) struct GiPage<'a> {
+    pub(in crate::overlay) ibl: &'a mut IblSettings,
     pub(in crate::overlay) gi: &'a mut GiSettings,
+    pub(in crate::overlay) trace: &'a FrameTrace,
 }
 
 impl GiPage<'_> {
     pub(in crate::overlay) fn show(self, ui: &mut egui::Ui) {
-        let Self { gi } = self;
-        let was_enabled = gi.enabled;
-        let was_estimating = gi.estimation;
-        ui.checkbox(&mut gi.enabled, "表面缓存 GI（gi_enabled）");
-        if gi.enabled && !was_enabled && gi.view == 0 {
-            gi.view = 1;
-        }
-        ui.checkbox(&mut gi.estimation, "估计辐照度（gi_estimation）");
-        if gi.estimation && !was_estimating && gi.view == 0 {
-            // 开了估计却还在视图 0 = 什么也看不到；自动切到辐照度视图
-            gi.view = 10;
-        }
-        ui.monospace(
-            "BRP: ash_renderer/gi_set / gi_stats / gi_dump / gi_census / gi_estimate_probe",
-        );
-        ui.small("关闭 = 不录任何 dispatch、不画视图，画面与 9.3 逐位一致。");
-        ui.separator();
+        let Self { ibl, gi, trace } = self;
 
-        ui.strong("调试视图");
-        egui::ComboBox::from_id_salt("gi_view")
-            .selected_text(
-                VIEWS
-                    .iter()
-                    .find(|(v, _)| *v == gi.view)
-                    .map_or("未知", |(_, name)| *name),
-            )
-            .width(420.0)
-            .show_ui(ui, |ui| {
-                for &(value, name) in VIEWS {
-                    ui.selectable_value(&mut gi.view, value, name);
+        // —— 1. 顶部：本帧状态条 + 全局光照方案三选一
+        Self::show_status_and_scheme(ui, ibl, gi, trace);
+        ui.add_space(6.0);
+
+        // —— 2. 环境光照底座（IBL）卡片
+        Self::show_ibl_card(ui, ibl, gi);
+        ui.add_space(6.0);
+
+        // —— 3. 表面缓存 GI（SCGI）卡片：核心估计参数 + 空间/时域滤波
+        Self::show_scgi_card(ui, ibl, gi);
+        ui.add_space(6.0);
+
+        // —— 4. 调试可视化与底层维护折叠区（默认收起，避免日常调参被 16 项调试视图淹没）
+        Self::show_debug_and_maintenance(ui, gi);
+    }
+
+    fn current_scheme(ibl: &IblSettings, gi: &GiSettings) -> EnvGiScheme {
+        if !ibl.enabled {
+            EnvGiScheme::ConstantAmbient
+        } else if gi.enabled && gi.scgi {
+            EnvGiScheme::SurfaceCacheGi
+        } else {
+            EnvGiScheme::IblOnly
+        }
+    }
+
+    fn apply_scheme(scheme: EnvGiScheme, ibl: &mut IblSettings, gi: &mut GiSettings) {
+        match scheme {
+            EnvGiScheme::ConstantAmbient => {
+                ibl.enabled = false;
+                gi.enabled = false;
+            }
+            EnvGiScheme::IblOnly => {
+                ibl.enabled = true;
+                gi.enabled = false;
+            }
+            EnvGiScheme::SurfaceCacheGi => {
+                ibl.enabled = true;
+                gi.enabled = true;
+                gi.estimation = true;
+                gi.scgi = true;
+            }
+        }
+    }
+
+    fn show_status_and_scheme(
+        ui: &mut egui::Ui,
+        ibl: &mut IblSettings,
+        gi: &mut GiSettings,
+        trace: &FrameTrace,
+    ) {
+        let ibl_st = trace.status(SegmentId::Ibl);
+        let gi_st = trace.status(SegmentId::Scgi);
+
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("漫反射全局光方案");
+                ui.separator();
+                Self::badge(ui, "② IBL", ibl_st.state, ibl_st.ms);
+                Self::badge(ui, "④.5 SCGI", gi_st.state, gi_st.ms);
+            });
+            ui.add_space(4.0);
+
+            let current = Self::current_scheme(ibl, gi);
+            let mut picked = current;
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    &mut picked,
+                    EnvGiScheme::ConstantAmbient,
+                    "○ 关闭（常量 Ambient）",
+                )
+                .on_hover_text("关闭 IBL 与表面缓存 GI，环境项退回 albedo × ambient_color");
+                ui.selectable_value(
+                    &mut picked,
+                    EnvGiScheme::IblOnly,
+                    "◐ 仅天空探针 IBL（远场）",
+                )
+                .on_hover_text(
+                    "开启天空探针 IBL（SH-L2 / 16 桶漫反射 + 预滤波高光），不跑 ④.5 表面缓存",
+                );
+                ui.selectable_value(
+                    &mut picked,
+                    EnvGiScheme::SurfaceCacheGi,
+                    "● 表面缓存 GI（SCGI + IBL 高光/兜底）",
+                )
+                .on_hover_text(
+                    "开启 ④.5 表面缓存多跳辐照度接管漫反射；IBL 提供高光反射与 Volume 外平滑兜底",
+                );
+            });
+            if picked != current {
+                Self::apply_scheme(picked, ibl, gi);
+            }
+
+            ui.add_space(2.0);
+            ui.small(match Self::current_scheme(ibl, gi) {
+                EnvGiScheme::ConstantAmbient => {
+                    "当前：常量环境光兜底（IBL 与 SCGI 均已关闭；天空关闭时同样回退此档）。"
+                }
+                EnvGiScheme::IblOnly => {
+                    "当前：远场天空探针 IBL 独立提供环境漫反射与高光，④.5 表面缓存整段跳过（0 开销）。"
+                }
+                EnvGiScheme::SurfaceCacheGi => {
+                    "当前：SCGI 接管 Volume 内环境漫反射（含遮挡与多跳间接光），Volume 外与高光由 IBL 提供。"
                 }
             });
-        ui.small("覆盖图直接把 cell/patch 数据铺在可见网格表面；方片按 patch 位置/法线画小方块。");
-        ui.separator();
-
-        ui.strong("形态");
-        ui.horizontal(|ui| {
-            for &(value, name) in FORMS {
-                ui.selectable_value(&mut gi.form, value, name);
-            }
+            ui.monospace("BRP: ash_renderer/ibl_set · ibl_stats | ash_renderer/gi_set · gi_stats");
         });
-        ui.separator();
+    }
 
-        ui.strong("采集法线");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut gi.normal_source, 0, "深度差分平面法线（默认）");
-            ui.selectable_value(&mut gi.normal_source, 1, "G-buffer 着色法线（A/B）");
+    fn show_ibl_card(ui: &mut egui::Ui, ibl: &mut IblSettings, gi: &GiSettings) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut ibl.enabled, "");
+                ui.strong("环境光照底座（IBL · ② 段预滤波 & 探针）");
+                if !ibl.enabled && gi.enabled {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(230, 175, 65),
+                        "⚠ IBL 关闭时合成阶段不会注入 SCGI 漫反射",
+                    );
+                }
+            });
+
+            ui.add_enabled_ui(ibl.enabled, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut ibl.intensity, 0.0..=10.0)
+                        .text("环境光强度倍数（IBL & 天空入射锚点）")
+                        .fixed_decimals(2),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("远场漫反射编码：");
+                    ui.selectable_value(&mut ibl.mode, IBL_MODE_SH_L2, "SH-L2（9 系数球谐，默认）");
+                    ui.selectable_value(
+                        &mut ibl.mode,
+                        IBL_MODE_PROBE16,
+                        "GlobalProbe 16 桶（与 SCGI patch 同格式）",
+                    );
+                });
+                ui.small(
+                    "高光始终采样预滤波 cubemap；开启 SCGI 时，此处的漫反射编码作为 Volume 外与未收敛像素的平滑兜底。",
+                );
+            });
         });
-        ui.small("着色法线带贴图细节，容易把同一平面拆进多个桶（预算 ×16），只作对照。");
-        ui.separator();
+    }
 
-        ui.checkbox(&mut gi.seed, "屏幕播种（关 = 只回收不分配）");
-        ui.separator();
+    fn show_scgi_card(ui: &mut egui::Ui, ibl: &mut IblSettings, gi: &mut GiSettings) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            let was_enabled = gi.enabled;
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut gi.enabled, "");
+                ui.strong("表面缓存全局光照（SCGI · ④.5 段屏幕空间混合多跳）");
+                if gi.enabled && !was_enabled && !ibl.enabled {
+                    // 合成阶段要求 ibl_enabled != 0 才会混合 SCGI，勾上 GI 时顺带确保底座开启
+                    ibl.enabled = true;
+                }
+            });
 
-        ui.strong("估计参数（9.6）");
-        ui.horizontal(|ui| {
-            ui.label("样本档");
-            for tier in [1u32, 2, 4, 8] {
-                ui.selectable_value(&mut gi.samples, tier, format!("{tier}"));
-            }
-            ui.separator();
-            ui.label("预热倍率");
-            for tier in [1u32, 2, 4, 8] {
-                ui.selectable_value(&mut gi.warmup, tier, format!("{tier}"));
-            }
+            ui.add_enabled_ui(gi.enabled, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut gi.estimation, "辐照度估计（光线求交采样）");
+                    ui.checkbox(&mut gi.scgi, "合成阶段注入 SCGI（关 = 退回纯 IBL 对比）");
+                    ui.checkbox(&mut gi.multi_bounce, "多跳反弹（命中点查缓存 + bounce 分配）");
+                });
+                ui.separator();
+
+                ui.strong("光线预算与采样");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("每 patch 样本档：");
+                    for tier in [1u32, 2, 4, 8] {
+                        ui.selectable_value(&mut gi.samples, tier, format!("{tier}"));
+                    }
+                    ui.separator();
+                    ui.label("新 patch 预热倍率：");
+                    for tier in [1u32, 2, 4, 8] {
+                        ui.selectable_value(&mut gi.warmup, tier, format!("{tier}×"));
+                    }
+                });
+
+                let mut budget_wan = gi.budget as f32 / 10_000.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut budget_wan, 0.1..=200.0)
+                            .text("射线预算（万条/帧，超预算自动降档）")
+                            .fixed_decimals(1),
+                    )
+                    .changed()
+                {
+                    gi.budget = (budget_wan * 10_000.0).round().max(1.0) as u32;
+                }
+
+                ui.add(
+                    egui::Slider::new(&mut gi.emissive_intensity, 0.0..=8.0)
+                        .text("自发光间接光强度倍数")
+                        .fixed_decimals(2),
+                );
+                ui.add(
+                    egui::Slider::new(&mut gi.light_samples, 0..=256)
+                        .text("光源侧重要采样清单条数")
+                        .fixed_decimals(0),
+                );
+                ui.add(
+                    egui::Slider::new(&mut gi.short_hysteresis, 0.5..=0.99)
+                        .text("短时滞后权重（越小越跟手）")
+                        .fixed_decimals(2),
+                );
+                ui.separator();
+
+                ui.strong("空间与时域滤波（屏幕空间解析链）");
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut gi.spatial_filter, "切平面空间滤波");
+                    ui.checkbox(&mut gi.temporal_filter, "时域后滤波");
+                    ui.checkbox(&mut gi.upsample_bilinear, "上采样退回纯双线性（A/B）");
+                });
+                ui.add(
+                    egui::Slider::new(&mut gi.spatial_radius, 0.0..=8.0)
+                        .text("空间滤波半径（体素倍数）")
+                        .fixed_decimals(2),
+                );
+                ui.add(
+                    egui::Slider::new(&mut gi.temporal_smoothing, 0.0..=1.0)
+                        .text("时域平滑度")
+                        .fixed_decimals(2),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Slider::new(&mut gi.lookup_samples, 1..=3)
+                            .text("1/4 查表样本数")
+                            .fixed_decimals(0),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut gi.denoise_passes, 0..=4)
+                            .text("3×3 去噪遍数")
+                            .fixed_decimals(0),
+                    );
+                });
+            });
         });
-        ui.checkbox(&mut gi.multi_bounce, "多跳（命中点查缓存 + bounce 分配）");
-        ui.add(
-            egui::Slider::new(&mut gi.short_hysteresis, 0.5..=0.99)
-                .text("短时滞后（越小越跟手）")
-                .fixed_decimals(2),
-        );
-        // 预算按"万条射线"给滑条：直接给条数是 6 位数字，拖不动也不好读
-        let mut budget_wan = gi.budget as f32 / 10_000.0;
-        if ui
-            .add(
-                egui::Slider::new(&mut budget_wan, 0.1..=200.0)
-                    .text("射线预算（万条/帧）")
-                    .fixed_decimals(1),
-            )
-            .changed()
-        {
-            gi.budget = (budget_wan * 10_000.0).round().max(1.0) as u32;
-        }
-        ui.add(
-            egui::Slider::new(&mut gi.emissive_intensity, 0.0..=8.0)
-                .text("自发光强度倍数")
-                .fixed_decimals(2),
-        );
-        ui.add(
-            egui::Slider::new(&mut gi.light_samples, 0..=256)
-                .text("光源侧清单条数")
-                .fixed_decimals(0),
-        );
-        ui.small("样本档会被射线预算自动降档（视图 9 看本帧实际档位与稀释）。");
-        ui.checkbox(&mut gi.spatial_filter, "空间滤波（切平面抖动 taps）");
-        ui.add(
-            egui::Slider::new(&mut gi.spatial_radius, 0.0..=8.0)
-                .text("空间滤波半径（体素倍数）")
-                .fixed_decimals(2),
-        );
-        ui.checkbox(
-            &mut gi.temporal_filter,
-            "时域后滤波（上一帧权重 0.9～0.95）",
-        );
-        ui.add(
-            egui::Slider::new(&mut gi.lookup_samples, 1..=3)
-                .text("1/4 查表样本数")
-                .fixed_decimals(0),
-        );
-        ui.add(
-            egui::Slider::new(&mut gi.denoise_passes, 0..=4)
-                .text("去噪遍数（3×3，步长 1/2/2/3）")
-                .fixed_decimals(0),
-        );
-        ui.checkbox(&mut gi.upsample_bilinear, "上采样退回纯双线性（A/B）");
-        ui.checkbox(
-            &mut gi.scgi,
-            "SCGI 注入（关 = 回 IBL 基线，整条屏幕链不录）",
-        );
-        ui.add(
-            egui::Slider::new(&mut gi.temporal_smoothing, 0.0..=1.0)
-                .text("时域平滑度")
-                .fixed_decimals(2),
-        );
-        ui.add(
-            egui::Slider::new(&mut gi.defrag_waves, 0..=16)
-                .text("每帧整理波数（每波 512 条）")
-                .fixed_decimals(0),
-        );
-        ui.separator();
+    }
 
-        let config = gi.config;
-        ui.strong("Volume / 池规格（只读）");
-        ui.monospace(format!(
-            "Size {:.1} m / Res {} / 级联 {} / 体素 {:.3} m / 池 {}",
-            config.size(),
-            config.res,
-            config.cascades,
-            config.voxel_min,
-            config.capacity,
-        ));
-        ui.small("改规格只能在关态：BRP gi_set {\"enabled\":false, \"size\":…, \"cascades\":…}");
-        ui.separator();
+    fn show_debug_and_maintenance(ui: &mut egui::Ui, gi: &mut GiSettings) {
+        let debug_active = gi.view != 0;
+        let header = if debug_active {
+            format!("调试视图与缓存维护（当前视图 #{} 已启用）", gi.view)
+        } else {
+            "调试视图与缓存维护（日常渲染无需展开）".to_owned()
+        };
+        egui::CollapsingHeader::new(header)
+            .default_open(debug_active)
+            .show(ui, |ui| {
+                ui.strong("调试可视化（view > 0 时接管屏幕输出）");
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("gi_view")
+                        .selected_text(
+                            VIEWS
+                                .iter()
+                                .find(|(v, _)| *v == gi.view)
+                                .map_or("未知", |(_, name)| *name),
+                        )
+                        .width(380.0)
+                        .show_ui(ui, |ui| {
+                            for &(value, name) in VIEWS {
+                                ui.selectable_value(&mut gi.view, value, name);
+                            }
+                        });
+                    if gi.view != 0 && ui.button("返回正常画面").clicked() {
+                        gi.view = 0;
+                    }
+                });
 
+                ui.horizontal(|ui| {
+                    ui.label("调试形态：");
+                    for &(value, name) in FORMS {
+                        ui.selectable_value(&mut gi.form, value, name);
+                    }
+                });
+                ui.separator();
 
+                ui.strong("表面缓存播种与池整理");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("采集法线：");
+                    ui.selectable_value(&mut gi.normal_source, 0, "深度差分平面法线（默认）");
+                    ui.selectable_value(&mut gi.normal_source, 1, "G-buffer 着色法线（A/B）");
+                });
+                ui.checkbox(&mut gi.seed, "屏幕播种（关 = 冻结新分配，只回收）");
+                ui.add(
+                    egui::Slider::new(&mut gi.defrag_waves, 0..=16)
+                        .text("每帧整理波数（每波 512 条）")
+                        .fixed_decimals(0),
+                );
+                ui.separator();
+
+                let config = gi.config;
+                ui.strong("Volume / 池规格（只读）");
+                ui.monospace(format!(
+                    "Size {:.1} m / Res {} / 级联 {} / 体素 {:.3} m / 池 {}",
+                    config.size(),
+                    config.res,
+                    config.cascades,
+                    config.voxel_min,
+                    config.capacity,
+                ));
+                ui.small(
+                    "改规格只能在关态：BRP gi_set {\"enabled\":false, \"size\":…, \"cascades\":…}",
+                );
+            });
+    }
+
+    fn badge(ui: &mut egui::Ui, name: &str, state: TraceState, ms: Option<f32>) {
+        let color = match state {
+            TraceState::Recorded => egui::Color32::from_rgb(95, 205, 120),
+            TraceState::Disabled => egui::Color32::from_rgb(135, 140, 150),
+            TraceState::AutoSkipped => egui::Color32::from_rgb(220, 185, 85),
+            TraceState::NotReady => egui::Color32::from_rgb(130, 175, 220),
+            TraceState::Unknown => egui::Color32::from_rgb(215, 130, 95),
+        };
+        let text = match (state, ms) {
+            (TraceState::Recorded, Some(v)) => {
+                format!("{name}: {} {} ({v:.3} ms)", state.glyph(), state.label())
+            }
+            _ => format!("{name}: {} {}", state.glyph(), state.label()),
+        };
+        ui.colored_label(color, text);
     }
 }
