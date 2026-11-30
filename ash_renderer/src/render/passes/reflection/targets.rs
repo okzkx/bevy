@@ -107,6 +107,8 @@ pub struct ReflectionTargets {
     history_prev: [bevy::math::Mat4; MAX_FRAMES_IN_FLIGHT],
     /// 抖动序列的帧号（每帧 +1，与帧槽无关）。
     history_frame: u32,
+    /// 每个槽上一帧的相机位姿（位置、朝向），用来估计屏幕运动量。
+    prev_pose: [Option<(bevy::math::Vec3, bevy::math::Quat)>; MAX_FRAMES_IN_FLIGHT],
 }
 
 impl ReflectionTargets {
@@ -136,6 +138,7 @@ impl ReflectionTargets {
             history_parity: [0; MAX_FRAMES_IN_FLIGHT],
             history_prev: [bevy::math::Mat4::IDENTITY; MAX_FRAMES_IN_FLIGHT],
             history_frame: 0,
+            prev_pose: [None; MAX_FRAMES_IN_FLIGHT],
         };
         this.storage_layout = REFLECTION_STORAGE_SET_DESC.create(device)?;
         // 历史按「帧槽 × 奇偶」双缓冲：槽数 × 2 套步进目标集。
@@ -287,6 +290,7 @@ impl ReflectionTargets {
         self.history_parity = [0; MAX_FRAMES_IN_FLIGHT];
         self.history_prev = [bevy::math::Mat4::IDENTITY; MAX_FRAMES_IN_FLIGHT];
         self.history_frame = 0;
+        self.prev_pose = [None; MAX_FRAMES_IN_FLIGHT];
         Ok(())
     }
 
@@ -482,6 +486,21 @@ impl ReflectionTargets {
             self.history_prev[slot],
             self.history_frame,
         )
+    }
+
+    /// 该槽上一帧的相机位姿（首帧为 `None`）。
+    #[must_use]
+    pub fn prev_pose(&self, slot: usize) -> Option<(bevy::math::Vec3, bevy::math::Quat)> {
+        self.prev_pose[slot]
+    }
+
+    /// 记下该槽本帧的相机位姿（下一帧算运动量用）。
+    pub fn set_prev_pose(
+        &mut self,
+        slot: usize,
+        pose: Option<(bevy::math::Vec3, bevy::math::Quat)>,
+    ) {
+        self.prev_pose[slot] = pose;
     }
 
     /// 推进该槽的时域状态：奇偶翻转、记下本帧 view_proj。

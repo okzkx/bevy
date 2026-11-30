@@ -249,9 +249,11 @@ pub(crate) fn draw_frame(
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
     // 10.3：反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
+    let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
     let reflection_draw = prepare_reflection(
         &mut **reflection_targets,
         view.view_proj,
+        camera_pose,
         reflection,
         render_mode,
         slot,

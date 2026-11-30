@@ -34,6 +34,7 @@ pub(super) struct ReflectionInput<'w> {
 pub(super) fn prepare_reflection(
     targets: &mut ReflectionTargets,
     view_proj: bevy::math::Mat4,
+    camera: Option<(bevy::math::Vec3, bevy::math::Quat)>,
     input: &ReflectionInput,
     mode: RenderMode,
     slot: usize,
@@ -62,6 +63,19 @@ pub(super) fn prepare_reflection(
     // 时域累积仍能把相邻相位平均掉。
     let jitter_index = frame_no / 2 + 1;
     let jitter = [halton(jitter_index, 2) - 0.5, halton(jitter_index, 3) - 0.5];
+    // 相机运动自适应：转动视角时整幅反射内容都换掉，0.98 的历史权重会让画面
+    // 拖影好几秒（实测 40° 转动后要 ~8 s 才收敛）。按每帧运动量把历史权重指数
+    // 压下去——静止时满权重（抖动照常被平均掉），运动时近乎直取本帧。
+    let motion_deg = match (camera, targets.prev_pose(slot)) {
+        (Some((pos, rot)), Some((prev_pos, prev_rot))) => {
+            rot.angle_between(prev_rot).to_degrees() + pos.distance(prev_pos) * 20.0
+        }
+        _ => f32::INFINITY,
+    };
+    // 相机控制器每帧按轨道重写变换，浮点噪声会让静止画面也测出 ~0.04°/帧；
+    // 低于 0.1°/帧一律视为静止，否则权重被噪声压低、时域平均不够、画面发毛。
+    let motion_eff = (motion_deg - 0.1).max(0.0);
+    let motion_scale = (-(motion_eff / 0.4)).exp();
     let march = SsrFrameDraw::new(
         &input.pipelines,
         frame_set,
@@ -74,6 +88,7 @@ pub(super) fn prepare_reflection(
             &input.settings,
             prev_view_proj,
             jitter,
+            motion_scale,
         ),
         targets.history_images(slot, parity),
     );
@@ -91,6 +106,7 @@ pub(super) fn prepare_reflection(
     );
     // 本帧录完才推进时域状态：历史读源是「上一帧写的」，写目标是另一张。
     targets.advance_history(slot, view_proj);
+    targets.set_prev_pose(slot, camera);
     Some(draw)
 }
 
@@ -101,6 +117,7 @@ fn reflection_push(
     settings: &ReflectionSettings,
     prev_view_proj: bevy::math::Mat4,
     jitter: [f32; 2],
+    motion_scale: f32,
 ) -> [u8; PUSH_BYTES] {
     let mut out = [0u8; PUSH_BYTES];
     let words: [u32; 6] = [
@@ -134,7 +151,7 @@ fn reflection_push(
     }
     // 120..124：历史权重；0 = 时域关闭（shader 直取本帧）。
     let weight = if settings.temporal {
-        settings.temporal_weight.clamp(0.0, 0.995)
+        (settings.temporal_weight.clamp(0.0, 0.995) * motion_scale.clamp(0.0, 1.0)).min(0.995)
     } else {
         0.0
     };
