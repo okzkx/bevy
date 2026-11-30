@@ -18,7 +18,7 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::reflection::targets::REFLECTION_STORAGE_SET_DESC;
+use crate::render::passes::reflection::targets::{MARCH_SET_DESC, RESOLVE_SET_DESC};
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;
 
@@ -34,7 +34,7 @@ const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 /// 124..128 = u32 填充。
 pub const SSR_PUSH_BYTES: usize = 128;
 
-/// 半分辨率世界空间步进：读 G-buffer 与 HDR 拷贝，写半分辨率反射图。
+/// 半分辨率世界空间步进：读 G-buffer 与 HDR 拷贝，写「原始反射图 + 命中面键」。
 pub(crate) static SSR_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ssr",
     shader: &shader_abi::SSR,
@@ -42,7 +42,25 @@ pub(crate) static SSR_PIPELINE: PipelineDesc = PipelineDesc {
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
-        &REFLECTION_STORAGE_SET_DESC,
+        &MARCH_SET_DESC,
+    ],
+    push: Some(PushRange {
+        stages: COMPUTE,
+        size: SSR_PUSH_BYTES as u32,
+    }),
+    color_formats: &[],
+    depth_format: None,
+};
+
+/// 半分辨率解析：邻域夹取 + 时域累积，写最终反射图/历史（合成 pass 采样它）。
+pub(crate) static SSR_RESOLVE_PIPELINE: PipelineDesc = PipelineDesc {
+    label: "ssr_resolve",
+    shader: &shader_abi::SSR_RESOLVE,
+    entries: &[c"cs_main"],
+    sets: &[
+        &FRAME_UNIFORM_SET_DESC,
+        &GBUFFER_SAMPLED_SET_DESC,
+        &RESOLVE_SET_DESC,
     ],
     push: Some(PushRange {
         stages: COMPUTE,
@@ -56,6 +74,7 @@ pub(crate) static SSR_PIPELINE: PipelineDesc = PipelineDesc {
 #[derive(Resource)]
 pub struct SsrPipelines {
     march: ComputePipeline,
+    resolve: ComputePipeline,
 }
 
 impl SsrPipelines {
@@ -64,6 +83,7 @@ impl SsrPipelines {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         Ok(Self {
             march: ComputePipeline::new(ctx, &SSR_PIPELINE, layouts)?,
+            resolve: ComputePipeline::new(ctx, &SSR_RESOLVE_PIPELINE, layouts)?,
         })
     }
 
@@ -72,18 +92,28 @@ impl SsrPipelines {
     pub fn march(&self) -> ComputeHandles {
         self.march.handles()
     }
+
+    /// 解析 compute 的录制句柄。
+    #[must_use]
+    pub fn resolve(&self) -> ComputeHandles {
+        self.resolve.handles()
+    }
 }
 
 /// 一帧的步进录制束：dispatch 句柄、三个描述符集与一段 push。
 pub struct SsrFrameDraw {
     march: ComputeHandles,
+    resolve: ComputeHandles,
     frame_set: DescSet,
     gbuffer_set: DescSet,
-    storage_set: DescSet,
+    march_set: DescSet,
+    resolve_set: DescSet,
     half: vk::Extent2D,
     push: [u8; SSR_PUSH_BYTES],
     /// 历史图句柄 `[读颜色, 读视距, 写颜色, 写视距]`；录制前用它们排跨帧内存序。
     history: [vk::Image; 4],
+    /// 本帧工作图 `[原始反射图, 命中面键]`：步进写、解析读，之间要一次写→读屏障。
+    work: [vk::Image; 2],
 }
 
 impl SsrFrameDraw {
@@ -91,19 +121,24 @@ impl SsrFrameDraw {
         pipelines: &SsrPipelines,
         frame_set: DescSet,
         gbuffer_set: DescSet,
-        storage_set: DescSet,
+        march_set: DescSet,
+        resolve_set: DescSet,
         half: vk::Extent2D,
         push: [u8; SSR_PUSH_BYTES],
         history: [vk::Image; 4],
+        work: [vk::Image; 2],
     ) -> Self {
         Self {
             march: pipelines.march(),
+            resolve: pipelines.resolve(),
             frame_set,
             gbuffer_set,
-            storage_set,
+            march_set,
+            resolve_set,
             half,
             push,
             history,
+            work,
         }
     }
 
@@ -141,6 +176,79 @@ impl SsrFrameDraw {
         unsafe {
             device.cmd_pipeline_barrier(
                 cb,
+                // 历史颜色图上一帧被「合成片段着色器」采样过，源阶段要连片元一起等。
+                vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &barriers,
+            );
+        }
+        // 工作图 WAR：上一帧解析读过这两张，本帧步进要覆写。
+        self.barrier_compute(
+            device,
+            cb,
+            vk::AccessFlags::SHADER_READ,
+            vk::AccessFlags::SHADER_WRITE,
+        );
+        self.march.record_grid(
+            device,
+            cb,
+            &[self.frame_set, self.gbuffer_set, self.march_set],
+            &self.push,
+            groups_of(self.half),
+            Handoff::ComputeReadWrite,
+        );
+        // 步进写完 → 解析读：一次 COMPUTE→COMPUTE 的写后读屏障。
+        self.barrier_compute(
+            device,
+            cb,
+            vk::AccessFlags::SHADER_WRITE,
+            vk::AccessFlags::SHADER_READ,
+        );
+        self.resolve.record_grid(
+            device,
+            cb,
+            &[self.frame_set, self.gbuffer_set, self.resolve_set],
+            &self.push,
+            groups_of(self.half),
+            Handoff::ComputeFragmentRead,
+        );
+    }
+
+    /// 两张工作图之间的 COMPUTE→COMPUTE 内存屏障。
+    fn barrier_compute(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        src: vk::AccessFlags,
+        dst: vk::AccessFlags,
+    ) {
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let barriers: Vec<vk::ImageMemoryBarrier> = self
+            .work
+            .iter()
+            .map(|image| {
+                vk::ImageMemoryBarrier::default()
+                    .old_layout(vk::ImageLayout::GENERAL)
+                    .new_layout(vk::ImageLayout::GENERAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(*image)
+                    .subresource_range(range)
+                    .src_access_mask(src)
+                    .dst_access_mask(dst)
+            })
+            .collect();
+        unsafe {
+            device.cmd_pipeline_barrier(
+                cb,
                 vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::DependencyFlags::empty(),
@@ -149,14 +257,6 @@ impl SsrFrameDraw {
                 &barriers,
             );
         }
-        self.march.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.storage_set],
-            &self.push,
-            groups_of(self.half),
-            Handoff::ComputeFragmentRead,
-        );
     }
 }
 

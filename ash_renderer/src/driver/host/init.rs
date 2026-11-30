@@ -205,7 +205,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             scgi_targets.sample_layout(),
             ssao_targets.storage_layout(),
             ssao_targets.sample_layout(),
-            reflection_targets.storage_layout(),
+            reflection_targets.march_layout(),
+            reflection_targets.resolve_layout(),
             reflection_targets.sample_layout(),
         ];
         // 光线求交集布局只在 光线求交支持时存在（光线求交关没有可登记的句柄）

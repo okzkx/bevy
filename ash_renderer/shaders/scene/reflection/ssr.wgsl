@@ -11,9 +11,11 @@
 //   地面），「差值落在容差内」的旧判据会把从物体旁边擦过的射线也判成命中，表现为物体
 //   外圈一圈假反射；变号本身就能把这类跳变排除掉。
 // - 天空（reverse-Z 深度 <= 1e-6）与屏幕外的步直接跳过；起点沿法线抬 2 cm 防自相交。
-// - 输出半分辨率 RGBA16F：rgb = 命中色（从 HDR 拷贝里取，已含曝光），a = 权重 w：
-//   `w = gate_roughness · gate_distance · edge_fade · intensity`，clamp 到 0..1。
-//   w = 0 表示「这次不接管」，合成 pass 靠它做加 0 的 IEEE 恒等。
+// - 输出两张半分辨率中间图（本 pass 不做时域；时域与邻域夹取在 ssr_resolve.wgsl）：
+//   b0 = 原始反射结果 RGBA16F：rgb = 命中色（从 HDR 拷贝里取，已含曝光），a = 权重 w：
+//   `w = gate_roughness · gate_distance · edge_fade · intensity`，clamp 到 0..1；
+//   b1 = 命中面视距键 R32F：像素中心、零相位步进得到的命中面视距 `clip.w`。
+//   w = 0 表示「这次不接管」，解析 pass 靠它做质量加权。
 // - 粗糙度门控：`perceptualRoughness > roughness_cutoff` 的像素直接写 0，反射交给 IBL。
 // - 时域：本帧结果与「上一帧同奇偶历史」按本像素看见的表面点重投影后混合（质量加权），
 //   抖动用 Halton(2,3) 在本像素内偏移。历史视距存两通道：r = 表面点视距（相机/遮挡），
@@ -31,11 +33,8 @@
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
 @group(1) @binding(4) var gbuf_sampler: sampler;
 @group(1) @binding(5) var matparam_tex: texture_2d<f32>;
-@group(2) @binding(0) var reflection: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(1) var hist_color_tex: texture_2d<f32>;
-@group(2) @binding(2) var hist_depth_tex: texture_2d<f32>;
-@group(2) @binding(3) var hist_color_out: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(4) var hist_depth_out: texture_storage_2d<rg32float, write>;
+@group(2) @binding(0) var raw_out: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(1) var key_out: texture_storage_2d<r32float, write>;
 
 // push（128 B）布局与 `ssr_pass.rs::SSR_PUSH_BYTES` / `reflection.rs::reflection_push` 一一对应：
 // 0..24 尺寸与步数、24..44 五个 f32 参数、48..112 上一帧 view_proj、112..120 抖动、
@@ -272,28 +271,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let pix = vec2i(clamp(uv * full, vec2f(0.0), full - vec2f(1.0)));
     let depth = textureLoad(depth_tex, pix, 0).r;
 
-    // 时域锚点必须**不含抖动**：抖动会把「本像素看见的地板点」沿视线推出去几米（掠射角下
-    // 一像素就是好几米），用抖动后的点算视距，前后两帧对不上，历史每帧都被判无效 ——
-    // 表现为时域完全不起作用、边界维持硬梳齿。这里用像素中心重算一份稳定的锚点。
-    let uv_c = (vec2f(gid.xy) + vec2f(0.5)) / half_f;
-    let pix_c = vec2i(clamp(uv_c * full, vec2f(0.0), full - vec2f(1.0)));
-    let depth_c = textureLoad(depth_tex, pix_c, 0).r;
-    var surf_c = vec3f(0.0);
-    var prim_w = 0.0;
-    if (depth_c > 1e-6) {
-        surf_c = world_from_depth(uv_c, depth_c);
-        prim_w = clip_w(vec4f(surf_c, 1.0));
-    }
-
-    // 历史钥匙（命中面视距）必须**与抖动相位无关**：抖动在 t 与 uv 上都会改变离散步进
-    // 落在哪个面上，若直接用抖动后的命中做钥匙，静止画面也会隔帧判失效，表现为整帧翻面
-    // （实测约 5 万像素级、相位交替）。这里用像素中心 + 零相位单独步进一次，钥匙逐帧位
-    // 逐位相同；它只在时域开启时才需要。
-    var key_hit_w = 0.0;
-    if (push.temporal_weight > 0.0 && depth_c > 1e-6) {
-        key_hit_w = trace_ssr(uv_c, pix_c, 0.0).surface_w;
-    }
-
     var color = vec3f(0.0);
     var w = 0.0;
     if (depth > 1e-6) {
@@ -301,49 +278,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         color = res.color;
         w = res.weight;
     }
-
-    // 时域累积（质量加权平均，不是逐帧 mix）：
-    //   m  = tw*m_历史 + (1-tw)*w_本帧        —— 有效样本质量，天然等于「该 texel 的命中率」
-    //   c  = (tw*m_历史*c_历史 + (1-tw)*w_本帧*c_本帧) / m
-    // 用逐帧 mix 时，未命中的帧会把颜色按 (1-tw) 拉向 0，边界 texel 永远在 0 与有色之间跳；
-    // 质量加权平均则在命中稀疏处把 m 收敛成小数，边界由 m 平滑过渡，不再出现梳齿。
-    // 锚点是「本像素看见的表面点」（屏幕位置对齐），历史里存该表面点的视距做有效性判据。
-    if (push.temporal_weight > 0.0 && prim_w > 0.0) {
-        let pc = push.prev_view_proj * vec4f(surf_c, 1.0);
-        if (pc.w > 1e-4) {
-            let puv = vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
-            if (inside(puv)) {
-                let hs = vec2f(textureDimensions(hist_color_tex));
-                let hp = vec2i(clamp(puv * hs, vec2f(0.0), hs - vec2f(1.0)));
-                // 历史视距两通道：r = 本像素看见的表面点（地板）视距，g = 命中反射面视距。
-                // 前者挡相机/遮挡变化，后者挡**场景物体移动**——相机不动、球被搬走时
-                // 地板点视距不变，但命中面从球面换成远处地面，g 校验失败即失效。
-                let hd = textureLoad(hist_depth_tex, hp, 0);
-                if (hd.x > 0.0 && abs(hd.x - prim_w) <= max(0.02, prim_w * 0.01)) {
-                    let hc = textureLoad(hist_color_tex, hp, 0);
-                    // 命中面一致性：静止时同一反射点视距逐帧不变；物体一动，差值是米级。
-                    // near..far 之间软衰减，far 之外硬失效，静止画面不受影响。
-                    let d_hit = abs(hd.y - key_hit_w);
-                    let near = max(0.25, key_hit_w * 0.03);
-                    let far = max(1.0, key_hit_w * 0.15);
-                    var sim = 1.0 - smoothstep(near, far, d_hit);
-                    if (key_hit_w <= 0.0 && hd.y > 0.0) {
-                        // 本帧该像素已不落在任何反射物体上，历史命中作废。
-                        sim = 0.0;
-                    }
-                    let tw = clamp(push.temporal_weight, 0.0, 0.995) * sim;
-                    let m = tw * hc.a + (1.0 - tw) * w;
-                    let csum = tw * hc.rgb * hc.a + (1.0 - tw) * color * w;
-                    color = csum / max(m, 1e-6);
-                    w = m;
-                }
-            }
-        }
-    }
-
     let out_pix = vec2i(gid.xy);
-    textureStore(reflection, out_pix, vec4f(color, w));
-    // 新历史：颜色是累积均值，a 是累积质量，视距是「本像素看见的表面」的视距。
-    textureStore(hist_color_out, out_pix, vec4f(color, w));
-    textureStore(hist_depth_out, out_pix, vec4f(prim_w, key_hit_w, 0.0, 0.0));
+    textureStore(raw_out, out_pix, vec4f(color, w));
+
+    // 命中面视距键必须**与抖动相位无关**：抖动在 t 与 uv 上都会改变离散步进落在哪个
+    // 面上，若直接用抖动后的命中做键，静止画面也会隔帧判失效，表现为整帧翻面（实测约
+    // 5 万像素级、相位交替）。这里用像素中心 + 零相位单独步进一次，键逐帧逐位相同；
+    // 它只在时域开启时才需要。
+    let uv_c = (vec2f(gid.xy) + vec2f(0.5)) / half_f;
+    let pix_c = vec2i(clamp(uv_c * full, vec2f(0.0), full - vec2f(1.0)));
+    let depth_c = textureLoad(depth_tex, pix_c, 0).r;
+    var key_hit_w = 0.0;
+    if (push.temporal_weight > 0.0 && depth_c > 1e-6) {
+        key_hit_w = trace_ssr(uv_c, pix_c, 0.0).surface_w;
+    }
+    textureStore(key_out, out_pix, vec4f(key_hit_w, 0.0, 0.0, 0.0));
 }

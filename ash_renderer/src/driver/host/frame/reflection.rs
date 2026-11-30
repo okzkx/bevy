@@ -80,7 +80,8 @@ pub(super) fn prepare_reflection(
         &input.pipelines,
         frame_set,
         gbuffer_set,
-        targets.storage_set(slot, parity),
+        targets.march_set(slot),
+        targets.resolve_set(slot, parity),
         half,
         reflection_push(
             extent,
@@ -91,6 +92,7 @@ pub(super) fn prepare_reflection(
             motion_scale,
         ),
         targets.history_images(slot, parity),
+        targets.march_images(slot),
     );
     let draw = ReflectionFrameDraw::new(
         march,
@@ -102,7 +104,7 @@ pub(super) fn prepare_reflection(
         input.copy.rec(),
         input.composite.rec(),
         gbuffer_set,
-        [frame_set, gbuffer_set, ibl_set, targets.sample_set(slot)],
+        [frame_set, gbuffer_set, ibl_set, targets.sample_set(slot, parity)],
     );
     // 本帧录完才推进时域状态：历史读源是「上一帧写的」，写目标是另一张。
     targets.advance_history(slot, view_proj);
