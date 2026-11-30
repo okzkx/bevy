@@ -31,7 +31,7 @@ pub mod targets;
 /// 屏幕空间反射设置（BRP `ssr_set` 与 overlay 面板共用同一份）。
 #[derive(Resource)]
 pub struct ReflectionSettings {
-    /// 总开关。默认关：关档时画面与没接 SSR 逐字节一致（不拷贝、不步进、不合成）。
+    /// 总开关。默认开（默认画质档位）；关档时画面与没接 SSR 逐字节一致（不拷贝、不步进、不合成）。
     pub enabled: bool,
     /// 步进次数上限。首版线性步进（主计划 §5 D4）：`ssr_ms` 超 1.5 ms 预算再评估 Hi-Z。
     pub steps: u32,
@@ -59,7 +59,7 @@ pub struct ReflectionSettings {
 impl Default for ReflectionSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             steps: 96,
             max_distance_m: 24.0,
             thickness_m: 0.35,

@@ -369,12 +369,14 @@ fn run_egui_pass(
     *gate.last_size = size;
     frame.pixels_per_point = ppp;
     frame.screen_points = screen_points;
-    // pass 自计时：两层合计；跳过帧为 0（监控读数如实反映节拍）
-    ui.timing.last_ms = if *gate.pass_ever_ran && (panel_due || gizmo_due) {
+    // pass 自计时：两层合计；跳过帧为 0（监控读数如实反映节拍）。
+    // record 只在真的跑了 pass 时进分位样本，避免 0 把 p50 拉成假 0。
+    let pass_ms = if *gate.pass_ever_ran && (panel_due || gizmo_due) {
         pass_clock.elapsed().as_secs_f32() * 1000.0
     } else {
         0.0
     };
+    ui.timing.record(pass_ms);
     if !frame.panel.shapes.is_empty() || !frame.gizmo.shapes.is_empty() {
         gate.first_shapes_logged.log(|| {
             info!(

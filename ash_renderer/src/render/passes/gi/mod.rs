@@ -56,7 +56,7 @@ pub const UPDATE_MAX: u32 = 32;
 /// 表面缓存设置（宿主真源；BRP `gi_set` 写）。
 #[derive(Clone, Copy, bevy::prelude::Resource)]
 pub struct GiSettings {
-    /// 总开关：关 = 不录 dispatch、不建视图（画面与 9.3 逐位一致）。
+    /// 总开关：默认开（默认画质档位）；关 = 不录 dispatch、不建视图（画面与 9.3 逐位一致）。
     pub enabled: bool,
     /// 调试视图号：0 = 关；1 覆盖 / 2 级联 / 3 桶 / 4 rank / 5 心跳 / 6 池水位 /
     /// 7 位置偏离 / 8 cell 归属。
@@ -110,13 +110,13 @@ pub struct GiSettings {
 impl Default for GiSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             view: 0,
             form: 0,
             normal_source: 0,
             seed: true,
             defrag_waves: 2,
-            estimation: false,
+            estimation: true,
             samples: 2,
             warmup: 4,
             short_hysteresis: 0.85,
@@ -125,16 +125,16 @@ impl Default for GiSettings {
             emissive_intensity: 1.0,
             light_samples: 128,
             // 9.7 的开关默认关：与 `ibl_enabled` / `estimation` 同纪律，A/B 时由 BRP 或面板开
-            spatial_filter: false,
+            spatial_filter: true,
             // 场景验收调档（2026-11-24）：1.5 体素 + 1 遍去噪在大面积平面上仍看得出块状，
             // 3.0 + 2 遍基本抹平且不糊掉几何（见 9.7.7 施工记录 §滤波调档）
             spatial_radius: 3.0,
-            temporal_filter: false,
+            temporal_filter: true,
             temporal_smoothing: 0.5,
             lookup_samples: 3,
             denoise_passes: 2,
             upsample_bilinear: false,
-            scgi: false,
+            scgi: true,
             config: SurfaceCacheConfig::default(),
         }
     }

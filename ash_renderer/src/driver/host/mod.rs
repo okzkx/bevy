@@ -26,10 +26,9 @@ use bevy::{
 
 use crate::render::{
     BloomSettings, ColorScopeReader, ColorScopeSettings, Context, CullDiagnostics, CullSettings,
-    ExposureSettings,
-    FrameSyncSettings, IblSettings, IndirectStats, LodDiagnostics, LodSettings,
-    OcclusionDiagnostics, OcclusionSettings, PerfLedger, RenderMode, ShadowSettings, SkySettings,
-    SmaaSettings,
+    ExposureSettings, FrameSyncSettings, FrameTrace, IblSettings, IndirectStats, LodDiagnostics,
+    LodSettings, OcclusionDiagnostics, OcclusionSettings, PerfLedger, RenderMode, ShadowSettings,
+    SkySettings, SmaaSettings,
 };
 use crate::scene::DrawListVerify;
 use ash_macros::system;
@@ -83,6 +82,8 @@ impl Plugin for AshHostPlugin {
             // 环境光照设置（默认关）：BRP ibl_set 写
             .init_resource::<IblSettings>()
             .init_resource::<PerfLedger>()
+            // 管线逐段追踪：draw_frame 每帧覆盖写，overlay 管线总览只读；不参与控制
+            .init_resource::<FrameTrace>()
             // DrawList 组装对照账面（BRP 开关对照模式）
             .init_resource::<DrawListVerify>()
             // 着色模式：初值 = env ASH_RENDER_MODE；overlay 缺席时帧循环与 BRP 照常读写

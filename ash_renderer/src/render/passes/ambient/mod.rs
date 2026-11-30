@@ -17,7 +17,7 @@ pub mod ssao_targets;
 /// SSAO 设置（BRP `ssao_set` 与 overlay 面板共用同一份）。
 #[derive(Resource)]
 pub struct SsaoSettings {
-    /// 总开关。默认关：关档时画面与没接 SSAO 逐字节一致。
+    /// 总开关。默认开（默认画质档位）；关档时画面与没接 SSAO 逐字节一致。
     pub enabled: bool,
     /// 采样半球半径（米）。采样在世界空间做，所以是场景尺度而非屏幕像素。
     pub radius_m: f32,
@@ -45,7 +45,7 @@ pub struct SsaoSettings {
 impl Default for SsaoSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             radius_m: 0.5,
             bias: 0.02,
             intensity: 1.0,

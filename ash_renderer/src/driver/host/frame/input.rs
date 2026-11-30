@@ -6,9 +6,9 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use crate::{
     render::{
-        BindlessTextureTable, Context, FramePool, FrameUniformTable, GpuTimer, PerfLedger,
-        RayScene, RayTracingPipelines, RayTracingSettings, RayTracingTargets, ReflectionTargets,
-        SsaoTargets, Swapchain, Uploader,
+        BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GpuTimer,
+        PerfLedger, RayScene, RayTracingPipelines, RayTracingSettings, RayTracingTargets,
+        ReflectionTargets, SsaoTargets, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
@@ -34,6 +34,8 @@ use super::transparent::TransparentInput;
 pub(crate) struct FrameInput<'w, 's> {
     pub(super) gpu: FrameGpuInput<'w, 's>,
     pub(super) timing: FrameTimingInput<'w>,
+    /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
+    pub(super) frame_trace: ResMut<'w, FrameTrace>,
     pub(super) scene: SceneInput<'w, 's>,
     pub(super) frustum_cull: FrustumCullInput<'w>,
     pub(super) indirect: IndirectInput<'w>,

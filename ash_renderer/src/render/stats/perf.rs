@@ -197,6 +197,12 @@ impl PerfLedger {
         self.samples.iter().copied().collect()
     }
 
+    /// 最近一帧样本；空账返回 `None`。
+    #[must_use]
+    pub fn latest(&self) -> Option<&FrameSample> {
+        self.samples.back()
+    }
+
     /// 某字段的分位数（最近秩：排序后取第 ceil(p×n) 个）；无样本返回 None。
     pub fn percentile(&self, p: f32, field: impl Fn(&FrameSample) -> f32) -> Option<f32> {
         self.percentiles(&[p], field).pop().flatten()

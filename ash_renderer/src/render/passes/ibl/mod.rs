@@ -39,7 +39,7 @@ pub const IBL_MODE_PROBE16: u32 = 1;
 #[derive(bevy::prelude::Resource)]
 pub struct IblSettings {
     /// IBL 开关：关 = 不录捕获链、合成/透明回 `albedo · ambient_color`（逐位一致）。
-    /// 段内默认关（BRP 开），避免 9.2 一落地就改变所有场景的环境基线。
+    /// 默认开（默认画质档位）；关闭后仍保持 9.2 落地前的环境基线。
     pub enabled: bool,
     /// IBL 强度倍数（漫反射与高光同乘）。
     pub intensity: f32,
@@ -49,9 +49,9 @@ pub struct IblSettings {
 
 impl Default for IblSettings {
     fn default() -> Self {
-        // 默认关：段内用 BRP 打开做 A/B；9.8 验收后再拍板是否默认开。
+        // 默认开：默认画质档位（2026-11-30 用户拍板）；A/B 仍可关回环境基线。
         Self {
-            enabled: false,
+            enabled: true,
             intensity: 1.0,
             mode: IBL_MODE_SH_L2,
         }
