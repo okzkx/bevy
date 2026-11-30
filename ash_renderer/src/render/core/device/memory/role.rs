@@ -33,6 +33,9 @@ pub enum BufferRole {
     DeviceStorage,
     /// indirect 绘制命令环：compute 每帧全量重写，`cmd_draw_indexed_indirect` 读，宿主不碰。
     IndirectCommands,
+    /// shadow 命令压缩计数：compute 每帧原子累加，`cmd_draw_indexed_indirect_count` 当
+    /// count buffer 读，另作每帧拷贝到回读镜像的源；容量固定 8×u32。
+    ShadowCounts,
     /// 光线求交变体网格池：在 [`Self::DevicePool`] 基础上加 storage 读（命中重建）与 AS 构建输入
     /// 位（VUID-03673）+ BDA。只在 光线求交开启时创建（`SHADER_DEVICE_ADDRESS` 在 BDA 未启用时非法）。
     RayTracingPool,
@@ -86,6 +89,12 @@ impl BufferRole {
             ),
             Self::IndirectCommands => (
                 U::STORAGE_BUFFER | U::INDIRECT_BUFFER | U::TRANSFER_SRC,
+                M::DEVICE_LOCAL,
+                M::empty(),
+            ),
+            Self::ShadowCounts => (
+                // 同时作 storage（原子累加）、indirect count buffer（draw 读）、拷贝源与清零目标
+                U::STORAGE_BUFFER | U::INDIRECT_BUFFER | U::TRANSFER_DST | U::TRANSFER_SRC,
                 M::DEVICE_LOCAL,
                 M::empty(),
             ),

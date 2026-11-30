@@ -205,7 +205,9 @@ pub use passes::shadow::cascades::{
 };
 pub use passes::shadow::shadow_build::ShadowBuildPass;
 pub use passes::shadow::shadow_frame::{ShadowFrameDraw, ShadowPasses};
-pub use passes::shadow::shadow_map::{ShadowPipeline, ShadowTargets, ShadowWriteDraw};
+pub use passes::shadow::shadow_map::{
+    ShadowPipeline, ShadowTargets, ShadowWriteDraw, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET,
+};
 pub use passes::sky::SkySettings;
 pub use passes::transparent::{
     TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets,

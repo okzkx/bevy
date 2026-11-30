@@ -135,6 +135,8 @@ pub struct Context {
     ray_tracing_support: RayTracingSupport,
     /// 加速结构属性（scratch 对齐、实例/图元上界）：光线求交支持时查一次。
     ray_tracing_properties: Option<vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>>,
+    /// `draw_indirect_count` 是否支持并已启用：决定 shadow 命令环压缩后能否用 GPU 计数绘制。
+    draw_indirect_count_supported: bool,
 }
 
 impl Context {
@@ -355,7 +357,10 @@ impl Context {
         let multi_draw_indirect_supported = features2.features.multi_draw_indirect != 0;
         let draw_indirect_first_instance_supported =
             features2.features.draw_indirect_first_instance != 0;
+        // shadow 命令压缩：draw 条数由 GPU 原子计数决定，命令本身仍走 indirect buffer。
+        // 位在 Vulkan12Features（VK_KHR_draw_indirect_count 提升），不在 base features。
         let sampler_anisotropy_supported = features2.features.sampler_anisotropy != 0;
+        let draw_indirect_count_supported = vk12_query.draw_indirect_count != 0;
         // 要用的 feature 不支持就报错退出，不建缺能力的设备
         if vk12_query.timeline_semaphore == 0 || vk13_query.dynamic_rendering == 0 {
             return Err(VulkanError::Init(format!(
@@ -529,6 +534,8 @@ impl Context {
             .shader_sampled_image_array_non_uniform_indexing(true)
             .descriptor_binding_sampled_image_update_after_bind(true)
             .descriptor_binding_partially_bound(true)
+            // shadow 命令压缩的 GPU 计数绘制；不支持时保持关、由全量命令回退承接
+            .draw_indirect_count(draw_indirect_count_supported)
             // 光线求交开则 BDA 必须开（AS 构建全走 device address）；光线求交关则与 9.3 同路径
             .buffer_device_address(ray_tracing_enabled);
         let mut vulkan13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
@@ -644,7 +651,7 @@ impl Context {
         // Safety：physical_device 来自枚举结果，instance 仍存活
         let memory_contract = unsafe { MemoryContract::new(&instance, physical_device) };
         info!(
-            "Vulkan 进程级上下文就绪: API v{}.{}.{}  设备 {dev_name} ({:?})  图形队列族 {queue_family_index}（GRAPHICS+COMPUTE+PRESENT 同族）  transfer: 族 {transfer_queue_family_index}（{transfer_note}）  features[支持→已启用]: timelineSemaphore {}→on  dynamicRendering {}→on  descriptorIndexing+4 位 {}→on  multiDrawIndirect {}→on  maxDrawIndirectCount {}  swapchain_mutable_format on  synchronization2 off（屏障走传统形状）  验证层 {}",
+            "Vulkan 进程级上下文就绪: API v{}.{}.{}  设备 {dev_name} ({:?})  图形队列族 {queue_family_index}（GRAPHICS+COMPUTE+PRESENT 同族）  transfer: 族 {transfer_queue_family_index}（{transfer_note}）  features[支持→已启用]: timelineSemaphore {}→on  dynamicRendering {}→on  descriptorIndexing+4 位 {}→on  multiDrawIndirect {}→on  maxDrawIndirectCount {}  drawIndirectCount {}→{}  swapchain_mutable_format on  synchronization2 off（屏障走传统形状）  验证层 {}",
             vk::api_version_major(dev_props.api_version),
             vk::api_version_minor(dev_props.api_version),
             vk::api_version_patch(dev_props.api_version),
@@ -654,6 +661,8 @@ impl Context {
             vk12_query.descriptor_indexing != 0,
             multi_draw_indirect_supported,
             dev_props.limits.max_draw_indirect_count,
+            draw_indirect_count_supported,
+            if draw_indirect_count_supported { "on" } else { "off（shadow 走全量命令回退）" },
             if validation { "on" } else { "未找到" },
         );
         info!(
@@ -679,6 +688,7 @@ impl Context {
             max_sampler_anisotropy,
             ray_tracing_support,
             ray_tracing_properties,
+            draw_indirect_count_supported,
             debug_device,
         };
         guard.committed = true;
@@ -689,6 +699,12 @@ impl Context {
     #[must_use]
     pub fn memory_contract(&self) -> &MemoryContract {
         &self.memory_contract
+    }
+
+    /// `draw_indirect_count` 是否已启用：shadow 命令压缩据此选 GPU 计数绘制或全量回退。
+    #[must_use]
+    pub fn draw_indirect_count_supported(&self) -> bool {
+        self.draw_indirect_count_supported
     }
 
     /// 给 Vulkan 对象挂调试名（best-effort：失败只影响报错可读性，不致命）。
