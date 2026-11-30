@@ -32,6 +32,8 @@ pub const SHADOW_CASCADES: usize = 4;
 pub const SHADOW_UBO_SIZE: u32 = 736;
 /// shadow map 边长（D32_SFLOAT，正方形）。
 pub const SHADOW_MAP_SIZE: u32 = 2048;
+/// 远级联（级联 3）map 边长：近级联保持全尺寸，末级降到一半省 texel 填充。
+pub const SHADOW_FAR_MAP_SIZE: u32 = 1024;
 /// 级联覆盖近端（米；主相机 near 以内不进 shadow 覆盖面）。
 const SHADOW_NEAR_DISTANCE: f32 = 0.5;
 /// 级联覆盖远端下限（米）：场景很小或无场景时也保证这么远有阴影。
@@ -159,7 +161,12 @@ pub fn cascade_matrices(input: &ShadowCascadeInput) -> ShadowCascades {
             .map(|p| p.distance(center))
             .fold(0.0_f32, f32::max);
         let radius = ((radius * 16.0).ceil() / 16.0).max(0.0625);
-        let texel = 2.0 * radius / SHADOW_MAP_SIZE as f32;
+        let map_size = if c == SHADOW_CASCADES - 1 {
+            SHADOW_FAR_MAP_SIZE
+        } else {
+            SHADOW_MAP_SIZE
+        };
+        let texel = 2.0 * radius / map_size as f32;
         // 盒中心取整到 texel 网格（世界原点锚定）
         let cx = (axis_x.dot(center) / texel).round() * texel;
         let cy = (axis_y.dot(center) / texel).round() * texel;
@@ -231,7 +238,9 @@ struct ShadowUniformsLayout {
     camera_pos: [f32; 4],
     map_size: f32,
     enabled: f32,
-    _pad: [f32; 2],
+    /// 级联 3 的 map 边长（近级联用 `map_size`；WGSL 侧同落 `map_size.z`）。
+    far_map_size: f32,
+    _pad: f32,
     texel_world: [f32; 4],
     inv_span: [f32; 4],
 }
@@ -243,6 +252,7 @@ const _: () = {
     assert!(std::mem::offset_of!(ShadowUniformsLayout, camera_pos) == 672);
     assert!(std::mem::offset_of!(ShadowUniformsLayout, map_size) == 688);
     assert!(std::mem::offset_of!(ShadowUniformsLayout, enabled) == 692);
+    assert!(std::mem::offset_of!(ShadowUniformsLayout, far_map_size) == 696);
     assert!(std::mem::offset_of!(ShadowUniformsLayout, texel_world) == 704);
     assert!(std::mem::offset_of!(ShadowUniformsLayout, inv_span) == 720);
     assert!(std::mem::size_of::<ShadowUniformsLayout>() as u32 == SHADOW_UBO_SIZE);
@@ -263,6 +273,7 @@ pub fn pack_shadow_uniforms(d: &ShadowUniformsData) -> [u8; SHADOW_UBO_SIZE as u
     put_vec4(&mut out, 672, &d.camera_pos);
     put_f32(&mut out, 688, d.map_size);
     put_f32(&mut out, 692, d.enabled);
+    put_f32(&mut out, 696, SHADOW_FAR_MAP_SIZE as f32);
     put_f32s(&mut out, 704, &d.texel_world);
     put_f32s(&mut out, 720, &d.inv_span);
     out
@@ -423,8 +434,8 @@ mod tests {
             light,
             aabb,
         ));
-        let phase = |v: f32| {
-            let t = (v + 1.0) * 0.5 * SHADOW_MAP_SIZE as f32;
+        let phase = |v: f32, size: f32| {
+            let t = (v + 1.0) * 0.5 * size;
             t - t.floor()
         };
         for c in 0..SHADOW_CASCADES {
@@ -445,7 +456,15 @@ mod tests {
                 project(&a.view_proj[c], world),
                 project(&b.view_proj[c], world),
             );
-            for (pa, pb) in [(phase(na.x), phase(nb.x)), (phase(na.y), phase(nb.y))] {
+            let map_size = if c == SHADOW_CASCADES - 1 {
+                SHADOW_FAR_MAP_SIZE
+            } else {
+                SHADOW_MAP_SIZE
+            } as f32;
+            for (pa, pb) in [
+                (phase(na.x, map_size), phase(nb.x, map_size)),
+                (phase(na.y, map_size), phase(nb.y, map_size)),
+            ] {
                 let diff = (pa - pb).abs();
                 assert!(
                     diff.min(1.0 - diff) < 1e-2,
@@ -482,6 +501,9 @@ mod tests {
         assert_eq!(f32::from_le_bytes(buf), 2048.0);
         buf.copy_from_slice(&bytes[692..696]);
         assert_eq!(f32::from_le_bytes(buf), 1.0);
+        // far_map_size @ 696（级联 3 的 map 边长）
+        buf.copy_from_slice(&bytes[696..700]);
+        assert_eq!(f32::from_le_bytes(buf), SHADOW_FAR_MAP_SIZE as f32);
         // texel_world[3] @ 704+12 / inv_span[0] @ 720
         buf.copy_from_slice(&bytes[716..720]);
         assert_eq!(f32::from_le_bytes(buf), 4.0);

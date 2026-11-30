@@ -92,7 +92,7 @@ use self::{
         ray_tracing::{ray_tracing_census, ray_tracing_dump, ray_tracing_set, ray_tracing_stats},
         render_settings::{bloom_set, exposure_get, exposure_set, set_render_mode, smaa_set},
         residency::{residency_set, residency_stats},
-        shadow::{shadow_set, shadow_stats},
+        shadow::{shadow_compact_set, shadow_set, shadow_stats},
         sky::{sky_set, sky_stats, sky_uniform},
         ssao::{ssao_dump, ssao_set, ssao_stats},
         ssr::{ssr_set, ssr_stats},
@@ -163,6 +163,7 @@ impl Plugin for AshRemotePlugin {
                 .with_method_main("ash_renderer/set_render_mode", set_render_mode)
                 .with_method_main("ash_renderer/ring_census", ring_census)
                 .with_method_main("ash_renderer/shadow_set", shadow_set)
+                .with_method_main("ash_renderer/shadow_compact_set", shadow_compact_set)
                 .with_method_main("ash_renderer/bloom_set", bloom_set)
                 .with_method_main("ash_renderer/smaa_set", smaa_set)
                 .with_method_main("ash_renderer/exposure_set", exposure_set)

@@ -10,14 +10,14 @@ use bevy::{
 use serde_json::{json, Value};
 
 use crate::remote::common::{
-    params::{parse_enabled, res, res_mut},
+    params::{invalid_params, parse_enabled, res, res_mut},
     readback::{f32_at, read_buffer, u32_at},
 };
 use crate::{
     render::{
-        aabb_visible, conservative_world_aabb, InstanceTables, MeshPool, ShadowSettings,
+        aabb_visible, conservative_world_aabb, Context, InstanceTables, MeshPool, ShadowSettings,
         ShadowTargets, MAX_FRAMES_IN_FLIGHT, OBJECT_TABLE_CAPACITY, SHADOW_CASCADES,
-        SHADOW_UBO_SIZE,
+        SHADOW_COUNTS_SIZE, SHADOW_UBO_SIZE,
     },
     scene::InstanceLedger,
 };
@@ -37,6 +37,21 @@ pub(crate) fn shadow_set(In(params): In<Option<Value>>, world: &mut World) -> Br
     let mut settings = res_mut::<ShadowSettings>(world)?;
     let previous = std::mem::replace(&mut settings.enabled, enabled);
     Ok(json!({ "enabled": enabled, "previous": previous }))
+}
+
+/// `ash_renderer/shadow_compact_set`：运行期切换命令环压缩路径（同一进程内画质 A/B）。
+/// 请求 `{"enabled": bool}`；false = 全量环 + 原 8 条 draw，true = GPU 计数压缩绘制。
+/// 跨进程相机/时相终态不一致，逐字节对照必须同进程切换，故留此口。
+#[system]
+pub(crate) fn shadow_compact_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let enabled = parse_enabled(params)?;
+    if enabled && !res::<Context>(world)?.draw_indirect_count_supported() {
+        return Err(invalid_params(
+            "本设备不支持 drawIndirectCount，无法切到压缩路径",
+        ));
+    }
+    res_mut::<ShadowTargets>(world)?.set_compact(enabled);
+    Ok(json!({ "compact": enabled }))
 }
 
 /// `ash_renderer/shadow_stats`：逐 cascade GPU 标记 vs CPU 参照对照读数面。
@@ -89,6 +104,17 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
             OBJECT_TABLE_CAPACITY as usize * 16,
             "shadow 标记环读失败",
         )?;
+        // 压缩计数镜像（8×u32：不透明 c0..3 / MASK c0 及留白）
+        let count_bytes = read_buffer(
+            res_mut::<ShadowTargets>(world)?.counts_readback_mut(frame_slot),
+            SHADOW_COUNTS_SIZE as usize,
+            "shadow 压缩计数镜像读失败",
+        )?;
+        let mut compact_counts = [0u32; 8];
+        for (k, v) in compact_counts.iter_mut().enumerate() {
+            *v = u32_at(&count_bytes, k * 4)?;
+        }
+        let compact = res::<ShadowTargets>(world)?.compact();
 
         let mut mismatches = [0u32; SHADOW_CASCADES];
         let mut gpu_visible = [0u32; SHADOW_CASCADES];
@@ -128,6 +154,11 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
         slot_reports.push(json!({
             "slot": frame_slot,
             "splits": splits,
+            "compact": compact,
+            "commands": {
+                "opaque": compact_counts[..SHADOW_CASCADES].to_vec(),
+                "mask": compact_counts[4..4 + SHADOW_CASCADES].to_vec(),
+            },
             "cascades": cascades_detail,
         }));
     }

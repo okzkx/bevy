@@ -36,7 +36,13 @@
 var<immediate> push: PushBuild;
 struct PushBuild {
     count: u32,
+    /// 1 = 原子压缩进命令环前段并用 GPU 计数绘制；0 = 全量回退（无 drawIndirectCount 的设备）。
+    compact: u32,
 }
+
+// 压缩计数（与 shadow_map.rs 的 SHADOW_COUNTS_SIZE 同源）：[0..4] 不透明 c0..3，
+// [4] MASK c0；原子累加得到每个环的有效命令条数。
+@group(1) @binding(14) var<storage, read_write> counts: array<atomic<u32>, 8>;
 
 // MASK 行进前 N 级联做镂空裁切，更远的级联退回实心阴影（并入不透明环）：远级联里树叶
 // 只占几个像素，镂空收益看不见，裁切填充却是 shadow pass 的大头；退实心保住接地阴影。
@@ -66,28 +72,61 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mask = mat.alpha_mode == ALPHA_MODE_MASK;
     let opaque_base = select(0u, base, !mask);
     let mask_base = select(0u, base, mask);
-    // c0 恒定走镂空：不透明环收纯不透明行，MASK 环收 MASK 行
-    cmd.instance_count = opaque_base * shadow_marks[slot * 4u + 0u];
-    commands_c0[i] = cmd;
-    cmd.instance_count = mask_base * shadow_marks[slot * 4u + 0u];
-    mask_commands_c0[i] = cmd;
-    // 远级联：MASK 行并回不透明环（实心阴影），MASK 环写 0——保住接地阴影且不付裁切填充
-    let o1 = select(base, opaque_base, MASK_SHADOW_CASCADES > 1u);
-    let m1 = select(0u, mask_base, MASK_SHADOW_CASCADES > 1u);
-    cmd.instance_count = o1 * shadow_marks[slot * 4u + 1u];
-    commands_c1[i] = cmd;
-    cmd.instance_count = m1 * shadow_marks[slot * 4u + 1u];
-    mask_commands_c1[i] = cmd;
-    let o2 = select(base, opaque_base, MASK_SHADOW_CASCADES > 2u);
-    let m2 = select(0u, mask_base, MASK_SHADOW_CASCADES > 2u);
-    cmd.instance_count = o2 * shadow_marks[slot * 4u + 2u];
-    commands_c2[i] = cmd;
-    cmd.instance_count = m2 * shadow_marks[slot * 4u + 2u];
-    mask_commands_c2[i] = cmd;
-    let o3 = select(base, opaque_base, MASK_SHADOW_CASCADES > 3u);
-    let m3 = select(0u, mask_base, MASK_SHADOW_CASCADES > 3u);
-    cmd.instance_count = o3 * shadow_marks[slot * 4u + 3u];
-    commands_c3[i] = cmd;
-    cmd.instance_count = m3 * shadow_marks[slot * 4u + 3u];
-    mask_commands_c3[i] = cmd;
+    if push.compact == 0u {
+        // 全量回退：按在场行号原位写，未命中行留 0 实例，绘制端用全量上界（与压缩前一致）
+        cmd.instance_count = opaque_base * shadow_marks[slot * 4u + 0u];
+        commands_c0[i] = cmd;
+        cmd.instance_count = mask_base * shadow_marks[slot * 4u + 0u];
+        mask_commands_c0[i] = cmd;
+        let o1f = select(base, opaque_base, MASK_SHADOW_CASCADES > 1u);
+        let m1f = select(0u, mask_base, MASK_SHADOW_CASCADES > 1u);
+        cmd.instance_count = o1f * shadow_marks[slot * 4u + 1u];
+        commands_c1[i] = cmd;
+        cmd.instance_count = m1f * shadow_marks[slot * 4u + 1u];
+        mask_commands_c1[i] = cmd;
+        let o2f = select(base, opaque_base, MASK_SHADOW_CASCADES > 2u);
+        let m2f = select(0u, mask_base, MASK_SHADOW_CASCADES > 2u);
+        cmd.instance_count = o2f * shadow_marks[slot * 4u + 2u];
+        commands_c2[i] = cmd;
+        cmd.instance_count = m2f * shadow_marks[slot * 4u + 2u];
+        mask_commands_c2[i] = cmd;
+        let o3f = select(base, opaque_base, MASK_SHADOW_CASCADES > 3u);
+        let m3f = select(0u, mask_base, MASK_SHADOW_CASCADES > 3u);
+        cmd.instance_count = o3f * shadow_marks[slot * 4u + 3u];
+        commands_c3[i] = cmd;
+        cmd.instance_count = m3f * shadow_marks[slot * 4u + 3u];
+        mask_commands_c3[i] = cmd;
+    } else {
+        // 压缩：只有 instance>0 的命令才进环；环前段即有效命令，条数交给 counts。
+        // c0 恒定走镂空：不透明环收纯不透明行，MASK 环收 MASK 行。
+        let n0 = opaque_base * shadow_marks[slot * 4u + 0u];
+        if n0 > 0u {
+            cmd.instance_count = n0;
+            commands_c0[atomicAdd(&counts[0], 1u)] = cmd;
+        }
+        let m0 = mask_base * shadow_marks[slot * 4u + 0u];
+        if m0 > 0u {
+            cmd.instance_count = m0;
+            mask_commands_c0[atomicAdd(&counts[4], 1u)] = cmd;
+        }
+        // 远级联：MASK 行并回不透明环（实心阴影）；MASK 环只给 c0，c1..3 不写不画。
+        let o1 = select(base, opaque_base, MASK_SHADOW_CASCADES > 1u);
+        let n1 = o1 * shadow_marks[slot * 4u + 1u];
+        if n1 > 0u {
+            cmd.instance_count = n1;
+            commands_c1[atomicAdd(&counts[1], 1u)] = cmd;
+        }
+        let o2 = select(base, opaque_base, MASK_SHADOW_CASCADES > 2u);
+        let n2 = o2 * shadow_marks[slot * 4u + 2u];
+        if n2 > 0u {
+            cmd.instance_count = n2;
+            commands_c2[atomicAdd(&counts[2], 1u)] = cmd;
+        }
+        let o3 = select(base, opaque_base, MASK_SHADOW_CASCADES > 3u);
+        let n3 = o3 * shadow_marks[slot * 4u + 3u];
+        if n3 > 0u {
+            cmd.instance_count = n3;
+            commands_c3[atomicAdd(&counts[3], 1u)] = cmd;
+        }
+    }
 }

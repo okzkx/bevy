@@ -7,7 +7,7 @@ struct ShadowUniforms {
     splits: vec4f,
     camera_forward: vec4f,
     camera_pos: vec4f,
-    // x = map_size（PCSS texel 归一）、y = enabled 旗标（0/1）
+    // x = 近级联 map_size（PCSS texel 归一）、y = enabled 旗标（0/1）、z = 远级联 map_size
     map_size: vec4f,
     // 逐级联 texel 世界边长（米）/ 1÷光向盒深（米 → NDC 深度）——bias、
     // 法线抬升、半影都按米算再换算，换级联不失真

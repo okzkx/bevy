@@ -3,8 +3,8 @@
 //! 深度图（合成采样）、b5 交错标记环（cull 写/host 读）、b6..9 四 cascade 命令环
 //! （shadow_build 写/shadow draw 读）。
 //!
-//! 深度图 = [`DepthTarget`] ×4（reverse-Z，清 0），固定 [`SHADOW_MAP_SIZE`]² 不随
-//! swapchain resize 重建（级联覆盖面与屏幕分辨率无关）。
+//! 深度图 = [`DepthTarget`] ×4（reverse-Z，清 0）：近三级联 [`SHADOW_MAP_SIZE`]²、
+//! 远级联 [`SHADOW_FAR_MAP_SIZE`]²，不随 swapchain resize 重建（级联覆盖面与屏幕分辨率无关）。
 //!
 //! UBO/标记/命令环 ×[`MAX_FRAMES_IN_FLIGHT`]，host 读写都在 `wait_for_slot` 之后。
 
@@ -19,7 +19,9 @@ use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,
     PipelineRef,
 };
-use crate::render::passes::shadow::cascades::{SHADOW_CASCADES, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE};
+use crate::render::passes::shadow::cascades::{
+    SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
+};
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -41,6 +43,13 @@ const SHADOW_BINDING_MARK0: u32 = 5;
 const SHADOW_BINDING_CMD0: u32 = 6;
 /// MASK 行命令环（b10..b13）：与 b6..9 同形，由 shadow_build 按材质 alpha 模式分流。
 const SHADOW_BINDING_MASK_CMD0: u32 = 10;
+/// 压缩计数（b14）：8×u32，不透明 c0..3 占前 4 个字、MASK c0 第 5 个字，其余留白。
+/// 计数由 shadow_build 原子累加，draw 阶段当 `cmd_draw_indexed_indirect_count` 的 count buffer。
+const SHADOW_BINDING_COUNTS: u32 = 14;
+/// 计数缓冲字节数（8×u32），也是每帧拷贝到回读镜像的长度。
+pub const SHADOW_COUNTS_SIZE: u64 = 32;
+/// MASK 族计数在计数缓冲里的字节偏移（第 5 个字）。
+pub const SHADOW_MASK_COUNT_OFFSET: u32 = 16;
 
 const _: () = assert!(
     SHADOW_CASCADES == 4,
@@ -75,6 +84,7 @@ pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 1, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 2, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 3, DescKind::StorageBuffer, CS),
+        BindingDesc::new(SHADOW_BINDING_COUNTS, DescKind::StorageBuffer, CS),
     ],
 );
 
@@ -95,6 +105,10 @@ pub struct ShadowWriteDraw {
     pub index_buffer: vk::Buffer,
     /// 命令条数上界（= 在场行数，CPU 在账信息）。
     pub command_count: u32,
+    /// 本帧槽压缩计数缓冲（`draw_indirect_count` 的 count buffer；compact=false 时不读）。
+    pub counts: vk::Buffer,
+    /// 压缩后按 GPU 计数绘制；false = 全量命令回退（设备无 drawIndirectCount）。
+    pub compact: bool,
 }
 
 /// shadow 资源族（深度图 + UBO + 标记/命令环 + 描述符）。
@@ -111,6 +125,12 @@ pub struct ShadowTargets {
     commands: Vec<GpuBuffer>,
     /// MASK 行命令环（与不透明环同形、同容量，按材质 alpha 模式分流）。
     mask_commands: Vec<GpuBuffer>,
+    /// 压缩计数（DEVICE_LOCAL，compute 原子写 / draw 读 / 清零与拷贝的源）。
+    counts: Vec<GpuBuffer>,
+    /// 计数回读镜像（host 可见，每帧 build 后从 counts 拷入；shadow_stats 读）。
+    counts_readback: Vec<GpuBuffer>,
+    /// 压缩绘制是否可用（设备 drawIndirectCount）。
+    compact: bool,
 }
 
 impl ShadowTargets {
@@ -120,12 +140,17 @@ impl ShadowTargets {
     /// # Errors
     /// 深度图/Vulkan 创建失败。
     pub fn new(ctx: &Context) -> Result<Self> {
-        let extent = vk::Extent2D {
-            width: SHADOW_MAP_SIZE,
-            height: SHADOW_MAP_SIZE,
-        };
         let maps = (0..SHADOW_CASCADES)
             .map(|c| {
+                let map_size = if c == SHADOW_CASCADES - 1 {
+                    SHADOW_FAR_MAP_SIZE
+                } else {
+                    SHADOW_MAP_SIZE
+                };
+                let extent = vk::Extent2D {
+                    width: map_size,
+                    height: map_size,
+                };
                 DepthTarget::new(ctx, extent)
                     .map_err(|e| VulkanError::Init(format!("cascade {c} 深度图创建失败: {e}")))
             })
@@ -140,12 +165,16 @@ impl ShadowTargets {
             marks: Vec::new(),
             commands: Vec::new(),
             mask_commands: Vec::new(),
+            counts: Vec::new(),
+            counts_readback: Vec::new(),
+            compact: ctx.draw_indirect_count_supported(),
         };
         this.build(ctx)?;
         info!(
-            "shadow 资源就绪: {SHADOW_CASCADES} 级联 × {SHADOW_MAP_SIZE}² D32（reverse-Z clear 0）\
-             × {} 帧槽（UBO {SHADOW_UBO_SIZE}B / 标记 / 不透明与 MASK 两族命令环）",
+            "shadow 资源就绪: {SHADOW_CASCADES} 级联 × 近 {SHADOW_MAP_SIZE}² / 远 {SHADOW_FAR_MAP_SIZE}² D32（reverse-Z clear 0）\
+             × {} 帧槽（UBO {SHADOW_UBO_SIZE}B / 标记 / 不透明与 MASK 两族命令环 / 压缩计数 {SHADOW_COUNTS_SIZE}B + 回读镜像；drawIndirectCount={}）",
             MAX_FRAMES_IN_FLIGHT,
+            this.compact,
         );
         Ok(this)
     }
@@ -177,6 +206,10 @@ impl ShadowTargets {
                 self.mask_commands
                     .push(mk(BufferRole::IndirectCommands, cmd_size)?);
             }
+            self.counts
+                .push(mk(BufferRole::ShadowCounts, SHADOW_COUNTS_SIZE)?);
+            self.counts_readback
+                .push(mk(BufferRole::Readback, SHADOW_COUNTS_SIZE)?);
         }
         let device = &ctx.device;
         self.set_layout = SHADOW_SET_DESC.create(device)?;
@@ -214,6 +247,12 @@ impl ShadowTargets {
             writer.buffer(
                 SHADOW_BINDING_MARK0,
                 self.marks[slot].buffer(),
+                0,
+                vk::WHOLE_SIZE,
+            );
+            writer.buffer(
+                SHADOW_BINDING_COUNTS,
+                self.counts[slot].buffer(),
                 0,
                 vk::WHOLE_SIZE,
             );
@@ -256,6 +295,34 @@ impl ShadowTargets {
     /// 本帧槽交错标记环（host 读写入口，布局 `[槽][cascade]` 4×u32）。
     pub fn mark_mut(&mut self, slot: usize) -> &mut GpuBuffer {
         &mut self.marks[slot]
+    }
+
+    /// 本帧槽压缩计数缓冲（DEVICE_LOCAL，draw 的 count buffer）。
+    #[must_use]
+    pub fn counts(&self, slot: usize) -> vk::Buffer {
+        self.counts[slot].buffer()
+    }
+
+    /// 本帧槽计数回读镜像（host 可见，build 后由 GPU 每帧拷贝）。
+    #[must_use]
+    pub fn counts_readback(&self, slot: usize) -> vk::Buffer {
+        self.counts_readback[slot].buffer()
+    }
+
+    /// 本帧槽计数回读镜像的 host 读入口（shadow_stats 用）。
+    pub fn counts_readback_mut(&mut self, slot: usize) -> &mut GpuBuffer {
+        &mut self.counts_readback[slot]
+    }
+
+    /// 设备是否支持按 GPU 计数绘制（false 时命令环走全量回退）。
+    #[must_use]
+    pub fn compact(&self) -> bool {
+        self.compact
+    }
+
+    /// 运行期切换命令环压缩路径（同一进程内做画质 A/B 用；调用方须先确认设备支持）。
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
     }
 
     /// 本帧槽 cascade c 命令环（INDIRECT 用途，shadow draw 读）。
@@ -459,11 +526,16 @@ impl ShadowWriteDraw {
     /// [`ShadowFrameDraw::record_depth`](super::shadow_frame::ShadowFrameDraw::record_depth) 恒录。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, shadow_set: DescSet) {
         unsafe {
-            let map_extent = vk::Extent2D {
-                width: SHADOW_MAP_SIZE,
-                height: SHADOW_MAP_SIZE,
-            };
             for (c, map_view) in self.views.iter().enumerate() {
+                let map_size = if c == SHADOW_CASCADES - 1 {
+                    SHADOW_FAR_MAP_SIZE
+                } else {
+                    SHADOW_MAP_SIZE
+                };
+                let map_extent = vk::Extent2D {
+                    width: map_size,
+                    height: map_size,
+                };
                 let shadow_depth_attachment = reverse_z_depth_attachment(*map_view);
                 device.cmd_begin_rendering(
                     cb,
@@ -486,36 +558,64 @@ impl ShadowWriteDraw {
                     0,
                     &cascade_push,
                 );
-                device.cmd_draw_indexed_indirect(
-                    cb,
-                    self.commands[c],
-                    0,
-                    self.command_count,
-                    INDIRECT_COMMAND_SIZE as u32,
-                );
-                // MASK 行：片元端按贴图 alpha 裁切
-                bind_graphics(
-                    device,
-                    cb,
-                    &self.mask_pipeline,
-                    &[self.instance_set, shadow_set, self.bindless_set],
-                );
-                bind_vertex_index(device, cb, self.vertex_buffer, self.index_buffer);
-                set_viewport_scissor(device, cb, map_extent);
-                device.cmd_push_constants(
-                    cb,
-                    self.mask_pipeline.layout,
-                    vk::ShaderStageFlags::VERTEX,
-                    0,
-                    &cascade_push,
-                );
-                device.cmd_draw_indexed_indirect(
-                    cb,
-                    self.mask_commands[c],
-                    0,
-                    self.command_count,
-                    INDIRECT_COMMAND_SIZE as u32,
-                );
+                if self.compact {
+                    // 压缩态：命令环前 counts[c] 条有效（GPU 本帧原子累加），按 GPU 计数绘制
+                    device.cmd_draw_indexed_indirect_count(
+                        cb,
+                        self.commands[c],
+                        0,
+                        self.counts,
+                        u64::from(c as u32) * 4,
+                        self.command_count,
+                        INDIRECT_COMMAND_SIZE as u32,
+                    );
+                } else {
+                    device.cmd_draw_indexed_indirect(
+                        cb,
+                        self.commands[c],
+                        0,
+                        self.command_count,
+                        INDIRECT_COMMAND_SIZE as u32,
+                    );
+                }
+                // MASK 行：片元端按贴图 alpha 裁切。压缩态下 MASK 族只录级联 0
+                //（MASK_SHADOW_CASCADES=1，更远级联的命令本就是 0 实例）。
+                if !self.compact || c == 0 {
+                    bind_graphics(
+                        device,
+                        cb,
+                        &self.mask_pipeline,
+                        &[self.instance_set, shadow_set, self.bindless_set],
+                    );
+                    bind_vertex_index(device, cb, self.vertex_buffer, self.index_buffer);
+                    set_viewport_scissor(device, cb, map_extent);
+                    device.cmd_push_constants(
+                        cb,
+                        self.mask_pipeline.layout,
+                        vk::ShaderStageFlags::VERTEX,
+                        0,
+                        &cascade_push,
+                    );
+                    if self.compact {
+                        device.cmd_draw_indexed_indirect_count(
+                            cb,
+                            self.mask_commands[c],
+                            0,
+                            self.counts,
+                            u64::from(SHADOW_MASK_COUNT_OFFSET),
+                            self.command_count,
+                            INDIRECT_COMMAND_SIZE as u32,
+                        );
+                    } else {
+                        device.cmd_draw_indexed_indirect(
+                            cb,
+                            self.mask_commands[c],
+                            0,
+                            self.command_count,
+                            INDIRECT_COMMAND_SIZE as u32,
+                        );
+                    }
+                }
                 device.cmd_end_rendering(cb);
             }
         }

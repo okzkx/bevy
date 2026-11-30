@@ -87,7 +87,12 @@ pub(super) fn shadow_frame_draw(
     let targets = &shadow.targets;
     let passes = if shadow.settings.enabled && count > 0 {
         Some(ShadowPasses {
-            build: shadow.build_pass.draw(count),
+            build: shadow.build_pass.draw(
+                count,
+                targets.compact(),
+                targets.counts(slot),
+                targets.counts_readback(slot),
+            ),
             write: ShadowWriteDraw {
                 pipeline: shadow.pipeline.rec(),
                 mask_pipeline: shadow.pipeline.mask_rec(),
@@ -97,6 +102,8 @@ pub(super) fn shadow_frame_draw(
                 commands: std::array::from_fn(|c| targets.command(slot, c)),
                 mask_commands: std::array::from_fn(|c| targets.mask_command(slot, c)),
                 command_count: count,
+                counts: targets.counts(slot),
+                compact: targets.compact(),
                 vertex_buffer: pool
                     .vertex_buffer()
                     .ok_or_fatal("shadow 输入在场行非空但顶点池缺席——状态矛盾")?,

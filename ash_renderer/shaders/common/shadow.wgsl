@@ -29,8 +29,13 @@ const SHADOW_NEAR_DISTANCE: f32 = 0.5;
 // 低档 PCF 的 tap 数（含中心）：estimation 每条命中射线只配一次阴影采样
 const SHADOW_LOW_TAPS: f32 = 5.0;
 
+// 级联 3 深度图边长是近三级联的一半（cascades.rs 的 SHADOW_FAR_MAP_SIZE）。
+fn shadow_cascade_map_size(ci: u32) -> f32 {
+    return select(shadow.map_size.x, shadow.map_size.z, ci == 3u);
+}
+
 fn shadow_map_load(ci: u32, px: vec2<i32>) -> f32 {
-    let last = i32(shadow.map_size.x) - 1;
+    let last = i32(shadow_cascade_map_size(ci)) - 1;
     let p = clamp(px, vec2<i32>(0), vec2<i32>(last));
     switch ci {
         case 0u: { return textureLoad(shadow_map0, p, 0).r; }
@@ -125,7 +130,7 @@ fn shadow_pcf_low(ci: u32, px: vec2f, own: f32, no_l: f32) -> f32 {
 
 // 单级采样：投影点（法线抬升后）落出本级盒返回 -1——调用方按原语义退到下一级。
 fn shadow_cascade(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32, rot: f32) -> f32 {
-    let size = shadow.map_size.x;
+    let size = shadow_cascade_map_size(ci);
     let margin = SHADOW_MAX_RADIUS + 3.0;
     // 法线抬升（防自遮蔽）：1~3 texel，掠射面抬得多
     let lifted = world_pos + n * (shadow.texel_world[ci] * (1.0 + 2.0 * (1.0 - no_l)));
@@ -142,7 +147,7 @@ fn shadow_cascade(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32, rot: f32) -> f
 
 // 低档版的单级采样：同一条投影与出盒判据，核换成 5 tap PCF。
 fn shadow_cascade_low(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32) -> f32 {
-    let size = shadow.map_size.x;
+    let size = shadow_cascade_map_size(ci);
     let margin = SHADOW_MAX_RADIUS + 3.0;
     let lifted = world_pos + n * (shadow.texel_world[ci] * (1.0 + 2.0 * (1.0 - no_l)));
     let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
