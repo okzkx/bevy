@@ -57,7 +57,11 @@ pub(super) fn prepare_reflection(
     }
     let copy = targets.copy_target(slot);
     let (parity, prev_view_proj, frame_no) = targets.history_frame(slot);
-    let jitter = [halton(frame_no.wrapping_add(1), 2) - 0.5, halton(frame_no.wrapping_add(1), 3) - 0.5];
+    // 抖动相位按「帧对」推进：两个在飞帧槽共用同一个相位，避免屏幕在两张
+    // 采样不同的图之间来回切换（表现为整幅画面高频抖动）；相位每两帧换一次，
+    // 时域累积仍能把相邻相位平均掉。
+    let jitter_index = frame_no / 2 + 1;
+    let jitter = [halton(jitter_index, 2) - 0.5, halton(jitter_index, 3) - 0.5];
     let march = SsrFrameDraw::new(
         &input.pipelines,
         frame_set,
