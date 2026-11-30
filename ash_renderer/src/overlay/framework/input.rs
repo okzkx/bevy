@@ -270,6 +270,9 @@ fn map_key(code: &KeyCode) -> Option<egui::Key> {
         B::End => E::End,
         B::PageUp => E::PageUp,
         B::PageDown => E::PageDown,
+        // 工具窗口：F1 显隐、F2 回渲染管线总览（在 ToolWindowParams::show 入口消费）
+        B::F1 => E::F1,
+        B::F2 => E::F2,
         B::Comma => E::Comma,
         B::Period => E::Period,
         B::Slash => E::Slash,

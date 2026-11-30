@@ -52,6 +52,8 @@ pub(crate) fn monitor_stats(
         "fps": last.map(|s| s.fps),
         "frame_wall_ms": frame_wall,
         "egui_pass_ms": egui_timing.last_ms,
+        "egui_pass_p50_ms": egui_timing.p50(),
+        "egui_pass_samples": egui_timing.sample_count(),
         "ms": last.map(|s| s.ms),
         "elapsed_secs": last.map(|s| s.elapsed),
         "history_len": history.samples.len(),

@@ -89,6 +89,7 @@ pub use resident::tables::instance_table::{
     OBJECT_TABLE_CAPACITY, TLAS_INSTANCE_SIZE,
 };
 pub use stats::egui_pass_timing::EguiPassTiming;
+pub use stats::frame_trace::{FrameTrace, SegmentId, TraceState};
 pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用

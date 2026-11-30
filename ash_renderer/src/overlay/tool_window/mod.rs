@@ -1,6 +1,6 @@
 //! overlay 业务——工具窗口：全部调试 UI 合并成一个窗口，左侧分组导航、
-//! 右侧当前页内容。窗口默认折叠成标题栏，点标题展开；坐标轴指示器不进本窗口，
-//! 永远显示（[`crate::overlay::widgets::axis_gizmo`]）。
+//! 右侧当前页内容。窗口默认展开在左上角，F1 显隐、F2 回渲染管线总览；坐标轴
+//! 指示器不进本窗口，永远显示（[`crate::overlay::widgets::axis_gizmo`]）。
 //!
 //! 加新页 = 本目录独立 rs 文件写页面 struct（`show(self, ui)` 只画内容，不建窗口）、
 //! [`ToolPage`] 加一项并挂进 [`GROUPS`]、[`ToolWindowParams::show`] 的页面分发加
@@ -9,7 +9,8 @@
 //! 与框架的接口：framework pass 每帧调 [`ToolWindowParams::tick_snapshot`]
 //!（节拍底座）、以 [`ToolWindowParams::changed`] 计入面板触发集、在 begin/end
 //! pass 之间调 [`ToolWindowParams::show`]；资源由 [`insert_tool_window_resources`]
-//! 在 Startup 落地。
+//! 在 Startup 落地。UI 状态（页/分组/可见/位置/尺寸）由 [`persist`] 落
+//! `.temp/tool_window_ui.json`，渲染设置不持久化。
 
 pub(super) mod color;
 pub(super) mod culling;
@@ -18,19 +19,24 @@ pub(super) mod frame_stats;
 pub(super) mod gi;
 pub(super) mod ibl;
 pub(super) mod monitor;
+pub(super) mod persist;
 pub(super) mod pipeline;
+pub(super) mod post;
+pub(super) mod ray_tracing;
 pub(super) mod shading;
+pub(super) mod shadow;
 pub(super) mod sky;
+pub(super) mod ssao;
 pub(super) mod ssr;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::render::{
     BloomSettings, ColorScopeReader, ColorScopeSettings, ColorScopeTargets, Context,
-    CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, GiSettings, IblSettings,
-    ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool, MonitorHistory,
-    OcclusionDiagnostics, OcclusionSettings, PerfLedger, ReflectionSettings, RenderMode,
-    ShadowSettings, SkySettings, SmaaSettings, SsaoSettings,
+    CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
+    IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool, MonitorHistory,
+    OcclusionDiagnostics, OcclusionSettings, PerfLedger, RayTracingSettings, ReflectionSettings,
+    RenderMode, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings,
 };
 use crate::scene::{TransformEditQueue, WorkloadSettings};
 use color::{ColorPage, ColorPageState};
@@ -43,22 +49,30 @@ use frame_stats::{ChunkRows, FpsMeter, FrameStatsPage, PerfPanelCache, RendererS
 use gi::GiPage;
 use ibl::IblPage;
 use monitor::MonitorPage;
-use pipeline::PipelinePage;
+use pipeline::{PipelinePage, PipelinePageState};
+use post::PostPage;
+use ray_tracing::RayTracingPage;
 use shading::ShadingPage;
+use shadow::ShadowPage;
 use sky::SkyPage;
+use ssao::SsaoPage;
 use ssr::SsrPage;
 
-/// 工具窗口的页面。
+/// 工具窗口的页面（导航顺序见 [`GROUPS`]）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum ToolPage {
-    Shading,
-    Culling,
+pub(in crate::overlay) enum ToolPage {
     Pipeline,
-    Sky,
+    RayTracing,
     Ibl,
-    Ssr,
+    Culling,
+    Shadow,
+    Shading,
     Gi,
+    Ssao,
+    Sky,
     Color,
+    Ssr,
+    Post,
     FrameStats,
     Monitor,
     EntityTree,
@@ -67,52 +81,178 @@ enum ToolPage {
 impl ToolPage {
     fn title(self) -> &'static str {
         match self {
-            Self::Shading => "着色模式",
-            Self::Culling => "剔除与 LOD",
-            Self::Pipeline => "管线控制",
-            Self::Sky => "程序化天空盒",
+            Self::Pipeline => "渲染管线",
+            Self::RayTracing => "光线求交",
             Self::Ibl => "环境光照 IBL",
-            Self::Ssr => "屏幕空间反射",
+            Self::Culling => "剔除与 LOD",
+            Self::Shadow => "阴影",
+            Self::Shading => "着色模式",
             Self::Gi => "表面缓存 GI",
+            Self::Ssao => "环境光遮蔽 SSAO",
+            Self::Sky => "程序化天空盒",
             Self::Color => "颜色校验",
+            Self::Ssr => "屏幕空间反射",
+            Self::Post => "后处理",
             Self::FrameStats => "帧统计",
             Self::Monitor => "持续监控",
             Self::EntityTree => "实体层级树",
         }
     }
+
+    /// 落盘用的稳定键（改中文标题不影响恢复）。
+    fn persist_key(self) -> &'static str {
+        match self {
+            Self::Pipeline => "pipeline",
+            Self::RayTracing => "ray_tracing",
+            Self::Ibl => "ibl",
+            Self::Culling => "culling",
+            Self::Shadow => "shadow",
+            Self::Shading => "shading",
+            Self::Gi => "gi",
+            Self::Ssao => "ssao",
+            Self::Sky => "sky",
+            Self::Color => "color",
+            Self::Ssr => "ssr",
+            Self::Post => "post",
+            Self::FrameStats => "frame_stats",
+            Self::Monitor => "monitor",
+            Self::EntityTree => "entity_tree",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "pipeline" => Self::Pipeline,
+            "ray_tracing" => Self::RayTracing,
+            "ibl" => Self::Ibl,
+            "culling" => Self::Culling,
+            "shadow" => Self::Shadow,
+            "shading" => Self::Shading,
+            "gi" => Self::Gi,
+            "ssao" => Self::Ssao,
+            "sky" => Self::Sky,
+            "color" => Self::Color,
+            "ssr" => Self::Ssr,
+            "post" => Self::Post,
+            "frame_stats" => Self::FrameStats,
+            "monitor" => Self::Monitor,
+            "entity_tree" => Self::EntityTree,
+            _ => return None,
+        })
+    }
 }
 
-/// 导航分组：(组名, 组内页面)，按显示顺序。
+/// 导航分组：(组名, 组内页面)，按显示顺序；渲染功能组按链上段序排。
 const GROUPS: &[(&str, &[ToolPage])] = &[
+    ("管线", &[ToolPage::Pipeline]),
     (
-        "渲染",
+        "渲染功能",
         &[
-            ToolPage::Shading,
-            ToolPage::Culling,
-            ToolPage::Pipeline,
-            ToolPage::Sky,
+            ToolPage::RayTracing,
             ToolPage::Ibl,
-            ToolPage::Ssr,
+            ToolPage::Culling,
+            ToolPage::Shadow,
+            ToolPage::Shading,
             ToolPage::Gi,
+            ToolPage::Ssao,
+            ToolPage::Sky,
             ToolPage::Color,
+            ToolPage::Ssr,
+            ToolPage::Post,
         ],
     ),
     ("性能", &[ToolPage::FrameStats, ToolPage::Monitor]),
     ("场景", &[ToolPage::EntityTree]),
 ];
 
-/// 工具窗口的导航状态：当前页 + 各分组折叠态（下标对应 [`GROUPS`]）。
+/// 工具窗口的导航状态：当前页、各分组折叠态、显隐与上次落盘的窗口几何。
 #[derive(Resource)]
 pub(in crate::overlay) struct ToolWindowState {
     page: ToolPage,
     group_open: [bool; GROUPS.len()],
+    /// F1 显隐；隐藏时 framework pass 仍跑，但本窗口不建。
+    visible: bool,
+    /// 上次落盘/上次观察到窗口位置与尺寸（points）。
+    saved_pos: [f32; 2],
+    saved_size: [f32; 2],
+    dirty: bool,
+    last_save: Option<std::time::Instant>,
 }
 
 impl Default for ToolWindowState {
     fn default() -> Self {
         Self {
-            page: ToolPage::FrameStats,
+            page: ToolPage::Pipeline,
             group_open: [true; GROUPS.len()],
+            visible: true,
+            saved_pos: [12.0, 12.0],
+            saved_size: [900.0, 640.0],
+            dirty: false,
+            last_save: None,
+        }
+    }
+}
+
+impl ToolWindowState {
+    /// 启动时读回上次的 UI 状态；文件缺失/损坏就用默认值。
+    fn loaded() -> Self {
+        let mut state = Self::default();
+        if let Some(saved) = persist::load() {
+            state.page = saved.page;
+            for (slot, open) in state.group_open.iter_mut().zip(saved.group_open) {
+                *slot = open;
+            }
+            state.visible = saved.visible;
+            state.saved_pos = saved.pos;
+            state.saved_size = saved.size;
+        }
+        state
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// 窗口几何变化 → 记脏；尺寸按最小尺寸夹住，避免把折叠态写坏。
+    fn note_rect(&mut self, rect: egui::Rect) {
+        let pos = [rect.min.x, rect.min.y];
+        let size = [rect.width().max(420.0), rect.height().max(240.0)];
+        let pos_changed = (pos[0] - self.saved_pos[0]).abs() > 0.5
+            || (pos[1] - self.saved_pos[1]).abs() > 0.5;
+        let size_changed = (size[0] - self.saved_size[0]).abs() > 0.5
+            || (size[1] - self.saved_size[1]).abs() > 0.5;
+        if pos_changed {
+            self.saved_pos = pos;
+            self.dirty = true;
+        }
+        if size_changed {
+            self.saved_size = size;
+            self.dirty = true;
+        }
+    }
+
+    fn save_now(&mut self) {
+        persist::save(
+            self.page.persist_key(),
+            &self.group_open,
+            self.visible,
+            self.saved_pos,
+            self.saved_size,
+        );
+        self.dirty = false;
+        self.last_save = Some(std::time::Instant::now());
+    }
+
+    /// 变更后节流保存（~400 ms），拖拽/改尺寸期间不每帧写盘。
+    fn maybe_save(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        let due = self
+            .last_save
+            .is_none_or(|last| last.elapsed() >= std::time::Duration::from_millis(400));
+        if due {
+            self.save_now();
         }
     }
 }
@@ -128,12 +268,19 @@ struct ToolWindow<'a> {
 const NAV_WIDTH: f32 = 150.0;
 
 impl ToolWindow<'_> {
-    fn show(self, page_ui: impl FnOnce(&mut egui::Ui, ToolPage)) {
+    /// 画窗口与左导航，返回（闭包请求跳转到的页, 窗口 rect）。
+    fn show(
+        self,
+        title: &str,
+        page_ui: impl FnOnce(&mut egui::Ui, ToolPage) -> ToolPage,
+    ) -> (ToolPage, Option<egui::Rect>) {
         let Self { ctx, state } = self;
-        egui::Window::new("工具窗口")
-            .default_open(false)
-            .default_pos(egui::pos2(12.0, 12.0)) // 左上角，points
-            .default_size(egui::vec2(720.0, 480.0))
+        let mut target = state.page;
+        let response = egui::Window::new(title)
+            .id(egui::Id::new("工具窗口"))
+            .default_open(true)
+            .default_pos(egui::pos2(state.saved_pos[0], state.saved_pos[1]))
+            .default_size(egui::vec2(state.saved_size[0], state.saved_size[1]))
             .min_size(egui::vec2(420.0, 240.0))
             .resizable(true)
             .show(ctx, |ui| {
@@ -156,18 +303,19 @@ impl ToolWindow<'_> {
                         egui::ScrollArea::vertical()
                             .id_salt(("工具窗口页面", state.page))
                             .auto_shrink([false, false])
-                            .show(ui, |ui| page_ui(ui, state.page));
+                            .show(ui, |ui| target = page_ui(ui, state.page));
                     });
                 });
             });
+        (target, response.map(|response| response.response.rect))
     }
 }
 
 /// 导航树：分组标题点击折叠/展开，页面项点击切页，当前页高亮。
 fn show_nav(ui: &mut egui::Ui, state: &mut ToolWindowState) {
     for (i, (group, pages)) in GROUPS.iter().enumerate() {
-        let open = &mut state.group_open[i];
-        let arrow = if *open { "▼" } else { "▶" };
+        let open = state.group_open[i];
+        let arrow = if open { "▼" } else { "▶" };
         if ui
             .selectable_label(
                 false,
@@ -175,9 +323,10 @@ fn show_nav(ui: &mut egui::Ui, state: &mut ToolWindowState) {
             )
             .clicked()
         {
-            *open = !*open;
+            state.group_open[i] = !open;
+            state.mark_dirty();
         }
-        if !*open {
+        if !state.group_open[i] {
             continue;
         }
         ui.indent(group, |ui| {
@@ -187,6 +336,7 @@ fn show_nav(ui: &mut egui::Ui, state: &mut ToolWindowState) {
                     .clicked()
                 {
                     state.page = page;
+                    state.mark_dirty();
                 }
             }
         });
@@ -205,7 +355,7 @@ pub(super) fn gib(bytes: u64) -> f64 {
 
 /// Startup：工具窗口各页的状态资源落地（着色模式由 driver 的宿主插件插入）。
 pub(in crate::overlay) fn insert_tool_window_resources(commands: &mut Commands) {
-    commands.insert_resource(ToolWindowState::default());
+    commands.insert_resource(ToolWindowState::loaded());
     commands.insert_resource(SelectedEntity::default());
     // 默认脏 = 首帧立树
     commands.insert_resource(EntityTreeState::default());
@@ -221,6 +371,8 @@ pub(in crate::overlay) fn insert_tool_window_resources(commands: &mut Commands) 
     commands.insert_resource(PerfPanelCache::default());
     // 颜色校验：CbCr 热力图纹理缓存（快照帧号换图）
     commands.insert_resource(ColorPageState::default());
+    // 管线总览：子行折叠态
+    commands.insert_resource(PipelinePageState::default());
 }
 
 /// 工具窗口各页的参数束：各页读写的资源合成一个 SystemParam（避开系统参数
@@ -260,6 +412,10 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     chunks: ChunkRows<'w, 's>,
     /// 帧样本账（分位数/显存/注入读数）
     perf: Res<'w, PerfLedger>,
+    /// 每帧管线链状态（draw_frame 覆盖写，只读展示）
+    frame_trace: Res<'w, FrameTrace>,
+    /// 管线总览子行折叠态
+    pipeline_page: ResMut<'w, PipelinePageState>,
     /// 帧率同步开关与刷新率读数（checkbox 写，apply_frame_sync 读）
     frame_sync: ResMut<'w, FrameSyncSettings>,
     image_cache: Res<'w, ImageCache>,
@@ -270,17 +426,17 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     smaa_settings: ResMut<'w, SmaaSettings>,
     sky_settings: ResMut<'w, SkySettings>,
     ibl_settings: ResMut<'w, IblSettings>,
+    /// 光线求交（9.4）：能力未初始化时资源缺席，页面显"未就绪"
+    ray_tracing_settings: Option<ResMut<'w, RayTracingSettings>>,
     /// 表面缓存（9.5）：开关/视图/形态/播种/整理（draw_frame 读，BRP gi_set 同源）
     gi_settings: ResMut<'w, GiSettings>,
-    /// 屏幕空间环境光遮蔽（10.2）：开关/半径/偏置/强度/步数（BRP ssao_set 同源）
+    /// 环境光遮蔽（10.2）：独立页，与 BRP ssao_set 同源
     ssao_settings: ResMut<'w, SsaoSettings>,
-    /// 屏幕空间反射（10.3）：开关/步数/距离/厚度/门控/强度（BRP ssr_set 同源）
+    /// 屏幕空间反射（10.3）：独立页，与 BRP ssr_set 同源
     reflection_settings: ResMut<'w, ReflectionSettings>,
-    /// 颜色校验（9.9）：采样开关（draw_frame 读，BRP color_scope_get 同源）
+    /// 颜色校验（9.x）：开关/曝光/热力图
     color_scope_settings: ResMut<'w, ColorScopeSettings>,
-    /// 颜色校验 bins 的 8 Hz 回读节流器
     color_scope_reader: ResMut<'w, ColorScopeReader>,
-    /// bins 资源族（init 前缺席）
     color_scope_targets: Option<Res<'w, ColorScopeTargets>>,
     /// 曝光（自动眼适应；颜色页直写）
     exposure_settings: ResMut<'w, ExposureSettings>,
@@ -304,88 +460,186 @@ impl ToolWindowParams<'_, '_> {
         ticked
     }
 
-    /// 切页折叠/点选/树形态变化（资源 Changed）：面板 pass 触发源之一。
+    /// 切页折叠/点选/显隐/树形态变化（资源 Changed）：面板 pass 触发源之一。
     pub(in crate::overlay) fn changed(&self) -> bool {
         self.tool_state.is_changed() || self.selected.is_changed() || self.tree_state.is_changed()
     }
 
     /// 建工具窗口并按当前页分发内容（须在 begin/end pass 之间调用）；实体树页
-    /// 的 Transform 拖改落进编辑队列。
+    /// 的 Transform 拖改落进编辑队列。F1 显隐、F2 回管线总览在本入口消费。
     pub(in crate::overlay) fn show(&mut self, ctx: &egui::Context, window: &Window, ppp: f32) {
+        let toggle_visible = ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F1));
+        let open_pipeline = ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F2));
+        if toggle_visible {
+            self.tool_state.visible = !self.tool_state.visible;
+            self.tool_state.mark_dirty();
+        }
+        if open_pipeline {
+            self.tool_state.page = ToolPage::Pipeline;
+            self.tool_state.visible = true;
+            self.tool_state.mark_dirty();
+        }
+        if !self.tool_state.visible {
+            // 隐藏期间不再画窗口，但仍要把"刚按 F1 收起"这类状态落盘；
+            // maybe_save 自带脏位与节流，避免每帧重写 JSON。
+            self.tool_state.maybe_save();
+            return;
+        }
+
+        let total_ms = self.perf.latest().map_or(0.0, |sample| sample.gpu_total_ms);
+        let title = format!(
+            "工具窗口 · 本帧 {} 段录制 · {:.2} ms",
+            self.frame_trace.recorded_count(),
+            total_ms,
+        );
         let mut edit = None;
-        ToolWindow {
+        let (target, rect) = ToolWindow {
             ctx,
             state: &mut self.tool_state,
         }
-        .show(|body, page| match page {
-            ToolPage::Shading => ShadingPage {
-                mode: &mut self.mode,
+        .show(&title, |body, page| match page {
+            ToolPage::Shading => {
+                ShadingPage {
+                    mode: &mut self.mode,
+                }
+                .show(body);
+                page
             }
-            .show(body),
-            ToolPage::Culling => CullingPage {
-                cull_settings: &mut self.cull_settings,
-                cull_diag: &self.cull_diag,
-                occlusion_settings: &mut self.occlusion_settings,
-                occlusion_diag: &self.occlusion_diag,
-                lod_settings: &mut self.lod_settings,
-                lod_diag: &self.lod_diag,
-                indirect_stats: &self.indirect_stats,
+            ToolPage::Culling => {
+                CullingPage {
+                    cull_settings: &mut self.cull_settings,
+                    cull_diag: &self.cull_diag,
+                    occlusion_settings: &mut self.occlusion_settings,
+                    occlusion_diag: &self.occlusion_diag,
+                    lod_settings: &mut self.lod_settings,
+                    lod_diag: &self.lod_diag,
+                    indirect_stats: &self.indirect_stats,
+                }
+                .show(body);
+                page
             }
-            .show(body),
             ToolPage::Pipeline => PipelinePage {
-                shadow: &mut self.shadow_settings,
-                bloom: &mut self.bloom_settings,
-                smaa: &mut self.smaa_settings,
-            }
-            .show(body),
-            ToolPage::Sky => SkyPage {
-                sky: &mut self.sky_settings,
-            }
-            .show(body),
-            ToolPage::Ibl => IblPage {
+                trace: &self.frame_trace,
+                perf: &self.perf,
+                state: self.pipeline_page.as_mut(),
+                mode: *self.mode,
                 ibl: &mut self.ibl_settings,
-            }
-            .show(body),
-            ToolPage::Ssr => SsrPage {
-                reflection: &mut self.reflection_settings,
-            }
-            .show(body),
-            ToolPage::Gi => GiPage {
+                ray_tracing: self.ray_tracing_settings.as_deref_mut(),
+                cull: &mut self.cull_settings,
+                occlusion: &mut self.occlusion_settings,
+                lod: &mut self.lod_settings,
+                shadow: &mut self.shadow_settings,
                 gi: &mut self.gi_settings,
                 ssao: &mut self.ssao_settings,
-            }
-            .show(body),
-            ToolPage::Color => ColorPage {
-                settings: &mut self.color_scope_settings,
-                reader: &mut self.color_scope_reader,
-                targets: self.color_scope_targets.as_deref(),
-                vulkan: self.vulkan.as_deref(),
+                reflection: &mut self.reflection_settings,
+                sky: &mut self.sky_settings,
                 bloom: &mut self.bloom_settings,
-                exposure: &mut self.exposure_settings,
-                mode: *self.mode,
-                state: &mut self.color_page,
+                smaa: &mut self.smaa_settings,
+                color_scope: &mut self.color_scope_settings,
             }
             .show(body),
-            ToolPage::FrameStats => FrameStatsPage {
-                fps: self.fps.snapshot,
-                window,
-                ppp,
-                stats: &self.stats,
-                pct: &self.pct_cache,
-                workload: &self.workload,
-                image_cache: &self.image_cache,
-                mesh_pool: &self.mesh_pool,
-                chunks: &self.chunks,
+            ToolPage::RayTracing => {
+                RayTracingPage {
+                    settings: self.ray_tracing_settings.as_deref_mut(),
+                    trace: &self.frame_trace,
+                }
+                .show(body);
+                page
             }
-            .show(body),
-            ToolPage::Monitor => MonitorPage {
-                history: &self.history,
-                fps: self.fps.snapshot,
-                mesh_pool: &self.mesh_pool,
-                image_cache: &self.image_cache,
-                frame_sync: &mut self.frame_sync,
+            ToolPage::Sky => {
+                SkyPage {
+                    sky: &mut self.sky_settings,
+                }
+                .show(body);
+                page
             }
-            .show(body),
+            ToolPage::Ibl => {
+                IblPage {
+                    ibl: &mut self.ibl_settings,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Shadow => {
+                ShadowPage {
+                    shadow: &mut self.shadow_settings,
+                    trace: &self.frame_trace,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Ssao => {
+                SsaoPage {
+                    ssao: &mut self.ssao_settings,
+                    trace: &self.frame_trace,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Ssr => {
+                SsrPage {
+                    reflection: &mut self.reflection_settings,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Post => {
+                PostPage {
+                    bloom: &mut self.bloom_settings,
+                    smaa: &mut self.smaa_settings,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Gi => {
+                GiPage {
+                    gi: &mut self.gi_settings,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Color => {
+                ColorPage {
+                    settings: &mut self.color_scope_settings,
+                    reader: &mut self.color_scope_reader,
+                    targets: self.color_scope_targets.as_deref(),
+                    vulkan: self.vulkan.as_deref(),
+                    bloom: &mut self.bloom_settings,
+                    exposure: &mut self.exposure_settings,
+                    mode: *self.mode,
+                    state: &mut self.color_page,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::FrameStats => {
+                FrameStatsPage {
+                    fps: self.fps.snapshot,
+                    window,
+                    ppp,
+                    stats: &self.stats,
+                    pct: &self.pct_cache,
+                    workload: &self.workload,
+                    image_cache: &self.image_cache,
+                    mesh_pool: &self.mesh_pool,
+                    chunks: &self.chunks,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Monitor => {
+                MonitorPage {
+                    history: &self.history,
+                    fps: self.fps.snapshot,
+                    mesh_pool: &self.mesh_pool,
+                    image_cache: &self.image_cache,
+                    frame_sync: &mut self.frame_sync,
+                }
+                .show(body);
+                page
+            }
             ToolPage::EntityTree => {
                 edit = EntityTreePage {
                     selected: &mut self.selected,
@@ -395,8 +649,17 @@ impl ToolWindowParams<'_, '_> {
                     drag: &mut self.drag_cache,
                 }
                 .show(body);
+                page
             }
         });
+        if target != self.tool_state.page {
+            self.tool_state.page = target;
+            self.tool_state.mark_dirty();
+        }
+        if let Some(rect) = rect {
+            self.tool_state.note_rect(rect);
+        }
+        self.tool_state.maybe_save();
         if let Some(edit) = edit {
             self.edit_queue.0.push(edit);
         }

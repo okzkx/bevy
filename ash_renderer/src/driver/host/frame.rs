@@ -28,7 +28,7 @@ use crate::{
     common::syntax::{fatal, ResultTierExt},
     render::{
         ClusterFrameDraw, HizFrameDraw, IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw,
-        RenderFeatures, RenderMode, SceneResources, UiDraw, UploadWait,
+        RenderFeatures, RenderMode, SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
     },
     scene::InstanceLedger,
 };
@@ -91,6 +91,7 @@ pub(crate) fn draw_frame(
     let FrameInput {
         gpu,
         timing,
+        frame_trace,
         scene,
         frustum_cull,
         indirect,
@@ -148,6 +149,8 @@ pub(crate) fn draw_frame(
         .acquire_index(gpu.frames.current().image_available)?;
     watch.acquire_done();
     let extent = gpu.swapchain.extent;
+    // 追踪从真正开始画的一帧起算：让路帧（最小化/acquire 过时）保留上一帧的完整读数。
+    frame_trace.begin_frame();
 
     // —— 组装 DrawList（增量）：实例槽缺/mesh 未驻留/材质缺席的行暂缓，就绪后自愈。
     let sources = DrawabilitySources::new(
@@ -468,6 +471,20 @@ pub(crate) fn draw_frame(
         .is_some_and(|draw| draw.estimation.is_some());
     let has_scgi = gi_draw.as_ref().is_some_and(|draw| draw.upsample.is_some());
     let submitted_normal_source = gi.settings.normal_source;
+    // 追踪快照：录制束马上被 feature 消费，先把"本帧录没录"记成布尔，等提交后统一落状态。
+    let trace_ibl_bake = !ibl_plan.is_empty();
+    let trace_cull = frustum_cull_draw.is_some();
+    let trace_occlusion = occl_dispatch.is_some();
+    let trace_lod = lod_dispatch.is_some();
+    let trace_indirect = indirect_dispatch.is_some();
+    let trace_shadow = shadow_frame.passes.is_some();
+    let trace_transparent = transparent_frame.is_some();
+    let trace_ray_tracing = ray_tracing_draw.is_some();
+    let trace_gi = gi_draw.is_some();
+    let trace_ssao = ssao_draw.is_some();
+    let trace_reflection = reflection_draw.is_some();
+    let trace_exposure = exposure.is_some();
+    let trace_color_scope = color_scope.is_some();
     let mut feature = RenderFeatures {
         // —— ① 帧首
         timer: timing.timer.enabled.then_some(&*timing.timer),
@@ -556,6 +573,366 @@ pub(crate) fn draw_frame(
 
     // —— 帧样本入账：只进计量。让路帧（最小化/acquire 过时）不经过此处。
     watch.push(&mut timing.perf, indirect_count, visible_among_live);
+
+    // —— 管线链追踪（10.5）：只读展示本帧每段的录制状态与已打点 GPU 毫秒，
+    // 状态全部取自本帧既有门控，不反向参与任何控制。
+    let rt = ray_tracing.settings.as_ref().map(|settings| **settings);
+    frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
+    if scene.ibl_settings.enabled {
+        frame_trace.mark(SegmentId::Ibl, TraceState::Recorded);
+        if !trace_ibl_bake {
+            frame_trace.mark_reason(
+                SegmentId::Ibl,
+                TraceState::Recorded,
+                "本帧仅应用（无待烘焙）",
+            );
+        }
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Ibl,
+            TraceState::Disabled,
+            "IblSettings.enabled=false",
+        );
+    }
+    match rt {
+        None => frame_trace.mark_reason(
+            SegmentId::RayTracingTlas,
+            TraceState::NotReady,
+            "设备不支持或未初始化",
+        ),
+        Some(settings) if !settings.enabled => frame_trace.mark_reason(
+            SegmentId::RayTracingTlas,
+            TraceState::Disabled,
+            "RayTracingSettings.enabled=false",
+        ),
+        Some(_) if ray_tracing.ray.is_none() => frame_trace.mark_reason(
+            SegmentId::RayTracingTlas,
+            TraceState::NotReady,
+            "求交器资源未就绪",
+        ),
+        Some(_) if trace_ray_tracing => {
+            frame_trace.mark(SegmentId::RayTracingTlas, TraceState::Recorded);
+        }
+        Some(_) => frame_trace.mark_reason(
+            SegmentId::RayTracingTlas,
+            TraceState::AutoSkipped,
+            "空场",
+        ),
+    }
+    match rt {
+        Some(settings) if settings.enabled && settings.debug => {
+            if trace_ray_tracing {
+                frame_trace.mark(SegmentId::RayTracingDebug, TraceState::Recorded);
+            } else {
+                frame_trace.mark_reason(
+                    SegmentId::RayTracingDebug,
+                    TraceState::AutoSkipped,
+                    "空场",
+                );
+            }
+        }
+        Some(settings) if settings.enabled => frame_trace.mark_reason(
+            SegmentId::RayTracingDebug,
+            TraceState::Disabled,
+            "RayTracingSettings.debug=false",
+        ),
+        _ => frame_trace.mark_reason(
+            SegmentId::RayTracingDebug,
+            TraceState::Disabled,
+            "光线求交关",
+        ),
+    }
+    if !frustum_cull.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::FrustumCull,
+            TraceState::Disabled,
+            "CullSettings.enabled=false（host 填全可见）",
+        );
+    } else if trace_cull {
+        frame_trace.mark(SegmentId::FrustumCull, TraceState::Recorded);
+    } else if pass_frame.bound == 0 {
+        frame_trace.mark_reason(
+            SegmentId::FrustumCull,
+            TraceState::AutoSkipped,
+            "空场（0 个对象）",
+        );
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::FrustumCull,
+            TraceState::Unknown,
+            "宿主未生成本帧剔除 dispatch",
+        );
+    }
+    if !occlusion.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::HiZOcclusion,
+            TraceState::Disabled,
+            "OcclusionSettings.enabled=false",
+        );
+    } else if trace_occlusion {
+        frame_trace.mark(SegmentId::HiZOcclusion, TraceState::Recorded);
+    } else if !frustum_cull.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::HiZOcclusion,
+            TraceState::AutoSkipped,
+            "视锥剔除关（CullOff）",
+        );
+    } else if pass_frame.bound == 0 {
+        frame_trace.mark_reason(SegmentId::HiZOcclusion, TraceState::AutoSkipped, "空场");
+    } else if camera_jumped {
+        frame_trace.mark_reason(
+            SegmentId::HiZOcclusion,
+            TraceState::AutoSkipped,
+            "相机跳变 / 历史不足",
+        );
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::HiZOcclusion,
+            TraceState::AutoSkipped,
+            "Hi-Z 金字塔预热",
+        );
+    }
+    if !lod.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::Lod,
+            TraceState::Disabled,
+            "LodSettings.enabled=false（host 填最细档）",
+        );
+    } else if trace_lod {
+        frame_trace.mark(SegmentId::Lod, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Lod,
+            TraceState::AutoSkipped,
+            "空场（0 个对象）",
+        );
+    }
+    if trace_indirect {
+        frame_trace.mark(SegmentId::Indirect, TraceState::Recorded);
+    } else if indirect_count == 0 {
+        frame_trace.mark_reason(
+            SegmentId::Indirect,
+            TraceState::AutoSkipped,
+            "空场（0 个对象）",
+        );
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Indirect,
+            TraceState::Unknown,
+            "宿主未生成本帧命令",
+        );
+    }
+    if !shadow.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::ShadowCommands,
+            TraceState::Disabled,
+            "ShadowSettings.enabled=false",
+        );
+    } else if trace_shadow {
+        frame_trace.mark(SegmentId::ShadowCommands, TraceState::Recorded);
+    } else if indirect_count == 0 {
+        frame_trace.mark_reason(SegmentId::ShadowCommands, TraceState::AutoSkipped, "空场");
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::ShadowCommands,
+            TraceState::Unknown,
+            "宿主未生成本帧阴影命令",
+        );
+    }
+    if indirect_count == 0 {
+        frame_trace.mark_reason(SegmentId::ClusterBuild, TraceState::AutoSkipped, "空场");
+    } else {
+        frame_trace.mark(SegmentId::ClusterBuild, TraceState::Recorded);
+    }
+    if trace_transparent {
+        frame_trace.mark(SegmentId::TransparentCollect, TraceState::Recorded);
+    } else if indirect_count == 0 {
+        frame_trace.mark_reason(
+            SegmentId::TransparentCollect,
+            TraceState::AutoSkipped,
+            "空场",
+        );
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::TransparentCollect,
+            TraceState::AutoSkipped,
+            "无透明行",
+        );
+    }
+    frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
+    if !shadow.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::ShadowDepth,
+            TraceState::Disabled,
+            "ShadowSettings.enabled=false",
+        );
+    } else if trace_shadow {
+        frame_trace.mark(SegmentId::ShadowDepth, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(SegmentId::ShadowDepth, TraceState::AutoSkipped, "空场");
+    }
+    frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
+    if !gi.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::Scgi,
+            TraceState::Disabled,
+            "GiSettings.enabled=false",
+        );
+    } else if trace_gi {
+        frame_trace.mark(SegmentId::Scgi, TraceState::Recorded);
+    } else if view.camera.is_none() {
+        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "无相机");
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Scgi,
+            TraceState::Unknown,
+            "GI 内部门控未明",
+        );
+    }
+    if !ssao.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::Ssao,
+            TraceState::Disabled,
+            "SsaoSettings.enabled=false",
+        );
+    } else if trace_ssao {
+        frame_trace.mark(SegmentId::Ssao, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Ssao,
+            TraceState::AutoSkipped,
+            "目标未就绪（尺寸为零）",
+        );
+    }
+    frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
+    if !reflection.settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::Ssr,
+            TraceState::Disabled,
+            "ReflectionSettings.enabled=false",
+        );
+    } else if trace_reflection {
+        frame_trace.mark(SegmentId::Ssr, TraceState::Recorded);
+    } else if render_mode != RenderMode::Lambert {
+        frame_trace.mark_reason(
+            SegmentId::Ssr,
+            TraceState::AutoSkipped,
+            "仅 Lambert 模式录制",
+        );
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Ssr,
+            TraceState::AutoSkipped,
+            "调试视图或尺寸为零",
+        );
+    }
+    if trace_transparent {
+        frame_trace.mark(SegmentId::TransparentForward, TraceState::Recorded);
+    } else if indirect_count == 0 {
+        frame_trace.mark_reason(
+            SegmentId::TransparentForward,
+            TraceState::AutoSkipped,
+            "空场",
+        );
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::TransparentForward,
+            TraceState::AutoSkipped,
+            "无透明行",
+        );
+    }
+    frame_trace.mark(SegmentId::HiZReduce, TraceState::Recorded);
+    if post.bloom_settings.enabled {
+        frame_trace.mark(SegmentId::Bloom, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::Bloom,
+            TraceState::Disabled,
+            "BloomSettings.enabled=false",
+        );
+    }
+    frame_trace.mark(SegmentId::PostProcess, TraceState::Recorded);
+    frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
+    if !scene.sky.enabled {
+        frame_trace.mark_reason(
+            SegmentId::SubSky,
+            TraceState::Disabled,
+            "SkySettings.enabled=false",
+        );
+    } else if !scene.ibl_settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::SubSky,
+            TraceState::AutoSkipped,
+            "IBL 关（背景回清屏色）",
+        );
+    } else {
+        frame_trace.mark(SegmentId::SubSky, TraceState::Recorded);
+    }
+    if render_mode != RenderMode::Lambert {
+        frame_trace.mark_reason(
+            SegmentId::SubExposure,
+            TraceState::AutoSkipped,
+            "仅 Lambert 模式测光",
+        );
+    } else if trace_exposure {
+        frame_trace.mark(SegmentId::SubExposure, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::SubExposure,
+            TraceState::Unknown,
+            "宿主未生成本帧曝光",
+        );
+    }
+    if !post.color_scope_settings.enabled {
+        frame_trace.mark_reason(
+            SegmentId::SubColorScope,
+            TraceState::Disabled,
+            "ColorScopeSettings.enabled=false",
+        );
+    } else if trace_color_scope {
+        frame_trace.mark(SegmentId::SubColorScope, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::SubColorScope,
+            TraceState::AutoSkipped,
+            "需 Lambert 且 tonemap 开",
+        );
+    }
+    if post.bloom_settings.tonemap {
+        frame_trace.mark(SegmentId::SubTonemap, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::SubTonemap,
+            TraceState::Disabled,
+            "tonemap 关（线性钳位）",
+        );
+    }
+    if post.smaa_settings.enabled {
+        frame_trace.mark(SegmentId::SubSmaa, TraceState::Recorded);
+    } else {
+        frame_trace.mark_reason(
+            SegmentId::SubSmaa,
+            TraceState::Disabled,
+            "SmaaSettings.enabled=false",
+        );
+    }
+    // 毫秒只填有独立 timestamp 的段；其余行在面板上显示"并入父段"。
+    if timing.timer.enabled
+        && let Some(sample) = timing.perf.latest()
+    {
+        frame_trace.set_ms(SegmentId::Ibl, sample.gpu_ibl_capture_ms);
+        frame_trace.set_ms(SegmentId::RayTracingTlas, sample.gpu_ray_tracing_tlas_ms);
+        frame_trace.set_ms(SegmentId::RayTracingDebug, sample.gpu_ray_tracing_rays_ms);
+        frame_trace.set_ms(SegmentId::ComputeTotal, sample.gpu_compute_ms);
+        frame_trace.set_ms(SegmentId::ShadowDepth, sample.gpu_shadow_ms);
+        frame_trace.set_ms(SegmentId::GBuffer, sample.gpu_gbuffer_ms);
+        frame_trace.set_ms(SegmentId::Scgi, sample.gpu_gi_ms);
+        frame_trace.set_ms(SegmentId::Ssao, sample.gpu_ssao_ms);
+        frame_trace.set_ms(SegmentId::Composite, sample.gpu_lighting_ms);
+        frame_trace.set_ms(SegmentId::Ssr, sample.gpu_ssr_ms);
+        frame_trace.set_ms(SegmentId::HiZReduce, sample.gpu_hiz_ms);
+        frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
+    }
 
     occlusion.hiz.note_reduced();
     gpu.frames.advance();
