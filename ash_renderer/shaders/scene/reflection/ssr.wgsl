@@ -21,6 +21,7 @@
 
 // #import frame
 // #import ibl
+// #import sky
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -186,7 +187,16 @@ fn trace_ssr(uv: vec2f, pix: vec2i) -> SsrHit {
         i = i + 1u;
     }
     if (!found) {
-        return none_hit();
+        // 天空回退：没命中屏幕几何的射线按方向直接求物理天空辐亮度（与背景天空同一个函数、
+        // 同一曝光域），而不是回屏幕里找天空像素。后者在俯视机位会把太阳亮斑的镜像采成
+        // 一块块硬边白斑，而且覆盖区被 inside() 切出锯齿边。天穹在场景几何之外，屏幕空间
+        // 步进永远打不中它，这里必须由方向解析给出。
+        if (frame.sky_enabled == 0u) {
+            return none_hit();
+        }
+        let sky = sky_radiance(dir, true) * EXPOSURE;
+        let gate_r = saturate(1.0 - perceptual_roughness / max(push.roughness_cutoff, 1e-3));
+        return SsrHit(sky, clamp(gate_r * push.intensity, 0.0, 1.0), max_t, 1u);
     }
 
     // 二分细化：t0 在几何前面、t1 在后面，4 次把命中点收敛到像素级。
@@ -238,7 +248,10 @@ fn trace_ssr(uv: vec2f, pix: vec2i) -> SsrHit {
     let color = textureSampleLevel(hdr_tex, gbuf_sampler, final_uv, 0.0).rgb;
     // 权重三项：粗糙度、距离、屏幕边缘（边缘的命中会被裁掉，不可信）
     let gate_roughness = saturate(1.0 - perceptual_roughness / max(push.roughness_cutoff, 1e-3));
-    let gate_distance = saturate(1.0 - t1 / max(push.max_t, 1e-3));
+    // 距离只在接近射程末端时淡出：原来的 `1 - t/max_t` 线性衰减会把 12 m 处的掠射反射
+    // 压到 50%，镜面反射被平白涂灰；能量上的衰减只应来自 GGX 的粗糙度项，不该按走路
+    // 距离打折。这里只保留「快出射程」的收尾，其余一律满权重。
+    let gate_distance = 1.0 - smoothstep(push.max_t * 0.6, push.max_t, t1);
     let border = min(min(final_uv.x, 1.0 - final_uv.x), min(final_uv.y, 1.0 - final_uv.y));
     let edge = saturate(border / max(push.edge_fade, 1e-4));
     let w = clamp(gate_roughness * gate_distance * edge * push.intensity, 0.0, 1.0);
