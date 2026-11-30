@@ -21,6 +21,7 @@ pub(super) mod monitor;
 pub(super) mod pipeline;
 pub(super) mod shading;
 pub(super) mod sky;
+pub(super) mod ssr;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
@@ -45,6 +46,7 @@ use monitor::MonitorPage;
 use pipeline::PipelinePage;
 use shading::ShadingPage;
 use sky::SkyPage;
+use ssr::SsrPage;
 
 /// 工具窗口的页面。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -54,6 +56,7 @@ enum ToolPage {
     Pipeline,
     Sky,
     Ibl,
+    Ssr,
     Gi,
     Color,
     FrameStats,
@@ -69,6 +72,7 @@ impl ToolPage {
             Self::Pipeline => "管线控制",
             Self::Sky => "程序化天空盒",
             Self::Ibl => "环境光照 IBL",
+            Self::Ssr => "屏幕空间反射",
             Self::Gi => "表面缓存 GI",
             Self::Color => "颜色校验",
             Self::FrameStats => "帧统计",
@@ -88,6 +92,7 @@ const GROUPS: &[(&str, &[ToolPage])] = &[
             ToolPage::Pipeline,
             ToolPage::Sky,
             ToolPage::Ibl,
+            ToolPage::Ssr,
             ToolPage::Gi,
             ToolPage::Color,
         ],
@@ -339,6 +344,9 @@ impl ToolWindowParams<'_, '_> {
             .show(body),
             ToolPage::Ibl => IblPage {
                 ibl: &mut self.ibl_settings,
+            }
+            .show(body),
+            ToolPage::Ssr => SsrPage {
                 reflection: &mut self.reflection_settings,
             }
             .show(body),
