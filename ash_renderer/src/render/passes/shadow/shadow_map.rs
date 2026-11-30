@@ -3,8 +3,8 @@
 //! 深度图（合成采样）、b5 交错标记环（cull 写/host 读）、b6..9 四 cascade 命令环
 //! （shadow_build 写/shadow draw 读）。
 //!
-//! 深度图 = [`DepthTarget`] ×4（reverse-Z，清 0），固定 [`SHADOW_MAP_SIZE`]² 不随
-//! swapchain resize 重建（级联覆盖面与屏幕分辨率无关）。
+//! 深度图 = [`DepthTarget`] ×4（reverse-Z，清 0）：近三级联 [`SHADOW_MAP_SIZE`]²、
+//! 远级联 [`SHADOW_FAR_MAP_SIZE`]²，不随 swapchain resize 重建（级联覆盖面与屏幕分辨率无关）。
 //!
 //! UBO/标记/命令环 ×[`MAX_FRAMES_IN_FLIGHT`]，host 读写都在 `wait_for_slot` 之后。
 
@@ -19,7 +19,9 @@ use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,
     PipelineRef,
 };
-use crate::render::passes::shadow::cascades::{SHADOW_CASCADES, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE};
+use crate::render::passes::shadow::cascades::{
+    SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
+};
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -138,12 +140,17 @@ impl ShadowTargets {
     /// # Errors
     /// 深度图/Vulkan 创建失败。
     pub fn new(ctx: &Context) -> Result<Self> {
-        let extent = vk::Extent2D {
-            width: SHADOW_MAP_SIZE,
-            height: SHADOW_MAP_SIZE,
-        };
         let maps = (0..SHADOW_CASCADES)
             .map(|c| {
+                let map_size = if c == SHADOW_CASCADES - 1 {
+                    SHADOW_FAR_MAP_SIZE
+                } else {
+                    SHADOW_MAP_SIZE
+                };
+                let extent = vk::Extent2D {
+                    width: map_size,
+                    height: map_size,
+                };
                 DepthTarget::new(ctx, extent)
                     .map_err(|e| VulkanError::Init(format!("cascade {c} 深度图创建失败: {e}")))
             })
@@ -164,7 +171,7 @@ impl ShadowTargets {
         };
         this.build(ctx)?;
         info!(
-            "shadow 资源就绪: {SHADOW_CASCADES} 级联 × {SHADOW_MAP_SIZE}² D32（reverse-Z clear 0）\
+            "shadow 资源就绪: {SHADOW_CASCADES} 级联 × 近 {SHADOW_MAP_SIZE}² / 远 {SHADOW_FAR_MAP_SIZE}² D32（reverse-Z clear 0）\
              × {} 帧槽（UBO {SHADOW_UBO_SIZE}B / 标记 / 不透明与 MASK 两族命令环 / 压缩计数 {SHADOW_COUNTS_SIZE}B + 回读镜像；drawIndirectCount={}）",
             MAX_FRAMES_IN_FLIGHT,
             this.compact,
@@ -519,11 +526,16 @@ impl ShadowWriteDraw {
     /// [`ShadowFrameDraw::record_depth`](super::shadow_frame::ShadowFrameDraw::record_depth) 恒录。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, shadow_set: DescSet) {
         unsafe {
-            let map_extent = vk::Extent2D {
-                width: SHADOW_MAP_SIZE,
-                height: SHADOW_MAP_SIZE,
-            };
             for (c, map_view) in self.views.iter().enumerate() {
+                let map_size = if c == SHADOW_CASCADES - 1 {
+                    SHADOW_FAR_MAP_SIZE
+                } else {
+                    SHADOW_MAP_SIZE
+                };
+                let map_extent = vk::Extent2D {
+                    width: map_size,
+                    height: map_size,
+                };
                 let shadow_depth_attachment = reverse_z_depth_attachment(*map_view);
                 device.cmd_begin_rendering(
                     cb,

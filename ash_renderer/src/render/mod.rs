@@ -201,7 +201,7 @@ pub use passes::ray_tracing::{
 };
 pub use passes::shadow::cascades::{
     cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
-    ShadowUniformsData, SHADOW_CASCADES, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
+    ShadowUniformsData, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
 };
 pub use passes::shadow::shadow_build::ShadowBuildPass;
 pub use passes::shadow::shadow_frame::{ShadowFrameDraw, ShadowPasses};
