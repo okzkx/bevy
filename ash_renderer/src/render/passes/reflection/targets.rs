@@ -68,11 +68,12 @@ pub(crate) static REFLECTION_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new
     ],
 );
 
-/// 半分辨率尺寸 = 全分辨率向上取整除以 2（下限 1），与 SSAO 的 `half_extent` 同口径。
-pub fn half_extent(extent: vk::Extent2D) -> vk::Extent2D {
+/// 反射图尺寸 = 全分辨率除以 `scale`（`scale = 2` 即半分辨率，`1` 即全分辨率）。
+pub fn resolution_extent(extent: vk::Extent2D, scale: u32) -> vk::Extent2D {
+    let d = scale.max(1);
     vk::Extent2D {
-        width: extent.width.max(1).div_ceil(2),
-        height: extent.height.max(1).div_ceil(2),
+        width: extent.width.max(1).div_ceil(d),
+        height: extent.height.max(1).div_ceil(d),
     }
 }
 
@@ -88,6 +89,8 @@ pub struct ReflectionTargets {
     sample_pool: vk::DescriptorPool,
     half_size: vk::Extent2D,
     full_size: vk::Extent2D,
+    /// 反射图分辨率除数（2 = 半分辨率，1 = 全分辨率）；变了就重建。
+    scale: u32,
     half: Vec<ColorTarget>,
     copy: Vec<ColorTarget>,
     /// 每帧槽两套历史（奇偶双缓冲）：[槽][parity]。
@@ -121,6 +124,7 @@ impl ReflectionTargets {
             sample_pool: vk::DescriptorPool::null(),
             half_size: vk::Extent2D::default(),
             full_size: vk::Extent2D::default(),
+            scale: 2,
             half: Vec::new(),
             copy: Vec::new(),
             history_color: Vec::new(),
@@ -183,14 +187,20 @@ impl ReflectionTargets {
     /// # Errors
     /// 图/视图/描述符写或布局迁移失败。已建部分仍归 Self，尺寸保持未完成状态；
     /// 下次 `ensure` 清理后重试，或由退出排空之后的 `Drop` 回收。
-    pub fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    pub fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D, scale: u32) -> Result<()> {
         let full_size = vk::Extent2D {
             width: extent.width.max(1),
             height: extent.height.max(1),
         };
-        if self.full_size == full_size && !self.half.is_empty() && !self.copy.is_empty() {
+        let scale = scale.clamp(1, 4);
+        if self.full_size == full_size
+            && self.scale == scale
+            && !self.half.is_empty()
+            && !self.copy.is_empty()
+        {
             return Ok(());
         }
+        self.scale = scale;
         let device = &ctx.device;
         // 换附件前等 GPU 空闲：在飞帧可能正读旧图（resize 已暂停帧循环，不进每帧路径）。
         unsafe { device.device_wait_idle() }?;
@@ -198,7 +208,7 @@ impl ReflectionTargets {
         self.half.clear();
         self.copy.clear();
         self.written_slot = None;
-        let half_size = half_extent(full_size);
+        let half_size = resolution_extent(full_size, scale);
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
             let half = ColorTarget::new_storage_sampled(
                 ctx,
@@ -499,9 +509,14 @@ impl ReflectionTargets {
         &self.copy[slot]
     }
 
-    /// 半分辨率尺寸（还没 ensure 过时为零）。
+    /// 反射图尺寸（`scale = 2` 时是半分辨率，`1` 时是全分辨率；还没 ensure 过时为零）。
     pub fn half_extent(&self) -> vk::Extent2D {
         self.half_size
+    }
+
+    /// 当前反射图分辨率除数（2 = 半分辨率，1 = 全分辨率）。
+    pub fn scale(&self) -> u32 {
+        self.scale
     }
 
     /// 全分辨率尺寸（还没 ensure 过时为零）。

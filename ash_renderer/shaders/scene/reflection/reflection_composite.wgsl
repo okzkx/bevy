@@ -50,7 +50,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // 核宽度按表面朝向分档：平面地板（法线朝上）用 5×5，把半分辨率二进制命中的
     // 覆盖率噪声抹平；球面这类曲面用 3×3，否则 5×5 会跨着轮廓把反射采样成一串珠子。
     let n_raw0 = textureSampleLevel(normal_tex, gbuf_sampler, in.uv, 0.0).xyz;
-    let radius = select(1, 2, abs(normalize(n_raw0).y) > 0.9);
+    // 核宽以「半分辨率 texel」为单位定义（地板 5×5、曲面 3×3）；反射图改全分辨率后
+    // 同样的世界足迹需要按比例放大（半分辨率 = 基准 1 倍，全分辨率 = 2 倍），否则
+    // 覆盖率噪声会随分辨率变细重新露出来。基准永远是半分辨率，不受 scale 影响。
+    let dim_full = f32(textureDimensions(depth_tex).x);
+    let kernel_scale = i32(clamp(2.0 * half.x / max(dim_full, 1.0), 1.0, 4.0));
+    let radius = select(1, 2, abs(normalize(n_raw0).y) > 0.9) * kernel_scale;
     var csum = vec3f(0.0);
     var wsum = 0.0;
     // 权重通道单独累积：只有真正命中（a > 0）的邻居才允许贡献颜色。未命中的邻居存的是

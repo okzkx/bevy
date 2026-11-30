@@ -246,7 +246,7 @@ pub(crate) fn draw_frame(
     };
     // 10.3：HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
     reflection_targets
-        .ensure(&gpu.ctx, extent)
+        .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
     // 10.3：反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
     let reflection_draw = prepare_reflection(

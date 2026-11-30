@@ -113,8 +113,9 @@ pub(super) fn rebuild_size_dependent(
         .ensure(ctx, extent)
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
     // 10.3：反射目标（HDR 拷贝换尺寸、半分辨率反射图重算一半尺寸）
+    let reflection_scale = reflection_targets.scale();
     reflection_targets
-        .ensure(ctx, extent)
+        .ensure(ctx, extent, reflection_scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")
 }
 

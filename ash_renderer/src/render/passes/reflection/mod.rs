@@ -45,6 +45,10 @@ pub struct ReflectionSettings {
     pub edge_fade: f32,
     /// 反射强度：乘进权重 w（`0..=1` 再乘命中色），0 等于关档。
     pub intensity: f32,
+    /// 反射图分辨率除数：2 = 半分辨率（默认，历史行为），1 = 全分辨率（步进成本 ×4，
+    /// 覆盖边界从半分辨率 texel 细化到单像素，是消掉边界阶梯最直接的手段）。
+    /// 改动会在下一帧触发反射目标重建（时域历史清空，从头累积）。
+    pub scale: u32,
     /// 时域累积（SSR 内部历史帧重投影）：每帧抖动步进起点，命中色与权重与上一帧
     /// 重投影混合。首次开启或尺寸重建后历史无效，等价于逐帧计算。
     pub temporal: bool,
@@ -62,6 +66,7 @@ impl Default for ReflectionSettings {
             roughness_cutoff: 0.35,
             edge_fade: 0.10,
             intensity: 1.0,
+            scale: 2,
             temporal: true,
             temporal_weight: 0.98,
         }

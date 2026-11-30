@@ -180,7 +180,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // 10.3 SSR：本帧槽的 HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与池只建一次）。
     // 启动就建一次：三段都按尺寸取视图，关档时目标不参与录制但描述符集必须存在
     let mut reflection_targets = ReflectionTargets::new(&ctx)?;
-    reflection_targets.ensure(&ctx, swapchain.extent)?;
+    // 启动按默认半分辨率建；若设置被改成全分辨率，下一帧 `ensure` 会按新 scale 重建。
+    reflection_targets.ensure(&ctx, swapchain.extent, 2)?;
     let layouts = {
         let mut list = vec![
             tables.set_layout(),
