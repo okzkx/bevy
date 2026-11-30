@@ -1,9 +1,7 @@
 //! 渲染管线总览页（10.5 新首页）：把 `record.rs` 的九段录制顺序摊成一条链，
 //! 每行显示本帧状态、已打点的 GPU 耗时、可写开关与详情入口。
 //!
-//! 顶部附带「核心画面 Feature 速控条」，无需滚动就能直接看到并开关 IBL / SCGI /
-//! SSAO / SSR / 阴影 / 天空 / Bloom / Tonemap / SMAA / 光线求交；链中「② compute
-//! 前置」的 10 个子步骤默认收起（可一键展开），使 ①～⑨ 整条主渲染管线在首屏完整可见。
+//! 全部 Feature 统一整合在下方的管线阶段列表中；默认展开全部阶段与子步骤。
 
 use bevy::prelude::*;
 
@@ -17,7 +15,7 @@ use crate::render::{
 /// 管线总览的跨帧 UI 状态（子行折叠）。
 #[derive(Resource)]
 pub(in crate::overlay) struct PipelinePageState {
-    /// ② compute 前置下的 10 个子步骤是否展开（默认收起，保证首屏直接看到 ①～⑨ 全链与 SSAO/SSR）。
+    /// ② compute 前置下的 10 个子步骤是否展开（默认收起，保证 ①～⑨ 全阶段与核心 Feature 首屏同屏可见）。
     pub(in crate::overlay) compute_open: bool,
     /// 合成 / ⑧ 下的 feature 子行是否展开（默认展开）。
     pub(in crate::overlay) features_open: bool,
@@ -93,7 +91,7 @@ const SPECS: &[RowSpec] = &[
         group: SubGroup::None,
         toggle: None,
         detail: None,
-        lock: Some("骨架：② compute 前置总段（点击左侧 ▶/▼ 展开 10 项子步骤）"),
+        lock: Some("骨架：② compute 前置总段（点击左侧 ▶/▼ 展开/收起 10 项子步骤）"),
         note: None,
         expand_target: SubGroup::Compute,
     },
@@ -370,35 +368,6 @@ impl PipelinePage<'_> {
             ui.monospace(mode_name(self.mode));
         });
 
-        // —— 顶部：核心画面 Feature 速控条（不滚动即可一眼看齐并开关所有主要 Feature）
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("核心 Feature 速控：");
-                ui.checkbox(&mut self.ibl.enabled, "IBL 环境光");
-                ui.checkbox(&mut self.gi.enabled, "SCGI 表面缓存");
-                ui.checkbox(&mut self.ssao.enabled, "SSAO 遮蔽");
-                ui.checkbox(&mut self.reflection.enabled, "SSR 反射");
-                ui.checkbox(&mut self.shadow.enabled, "阴影");
-                ui.checkbox(&mut self.sky.enabled, "天空背景");
-                ui.checkbox(&mut self.bloom.enabled, "Bloom 泛光");
-                ui.checkbox(&mut self.bloom.tonemap, "Tonemap");
-                ui.checkbox(&mut self.smaa.enabled, "SMAA 抗锯齿");
-                if let Some(rt) = self.ray_tracing.as_deref_mut() {
-                    ui.checkbox(&mut rt.enabled, "光线求交 TLAS");
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.small("剔除与调试：");
-                ui.checkbox(&mut self.cull.enabled, "视锥剔除");
-                ui.checkbox(&mut self.occlusion.enabled, "Hi-Z 遮挡");
-                ui.checkbox(&mut self.lod.enabled, "GPU LOD");
-                ui.checkbox(&mut self.color_scope.enabled, "颜色校验");
-                if let Some(rt) = self.ray_tracing.as_deref_mut() {
-                    ui.checkbox(&mut rt.debug, "RT 调试图");
-                }
-            });
-        });
-
         ui.horizontal_wrapped(|ui| {
             ui.small("图例");
             for state in [
@@ -435,7 +404,7 @@ impl PipelinePage<'_> {
         egui::Grid::new("渲染管线链表")
             .num_columns(4)
             .striped(true)
-            .spacing([10.0, 3.0])
+            .spacing([10.0, 2.0])
             .show(ui, |ui| {
                 ui.strong("阶段 / Pass & Feature");
                 ui.strong("GPU ms");
@@ -519,7 +488,7 @@ impl PipelinePage<'_> {
                 }
             });
         ui.separator();
-        ui.small("顺序 = record.rs 的九段录制顺序；点击「② compute 前置」左侧 ▶ 可展开 IBL/TLAS/剔除/LOD 等 10 个子步骤。");
+        ui.small("顺序 = record.rs 的九段录制顺序；点击「② compute 前置」或「合成 / ⑧ 后处理」左侧 ▼/▶ 可收起/展开对应子项。");
         jump.unwrap_or(ToolPage::Pipeline)
     }
 
