@@ -15,8 +15,9 @@
 //   `w = gate_roughness · gate_distance · edge_fade · intensity`，clamp 到 0..1。
 //   w = 0 表示「这次不接管」，合成 pass 靠它做加 0 的 IEEE 恒等。
 // - 粗糙度门控：`perceptualRoughness > roughness_cutoff` 的像素直接写 0，反射交给 IBL。
-// - 时域：本帧结果与「上一帧同奇偶历史」按命中表面的世界点重投影后混合（权重同乘），
-//   抖动用 Halton(2,3) 在本像素内偏移，历史视距（命中表面的 `clip.w`）作有效性判据。
+// - 时域：本帧结果与「上一帧同奇偶历史」按本像素看见的表面点重投影后混合（质量加权），
+//   抖动用 Halton(2,3) 在本像素内偏移。历史视距存两通道：r = 表面点视距（相机/遮挡），
+//   g = 命中面视距（场景物体是否移动），两者同时通过才接纳历史。
 //   不做 Hi-Z（线性步进）。
 
 // #import frame
@@ -34,7 +35,7 @@
 @group(2) @binding(1) var hist_color_tex: texture_2d<f32>;
 @group(2) @binding(2) var hist_depth_tex: texture_2d<f32>;
 @group(2) @binding(3) var hist_color_out: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(4) var hist_depth_out: texture_storage_2d<r32float, write>;
+@group(2) @binding(4) var hist_depth_out: texture_storage_2d<rg32float, write>;
 
 // push（128 B）布局与 `ssr_pass.rs::SSR_PUSH_BYTES` / `reflection.rs::reflection_push` 一一对应：
 // 0..24 尺寸与步数、24..44 五个 f32 参数、48..112 上一帧 view_proj、112..120 抖动、
@@ -104,7 +105,7 @@ fn none_hit() -> SsrHit {
 }
 
 // 对单个半分辨率采样做一次步进，返回本帧结果（不含时域）。
-fn trace_ssr(uv: vec2f, pix: vec2i) -> SsrHit {
+fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     let full = vec2f(f32(max(push.full_w, 1u)), f32(max(push.full_h, 1u)));
     let depth = textureLoad(depth_tex, pix, 0).r;
     // 天空：没有可反射的东西，写 0（合成 pass 加 0 恒等）
@@ -152,7 +153,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i) -> SsrHit {
         // 步内抖动：把整条对数采样串在 t 上平移 ±半步。命中的判定是「离散采样由前转后」，
         // 采样相位固定时，同一个像素的判定逐年不变（梳齿状死边）；相位每帧抖开，时域累积
         // 才能把边界平均成连续过渡。
-        let t = t_min * pow(ratio, f32(i + 1u) + push.jitter.x);
+        let t = t_min * pow(ratio, f32(i + 1u) + phase);
         let p = origin + dir * t;
         let clip = frame.view_proj * vec4f(p, 1.0);
         if (clip.w <= 0.0) {
@@ -284,10 +285,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         prim_w = clip_w(vec4f(surf_c, 1.0));
     }
 
+    // 历史钥匙（命中面视距）必须**与抖动相位无关**：抖动在 t 与 uv 上都会改变离散步进
+    // 落在哪个面上，若直接用抖动后的命中做钥匙，静止画面也会隔帧判失效，表现为整帧翻面
+    // （实测约 5 万像素级、相位交替）。这里用像素中心 + 零相位单独步进一次，钥匙逐帧位
+    // 逐位相同；它只在时域开启时才需要。
+    var key_hit_w = 0.0;
+    if (push.temporal_weight > 0.0 && depth_c > 1e-6) {
+        key_hit_w = trace_ssr(uv_c, pix_c, 0.0).surface_w;
+    }
+
     var color = vec3f(0.0);
     var w = 0.0;
     if (depth > 1e-6) {
-        let res = trace_ssr(uv, pix);
+        let res = trace_ssr(uv, pix, push.jitter.x);
         color = res.color;
         w = res.weight;
     }
@@ -305,10 +315,23 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             if (inside(puv)) {
                 let hs = vec2f(textureDimensions(hist_color_tex));
                 let hp = vec2i(clamp(puv * hs, vec2f(0.0), hs - vec2f(1.0)));
-                let hd = textureLoad(hist_depth_tex, hp, 0).r;
-                if (hd > 0.0 && abs(hd - prim_w) <= max(0.02, prim_w * 0.01)) {
+                // 历史视距两通道：r = 本像素看见的表面点（地板）视距，g = 命中反射面视距。
+                // 前者挡相机/遮挡变化，后者挡**场景物体移动**——相机不动、球被搬走时
+                // 地板点视距不变，但命中面从球面换成远处地面，g 校验失败即失效。
+                let hd = textureLoad(hist_depth_tex, hp, 0);
+                if (hd.x > 0.0 && abs(hd.x - prim_w) <= max(0.02, prim_w * 0.01)) {
                     let hc = textureLoad(hist_color_tex, hp, 0);
-                    let tw = clamp(push.temporal_weight, 0.0, 0.995);
+                    // 命中面一致性：静止时同一反射点视距逐帧不变；物体一动，差值是米级。
+                    // near..far 之间软衰减，far 之外硬失效，静止画面不受影响。
+                    let d_hit = abs(hd.y - key_hit_w);
+                    let near = max(0.25, key_hit_w * 0.03);
+                    let far = max(1.0, key_hit_w * 0.15);
+                    var sim = 1.0 - smoothstep(near, far, d_hit);
+                    if (key_hit_w <= 0.0 && hd.y > 0.0) {
+                        // 本帧该像素已不落在任何反射物体上，历史命中作废。
+                        sim = 0.0;
+                    }
+                    let tw = clamp(push.temporal_weight, 0.0, 0.995) * sim;
                     let m = tw * hc.a + (1.0 - tw) * w;
                     let csum = tw * hc.rgb * hc.a + (1.0 - tw) * color * w;
                     color = csum / max(m, 1e-6);
@@ -322,5 +345,5 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     textureStore(reflection, out_pix, vec4f(color, w));
     // 新历史：颜色是累积均值，a 是累积质量，视距是「本像素看见的表面」的视距。
     textureStore(hist_color_out, out_pix, vec4f(color, w));
-    textureStore(hist_depth_out, out_pix, vec4f(prim_w, 0.0, 0.0, 0.0));
+    textureStore(hist_depth_out, out_pix, vec4f(prim_w, key_hit_w, 0.0, 0.0));
 }

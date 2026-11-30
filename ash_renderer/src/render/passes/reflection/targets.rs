@@ -32,9 +32,10 @@ const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 /// 反射图格式：HDR 命中色 + 权重需要一个带 alpha 的浮点格式，与 HDR 中间目标同格式。
 pub const REFLECTION_FORMAT: vk::Format = HDR_FORMAT;
 
-/// 反射深度历史格式：R32F（Vulkan 必备的 storage 格式），存「反射像素表面到相机的
-/// 视距（clip.w，米）」，用于重投影时判定历史是否属于同一表面。
-pub const HISTORY_DEPTH_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
+/// 反射深度历史格式：RG32F（Vulkan 必备的 storage 格式），两通道都是「到相机的视距
+/// （clip.w，米）」：r = 像素看见的表面点（反射面，如地板），g = 步进命中的反射面对应点。
+/// r 用于相机/遮挡变化，g 用于场景物体移动（相机不动、物体动）时判历史失效。
+pub const HISTORY_DEPTH_FORMAT: vk::Format = vk::Format::R32G32_SFLOAT;
 
 /// 步进 compute 的目标集：
 /// - b0 = 该帧槽的半分辨率反射图（本帧结果，合成 pass 采样）；
