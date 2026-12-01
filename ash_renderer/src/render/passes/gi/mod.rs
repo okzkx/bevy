@@ -65,9 +65,12 @@ pub struct QualityPreset {
     pub denoise_passes: u32,
     pub spatial_radius: f32,
     pub defrag_waves: u32,
+    /// 是否申请新建 bounce patch。Unity 只有 High/Ultra 打开，Medium 档
+    /// 只"读多跳、不新建"——这里照抄该分层（10.8.3 的开关）。
+    pub bounce_alloc: bool,
 }
 
-/// 10.8.2 画质档位：选档一次性写好八项；任何一项被单独改过就转 [`GiQuality::Custom`]
+/// 10.8.2 画质档位：选档一次性写好九项；任何一项被单独改过就转 [`GiQuality::Custom`]
 /// （`GiQuality::of` 反查，避免"档位写着 High、参数其实是手改值"的谎报）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GiQuality {
@@ -93,6 +96,7 @@ impl GiQuality {
             denoise_passes: 1,
             spatial_radius: 2.0,
             defrag_waves: 2,
+            bounce_alloc: false,
         };
         let medium = QualityPreset {
             samples: 2,
@@ -103,6 +107,7 @@ impl GiQuality {
             denoise_passes: 2,
             spatial_radius: 3.0,
             defrag_waves: 2,
+            bounce_alloc: false,
         };
         let high = QualityPreset {
             samples: 4,
@@ -113,6 +118,7 @@ impl GiQuality {
             denoise_passes: 3,
             spatial_radius: 3.0,
             defrag_waves: 4,
+            bounce_alloc: true,
         };
         let ultra = QualityPreset {
             samples: 8,
@@ -123,6 +129,7 @@ impl GiQuality {
             denoise_passes: 4,
             spatial_radius: 3.0,
             defrag_waves: 8,
+            bounce_alloc: true,
         };
         match self {
             Self::Low => Some(low),
@@ -147,10 +154,11 @@ impl GiQuality {
         settings.denoise_passes = p.denoise_passes;
         settings.spatial_radius = p.spatial_radius;
         settings.defrag_waves = p.defrag_waves;
+        settings.bounce_alloc = p.bounce_alloc;
         settings.quality = self;
     }
 
-    /// 反查：八项与哪一档完全一致就是哪一档，否则 `Custom`。
+    /// 反查：九项与哪一档完全一致就是哪一档，否则 `Custom`。
     #[must_use]
     pub fn of(settings: &GiSettings) -> Self {
         let fields = |p: QualityPreset| {
@@ -162,6 +170,7 @@ impl GiQuality {
                 && p.denoise_passes == settings.denoise_passes
                 && (p.spatial_radius - settings.spatial_radius).abs() < 1e-6
                 && p.defrag_waves == settings.defrag_waves
+                && p.bounce_alloc == settings.bounce_alloc
         };
         for q in [Self::Low, Self::Medium, Self::High, Self::Ultra] {
             if q.preset().is_some_and(fields) {

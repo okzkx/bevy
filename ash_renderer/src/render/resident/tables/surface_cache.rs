@@ -270,7 +270,9 @@ pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_
     put_u32(&mut out, 224, d.defrag_waves);
     put_u32(&mut out, 228, d.normal_source);
     put_u32(&mut out, 232, d.seed_enabled);
-    put_f32(&mut out, 236, 0.0);
+    // 10.8.3：ring.w。曾经这里留成写死的 0，于是 `can_allocate` 恒假、bounce patch
+    // 从未被申请过（多跳只剩"读"，且 97% 读不到）——字段与打包必须同进同出。
+    put_u32(&mut out, 236, d.bounce_alloc);
     put_u32(&mut out, 240, d.frame_index);
     put_u32(&mut out, 244, d.evict_age);
     put_u32(&mut out, 248, d.bounce_enabled);
@@ -913,7 +915,8 @@ mod tests {
         data.cascade_offsets[3] = IVec3::new(7, -8, 9);
         data.defrag_waves = 2;
         data.normal_source = 1;
-        data.seed_enabled = 0;
+        data.seed_enabled = 3;
+        data.bounce_alloc = 1;
         data.frame_index = 123;
         data.evict_age = 240;
         data.bounce_enabled = 0;
@@ -932,7 +935,9 @@ mod tests {
         assert_eq!(word(80 + 12), 65_536.0f32.to_bits());
         assert_eq!(word(224), 2);
         assert_eq!(word(228), 1);
-        assert_eq!(word(232), 0);
+        assert_eq!(word(232), 3);
+        // ring.w = bounce 申请开关：漏写会让 `can_allocate` 恒假（10.8.3 实测栽过一次）。
+        assert_eq!(word(236), 1);
         assert_eq!(word(240), 123);
         assert_eq!(word(244), 240);
         assert_eq!(word(252), 32);
