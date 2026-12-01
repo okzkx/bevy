@@ -204,18 +204,12 @@ impl ReflectionTargets {
             make_sets(device, &RESOLVE_SET_DESC, (MAX_FRAMES_IN_FLIGHT * 2) as u32)?;
         this.resolve_layout = layout;
         this.resolve_pool = pool;
-        this.resolve_sets = sets
-            .chunks_exact(2)
-            .map(|pair| [pair[0], pair[1]])
-            .collect();
+        this.resolve_sets = sets.as_chunks::<2>().0.to_vec();
         let (layout, pool, sets) =
             make_sets(device, &REFLECTION_SAMPLE_SET_DESC, (MAX_FRAMES_IN_FLIGHT * 2) as u32)?;
         this.sample_layout = layout;
         this.sample_pool = pool;
-        this.sample_sets = sets
-            .chunks_exact(2)
-            .map(|pair| [pair[0], pair[1]])
-            .collect();
+        this.sample_sets = sets.as_chunks::<2>().0.to_vec();
         Ok(this)
     }
 

@@ -8,7 +8,7 @@
 //! 关档时本束不存在于 [`RenderFeatures`](crate::render::RenderFeatures) 里（`None`），
 //! 「关档零命令、零屏障」由类型保证，不靠运行时 if。
 
-use ash::{Device, vk};
+use ash::{vk, Device};
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
@@ -117,6 +117,8 @@ pub struct SsrFrameDraw {
 }
 
 impl SsrFrameDraw {
+    // 与 ReflectionFrameDraw::new 同款：录制束的字段就是构造参数，拆结构只是换个包装
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         pipelines: &SsrPipelines,
         frame_set: DescSet,

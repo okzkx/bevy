@@ -75,7 +75,8 @@ pub(super) fn prepare_reflection(
     // 相机控制器每帧按轨道重写变换，浮点噪声会让静止画面也测出 ~0.04°/帧；
     // 低于 0.1°/帧一律视为静止，否则权重被噪声压低、时域平均不够、画面发毛。
     let motion_eff = (motion_deg - 0.1).max(0.0);
-    let motion_scale = (-(motion_eff / 0.4)).exp();
+    // `f32::exp` 被 clippy.toml 的 disallowed-methods 拦下（libm 确定性），统一走 bevy_math::ops。
+    let motion_scale = bevy::math::ops::exp(-(motion_eff / 0.4));
     let march = SsrFrameDraw::new(
         &input.pipelines,
         frame_set,
