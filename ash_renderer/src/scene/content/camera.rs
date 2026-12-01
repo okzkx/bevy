@@ -7,6 +7,7 @@
 
 use bevy::{
     camera::{Camera, Projection},
+    light::DirectionalLight,
     mesh::{Mesh, Mesh3d, VertexAttributeValues},
     prelude::*,
     window::PrimaryWindow,
@@ -15,7 +16,11 @@ use bevy::{
 use ash_macros::system;
 
 use super::fmt_vec3;
-use crate::scene::mechanism::{CameraOrbit, CameraOrbitCommand, apply_orbit_command};
+use crate::render::ExposureSettings;
+use crate::scene::mechanism::{
+    CameraOrbit, CameraOrbitCommand, SunOrbit, apply_orbit_command, apply_sun_rotation,
+    clamp_elevation,
+};
 
 /// 相机取景参数：Sponza 中庭机位（彩旗拱廊狮头喷泉全景）。Sponza 世界 AABB ≈
 /// 30×12.4×18.3 米（节点 scale 0.008），中庭中心 ≈ (0, 3, 0)：机位在
@@ -24,6 +29,32 @@ use crate::scene::mechanism::{CameraOrbit, CameraOrbitCommand, apply_orbit_comma
 /// 右键环视或 BRP `set_camera` 调整。
 const CAMERA_POS: Vec3 = Vec3::new(4.98, 3.44, 0.0);
 const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 3.0, 0.0);
+
+/// 判定"户外大场景"的包围盒对角线阈值（米）。
+///
+/// Sponza 中庭约 34 m，Emerald 广场约 344 m。默认太阳（仰角 27°/20000 lx）是为
+/// Sponza 的光柱口径挑的：在那个尺度上斜射进中庭刚好铺满地面。换到城市尺度，
+/// 这个仰角意味着绝大多数立面互相遮蔽、街面全在楼影里，观感就是"发黑"——不是
+/// 光照算错了，是太阳位姿没跟着场景换。
+const OUTDOOR_DIAGONAL_M: f32 = 150.0;
+
+/// 户外大场景的日光预设：仰角、方位角（度）与照度（lx）。
+///
+/// 55°/135° 是实测能把广场地面与立面同时照亮的口径（见 10.8 段的 emerald 取证）；
+/// 100 000 lx 是晴朗正午的量级。
+const OUTDOOR_SUN: (f32, f32, f32) = (55.0, 135.0, 100_000.0);
+
+/// 户外大场景的曝光中灰（线性亮度口径）。
+///
+/// 默认 `ExposureSettings::key = 0.01305` 是 9.9.9 按**默认 Sponza 室内机位**标定的
+/// （`avg_log2 ≈ -6.261` 时倍数 = 1）。那套口径搬到城市尺度会把画面压到中位 sRGB
+/// 0.02 左右——街面全黑（实测：同一街面机位、白天太阳，`key 0.01305` 帧均值 0.108、
+/// `p50 0.0196`；`key 0.18` 帧均值 0.568、`p50 0.563`）。0.18 就是 18% 中灰的常规
+/// 口径，但在 500 m 俯瞰机位会把广场与天空一起推到 0.68/0.71 的过曝区；0.12 是
+/// 实拍下来街面（帧均值 0.48）与俯瞰（0.48）都不糊的折中值，仍远高于室内默认。
+///
+/// 只对户外大场景生效；Sponza 等室内场景仍走 0.01305，9.9.9 的标定读数不动。
+const OUTDOOR_EXPOSURE_KEY: f32 = 0.12;
 
 /// 相机进场（Startup）：裸 [`Camera`] + [`Projection`] + [`Transform`]。
 ///
@@ -118,12 +149,19 @@ impl SceneAutoFrame {
 ///
 /// 取景口径：中心 = 包围盒中心；距离 = 包围球半径 / tan(fov_y/2) × 1.25 余量；
 /// 俯角 30°、yaw 0（与官方材质测试场景的阅读方向一致）。Sponza 默认机位不走这里。
+///
+/// 顺带按场景尺度换光照口径：对角线 ≥ [`OUTDOOR_DIAGONAL_M`] 的户外大场景，把太阳
+/// 换成白天位姿（[`OUTDOOR_SUN`]）、自动曝光中灰换成 [`OUTDOOR_EXPOSURE_KEY`]。理由
+/// 见两个常量的注释——默认口径是为 Sponza 中庭挑的，直接套到城市尺度会得到"发黑"的
+/// 白天街景（emerald 场景实测）。室内场景（对角线 < 阈值）一个字节都不动。
 #[system]
 pub(super) fn auto_frame_scene(
     mut state: ResMut<SceneAutoFrame>,
     meshes: Res<Assets<Mesh>>,
     primitives: Query<(&GlobalTransform, &Mesh3d)>,
     mut cameras: Query<(&mut Transform, &mut CameraOrbit, &Camera, &Projection)>,
+    mut suns: Query<(&mut SunOrbit, &mut Transform, &mut DirectionalLight), Without<Camera>>,
+    mut exposure: ResMut<ExposureSettings>,
 ) {
     if !state.pending {
         return;
@@ -176,11 +214,44 @@ pub(super) fn auto_frame_scene(
         zoom: None,
     };
     apply_orbit_command(&mut transform, &mut orbit, &cmd);
+    // 户外大场景连太阳一起换：默认 27° 仰角是为 Sponza 中庭的光柱挑的，
+    // 城市尺度下会让街面全落在楼影里（观感"发黑"）。
+    if diagonal >= OUTDOOR_DIAGONAL_M {
+        apply_outdoor_sun(&mut suns);
+        // 曝光中灰也要跟着换：室内口径的 key 会把户外街景压成黑块（见常量注释）。
+        exposure.key = OUTDOOR_EXPOSURE_KEY;
+        info!(
+            "户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）"
+        );
+    }
     state.pending = false;
     info!(
         "测试场景自动机位：包围盒 {} → {}（对角线 {diagonal:.3} m），target {} radius {radius:.3}",
         fmt_vec3(min),
         fmt_vec3(max),
         fmt_vec3(center),
+    );
+}
+
+/// 户外大场景的太阳位姿：一次设好仰角/方位/照度，与中键拖拽共用 [`apply_sun_rotation`]。
+///
+/// 为什么不改自动曝光的 key：`key × bloom gain = 0.08` 是 9.9.9 按 Sponza 标定的
+/// 显示常量（见 9.9 的 README），动它会连带改掉既有颜色校验读数。太阳只是场景摆位，
+/// 改它没有跨段副作用——实测同一机位 `key 0.01305` 下，白天太阳把中位亮度从 0.10
+/// 拉到 0.55（sRGB），而 key 保持不动。
+fn apply_outdoor_sun(
+    suns: &mut Query<(&mut SunOrbit, &mut Transform, &mut DirectionalLight), Without<Camera>>,
+) {
+    let (elevation_deg, azimuth_deg, illuminance) = OUTDOOR_SUN;
+    let Ok((mut orbit, mut transform, mut light)) = suns.single_mut() else {
+        warn!("户外场景日光预设未应用：方向光不是恰好 1 盏");
+        return;
+    };
+    light.illuminance = illuminance;
+    orbit.elevation = clamp_elevation(elevation_deg.to_radians());
+    orbit.azimuth = azimuth_deg.to_radians();
+    apply_sun_rotation(&orbit, &mut transform);
+    info!(
+        "户外场景日光预设：仰角 {elevation_deg:.1}° / 方位 {azimuth_deg:.1}° / {illuminance:.0} lx"
     );
 }
