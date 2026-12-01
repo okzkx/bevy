@@ -246,7 +246,7 @@ pub(super) fn prepare_gi(
     });
     // 9.6.2 自发光表：估计开且光线求交开着就每帧重建（顶点/索引池要带 storage）
     let object_capacity = crate::render::OBJECT_TABLE_CAPACITY;
-    let emissive_build = if settings.estimation {
+    let emissive_build = if settings.estimation && instance_count > 0 {
         match (ray_set, pipelines.emissive_build()) {
             (Some(ray_set), Some(pass)) => Some(GiEmissiveBuildDraw {
                 pass,
