@@ -175,7 +175,9 @@ pub(super) fn prepare_gi(
         cascade_offsets: offsets,
         defrag_waves: settings.defrag_waves.min(16),
         normal_source: settings.normal_source,
-        seed_enabled: u32::from(settings.seed),
+        // bit0 = 分配/种子总开关；bit1 = 10.8.1 用上一帧屏幕辐照度播种。
+        seed_enabled: u32::from(settings.seed) | (u32::from(settings.patch_seeding) << 1),
+        bounce_alloc: u32::from(settings.estimation && settings.bounce_alloc),
         frame_index,
         evict_age: EVICT_AGE,
         // bounce 分配开关（frame.z）：只有估计真的在跑时才算"多跳"，否则 9.5 的淘汰
@@ -213,20 +215,38 @@ pub(super) fn prepare_gi(
     } else {
         0
     };
+    // 10.8.1 种子历史：`alloc` 在 `screen_gather` 之前录制，1/4 目标里是**上一帧**的去噪终值；
+    // 最终结果落在哪个缓冲由 `denoise_passes` 的奇偶决定（与 upsample 读同一张，
+    // 见下方 upsample 的 `target_set`），这里必须选同一张，否则种的是上一帧的中间结果。
+    let history_reverse = settings.denoise_passes % 2 == 1;
+    let history_set = if history_reverse {
+        gi.scgi.set_reverse()
+    } else {
+        gi.scgi.set()
+    };
+    // 首帧/尺寸重建后目标未写过，`initialized` 为假 → 全部走 IBL 种子。
+    let history_valid = u32::from(settings.scgi && gi.scgi.initialized());
     let alloc = settings.seed.then(|| {
         let (low, groups) = alloc_grid(extent);
         GiAllocDraw {
             pass: pipelines.alloc(),
-            push: pack_alloc_push(low, extent, frame_index, settings.normal_source),
+            push: pack_alloc_push(
+                low,
+                extent,
+                frame_index,
+                settings.normal_source,
+                history_valid,
+            ),
             groups,
             frame_set,
             gbuffer_set,
             ibl_set,
+            scgi_set: history_set,
         }
     });
     // 9.6.2 自发光表：估计开且光线求交开着就每帧重建（顶点/索引池要带 storage）
     let object_capacity = crate::render::OBJECT_TABLE_CAPACITY;
-    let emissive_build = if settings.estimation {
+    let emissive_build = if settings.estimation && instance_count > 0 {
         match (ray_set, pipelines.emissive_build()) {
             (Some(ray_set), Some(pass)) => Some(GiEmissiveBuildDraw {
                 pass,
@@ -259,8 +279,8 @@ pub(super) fn prepare_gi(
     } else {
         None
     };
-    // 9.6.3 bounce 分配：只在估计 + 多跳都开着时录（关掉时请求表无人写）
-    let bounce_alloc = if settings.estimation && settings.multi_bounce {
+    // 9.6.3 bounce 分配：只在估计 + 多跳 + 10.8.3 的申请开关都开着时录（关掉时请求表无人写）
+    let bounce_alloc = if settings.estimation && settings.multi_bounce && settings.bounce_alloc {
         pipelines.bounce_alloc().map(|pass| GiBounceAllocDraw {
             pass,
             groups: bounce_alloc_groups(GI_BOUNCE_REQUEST_CAPACITY),

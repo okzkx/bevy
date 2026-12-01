@@ -210,6 +210,9 @@ pub(crate) fn draw_frame(
         post.smaa.ldr_extent(),
     );
     // 9.6 estimation 的六集之一：光线求交集（复用 9.4 的 per-slot 集；光线求交关时没有集）。
+    // 描述符集没写过的帧不绑（emerald 场景头几帧网格池/TLAS 未就绪，`ensure_bindings`
+    // 返回 false 且整段光线求交不录；此前这里照样把未更新的集交给 GI，validation 报
+    // "descriptor ... has never been updated"）。
     let gi_ray_set = ray_tracing
         .settings
         .as_ref()
@@ -218,6 +221,7 @@ pub(crate) fn draw_frame(
             ray_tracing
                 .targets
                 .as_ref()
+                .filter(|targets| targets.bindings_ready())
                 .map(|targets| targets.set(slot))
         });
     // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）

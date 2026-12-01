@@ -63,7 +63,9 @@ struct GiUniforms {
     volume: vec4f,
     // 各级整数体素偏移（xyz；w 留用）。
     cascade_offsets: array<vec4i, MAX_CASCADES>,
-    // x = 本帧整理的波数；y = 法线来源（0 平面 / 1 着色）；z = 播种开关；w = 保留。
+    // x = 本帧整理的波数；y = 法线来源（0 平面 / 1 着色）；
+    // z = 播种位域（bit0 分配/种子总开关、bit1 历史屏幕辐照度种子 10.8.1）；
+    // w = bounce 申请开关（10.8.3：0 = 只读多跳不申请 bounce patch）。
     ring: vec4u,
     // x = 帧号；y = 淘汰年龄门限（帧）；z = bounce 开关；w = updateMax（9.6 用）。
     frame: vec4u,

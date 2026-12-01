@@ -9,7 +9,9 @@
 // - set2 b3/b4：IBL SH-L2 系数 / GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
 // - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 gi_cell.wgsl 与
 //   resident/tables/surface_cache.rs）。
-// - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源。
+// - set4 b0/b1：上一帧的 1/4 屏幕辐照度（rgba16float L0 + rgba8unorm L1 比值，只读
+//   storage 纹理）。10.8.1 的 patch 种子来源；录制顺序保证此时里面是上一帧的终值。
+// - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源 + 历史有效性。
 //
 // 分配两态（照 Unity PatchAllocation 语义）：
 // - cell 已有 patch：刷几何/心跳、rank 强制 0，辐照度历史保留（本段种子只在新建时写）。
@@ -37,6 +39,9 @@
 @group(3) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
 @group(3) @binding(9) var<uniform> gi: GiUniforms;
 @group(3) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
+// 10.8.1 种子来源：上一帧 1/4 屏幕辐照度（只读，`read` 访问与 denoise.wgsl 同款）。
+@group(4) @binding(0) var scgi_l0_hist: texture_storage_2d<rgba16float, read>;
+@group(4) @binding(1) var scgi_l1_hist: texture_storage_2d<rgba8unorm, read>;
 
 var<immediate> push: PushAlloc;
 struct PushAlloc {
@@ -47,8 +52,9 @@ struct PushAlloc {
     frame_index: u32,
     // 0 = 深度差分平面法线（默认）；1 = G-buffer 着色法线（A/B 对照）。
     normal_source: u32,
+    // 10.8.1：1/4 目标里是否已有上一帧的终值（首帧/resize 后为 0，必须走 IBL 种子）。
+    history_valid: u32,
     pad0: u32,
-    pad1: u32,
 }
 
 // 新 patch 的种子：IBL 漫反射基线（9.5 还没有低分辨率辐照度生产者，先验 = 环境光）。
@@ -59,7 +65,8 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     out.l1x = vec4f(0.0);
     out.l1y = vec4f(0.0);
     out.l1z = vec4f(0.0);
-    if (frame.ibl_enabled == 0u || gi.ring.z == 0u) {
+    // ring.z 是位域：bit0 = 分配/种子总开关，bit1 = 历史种子（10.8.1）。
+    if (frame.ibl_enabled == 0u || (gi.ring.z & 1u) == 0u) {
         return out;
     }
     let intensity = frame.ibl_intensity;
@@ -82,6 +89,82 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
 }
 
 // ring 追加在 common/gi_cell.wgsl 的 ring_append（9.6.3 起两个分配入口共用）。
+
+// 上一帧的屏幕辐照度种子（10.8.1，借 Unity `PatchAllocation.compute` 的运动矢量播种）。
+//
+// 为什么不需要额外的历史纹理：`alloc` 在 `screen_gather` 之前录制，1/4 目标里天然是
+// **上一帧**的去噪终值；宿主按 `denoise_passes` 奇偶选同一个方向集，读的就是终值那张。
+// 为什么用 `prev_view_proj`：patch 的世界位置已知，反查到上一帧屏幕格即可；Unity 用运动
+// 矢量 + 上一帧深度做平面距离校验，本段先只做"有定义 + 覆盖率 > 0"（见 10.8.1 施工记录
+// 的偏差说明：同半球/平面距离校验要有上一帧法线与深度，归加强版）。
+struct HistorySeed {
+    irradiance: PatchIrradiance,
+    accepted: u32,
+}
+
+fn history_seed(p: vec3f) -> HistorySeed {
+    var out: HistorySeed;
+    out.irradiance.l0 = vec4f(0.0);
+    out.irradiance.l1x = vec4f(0.0);
+    out.irradiance.l1y = vec4f(0.0);
+    out.irradiance.l1z = vec4f(0.0);
+    out.accepted = 0u;
+    if (push.history_valid == 0u) {
+        return out;
+    }
+    let clip = gi.prev_view_proj * vec4f(p, 1.0);
+    if (clip.w <= 1e-4) {
+        return out;
+    }
+    let ndc = clip.xy / clip.w;
+    // Vulkan 的 ndc.y 朝下、uv.y 朝下：`world_from_depth` 里是 `1 - 2 * uv.y`，这里取反。
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) {
+        return out;
+    }
+    let low = vec2i(
+        min(i32(uv.x * f32(push.low_w)), i32(push.low_w) - 1),
+        min(i32(uv.y * f32(push.low_h)), i32(push.low_h) - 1),
+    );
+    let hist = textureLoad(scgi_l0_hist, low);
+    let ratio = textureLoad(scgi_l1_hist, low);
+    // 覆盖率 = 该格上一帧有可用缓存；0 表示"缓存空、合成端退回 IBL"，这种值不能当种子。
+    if (!(hist.a > 0.0)) {
+        return out;
+    }
+    let l0 = hist.rgb;
+    // NaN / Inf 与量级兜底：坏值会把 patch 的时域均值拖成垃圾，宁可退回 IBL 种子。
+    if (any(l0 != l0) || any(abs(l0) > vec3f(1e7))) {
+        return out;
+    }
+    // 解码口径 = common/gi_compression.wgsl 的 `l1_decode_ratio`（L1_ENCODE_SCALE = 0.25）。
+    // 该片段只放纯函数且不 import 别的公共片段，这里内联两行避免多引一层依赖。
+    let ratio_scale = 4.0;
+    out.irradiance.l0 = vec4f(l0, 0.0);
+    out.irradiance.l1x = vec4f(l0 * ((ratio.r - 0.5) * ratio_scale), 0.0);
+    out.irradiance.l1y = vec4f(l0 * ((ratio.g - 0.5) * ratio_scale), 0.0);
+    out.irradiance.l1z = vec4f(l0 * ((ratio.b - 0.5) * ratio_scale), 0.0);
+    out.accepted = 1u;
+    return out;
+}
+
+// 新 patch 的种子裁决：播种开关开着且上一帧该格有可用缓存 → 用历史辐照度（半收敛入账），
+// 否则退回 IBL 基线。命中历史时 `counters[7]` 自增，`gi_stats` 用它与 `counters[0]`（本帧
+// 新分配数）算接受率（16 个计数槽里只有 7 号还空着，12/13 已被 9.6 的 patch/样本数占用）。
+fn select_seed(p: vec3f, n: vec3f) -> HistorySeed {
+    var out: HistorySeed;
+    out.irradiance = seed_irradiance(n);
+    out.accepted = 0u;
+    if ((gi.ring.z & 2u) == 0u) {
+        return out;
+    }
+    let history = history_seed(p);
+    if (history.accepted == 0u) {
+        return out;
+    }
+    atomicAdd(&counters[7], 1u);
+    return history;
+}
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
@@ -180,20 +263,23 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         atomicAdd(&counters[1], 1u);
         return;
     }
-    let seed = seed_irradiance(n);
+    let seed = select_seed(p, n);
+    let seeded_from_history = seed.accepted;
+    let irradiance = seed.irradiance;
     let heartbeat = push.frame_index & 0xFFFFu;
     patch_geometry[slot].position = vec4f(p, 1.0);
     patch_geometry[slot].normal = vec4f(n, 0.0);
-    patch_irradiance0[slot] = seed;
-    patch_irradiance1[slot] = seed;
+    patch_irradiance0[slot] = irradiance;
+    patch_irradiance1[slot] = irradiance;
     // b15 跟着 patch 身份复用，首次估计不能继承此槽上一条 patch 的历史。
-    filtered_irradiance1[slot] = seed;
+    filtered_irradiance1[slot] = irradiance;
     filtered_irradiance1[slot].l0.w = 0.0;
-    patch_statistics[slot].mean = vec4f(seed.l0.xyz, 0.0);
+    patch_statistics[slot].mean = vec4f(irradiance.l0.xyz, 0.0);
     patch_statistics[slot].variance = vec4f(0.0);
     patch_statistics[slot].state = 0u;
     patch_statistics[slot].request = 0u;
-    patch_statistics[slot].update_count = 0u;
+    // Unity 语义：种子只是"上一次的观测"，按半收敛计入，时域从 16 起混（不是 0 帧白手起家）。
+    patch_statistics[slot].update_count = select(0u, u32(gi.frame.w) / 2u, seeded_from_history != 0u);
     patch_statistics[slot].heartbeat = heartbeat;
     patch_cell[slot] = cell;
     cell_patch[cell] = slot;

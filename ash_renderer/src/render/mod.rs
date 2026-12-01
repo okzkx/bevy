@@ -144,7 +144,8 @@ pub(crate) use passes::gi::volume::{
     flat_normal as gi_flat_normal, world_from_depth as gi_world_from_depth,
 };
 pub use passes::gi::{
-    GiFrameDraw, GiPipelines, GiSettings, SurfaceCacheConfig, EVICT_AGE, UPDATE_MAX,
+    GiFrameDraw, GiPipelines, GiQuality, GiSettings, QualityPreset, SurfaceCacheConfig, EVICT_AGE,
+    UPDATE_MAX,
 };
 pub(crate) use passes::ibl::octahedral::{
     bucket_to_direction, direction_to_bucket, eval_probe_bucket,
@@ -222,7 +223,8 @@ pub use resident::tables::surface_cache::{
     SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
     COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
     COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,
-    COUNTER_FREED, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES,
+    COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION,
+    COUNTER_VIEW_HOLES,
     GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE, GI_COUNTER_WORDS,
     GI_EMISSIVE_CAPACITY, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY,
     GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE,

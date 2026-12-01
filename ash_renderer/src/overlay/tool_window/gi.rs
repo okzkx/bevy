@@ -12,7 +12,8 @@
 //! 控件就地写 [`IblSettings`] 与 [`GiSettings`]；BRP `ibl_set` / `gi_set` 写同一份资源。
 
 use crate::render::{
-    FrameTrace, GiSettings, IblSettings, SegmentId, TraceState, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    FrameTrace, GiQuality, GiSettings, IblSettings, SegmentId, TraceState, IBL_MODE_PROBE16,
+    IBL_MODE_SH_L2,
 };
 
 /// 视图号 → 名称（与 `gi_cell.wgsl` 的 `view_color` 编号一致）。
@@ -220,8 +221,35 @@ impl GiPage<'_> {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut gi.estimation, "辐照度估计（光线求交采样）");
                     ui.checkbox(&mut gi.scgi, "合成阶段注入 SCGI（关 = 退回纯 IBL 对比）");
-                    ui.checkbox(&mut gi.multi_bounce, "多跳反弹（命中点查缓存 + bounce 分配）");
+                    ui.checkbox(&mut gi.multi_bounce, "多跳反弹（命中点读缓存）");
+                    ui.checkbox(&mut gi.bounce_alloc, "多跳另行申请 bounce patch");
                 });
+                ui.separator();
+
+                ui.strong("画质档位（10.8，Unity SurfaceCacheGI 的四档语义）");
+                ui.horizontal_wrapped(|ui| {
+                    for quality in [
+                        GiQuality::Low,
+                        GiQuality::Medium,
+                        GiQuality::High,
+                        GiQuality::Ultra,
+                        GiQuality::Custom,
+                    ] {
+                        if ui
+                            .selectable_label(gi.quality == quality, quality.label())
+                            .clicked()
+                        {
+                            quality.apply(gi);
+                        }
+                    }
+                });
+                ui.small(
+                    "选档一次性写好样本/滤波/去噪/预算；下面任何单项改到与档位不符即转 Custom。",
+                );
+                ui.checkbox(
+                    &mut gi.patch_seeding,
+                    "新 patch 用上一帧屏幕辐照度做种子（半收敛 16 帧）",
+                );
                 ui.separator();
 
                 ui.strong("光线预算与采样");
@@ -284,8 +312,8 @@ impl GiPage<'_> {
                 );
                 ui.horizontal_wrapped(|ui| {
                     ui.add(
-                        egui::Slider::new(&mut gi.lookup_samples, 1..=3)
-                            .text("1/4 查表样本数")
+                        egui::Slider::new(&mut gi.lookup_samples, 1..=16)
+                            .text("1/4 查表样本数（10.8.4 起上限 16）")
                             .fixed_decimals(0),
                     );
                     ui.add(

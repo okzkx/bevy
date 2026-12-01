@@ -161,6 +161,9 @@ pub const COUNTER_EMISSIVE_TRIANGLES: usize = 14;
 pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
 /// 9.6.3：多跳自查询落空（该 cell 无 patch）的次数——桶错位率的读数代理。
 pub const COUNTER_EST_BOUNCE_MISSES: usize = 15;
+/// 10.8.1：本帧新 patch 里"用上一帧屏幕辐照度播种成功"的条数（接受率 = 它 / [`COUNTER_ALLOC`]）。
+/// 16 个槽里只有 7 号还空着（12/13 已被 9.6 的 patch 数与样本数占用）。
+pub const COUNTER_SEED_ACCEPT: usize = 7;
 
 /// 每帧 GI UBO 的宿主侧数据（`draw_frame` 组装，[`pack_surface_cache_uniforms`] 打包）。
 pub struct SurfaceCacheUniformsData {
@@ -178,8 +181,11 @@ pub struct SurfaceCacheUniformsData {
     pub defrag_waves: u32,
     /// 法线来源：0 平面 / 1 着色。
     pub normal_source: u32,
-    /// 播种开关（0 = 只回收不播种，BRP A/B 用）。
+    /// 播种开关位域：bit0 = 分配/种子总开关（0 = 只回收不播种，BRP A/B 用），
+    /// bit1 = 新 patch 用上一帧屏幕辐照度播种（10.8.1）。
     pub seed_enabled: u32,
+    /// 10.8.3：是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
+    pub bounce_alloc: u32,
     pub frame_index: u32,
     /// 淘汰年龄门限（帧）。
     pub evict_age: u32,
@@ -264,7 +270,9 @@ pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_
     put_u32(&mut out, 224, d.defrag_waves);
     put_u32(&mut out, 228, d.normal_source);
     put_u32(&mut out, 232, d.seed_enabled);
-    put_f32(&mut out, 236, 0.0);
+    // 10.8.3：ring.w。曾经这里留成写死的 0，于是 `can_allocate` 恒假、bounce patch
+    // 从未被申请过（多跳只剩"读"，且 97% 读不到）——字段与打包必须同进同出。
+    put_u32(&mut out, 236, d.bounce_alloc);
     put_u32(&mut out, 240, d.frame_index);
     put_u32(&mut out, 244, d.evict_age);
     put_u32(&mut out, 248, d.bounce_enabled);
@@ -311,7 +319,8 @@ fn identity_uniforms() -> SurfaceCacheUniformsData {
         cascade_offsets: [IVec3::ZERO; MAX_CASCADES],
         defrag_waves: 2,
         normal_source: 0,
-        seed_enabled: 1,
+        seed_enabled: 3,
+        bounce_alloc: 0,
         frame_index: 0,
         evict_age: 240,
         bounce_enabled: 0,
@@ -906,7 +915,8 @@ mod tests {
         data.cascade_offsets[3] = IVec3::new(7, -8, 9);
         data.defrag_waves = 2;
         data.normal_source = 1;
-        data.seed_enabled = 0;
+        data.seed_enabled = 3;
+        data.bounce_alloc = 1;
         data.frame_index = 123;
         data.evict_age = 240;
         data.bounce_enabled = 0;
@@ -925,7 +935,9 @@ mod tests {
         assert_eq!(word(80 + 12), 65_536.0f32.to_bits());
         assert_eq!(word(224), 2);
         assert_eq!(word(228), 1);
-        assert_eq!(word(232), 0);
+        assert_eq!(word(232), 3);
+        // ring.w = bounce 申请开关：漏写会让 `can_allocate` 恒假（10.8.3 实测栽过一次）。
+        assert_eq!(word(236), 1);
         assert_eq!(word(240), 123);
         assert_eq!(word(244), 240);
         assert_eq!(word(252), 32);

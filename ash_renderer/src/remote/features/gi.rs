@@ -8,11 +8,11 @@ use crate::remote::common::{
 };
 use crate::render::{
     gi_cell_bucket, gi_cell_cascade, gi_cell_storage, gi_direction_bucket, gi_storage_to_volume,
-    gi_volume_world_center, gi_voxel_size, Context, FramePool, GiSetLayout, GiSettings, GpuTimer,
-    SurfaceCacheConfig, SurfaceCacheTables, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED,
+    gi_volume_world_center, gi_voxel_size, Context, FramePool, GiQuality, GiSetLayout, GiSettings,
+    GpuTimer, SurfaceCacheConfig, SurfaceCacheTables, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED,
     COUNTER_EMISSIVE_TRIANGLES, COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES,
     COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS,
-    COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED, COUNTER_VIEW_COVERED,
+    COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_VIEW_COVERED,
     COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES, GI_COUNTER_WORDS, GI_LIGHT_SAMPLE_CAPACITY,
     GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, INVALID_PATCH, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE,
     PATCH_STATISTICS_SIZE, RING_ACTIVE, RING_CONFIGS, RING_CONFIG_WORDS, RING_FLIP, RING_WATERMARK,
@@ -65,7 +65,7 @@ struct GiSetParams {
     /// 9.7.2 切平面采样半径（体素倍数）。
     #[serde(default)]
     spatial_radius: Option<f32>,
-    /// 9.7.4 每 1/4 像素的查表样本数（1..3）。
+    /// 9.7.4 每 1/4 像素的查表样本数（1..=16，10.8.4 起上限提到 16）。
     #[serde(default)]
     lookup_samples: Option<u32>,
     /// 9.7.5 1/4 目标去噪遍数（0..=4）。
@@ -83,6 +83,15 @@ struct GiSetParams {
     /// 9.7.3 时域平滑度 [0,1]。
     #[serde(default)]
     temporal_smoothing: Option<f32>,
+    /// 10.8.2 画质档位：low / medium / high / ultra / custom。
+    #[serde(default)]
+    quality: Option<String>,
+    /// 10.8.1 新 patch 是否用上一帧 1/4 屏幕辐照度做种子。
+    #[serde(default)]
+    patch_seeding: Option<bool>,
+    /// 10.8.3 是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
+    #[serde(default)]
+    bounce_alloc: Option<bool>,
     /// 最粗级立方外沿（米）。
     #[serde(default)]
     size: Option<f32>,
@@ -116,6 +125,10 @@ fn settings_json(s: &GiSettings) -> Value {
         "denoise_passes": s.denoise_passes,
         "upsample_bilinear": s.upsample_bilinear,
         "scgi": s.scgi,
+        // 10.8：画质档位 + 种子/多跳申请两个独立开关（面板与 BRP 同源）
+        "quality": s.quality.name(),
+        "patch_seeding": s.patch_seeding,
+        "bounce_alloc": s.bounce_alloc,
         "temporal_filter": s.temporal_filter,
         "temporal_smoothing": s.temporal_smoothing,
         "config": {
@@ -180,8 +193,16 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
     {
         return Err(invalid_params("temporal_smoothing 越界（0..=1）"));
     }
-    if p.lookup_samples.is_some_and(|v| !(1..=3).contains(&v)) {
-        return Err(invalid_params("lookup_samples 越界（1..=3）"));
+    if p.lookup_samples.is_some_and(|v| !(1..=16).contains(&v)) {
+        return Err(invalid_params("lookup_samples 越界（1..=16）"));
+    }
+    if p.quality
+        .as_deref()
+        .is_some_and(|name| GiQuality::parse(name).is_none())
+    {
+        return Err(invalid_params(
+            "quality 只取 low / medium / high / ultra / custom",
+        ));
     }
     if p.denoise_passes.is_some_and(|v| v > 4) {
         return Err(invalid_params("denoise_passes 越界（0..=4）"));
@@ -230,6 +251,10 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
         }
     }
     let mut settings = res_mut::<GiSettings>(world)?;
+    // 10.8.2：先按档位写八项，再让下面的单项覆盖；末尾由 `GiQuality::of` 反查归位。
+    if let Some(quality) = p.quality.as_deref().and_then(GiQuality::parse) {
+        quality.apply(&mut settings);
+    }
     if let Some(enabled) = p.enabled {
         settings.enabled = enabled;
     }
@@ -295,6 +320,22 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
     }
     if let Some(scgi) = p.scgi {
         settings.scgi = scgi;
+    }
+    if let Some(patch_seeding) = p.patch_seeding {
+        settings.patch_seeding = patch_seeding;
+    }
+    if let Some(bounce_alloc) = p.bounce_alloc {
+        settings.bounce_alloc = bounce_alloc;
+    }
+    // 单项改动可能恰好又落回某一档的参数（例如把 samples 改回 2）：反查决定档位标签。
+    // 显式要求 `custom` 时保留标签（否则会立刻被反查改回它恰好匹配的那一档）。
+    let explicit_custom = p
+        .quality
+        .as_deref()
+        .and_then(GiQuality::parse)
+        .is_some_and(|q| q == GiQuality::Custom);
+    if !explicit_custom {
+        settings.quality = GiQuality::of(&settings);
     }
     let effective = *settings;
     Ok(settings_json(&effective))
@@ -452,6 +493,20 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             "count": light_sample_total,
             "valid": light_sample_valid,
         },
+        // 10.8.1 播种读数：接受条数 / 本帧新分配条数（= 尝试数）/ 接受率
+        "seed": {
+            "accept": counters[COUNTER_SEED_ACCEPT],
+            "attempts": counters[COUNTER_ALLOC],
+            "accept_rate": if counters[COUNTER_ALLOC] == 0 {
+                0.0
+            } else {
+                f64::from(counters[COUNTER_SEED_ACCEPT]) / f64::from(counters[COUNTER_ALLOC])
+            },
+            "patch_seeding": settings.patch_seeding,
+        },
+        // 10.8.2/10.8.3：档位与两个解耦开关的当前值（readback 用）
+        "quality": settings.quality.name(),
+        "bounce_alloc": settings.bounce_alloc,
         "patches": active,
         "cells": config.cell_count(),
         "cell_occupancy": f64::from(active) / cell_count as f64,

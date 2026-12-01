@@ -285,6 +285,17 @@ impl RayTracingTargets {
         &self.images[frame]
     }
 
+    /// 描述符集是否已写过（`ensure_bindings` 成功过至少一次）。
+    ///
+    /// 首帧网格池/TLAS 未就绪时 `ensure_bindings` 返回 `false`、整段光线求交不录，
+    /// 但 GI 段仍能拿到 `set(slot)` 的句柄——绑上去就是"从未更新过"的集，
+    /// validation 会报 `descriptor ... has never been updated`（emerald 场景实测）。
+    /// GI 侧必须先用这个判据确认，再决定要不要录自己那几段。
+    #[must_use]
+    pub fn bindings_ready(&self) -> bool {
+        self.bound.is_some()
+    }
+
     /// 第 `frame` 帧槽的统计缓冲（宿主清零 + BRP 读数）。
     pub fn stats_buffer(&mut self, frame: usize) -> &mut GpuBuffer {
         &mut self.stats[frame]

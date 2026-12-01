@@ -379,7 +379,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         + RAY_ORIGIN_OFFSET_ABSOLUTE);
     let light_dir = frame.dir_to_light.xyz;
     // 只有 rank 0 的 patch 可以申请 bounce 分配。
-    let can_allocate = gi.frame.z != 0u && rank == 0u;
+    // 10.8.3：`multi_bounce`（frame.z，读多跳）与"真正申请 bounce patch"（ring.w）解耦，
+    // Unity Medium 档就是"读多跳开、申请关"。
+    let can_allocate = gi.frame.z != 0u && gi.ring.w != 0u && rank == 0u;
 
     var accumulator = gi_rgbl1_zero();
     // 分段诊断通道：把"天空 miss 贡献"与"命中面贡献"分开积累，折叠后写进 raw 的 .w。

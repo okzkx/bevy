@@ -53,6 +53,171 @@ pub const EVICT_AGE: u32 = 240;
 /// 9.6 的时域更新目标次数（本段只写进 UBO，不使用）。
 pub const UPDATE_MAX: u32 = 32;
 
+/// 10.8.2 一档画质画像的八项参数（Unity `SurfaceCacheGIVolumeOverride` 的
+/// `PresetStatic` 同款分组：采样/滤波/去噪/预算一并给）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QualityPreset {
+    pub samples: u32,
+    pub warmup: u32,
+    pub budget: u32,
+    pub short_hysteresis: f32,
+    pub lookup_samples: u32,
+    pub denoise_passes: u32,
+    pub spatial_radius: f32,
+    pub defrag_waves: u32,
+    /// 是否申请新建 bounce patch。Unity 只有 High/Ultra 打开，Medium 档
+    /// 只"读多跳、不新建"——这里照抄该分层（10.8.3 的开关）。
+    pub bounce_alloc: bool,
+}
+
+/// 10.8.2 画质档位：选档一次性写好九项；任何一项被单独改过就转 [`GiQuality::Custom`]
+/// （`GiQuality::of` 反查，避免"档位写着 High、参数其实是手改值"的谎报）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GiQuality {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Ultra,
+    /// 手改过任一档位字段（单项 `gi_set`、面板滑杆）。
+    Custom,
+}
+
+impl GiQuality {
+    /// 档位画像；`Custom` 没有画像（保留现值）。
+    #[must_use]
+    pub fn preset(self) -> Option<QualityPreset> {
+        let low = QualityPreset {
+            samples: 1,
+            warmup: 2,
+            budget: 131_072,
+            short_hysteresis: 0.90,
+            lookup_samples: 2,
+            denoise_passes: 1,
+            spatial_radius: 2.0,
+            defrag_waves: 2,
+            bounce_alloc: false,
+        };
+        let medium = QualityPreset {
+            samples: 2,
+            warmup: 4,
+            budget: 262_144,
+            short_hysteresis: 0.85,
+            lookup_samples: 3,
+            denoise_passes: 2,
+            spatial_radius: 3.0,
+            defrag_waves: 2,
+            bounce_alloc: false,
+        };
+        let high = QualityPreset {
+            samples: 4,
+            warmup: 4,
+            budget: 524_288,
+            short_hysteresis: 0.75,
+            lookup_samples: 8,
+            denoise_passes: 3,
+            spatial_radius: 3.0,
+            defrag_waves: 4,
+            bounce_alloc: true,
+        };
+        let ultra = QualityPreset {
+            samples: 8,
+            warmup: 8,
+            budget: 1_048_576,
+            short_hysteresis: 0.65,
+            lookup_samples: 16,
+            denoise_passes: 4,
+            spatial_radius: 3.0,
+            defrag_waves: 8,
+            bounce_alloc: true,
+        };
+        match self {
+            Self::Low => Some(low),
+            Self::Medium => Some(medium),
+            Self::High => Some(high),
+            Self::Ultra => Some(ultra),
+            Self::Custom => None,
+        }
+    }
+
+    /// 把档位写进设置（`Custom` 不动设置）。
+    pub fn apply(self, settings: &mut GiSettings) {
+        let Some(p) = self.preset() else {
+            settings.quality = Self::Custom;
+            return;
+        };
+        settings.samples = p.samples;
+        settings.warmup = p.warmup;
+        settings.budget = p.budget;
+        settings.short_hysteresis = p.short_hysteresis;
+        settings.lookup_samples = p.lookup_samples;
+        settings.denoise_passes = p.denoise_passes;
+        settings.spatial_radius = p.spatial_radius;
+        settings.defrag_waves = p.defrag_waves;
+        settings.bounce_alloc = p.bounce_alloc;
+        settings.quality = self;
+    }
+
+    /// 反查：九项与哪一档完全一致就是哪一档，否则 `Custom`。
+    #[must_use]
+    pub fn of(settings: &GiSettings) -> Self {
+        let fields = |p: QualityPreset| {
+            p.samples == settings.samples
+                && p.warmup == settings.warmup
+                && p.budget == settings.budget
+                && (p.short_hysteresis - settings.short_hysteresis).abs() < 1e-6
+                && p.lookup_samples == settings.lookup_samples
+                && p.denoise_passes == settings.denoise_passes
+                && (p.spatial_radius - settings.spatial_radius).abs() < 1e-6
+                && p.defrag_waves == settings.defrag_waves
+                && p.bounce_alloc == settings.bounce_alloc
+        };
+        for q in [Self::Low, Self::Medium, Self::High, Self::Ultra] {
+            if q.preset().is_some_and(fields) {
+                return q;
+            }
+        }
+        Self::Custom
+    }
+
+    /// BRP/面板用的稳定名称（小写）。
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+            Self::Custom => "custom",
+        }
+    }
+
+    /// 面板显示名（中文，与 Unity 档位名对应）。
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "低（Low）",
+            Self::Medium => "中（Medium · 默认）",
+            Self::High => "高（High）",
+            Self::Ultra => "极高（Ultra）",
+            Self::Custom => "自定义（Custom）",
+        }
+    }
+
+    /// 名称解析（BRP `quality` 参数；大小写不敏感）。
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "ultra" => Some(Self::Ultra),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
 /// 表面缓存设置（宿主真源；BRP `gi_set` 写）。
 #[derive(Clone, Copy, bevy::prelude::Resource)]
 pub struct GiSettings {
@@ -94,7 +259,8 @@ pub struct GiSettings {
     pub temporal_filter: bool,
     /// 9.7.3 时域平滑度 [0,1]：上一帧权重 = `lerp(0.9, 0.95, smoothing)`。
     pub temporal_smoothing: f32,
-    /// 9.7.4 每 1/4 像素的查表样本数（1..3；默认 3 = 播种点 + 对角 + 块心）。
+    /// 9.7.4 每 1/4 像素的查表样本数（1..=16；默认 3 = 播种点 + 对角 + 块心，前三样本
+    /// 的取值固定，样本数大于 3 时多出来的是块内其余子像素的低差异摊开）。
     pub lookup_samples: u32,
     /// 9.7.5 1/4 目标去噪遍数（0 = 不去噪；每遍 3×3，步长 `{1,2,2,3}`）。
     pub denoise_passes: u32,
@@ -103,6 +269,14 @@ pub struct GiSettings {
     /// 9.7.6 SCGI 注入开关：合成 pass 是否用 `scgi_irradiance` 替换 Volume 内不透明像素的
     /// IBL 漫反射。与 `enabled`（生产者）正交；关 = 整条屏幕链不录、画面回 9.6 收官基线。
     pub scgi: bool,
+    /// 10.8.2 画质档位（Low/Medium/High/Ultra/Custom）；改档一次性写好八项，
+    /// 单项改动会让 `GiQuality::of` 把它归为 `Custom`。
+    pub quality: GiQuality,
+    /// 10.8.1 新 patch 是否用上一帧 1/4 屏幕辐照度做种子（关 = 只吃 IBL 基线，9.5 语义）。
+    pub patch_seeding: bool,
+    /// 10.8.3 是否真正申请 bounce patch（关 = 命中点只读已有 patch，Unity Medium 档语义）。
+    /// 与 `multi_bounce`（读多跳）正交：读多跳可以开、申请可以关。
+    pub bounce_alloc: bool,
     /// Volume/池规格（只在关态改；改后重建表）。
     pub config: SurfaceCacheConfig,
 }
@@ -135,6 +309,10 @@ impl Default for GiSettings {
             denoise_passes: 2,
             upsample_bilinear: false,
             scgi: true,
+            // 10.8：中档 = 9.7 收官参数（samples 2 / warmup 4 / 预算 26.2 万 / 3 样本 / 2 遍去噪）
+            quality: GiQuality::Medium,
+            patch_seeding: true,
+            bounce_alloc: false,
             config: SurfaceCacheConfig::default(),
         }
     }
@@ -272,7 +450,7 @@ pub(crate) static UPSAMPLE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 播种（set0 帧 UBO / set1 G-buffer / set2 IBL / set3 GI + 32B push）。
+/// 播种（set0 帧 UBO / set1 G-buffer / set2 IBL / set3 GI / set4 上一帧 1/4 屏幕辐照度 + 32B push）。
 pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_patch_alloc",
     shader: &shader_abi::PATCH_ALLOC,
@@ -282,6 +460,7 @@ pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc {
         &GBUFFER_SAMPLED_SET_DESC,
         &IBL_SET_DESC,
         &GI_SET_DESC,
+        &screen_gather::SCGI_TARGET_SET_DESC,
     ],
     push: Some(PushRange {
         stages: COMPUTE,
