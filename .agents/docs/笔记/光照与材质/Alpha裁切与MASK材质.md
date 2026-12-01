@@ -45,7 +45,7 @@ G-buffer（延迟渲染的几何缓冲：先把 albedo、法线、材质参数�
 
 裁切阈值对 mip（同一贴图逐级缩小的副本链）很敏感：远处一个像素覆盖多片叶子，固定 level 0 采样只能拿到其中一片的 alpha，镂空形状逐帧跳动，表现为噪点/闪烁。base color 必须走隐式 LOD（`textureSample`，由屏幕导数选 mip），让远处像素取到覆盖率平均后的 alpha。
 
-这也是 Unity 纹理导入里“Mip Maps Preserve Coverage”要解决的问题：生成 mip 时尽量保持 alpha 覆盖率。ash_renderer 的做法是采样端用隐式 LOD；normal/MR/occlusion 仍固定 level 0，是当前已知的边界（见“边界与未做”）。
+这也是 Unity 纹理导入里“Mip Maps Preserve Coverage”要解决的问题：生成 mip 时尽量保持 alpha 覆盖率。ash_renderer 的做法是采样端用隐式 LOD；normal/MR/occlusion 起初也固定 level 0，2026-12-01 一并接了 mip 滤波（normal 用 `textureSampleGrad` 显式喂 UV 导数，原因见下文“边界与未做”）。
 
 ## 阴影要用同一判据，否则叶子镂空、影子方片
 
@@ -181,7 +181,7 @@ python tools/fix_gltf_alpha.py assets/emerald/emerald_square_day/EmeraldSquare_D
 ## 边界与未做
 
 - **AlphaToCoverage**：需要 MSAA 才有意义；单采样下已映射为 `Mask(0.5)`。要换回 early-Z，路线是 MSAA + AlphaToCoverage，不是继续调 cutoff。
-- **normal/MR/occlusion 仍固定 LOD 0**：base color 已改隐式 LOD；其余贴图的 mip 滤波尚未接，缩小视角下仍可能有细节噪点。
+- **细节贴图的 mip 滤波（2026-12-01 已补）**：base color 与 emissive 走隐式 LOD；MR/occlusion 改成 `textureSample`；normal map 在 `gbuffer_write.wgsl` 里位于 `discard` 之后、非一致控制流中，隐式 LOD 不合法，改用 `textureSampleGrad(..., dpdx(uv), dpdy(uv))` 显式喂导数。固定 level 0 的后果是路面掠射角下法线逐像素抖动，直射漫反射与高光上出现白盐椒点（实测见《10.8.4》2026-12-01 补充）。
 - **没有按物体或按材质的“不投影”开关**：Unity 的 `Cast Shadows`、UE 的逐 primitive 设置在资产层控制阴影成本；当前只有级联策略。
 - **没有阴影页缓存/距离场**：UE5 的 VSM 用“只渲染可见页 + 跨帧缓存”摊薄 Masked 阴影成本；远级联实心是当前架构下的务实替代。
 - **透明层不参与 shadow**：blend 族行完全不进 shadow depth，这一点没有随裁切改动。

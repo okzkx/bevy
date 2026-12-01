@@ -77,6 +77,12 @@ fn fs_main(in: VsOut) -> GBufferOut {
     // 坑：TBN 用 dpdx/dpdy，必须在一致控制流里算（所以放在 if 外）；放进分支会因
     // helper invocation 分歧得到未定义值（画面黑/白紊乱）。
     let tbn = cotangent_frame(safe_normalize(in.world_normal, vec3f(0.0, 1.0, 0.0)), in.world_pos, in.uv);
+    // 法线贴图的 uv 梯度也在这里取（同上：下面两个 discard 之后导数不再可信）。
+    // 采样用 textureSampleGrad 显式给梯度：既能在 if 分支里合法执行，又吃到 mip /
+    // 各向异性滤波。固定 level 0 会让掠射的路面、立面把高频切线法线欠采样成逐像素
+    // 抖动，直射 NdotL 与 GGX 高光就烧成满屏白盐椒点（10.8 段 emerald 街面即此症状）。
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
     // —— 透明行（BLEND 族）不进 G-buffer：颜色与深度都不写，交给透明前向层混合。
     // 坑：早前此处不判，blend 表面先以不透明写进 G-buffer、透明层再叠一层，结果
     // Blend 材质看起来完全不透明（Khronos AlphaBlendModeTest 的 Blend 面板即证据）。
@@ -93,8 +99,8 @@ fn fs_main(in: VsOut) -> GBufferOut {
     // 零法线兜底：mesh 顶点法线为 0（退化面片）时 normalize 会出 NaN
     var n = safe_normalize(in.world_normal, vec3f(0.0, 1.0, 0.0));
     if (mat.tex_normal != NO_TEXTURE) {
-        let nt = textureSampleLevel(
-            textures[mat.tex_normal], samplers[mat.sampler_index], in.uv, 0.0).xy * 2.0 - 1.0;
+        let nt = textureSampleGrad(
+            textures[mat.tex_normal], samplers[mat.sampler_index], in.uv, uv_dx, uv_dy).xy * 2.0 - 1.0;
         let nz = sqrt(max(0.0, 1.0 - dot(nt, nt)));
         n = safe_normalize(tbn * vec3(nt, nz), n);
     }

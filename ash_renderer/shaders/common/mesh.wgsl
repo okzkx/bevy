@@ -58,9 +58,11 @@ struct SurfaceSample {
     emissive: vec3f,
 }
 
-// 材质参数换算：贴图通道乘标量后 clamp。base_color 用隐式 LOD（mip 滤波）——alpha
-// 裁切依赖它，固定 level 0 会让远处镂空边缘起噪；emissive 同走隐式 LOD（颜色图）；
-// 其余贴图仍固定 level 0。所有贴图共用记录里的 sampler_index。
+// 材质参数换算：贴图通道乘标量后 clamp。所有贴图共用记录里的 sampler_index。
+//
+// 贴图一律走隐式 LOD（mip 滤波）。固定 level 0 时，缩小或掠射的像素会把高频细节
+// 欠采样成逐像素抖动：base_color 的 alpha 让远处镂空边缘起噪，MR 的 G 通道让粗糙度
+// 逐像素抖、specular 烧成白点（10.8 段 emerald 街面的椒盐噪点即此链路）。
 fn sample_surface(mat: MaterialRecord, uv: vec2f) -> SurfaceSample {
     var s: SurfaceSample;
     s.albedo = textureSample(textures[mat.tex_base_color], samplers[mat.sampler_index], uv)
@@ -68,8 +70,8 @@ fn sample_surface(mat: MaterialRecord, uv: vec2f) -> SurfaceSample {
     var metallic = mat.metallic;
     var perceptual_roughness = mat.perceptual_roughness;
     if (mat.tex_metallic_roughness != NO_TEXTURE) {
-        let mr = textureSampleLevel(
-            textures[mat.tex_metallic_roughness], samplers[mat.sampler_index], uv, 0.0);
+        let mr = textureSample(
+            textures[mat.tex_metallic_roughness], samplers[mat.sampler_index], uv);
         // glTF 语义：G 通道 = roughness、B 通道 = metallic
         perceptual_roughness = perceptual_roughness * mr.g;
         metallic = metallic * mr.b;
@@ -79,8 +81,8 @@ fn sample_surface(mat: MaterialRecord, uv: vec2f) -> SurfaceSample {
     s.occlusion = 1.0;
     if (mat.tex_occlusion != NO_TEXTURE) {
         // glTF 语义：R 通道 = ambient occlusion
-        s.occlusion = textureSampleLevel(
-            textures[mat.tex_occlusion], samplers[mat.sampler_index], uv, 0.0).r;
+        s.occlusion = textureSample(
+            textures[mat.tex_occlusion], samplers[mat.sampler_index], uv).r;
     }
     // glTF 语义：emissiveTexture rgb × emissiveFactor；没贴图时因子直接生效
     var emissive = mat.emissive.rgb;
