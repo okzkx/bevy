@@ -107,6 +107,22 @@
 - 观感层面：**远端走廊整段仍然近黑**，而关掉 SCGI 用仅天空探针 IBL 时反而看得见石墙（`mean 0.0439` 是整段被无遮挡天空抬亮的结果，不是更正确）。
 - 结论：本段把"弹射没接通"这条修掉了，但"深走廊只剩天窗方向的天光、二次弹射携带不了能量"仍是**未解决**的观感问题；它需要改采样/缓存策略（例如对深路径放宽容差、给 bounce patch 更长生命周期、或引入探针/光照贴图兜底），已超出 10.8 的"对齐 Unity 档位"范围，建议单独立段。
 
+### 4.5 emerald 场景（344.6 m 户外）暴露的两处问题与修复（2026-12-01 续查）
+
+拿 `--scene emerald/emerald_square_day/EmeraldSquare_Day.gltf` 跑默认启动时暴露两个与本段无关、但必须修掉的问题：
+
+1. **首帧 11 条 VK-ERROR**：`Set 2, Binding 1 "vertices" / Binding 2 "indices"` 从未 `vkUpdateDescriptorSets`。根因是 `RayTracingTargets::ensure_bindings` 在网格池/TLAS 未就绪时返回 false、`record_ray_tracing` 整段不录，但 GI 侧仍拿到 `targets.set(slot)` 并照常派发 emissive_build。修复：`RayTracingTargets` 新增 `bindings_ready()` 只读判据，`gi_ray_set` 未就绪时给 None；`emissive_build` 与 estimation/light_sampling 同门补 `instance_count > 0`。同场景重启后 VK-ERROR 归零。
+2. **默认观感发黑发灰**：默认太阳 27°/20000 lx 与自动曝光 `key = 0.01305` 都是按 Sponza 内庭机位标定的；城市尺度下街面全落在楼影里，室内中灰又把户外帧压到中位 sRGB ≈ 0.02。修复：`auto_frame_scene` 已算的包围盒对角线 ≥ 150 m 时判定为户外大场景，换日光位姿（55°/135°/100000 lx）并把曝光中灰抬到 0.12；室内场景（Sponza ≈ 34 m）保持原口径（`key 0.01305`、太阳 27°/-27°/20000 lx，日志验证无预设生效）。
+
+取证（同一街面机位 `target [-20,6,-20] yaw 40° pitch 4° radius 45`，都等眼适应收敛）：
+
+| 状态 | 帧均值 | p50 | 曝光倍数 |
+| --- | --- | --- | --- |
+| 修复前（默认口径） | 0.108 | 0.0196 | 0.085 |
+| 修复后（户外口径） | 0.484 | 0.416 | 0.782 |
+
+截图：`.temp/run/final/street.png`、`.temp/run/final/closeup.png`（近景可见楼体、行道树、公交车与投影）。这两条都不改动 10.8 的四项交付，列入"顺带修掉的既有缺陷"，不改变本段判定线结论。
+
 ## 5. 口径订正：SCGI 与仅天空探针 IBL 的量级差不是验收判据（§4.4 的远端偏黑是另一回事）
 
 10.7 收尾时留了两条亮度判定线（"SCGI 暗部 p50 提升 ≥ 50%"、"多跳开启相对关闭 `l0_covered_mean` 提升 ≥ 25%"），本段一并订正：
