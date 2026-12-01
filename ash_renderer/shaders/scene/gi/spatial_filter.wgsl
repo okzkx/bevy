@@ -52,9 +52,10 @@ var<immediate> push: PushSpatialFilter;
 // 抖动幅度上限：jitter 在 [-1,1]² 内，|jitter| ∈ [0, √2]。
 const SPATIAL_JITTER_MAX: f32 = 1.41421356;
 
-// 邻居样本被接受的门槛：与自己同一条（rank 0 且已估计过）。
+// 邻居样本被接受的门槛：已估计过即可。10.7 R1 放行 rank 1（bounce patch）——它们只靠
+// 逐帧 2 条射线，不参与空间滤波时方差极高，多跳查到的能量会剧烈抖动。
 fn neighbor_usable(statistics: PatchStatistics) -> bool {
-    return (statistics.state & 0xFFu) == 0u && statistics.update_count >= 1u;
+    return statistics.update_count >= 1u;
 }
 
 // 读本帧 estimation 写的那份（奇偶由 GI UBO 的 frame.x 给出，与 estimation 同源）。

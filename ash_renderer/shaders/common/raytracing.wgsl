@@ -32,6 +32,8 @@ struct SceneHit {
 struct HitGeometry {
     position: vec3f,
     normal: vec3f,
+    // 三角形几何面法线（模型局部空间、未归一化、未定向）：缓存查表用，与屏幕播种的平面法线同源。
+    face_normal: vec3f,
     uv: vec2f,
     // 对象记录的材质环下标。
     material_index: u32,
@@ -83,6 +85,7 @@ fn hit_geometry(instance_slot: u32, primitive: u32, bary: vec2f) -> HitGeometry 
     g.position = p0 * w + p1 * bary.x + p2 * bary.y;
     // 插值后不归一化由调用方决定（法线插值本身就是近似的）
     g.normal = n0 * w + n1 * bary.x + n2 * bary.y;
+    g.face_normal = cross(p1 - p0, p2 - p0);
     g.uv = uv0 * w + uv1 * bary.x + uv2 * bary.y;
     g.material_index = rec.material_index;
     return g;
