@@ -24,7 +24,6 @@
 
 // #import frame
 // #import ibl
-// #import sky
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -103,18 +102,32 @@ fn none_hit() -> SsrHit {
     return SsrHit(vec3f(0.0), 0.0, 0.0, 0u);
 }
 
+// 半分辨率 compute 下的 Toksvig 屏幕空间法线方差粗糙度撑开（10.6.1，与合成端 `ibl_roughness` 同口径）：
+// compute 无硬件 `dpdx/dpdy`，用本全分辨率像素与右、下邻像素的法线差分近似导数方差，
+// 把枝叶/帘布刺绣等高频凹凸表面的局部低粗糙度纹素撑开，避免在粗糙面上打出散射噪点。
+fn ssr_roughness_2x2(pix: vec2i, full_max: vec2i, n: vec3f, v: vec3f, raw_roughness: f32) -> f32 {
+    let px_r = min(pix + vec2i(1, 0), full_max);
+    let px_d = min(pix + vec2i(0, 1), full_max);
+    let nr = ibl_normal(normalize(textureLoad(normal_tex, px_r, 0).xyz), v);
+    let nd = ibl_normal(normalize(textureLoad(normal_tex, px_d, 0).xyz), v);
+    let dn_x = nr - n;
+    let dn_y = nd - n;
+    let variance = dot(dn_x, dn_x) + dot(dn_y, dn_y);
+    return clamp(sqrt(raw_roughness * raw_roughness + variance), 0.0, 1.0);
+}
+
 // 对单个半分辨率采样做一次步进，返回本帧结果（不含时域）。
 fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     let full = vec2f(f32(max(push.full_w, 1u)), f32(max(push.full_h, 1u)));
+    let full_max = vec2i(max(i32(push.full_w) - 1, 0), max(i32(push.full_h) - 1, 0));
     let depth = textureLoad(depth_tex, pix, 0).r;
     // 天空：没有可反射的东西，写 0（合成 pass 加 0 恒等）
     if (depth <= 1e-6) {
         return none_hit();
     }
     let matparam = textureLoad(matparam_tex, pix, 0);
-    let perceptual_roughness = matparam.b;
-    // 粗糙度门控：模糊面交给 IBL，屏幕空间反射只服务镜面
-    if (perceptual_roughness > push.roughness_cutoff) {
+    // 先按原始材质粗糙度做快速早退，省掉粗糙表面的反投影与邻居法线读取
+    if (matparam.b > push.roughness_cutoff) {
         return none_hit();
     }
     let world = world_from_depth(uv, depth);
@@ -122,6 +135,11 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     let n_raw = normalize(textureLoad(normal_tex, pix, 0).xyz);
     // 法线翻到视向侧（双面几何），与合成端 `ibl_environmental` 同口径
     let n = ibl_normal(n_raw, v);
+    let perceptual_roughness = ssr_roughness_2x2(pix, full_max, n, v, matparam.b);
+    // 粗糙度门控（含 2×2 法线方差撑开）：模糊面与高频凹凸面交给 IBL，屏幕空间反射只服务平滑镜面
+    if (perceptual_roughness > push.roughness_cutoff) {
+        return none_hit();
+    }
     let dir = reflect(-v, n);
     let origin = world + n * 0.02;
     let t_min = 0.25;
@@ -187,16 +205,9 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         i = i + 1u;
     }
     if (!found) {
-        // 天空回退：没命中屏幕几何的射线按方向直接求物理天空辐亮度（与背景天空同一个函数、
-        // 同一曝光域），而不是回屏幕里找天空像素。后者在俯视机位会把太阳亮斑的镜像采成
-        // 一块块硬边白斑，而且覆盖区被 inside() 切出锯齿边。天穹在场景几何之外，屏幕空间
-        // 步进永远打不中它，这里必须由方向解析给出。
-        if (frame.sky_enabled == 0u) {
-            return none_hit();
-        }
-        let sky = sky_radiance(dir, true) * EXPOSURE;
-        let gate_r = saturate(1.0 - perceptual_roughness / max(push.roughness_cutoff, 1e-3));
-        return SsrHit(sky, clamp(gate_r * push.intensity, 0.0, 1.0), max_t, 1u);
+        // 10.6.1：步进未命中屏幕几何时直接返回 none_hit()（w = 0），保留原本由 G-buffer 合成写进
+        // HDR 的 IBL 预滤波高光，禁止在无室内遮挡判据下回退到室外全亮度解析天空。
+        return none_hit();
     }
 
     // 二分细化：t0 在几何前面、t1 在后面，4 次把命中点收敛到像素级。

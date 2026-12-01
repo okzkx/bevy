@@ -112,11 +112,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let n = ibl_normal(n_raw, v);
     let no_v = clampNoV(saturate(dot(n, v)));
     let p_ibl = ibl_roughness(n, matparam.b);
+    // 10.6.2：目标像素粗糙度软门控（截止 0.35），拦住半分辨率 3×3/5×5 上采样核把光滑邻居的命中
+    // 渗漏到相邻粗糙像素（如枝叶、粗糙石面）上。
+    let gate_target_r = saturate(1.0 - p_ibl / 0.35);
+    let w_eff = w * gate_target_r;
+    if (w_eff <= 0.0) {
+        return base;
+    }
+    // 10.6.2：split-sum 镜面 BRDF 积分第二项 `f_env = F0 * A + B`。
+    // `r.rgb` 是命中表面的离去辐射度 L_i（已含曝光），必须乘上目标表面的 Fresnel/DFG 项 `f_env`，
+    // 才能与同像素被替换的 `spec = prefiltered * f_env * ibl_intensity` 处于同一物理量纲。
+    let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v, p_ibl);
+    let f_env = pixel.f0 * ab.x + vec3f(ab.y);
+    let ssr_spec = r.rgb * f_env;
     var spec = vec3f(0.0);
     if (frame.ibl_enabled != 0u) {
-        spec = ibl_specular_from(
-            env_cube, ibl_sampler, dfg_lut, n, v, no_v, p_ibl, pixel.f0, frame.ibl_intensity);
+        spec = ibl_prefiltered(env_cube, ibl_sampler, reflect(-v, n), p_ibl, IBL_MAX_MIP)
+            * f_env
+            * frame.ibl_intensity;
     }
-    // 反射替换该像素原本的 IBL 高光（而不是叠加），命中色与 spec 都在同一曝光域
-    return vec4f(base.rgb + w * (r.rgb - spec * EXPOSURE), base.a);
+    // 反射替换该像素原本的 IBL 高光（而不是叠加），ssr_spec 与 spec * EXPOSURE 都在同一曝光与 BRDF 量纲
+    return vec4f(base.rgb + w_eff * (ssr_spec - spec * EXPOSURE), base.a);
 }
