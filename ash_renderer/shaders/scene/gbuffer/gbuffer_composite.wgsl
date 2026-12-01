@@ -249,7 +249,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             vec2i(i32(in.clip.x), i32(in.clip.y)),
             0,
         );
-        let replacement = pixel.diffuseColor * Fd_Lambert() * irr.rgb;
+        // 10.7 R2：缓存体素 0.5m 级，丢失缝隙/接触阴影；补乘材质 AO 与七成 SSAO。
+        let micro_ao = min(occlusion, mix(1.0, ao, 0.7));
+        let replacement = pixel.diffuseColor * Fd_Lambert() * irr.rgb * micro_ao;
         scgi_diffuse = mix(ibl.diffuse * ao, replacement, clamp(irr.a, 0.0, 1.0));
     }
     let ambient = albedo.rgb * frame.ambient_color.rgb * ao;

@@ -122,6 +122,12 @@ fn cache_evaluate(p: vec3f, n: vec3f, write_second: bool, can_allocate: bool) ->
         return vec3f(0.0);
     }
     atomicAdd(&counters[GI_COUNTER_BOUNCE_HITS], 1u);
+    // 10.7 R1（闭环 9.10 P1-B3）：被多跳查到的 bounce patch 刷新心跳，否则屏幕外的
+    // rank 1 patch 每 EVICT_AGE 帧被集体回收、能量从 0 重新爬。只刷 rank 1：rank 0 的
+    // 降级语义由 patch_alloc 的屏幕可见性维护。整结构写回的竞争只会丢一次刷新，无害。
+    if ((patch_statistics[patch_index].state & 0xFFu) == 1u) {
+        patch_statistics[patch_index].heartbeat = gi.frame.x & 0xFFFFu;
+    }
     // 读另一份 = 读上一帧（写 A 读 B，写 B 读 A）
     var previous: PatchIrradiance;
     if (write_second) {
@@ -169,7 +175,19 @@ fn hit_radiance(hit: SceneHit, incident_dir: vec3f, light_dir: vec3f, write_seco
     }
     // 多跳：命中点自己也要有"被环境照亮"的那一份，否则墙角的间接光到不了下一跳
     if (gi.estimation.z != 0u) {
-        let cached = cache_evaluate(world_pos, world_normal, write_second, can_allocate);
+        // 10.7 R1：查表法线用几何面法线（翻到入射侧），与屏幕播种的深度差分平面法线同源，
+    // 避免浮雕/褶皱处插值法线跨方向桶导致二跳 miss 返回 0。
+        var face_normal = (hit.object_to_world * vec4f(geo.face_normal, 0.0)).xyz;
+        let len_f = length(face_normal);
+        if (len_f > 0.0) {
+            face_normal = face_normal / len_f;
+        } else {
+            face_normal = world_normal;
+        }
+        if (dot(face_normal, -incident_dir) < 0.0) {
+            face_normal = -face_normal;
+        }
+        let cached = cache_evaluate(world_pos, face_normal, write_second, can_allocate);
         radiance = radiance + albedo * (1.0 / PI) * cached;
     }
     return radiance;

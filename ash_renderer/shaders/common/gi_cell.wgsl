@@ -18,7 +18,7 @@ const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 const MAX_CASCADES: u32 = 8u;
 // 深度不连续剔除门限：窗口深度相对差（reverse-Z 下窗口深度近似线性于 1/z，相对差
 // 即视深相对差）；前景/背景交界处的差分法线由它剔除。
-const DEPTH_EDGE_RELATIVE: f32 = 0.05;
+const DEPTH_EDGE_RELATIVE: f32 = 0.015;
 // 判定线用的位置偏离阈值（体素倍数，离面垂直距离）：视图 7 以此为绿/黄/红分界。
 const PATCH_DEVIATION_GREEN: f32 = 0.1;
 const PATCH_DEVIATION_RED: f32 = 0.5;
@@ -320,7 +320,8 @@ fn estimate_sample_color(samples: u32, stride: u32, skipped: bool) -> vec3f {
 // 4（拱廊深处）～100（正对天光的墙）之间，所以让 E ≈ 1.4 落到 0、E ≈ 128 落到 1——
 // 一开始用 `log2(E*4)/4`（E≈4 就饱和），整屏发白，什么层次都没有。
 fn irradiance_color(e: f32) -> vec3f {
-    let t = clamp((log2(max(e, 1e-3)) - 0.5) / 7.0, 0.0, 1.0);
+    // 10.7 R4：太阳 20000 lx 量纲下 E 落在 16～8192，按此区间映射，不再整屏饱和。
+    let t = clamp((log2(max(e, 1e-3)) - 4.0) / 9.0, 0.0, 1.0);
     return mix(vec3f(0.05, 0.05, 0.12), vec3f(0.95, 0.95, 0.85), t)
         + vec3f(0.15, 0.05, 0.0) * smoothstep(0.6, 1.0, t);
 }
