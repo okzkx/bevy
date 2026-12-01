@@ -81,14 +81,20 @@ fn low_to_full(low: vec2u, sub: vec2u) -> vec2u {
     return low * QUARTER_BLOCK + sub;
 }
 
-// gather 的 3 个块内样本点：本帧播种的子像素、它的对角、块心。
+// gather 的块内样本点：前三个是 9.7.4 定下的稳定取值（本帧播种的子像素、它的对角、
+// 块心），第 4 个起按帧号轮转把块内其余子像素铺满——同一块在 16 帧内覆盖全部 16 个子像素。
 //
 // 为什么不按块心单点取：单点查到的 patch 与本帧播种落在的那格不是同一格，命中率会被
 // 系统性低估（9.7 施工计划 §0.0 最后一行）。三点里只有"本帧播种点"与播种同格，另两点
 // 是把该块内的样本摊开，降低单点噪声。
 // 块心取 (1, 1)：4×4 的四个中心像素 (1,1)/(1,2)/(2,1)/(2,2) 等价，取左上那个与
-// `low_to_full` 的整数算术一致。样本数后续可调（9.7.4 的 `lookup_samples`）。
-const GATHER_SAMPLE_COUNT: u32 = 3u;
+// `low_to_full` 的整数算术一致。
+//
+// 10.8.4：样本上限从 3 提到 16（Unity `ScreenResolveLookup.compute` 的 `_SampleCount`
+// 单调升到 16），**前三样本的取值与顺序逐位不变**，所以默认档（`lookup_samples = 3`）
+// 的画面与 9.7.4 收官读数一致；多出来的样本是块内其余子像素的低差异摊开（不是按
+// `cosSpread` 重加权的锥采样，权重仍是几何相似度 `scgi_geometry_weight`）。
+const GATHER_SAMPLE_COUNT: u32 = 16u;
 
 fn gather_sample_offsets(frame_index: u32) -> array<vec2u, GATHER_SAMPLE_COUNT> {
     let sub = seed_subsample(frame_index);
@@ -97,5 +103,15 @@ fn gather_sample_offsets(frame_index: u32) -> array<vec2u, GATHER_SAMPLE_COUNT> 
         QUARTER_BLOCK - 1u - sub.y,
     );
     let center = vec2u(1u, 1u);
-    return array<vec2u, GATHER_SAMPLE_COUNT>(sub, opposite, center);
+    var out: array<vec2u, GATHER_SAMPLE_COUNT>;
+    out[0] = sub;
+    out[1] = opposite;
+    out[2] = center;
+    // 第 4 个起：块内子像素按 (i - 3 + 帧号) 轮转，16 个位置恰好各出现一次。
+    let phase = frame_index % QUARTER_SUBSAMPLES;
+    for (var i = 3u; i < GATHER_SAMPLE_COUNT; i = i + 1u) {
+        let k = (i - 3u + phase) % QUARTER_SUBSAMPLES;
+        out[i] = vec2u(k % QUARTER_BLOCK, k / QUARTER_BLOCK);
+    }
+    return out;
 }

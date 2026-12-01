@@ -161,6 +161,9 @@ pub const COUNTER_EMISSIVE_TRIANGLES: usize = 14;
 pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
 /// 9.6.3：多跳自查询落空（该 cell 无 patch）的次数——桶错位率的读数代理。
 pub const COUNTER_EST_BOUNCE_MISSES: usize = 15;
+/// 10.8.1：本帧新 patch 里"用上一帧屏幕辐照度播种成功"的条数（接受率 = 它 / [`COUNTER_ALLOC`]）。
+/// 16 个槽里只有 7 号还空着（12/13 已被 9.6 的 patch 数与样本数占用）。
+pub const COUNTER_SEED_ACCEPT: usize = 7;
 
 /// 每帧 GI UBO 的宿主侧数据（`draw_frame` 组装，[`pack_surface_cache_uniforms`] 打包）。
 pub struct SurfaceCacheUniformsData {
@@ -178,8 +181,11 @@ pub struct SurfaceCacheUniformsData {
     pub defrag_waves: u32,
     /// 法线来源：0 平面 / 1 着色。
     pub normal_source: u32,
-    /// 播种开关（0 = 只回收不播种，BRP A/B 用）。
+    /// 播种开关位域：bit0 = 分配/种子总开关（0 = 只回收不播种，BRP A/B 用），
+    /// bit1 = 新 patch 用上一帧屏幕辐照度播种（10.8.1）。
     pub seed_enabled: u32,
+    /// 10.8.3：是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
+    pub bounce_alloc: u32,
     pub frame_index: u32,
     /// 淘汰年龄门限（帧）。
     pub evict_age: u32,
@@ -311,7 +317,8 @@ fn identity_uniforms() -> SurfaceCacheUniformsData {
         cascade_offsets: [IVec3::ZERO; MAX_CASCADES],
         defrag_waves: 2,
         normal_source: 0,
-        seed_enabled: 1,
+        seed_enabled: 3,
+        bounce_alloc: 0,
         frame_index: 0,
         evict_age: 240,
         bounce_enabled: 0,

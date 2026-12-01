@@ -1,8 +1,8 @@
-//! 屏幕播种的录制束（9.5.3）：1/4 网格 dispatch 的 push/组数与四集绑定。
+//! 屏幕播种的录制束（9.5.3）：1/4 网格 dispatch 的 push/组数与五集绑定。
 //!
-//! 种子取 IBL 基线（9.2 SH-L2 或 9.3 16 桶，按帧 UBO 的 ibl_mode），本段没有低分辨率
-//! 辐照度生产者，先验等价于"缓存没数据 = 环境光"。分配/刷新的语义在
-//! `shaders/scene/gi/patch_alloc.wgsl` 的文件头。
+//! 种子优先取**上一帧的 1/4 屏幕辐照度**（10.8.1，Unity `PatchAllocation.compute` 的运动
+//! 矢量播种语义）；上一帧该格没有可用缓存时退回 IBL 基线（9.2 SH-L2 或 9.3 16 桶，按帧
+//! UBO 的 ibl_mode）。分配/刷新的语义在 `shaders/scene/gi/patch_alloc.wgsl` 的文件头。
 
 use ash::{vk, Device};
 
@@ -27,15 +27,23 @@ pub struct GiAllocDraw {
     pub gbuffer_set: DescSet,
     /// IBL 集（b3 SH 系数 / b4 16 桶）。
     pub ibl_set: DescSet,
+    /// 上一帧 1/4 屏幕辐照度集（b0 L0 / b1 L1，只读 storage 纹理）。
+    pub scgi_set: DescSet,
 }
 
 impl GiAllocDraw {
-    /// 录一次播种 dispatch（set 序 = 帧 UBO / G-buffer / IBL / GI）。
+    /// 录一次播种 dispatch（set 序 = 帧 UBO / G-buffer / IBL / GI / 屏幕历史）。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, gi_set: DescSet) {
         self.pass.record(
             device,
             cb,
-            &[self.frame_set, self.gbuffer_set, self.ibl_set, gi_set],
+            &[
+                self.frame_set,
+                self.gbuffer_set,
+                self.ibl_set,
+                gi_set,
+                self.scgi_set,
+            ],
             &self.push,
             self.groups,
             Handoff::ComputeFragmentRead,
@@ -43,13 +51,14 @@ impl GiAllocDraw {
     }
 }
 
-/// 播种 push：低分辨率尺寸 / 全分辨率尺寸 / 帧号 / 法线来源。
+/// 播种 push：低分辨率尺寸 / 全分辨率尺寸 / 帧号 / 法线来源 / 历史有效性。
 #[must_use]
 pub fn pack_alloc_push(
     low: vk::Extent2D,
     full: vk::Extent2D,
     frame_index: u32,
     normal_source: u32,
+    history_valid: u32,
 ) -> [u8; GI_ALLOC_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_ALLOC_PUSH_SIZE as usize];
     put_u32s(
@@ -62,7 +71,7 @@ pub fn pack_alloc_push(
             full.height,
             frame_index,
             normal_source,
-            0,
+            history_valid,
             0,
         ],
     );
@@ -128,10 +137,13 @@ mod tests {
             },
             77,
             1,
+            1,
         );
         let word = |i: usize| u32::from_le_bytes(push[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!([word(0), word(1), word(2), word(3)], [480, 270, 1920, 1080]);
         assert_eq!(word(4), 77);
         assert_eq!(word(5), 1);
+        // 10.8.1：第 7 个字是历史有效性（0 = 首帧/resize，走 IBL 种子）
+        assert_eq!(word(6), 1);
     }
 }
