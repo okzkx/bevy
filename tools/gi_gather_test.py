@@ -220,12 +220,24 @@ def anchor():
               max(errors) <= 0.05 and sc["coverage"] > 0.99
               and sc["non_finite"] == 0 and sc["negative"] == 0,
               f"E={sc['l0_covered_mean']}, expected={expected:.2f}")
-        m_ibl, m_scgi, _ = mean_and_diff(p_ibl, p_scgi)
+        # 显示口径要比能量口径多关一道 SSAO：IBL 侧乘满 `ao`，而 SCGI 的 replacement 乘的是
+        # `micro_ao = min(occlusion, mix(1, ao, 0.7))`（9.7.6 定「缓存自带遮挡、不双计」，
+        # 10.7 R2 再补材质 AO 与七成 SSAO）。两条语义本就不同，开着 SSAO 比显示均值只会
+        # 量到这道刻意的不对称（实测 mean_ao≈0.60 时比值 1.21），不是能量误差。
+        rpc("ash_renderer/ssao_set", {"enabled": False})
+        rpc("ash_renderer/gi_set", {"scgi": False})
+        time.sleep(3.0)
+        p_ibl_flat = dump("anchor_ibl_noao")
+        rpc("ash_renderer/gi_set", {"scgi": True})
+        time.sleep(3.0)
+        p_scgi_flat = dump("anchor_scgi_noao")
+        m_ibl, m_scgi, _ = mean_and_diff(p_ibl_flat, p_scgi_flat)
         ratio = m_scgi / m_ibl if m_ibl else 0.0
-        check("① 孤立平面 SCGI/IBL 显示同量级（±5%）", abs(ratio - 1.0) <= 0.05,
+        check("① 孤立平面 SCGI/IBL 显示同量级（±5%，关 SSAO 比）", abs(ratio - 1.0) <= 0.05,
               f"IBL {m_ibl:.2f} / SCGI {m_scgi:.2f} → {ratio:.4f}")
     finally:
         rpc("world.despawn_entity", {"entity": fixture["entity"]})
+        rpc("ash_renderer/ssao_set", {"enabled": True})
         rpc("ash_renderer/sky_uniform", {"enabled": False})
         rpc("ash_renderer/sun_set", {"azimuth_deg": sun["azimuth_deg"],
                                     "elevation_deg": sun["elevation_deg"],
@@ -239,6 +251,11 @@ def off_matrix():
     A 关态两帧逐字节一致；B 开→关后与关态首帧逐字节一致；C 四组组合产出 3 种画面
     （IBL 开时 sh_l2 / probe16 不同；IBL 关时两者都走 ambient，必然相同）。
     """
+    # 逐字节不变量要求「场景不变 → 像素不变」。10.5 起画质特性默认全开：SSR 每帧换
+    # Halton 抖动相位、SSAO 逐帧转采样朝向，两者都会让静止画面每帧不同——那与 SCGI
+    # 的回退无关，只是别的时间性段在动。这里把它们钉死关掉，只留被测的 IBL 合成口径。
+    rpc("ash_renderer/ssr_set", {"enabled": False})
+    rpc("ash_renderer/ssao_set", {"enabled": False})
     rpc("ash_renderer/ibl_set", {"enabled": True, "diffuse_mode": "sh_l2"})
     rpc("ash_renderer/gi_set", {"scgi": False})
     time.sleep(3.0)
@@ -267,6 +284,8 @@ def off_matrix():
     check("⑤C ibl_enabled=0 时编码无关",
           shots[("sh_l2", False)] == shots[("probe16", False)])
     rpc("ash_renderer/ibl_set", {"enabled": True, "diffuse_mode": "sh_l2"})
+    rpc("ash_renderer/ssr_set", {"enabled": True})
+    rpc("ash_renderer/ssao_set", {"enabled": True})
 
 
 def main():
