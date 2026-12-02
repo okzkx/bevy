@@ -746,7 +746,7 @@ fn bcn_direct(
         return Ok(None); // 无像素数据交给规格映射拒绝
     };
     if role.target_format(has_alpha(data)).is_none() {
-        return Ok(None); // 该角色不压缩（如 metallicRoughness 无 BC7 暂不压）
+        return Ok(None); // 该角色未配压缩格式
     }
     let cache = state.bcn_cache.get_or_insert_with(BcnCache::open);
     let key = cache_key(role, data, image.width(), image.height());

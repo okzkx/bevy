@@ -99,7 +99,7 @@ python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py convert \
 
 **JSON 账面**：四份文件 MR 贴图数 = 接线数，`metallicFactor`/`roughnessFactor` 全为 1.0，`occlusionTexture` 数为 0；接线的贴图 URI 全部指向 `*_Specular*.png`；Day 的 `extensionsUsed` 已清空删除，其余三份保留给只有 factor 的材质。
 
-**运行期材质记录**（`ash_renderer/ring_census`）：Emerald Day 重启后 2479/2479 个实例行的材质记录都带 MR 贴图槽，`material_all_match` 全真、零不一致，日志零 VUID。ORM 图按 **线性** 驻留：glTF loader 按用途把它标成 non-sRGB，`image_spec.rs` 映射成 `R8G8B8A8_UNORM`；BCn 烘焙里 `TextureRole::MetallicRoughness => None`，当前不压缩。
+**运行期材质记录**（`ash_renderer/ring_census`）：Emerald Day 重启后 2479/2479 个实例行的材质记录都带 MR 贴图槽，`material_all_match` 全真、零不一致，日志零 VUID。ORM 图按 **线性** 驻留：glTF loader 按用途把它标成 non-sRGB，`image_spec.rs` 映射成 `R8G8B8A8_UNORM`；BCn 烘焙里 `TextureRole::MetallicRoughness` 走 `BC7_UNORM_BLOCK`（2026-12-02 补齐；此前因缺 BC7 编码器不压缩）。
 
 **画面**：切 `roughness` 调试视图，路面、斑马线、车体、窗面呈现不同的灰度图案（贴图在驱动数值）。修复前这里应是一整片均匀的 0.55 灰。正常光照下差异只在太阳高光上，因为环境光/IBL 还没做（步骤 9.2）。
 
@@ -107,7 +107,7 @@ python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py convert \
 
 - **没有 IBL，视觉收益被压住**。镜面反射需要环境，当前只有太阳直射光；接线的正确性要等 9.2 的 IBL 才能完整验收。
 - **AO 未接**。R 全 0；且本工程把 occlusion 乘在直接光上，接真 AO 前要先改语义。
-- **ORM 不压缩**。111 张 2048² 的 RGBA8 线性图（含 mip 每张约 22MB）合计约 2.3GiB 显存，是这次接线的主要成本。后续可考虑 BC1_UNORM（G/B 只剩 5-6 bit，粗糙度可能起色带）或 BC7。
+- **ORM 已压 BC7**（2026-12-02）：`TextureRole::MetallicRoughness` 走 `BC7_UNORM_BLOCK`（texture-compressor，纯 Rust）；emerald 全部 333 张贴图 BCn 直通，显存 `5331MiB→3902MiB`。此处不再是不压缩的显存成本项，细节见显存纹理压缩施工记录。
 - **Bistro 两份还没跑过 alpha 修正**（dry-run 报 19 / 11 处）。其中 `Paris_Table_cloth_01` 是直方图规则的假阳性：贴图 alpha 全 0 但材质是 OPAQUE（alpha 本来就被忽略），改成 MASK 会让桌布整块消失。不要在 Bistro 上盲跑 `fix_gltf_alpha.py`。
 - **`KHR_materials_specular` 在当前渲染器被忽略**，删掉它不影响 ash_renderer 的渲染路径；保留方（只有 factor 的材质）将来接 IBL 时再决定怎么处理 F0 缩放。
 - **Sponza 不受影响**：它的 glTF 自带标准 ORM 接线（同一张图挂 MR + occlusion），这套约定只适用于 ORCA 系 FBX 转换产物。

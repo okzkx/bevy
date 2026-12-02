@@ -1,10 +1,11 @@
 //! BCn 显存压缩的烘焙底座：贴图数据角色 → BCn 格式选型、RGBA8 的 CPU mip 链生成、
 //! 逐级块编码。纯 CPU 无 Vulkan 对象，产物 [`BakedBcn`] 交缓存层与上传直通。
 //!
-//! 编码用 texpresso（libsquish 血统，RangeFit 快摄合档，rayon 并行）。通道约定源码
-//! 核实：BC4 编 R 单通道（= glTF occlusion 读 R），BC5 编 R/G 双通道（= glTF 法线
-//! XY）。metallicRoughness 要保住 G/B 通道语义需要 BC7，当前编码库没有，该角色
-//! 不压缩，留在 RGBA8 现行路径。
+//! 编码分两路：BC1~BC5 用 texpresso（libsquish 血统，RangeFit 快摄合档，rayon
+//! 并行）；metallicRoughness 要同时保住 G/B 两个数据通道，走纯 Rust 的 BC7 编码器
+//! （texture-compressor，无 ISPC 工具链依赖）。通道约定源码核实：BC4 编 R 单通道
+//! （= glTF occlusion 读 R），BC5 编 R/G 双通道（= glTF 法线 XY），BC7 是全通道
+//! 压缩，正对 metallicRoughness 的 G（roughness）/B（metallic）。
 //!
 //! 坑：Vulkan 压缩格式要求 level-0 宽高是 4 的倍数，源图非 4 倍数时先边缘扩展再进
 //! mip 链；各级压缩字节天然是块字节数的倍数，连排后 offset 无需额外对齐。
@@ -19,7 +20,8 @@ use super::image_spec::full_mip_chain;
 use crate::render::core::device::transfer::level_bytes;
 
 /// 缓存键与缓存文件格式都挂这个版本号：编码行为变了，旧缓存自然失效。
-pub const BAKE_VERSION: u32 = 1;
+/// v2：metallicRoughness 从 RGBA8 改走 BC7。
+pub const BAKE_VERSION: u32 = 2;
 
 /// 贴图数据角色。枚举顺序即优先级：同一张图被多个角色引用时取最小者（数据角色
 /// 优先于颜色角色——数据图用颜色格式会糊，颜色图用数据格式会丢通道）。
@@ -45,7 +47,8 @@ impl TextureRole {
         match self {
             Self::Normal => Some(vk::Format::BC5_UNORM_BLOCK),
             Self::Occlusion => Some(vk::Format::BC4_UNORM_BLOCK),
-            Self::MetallicRoughness => None,
+            // roughness/metallic 是线性数据，必须 UNORM 而非 SRGB 变体
+            Self::MetallicRoughness => Some(vk::Format::BC7_UNORM_BLOCK),
             Self::BaseColor | Self::Emissive => Some(if has_alpha {
                 vk::Format::BC3_SRGB_BLOCK
             } else {
@@ -62,6 +65,8 @@ pub enum BakeError {
     NotCompressible(TextureRole),
     #[error("贴图像素数据不足：需要 {need}B，实际 {got}B")]
     NotEnoughPixels { need: usize, got: usize },
+    #[error("BC7 编码失败：{0}")]
+    Bc7(String),
 }
 
 /// 一次烘焙的产物：各级块数据连排，offset 按 [`level_bytes`] 累计即得。
@@ -134,7 +139,17 @@ pub fn bake(
     let mip_levels = full_mip_chain(w, h);
     // level-0 尺寸先钉住：循环里 w/h 会一路减到末级
     let (level0_w, level0_h) = (w, h);
-    let (enc, params) = encoder_for(format);
+    // 编码器按目标格式分流：BC7 走 texture-compressor，其余走 texpresso
+    let bc7_target = matches!(
+        format,
+        vk::Format::BC7_UNORM_BLOCK | vk::Format::BC7_SRGB_BLOCK
+    );
+    let texpresso_route = (!bc7_target).then(|| encoder_for(format));
+    let bc7_settings = texture_compressor::Settings::new(
+        texture_compressor::Format::Bc7,
+        // Fast：运行时烘焙的时长/质量取舍，与 texpresso RangeFit 同档
+        texture_compressor::Effort::Fast,
+    );
     let mut out = Vec::with_capacity(
         (0..mip_levels)
             .map(|l| level_bytes(format, w >> l, h >> l))
@@ -145,8 +160,15 @@ pub fn bake(
             (data, w, h) = downsample_rgba8(&data, w, h);
         }
         let start = out.len();
-        out.resize(start + enc.compressed_size(w as usize, h as usize), 0);
-        enc.compress(&data, w as usize, h as usize, params, &mut out[start..]);
+        out.resize(start + level_bytes(format, w, h) as usize, 0);
+        if let Some((enc, params)) = texpresso_route {
+            enc.compress(&data, w as usize, h as usize, params, &mut out[start..]);
+        } else {
+            let view = texture_compressor::ImageView::rgba8(&data, w, h, w as usize * 4)
+                .map_err(|e| BakeError::Bc7(e.to_string()))?;
+            texture_compressor::encode_into(view, &bc7_settings, &mut out[start..])
+                .map_err(|e| BakeError::Bc7(e.to_string()))?;
+        }
     }
     info!(
         "BCn 烘焙: {src_w}×{src_h} → {w}×{h} {format:?} {mip_levels} 级, \
@@ -168,7 +190,7 @@ pub fn bake(
     })
 }
 
-/// 编码格式与参数（vk 格式 → texpresso 格式）。
+/// texpresso 的编码格式与参数（vk 格式 → texpresso 格式；仅 BC1~BC5）。
 /// 算法用 RangeFit（快摄合档）：实测 1024² 单张 16ms vs ClusterFit 的 2.8s，
 /// 运行时烘焙承受不了离线级质量档的时长；质量即 stb_dxt 档，为游戏行业
 /// 广泛使用的基线。主角材质渐变条带风险由截图验收把关。
@@ -182,7 +204,7 @@ fn encoder_for(format: vk::Format) -> (texpresso::Format, texpresso::Params) {
         vk::Format::BC3_UNORM_BLOCK | vk::Format::BC3_SRGB_BLOCK => texpresso::Format::Bc3,
         vk::Format::BC4_UNORM_BLOCK => texpresso::Format::Bc4,
         vk::Format::BC5_UNORM_BLOCK => texpresso::Format::Bc5,
-        _ => unreachable!("只允许对 target_format 放行的 BCn 格式调用"),
+        _ => unreachable!("只允许对 texpresso 的 BC1~BC5 格式调用；BC7 走 texture-compressor"),
     };
     // RangeFit 快摄合：运行时烘焙的时长/质量取舍，见函数头注释
     (
@@ -348,9 +370,12 @@ mod tests {
     }
 
     #[test]
-    fn bake_rejects_non_compressible_role() {
-        let err = bake(TextureRole::MetallicRoughness, &solid(4, 4, 0, 0, 0), 4, 4).unwrap_err();
-        assert!(matches!(err, BakeError::NotCompressible(_)));
+    fn bake_compresses_metallic_roughness_as_bc7() {
+        // roughness/metallic 是线性数据通道：必须 BC7_UNORM（非 SRGB），且全链块长对齐
+        let rgba = solid(4, 4, 0, 200, 100);
+        let baked = bake(TextureRole::MetallicRoughness, &rgba, 4, 4).unwrap();
+        assert_eq!(baked.format, vk::Format::BC7_UNORM_BLOCK);
+        assert_eq!(baked.data.len() as u64, baked.total_bytes());
     }
 
     fn solid(width: u32, height: u32, r: u8, g: u8, b: u8) -> Vec<u8> {

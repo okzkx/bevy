@@ -34,8 +34,12 @@ wgpu-types = { version = "30.0.1", default-features = false }
 egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
 # #[system] 透明标注：具名系统函数的阅读路标 + 编译期校验（不能带 self），零运行时成本
 ash_macros = { path = "../ash_macros" }
-# BCn 块压缩编码（BC1~BC5，纯 Rust，libsquish 血统）：显存纹理烘焙用；rayon 并行整图压缩
+# BCn 块压缩编码（BC1~BC5，纯 Rust，libsquish 血统）：显存纹理烘焙用；rayon 并行整图压缩。
+# metallicRoughness 的 BC7 不在 texpresso 能力内，另用下面这个纯 Rust 编码器。
 texpresso = { version = "2.0.2", features = ["rayon"] }
+# BC7 编码（纯 Rust，MIT/Apache，无 ISPC 工具链依赖）：除 texpresso 的 BC1~BC5 之外，
+# 只给 metallicRoughness 用；parallel 走 rayon、simd 走运行时派发。
+texture-compressor = { version = "0.2.4", features = ["parallel"] }
 
 # 进程/系统内存读数（Windows 专用）：GetProcessMemoryInfo + GlobalMemoryStatusEx，按
 # 最小 feature 面声明（Foundation = HANDLE、Threading = GetCurrentProcess）。版本对齐
