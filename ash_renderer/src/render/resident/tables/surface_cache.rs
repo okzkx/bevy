@@ -27,9 +27,9 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::gpubuffer::GpuBuffer;
-use crate::render::core::device::memory::residentbuffer::ResidentBuffer;
-use crate::render::core::device::memory::framerings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::resident::tables::light_table::{LightRecord, LIGHT_RECORD_SIZE};

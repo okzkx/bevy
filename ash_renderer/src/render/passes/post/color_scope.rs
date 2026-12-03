@@ -23,8 +23,8 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::gpubuffer::GpuBuffer;
-use crate::render::core::device::memory::framerings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::device::readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;

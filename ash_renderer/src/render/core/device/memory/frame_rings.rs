@@ -6,7 +6,7 @@
 
 use ash::{vk, Device};
 
-use super::gpubuffer::GpuBuffer;
+use super::gpu_buffer::GpuBuffer;
 use super::contract::MemoryContract;
 use super::role::BufferRole;
 use crate::common::error::Result;

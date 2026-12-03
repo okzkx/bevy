@@ -13,8 +13,8 @@ use bevy::log::info;
 
 use crate::common::bytes::put_u32;
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::gpubuffer::GpuBuffer;
-use crate::render::core::device::memory::framerings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,

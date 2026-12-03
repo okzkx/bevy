@@ -94,7 +94,7 @@ pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用
 pub use self::core::binding::set_layout::DescSet;
-pub use self::core::device::memory::gpubuffer::GpuBuffer;
+pub use self::core::device::memory::gpu_buffer::GpuBuffer;
 pub use self::core::device::memory::contract::{align_up, MemoryContract};
 pub use self::core::device::memory::role::BufferRole;
 pub use self::core::device::swapchain::{

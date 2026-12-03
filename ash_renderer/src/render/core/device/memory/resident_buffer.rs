@@ -3,7 +3,7 @@
 use ash::Device;
 
 use super::contract::MemoryContract;
-use super::gpubuffer::GpuBuffer;
+use super::gpu_buffer::GpuBuffer;
 use super::role::BufferRole;
 use crate::common::error::Result;
 

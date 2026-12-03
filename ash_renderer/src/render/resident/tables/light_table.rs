@@ -17,7 +17,7 @@ use bevy::log::info;
 use crate::common::bytes::{put_u32, put_vec4};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::memory::contract::MemoryContract;
-use crate::render::core::device::memory::framerings::FrameRings;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;

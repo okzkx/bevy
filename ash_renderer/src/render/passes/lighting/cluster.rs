@@ -18,8 +18,8 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::storage_sets;
-use crate::render::core::device::memory::gpubuffer::GpuBuffer;
-use crate::render::core::device::memory::framerings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
