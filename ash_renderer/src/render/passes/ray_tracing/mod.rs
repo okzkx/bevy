@@ -24,6 +24,7 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::shader_abi;
 use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::ImageBarrier;
@@ -128,7 +129,7 @@ pub struct RayTracingTargets {
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
     images: Vec<ColorTarget>,
-    stats: Vec<GpuBuffer>,
+    stats: FrameRings,
     extent: vk::Extent2D,
     /// 上次写进描述符的 (顶点池, 索引池, TLAS[0], TLAS[1])：句柄变了才重写。
     bound: Option<(
@@ -175,18 +176,26 @@ impl RayTracingTargets {
                 return Err(e.into());
             }
         };
-        let mut this = Self {
+        let this = Self {
             device: ctx.device.clone(),
             layout,
             pool,
             sets,
-            images: Vec::new(),
-            stats: Vec::new(),
+            images: Self::build_images(ctx, extent)?,
+            stats: FrameRings::new(
+                &ctx.device,
+                ctx.memory_contract(),
+                RAY_TRACING_STATS_SIZE,
+                BufferRole::Storage,
+            )?,
             extent,
             bound: None,
             last_instances: 0,
         };
-        this.rebuild_targets(ctx, extent)?;
+        info!(
+            "光线求交调试图就绪: {}×{} RGBA16F storage ×{MAX_FRAMES_IN_FLIGHT} 帧槽 + 统计缓冲 {RAY_TRACING_STATS_SIZE}B/槽",
+            extent.width, extent.height
+        );
         Ok(this)
     }
 
@@ -200,35 +209,34 @@ impl RayTracingTargets {
             return Ok(());
         }
         unsafe { ctx.device.device_wait_idle() }?;
-        self.images.clear();
-        self.stats.clear();
         self.bound = None;
-        self.rebuild_targets(ctx, extent)
-    }
-
-    fn rebuild_targets(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            self.images.push(ColorTarget::new_storage(
-                ctx,
-                extent,
-                HDR_FORMAT,
-                "光线求交调试图",
-            )?);
-        }
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            self.stats.push(GpuBuffer::create(
-                &self.device,
-                ctx.memory_contract(),
-                RAY_TRACING_STATS_SIZE,
-                BufferRole::Storage,
-            )?);
-        }
+        self.images = Self::build_images(ctx, extent)?;
+        self.stats = FrameRings::new(
+            &self.device,
+            ctx.memory_contract(),
+            RAY_TRACING_STATS_SIZE,
+            BufferRole::Storage,
+        )?;
         self.extent = extent;
         info!(
             "光线求交调试图就绪: {}×{} RGBA16F storage ×{MAX_FRAMES_IN_FLIGHT} 帧槽 + 统计缓冲 {RAY_TRACING_STATS_SIZE}B/槽",
             extent.width, extent.height
         );
         Ok(())
+    }
+
+    /// 每帧槽一张调试图（尺寸相关）。
+    fn build_images(ctx: &Context, extent: vk::Extent2D) -> Result<Vec<ColorTarget>> {
+        let mut images = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+        for _ in 0..MAX_FRAMES_IN_FLIGHT {
+            images.push(ColorTarget::new_storage(
+                ctx,
+                extent,
+                HDR_FORMAT,
+                "光线求交调试图",
+            )?);
+        }
+        Ok(images)
     }
 
     /// 句柄齐备时写 光线求交描述符集（全部 binding 一次写完）；任一句柄变化才重写。
@@ -256,7 +264,7 @@ impl RayTracingTargets {
                 .buffer(1, vertex.0, 0, vertex.1)
                 .buffer(2, index.0, 0, index.1)
                 .image(3, self.images[frame].view(), vk::ImageLayout::GENERAL)
-                .buffer(4, self.stats[frame].buffer(), 0, RAY_TRACING_STATS_SIZE);
+                .buffer(4, self.stats.raw(frame), 0, RAY_TRACING_STATS_SIZE);
             writer.submit(&self.device)?;
         }
         self.bound = Some(key);
@@ -298,7 +306,7 @@ impl RayTracingTargets {
 
     /// 第 `frame` 帧槽的统计缓冲（宿主清零 + BRP 读数）。
     pub fn stats_buffer(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.stats[frame]
+        self.stats.slot_mut(frame)
     }
 
     pub fn extent(&self) -> vk::Extent2D {
@@ -321,7 +329,9 @@ impl RayTracingTargets {
     /// # Errors
     /// 写失败。
     pub fn clear_stats(&mut self, frame: usize) -> Result<()> {
-        self.stats[frame].write(0, &[0u8; RAY_TRACING_STATS_SIZE as usize])
+        self.stats
+            .slot_mut(frame)
+            .write(0, &[0u8; RAY_TRACING_STATS_SIZE as usize])
     }
 }
 

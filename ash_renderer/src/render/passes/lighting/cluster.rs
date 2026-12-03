@@ -19,6 +19,7 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::storage_sets;
 use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -226,11 +227,11 @@ pub struct LightClusters {
     pool: vk::DescriptorPool,
     /// 每帧槽一个，resize 时随列表一起重建。
     sets: Vec<vk::DescriptorSet>,
-    uniforms: Vec<GpuBuffer>,
+    uniforms: FrameRings,
     /// 每格光源列表（显存）。
-    lists: Vec<GpuBuffer>,
+    lists: FrameRings,
     /// 每格光源数（CPU 可见，BRP 直读）。
-    counts: Vec<GpuBuffer>,
+    counts: FrameRings,
 }
 
 impl LightClusters {
@@ -239,20 +240,21 @@ impl LightClusters {
     /// # Errors
     /// buffer 创建/内存分配/描述符对象创建失败。
     pub fn new(ctx: &Context, extent: vk::Extent2D, light_buffers: &[vk::Buffer]) -> Result<Self> {
-        let mut this = Self {
+        let grid = cluster_grid(extent);
+        let set_layout = LIGHT_CLUSTER_SET_DESC.create(&ctx.device)?;
+        let (uniforms, lists, counts, pool, sets) =
+            Self::create_resources(ctx, set_layout, &grid, light_buffers)?;
+        let this = Self {
             device: ctx.device.clone(),
-            extent: vk::Extent2D::default(),
-            grid: cluster_grid(extent),
-            set_layout: vk::DescriptorSetLayout::null(),
-            pool: vk::DescriptorPool::null(),
-            sets: Vec::new(),
-            uniforms: Vec::new(),
-            lists: Vec::new(),
-            counts: Vec::new(),
+            extent,
+            grid,
+            set_layout,
+            pool,
+            sets,
+            uniforms,
+            lists,
+            counts,
         };
-        this.set_layout = LIGHT_CLUSTER_SET_DESC.create(&ctx.device)?;
-        this.build(ctx, light_buffers)?;
-        this.extent = extent;
         info!(
             "光源分簇资源就绪: cluster 网格 {}×{}×{}（{} clusters，tile {CLUSTER_TILE_SIZE}px）\
              × {} 帧槽；光源 = 常驻灯表(b1 绑定)、单 cluster 上限 {MAX_PER_CLUSTER}",
@@ -265,48 +267,59 @@ impl LightClusters {
         Ok(this)
     }
 
-    /// 按当前 `grid` 建 buffer 和描述符集；调用前旧的必须已经 drop_resources。
-    fn build(&mut self, ctx: &Context, light_buffers: &[vk::Buffer]) -> Result<()> {
+    /// 按给定网格建三条帧槽环和描述符集；失败时本轮已建对象随局部变量 Drop。
+    fn create_resources(
+        ctx: &Context,
+        set_layout: vk::DescriptorSetLayout,
+        grid: &ClusterGrid,
+        light_buffers: &[vk::Buffer],
+    ) -> Result<(
+        FrameRings,
+        FrameRings,
+        FrameRings,
+        vk::DescriptorPool,
+        Vec<vk::DescriptorSet>,
+    )> {
         let sharing = ctx.sharing_families();
-        let mk = |role: BufferRole, size: u64| -> Result<GpuBuffer> {
-            GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                size,
-                role,
-                &sharing,
-            )
-        };
-        let clusters = u64::from(self.grid.cluster_count());
+        let clusters = u64::from(grid.cluster_count());
+        let uniforms = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            CLUSTER_UNIFORM_SIZE as u64,
+            BufferRole::Storage,
+            &sharing,
+        )?;
+        let lists = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            clusters * CLUSTER_RECORD_SIZE as u64,
+            BufferRole::DeviceStorage,
+            &sharing,
+        )?;
+        let counts = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            clusters * 4,
+            BufferRole::Storage,
+            &sharing,
+        )?;
         let mut slots = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
             // b1 只引用 LightTable 的帧槽 buffer，不归这里销毁
             let light = *light_buffers
                 .get(slot)
                 .ok_or_else(|| VulkanError::Init("光源常驻表帧槽环数量少于 cluster 帧槽".into()))?;
-            self.uniforms
-                .push(mk(BufferRole::Storage, CLUSTER_UNIFORM_SIZE as u64)?);
-            self.lists.push(mk(
-                BufferRole::DeviceStorage,
-                clusters * CLUSTER_RECORD_SIZE as u64,
-            )?);
-            self.counts.push(mk(BufferRole::Storage, clusters * 4)?);
             slots.push([
-                self.uniforms[slot].buffer(),
+                uniforms.slot(slot).buffer(),
                 light,
-                self.lists[slot].buffer(),
-                self.counts[slot].buffer(),
+                lists.slot(slot).buffer(),
+                counts.slot(slot).buffer(),
             ]);
         }
-        (self.pool, self.sets) = unsafe {
-            storage_sets::create_sets(
-                &ctx.device,
-                &LIGHT_CLUSTER_SET_DESC,
-                self.set_layout,
-                &slots,
-            )
+        let (pool, sets) = unsafe {
+            storage_sets::create_sets(&ctx.device, &LIGHT_CLUSTER_SET_DESC, set_layout, &slots)
         }?;
-        Ok(())
+        Ok((uniforms, lists, counts, pool, sets))
     }
 
     #[must_use]
@@ -332,15 +345,13 @@ impl LightClusters {
     /// 第 `slot` 帧槽的均匀数据，CPU 每帧写。
     #[must_use]
     pub fn uniform(&mut self, slot: usize) -> &mut GpuBuffer {
-        let n = self.uniforms.len();
-        &mut self.uniforms[slot % n]
+        self.uniforms.slot_mut(slot)
     }
 
     /// 第 `slot` 帧槽的每格计数，BRP 直读。
     #[must_use]
     pub fn counts(&mut self, slot: usize) -> &mut GpuBuffer {
-        let n = self.counts.len();
-        &mut self.counts[slot % n]
+        self.counts.slot_mut(slot)
     }
 
     /// 尺寸没变直接返回；变了先等 GPU 空闲，再按新网格重建 buffer 和描述符集。
@@ -358,9 +369,15 @@ impl LightClusters {
             return Ok(());
         }
         unsafe { ctx.device.device_wait_idle() }?;
-        self.drop_resources();
+        self.release_sets();
         self.grid = cluster_grid(extent);
-        self.build(ctx, light_buffers)?;
+        let (uniforms, lists, counts, pool, sets) =
+            Self::create_resources(ctx, self.set_layout, &self.grid, light_buffers)?;
+        self.uniforms = uniforms;
+        self.lists = lists;
+        self.counts = counts;
+        self.pool = pool;
+        self.sets = sets;
         self.extent = extent;
         info!(
             "光源分簇资源随 swapchain 重建: cluster 网格 {}×{}×{}（{} clusters）",
@@ -372,22 +389,20 @@ impl LightClusters {
         Ok(())
     }
 
-    fn drop_resources(&mut self) {
+    /// 销毁描述符池与集；帧槽环本身留到被新结果覆盖或随 `Drop` 回收。
+    fn release_sets(&mut self) {
         if self.pool != vk::DescriptorPool::null() {
             unsafe { self.device.destroy_descriptor_pool(self.pool, None) };
             self.pool = vk::DescriptorPool::null();
         }
         self.sets.clear();
-        self.uniforms.clear();
-        self.lists.clear();
-        self.counts.clear();
     }
 }
 
 impl Drop for LightClusters {
     fn drop(&mut self) {
         // 不等 GPU：退出时 teardown 已先 device_wait_idle
-        self.drop_resources();
+        self.release_sets();
         if self.set_layout != vk::DescriptorSetLayout::null() {
             unsafe {
                 self.device

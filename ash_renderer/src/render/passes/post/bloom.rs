@@ -16,6 +16,7 @@ use bevy::log::info;
 use crate::common::bytes::put_f32;
 use crate::common::error::Result;
 use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};
 
@@ -204,7 +205,7 @@ pub struct BloomTargets {
     sets_params: Vec<vk::DescriptorSet>,
     down: Vec<ColorTarget>,
     up: Vec<ColorTarget>,
-    ubos: Vec<GpuBuffer>,
+    ubos: FrameRings,
     /// 各级尺寸（level 0 = 半分辨率）。
     extents: Vec<vk::Extent2D>,
     /// Bloom 链自有采样器（Drop 销毁）。
@@ -218,6 +219,14 @@ impl BloomTargets {
     /// # Errors
     /// 附件/描述符创建失败。
     pub fn new(ctx: &Context, extent: vk::Extent2D) -> Result<Self> {
+        let sharing = ctx.sharing_families();
+        let ubos = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            u64::from(BLOOM_PARAMS_SIZE),
+            BufferRole::FrameUniform,
+            &sharing,
+        )?;
         let mut this = Self {
             device: ctx.device.clone(),
             set_layout_tex: vk::DescriptorSetLayout::null(),
@@ -228,23 +237,13 @@ impl BloomTargets {
             sets_params: Vec::new(),
             down: Vec::new(),
             up: Vec::new(),
-            ubos: Vec::new(),
+            ubos,
             extents: Vec::new(),
             sampler: vk::Sampler::null(),
         };
         // 失败路径：已建对象都已落字段，由 Drop 回收
         unsafe { this.build_static(ctx) }?;
         this.build_targets(ctx, extent)?;
-        let sharing = ctx.sharing_families();
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            this.ubos.push(GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                u64::from(BLOOM_PARAMS_SIZE),
-                BufferRole::FrameUniform,
-                &sharing,
-            )?);
-        }
         unsafe { this.build_descriptors() }?;
         info!(
             "Bloom 资源就绪: {BLOOM_LEVELS} 级 dual-Kawase（半分辨率起）× {} 帧槽参数 UBO，\
@@ -397,12 +396,7 @@ impl BloomTargets {
                         .image(BLOOM_BINDING_TEX0, up_src, ro)
                         .image(BLOOM_BINDING_TEX1, self.down[i].view(), ro)
                         .sampler(BLOOM_BINDING_SAMPLER, sampler)
-                        .buffer(
-                            BLOOM_BINDING_PARAMS,
-                            self.ubos[slot].buffer(),
-                            0,
-                            vk::WHOLE_SIZE,
-                        );
+                        .buffer(BLOOM_BINDING_PARAMS, self.ubos.raw(slot), 0, vk::WHOLE_SIZE);
                     writer.submit(device)?;
                 }
             }
@@ -412,12 +406,7 @@ impl BloomTargets {
                     .image(BLOOM_BINDING_TEX0, self.up[0].view(), ro)
                     .image(BLOOM_BINDING_TEX1, self.up[0].view(), ro)
                     .sampler(BLOOM_BINDING_SAMPLER, sampler)
-                    .buffer(
-                        BLOOM_BINDING_PARAMS,
-                        self.ubos[slot].buffer(),
-                        0,
-                        vk::WHOLE_SIZE,
-                    );
+                    .buffer(BLOOM_BINDING_PARAMS, self.ubos.raw(slot), 0, vk::WHOLE_SIZE);
                 writer.submit(device)?;
             }
             Ok(())
@@ -462,7 +451,7 @@ impl BloomTargets {
 
     /// 参数 UBO（宿主写入口，fence 纪律内）。
     pub fn ubo(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.ubos[slot]
+        self.ubos.slot_mut(slot)
     }
 
     /// 级 i 的渲染目标 extent。
@@ -491,7 +480,7 @@ impl BloomTargets {
     /// 第 `slot` 帧槽的 Bloom 参数 UBO（present set2 b3 与本管线同源）。
     #[must_use]
     pub fn params_buffer(&self, slot: usize) -> vk::Buffer {
-        self.ubos[slot].buffer()
+        self.ubos.raw(slot)
     }
 
     /// Bloom 链自带的线性采样器（present set2 b2 与本管线同源）。

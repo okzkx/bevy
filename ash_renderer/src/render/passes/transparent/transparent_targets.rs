@@ -10,6 +10,7 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::storage_sets;
 use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::Context;
 
@@ -39,13 +40,13 @@ pub struct TransparentTargets {
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
     /// 透明行的实例槽号（显存）。
-    index_lists: Vec<GpuBuffer>,
+    index_lists: FrameRings,
     /// 排序用的视深（f32）。
-    keys: Vec<GpuBuffer>,
+    keys: FrameRings,
     /// 间接绘制命令，每条 20B。
-    commands: Vec<GpuBuffer>,
+    commands: FrameRings,
     /// 透明行数（CPU 可见）：CPU 每帧清零，collect 原子累加，BRP 直读。
-    counts: Vec<GpuBuffer>,
+    counts: FrameRings,
 }
 
 impl TransparentTargets {
@@ -54,40 +55,49 @@ impl TransparentTargets {
     /// # Errors
     /// buffer 创建/内存分配/描述符对象创建失败。
     pub fn new(ctx: &Context) -> Result<Self> {
+        let sharing = ctx.sharing_families();
+        let device = &ctx.device;
+        let contract = ctx.memory_contract();
+        let capacity = u64::from(TRANSPARENT_CAPACITY);
+        let index_lists = FrameRings::with_families(
+            device,
+            contract,
+            capacity * 4,
+            BufferRole::DeviceStorage,
+            &sharing,
+        )?;
+        let keys = FrameRings::with_families(
+            device,
+            contract,
+            capacity * 4,
+            BufferRole::DeviceStorage,
+            &sharing,
+        )?;
+        let commands = FrameRings::with_families(
+            device,
+            contract,
+            capacity * 20,
+            BufferRole::IndirectCommands,
+            &sharing,
+        )?;
+        let counts = FrameRings::with_families(device, contract, 4, BufferRole::Storage, &sharing)?;
         let mut this = Self {
             device: ctx.device.clone(),
             set_layout: vk::DescriptorSetLayout::null(),
             pool: vk::DescriptorPool::null(),
             sets: Vec::new(),
-            index_lists: Vec::new(),
-            keys: Vec::new(),
-            commands: Vec::new(),
-            counts: Vec::new(),
+            index_lists,
+            keys,
+            commands,
+            counts,
         };
-        let sharing = ctx.sharing_families();
-        let mk = |role: BufferRole, size: u64| -> Result<GpuBuffer> {
-            GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                size,
-                role,
-                &sharing,
-            )
-        };
-        let capacity = u64::from(TRANSPARENT_CAPACITY);
         let mut slots = Vec::with_capacity(crate::render::MAX_FRAMES_IN_FLIGHT);
         for slot in 0..crate::render::MAX_FRAMES_IN_FLIGHT {
-            this.index_lists
-                .push(mk(BufferRole::DeviceStorage, capacity * 4)?);
-            this.keys.push(mk(BufferRole::DeviceStorage, capacity * 4)?);
-            this.commands
-                .push(mk(BufferRole::IndirectCommands, capacity * 20)?);
-            this.counts.push(mk(BufferRole::Storage, 4)?);
             slots.push([
-                this.index_lists[slot].buffer(),
-                this.keys[slot].buffer(),
-                this.commands[slot].buffer(),
-                this.counts[slot].buffer(),
+                this.index_lists.raw(slot),
+                this.keys.raw(slot),
+                this.commands.raw(slot),
+                this.counts.raw(slot),
             ]);
         }
         this.set_layout = TRANSPARENT_SET_DESC.create(&ctx.device)?;
@@ -113,20 +123,19 @@ impl TransparentTargets {
 
     #[must_use]
     pub fn command_buffer(&self, slot: usize) -> vk::Buffer {
-        self.commands[slot % self.commands.len()].buffer()
+        self.commands.raw(slot)
     }
 
     /// 第 `slot` 帧槽的深度键 buffer；每帧先填 -inf，空位排序后落在最前面。
     #[must_use]
     pub fn key_buffer(&self, slot: usize) -> vk::Buffer {
-        self.keys[slot % self.keys.len()].buffer()
+        self.keys.raw(slot)
     }
 
     /// 第 `slot` 帧槽的透明行数。BRP 读到的是该槽上一轮（两帧前）的结果。
     #[must_use]
     pub fn count(&mut self, slot: usize) -> &mut GpuBuffer {
-        let n = self.counts.len();
-        &mut self.counts[slot % n]
+        self.counts.slot_mut(slot)
     }
 
     /// 读回第 `slot` 帧槽的索引列表和深度键，供 BRP 排序对照。每次临时建
@@ -143,14 +152,10 @@ impl TransparentTargets {
     ) -> Result<()> {
         crate::render::core::device::readback::readback_buffer(
             ctx,
-            self.index_lists[slot % self.index_lists.len()].buffer(),
+            self.index_lists.raw(slot),
             indices,
         )?;
-        crate::render::core::device::readback::readback_buffer(
-            ctx,
-            self.keys[slot % self.keys.len()].buffer(),
-            keys,
-        )
+        crate::render::core::device::readback::readback_buffer(ctx, self.keys.raw(slot), keys)
     }
 }
 
