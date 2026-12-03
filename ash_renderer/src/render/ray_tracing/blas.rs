@@ -16,7 +16,7 @@ use bevy::mesh::Mesh;
 use crate::common::error::{Result, VulkanError};
 
 use crate::render::core::device::context::Context;
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpubuffer::GpuBuffer;
 use crate::render::core::device::memory::contract::align_up;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::assets::pool::MeshSlot;

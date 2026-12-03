@@ -14,7 +14,7 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpubuffer::GpuBuffer;
 use crate::render::core::device::memory::contract::MemoryContract;
 use crate::render::core::device::memory::framerings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;

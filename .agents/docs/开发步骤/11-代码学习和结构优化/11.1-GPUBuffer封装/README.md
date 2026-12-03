@@ -12,7 +12,7 @@
 | 任务 | 内容 | 记录 |
 |---|---|---|
 | 11.1.1 | `FrameRings`：新文件 + 39 处帧槽环字段替换 + 构造处收敛 | [11.1.1-FrameRings](11.1.1-FrameRings.md) |
-| 11.1.2 | `ResidentBuffer`：`buffer.rs` 追加 + 11 处单份字段替换 | [11.1.2-ResidentBuffer](11.1.2-ResidentBuffer.md) |
+| 11.1.2 | `ResidentBuffer`：独立文件 `residentbuffer.rs` + 11 处单份字段替换 | [11.1.2-ResidentBuffer](11.1.2-ResidentBuffer.md) |
 | 11.1.3 | 判定线核销与状态同步 | [11.1.3-判定线核销](11.1.3-判定线核销.md) |
 
 功能流程走读：[11.1 类型分类流程导读](11.1-类型分类流程导读.md)（为什么只有两类、读代码的位置变了什么、典型 accessor 走读、按文件的改动解析）。
@@ -38,6 +38,7 @@
 5. **`FrameRings` 无 `clear()`**：原 `Vec` 字段在 rebuild 里的 `clear()` 改为整字段赋值（旧值 Drop 回收）或只清 descriptor set（`release_sets`）。
 6. **`slot` 用 `% len`**（计划待决项取默认）：与 `light_table` 现行一致，帧号不必先取模。
 7. **新文件定为 `memory/framerings.rs`**（计划写 `rings.rs`）：按用户要求让文件名对齐类型名 `FrameRings`，模块声明为 `mod framerings;`，12 处 import 随之改路径。
+8. **`ResidentBuffer` 拆成独立文件、`buffer.rs` 改名 `gpubuffer.rs`**：按用户要求文件名统一对齐类型名，`ResidentBuffer` 从 `buffer.rs` 尾部拆到 `residentbuffer.rs`，原文件（只剩 `GpuBuffer`）改名 `gpubuffer.rs`；`mod.rs` 声明与 13 处 import 路径随之更新（`memory::buffer::` → `memory::gpubuffer::`，`ResidentBuffer` 走 `memory::residentbuffer::`）。
 
 ## 顺延与遗留
 
@@ -49,5 +50,5 @@
 
 - 计划：[施工计划：GPUBuffer 封装](施工计划：GPUBuffer封装.md)（2026-12-03 立案）。
 - 记录：上表三篇 + [功能流程导读](11.1-类型分类流程导读.md)。
-- 代码落点：`ash_renderer/src/render/core/device/memory/framerings.rs`（新）、`memory/buffer.rs` 的 `ResidentBuffer`、`memory/mod.rs`；替换点见 [11.1.1](11.1.1-FrameRings.md) / [11.1.2](11.1.2-ResidentBuffer.md) 的文件表。
+- 代码落点：`ash_renderer/src/render/core/device/memory/framerings.rs`（新）、`memory/gpubuffer.rs`（`GpuBuffer`）、`memory/residentbuffer.rs`（`ResidentBuffer`）、`memory/mod.rs`；替换点见 [11.1.1](11.1.1-FrameRings.md) / [11.1.2](11.1.2-ResidentBuffer.md) 的文件表。
 - 底座：[CPU 与 GPU 异步访问：三种存储与更新策略](../../../笔记/资源更新与流送/CPU与GPU异步访问：三种存储与更新策略.md)。
