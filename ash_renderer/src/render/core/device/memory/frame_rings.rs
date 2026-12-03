@@ -2,7 +2,7 @@
 //!
 //! 只表达物理份数——"这条逻辑数据有 N 份物理 buffer，按帧索引取"。不表达写入
 //! 协议：写某一槽之前等哪一槽的 fence 仍由调用方负责（见
-//! `light_table.rs::write_dirty` 的"须在 `wait_for_slot` 之后调用"）。
+//! `light_store.rs::write_dirty` 的"须在 `wait_for_slot` 之后调用"）。
 
 use ash::{vk, Device};
 

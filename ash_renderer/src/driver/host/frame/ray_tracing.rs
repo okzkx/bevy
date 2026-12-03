@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use crate::common::syntax::ResultTierExt;
 use crate::render::{
-    ray_debug_draw, tlas_build_draw, Context, FramePool, InstanceTables, MeshPool,
+    ray_debug_draw, tlas_build_draw, Context, FramePool, InstanceTable, MeshPool,
     RayTracingFrameDraw, MAX_FRAMES_IN_FLIGHT,
 };
 use crate::scene::{InstanceLedger, LodGroups};
@@ -35,7 +35,7 @@ pub(super) fn prepare_ray_tracing<'a>(
     local: &mut RayTracingFrameLocal,
     ctx: &Context,
     frames: &mut FramePool,
-    instance_tables: &mut InstanceTables,
+    instance_table: &mut InstanceTable,
     ledger: &InstanceLedger,
     pool: &MeshPool,
     lod_groups: &LodGroups,
@@ -71,9 +71,9 @@ pub(super) fn prepare_ray_tracing<'a>(
     let generation = ray.blas_generation();
     if generation != local.last_blas_generation {
         local.last_blas_generation = generation;
-        instance_tables.write_blas_addresses_all(ledger, pool, lod_groups, ray)?;
+        instance_table.write_blas_addresses_all(ledger, pool, lod_groups, ray)?;
     }
-    instance_tables.write_blas_address_rows(ledger, pool, lod_groups, ray, dirty_models, slot)?;
+    instance_table.write_blas_address_rows(ledger, pool, lod_groups, ray, dirty_models, slot)?;
     if !ready {
         return Ok(None);
     }
@@ -81,7 +81,7 @@ pub(super) fn prepare_ray_tracing<'a>(
         .clear_stats(slot)
         .or_fatal("光线求交统计缓冲清零失败，渲染链无法继续")?;
     targets.note_instances(instance_count);
-    let Some(instance_buffer) = instance_tables.tlas_instance_buffer(slot) else {
+    let Some(instance_buffer) = instance_table.tlas_instance_buffer(slot) else {
         return Ok(None);
     };
     let instance_address = ctx.buffer_address(instance_buffer);

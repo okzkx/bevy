@@ -281,7 +281,7 @@ pub(crate) fn draw_frame(
         gbuffer_sampled_set,
         scene.ibl_env.frame_set(),
         ldr_target,
-        scene.instance_tables.frame_set(slot),
+        scene.instance_table.frame_set(slot),
         shadow.targets.frame_set(slot),
         gpu.tables.descriptor_set(),
         gi_ray_set,
@@ -309,18 +309,18 @@ pub(crate) fn draw_frame(
     // 四环写入：模型增量 + 材质全量 + 在场全量 + LOD 表增量，都落本帧槽的环
     // （wait_for_slot 之后，fence 证据同本帧 UBO）。
     scene
-        .instance_tables
+        .instance_table
         .write_model_ring(ledger, &dirty.model, slot)?;
-    scene.instance_tables.write_material_ring(
+    scene.instance_table.write_material_ring(
         sources.std_materials,
         &scene.image_cache,
         assembly.materials,
         slot,
     )?;
     scene
-        .instance_tables
+        .instance_table
         .write_presence_ring(assembly.slots, slot)?;
-    scene.instance_tables.write_lod_table_ring(
+    scene.instance_table.write_lod_table_ring(
         ledger,
         sources.pool,
         sources.lod_groups,
@@ -334,12 +334,12 @@ pub(crate) fn draw_frame(
     // 据此决定画什么。
     let pass_frame = PassFrame {
         slot,
-        bound: scene.instance_tables.used_object_slots(),
+        bound: scene.instance_table.used_object_slots(),
         view_proj: view.view_proj,
         screen: [extent.width as f32, extent.height as f32],
         live: assembly.slots,
     };
-    let instances = &mut scene.instance_tables;
+    let instances = &mut scene.instance_table;
 
     // 视锥剔除：GPU 一个 dispatch 兼产两份标记——主视图 marks + 四级阴影视锥
     // shadow_marks；主视图标记受主开关控制（关 = 恒写全可见），阴影标记不受影响。
@@ -391,7 +391,7 @@ pub(crate) fn draw_frame(
         ray_tracing_local,
         &gpu.ctx,
         &mut gpu.frames,
-        &mut scene.instance_tables,
+        &mut scene.instance_table,
         ledger,
         &scene.pool,
         &scene.lod_groups,
@@ -418,7 +418,7 @@ pub(crate) fn draw_frame(
     // 不能 warn 后继续（理由见模块文档）。
     // 本帧呈现目标与 render_finished 同号（按 image 分配），录制提交与 present 共用
     let target = gpu.swapchain.target(index);
-    let instances = &scene.instance_tables;
+    let instances = &scene.instance_table;
     let transparent_frame = transparent_draw(transparent, slot, indirect_count)?;
     // shadow：命令组装（读 shadow 标记 + LOD 档位环，逐在场行 × 每 cascade，无遮挡参与、
     // LOD 再粗一档）与 depth pass 同门；空场/关闭整段跳过，set 与深度图屏障恒录。

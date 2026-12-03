@@ -340,7 +340,7 @@ pub fn conservative_world_aabb(
 
 /// GPU 常驻绘制数据（对象表 + 九种帧槽环，写法见模块注释）+ 实例槽账 + set2 描述符。
 #[derive(bevy::prelude::Resource)]
-pub struct InstanceTables {
+pub struct InstanceTable {
     device: Device,
     object_buffer: ResidentBuffer,
     model_rings: FrameRings,
@@ -369,11 +369,11 @@ pub struct InstanceTables {
     slots_retired_total: u64,
 }
 
-impl Table for InstanceTables {
+impl Table for InstanceTable {
     const DESC: &'static SetLayoutDesc = &INSTANCE_SET_DESC;
 }
 
-impl InstanceTables {
+impl InstanceTable {
     /// 建表：对象表（CONCURRENT 双族：transfer 写、graphics 读）+ 九种环各
     /// `MAX_FRAMES_IN_FLIGHT` 份 → set2 layout/pool/每帧槽 set → 描述符写一次 → 档位环
     /// 零填充。`ray_tracing` 开启时另建 b10 地址表与 b11 TLAS 实例数组（BDA 位只在 光线求交开时合法）。
@@ -863,7 +863,7 @@ impl InstanceTables {
     }
 }
 
-impl Drop for InstanceTables {
+impl Drop for InstanceTable {
     fn drop(&mut self) {
         // 不等 GPU：退出时 teardown_vulkan 已先 device_wait_idle。pool 连带释放 set；
         // buffer 随字段 Drop。

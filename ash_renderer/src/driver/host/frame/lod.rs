@@ -6,7 +6,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     common::syntax::{OnceLog, ResultTierExt},
     render::{
-        InstanceTables, LodDiagnostics, LodDraw, LodPass, LodSettings, LOD_LEVEL_SIZE,
+        InstanceTable, LodDiagnostics, LodDraw, LodPass, LodSettings, LOD_LEVEL_SIZE,
         MAX_LOD_LEVELS,
     },
 };
@@ -28,7 +28,7 @@ pub(super) struct LodInput<'w> {
 pub(super) fn create_lod_draw(
     pf: &PassFrame,
     lod: &mut LodInput,
-    instances: &mut InstanceTables,
+    instances: &mut InstanceTable,
     first: &mut OnceLog,
 ) -> Result<Option<LodDraw>, BevyError> {
     let bound = pf.bound;

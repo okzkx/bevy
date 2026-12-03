@@ -15,7 +15,7 @@ use ash_macros::system;
 
 use crate::render::{
     material_alpha_fields, pack_material_record, pack_model, pack_object_record, readback_buffer,
-    BindlessTextureTable, Context, ImageCache, InstanceTables, MeshPool, INDIRECT_COMMAND_SIZE,
+    BindlessTextureTable, Context, ImageCache, InstanceTable, MeshPool, INDIRECT_COMMAND_SIZE,
     MARK_SIZE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
 };
 use crate::scene::InstanceLedger;
@@ -85,7 +85,7 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
     // 借用（账本/容器的共享借用不与环的可变借用并存）
     let std_materials = res::<Assets<StandardMaterial>>(world)?;
     let image_cache = res::<ImageCache>(world)?;
-    let tables = res::<InstanceTables>(world)?;
+    let tables = res::<InstanceTable>(world)?;
     struct RowExpect {
         entity: Entity,
         slot: u32,
@@ -183,7 +183,7 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
     let mut object_bytes = vec![0u8; used_slots as usize * OBJECT_RECORD_SIZE as usize];
     readback_buffer(
         res::<Context>(world)?,
-        res::<InstanceTables>(world)?.object_buffer(),
+        res::<InstanceTable>(world)?.object_buffer(),
         &mut object_bytes,
     )
     .map_err(internal_err("对象表读回失败"))?;
@@ -195,7 +195,7 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
     let mut rows_mesh_not_resident = 0usize;
     let mut presence_lists: [Vec<u32>; FRAMES] = [Vec::new(), Vec::new()];
     {
-        let mut tables = res_mut::<InstanceTables>(world)?;
+        let mut tables = res_mut::<InstanceTable>(world)?;
         for (frame, list) in presence_lists.iter_mut().enumerate() {
             let bytes = read_buffer(
                 tables.presence_ring(frame),
@@ -215,12 +215,12 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
     let mut occ_only_marks: [Vec<u32>; FRAMES] = [Vec::new(), Vec::new()];
     let mut commands: [Vec<[u32; 5]>; FRAMES] = [Vec::new(), Vec::new()];
     let indirect_buffers: [ash::vk::Buffer; FRAMES] = {
-        let tables = res::<InstanceTables>(world)?;
+        let tables = res::<InstanceTable>(world)?;
         [tables.indirect_buffer(0), tables.indirect_buffer(1)]
     };
     for frame in 0..FRAMES {
         {
-            let mut tables = res_mut::<InstanceTables>(world)?;
+            let mut tables = res_mut::<InstanceTable>(world)?;
             let mark_len = used_slots as usize * MARK_SIZE as usize;
             combined_marks[frame] = words(&read_buffer(
                 tables.mark_ring(frame),
@@ -246,7 +246,7 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
         let mut model_match = [false; FRAMES];
         let mut material_match = [false; FRAMES];
         let mut material_actual = [[0u8; MATERIAL_RECORD_SIZE as usize]; FRAMES];
-        let mut tables = res_mut::<InstanceTables>(world)?;
+        let mut tables = res_mut::<InstanceTable>(world)?;
         for frame in 0..FRAMES {
             let mut model_buf = [0u8; 64];
             tables

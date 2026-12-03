@@ -9,7 +9,7 @@ use ash::vk;
 use crate::{
     common::syntax::ResultTierExt,
     render::{
-        pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, LightClusters, LightTable,
+        pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, LightClusterTable, LightStore,
     },
 };
 
@@ -18,9 +18,9 @@ use super::scene::FrameView;
 /// 光源分簇：cluster 资源、cluster_build 管线和光源常驻表。合成与透明前向共用。
 #[derive(SystemParam)]
 pub(super) struct ClusterInput<'w> {
-    pub(super) clusters: ResMut<'w, LightClusters>,
+    pub(super) clusters: ResMut<'w, LightClusterTable>,
     pub(super) build_pass: Res<'w, ClusterBuildPass>,
-    pub(super) lights: ResMut<'w, LightTable>,
+    pub(super) lights: ResMut<'w, LightStore>,
 }
 
 impl ClusterInput<'_> {

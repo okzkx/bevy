@@ -1,6 +1,6 @@
 // Clustered 光源族：光源常驻表记录 + cluster 网格参数 + 逐 cluster 列表。
 // 与 src/render/passes/lighting/cluster.rs（pack_cluster_uniforms / CLUSTER_* /
-// MAX_PER_CLUSTER）和 src/render/resident/light_table.rs（LightRecord 打包）一致。
+// MAX_PER_CLUSTER）和 src/render/resident/tables/light_store.rs（LightRecord 打包）一致。
 
 // 光源记录（64B）：_pad 的 vec3 成员对齐把步长从 48 撑到 64，宿主打包同布局。
 struct LightRecord {

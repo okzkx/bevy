@@ -33,7 +33,7 @@ use crate::{
     render::{
         bake, block_bytes, cache_key, convert_mesh, has_alpha, image_spec, pack_object_record,
         sampler_key, AtlasGpu, BakeError, BakedBcn, BcnCache, BindlessTextureTable, Context,
-        ConvertedMesh, FramePool, GpuImage, ImageCache, ImageSpec, InstanceTables, MeshPool,
+        ConvertedMesh, FramePool, GpuImage, ImageCache, ImageSpec, InstanceTable, MeshPool,
         PoolRange, RayScene, StagingCopy, StagingImageCopy, TextureRole, UploadBatch, Uploader,
         MAX_LOD_LEVELS, OBJECT_RECORD_SIZE,
     },
@@ -205,7 +205,7 @@ struct UploadData<'w> {
     /// 卸载回收账面:事件读侧记下的待回收身份,本系统独占消费。
     retirements: ResMut<'w, AssetRetirements>,
     /// GPU 常驻绘制数据:实例槽分配与记录换槽的写点独占本系统;环的写入在 draw_frame。
-    instance_tables: ResMut<'w, InstanceTables>,
+    instance_table: ResMut<'w, InstanceTable>,
     /// LOD 组登记处:档位盘点与到货反查。
     lod_groups: Res<'w, LodGroups>,
     /// 需求档位图:residency_tick 同帧发布(先于本系统),位图点名才盘点。
@@ -304,7 +304,7 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
 fn drain_graveyards(data: &mut UploadData) -> Result<(usize, Vec<u32>), BevyError> {
     let UploadData {
         ledger,
-        instance_tables,
+        instance_table,
         frames,
         pool,
         image_cache,
@@ -324,9 +324,9 @@ fn drain_graveyards(data: &mut UploadData) -> Result<(usize, Vec<u32>), BevyErro
         .or_fatal("描述符槽回收排空失败(帧侧等待),上传链无法继续")?;
     // 行删除/换绑换下的旧实例槽(update_ledger 交接而来)进对象表停尸房
     for slot in ledger.take_freed_slots() {
-        instance_tables.retire_object_slot(slot);
+        instance_table.retire_object_slot(slot);
     }
-    let cleared_object_slots = instance_tables
+    let cleared_object_slots = instance_table
         .drain_graveyard(&mut wait_draws)
         .or_fatal("对象表待回收队列排空失败(帧侧等待),上传链无法继续")?;
     // BLAS 停尸房同一等待点：旧 AS/scratch 在飞帧用完才拆
@@ -618,7 +618,7 @@ fn ensure_object_record(
 ) -> Result<(), BevyError> {
     let UploadData {
         ledger,
-        instance_tables,
+        instance_table,
         pool,
         ..
     } = data;
@@ -630,14 +630,14 @@ fn ensure_object_record(
     if row.instance_slot.is_some() && row.bound == Some(bound) {
         return Ok(());
     }
-    let mat_index = instance_tables
+    let mat_index = instance_table
         .ensure_material_slot(row.material.id())
         .or_fatal("材质槽分配失败,上传链无法继续")?;
-    let slot = instance_tables
+    let slot = instance_table
         .alloc_object_slot()
         .or_fatal("对象表实例槽分配失败,上传链无法继续")?;
     if let Some(old) = ledger.set_instance_slot(entity, slot, bound) {
-        instance_tables.retire_object_slot(old);
+        instance_table.retire_object_slot(old);
     }
     let (aabb_min, aabb_max) = anchor_slot.local_aabb;
     scan.staged_records.push((
@@ -772,7 +772,7 @@ fn upload_batch(
         ledger,
         invalidations,
         readiness,
-        instance_tables,
+        instance_table,
         lod_groups,
         ctx,
         frames,
@@ -913,7 +913,7 @@ fn upload_batch(
         let src_offset = staging.len() as u64;
         staging.extend_from_slice(record);
         uploads.push(StagingCopy {
-            dst: instance_tables.object_buffer(),
+            dst: instance_table.object_buffer(),
             src_offset,
             dst_offset: u64::from(*slot) * OBJECT_RECORD_SIZE,
             size: OBJECT_RECORD_SIZE,
@@ -1035,9 +1035,9 @@ fn upload_batch(
     stats.upload_batches_total += 1;
     stats.upload_bytes_total += batch_bytes;
     stats.last_batch_bytes = batch_bytes;
-    stats.object_slots = usize::try_from(instance_tables.used_object_slots()).unwrap_or(usize::MAX);
+    stats.object_slots = usize::try_from(instance_table.used_object_slots()).unwrap_or(usize::MAX);
     stats.material_slots =
-        usize::try_from(instance_tables.used_material_slots()).unwrap_or(usize::MAX);
+        usize::try_from(instance_table.used_material_slots()).unwrap_or(usize::MAX);
     let RowScan {
         materials_pending,
         failed_settled_rows,
@@ -1058,11 +1058,11 @@ fn upload_batch(
         tables.used_texture_slots(),
         tables.capacity(),
         tables.used_sampler_slots(),
-        instance_tables.used_object_slots(),
-        instance_tables.capacity_objects(),
-        instance_tables.graveyard_count(),
-        instance_tables.used_material_slots(),
-        instance_tables.capacity_materials(),
+        instance_table.used_object_slots(),
+        instance_table.capacity_objects(),
+        instance_table.graveyard_count(),
+        instance_table.used_material_slots(),
+        instance_table.capacity_materials(),
         pool.resident_count(),
         image_cache.resident_count(),
         new_sampler = sampler_slots_hit.len(),

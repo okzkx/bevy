@@ -82,7 +82,7 @@ pub(crate) use resident::tables::frame_uniform_table::{
 };
 pub use resident::tables::instance_table::{
     conservative_world_aabb, material_alpha_fields, material_is_transparent, pack_lod_entry,
-    pack_material_record, pack_model, pack_object_record, InstanceTables, MaterialAlpha,
+    pack_material_record, pack_model, pack_object_record, InstanceTable, MaterialAlpha,
     ALPHA_MODE_BLEND, ALPHA_MODE_MASK, ALPHA_MODE_OPAQUE, BLAS_ADDRESS_SIZE, GAP_MARK_SIZE,
     INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE, MARK_SIZE,
     MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
@@ -164,7 +164,7 @@ pub use passes::ibl::{
 };
 pub use passes::lighting::cluster::{
     cluster_reference, pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, ClusterFrameDraw,
-    ClusterGrid, LightClusters,
+    ClusterGrid, LightClusterTable,
 };
 pub use passes::lighting::composite_pipeline::CompositePipeline;
 pub use passes::overlay::atlas_gpu::AtlasGpu;
@@ -217,11 +217,11 @@ pub use passes::transparent::{
     TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets,
     TRANSPARENT_CAPACITY,
 };
-pub use resident::tables::light_table::{
-    LightRecord, LightTable, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT,
+pub use resident::tables::light_store::{
+    LightRecord, LightStore, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT,
 };
 pub use resident::tables::surface_cache::{
-    pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTables,
+    pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
     SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
     COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
     COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,

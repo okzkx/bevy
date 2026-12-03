@@ -9,7 +9,7 @@ use crate::remote::common::{
 use crate::render::{
     gi_cell_bucket, gi_cell_cascade, gi_cell_storage, gi_direction_bucket, gi_storage_to_volume,
     gi_volume_world_center, gi_voxel_size, Context, FramePool, GiQuality, GiSetLayout, GiSettings,
-    GpuTimer, SurfaceCacheConfig, SurfaceCacheTables, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED,
+    GpuTimer, SurfaceCacheConfig, SurfaceCacheTable, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED,
     COUNTER_EMISSIVE_TRIANGLES, COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES,
     COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS,
     COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_VIEW_COVERED,
@@ -259,7 +259,7 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
             let layout = res::<GiSetLayout>(world)?.raw();
             let tables = {
                 let ctx = res::<Context>(world)?;
-                SurfaceCacheTables::new(ctx, config, layout)
+                SurfaceCacheTable::new(ctx, config, layout)
                     .map_err(internal_err("GI 表重建失败"))?
             };
             world.insert_resource(tables);
@@ -375,7 +375,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         .map_or_else(GiSettings::default, |s| *s);
     let slot = res::<FramePool>(world)?.current_index();
     let (ring, counters, memory, config) = {
-        let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+        let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ring = words(&read_buffer(
             tables.ring(),
             RING_CONFIG_WORDS * 4,
@@ -400,7 +400,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         .unwrap_or(0.0);
     // 9.6.2 光源侧清单读数：GET 本帧条数与有效条数（估计关的帧两者都是 0）
     let (light_count, light_sample_total, light_sample_valid) = {
-        let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+        let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let light_count = u32_at(&ubo, 288)?;
         let sample_total = u32_at(&ubo, 292)?;
@@ -423,7 +423,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
     };
     // 9.6.5 预算与收敛读数：有效样本档/稀释步长从 UBO 读，收敛占比与平均方差抽 64 条 patch
     let (samples_effective, stride, budget_active, converged_ratio, variance_mean) = {
-        let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+        let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let samples_effective = u32_at(&ubo, 256)?;
         let stride = u32_at(&ubo, 296)?;
@@ -773,7 +773,7 @@ pub(crate) fn scgi_low_probe(In(params): In<Option<Value>>, world: &mut World) -
         "pixel": pixel,
         "block": [block.x, block.y],
         "low_extent": { "width": low.width, "height": low.height },
-        "parity": res::<SurfaceCacheTables>(world)?
+        "parity": res::<SurfaceCacheTable>(world)?
             .submitted_gi_frame()
             .map(|f| f.frame_index & 1),
         "buffers": buffers,
@@ -804,14 +804,14 @@ pub(crate) fn gi_census(In(params): In<Option<Value>>, world: &mut World) -> Brp
         let ctx = res::<Context>(world)?;
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("GI 对账前排空失败"))?;
     }
-    let Some(slot) = res::<SurfaceCacheTables>(world)?.submitted_gi_slot() else {
+    let Some(slot) = res::<SurfaceCacheTable>(world)?.submitted_gi_slot() else {
         return Ok(json!({"enabled": true, "reason": "not_ready"}));
     };
-    let config = res::<SurfaceCacheTables>(world)?.config();
+    let config = res::<SurfaceCacheTable>(world)?.config();
     let n = p.patches.unwrap_or(8).min(64);
     let res_value = config.res;
     let (ring, ubo) = {
-        let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+        let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ring = words(&read_buffer(
             tables.ring(),
             RING_CONFIG_WORDS * 4,
@@ -830,7 +830,7 @@ pub(crate) fn gi_census(In(params): In<Option<Value>>, world: &mut World) -> Brp
     let mut dangling = 0u32;
     let mut in_voxel = 0u32;
     let mut bucket_ok = 0u32;
-    let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+    let mut tables = res_mut::<SurfaceCacheTable>(world)?;
     for i in 0..checked {
         let ring_index = (start + i) % config.capacity.max(1);
         let mut raw = [0u8; 4];
@@ -1163,7 +1163,7 @@ pub(crate) fn gi_estimate_probe(In(params): In<Option<Value>>, world: &mut World
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("估计对账前排空失败"))?;
     }
     // Read the actual submission, not the next reusable slot or live UI settings.
-    let Some(submitted) = res::<SurfaceCacheTables>(world)?.submitted_gi_frame() else {
+    let Some(submitted) = res::<SurfaceCacheTable>(world)?.submitted_gi_frame() else {
         return Ok(json!({"enabled": true, "alive": false, "reason": "not_ready"}));
     };
     let slot = submitted.slot;
@@ -1198,7 +1198,7 @@ pub(crate) fn gi_estimate_probe(In(params): In<Option<Value>>, world: &mut World
         p.position = Some(position.to_array());
         p.normal = Some(normal.to_array());
     }
-    let config = res::<SurfaceCacheTables>(world)?.config();
+    let config = res::<SurfaceCacheTable>(world)?.config();
     let frame_cursor = res::<FramePool>(world)?.current_index();
     let mut lookup = json!(null);
     let patch = if let Some(position) = p.position {
@@ -1210,7 +1210,7 @@ pub(crate) fn gi_estimate_probe(In(params): In<Option<Value>>, world: &mut World
         if !position.is_finite() || !normal.is_finite() || normal.length_squared() < 1e-8 {
             return Err(invalid_params("position/normal 必须有限，normal 不得为零"));
         }
-        let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+        let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let center = Vec3::new(f32_at(&ubo, 64)?, f32_at(&ubo, 68)?, f32_at(&ubo, 72)?);
         lookup = json!({"ubo_slot": slot, "next_frame_slot": frame_cursor,
@@ -1260,7 +1260,7 @@ pub(crate) fn gi_estimate_probe(In(params): In<Option<Value>>, world: &mut World
         return Err(invalid_params("normal 查表需要 position"));
     } else if let Some(ring_index) = p.ring {
         let ring = {
-            let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+            let mut tables = res_mut::<SurfaceCacheTable>(world)?;
             words(&read_buffer(
                 tables.ring(),
                 RING_CONFIG_WORDS * 4,
@@ -1286,7 +1286,7 @@ pub(crate) fn gi_estimate_probe(In(params): In<Option<Value>>, world: &mut World
         )));
     }
     let (cell, geometry, statistics, irradiance0, irradiance1, spatial, temporal, frame_index) = {
-        let mut tables = res_mut::<SurfaceCacheTables>(world)?;
+        let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let mut raw_cell = [0u8; 4];
         tables
             .patch_cell()

@@ -33,7 +33,7 @@ use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
-use crate::render::resident::tables::light_table::{LightRecord, LIGHT_RECORD_SIZE};
+use crate::render::resident::tables::light_store::{LightRecord, LIGHT_RECORD_SIZE};
 use crate::render::Context;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -95,10 +95,10 @@ const fn patch_table_bytes(capacity: u64) -> u64 {
 pub const RING_CONFIG_WORDS: usize = 12;
 pub const RING_CONFIG_SIZE: u64 = RING_CONFIG_WORDS as u64 * 4;
 /// 每帧计数器字数与字节数。
-/// 光源紧凑表容量：与 `light_table::LIGHT_TABLE_CAPACITY` 同值（9.6.2 的清单按它上限）。
+/// 光源紧凑表容量：与 `light_store::LIGHT_STORE_CAPACITY` 同值（9.6.2 的清单按它上限）。
 pub const GI_LIGHT_CAPACITY: u32 = 256;
 const _: () = assert!(
-    GI_LIGHT_CAPACITY == crate::render::resident::tables::light_table::LIGHT_TABLE_CAPACITY,
+    GI_LIGHT_CAPACITY == crate::render::resident::tables::light_store::LIGHT_STORE_CAPACITY,
     "光源紧凑表容量必须与 cluster 侧光源常驻表一致"
 );
 /// 光源侧采样清单上限（每帧条数上限；`gi_set` 的 `light_samples` 不得超过它）。
@@ -396,7 +396,7 @@ impl Drop for GiSetLayout {
 
 /// 表面缓存常驻表与描述符集（进程级）。
 #[derive(bevy::prelude::Resource)]
-pub struct SurfaceCacheTables {
+pub struct SurfaceCacheTable {
     device: Device,
     config: SurfaceCacheConfig,
     layout: vk::DescriptorSetLayout,
@@ -430,11 +430,11 @@ pub struct SurfaceCacheTables {
     memory: SurfaceCacheMemory,
 }
 
-impl Table for SurfaceCacheTables {
+impl Table for SurfaceCacheTable {
     const DESC: &'static SetLayoutDesc = &GI_SET_DESC;
 }
 
-impl SurfaceCacheTables {
+impl SurfaceCacheTable {
     /// 按规格建全部表：一次写满初值（INVALID / 0），建 UBO 与两帧槽描述符集。
     /// `layout` 由 [`GiSetLayout`] 持有（表重建不换布局）。
     ///
@@ -828,7 +828,7 @@ impl SurfaceCacheTables {
     }
 }
 
-impl Drop for SurfaceCacheTables {
+impl Drop for SurfaceCacheTable {
     fn drop(&mut self) {
         // 不等 GPU：重建前调用方已 device_wait_idle，退出排空由 teardown 先行。
         // 布局不归本结构（见 GiSetLayout），只拆 pool（连带释放集）。

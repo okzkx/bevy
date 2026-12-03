@@ -7,7 +7,7 @@ use bevy::{ecs::system::SystemParam, math::Mat4, prelude::*};
 use crate::{
     common::syntax::{OptionTierExt, ResultTierExt},
     render::{
-        cascade_matrices, frustum_planes, pack_shadow_uniforms, DescSet, InstanceTables, MeshPool,
+        cascade_matrices, frustum_planes, pack_shadow_uniforms, DescSet, InstanceTable, MeshPool,
         ShadowBuildPass, ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowPasses,
         ShadowPipeline, ShadowSettings, ShadowTargets, ShadowUniformsData, ShadowWriteDraw,
         SHADOW_CASCADES, SHADOW_MAP_SIZE,
@@ -78,7 +78,7 @@ impl ShadowInput<'_> {
 /// composite 侧 shader 旁路 shadow 采样，但 set 与深度图仍恒绑恒录屏障。
 pub(super) fn shadow_frame_draw(
     shadow: &ShadowInput,
-    instances: &InstanceTables,
+    instances: &InstanceTable,
     pool: &MeshPool,
     bindless_set: DescSet,
     slot: usize,

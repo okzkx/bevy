@@ -12,7 +12,7 @@ use crate::{
     common::syntax::{OnceLog, ResultTierExt},
     render::{
         frustum_planes, CullDiagnostics, CullDraw, CullPass, CullSettings, HizPyramid,
-        InstanceTables, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionPass,
+        InstanceTable, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionPass,
         OcclusionSettings, MARK_SIZE,
     },
 };
@@ -34,7 +34,7 @@ pub(super) fn create_frustum_cull_draw(
     pf: &PassFrame,
     frustum_cull: &mut FrustumCullInput,
     shadow_enabled: bool,
-    instances: &mut InstanceTables,
+    instances: &mut InstanceTable,
     first: &mut OnceLog,
 ) -> Result<(Option<CullDraw>, u32), BevyError> {
     let bound = pf.bound;
@@ -147,7 +147,7 @@ pub(super) fn create_occlusion_draw(
     occlusion: &mut OcclusionInput,
     cull_enabled: bool,
     camera_jumped: bool,
-    instances: &mut InstanceTables,
+    instances: &mut InstanceTable,
     first: &mut OnceLog,
 ) -> Result<Option<OcclusionDraw>, BevyError> {
     let bound = pf.bound;

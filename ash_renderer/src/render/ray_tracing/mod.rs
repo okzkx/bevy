@@ -181,7 +181,7 @@ impl RayScene {
         self.tlas.handle(slot)
     }
 
-    /// 录 TLAS 构建命令（含前后屏障）。实例数组地址由调用方从 `InstanceTables` 现取。
+    /// 录 TLAS 构建命令（含前后屏障）。实例数组地址由调用方从 `InstanceTable` 现取。
     pub fn record_tlas_build(
         &self,
         cb: vk::CommandBuffer,

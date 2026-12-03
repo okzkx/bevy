@@ -18,7 +18,7 @@ use bevy::{
 use serde_json::{json, Value};
 
 use crate::{
-    render::{BindlessTextureTable, ImageCache, InstanceTables, MeshPool, OBJECT_TABLE_CAPACITY},
+    render::{BindlessTextureTable, ImageCache, InstanceTable, MeshPool, OBJECT_TABLE_CAPACITY},
     scene::{
         replace_handles as apply_handle_swap, spawn_primitive_clone, AssetReadiness,
         AssetRetirements, HandleSwapReadback, InstanceLedger, ObjectOpError,
@@ -145,7 +145,7 @@ pub(crate) fn increment_stats(
     pool: Res<MeshPool>,
     image_cache: Res<ImageCache>,
     tables: Res<BindlessTextureTable>,
-    instance_tables: Res<InstanceTables>,
+    instance_table: Res<InstanceTable>,
 ) -> BrpResult {
     let s = ledger.stats;
     let r = readiness.stats;
@@ -181,12 +181,12 @@ pub(crate) fn increment_stats(
         },
         "gpu_tables": {
             "object_slots": s.object_slots,
-            "object_capacity": instance_tables.capacity_objects(),
+            "object_capacity": instance_table.capacity_objects(),
             "object_capacity_const": OBJECT_TABLE_CAPACITY,
-            "object_graveyard": instance_tables.graveyard_count(),
-            "object_retired_total": instance_tables.slots_retired_total(),
+            "object_graveyard": instance_table.graveyard_count(),
+            "object_retired_total": instance_table.slots_retired_total(),
             "material_slots": s.material_slots,
-            "material_capacity": instance_tables.capacity_materials(),
+            "material_capacity": instance_table.capacity_materials(),
             // 图形 push 已退役（firstInstance 携带槽号）——场景绘制 push 字节
             // 恒 0；字段保留供压测脚本对照
             "push_bytes_per_draw": 0,

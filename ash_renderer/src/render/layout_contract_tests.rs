@@ -13,7 +13,7 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::table::Table;
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::lighting::cluster::LightClusters;
+use crate::render::passes::lighting::cluster::LightClusterTable;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
 use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
@@ -30,8 +30,8 @@ use crate::render::resident::tables::bindless_texture_table::{
 use crate::render::resident::tables::frame_uniform_table::{
     FrameUniformTable, FRAME_UNIFORM_SET_DESC,
 };
-use crate::render::resident::tables::instance_table::{InstanceTables, INSTANCE_SET_DESC};
-use crate::render::resident::tables::surface_cache::SurfaceCacheTables;
+use crate::render::resident::tables::instance_table::{InstanceTable, INSTANCE_SET_DESC};
+use crate::render::resident::tables::surface_cache::SurfaceCacheTable;
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 
@@ -456,9 +456,9 @@ fn every_table_owns_one_registered_set() {
     let tables = [
         desc_of::<BindlessTextureTable>(),
         desc_of::<FrameUniformTable>(),
-        desc_of::<InstanceTables>(),
-        desc_of::<SurfaceCacheTables>(),
-        desc_of::<LightClusters>(),
+        desc_of::<InstanceTable>(),
+        desc_of::<SurfaceCacheTable>(),
+        desc_of::<LightClusterTable>(),
     ];
     for (i, (name, desc)) in tables.iter().enumerate() {
         assert!(

@@ -16,7 +16,7 @@ use ash_macros::system;
 
 use crate::{
     render::{
-        aabb_screen_rect, lod_hysteresis_level, lod_raw_level, InstanceTables, LodDiagnostics,
+        aabb_screen_rect, lod_hysteresis_level, lod_raw_level, InstanceTable, LodDiagnostics,
         LodSettings, MeshPool, Swapchain, LOD_LEVEL_SIZE, MAX_LOD_LEVELS,
     },
     scene::{InstanceLedger, LodGroups},
@@ -89,7 +89,7 @@ pub(crate) fn lod_census(In(_params): In<Option<Value>>, world: &mut World) -> B
     // GPU 档位环：marks_frame 槽直读（handler 不等帧）；环按槽直址，只读 dispatch
     // 上界 bound 覆盖的段
     let gpu_bytes = read_buffer(
-        res_mut::<InstanceTables>(world)?.lod_level_ring(marks_frame),
+        res_mut::<InstanceTable>(world)?.lod_level_ring(marks_frame),
         bound as usize * LOD_LEVEL_SIZE as usize,
         "档位环读失败",
     )?;

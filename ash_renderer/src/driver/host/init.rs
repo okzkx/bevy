@@ -20,12 +20,12 @@ use crate::{
         ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context, CullPass,
         ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable, GBufferPipeline,
         GBufferTargets, GiPipelines, GiSetLayout, GiSettings, GpuTimer, HizPyramid, IblEnvironment,
-        ImageCache, IndirectPass, InstanceTables, LightClusters, LightTable, LodPass, MeshPool,
+        ImageCache, IndirectPass, InstanceTable, LightClusterTable, LightStore, LodPass, MeshPool,
         OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene, RayTracingPipelines,
         RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline, ReflectionCopyPipeline,
         ReflectionSettings, ReflectionTargets, ScgiTargets, SetLayouts, ShadowBuildPass,
         ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoPipelines, SsaoSettings,
-        SsaoTargets, SsrPipelines, SurfaceCacheConfig, SurfaceCacheTables, Swapchain,
+        SsaoTargets, SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain,
         TransparentPasses,
         TransparentPipeline, TransparentTargets,
         UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
@@ -120,18 +120,18 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         TABLE_CAPACITY,
         ctx.max_sampler_anisotropy(),
     )?;
-    let instance_tables = InstanceTables::new(
+    let instance_table = InstanceTable::new(
         &ctx.device,
         ctx.memory_contract(),
         &ctx.sharing_families(),
         ray_tracing_enabled,
     )?;
-    let light_table = LightTable::new(&ctx, ctx.memory_contract())?;
+    let light_store = LightStore::new(&ctx, ctx.memory_contract())?;
     // 表面缓存（9.5）：布局先建（管线引用它，表重建不换）；表进程级、关态也建
     //（BRP 读数与运行期开局不需重建，显存 ≈30 MiB）
     let gi_set_layout = GiSetLayout::new(&ctx)?;
-    let surface_cache =
-        SurfaceCacheTables::new(&ctx, SurfaceCacheConfig::default(), gi_set_layout.raw())?;
+    let surface_cache_table =
+        SurfaceCacheTable::new(&ctx, SurfaceCacheConfig::default(), gi_set_layout.raw())?;
     // 光线求交资源族：不支持时 None（视图中一切 光线求交资源缺席，帧路径整段跳过）
     let ray_scene = RayScene::new(&ctx)?;
     let ray_tracing_targets = match &ray_scene {
@@ -145,9 +145,9 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         .collect();
     let gbuffer = GBufferTargets::new(&ctx, swapchain.extent, &depth_views)?;
     let light_ring_buffers: Vec<vk::Buffer> = (0..MAX_FRAMES_IN_FLIGHT)
-        .map(|s| light_table.ring_buffer(s))
+        .map(|s| light_store.ring_buffer(s))
         .collect();
-    let light_clusters = LightClusters::new(&ctx, swapchain.extent, &light_ring_buffers)?;
+    let light_cluster_table = LightClusterTable::new(&ctx, swapchain.extent, &light_ring_buffers)?;
     let transparent_targets = TransparentTargets::new(&ctx)?;
     let shadow_targets = ShadowTargets::new(&ctx)?;
     let bloom_targets = BloomTargets::new(&ctx, swapchain.extent)?;
@@ -186,9 +186,9 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         let mut list = vec![
             tables.set_layout(),
             frame_uniform_table.set_layout(),
-            instance_tables.set_layout(),
+            instance_table.set_layout(),
             gbuffer.sampled_layout(),
-            light_clusters.set_layout(),
+            light_cluster_table.set_layout(),
             transparent_targets.set_layout(),
             shadow_targets.set_layout(),
             bloom_targets.tex_layout(),
@@ -275,10 +275,10 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             pool,
             image_cache,
             tables,
-            instance_tables,
-            light_table,
+            instance_table,
+            light_store,
             gbuffer,
-            light_clusters,
+            light_cluster_table,
             transparent_targets,
             shadow_targets,
             bloom_targets,
@@ -309,7 +309,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             cluster_build_pass,
             transparent_passes,
             gi_pipelines,
-            surface_cache,
+            surface_cache_table,
             gi_set_layout,
             scgi_targets,
             ssao_targets,
@@ -401,10 +401,10 @@ init_chain! {
     TransparentPasses => transparent_passes,
     ClusterBuildPass => cluster_build_pass,
     TransparentTargets => transparent_targets,
-    LightClusters => light_clusters,
-    LightTable => light_table,
+    LightClusterTable => light_cluster_table,
+    LightStore => light_store,
     GiPipelines => gi_pipelines,
-    SurfaceCacheTables => surface_cache,
+    SurfaceCacheTable => surface_cache_table,
     GiSetLayout => gi_set_layout,
     ScgiTargets => scgi_targets,
     SsaoTargets => ssao_targets,
@@ -424,7 +424,7 @@ init_chain! {
     ShadowBuildPass => shadow_build_pass,
     ShadowPipeline => shadow_pipeline,
     ShadowTargets => shadow_targets,
-    InstanceTables => instance_tables,
+    InstanceTable => instance_table,
     RayTracingSettings => ray_tracing_settings,
     Uploader => uploader,
     MeshPool => pool,

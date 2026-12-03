@@ -1,5 +1,5 @@
 //! GPU 视锥剔除的 compute 段：管线、push 排布、CPU 参照实现、诊断账面。可见标记环
-//! 住在 [`crate::render::InstanceTables`]（instance_set b3）。
+//! 住在 [`crate::render::InstanceTable`]（instance_set b3）。
 //!
 //! - **视锥平面**：CPU 从 view_proj 提取六平面（[`frustum_planes`]），每帧随 push 进
 //!   compute。clip volume 是 D3D 型（Z∈`[0,1]`），near = row2、far = row3−row2；

@@ -22,7 +22,7 @@ use crate::common::bytes::put_u32s;
 use crate::common::syntax::ResultTierExt;
 use crate::render::{
     material_alpha_fields, material_is_transparent, pack_lod_entry, pack_material_record,
-    pack_model, BindlessTextureTable, ImageCache, InstanceTables, MeshPool, RayScene,
+    pack_model, BindlessTextureTable, ImageCache, InstanceTable, MeshPool, RayScene,
     BLAS_ADDRESS_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE,
     MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX,
 };
@@ -219,7 +219,7 @@ fn row_with_slot(ledger: &InstanceLedger, entity: Entity) -> Option<(&InstanceRo
 /// 模型增量 + 材质全量 + 在场全量 + LOD 表增量，都落本帧槽的环。任一环失败 = 渲染链
 /// 无法继续，方法内部按致命冒泡。impl 块留在 driver 层而非 instance_table.rs——方法
 /// 消费 scene 层账本与 Bevy 资产容器，放 render 侧会反向依赖。
-impl InstanceTables {
+impl InstanceTable {
     /// 写模型环（增量）：改动行跨两个帧槽各写一次（两帧后两个环都新鲜），静态场景零写入。
     pub(crate) fn write_model_ring(
         &mut self,

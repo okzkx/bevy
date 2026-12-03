@@ -21,7 +21,7 @@ use crate::{
     render::{
         aabb_screen_rect, aabb_visible, conservative_world_aabb, frustum_planes,
         occluded_reverse_z, occlusion_mip_level, Context, CullDiagnostics, CullSettings,
-        HizPyramid, InstanceTables, MeshPool, OcclusionDiagnostics, OcclusionFallback,
+        HizPyramid, InstanceTable, MeshPool, OcclusionDiagnostics, OcclusionFallback,
         OcclusionSettings, MARK_SIZE, OBJECT_TABLE_CAPACITY,
     },
     scene::InstanceLedger,
@@ -71,7 +71,7 @@ pub(crate) fn cull_stats(In(_params): In<Option<Value>>, world: &mut World) -> B
 
     // GPU 标记：marks_frame 槽直读（handler 不等帧）
     let gpu = read_buffer(
-        res_mut::<InstanceTables>(world)?.mark_ring(marks_frame),
+        res_mut::<InstanceTable>(world)?.mark_ring(marks_frame),
         MARK_RING_BYTES,
         "标记环读失败",
     )?;
@@ -101,7 +101,7 @@ pub(crate) fn cull_stats(In(_params): In<Option<Value>>, world: &mut World) -> B
     // 归因（视锥剔除量/遮挡剔除量分列）。遮挡判可见数 = occ 标记为 1 的在场行
     let occ_frame = res::<OcclusionDiagnostics>(world)?.marks_frame;
     let occ_bytes = read_buffer(
-        res_mut::<InstanceTables>(world)?.occ_mark_ring(occ_frame),
+        res_mut::<InstanceTable>(world)?.occ_mark_ring(occ_frame),
         MARK_RING_BYTES,
         "遮挡标记环读失败",
     )?;

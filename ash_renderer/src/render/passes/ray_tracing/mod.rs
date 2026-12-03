@@ -353,7 +353,7 @@ pub struct TlasBuildDraw {
     pub push: [u8; TLAS_BUILD_PUSH_SIZE as usize],
     /// dispatch 组数 = ceil(在场行数 / 64)。
     pub groups: u32,
-    /// 实例数组的设备地址（`InstanceTables` 现取）。
+    /// 实例数组的设备地址（`InstanceTable` 现取）。
     pub instance_buffer_address: vk::DeviceAddress,
     pub instance_count: u32,
 }

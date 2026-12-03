@@ -20,8 +20,8 @@ use crate::render::{
     pack_voxel_wire_push, plan_estimation_budget, scrolling_groups, spatial_filter_groups,
     upsample_groups, DescSet, GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw,
     GiEstimationDraw, GiFrameDraw, GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings,
-    GiSpatialFilterDraw, GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightRecord, LightTable,
-    ScgiTargets, SurfaceCacheTables, SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE,
+    GiSpatialFilterDraw, GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightRecord, LightStore,
+    ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE,
     GI_BOUNCE_REQUEST_CAPACITY, MAX_CASCADES, UPDATE_MAX,
 };
 
@@ -34,7 +34,7 @@ const SPATIAL_FILTER_TAPS: u32 = 4;
 #[derive(SystemParam)]
 pub(super) struct GiInput<'w> {
     pub(super) settings: Res<'w, GiSettings>,
-    pub(super) tables: ResMut<'w, SurfaceCacheTables>,
+    pub(super) tables: ResMut<'w, SurfaceCacheTable>,
     pub(super) pipelines: Res<'w, GiPipelines>,
     /// 9.7.4 的 1/4 屏幕目标（随 swapchain 尺寸懒重建）。
     pub(super) scgi: ResMut<'w, ScgiTargets>,
@@ -85,7 +85,7 @@ pub(super) fn prepare_gi(
     texture_set: DescSet,
     ray_set: Option<DescSet>,
     instance_count: u32,
-    lights: &LightTable,
+    lights: &LightStore,
 ) -> Result<Option<GiFrameDraw>, BevyError> {
     let settings = &*gi.settings;
     if !settings.enabled {

@@ -14,7 +14,7 @@ use crate::remote::common::{
 };
 use crate::render::{
     half_to_f32, readback_buffer, readback_debug_image, Context, FramePool, GpuTimer,
-    InstanceTables, RayScene, RayTracingSettings, RayTracingTargets, BLAS_ADDRESS_SIZE,
+    InstanceTable, RayScene, RayTracingSettings, RayTracingTargets, BLAS_ADDRESS_SIZE,
     TLAS_INSTANCE_SIZE,
 };
 
@@ -247,13 +247,13 @@ pub(crate) fn ray_tracing_census(In(params): In<Option<Value>>, world: &mut Worl
         return Ok(json!({ "supported": supported, "enabled": false }));
     }
     let slot = res::<FramePool>(world)?.current_index();
-    let used = res::<InstanceTables>(world)?.used_object_slots();
+    let used = res::<InstanceTable>(world)?.used_object_slots();
     let n_slots = used.min(p.slots.unwrap_or(16).min(64)) as usize;
     // 地址表：两帧槽各读前 n_slots 条，只列非 0（0 = 未就绪/缺席，合法）
     let mut address_tables = Vec::new();
     for frame in 0..2 {
         let bytes = {
-            let mut tables = res_mut::<InstanceTables>(world)?;
+            let mut tables = res_mut::<InstanceTable>(world)?;
             match tables.blas_address_ring(frame) {
                 Some(ring) => read_buffer(
                     ring,
@@ -279,7 +279,7 @@ pub(crate) fn ray_tracing_census(In(params): In<Option<Value>>, world: &mut Worl
         .get_resource::<RayTracingTargets>()
         .map_or(0, |t| t.last_instances())
         .min(p.instances.unwrap_or(8).min(64));
-    let buffer = res::<InstanceTables>(world)?.tlas_instance_buffer(slot);
+    let buffer = res::<InstanceTable>(world)?.tlas_instance_buffer(slot);
     let mut bytes = vec![0u8; count as usize * TLAS_INSTANCE_SIZE as usize];
     if let Some(buffer) = buffer {
         let ctx = res::<Context>(world)?;

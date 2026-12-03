@@ -15,7 +15,7 @@ use crate::remote::common::{
 };
 use crate::{
     render::{
-        aabb_visible, conservative_world_aabb, Context, InstanceTables, MeshPool, ShadowSettings,
+        aabb_visible, conservative_world_aabb, Context, InstanceTable, MeshPool, ShadowSettings,
         ShadowTargets, MAX_FRAMES_IN_FLIGHT, OBJECT_TABLE_CAPACITY, SHADOW_CASCADES,
         SHADOW_COUNTS_SIZE, SHADOW_UBO_SIZE,
     },
@@ -60,7 +60,7 @@ pub(crate) fn shadow_compact_set(In(params): In<Option<Value>>, world: &mut Worl
 #[system]
 pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let enabled = res::<ShadowSettings>(world)?.enabled;
-    let bound = res::<InstanceTables>(world)?.used_object_slots();
+    let bound = res::<InstanceTable>(world)?.used_object_slots();
 
     // CPU 参照：账本行 × 驻留局部包围盒 → 世界保守盒（保守语义：相交即可见，宁多画不错杀）
     let pool = res::<MeshPool>(world)?;

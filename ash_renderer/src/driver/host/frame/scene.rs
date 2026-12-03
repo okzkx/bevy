@@ -14,7 +14,7 @@ use crate::{
     common::syntax::ResultTierExt,
     render::{
         conservative_world_aabb, pack_frame_uniforms, FrameUniformTable, FrameUniformsData,
-        IblEnvironment, IblSettings, ImageCache, InstanceTables, MeshPool, RenderMode, SkySettings,
+        IblEnvironment, IblSettings, ImageCache, InstanceTable, MeshPool, RenderMode, SkySettings,
     },
     scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings},
 };
@@ -43,7 +43,7 @@ pub(super) struct SceneInput<'w, 's> {
     pub(super) pool: Res<'w, MeshPool>,
     pub(super) image_cache: Res<'w, ImageCache>,
     /// GPU 常驻绘制数据（对象表/各帧槽环）：本帧环写入与标记环读写的写点。
-    pub(super) instance_tables: ResMut<'w, InstanceTables>,
+    pub(super) instance_table: ResMut<'w, InstanceTable>,
     /// LOD 组登记处（只读——可绘锚解析与 LOD 表环写入的变体柄来源）。
     pub(super) lod_groups: Res<'w, LodGroups>,
     /// 驻留管理器设置（DrawList 可绘锚解析读 floor_anchor 开关）。

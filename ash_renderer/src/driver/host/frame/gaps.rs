@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use crate::{
     common::syntax::ResultTierExt,
-    render::{InstanceTables, GAP_MARK_SIZE},
+    render::{InstanceTable, GAP_MARK_SIZE},
     scene::GapSnapshot,
 };
 
@@ -19,7 +19,7 @@ use super::PassFrame;
 pub(super) fn sample_gaps(
     pf: &PassFrame,
     gap: &mut GapSnapshot,
-    instances: &mut InstanceTables,
+    instances: &mut InstanceTable,
     cull_skipped: bool,
 ) -> Result<(), BevyError> {
     if pf.bound > 0 {

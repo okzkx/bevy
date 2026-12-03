@@ -1,13 +1,16 @@
-//! 光源常驻表：点光源的常驻 storage 表，按槽位增量更新（与模型环同一套脏行做法）。
+//! 光源常驻存储：点光源的常驻 storage buffer，按槽位增量更新（与模型环同一套脏行做法）。
 //!
-//! - **按帧槽各一份 + fence 保护**：表本体 HOST_VISIBLE ×`MAX_FRAMES_IN_FLIGHT`，脏行在
+//! **它不是 `Table`**：本类型不持有描述符集，只作为 `LightClusterTable` 的 `b1` 缓冲托管
+//! （见 `tables/mod.rs` 的“只占一个 binding 不算表”）。
+//!
+//! - **按帧槽各一份 + fence 保护**：存储本体 HOST_VISIBLE ×`MAX_FRAMES_IN_FLIGHT`，脏行在
 //!   `wait_for_slot` 之后才写，宿主写与 GPU 读不会同时落在同一份内存上。灯没变化时零
 //!   上传；改动的行要两个帧槽都写过才出账（换帧槽后另一份还是旧内容）。
 //! - **槽号跨帧稳定**：cluster 的逐 tile 光源列表存的是槽号。回收的槽立即清零并可复用
 //!   （radius=0 即死灯，cluster 求交与着色都按 `r > 0` 跳过），不设延迟回收：旧列表在
 //!   1 帧内引用到换了内容的槽，最坏闪一下，不会读到无效数据；灯量在百以内，不值得上
 //!   实例表那套延迟回收。
-//! - **方向光不进表**：方向光走 set1 UBO；表只装点光（type 字段为 spot 预留）。
+//! - **方向光不进存储**：方向光走 set1 UBO；存储只装点光（type 字段为 spot 预留）。
 //!
 //! shadow 标志位（flags bit0）本表只记录不使用，由阴影采样侧决定。
 
@@ -22,8 +25,8 @@ use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
-/// 光源表容量（槽位数）。
-pub(crate) const LIGHT_TABLE_CAPACITY: u32 = 256;
+/// 光源存储容量（槽位数）。
+pub(crate) const LIGHT_STORE_CAPACITY: u32 = 256;
 
 /// 光源记录字节数：vec4×2 + flags + 垫 = 64B。与 WGSL `LightRecord` 一致——WGSL 侧
 /// `_pad: vec3<u32>` 的对齐把步长撑到 64（pad 在 @48），Rust 侧 36..64 保持 0。
@@ -37,7 +40,7 @@ pub const LIGHT_TYPE_SPOT: u32 = 1;
 pub const LIGHT_FLAG_SHADOW: u32 = 1 << 0;
 pub const LIGHT_TYPE_SHIFT: u32 = 8;
 
-/// 一条光源记录（[`LightTable::spawn`] 的入参，也是 CPU 侧参照）。
+/// 一条光源记录（[`LightStore::spawn`] 的入参，也是 CPU 侧参照）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightRecord {
     /// 世界空间位置（xyz）+ 作用半径（w，米；0 = 死灯，cluster 与着色都跳过）。
@@ -74,22 +77,22 @@ impl LightRecord {
 
 /// 光源常驻表：按帧槽各一份的 storage buffer + 槽位与脏行账。
 #[derive(bevy::prelude::Resource)]
-pub struct LightTable {
+pub struct LightStore {
     rings: FrameRings,
     ledger: LightLedger,
 }
 
-impl LightTable {
+impl LightStore {
     /// 每帧槽建一份 HOST_VISIBLE storage buffer。失败时已建的 buffer 随局部变量 Drop。
     ///
     /// # Errors
     /// buffer 创建/内存分配失败。
     pub fn new(ctx: &crate::render::Context, contract: &MemoryContract) -> Result<Self> {
-        let bytes = u64::from(LIGHT_TABLE_CAPACITY) * LIGHT_RECORD_SIZE;
+        let bytes = u64::from(LIGHT_STORE_CAPACITY) * LIGHT_RECORD_SIZE;
         let rings = FrameRings::new(&ctx.device, contract, bytes, BufferRole::Storage)?;
         info!(
-            "光源常驻表就绪:{LIGHT_TABLE_CAPACITY} 槽 ×{LIGHT_RECORD_SIZE}B ×{MAX_FRAMES_IN_FLIGHT} 帧槽\
-             (HOST_VISIBLE,脏行增量重写,fence 纪律同模型环;方向光不进表,set1 UBO 单光现役链保留)"
+            "光源常驻存储就绪:{LIGHT_STORE_CAPACITY} 槽 ×{LIGHT_RECORD_SIZE}B ×{MAX_FRAMES_IN_FLIGHT} 帧槽\
+             (HOST_VISIBLE,脏行增量重写,fence 纪律同模型环;方向光不进存储,set1 UBO 单光现役链保留)"
         );
         Ok(Self {
             rings,
@@ -190,7 +193,7 @@ impl LightLedger {
     fn new() -> Self {
         Self {
             records: Vec::new(),
-            slots: SlotAllocator::new(LIGHT_TABLE_CAPACITY),
+            slots: SlotAllocator::new(LIGHT_STORE_CAPACITY),
             dirty: Vec::new(),
             dirty_writes_total: 0,
         }
@@ -199,7 +202,7 @@ impl LightLedger {
     fn spawn(&mut self, record: LightRecord) -> Result<u32> {
         let slot = self.slots.alloc().ok_or_else(|| {
             VulkanError::Capacity(format!(
-                "光源表容量耗尽:{LIGHT_TABLE_CAPACITY} 槽——显式报错,不静默截断"
+                "光源存储容量耗尽:{LIGHT_STORE_CAPACITY} 槽——显式报错,不静默截断"
             ))
         })?;
         self.records.resize(self.slots.high_water() as usize, None);

@@ -1,7 +1,7 @@
 //! 光源分簇：把视锥切成 32px tile × 32 深度片的格子，`cluster_build` 每帧算出
 //! 每格被哪些点光照到。不透明合成和透明前向都读这份列表。
 //!
-//! 光源本体在 [`crate::render::LightTable`]，这里只在 b1 引用它。
+//! 光源本体在 [`crate::render::LightStore`]，这里只在 b1 引用它。
 //! [`cluster_reference`] 是同一算法的 CPU 版，供 BRP `cluster_census` 对照；
 //! 改 `cluster_build.wgsl` 的公式时两边要一起改。
 
@@ -16,9 +16,9 @@ use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
-use crate::render::core::binding::table::Table;
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::storage_sets;
+use crate::render::core::binding::table::Table;
 use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::role::BufferRole;
@@ -217,10 +217,10 @@ pub fn pack_cluster_uniforms(
     out
 }
 
-/// 光源分簇资源，每帧槽一份。set 布局：b0 均匀数据 / b1 光源常驻表 / b2 每格
+/// 光源分簇表，每帧槽一份。set 布局：b0 均匀数据 / b1 光源常驻存储 / b2 每格
 /// 列表 / b3 每格计数。cluster_build 写，合成与透明前向读，透明收集只读 b0。
 #[derive(Resource)]
-pub struct LightClusters {
+pub struct LightClusterTable {
     device: Device,
     extent: vk::Extent2D,
     grid: ClusterGrid,
@@ -236,12 +236,12 @@ pub struct LightClusters {
 }
 
 // 按"一个描述符集一张表"：本表就是 `light_clusters` 集（b0..b3）。
-// b1 的缓冲区仍由 `LightTable` 托管——它只占一个 binding，不是表，应作为本表的字段合入。
-impl Table for LightClusters {
+// b1 的缓冲区仍由 `LightStore` 托管——它只占一个 binding，不是表，应作为本表的字段合入。
+impl Table for LightClusterTable {
     const DESC: &'static SetLayoutDesc = &LIGHT_CLUSTER_SET_DESC;
 }
 
-impl LightClusters {
+impl LightClusterTable {
     /// 建到一半失败时，已建的部分由 Drop 回收。
     ///
     /// # Errors
@@ -312,7 +312,7 @@ impl LightClusters {
         )?;
         let mut slots = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            // b1 只引用 LightTable 的帧槽 buffer，不归这里销毁
+            // b1 只引用 LightStore 的帧槽 buffer，不归这里销毁
             let light = *light_buffers
                 .get(slot)
                 .ok_or_else(|| VulkanError::Init("光源常驻表帧槽环数量少于 cluster 帧槽".into()))?;
@@ -406,7 +406,7 @@ impl LightClusters {
     }
 }
 
-impl Drop for LightClusters {
+impl Drop for LightClusterTable {
     fn drop(&mut self) {
         // 不等 GPU：退出时 teardown 已先 device_wait_idle
         self.release_sets();
