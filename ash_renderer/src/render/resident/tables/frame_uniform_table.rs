@@ -14,8 +14,9 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::contract::MemoryContract;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -225,7 +226,7 @@ pub struct FrameUniformTable {
     layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
-    ubos: Vec<GpuBuffer>,
+    ubos: FrameRings,
 }
 
 impl FrameUniformTable {
@@ -235,20 +236,18 @@ impl FrameUniformTable {
     /// # Errors
     /// Vulkan 创建/分配失败、UBO 写入失败。
     pub fn new(device: &Device, contract: &MemoryContract) -> Result<Self> {
+        let initial = pack_frame_uniforms(&identity_frame_uniforms());
+        let mut ubos = FrameRings::new(device, contract, FRAME_UBO_SIZE, BufferRole::FrameUniform)?;
+        for ubo in ubos.iter_mut() {
+            ubo.write(0, &initial)?;
+        }
         let mut this = Self {
             device: device.clone(),
             layout: vk::DescriptorSetLayout::null(),
             pool: vk::DescriptorPool::null(),
             sets: Vec::new(),
-            ubos: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
+            ubos,
         };
-        let initial = pack_frame_uniforms(&identity_frame_uniforms());
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut ubo =
-                GpuBuffer::create(device, contract, FRAME_UBO_SIZE, BufferRole::FrameUniform)?;
-            ubo.write(0, &initial)?;
-            this.ubos.push(ubo);
-        }
         this.layout = FRAME_UNIFORM_SET_DESC.create(device)?;
         let slots = MAX_FRAMES_IN_FLIGHT as u32;
         let pool_sizes = FRAME_UNIFORM_SET_DESC.pool_sizes_vec(slots);
@@ -269,7 +268,7 @@ impl FrameUniformTable {
             )
         }
         .map_err(VulkanError::from)?;
-        for (set, ubo) in this.sets.iter().zip(&this.ubos) {
+        for (set, ubo) in this.sets.iter().zip(this.ubos.iter()) {
             let mut writer = DescriptorWriter::new(&FRAME_UNIFORM_SET_DESC, *set);
             writer.buffer(0, ubo.buffer(), 0, FRAME_UBO_SIZE);
             writer.submit(device)?;
@@ -291,13 +290,13 @@ impl FrameUniformTable {
 
     /// 第 `frame` 帧槽的 UBO（写相机/灯光数据，须在该帧槽 fence 之后）。
     pub fn ubo(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.ubos[frame]
+        self.ubos.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽 UBO 的裸句柄（只读；给要在自己描述符集里绑帧 UBO 的内部 pass）。
     #[must_use]
     pub fn ubo_handle(&self, frame: usize) -> vk::Buffer {
-        self.ubos[frame].buffer()
+        self.ubos.raw(frame)
     }
 }
 

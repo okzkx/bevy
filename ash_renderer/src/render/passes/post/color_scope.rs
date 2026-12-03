@@ -23,7 +23,8 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::device::readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
@@ -143,7 +144,7 @@ pub struct ColorScopeTargets {
     device: Device,
     layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
-    bins: Vec<GpuBuffer>,
+    bins: FrameRings,
     sets: Vec<vk::DescriptorSet>,
     /// 每槽集里当前写入的三张视图（缓冲/采样器稳定，只有视图随 resize 换）。
     bound: Vec<[vk::ImageView; 3]>,
@@ -175,29 +176,26 @@ impl ColorScopeTargets {
     pub fn new(ctx: &Context) -> Result<Self> {
         let slots = crate::render::MAX_FRAMES_IN_FLIGHT;
         let sharing = ctx.sharing_families();
+        // bins 必须是显存里的 storage：每帧约 250 万次原子写，放宿主可见内存
+        //（走 PCIe 的 system memory）会让一帧的采样从 0.3 ms 涨到几十毫秒。
+        // 清零改由录制侧 `vkCmdFillBuffer` 做，头由 shader 自己写。
+        let bins = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            COLOR_SCOPE_BINS_BYTES,
+            BufferRole::DeviceStorage,
+            &sharing,
+        )?;
         let mut this = Self {
             device: ctx.device.clone(),
             layout: vk::DescriptorSetLayout::null(),
             pool: vk::DescriptorPool::null(),
-            bins: Vec::with_capacity(slots),
+            bins,
             sets: Vec::with_capacity(slots),
             bound: vec![[vk::ImageView::null(); 3]; slots],
             frame_index: 0,
             last_slot: 0,
         };
-        for _ in 0..slots {
-            // bins 必须是显存里的 storage：每帧约 250 万次原子写，放宿主可见内存
-            //（走 PCIe 的 system memory）会让一帧的采样从 0.3 ms 涨到几十毫秒。
-            // 清零改由录制侧 `vkCmdFillBuffer` 做，头由 shader 自己写。
-            let bins = GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                COLOR_SCOPE_BINS_BYTES,
-                BufferRole::DeviceStorage,
-                &sharing,
-            )?;
-            this.bins.push(bins);
-        }
         this.layout = COLOR_SCOPE_SET_DESC.create(&ctx.device)?;
         let pool_sizes = merged_pool_sizes(&[(&COLOR_SCOPE_SET_DESC, slots as u32)]);
         this.pool = unsafe {
@@ -265,7 +263,7 @@ impl ColorScopeTargets {
             .buffer(4, b.bloom_params, 0, vk::WHOLE_SIZE)
             .buffer(5, b.exposure_state, 0, vk::WHOLE_SIZE)
             .image(6, b.ldr, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .buffer(7, self.bins[slot].buffer(), 0, vk::WHOLE_SIZE);
+            .buffer(7, self.bins.raw(slot), 0, vk::WHOLE_SIZE);
         writer.submit(&ctx.device)?;
         self.bound[slot] = want;
         Ok(())
@@ -280,7 +278,7 @@ impl ColorScopeTargets {
     /// 某帧槽的 bins（回读/自检用）。
     #[must_use]
     pub fn bins(&self, slot: usize) -> &GpuBuffer {
-        &self.bins[slot]
+        self.bins.slot(slot)
     }
 
     /// 采样集布局（进 [`SetLayouts`] 登记表）。
@@ -321,7 +319,7 @@ impl ColorScopeTargets {
                 .size(COLOR_SCOPE_BINS_BYTES);
             ctx.device.cmd_copy_buffer(
                 readback.cb,
-                self.bins[slot].buffer(),
+                self.bins.raw(slot),
                 readback.staging,
                 std::slice::from_ref(&region),
             );

@@ -43,8 +43,10 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
 use crate::render::core::device::memory::contract::{align_up, MemoryContract};
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -339,20 +341,20 @@ pub fn conservative_world_aabb(
 #[derive(bevy::prelude::Resource)]
 pub struct InstanceTables {
     device: Device,
-    object_buffer: GpuBuffer,
-    model_rings: Vec<GpuBuffer>,
-    material_rings: Vec<GpuBuffer>,
-    mark_rings: Vec<GpuBuffer>,
-    occ_mark_rings: Vec<GpuBuffer>,
-    presence_rings: Vec<GpuBuffer>,
-    command_rings: Vec<GpuBuffer>,
-    lod_table_rings: Vec<GpuBuffer>,
-    lod_level_rings: Vec<GpuBuffer>,
-    gap_mark_rings: Vec<GpuBuffer>,
+    object_buffer: ResidentBuffer,
+    model_rings: FrameRings,
+    material_rings: FrameRings,
+    mark_rings: FrameRings,
+    occ_mark_rings: FrameRings,
+    presence_rings: FrameRings,
+    command_rings: FrameRings,
+    lod_table_rings: FrameRings,
+    lod_level_rings: FrameRings,
+    gap_mark_rings: FrameRings,
     /// 光线求交：每帧槽的 BLAS 地址表（u64/槽，宿主增量写；未就绪写 0）。
-    blas_address_rings: Vec<GpuBuffer>,
+    blas_address_rings: Option<FrameRings>,
     /// 光线求交：每帧槽的 TLAS 实例数组（64B/条，tlas_build compute 全量写）。
-    tlas_instance_rings: Vec<GpuBuffer>,
+    tlas_instance_rings: Option<FrameRings>,
     /// 实例槽。删行/换绑换下的旧槽延迟归还：在飞 draw 可能还在读，等全部帧槽 fence 后才复用。
     object_slots: SlotAllocator,
     /// 材质槽（只增不回收）。
@@ -400,7 +402,7 @@ impl InstanceTables {
         let tlas_instance_bytes = per_object(TLAS_INSTANCE_SIZE);
         // 与顶点/索引池同样 CONCURRENT 共享，不做所有权转移；跨队列可见性由图形提交等
         // 上传票据保证
-        let object_buffer = GpuBuffer::create_with_families(
+        let object_buffer = ResidentBuffer::with_families(
             device,
             contract,
             object_bytes,
@@ -408,30 +410,46 @@ impl InstanceTables {
             sharing_families,
         )?;
         // 失败即 `?` 早退：已建 buffer 还没进 Self，随局部变量 Drop
-        let ring = |bytes: u64, role: BufferRole| -> Result<Vec<GpuBuffer>> {
-            (0..MAX_FRAMES_IN_FLIGHT)
-                .map(|_| GpuBuffer::create(device, contract, bytes, role))
-                .collect::<Result<_>>()
-        };
-        let model_rings = ring(model_bytes, BufferRole::Storage)?;
-        let material_rings = ring(material_bytes, BufferRole::Storage)?;
-        let mark_rings = ring(mark_bytes, BufferRole::Storage)?;
-        let occ_mark_rings = ring(occ_mark_bytes, BufferRole::Storage)?;
-        let presence_rings = ring(presence_bytes, BufferRole::Storage)?;
-        let command_rings = ring(command_bytes, BufferRole::IndirectCommands)?;
-        let lod_table_rings = ring(lod_table_bytes, BufferRole::Storage)?;
-        let lod_level_rings = ring(lod_level_bytes, BufferRole::Storage)?;
-        let gap_mark_rings = ring(gap_mark_bytes, BufferRole::Storage)?;
+        let model_rings = FrameRings::new(device, contract, model_bytes, BufferRole::Storage)?;
+        let material_rings =
+            FrameRings::new(device, contract, material_bytes, BufferRole::Storage)?;
+        let mark_rings = FrameRings::new(device, contract, mark_bytes, BufferRole::Storage)?;
+        let occ_mark_rings =
+            FrameRings::new(device, contract, occ_mark_bytes, BufferRole::Storage)?;
+        let presence_rings =
+            FrameRings::new(device, contract, presence_bytes, BufferRole::Storage)?;
+        let command_rings = FrameRings::new(
+            device,
+            contract,
+            command_bytes,
+            BufferRole::IndirectCommands,
+        )?;
+        let lod_table_rings =
+            FrameRings::new(device, contract, lod_table_bytes, BufferRole::Storage)?;
+        let lod_level_rings =
+            FrameRings::new(device, contract, lod_level_bytes, BufferRole::Storage)?;
+        let gap_mark_rings =
+            FrameRings::new(device, contract, gap_mark_bytes, BufferRole::Storage)?;
         // 光线求交两环只在 光线求交开启时创建（`SHADER_DEVICE_ADDRESS` 在 BDA 未启用时非法）
         let blas_address_rings = if ray_tracing {
-            ring(blas_address_bytes, BufferRole::Storage)?
+            Some(FrameRings::new(
+                device,
+                contract,
+                blas_address_bytes,
+                BufferRole::Storage,
+            )?)
         } else {
-            Vec::new()
+            None
         };
         let tlas_instance_rings = if ray_tracing {
-            ring(tlas_instance_bytes, BufferRole::TlasInstances)?
+            Some(FrameRings::new(
+                device,
+                contract,
+                tlas_instance_bytes,
+                BufferRole::TlasInstances,
+            )?)
         } else {
-            Vec::new()
+            None
         };
         let (set2_layout, frame_sets, pool) = unsafe {
             Self::create_descriptor_objects(
@@ -446,8 +464,8 @@ impl InstanceTables {
                 &lod_table_rings,
                 &lod_level_rings,
                 &gap_mark_rings,
-                &blas_address_rings,
-                &tlas_instance_rings,
+                blas_address_rings.as_ref(),
+                tlas_instance_rings.as_ref(),
             )
         }?;
         // 先组装 Self 再写档位环：写失败时 Self 的 Drop 回收 pool/layout
@@ -476,7 +494,7 @@ impl InstanceTables {
         // 档位环零填充：选档的迟滞要读上一帧档位，未派发前须是 0（最细档），否则首帧读到
         // 垃圾档位。变体表环不填——条目 0 本来就表示"未驻留，回退基准参数"。
         let zeros = vec![0u8; lod_level_bytes as usize];
-        for ring in &mut tables.lod_level_rings {
+        for ring in tables.lod_level_rings.iter_mut() {
             ring.write(0, &zeros)?;
         }
         info!(
@@ -520,18 +538,18 @@ impl InstanceTables {
     )]
     unsafe fn create_descriptor_objects(
         device: &Device,
-        object_buffer: &GpuBuffer,
-        model_rings: &[GpuBuffer],
-        material_rings: &[GpuBuffer],
-        mark_rings: &[GpuBuffer],
-        occ_mark_rings: &[GpuBuffer],
-        presence_rings: &[GpuBuffer],
-        command_rings: &[GpuBuffer],
-        lod_table_rings: &[GpuBuffer],
-        lod_level_rings: &[GpuBuffer],
-        gap_mark_rings: &[GpuBuffer],
-        blas_address_rings: &[GpuBuffer],
-        tlas_instance_rings: &[GpuBuffer],
+        object_buffer: &ResidentBuffer,
+        model_rings: &FrameRings,
+        material_rings: &FrameRings,
+        mark_rings: &FrameRings,
+        occ_mark_rings: &FrameRings,
+        presence_rings: &FrameRings,
+        command_rings: &FrameRings,
+        lod_table_rings: &FrameRings,
+        lod_level_rings: &FrameRings,
+        gap_mark_rings: &FrameRings,
+        blas_address_rings: Option<&FrameRings>,
+        tlas_instance_rings: Option<&FrameRings>,
     ) -> Result<(
         vk::DescriptorSetLayout,
         Vec<vk::DescriptorSet>,
@@ -617,19 +635,17 @@ impl InstanceTables {
                     writer.buffer(binding, buffer.buffer(), 0, range);
                 }
                 // 光线求交两环（光线求交关时为空：b10/b11 是 PARTIALLY_BOUND，不写合法）
-                if let (Some(address), Some(instances)) = (
-                    blas_address_rings.get(frame),
-                    tlas_instance_rings.get(frame),
-                ) {
+                if let (Some(address), Some(instances)) = (blas_address_rings, tlas_instance_rings)
+                {
                     writer.buffer(
                         10,
-                        address.buffer(),
+                        address.slot(frame).buffer(),
                         0,
                         OBJECT_TABLE_CAPACITY as u64 * BLAS_ADDRESS_SIZE,
                     );
                     writer.buffer(
                         11,
-                        instances.buffer(),
+                        instances.slot(frame).buffer(),
                         0,
                         OBJECT_TABLE_CAPACITY as u64 * TLAS_INSTANCE_SIZE,
                     );
@@ -666,66 +682,70 @@ impl InstanceTables {
     /// 第 `frame` 帧槽的模型环（draw_frame 增量写）。
     #[must_use]
     pub fn model_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.model_rings[frame]
+        self.model_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的材质环（draw_frame 全量写）。
     #[must_use]
     pub fn material_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.material_rings[frame]
+        self.material_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的剔除标记环（剔除关闭时 host 填全可见；宿主诊断读）。
     #[must_use]
     pub fn mark_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.mark_rings[frame]
+        self.mark_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的遮挡标记环（遮挡关闭时 host 填全可见；宿主诊断读）。
     #[must_use]
     pub fn occ_mark_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.occ_mark_rings[frame]
+        self.occ_mark_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的在场环（draw_frame 全量写可绘行槽号列表）。
     #[must_use]
     pub fn presence_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.presence_rings[frame]
+        self.presence_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的 indirect 命令环句柄（纯设备侧，宿主不读写）。
     #[must_use]
     pub fn indirect_buffer(&self, frame: usize) -> vk::Buffer {
-        self.command_rings[frame].buffer()
+        self.command_rings.raw(frame)
     }
 
     /// 第 `frame` 帧槽的 LOD 变体表环（draw_frame 增量写脏行）。
     #[must_use]
     pub fn lod_table_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.lod_table_rings[frame]
+        self.lod_table_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的 LOD 档位环（LOD 关闭时 host 填 0；宿主诊断读）。
     #[must_use]
     pub fn lod_level_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.lod_level_rings[frame]
+        self.lod_level_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的缺口标记环（宿主读到的是两帧前 compute 的输出）。
     pub fn gap_mark_ring(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.gap_mark_rings[frame]
+        self.gap_mark_rings.slot_mut(frame)
     }
 
     /// 第 `frame` 帧槽的 BLAS 地址表（光线求交关时 None；宿主增量写 u64/槽）。
     pub fn blas_address_ring(&mut self, frame: usize) -> Option<&mut GpuBuffer> {
-        self.blas_address_rings.get_mut(frame)
+        self.blas_address_rings
+            .as_mut()
+            .map(|rings| rings.slot_mut(frame))
     }
 
     /// 第 `frame` 帧槽的 TLAS 实例数组句柄（光线求交关时 None；tlas_build compute 写、
     /// TLAS 构建经设备地址读）。
     #[must_use]
     pub fn tlas_instance_buffer(&self, frame: usize) -> Option<vk::Buffer> {
-        self.tlas_instance_rings.get(frame).map(GpuBuffer::buffer)
+        self.tlas_instance_rings
+            .as_ref()
+            .map(|rings| rings.slot(frame).buffer())
     }
 
     /// 分配一个实例槽。

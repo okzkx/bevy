@@ -16,8 +16,8 @@ use bevy::log::info;
 
 use crate::common::bytes::{put_u32, put_vec4};
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::buffer::GpuBuffer;
 use crate::render::core::device::memory::contract::MemoryContract;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -75,7 +75,7 @@ impl LightRecord {
 /// 光源常驻表：按帧槽各一份的 storage buffer + 槽位与脏行账。
 #[derive(bevy::prelude::Resource)]
 pub struct LightTable {
-    rings: Vec<GpuBuffer>,
+    rings: FrameRings,
     ledger: LightLedger,
 }
 
@@ -86,9 +86,7 @@ impl LightTable {
     /// buffer 创建/内存分配失败。
     pub fn new(ctx: &crate::render::Context, contract: &MemoryContract) -> Result<Self> {
         let bytes = u64::from(LIGHT_TABLE_CAPACITY) * LIGHT_RECORD_SIZE;
-        let rings = (0..MAX_FRAMES_IN_FLIGHT)
-            .map(|_| GpuBuffer::create(&ctx.device, contract, bytes, BufferRole::Storage))
-            .collect::<Result<_>>()?;
+        let rings = FrameRings::new(&ctx.device, contract, bytes, BufferRole::Storage)?;
         info!(
             "光源常驻表就绪:{LIGHT_TABLE_CAPACITY} 槽 ×{LIGHT_RECORD_SIZE}B ×{MAX_FRAMES_IN_FLIGHT} 帧槽\
              (HOST_VISIBLE,脏行增量重写,fence 纪律同模型环;方向光不进表,set1 UBO 单光现役链保留)"
@@ -132,7 +130,7 @@ impl LightTable {
     /// 第 `slot` 帧槽的 buffer 句柄（cluster 描述符绑定用）。
     #[must_use]
     pub fn ring_buffer(&self, slot: usize) -> vk::Buffer {
-        self.rings[slot % self.rings.len()].buffer()
+        self.rings.raw(slot)
     }
 
     /// 按槽号取 CPU 侧镜像；空槽 None。
@@ -168,8 +166,7 @@ impl LightTable {
     /// # Errors
     /// buffer 写入失败。
     pub fn write_dirty(&mut self, frame: usize) -> Result<()> {
-        let n = self.rings.len();
-        let ring = &mut self.rings[frame % n];
+        let ring = self.rings.slot_mut(frame);
         self.ledger
             .flush_dirty(|offset, bytes| ring.write(offset, bytes))
             .map(|_| ())

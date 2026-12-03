@@ -27,7 +27,9 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::resident::tables::light_table::{LightRecord, LIGHT_RECORD_SIZE};
@@ -399,28 +401,28 @@ pub struct SurfaceCacheTables {
     layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
-    ubos: Vec<GpuBuffer>,
-    cell_patch: GpuBuffer,
-    cell_marks: GpuBuffer,
-    patch_geometry: GpuBuffer,
-    patch_irradiance0: GpuBuffer,
-    patch_irradiance1: GpuBuffer,
+    ubos: FrameRings,
+    cell_patch: ResidentBuffer,
+    cell_marks: ResidentBuffer,
+    patch_geometry: ResidentBuffer,
+    patch_irradiance0: ResidentBuffer,
+    patch_irradiance1: ResidentBuffer,
     /// 9.7.2 空间滤波输出（`b14`）：每帧 estimation 之后写，供 9.7.3 时域滤波与屏幕查表读。
-    filtered_irradiance0: GpuBuffer,
+    filtered_irradiance0: ResidentBuffer,
     /// 9.7.3 时域滤波输出（`b15`）：屏幕查表读这一份。
-    filtered_irradiance1: GpuBuffer,
-    patch_statistics: GpuBuffer,
-    patch_cell: GpuBuffer,
-    ring: GpuBuffer,
-    counters: Vec<GpuBuffer>,
+    filtered_irradiance1: ResidentBuffer,
+    patch_statistics: ResidentBuffer,
+    patch_cell: ResidentBuffer,
+    ring: ResidentBuffer,
+    counters: FrameRings,
     /// 9.6.2 光源紧凑表（每帧槽一份，宿主写活灯记录，`b10`）。
-    gi_lights: Vec<GpuBuffer>,
+    gi_lights: FrameRings,
     /// 9.6.2 光源侧采样清单（每帧槽一份，compute 写、estimation 读，`b11`）。
-    light_samples: Vec<GpuBuffer>,
+    light_samples: FrameRings,
     /// 9.6.2 自发光三角形表（每帧槽一份，每帧重建，`b12`）。
-    emissive_triangles: Vec<GpuBuffer>,
+    emissive_triangles: FrameRings,
     /// 9.6.3 bounce 分配请求表（每帧槽一份，`b13`）。
-    bounce_requests: Vec<GpuBuffer>,
+    bounce_requests: FrameRings,
     /// 帧尝试失败/让路时清空；仅成功提交实际 GI 束后发布。
     submitted_gi: Option<SubmittedGiFrame>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
@@ -452,48 +454,51 @@ impl SurfaceCacheTables {
         let patch_bytes = patch_table_bytes(capacity);
 
         let started = Instant::now();
-        let mut cell_patch = GpuBuffer::create(device, contract, cell_bytes, BufferRole::Storage)?;
-        let mut cell_marks = GpuBuffer::create(device, contract, cell_bytes, BufferRole::Storage)?;
-        let mut patch_geometry = GpuBuffer::create(
+        let mut cell_patch =
+            ResidentBuffer::create(device, contract, cell_bytes, BufferRole::Storage)?;
+        let mut cell_marks =
+            ResidentBuffer::create(device, contract, cell_bytes, BufferRole::Storage)?;
+        let mut patch_geometry = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_GEOMETRY_SIZE,
             BufferRole::Storage,
         )?;
-        let mut patch_irradiance0 = GpuBuffer::create(
+        let mut patch_irradiance0 = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_IRRADIANCE_SIZE,
             BufferRole::Storage,
         )?;
-        let mut patch_irradiance1 = GpuBuffer::create(
+        let mut patch_irradiance1 = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_IRRADIANCE_SIZE,
             BufferRole::Storage,
         )?;
         // 9.7.2/9.7.3 滤波表：与 patch 辐照度同尺寸各一份（65536 × 64B = 4 MiB ×2）
-        let mut filtered_irradiance0 = GpuBuffer::create(
+        let mut filtered_irradiance0 = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_IRRADIANCE_SIZE,
             BufferRole::Storage,
         )?;
-        let mut filtered_irradiance1 = GpuBuffer::create(
+        let mut filtered_irradiance1 = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_IRRADIANCE_SIZE,
             BufferRole::Storage,
         )?;
-        let mut patch_statistics = GpuBuffer::create(
+        let mut patch_statistics = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_STATISTICS_SIZE,
             BufferRole::Storage,
         )?;
         let mut patch_cell =
-            GpuBuffer::create(device, contract, capacity * 4, BufferRole::Storage)?;
-        let mut ring = GpuBuffer::create(device, contract, RING_CONFIG_SIZE, BufferRole::Storage)?;
+            ResidentBuffer::create(device, contract, capacity * 4, BufferRole::Storage)?;
+        let mut ring =
+            ResidentBuffer::create(device, contract, RING_CONFIG_SIZE, BufferRole::Storage)?;
 
         // 一次性写满：cell 双表 INVALID、marks / patch 表 / ring / 计数全 0
         let invalid = vec![0xFFu8; cell_bytes as usize];
@@ -508,50 +513,40 @@ impl SurfaceCacheTables {
         patch_cell.write(0, &vec![0xFFu8; (capacity * 4) as usize])?;
         ring.write(0, &[0u8; RING_CONFIG_SIZE as usize])?;
 
-        let mut ubos = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+        let mut ubos = FrameRings::new(device, contract, GI_UBO_SIZE, BufferRole::FrameUniform)?;
         let initial = pack_surface_cache_uniforms(&identity_uniforms());
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut ubo =
-                GpuBuffer::create(device, contract, GI_UBO_SIZE, BufferRole::FrameUniform)?;
+        for ubo in ubos.iter_mut() {
             ubo.write(0, &initial)?;
-            ubos.push(ubo);
         }
-        let mut counters = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut buffer =
-                GpuBuffer::create(device, contract, GI_COUNTERS_SIZE, BufferRole::Storage)?;
+        let mut counters =
+            FrameRings::new(device, contract, GI_COUNTERS_SIZE, BufferRole::Storage)?;
+        for buffer in counters.iter_mut() {
             buffer.write(0, &[0u8; GI_COUNTERS_SIZE as usize])?;
-            counters.push(buffer);
         }
         // 9.6.2：光源紧凑表与光源侧采样清单（各 2 槽 × 256 条 × 64B = 16 KiB/槽）
-        let mut gi_lights = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-        let mut light_samples = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
         let light_bytes = u64::from(GI_LIGHT_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut buffer = GpuBuffer::create(device, contract, light_bytes, BufferRole::Storage)?;
+        let mut gi_lights = FrameRings::new(device, contract, light_bytes, BufferRole::Storage)?;
+        let mut light_samples =
+            FrameRings::new(device, contract, light_bytes, BufferRole::Storage)?;
+        for buffer in gi_lights.iter_mut() {
             buffer.write(0, &vec![0u8; light_bytes as usize])?;
-            gi_lights.push(buffer);
-            let mut buffer = GpuBuffer::create(device, contract, light_bytes, BufferRole::Storage)?;
+        }
+        for buffer in light_samples.iter_mut() {
             buffer.write(0, &vec![0u8; light_bytes as usize])?;
-            light_samples.push(buffer);
         }
         // 9.6.2：自发光三角形表（2 槽 × 32768 条 × 64B = 4 MiB/槽）
         let emissive_bytes = u64::from(GI_EMISSIVE_CAPACITY) * GI_EMISSIVE_TRIANGLE_SIZE;
-        let mut emissive_triangles = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut buffer =
-                GpuBuffer::create(device, contract, emissive_bytes, BufferRole::Storage)?;
+        let mut emissive_triangles =
+            FrameRings::new(device, contract, emissive_bytes, BufferRole::Storage)?;
+        for buffer in emissive_triangles.iter_mut() {
             buffer.write(0, &vec![0u8; emissive_bytes as usize])?;
-            emissive_triangles.push(buffer);
         }
         // 9.6.3：bounce 分配请求表（2 槽 × 4096 条 × 48B = 192 KiB/槽）
         let request_bytes = u64::from(GI_BOUNCE_REQUEST_CAPACITY) * GI_BOUNCE_REQUEST_SIZE;
-        let mut bounce_requests = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut buffer =
-                GpuBuffer::create(device, contract, request_bytes, BufferRole::Storage)?;
+        let mut bounce_requests =
+            FrameRings::new(device, contract, request_bytes, BufferRole::Storage)?;
+        for buffer in bounce_requests.iter_mut() {
             buffer.write(0, &vec![0u8; request_bytes as usize])?;
-            bounce_requests.push(buffer);
         }
         let init_millis = started.elapsed().as_secs_f32() * 1000.0;
 
@@ -636,17 +631,12 @@ impl SurfaceCacheTables {
                 .buffer(5, self.patch_statistics.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(6, self.patch_cell.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(7, self.ring.buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(8, self.counters[frame].buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(9, self.ubos[frame].buffer(), 0, GI_UBO_SIZE)
-                .buffer(10, self.gi_lights[frame].buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(11, self.light_samples[frame].buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(
-                    12,
-                    self.emissive_triangles[frame].buffer(),
-                    0,
-                    vk::WHOLE_SIZE,
-                )
-                .buffer(13, self.bounce_requests[frame].buffer(), 0, vk::WHOLE_SIZE)
+                .buffer(8, self.counters.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(9, self.ubos.raw(frame), 0, GI_UBO_SIZE)
+                .buffer(10, self.gi_lights.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(11, self.light_samples.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(12, self.emissive_triangles.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(13, self.bounce_requests.raw(frame), 0, vk::WHOLE_SIZE)
                 .buffer(14, self.filtered_irradiance0.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(15, self.filtered_irradiance1.buffer(), 0, vk::WHOLE_SIZE);
             writer.submit(device)?;
@@ -716,7 +706,7 @@ impl SurfaceCacheTables {
     /// 写入失败。
     pub fn write_uniforms(&mut self, frame: usize, data: &SurfaceCacheUniformsData) -> Result<()> {
         let bytes = pack_surface_cache_uniforms(data);
-        self.ubos[frame].write(0, &bytes)?;
+        self.ubos.slot_mut(frame).write(0, &bytes)?;
         self.prepared_frame_index[frame] = data.frame_index;
         Ok(())
     }
@@ -726,12 +716,14 @@ impl SurfaceCacheTables {
     /// # Errors
     /// 写入失败。
     pub fn clear_counters(&mut self, frame: usize) -> Result<()> {
-        self.counters[frame].write(0, &[0u8; GI_COUNTERS_SIZE as usize])
+        self.counters
+            .slot_mut(frame)
+            .write(0, &[0u8; GI_COUNTERS_SIZE as usize])
     }
 
     /// 第 `frame` 帧槽计数缓冲（BRP 读数）。
     pub fn counters(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.counters[frame]
+        self.counters.slot_mut(frame)
     }
 
     /// ring 配置（BRP 读数与单元测试）。
@@ -742,12 +734,12 @@ impl SurfaceCacheTables {
     /// 第 `frame` 帧槽 GI UBO 句柄（BRP 对账）。
     #[must_use]
     pub fn ubo_handle(&self, frame: usize) -> vk::Buffer {
-        self.ubos[frame].buffer()
+        self.ubos.raw(frame)
     }
 
     /// 第 `frame` 帧槽 GI UBO（BRP 读回解析体积参数与偏移）。
     pub fn ubo(&mut self, frame: usize) -> &mut GpuBuffer {
-        &mut self.ubos[frame]
+        self.ubos.slot_mut(frame)
     }
 
     /// cell→patch 表（BRP census 读回）。
@@ -792,7 +784,7 @@ impl SurfaceCacheTables {
 
     /// 9.6.2：第 `slot` 帧槽的光源紧凑表。
     pub fn gi_lights(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.gi_lights[slot]
+        self.gi_lights.slot_mut(slot)
     }
 
     /// 9.6.2：把活灯记录按紧凑顺序写进本帧槽（多余槽位写 0 = 死灯）。
@@ -812,22 +804,22 @@ impl SurfaceCacheTables {
             let base = i * GI_LIGHT_SAMPLE_SIZE as usize;
             bytes[base..base + LIGHT_RECORD_SIZE as usize].copy_from_slice(&record.pack());
         }
-        self.gi_lights[slot].write(0, &bytes)
+        self.gi_lights.slot_mut(slot).write(0, &bytes)
     }
 
     /// 9.6.2：第 `slot` 帧槽的光源侧采样清单（诊断读数用）。
     pub fn light_samples(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.light_samples[slot]
+        self.light_samples.slot_mut(slot)
     }
 
     /// 9.6.2：第 `slot` 帧槽的自发光三角形表（诊断读数用）。
     pub fn emissive_triangles(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.emissive_triangles[slot]
+        self.emissive_triangles.slot_mut(slot)
     }
 
     /// 9.6.3：第 `slot` 帧槽的 bounce 分配请求表（诊断读数用）。
     pub fn bounce_requests(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.bounce_requests[slot]
+        self.bounce_requests.slot_mut(slot)
     }
 }
 

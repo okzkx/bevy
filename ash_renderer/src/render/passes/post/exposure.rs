@@ -28,7 +28,8 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -221,9 +222,9 @@ pub struct ExposureTargets {
     params_layout: vk::DescriptorSetLayout,
     state_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
-    params: Vec<GpuBuffer>,
-    measures: Vec<GpuBuffer>,
-    states: Vec<GpuBuffer>,
+    params: FrameRings,
+    measures: FrameRings,
+    states: FrameRings,
     sets: Vec<vk::DescriptorSet>,
     state_sets: Vec<vk::DescriptorSet>,
     /// 恒定中性状态（倍数 1）：调试显示模式绑它，既不测光也不消耗适应历史。
@@ -268,47 +269,45 @@ impl ExposureTargets {
             &sharing,
         )?;
         neutral.write(0, &neutral_state_bytes())?;
+        let params = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            u64::from(EXPOSURE_PARAMS_SIZE),
+            BufferRole::FrameUniform,
+            &sharing,
+        )?;
+        let measures = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            MEASURE_BYTES,
+            BufferRole::Storage,
+            &sharing,
+        )?;
+        let mut states = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            STATE_BYTES,
+            BufferRole::Storage,
+            &sharing,
+        )?;
+        // 首帧 w = 0（未初始化）→ cs_adapt 直接吸附本帧均值，不从 0 爬。
+        for state in states.iter_mut() {
+            state.write(0, &[0u8; STATE_BYTES as usize])?;
+        }
         let mut this = Self {
             device: ctx.device.clone(),
             params_layout: vk::DescriptorSetLayout::null(),
             state_layout: vk::DescriptorSetLayout::null(),
             pool: vk::DescriptorPool::null(),
-            params: Vec::new(),
-            measures: Vec::new(),
-            states: Vec::new(),
+            params,
+            measures,
+            states,
             sets: Vec::new(),
             state_sets: Vec::new(),
             neutral,
             neutral_set: vk::DescriptorSet::null(),
             bound_hdr: vec![vk::ImageView::null(); slots],
         };
-        // 失败路径：已建句柄都在字段里，由 Drop 回收
-        for _ in 0..slots {
-            this.params.push(GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                u64::from(EXPOSURE_PARAMS_SIZE),
-                BufferRole::FrameUniform,
-                &sharing,
-            )?);
-            this.measures.push(GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                MEASURE_BYTES,
-                BufferRole::Storage,
-                &sharing,
-            )?);
-            // 首帧 w = 0（未初始化）→ cs_adapt 直接吸附本帧均值，不从 0 爬。
-            let mut state = GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                STATE_BYTES,
-                BufferRole::Storage,
-                &sharing,
-            )?;
-            state.write(0, &[0u8; STATE_BYTES as usize])?;
-            this.states.push(state);
-        }
         this.params_layout = EXPOSURE_SET_DESC.create(&ctx.device)?;
         this.state_layout = EXPOSURE_STATE_SET_DESC.create(&ctx.device)?;
         let pool_sizes = merged_pool_sizes(&[
@@ -344,7 +343,7 @@ impl ExposureTargets {
         for slot in 0..slots {
             let mut state_writer =
                 DescriptorWriter::new(&EXPOSURE_STATE_SET_DESC, this.state_sets[slot]);
-            state_writer.buffer(0, this.states[slot].buffer(), 0, vk::WHOLE_SIZE);
+            state_writer.buffer(0, this.states.raw(slot), 0, vk::WHOLE_SIZE);
             state_writer.submit(&ctx.device)?;
         }
         let mut neutral_writer = DescriptorWriter::new(&EXPOSURE_STATE_SET_DESC, this.neutral_set);
@@ -368,15 +367,10 @@ impl ExposureTargets {
         }
         let mut writer = DescriptorWriter::new(&EXPOSURE_SET_DESC, self.sets[slot]);
         writer
-            .buffer(
-                0,
-                self.params[slot].buffer(),
-                0,
-                u64::from(EXPOSURE_PARAMS_SIZE),
-            )
+            .buffer(0, self.params.raw(slot), 0, u64::from(EXPOSURE_PARAMS_SIZE))
             .image(1, view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .buffer(2, self.measures[slot].buffer(), 0, vk::WHOLE_SIZE)
-            .buffer(3, self.states[slot].buffer(), 0, vk::WHOLE_SIZE);
+            .buffer(2, self.measures.raw(slot), 0, vk::WHOLE_SIZE)
+            .buffer(3, self.states.raw(slot), 0, vk::WHOLE_SIZE);
         writer.submit(&ctx.device)?;
         self.bound_hdr[slot] = view;
         Ok(())
@@ -387,7 +381,9 @@ impl ExposureTargets {
     /// # Errors
     /// 缓冲写失败（映射失效等）。
     pub fn write_params(&mut self, slot: usize, data: &ExposureParamsData) -> Result<()> {
-        self.params[slot].write(0, &pack_exposure_params(data))
+        self.params
+            .slot_mut(slot)
+            .write(0, &pack_exposure_params(data))
     }
 
     /// 调试显示模式的 tonemap set：恒定倍数 1，不读写任何帧槽状态，因此不会打断
@@ -400,13 +396,13 @@ impl ExposureTargets {
     /// 某帧槽的适应状态 buffer 句柄（颜色校验采样集与 tonemap 同源）。
     #[must_use]
     pub fn state_buffer(&self, slot: usize) -> vk::Buffer {
-        self.states[slot].buffer()
+        self.states.raw(slot)
     }
 
     /// 读某帧槽的适应状态（`(adapted_log2, scale, avg_log2, 1)`），供 BRP 自检。
     pub fn read_state(&mut self, slot: usize) -> Result<[f32; 4]> {
         let mut raw = [0u8; STATE_BYTES as usize];
-        self.states[slot].read(0, &mut raw)?;
+        self.states.slot_mut(slot).read(0, &mut raw)?;
         Ok([
             f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
             f32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),

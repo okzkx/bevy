@@ -13,7 +13,8 @@ use bevy::log::info;
 
 use crate::common::bytes::put_u32;
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,
@@ -120,15 +121,16 @@ pub struct ShadowTargets {
     sets: Vec<vk::DescriptorSet>,
     /// 固定尺寸级联深度图（不随 resize 重建；生命周期 = 进程级）。
     maps: Vec<DepthTarget>,
-    ubos: Vec<GpuBuffer>,
-    marks: Vec<GpuBuffer>,
-    commands: Vec<GpuBuffer>,
-    /// MASK 行命令环（与不透明环同形、同容量，按材质 alpha 模式分流）。
-    mask_commands: Vec<GpuBuffer>,
+    ubos: FrameRings,
+    marks: FrameRings,
+    /// 每个 cascade 一条帧槽命令环（不透明族）。
+    commands: Vec<FrameRings>,
+    /// 每个 cascade 一条帧槽命令环（MASK 行族，与不透明环同形、同容量，按材质 alpha 模式分流）。
+    mask_commands: Vec<FrameRings>,
     /// 压缩计数（DEVICE_LOCAL，compute 原子写 / draw 读 / 清零与拷贝的源）。
-    counts: Vec<GpuBuffer>,
+    counts: FrameRings,
     /// 计数回读镜像（host 可见，每帧 build 后从 counts 拷入；shadow_stats 读）。
-    counts_readback: Vec<GpuBuffer>,
+    counts_readback: FrameRings,
     /// 压缩绘制是否可用（设备 drawIndirectCount）。
     compact: bool,
 }
@@ -155,21 +157,69 @@ impl ShadowTargets {
                     .map_err(|e| VulkanError::Init(format!("cascade {c} 深度图创建失败: {e}")))
             })
             .collect::<Result<Vec<_>>>()?;
+        let sharing = ctx.sharing_families();
+        let device = &ctx.device;
+        let contract = ctx.memory_contract();
+        let capacity = u64::from(OBJECT_TABLE_CAPACITY);
+        let mark_size = capacity * SHADOW_CASCADES as u64 * MARK_SIZE;
+        let cmd_size = capacity * INDIRECT_COMMAND_SIZE;
+        let ubos = FrameRings::with_families(
+            device,
+            contract,
+            u64::from(SHADOW_UBO_SIZE),
+            BufferRole::FrameUniform,
+            &sharing,
+        )?;
+        // 标记单份交错（[槽][cascade]）；不透明/MASK 两族命令环按 cascade 各一条帧槽环。
+        let marks =
+            FrameRings::with_families(device, contract, mark_size, BufferRole::Storage, &sharing)?;
+        let counts = FrameRings::with_families(
+            device,
+            contract,
+            SHADOW_COUNTS_SIZE,
+            BufferRole::ShadowCounts,
+            &sharing,
+        )?;
+        let counts_readback = FrameRings::with_families(
+            device,
+            contract,
+            SHADOW_COUNTS_SIZE,
+            BufferRole::Readback,
+            &sharing,
+        )?;
+        let mut commands = Vec::with_capacity(SHADOW_CASCADES);
+        let mut mask_commands = Vec::with_capacity(SHADOW_CASCADES);
+        for _ in 0..SHADOW_CASCADES {
+            commands.push(FrameRings::with_families(
+                device,
+                contract,
+                cmd_size,
+                BufferRole::IndirectCommands,
+                &sharing,
+            )?);
+            mask_commands.push(FrameRings::with_families(
+                device,
+                contract,
+                cmd_size,
+                BufferRole::IndirectCommands,
+                &sharing,
+            )?);
+        }
         let mut this = Self {
             device: ctx.device.clone(),
             set_layout: vk::DescriptorSetLayout::null(),
             pool: vk::DescriptorPool::null(),
             sets: Vec::new(),
             maps,
-            ubos: Vec::new(),
-            marks: Vec::new(),
-            commands: Vec::new(),
-            mask_commands: Vec::new(),
-            counts: Vec::new(),
-            counts_readback: Vec::new(),
+            ubos,
+            marks,
+            commands,
+            mask_commands,
+            counts,
+            counts_readback,
             compact: ctx.draw_indirect_count_supported(),
         };
-        this.build(ctx)?;
+        this.build_descriptors(ctx)?;
         info!(
             "shadow 资源就绪: {SHADOW_CASCADES} 级联 × 近 {SHADOW_MAP_SIZE}² / 远 {SHADOW_FAR_MAP_SIZE}² D32（reverse-Z clear 0）\
              × {} 帧槽（UBO {SHADOW_UBO_SIZE}B / 标记 / 不透明与 MASK 两族命令环 / 压缩计数 {SHADOW_COUNTS_SIZE}B + 回读镜像；drawIndirectCount={}）",
@@ -179,38 +229,9 @@ impl ShadowTargets {
         Ok(this)
     }
 
-    /// 深度图建好后的后半段：buffer → set 布局 → pool → 描述符写入。
-    fn build(&mut self, ctx: &Context) -> Result<()> {
+    /// 描述符后半段：set 布局 → pool → 逐槽写入。
+    fn build_descriptors(&mut self, ctx: &Context) -> Result<()> {
         let slots = MAX_FRAMES_IN_FLIGHT;
-        let sharing = ctx.sharing_families();
-        let mk = |role: BufferRole, size: u64| -> Result<GpuBuffer> {
-            GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                size,
-                role,
-                &sharing,
-            )
-        };
-        let capacity = u64::from(OBJECT_TABLE_CAPACITY);
-        let mark_size = capacity * SHADOW_CASCADES as u64 * MARK_SIZE;
-        let cmd_size = capacity * INDIRECT_COMMAND_SIZE;
-        for _ in 0..slots {
-            self.ubos
-                .push(mk(BufferRole::FrameUniform, u64::from(SHADOW_UBO_SIZE))?);
-            // 标记单份交错（[槽][cascade]）；不透明/MASK 两族命令环各 ×cascade
-            self.marks.push(mk(BufferRole::Storage, mark_size)?);
-            for _ in 0..SHADOW_CASCADES {
-                self.commands
-                    .push(mk(BufferRole::IndirectCommands, cmd_size)?);
-                self.mask_commands
-                    .push(mk(BufferRole::IndirectCommands, cmd_size)?);
-            }
-            self.counts
-                .push(mk(BufferRole::ShadowCounts, SHADOW_COUNTS_SIZE)?);
-            self.counts_readback
-                .push(mk(BufferRole::Readback, SHADOW_COUNTS_SIZE)?);
-        }
         let device = &ctx.device;
         self.set_layout = SHADOW_SET_DESC.create(device)?;
         let pool_sizes = SHADOW_SET_DESC.pool_sizes_vec(slots as u32);
@@ -233,7 +254,7 @@ impl ShadowTargets {
             let mut writer = DescriptorWriter::new(&SHADOW_SET_DESC, self.sets[slot]);
             writer.buffer(
                 SHADOW_BINDING_UNIFORM,
-                self.ubos[slot].buffer(),
+                self.ubos.raw(slot),
                 0,
                 vk::WHOLE_SIZE,
             );
@@ -246,26 +267,26 @@ impl ShadowTargets {
             }
             writer.buffer(
                 SHADOW_BINDING_MARK0,
-                self.marks[slot].buffer(),
+                self.marks.raw(slot),
                 0,
                 vk::WHOLE_SIZE,
             );
             writer.buffer(
                 SHADOW_BINDING_COUNTS,
-                self.counts[slot].buffer(),
+                self.counts.raw(slot),
                 0,
                 vk::WHOLE_SIZE,
             );
             for c in 0..SHADOW_CASCADES {
                 writer.buffer(
                     SHADOW_BINDING_CMD0 + c as u32,
-                    self.commands[slot * SHADOW_CASCADES + c].buffer(),
+                    self.commands[c].raw(slot),
                     0,
                     vk::WHOLE_SIZE,
                 );
                 writer.buffer(
                     SHADOW_BINDING_MASK_CMD0 + c as u32,
-                    self.mask_commands[slot * SHADOW_CASCADES + c].buffer(),
+                    self.mask_commands[c].raw(slot),
                     0,
                     vk::WHOLE_SIZE,
                 );
@@ -289,29 +310,29 @@ impl ShadowTargets {
 
     /// 本帧槽 shadow UBO（host 写入口）。
     pub fn ubo(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.ubos[slot]
+        self.ubos.slot_mut(slot)
     }
 
     /// 本帧槽交错标记环（host 读写入口，布局 `[槽][cascade]` 4×u32）。
     pub fn mark_mut(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.marks[slot]
+        self.marks.slot_mut(slot)
     }
 
     /// 本帧槽压缩计数缓冲（DEVICE_LOCAL，draw 的 count buffer）。
     #[must_use]
     pub fn counts(&self, slot: usize) -> vk::Buffer {
-        self.counts[slot].buffer()
+        self.counts.raw(slot)
     }
 
     /// 本帧槽计数回读镜像（host 可见，build 后由 GPU 每帧拷贝）。
     #[must_use]
     pub fn counts_readback(&self, slot: usize) -> vk::Buffer {
-        self.counts_readback[slot].buffer()
+        self.counts_readback.raw(slot)
     }
 
     /// 本帧槽计数回读镜像的 host 读入口（shadow_stats 用）。
     pub fn counts_readback_mut(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.counts_readback[slot]
+        self.counts_readback.slot_mut(slot)
     }
 
     /// 设备是否支持按 GPU 计数绘制（false 时命令环走全量回退）。
@@ -328,13 +349,13 @@ impl ShadowTargets {
     /// 本帧槽 cascade c 命令环（INDIRECT 用途，shadow draw 读）。
     #[must_use]
     pub fn command(&self, slot: usize, cascade: usize) -> vk::Buffer {
-        self.commands[slot * SHADOW_CASCADES + cascade].buffer()
+        self.commands[cascade].raw(slot)
     }
 
     /// 本帧槽 cascade c 的 MASK 行命令环（INDIRECT 用途，alpha 裁切管线读）。
     #[must_use]
     pub fn mask_command(&self, slot: usize, cascade: usize) -> vk::Buffer {
-        self.mask_commands[slot * SHADOW_CASCADES + cascade].buffer()
+        self.mask_commands[cascade].raw(slot)
     }
 
     /// 级联深度图视图（录制附件用）。

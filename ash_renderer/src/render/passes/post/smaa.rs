@@ -16,7 +16,8 @@ use bevy::log::info;
 use bevy::prelude::Resource;
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::buffer::GpuBuffer;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::device::readback::OneShotReadback;
 use crate::render::core::record::barrier::ImageBarrier;
@@ -144,7 +145,7 @@ pub struct SmaaTargets {
     /// LUT 本体（描述符直接引用 GpuImage 自带 view；析构随 GpuImage Drop）。
     area_lut: GpuImage,
     search_lut: GpuImage,
-    infos: Vec<GpuBuffer>,
+    infos: FrameRings,
     sampler: vk::Sampler,
     extent: vk::Extent2D,
 }
@@ -225,6 +226,14 @@ impl SmaaTargets {
         // LUT 先于 this 建：半途失败时已建 GpuImage 随自身 Drop 回收
         let area_lut = upload_lut(ctx, uploader, SMAA_AREA_LUT_PNG, "area")?;
         let search_lut = upload_lut(ctx, uploader, SMAA_SEARCH_LUT_PNG, "search")?;
+        let sharing = ctx.sharing_families();
+        let infos = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            u64::from(SMAA_INFO_SIZE),
+            BufferRole::FrameUniform,
+            &sharing,
+        )?;
         let mut this = Self {
             device: ctx.device.clone(),
             set_layout_a: vk::DescriptorSetLayout::null(),
@@ -238,23 +247,13 @@ impl SmaaTargets {
             blends: Vec::new(),
             area_lut,
             search_lut,
-            infos: Vec::new(),
+            infos,
             sampler: vk::Sampler::null(),
             extent,
         };
         // 失败路径：已建对象都已落字段，由 Drop 回收
         unsafe { this.build_static(ctx) }?;
         this.build_targets(ctx, extent)?;
-        let sharing = ctx.sharing_families();
-        for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            this.infos.push(GpuBuffer::create_with_families(
-                &ctx.device,
-                ctx.memory_contract(),
-                u64::from(SMAA_INFO_SIZE),
-                BufferRole::FrameUniform,
-                &sharing,
-            )?);
-        }
         unsafe { this.build_descriptors() }?;
         info!(
             "SMAA 资源就绪: LDR/edges/blend 三目标 + area 160×560 / search 64×16 LUT 直传 \
@@ -342,7 +341,7 @@ impl SmaaTargets {
             // 写入按布局声明核对种类，写满才提交
             let ro = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
             for slot in 0..slots {
-                let info = self.infos[slot].buffer();
+                let info = self.infos.raw(slot);
                 // edge set：b0 ldr + b1 参数 + b2 采样器
                 let mut edge = DescriptorWriter::new(&SMAA_A_SET_DESC, self.sets_edge[slot]);
                 edge.image(SMAA_BINDING_TEX0, self.ldrs[slot].view(), ro)
@@ -426,7 +425,7 @@ impl SmaaTargets {
 
     /// SmaaInfo UBO（宿主写入口，fence 纪律内）。
     pub fn info_mut(&mut self, slot: usize) -> &mut GpuBuffer {
-        &mut self.infos[slot]
+        self.infos.slot_mut(slot)
     }
     #[must_use]
     pub fn edges_view(&self, slot: usize) -> vk::ImageView {
