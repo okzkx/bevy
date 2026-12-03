@@ -14,9 +14,10 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::binding::table::Table;
 use crate::render::core::device::memory::contract::MemoryContract;
 use crate::render::core::device::memory::frame_rings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -229,6 +230,10 @@ pub struct FrameUniformTable {
     ubos: FrameRings,
 }
 
+impl Table for FrameUniformTable {
+    const DESC: &'static SetLayoutDesc = &FRAME_UNIFORM_SET_DESC;
+}
+
 impl FrameUniformTable {
     /// 每帧槽建一份 UBO（写入 identity 初值）和一个 set，并把 UBO 写进 set。
     /// 失败时已建的部分由 Drop 回收。
@@ -285,7 +290,7 @@ impl FrameUniformTable {
     /// 第 `frame` 帧槽的 set1（按帧槽绑定）。
     #[must_use]
     pub fn frame_set(&self, frame: usize) -> DescSet {
-        DescSet::new(&FRAME_UNIFORM_SET_DESC, self.sets[frame])
+        DescSet::new(Self::DESC, self.sets[frame])
     }
 
     /// 第 `frame` 帧槽的 UBO（写相机/灯光数据，须在该帧槽 fence 之后）。

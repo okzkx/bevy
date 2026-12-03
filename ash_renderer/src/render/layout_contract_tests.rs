@@ -10,8 +10,10 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::table::Table;
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::passes::lighting::cluster::LightClusters;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
 use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
@@ -23,10 +25,13 @@ use crate::render::passes::shadow::shadow_map::{
 use crate::render::passes::transparent::TRANSPARENT_SET_DESC;
 use crate::render::passes::visibility::cull::CULL_PIPELINE;
 use crate::render::resident::tables::bindless_texture_table::{
-    BINDLESS_TEXTURE_SET_DESC, TABLE_CAPACITY,
+    BindlessTextureTable, BINDLESS_TEXTURE_SET_DESC, TABLE_CAPACITY,
 };
-use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
-use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
+use crate::render::resident::tables::frame_uniform_table::{
+    FrameUniformTable, FRAME_UNIFORM_SET_DESC,
+};
+use crate::render::resident::tables::instance_table::{InstanceTables, INSTANCE_SET_DESC};
+use crate::render::resident::tables::surface_cache::SurfaceCacheTables;
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 
@@ -437,4 +442,36 @@ fn registry_resolves_by_declaration_identity() {
         vk::DescriptorSetLayout::null()
     )])
     .is_err());
+}
+
+/// 表规范：**一个描述符集 ↔ 一张表**。
+///
+/// 形状由 [`Table::DESC`] 在编译期钉死（表必须报出自己那份集声明）；这里再核对两件事：
+/// 声明真的在 [`ALL_SETS`] 里登记过，且没有任何两张表指向同一份声明。
+#[test]
+fn every_table_owns_one_registered_set() {
+    fn desc_of<T: Table>() -> (&'static str, &'static SetLayoutDesc) {
+        (std::any::type_name::<T>(), T::DESC)
+    }
+    let tables = [
+        desc_of::<BindlessTextureTable>(),
+        desc_of::<FrameUniformTable>(),
+        desc_of::<InstanceTables>(),
+        desc_of::<SurfaceCacheTables>(),
+        desc_of::<LightClusters>(),
+    ];
+    for (i, (name, desc)) in tables.iter().enumerate() {
+        assert!(
+            ALL_SETS.iter().any(|s| std::ptr::eq(*s, *desc)),
+            "{name} 的 {} 没在 ALL_SETS 登记",
+            desc.name
+        );
+        assert!(
+            tables[..i]
+                .iter()
+                .all(|(_, prev)| !std::ptr::eq(*prev, *desc)),
+            "{name} 与前面的表共用同一份集 {}",
+            desc.name
+        );
+    }
 }

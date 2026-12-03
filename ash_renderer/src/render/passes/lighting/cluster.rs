@@ -16,10 +16,11 @@ use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
+use crate::render::core::binding::table::Table;
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::storage_sets;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::frame_rings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -234,6 +235,12 @@ pub struct LightClusters {
     counts: FrameRings,
 }
 
+// 按"一个描述符集一张表"：本表就是 `light_clusters` 集（b0..b3）。
+// b1 的缓冲区仍由 `LightTable` 托管——它只占一个 binding，不是表，应作为本表的字段合入。
+impl Table for LightClusters {
+    const DESC: &'static SetLayoutDesc = &LIGHT_CLUSTER_SET_DESC;
+}
+
 impl LightClusters {
     /// 建到一半失败时，已建的部分由 Drop 回收。
     ///
@@ -339,7 +346,7 @@ impl LightClusters {
 
     #[must_use]
     pub fn frame_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&LIGHT_CLUSTER_SET_DESC, self.sets[slot % self.sets.len()])
+        DescSet::new(Self::DESC, self.sets[slot % self.sets.len()])
     }
 
     /// 第 `slot` 帧槽的均匀数据，CPU 每帧写。

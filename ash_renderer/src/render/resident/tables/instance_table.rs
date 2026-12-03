@@ -43,10 +43,11 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
+use crate::render::core::binding::table::Table;
 use crate::render::core::device::memory::contract::{align_up, MemoryContract};
 use crate::render::core::device::memory::frame_rings::FrameRings;
+use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
+use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -368,6 +369,10 @@ pub struct InstanceTables {
     slots_retired_total: u64,
 }
 
+impl Table for InstanceTables {
+    const DESC: &'static SetLayoutDesc = &INSTANCE_SET_DESC;
+}
+
 impl InstanceTables {
     /// 建表：对象表（CONCURRENT 双族：transfer 写、graphics 读）+ 九种环各
     /// `MAX_FRAMES_IN_FLIGHT` 份 → set2 layout/pool/每帧槽 set → 描述符写一次 → 档位环
@@ -670,7 +675,7 @@ impl InstanceTables {
     /// 第 `frame` 帧槽的实例集。
     #[must_use]
     pub fn frame_set(&self, frame: usize) -> DescSet {
-        DescSet::new(&INSTANCE_SET_DESC, self.frame_sets[frame])
+        DescSet::new(Self::DESC, self.frame_sets[frame])
     }
 
     /// 对象表 buffer 句柄（staging 批次拷贝目标）。

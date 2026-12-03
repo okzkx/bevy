@@ -28,6 +28,7 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
+use crate::render::core::binding::table::Table;
 use crate::render::core::device::memory::contract::MemoryContract;
 use crate::render::core::device::transfer::{StagingImageCopy, UploadBatch, Uploader};
 use crate::render::resident::assets::image_spec::ImageSpec;
@@ -96,6 +97,10 @@ pub struct BindlessTextureTable {
     /// 设备各向异性上限（`Context::max_sampler_anisotropy`，1.0 = 不支持）。
     /// 表内新建采样器统一按它收缩倍数。
     max_anisotropy: f32,
+}
+
+impl Table for BindlessTextureTable {
+    const DESC: &'static SetLayoutDesc = &BINDLESS_TEXTURE_SET_DESC;
 }
 
 impl BindlessTextureTable {
@@ -191,7 +196,7 @@ impl BindlessTextureTable {
     /// set0 描述符集（帧录制绑定）。
     #[must_use]
     pub fn descriptor_set(&self) -> DescSet {
-        DescSet::new(&BINDLESS_TEXTURE_SET_DESC, self.set)
+        DescSet::new(Self::DESC, self.set)
     }
 
     /// 缺贴图时 per-draw 参数用的槽位。

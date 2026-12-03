@@ -27,9 +27,10 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
+use crate::render::core::binding::table::Table;
+use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::resident::tables::light_table::{LightRecord, LIGHT_RECORD_SIZE};
@@ -429,6 +430,10 @@ pub struct SurfaceCacheTables {
     memory: SurfaceCacheMemory,
 }
 
+impl Table for SurfaceCacheTables {
+    const DESC: &'static SetLayoutDesc = &GI_SET_DESC;
+}
+
 impl SurfaceCacheTables {
     /// 按规格建全部表：一次写满初值（INVALID / 0），建 UBO 与两帧槽描述符集。
     /// `layout` 由 [`GiSetLayout`] 持有（表重建不换布局）。
@@ -697,7 +702,7 @@ impl SurfaceCacheTables {
     /// 第 `frame` 帧槽的 GI 集。
     #[must_use]
     pub fn set(&self, frame: usize) -> DescSet {
-        DescSet::new(&GI_SET_DESC, self.sets[frame])
+        DescSet::new(Self::DESC, self.sets[frame])
     }
 
     /// 写第 `frame` 帧槽 GI UBO（须在该帧槽 fence 之后）。
