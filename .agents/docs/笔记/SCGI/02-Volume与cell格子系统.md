@@ -132,6 +132,17 @@ $$
 - 再到 `gi_cell.wgsl` 找 GPU 侧的对应实现，看两边是否一致。
 - 最后看 `scrolling.wgsl`：它用 `offset` 的变化算出哪些槽位出界，这是下一篇的入口。
 
+## 在项目里直观看到体素格子
+
+项目里有一个体素格子线框视图，把这些抽象的 cell 网格直接画成世界空间线段，帮助把上面的代数落到“看得见”的网格上：
+
+- **开法**（三选一）：
+  - 面板：工具窗「全局光照（IBL / GI）」→「调试视图与缓存维护」→ 勾选「叠画体素线框」；
+  - BRP：`gi_set {"enabled":true,"voxel_wire":true}`；
+  - 追加开关：`voxel_wire_finest_only`（只画最细级，看 0.5 m 单个体素）、`voxel_wire_shrink`（0～0.5，把每条棱往体素中心收成短线段，密度满格时更容易数格）。
+- **看什么**：每级一个颜色（细级青、粗级暖红，见 `cascade_color`），网格随相机滚动但贴住世界——这正是本笔记“存储下标只由世界坐标决定”的可视证据。线段做了深度测试，被场景几何挡住，因此只看见 Volume 内露出的部分。
+- **实现**：`shaders/scene/gi/voxel_wire.wgsl`（VS 由 instance/vertex_index 生成棱的两端点，复用 `gi_cell.wgsl` 的 `storage_to_volume`/`volume_world_center`/`voxel_size`）+ `VOXEL_WIRE_PIPELINE`（LINE_LIST + alpha 混合 + 片元人工深度）。与覆盖图/方片调试视图正交，可叠加。
+
 ## 来源
 
 - 源码：`ash_renderer/src/render/passes/gi/volume.rs`（`SurfaceCacheConfig`、`resolve_cascade`、`volume_position`、`volume_to_storage`、`cell_index`）、`shaders/common/gi_cell.wgsl`、`shaders/common/octahedral.wgsl`、`shaders/scene/gi/scrolling.wgsl`。
