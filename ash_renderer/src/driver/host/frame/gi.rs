@@ -17,9 +17,9 @@ use crate::render::{
     gi_cascade_offsets, light_sampling_groups, pack_alloc_push, pack_denoise_push,
     pack_emissive_build_push, pack_light_sampling_push, pack_screen_gather_push,
     pack_spatial_filter_push, pack_temporal_filter_push, pack_upsample_push, pack_view_push,
-    plan_estimation_budget, scrolling_groups, spatial_filter_groups, upsample_groups, DescSet,
-    GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw, GiEstimationDraw,
-    GiFrameDraw, GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings,
+    pack_voxel_wire_push, plan_estimation_budget, scrolling_groups, spatial_filter_groups,
+    upsample_groups, DescSet, GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw,
+    GiEstimationDraw, GiFrameDraw, GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings,
     GiSpatialFilterDraw, GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightRecord, LightTable,
     ScgiTargets, SurfaceCacheTables, SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE,
     GI_BOUNCE_REQUEST_CAPACITY, MAX_CASCADES, UPDATE_MAX,
@@ -404,9 +404,21 @@ pub(super) fn prepare_gi(
         }
     });
     let marker = settings.markers_enabled().then(|| pipelines.marker());
-    let view_draw = (cover.is_some() || marker.is_some()).then(|| GiViewDraw {
+    // 体素格子线框：与覆盖图/方片正交。每条棱两个顶点、按棱实例化，实例数 = 级联×res³×3。
+    let wire = settings.voxel_wire_enabled().then(|| pipelines.wire());
+    let wire_edges = config.cascades * config.res * config.res * config.res * 3;
+    let wire_options = u32::from(settings.voxel_wire_finest_only) << 1;
+    let view_draw = (cover.is_some() || marker.is_some() || wire.is_some()).then(|| GiViewDraw {
         cover,
         marker,
+        wire,
+        wire_push: pack_voxel_wire_push(
+            settings.view,
+            wire_options,
+            extent,
+            settings.voxel_wire_shrink,
+        ),
+        wire_edges,
         push: pack_view_push(settings.view, settings.normal_source, extent),
         frame_set,
         gbuffer_set,

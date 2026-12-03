@@ -8,7 +8,7 @@
 //! ⑧ 段视图读。先腾空间再分配，同帧被释放的槽本帧播种即可复用。
 //!
 //! 子模块：[`volume`] 格子系统 CPU 镜像；[`allocation`] 播种 dispatch 与录制束；
-//! [`view`] 调试视图两形态。常驻表与 GI UBO 在 `resident/tables/surface_cache.rs`。
+//! [`view`] 调试视图（覆盖图/方片/体素线框）。常驻表与 GI UBO 在 `resident/tables/surface_cache.rs`。
 
 pub mod allocation;
 pub mod estimation;
@@ -25,6 +25,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
+use crate::render::core::pipeline::graphics::create_graphics_pipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
@@ -279,6 +280,13 @@ pub struct GiSettings {
     pub bounce_alloc: bool,
     /// Volume/池规格（只在关态改；改后重建表）。
     pub config: SurfaceCacheConfig,
+    /// 体素格子线框视图开关：开 = 在 LDR 上叠画 SCGI 体素网格线段（与 `view` 覆盖图/方片正交，
+    /// 可与任一视图并存或单独开）。不读取也不写缓存，纯几何叠加。
+    pub voxel_wire: bool,
+    /// 体素线框只画最细级（聚焦观察单个体素粗细；关 = 各级都画）。
+    pub voxel_wire_finest_only: bool,
+    /// 体素线框收缩比例（0 = 满格贴角点，0.5 = 收到体素中心为一小线段）。
+    pub voxel_wire_shrink: f32,
 }
 
 impl Default for GiSettings {
@@ -314,6 +322,9 @@ impl Default for GiSettings {
             patch_seeding: true,
             bounce_alloc: false,
             config: SurfaceCacheConfig::default(),
+            voxel_wire: false,
+            voxel_wire_finest_only: false,
+            voxel_wire_shrink: 0.0,
         }
     }
 }
@@ -329,6 +340,12 @@ impl GiSettings {
     #[must_use]
     pub fn markers_enabled(&self) -> bool {
         self.enabled && self.view > 0 && self.form >= 1
+    }
+
+    /// 是否要画体素格子线框（与 `cover`/`markers` 正交；开着就画）。
+    #[must_use]
+    pub fn voxel_wire_enabled(&self) -> bool {
+        self.enabled && self.voxel_wire
     }
 }
 
@@ -594,6 +611,118 @@ pub(crate) static PATCH_MARKER_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
+/// 体素格子线框视图：LINE_LIST（没有顶点 buffer，VS 用 instance/vertex_index 生成线段），
+/// alpha 混合，人工深度测试。画在 ⑧ 段 LDR 目标上，与 patch 覆盖图同一时机。
+pub(crate) static VOXEL_WIRE_PIPELINE: PipelineDesc = PipelineDesc {
+    label: "gi_voxel_wire",
+    shader: &shader_abi::VOXEL_WIRE,
+    entries: &[c"vs_wire", c"fs_wire"],
+    sets: &[
+        &FRAME_UNIFORM_SET_DESC,
+        &GBUFFER_SAMPLED_SET_DESC,
+        &GI_SET_DESC,
+    ],
+    push: Some(PushRange {
+        stages: crate::render::core::binding::set_layout::stages(&[
+            vk::ShaderStageFlags::VERTEX,
+            vk::ShaderStageFlags::FRAGMENT,
+        ]),
+        size: view::VOXEL_WIRE_PUSH_SIZE,
+    }),
+    color_formats: &[LDR_FORMAT],
+    depth_format: None,
+};
+
+/// 体素线框的图形管线（LINE_LIST + alpha 混合 + 人工深度测试）。
+///
+/// 不复用 [`FullscreenPipeline`]：后者固定 TRIANGLE_LIST、关混合，线段装配与混合语义都不同。
+#[derive(bevy::prelude::Resource)]
+pub struct VoxelWirePipeline {
+    handle: crate::render::core::pipeline::graphics::PipelineHandle,
+}
+
+impl VoxelWirePipeline {
+    /// 按 [`VOXEL_WIRE_PIPELINE`] 建管线（骨架见 `PipelineDesc::build`）。
+    ///
+    /// # Errors
+    /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
+    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+        VOXEL_WIRE_PIPELINE.build(ctx, layouts, |layout, stages| unsafe {
+            Self::create_pipeline(ctx, layout, stages)
+        })
+    }
+
+    /// # Safety
+    /// `layout` 与 `stages` 里的 module 须为合法句柄。
+    unsafe fn create_pipeline(
+        ctx: &Context,
+        layout: vk::PipelineLayout,
+        stages: &[vk::PipelineShaderStageCreateInfo<'_>],
+    ) -> Result<Self> {
+        let device = &ctx.device;
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+            .topology(vk::PrimitiveTopology::LINE_LIST);
+        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+            .viewport_count(1)
+            .scissor_count(1);
+        let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
+            .polygon_mode(vk::PolygonMode::FILL)
+            .cull_mode(vk::CullModeFlags::NONE)
+            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+            .line_width(1.0);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        // 深度测试/写都关：深度在片元里人工比较（LDR 目标没有深度附件，VUID-08914）
+        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
+        // 普通 alpha 混合：color = SRC·SRC_ALPHA + DST·(1−SRC_ALPHA)
+        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA)];
+        let color_blend =
+            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic_info =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+        let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
+            .color_attachment_formats(VOXEL_WIRE_PIPELINE.color_formats)
+            .depth_attachment_format(vk::Format::UNDEFINED);
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport_state)
+            .rasterization_state(&rasterization)
+            .multisample_state(&multisample)
+            .depth_stencil_state(&depth_stencil)
+            .color_blend_state(&color_blend)
+            .dynamic_state(&dynamic_info)
+            .layout(layout)
+            .push_next(&mut rendering_info);
+        let pipeline = create_graphics_pipeline(device, &info)?;
+        Ok(Self {
+            handle: crate::render::core::pipeline::graphics::PipelineHandle::new(
+                device,
+                layout,
+                pipeline,
+                VOXEL_WIRE_PIPELINE.sets,
+            ),
+        })
+    }
+
+    /// 录制句柄（帧输入束携带）。
+    #[must_use]
+    pub fn wire(&self) -> crate::render::core::record::graphics::PipelineRef {
+        self.handle.rec()
+    }
+}
+
 /// 表面缓存的七条管线（进程级；estimation 只在光线求交支持的机器上建）。
 #[derive(bevy::prelude::Resource)]
 pub struct GiPipelines {
@@ -612,6 +741,8 @@ pub struct GiPipelines {
     upsample: ComputePipeline,
     cover: FullscreenPipeline,
     marker: FullscreenPipeline,
+    // 体素线框：LINE_LIST + alpha 混合，单独一条图形管线
+    wire: VoxelWirePipeline,
 }
 
 impl GiPipelines {
@@ -654,6 +785,7 @@ impl GiPipelines {
             upsample,
             cover: FullscreenPipeline::new(ctx, &PATCH_VIEW_PIPELINE, layouts)?,
             marker: FullscreenPipeline::new(ctx, &PATCH_MARKER_PIPELINE, layouts)?,
+            wire: VoxelWirePipeline::new(ctx, layouts)?,
         })
     }
 
@@ -739,6 +871,11 @@ impl GiPipelines {
     #[must_use]
     pub fn marker(&self) -> crate::render::core::record::graphics::PipelineRef {
         self.marker.rec()
+    }
+
+    #[must_use]
+    pub fn wire(&self) -> crate::render::core::record::graphics::PipelineRef {
+        self.wire.wire()
     }
 }
 

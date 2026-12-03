@@ -105,6 +105,9 @@ pub use frame::frame_pool::{Frame, FramePool, UploadWait};
 pub use frame::render_features::RenderFeatures;
 pub use frame::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
+pub use passes::ambient::ssao_pass::{SsaoFrameDraw, SsaoPipelines};
+pub use passes::ambient::ssao_targets::{SsaoTargets, SSAO_FORMAT};
+pub use passes::ambient::SsaoSettings;
 pub use passes::gbuffer::gbuffer_pipeline::GBufferPipeline;
 pub use passes::gbuffer::gbuffer_targets::{
     GBufferTargets, ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT,
@@ -129,7 +132,9 @@ pub use passes::gi::screen_gather::{
     GI_DENOISE_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
     SCGI_IRRADIANCE_FORMAT, SCGI_L0_FORMAT, SCGI_L1_FORMAT,
 };
-pub use passes::gi::view::{pack_view_push, GiViewDraw, GI_VIEW_PUSH_SIZE};
+pub use passes::gi::view::{
+    pack_view_push, pack_voxel_wire_push, GiViewDraw, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
+};
 pub use passes::gi::volume::{
     cascade_offsets as gi_cascade_offsets, cell_bucket as gi_cell_bucket,
     cell_cascade as gi_cell_cascade, cell_index as gi_cell_index, cell_storage as gi_cell_storage,
@@ -161,16 +166,7 @@ pub use passes::lighting::cluster::{
     cluster_reference, pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, ClusterFrameDraw,
     ClusterGrid, LightClusters,
 };
-pub use passes::ambient::ssao_pass::{SsaoFrameDraw, SsaoPipelines};
-pub use passes::ambient::ssao_targets::{SsaoTargets, SSAO_FORMAT};
-pub use passes::ambient::SsaoSettings;
 pub use passes::lighting::composite_pipeline::CompositePipeline;
-pub use passes::reflection::composite_pipeline::ReflectionCompositePipeline;
-pub use passes::reflection::copy_pipeline::ReflectionCopyPipeline;
-pub use passes::reflection::frame_draw::ReflectionFrameDraw;
-pub use passes::reflection::ssr_pass::{SsrFrameDraw, SsrPipelines};
-pub use passes::reflection::targets::{ReflectionTargets, REFLECTION_FORMAT};
-pub use passes::reflection::ReflectionSettings;
 pub use passes::overlay::atlas_gpu::AtlasGpu;
 pub use passes::overlay::overlay_pipeline::{OverlayPipeline, UiDraw, UiDrawCall, UiPaint};
 pub(crate) use passes::overlay::ui_vertex_ring::UiVertex;
@@ -201,6 +197,12 @@ pub use passes::ray_tracing::{
     ray_debug_draw, readback_debug_image, tlas_build_draw, RayTracingFrameDraw,
     RayTracingPipelines, RayTracingTargets,
 };
+pub use passes::reflection::composite_pipeline::ReflectionCompositePipeline;
+pub use passes::reflection::copy_pipeline::ReflectionCopyPipeline;
+pub use passes::reflection::frame_draw::ReflectionFrameDraw;
+pub use passes::reflection::ssr_pass::{SsrFrameDraw, SsrPipelines};
+pub use passes::reflection::targets::{ReflectionTargets, REFLECTION_FORMAT};
+pub use passes::reflection::ReflectionSettings;
 pub use passes::shadow::cascades::{
     cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
     ShadowUniformsData, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
@@ -224,10 +226,9 @@ pub use resident::tables::surface_cache::{
     COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
     COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,
     COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION,
-    COUNTER_VIEW_HOLES,
-    GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE, GI_COUNTER_WORDS,
-    GI_EMISSIVE_CAPACITY, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY,
-    GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE,
-    PATCH_STATISTICS_SIZE, RING_ACTIVE, RING_CONFIGS, RING_CONFIG_SIZE, RING_CONFIG_WORDS,
-    RING_FLIP, RING_WATERMARK,
+    COUNTER_VIEW_HOLES, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE,
+    GI_COUNTER_WORDS, GI_EMISSIVE_CAPACITY, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, PATCH_GEOMETRY_SIZE,
+    PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE, RING_ACTIVE, RING_CONFIGS, RING_CONFIG_SIZE,
+    RING_CONFIG_WORDS, RING_FLIP, RING_WATERMARK,
 };

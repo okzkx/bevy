@@ -15,7 +15,7 @@ use crate::render::passes::gi::{
     BOUNCE_ALLOC_PIPELINE, DEFRAG_PIPELINE, DENOISE_PIPELINE, EMISSIVE_BUILD_PIPELINE,
     ESTIMATION_PIPELINE, EVICTION_PIPELINE, LIGHT_SAMPLING_PIPELINE, PATCH_ALLOC_PIPELINE,
     PATCH_MARKER_PIPELINE, PATCH_VIEW_PIPELINE, SCREEN_GATHER_PIPELINE, SCROLLING_PIPELINE,
-    SPATIAL_FILTER_PIPELINE, TEMPORAL_FILTER_PIPELINE, UPSAMPLE_PIPELINE,
+    SPATIAL_FILTER_PIPELINE, TEMPORAL_FILTER_PIPELINE, UPSAMPLE_PIPELINE, VOXEL_WIRE_PIPELINE,
 };
 
 use crate::render::passes::ibl::{
@@ -40,14 +40,14 @@ use crate::render::passes::post::smaa::{
     SMAA_A_SET_DESC, SMAA_BLEND_PIPELINE, SMAA_B_SET_DESC, SMAA_EDGE_PIPELINE,
     SMAA_NEIGHBORHOOD_PIPELINE,
 };
+use crate::render::passes::ray_tracing::{
+    RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
+};
 use crate::render::passes::reflection::composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
 use crate::render::passes::reflection::copy_pipeline::REFLECTION_COPY_PIPELINE;
 use crate::render::passes::reflection::ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
 use crate::render::passes::reflection::targets::{
     MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC,
-};
-use crate::render::passes::ray_tracing::{
-    RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
 };
 use crate::render::passes::shadow::shadow_build::SHADOW_BUILD_PIPELINE;
 use crate::render::passes::shadow::shadow_map::{
@@ -111,6 +111,8 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     &PATCH_ALLOC_PIPELINE,
     &PATCH_VIEW_PIPELINE,
     &PATCH_MARKER_PIPELINE,
+    // 体素格子线框视图（LINE_LIST + alpha 混合 + 人工深度）
+    &VOXEL_WIRE_PIPELINE,
     // 9.6 估计：只在光线求交支持的机器上建（登记表恒列，契约测试按清单核对）
     &ESTIMATION_PIPELINE,
     &LIGHT_SAMPLING_PIPELINE,

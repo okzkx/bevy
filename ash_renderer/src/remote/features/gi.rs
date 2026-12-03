@@ -92,6 +92,15 @@ struct GiSetParams {
     /// 10.8.3 是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
     #[serde(default)]
     bounce_alloc: Option<bool>,
+    /// 体素格子线框视图开关。
+    #[serde(default)]
+    voxel_wire: Option<bool>,
+    /// 体素线框只画最细级。
+    #[serde(default)]
+    voxel_wire_finest_only: Option<bool>,
+    /// 体素线框收缩比例（0～0.5）。
+    #[serde(default)]
+    voxel_wire_shrink: Option<f32>,
     /// 最粗级立方外沿（米）。
     #[serde(default)]
     size: Option<f32>,
@@ -131,6 +140,9 @@ fn settings_json(s: &GiSettings) -> Value {
         "bounce_alloc": s.bounce_alloc,
         "temporal_filter": s.temporal_filter,
         "temporal_smoothing": s.temporal_smoothing,
+        "voxel_wire": s.voxel_wire,
+        "voxel_wire_finest_only": s.voxel_wire_finest_only,
+        "voxel_wire_shrink": s.voxel_wire_shrink,
         "config": {
             "voxel_min": s.config.voxel_min,
             "res": s.config.res,
@@ -206,6 +218,11 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
     }
     if p.denoise_passes.is_some_and(|v| v > 4) {
         return Err(invalid_params("denoise_passes 越界（0..=4）"));
+    }
+    if p.voxel_wire_shrink
+        .is_some_and(|v| !(0.0..=0.5).contains(&v))
+    {
+        return Err(invalid_params("voxel_wire_shrink 越界（0.0..=0.5）"));
     }
     let current = *res::<GiSettings>(world)?;
     let config_change =
@@ -326,6 +343,15 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
     }
     if let Some(bounce_alloc) = p.bounce_alloc {
         settings.bounce_alloc = bounce_alloc;
+    }
+    if let Some(voxel_wire) = p.voxel_wire {
+        settings.voxel_wire = voxel_wire;
+    }
+    if let Some(finest_only) = p.voxel_wire_finest_only {
+        settings.voxel_wire_finest_only = finest_only;
+    }
+    if let Some(shrink) = p.voxel_wire_shrink {
+        settings.voxel_wire_shrink = shrink;
     }
     // 单项改动可能恰好又落回某一档的参数（例如把 samples 改回 2）：反查决定档位标签。
     // 显式要求 `custom` 时保留标签（否则会立刻被反查改回它恰好匹配的那一档）。

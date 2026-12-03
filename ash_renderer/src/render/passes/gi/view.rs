@@ -4,6 +4,8 @@
 //! - 形态 A（主）覆盖图：全屏三角形，每像素按自己的深度与平面法线算 cell/patch，
 //!   DONT_CARE 进场（整屏都写满）。
 //! - 形态 B 方片：一次实例化 draw（6 顶点 × 池容量），LOAD 在覆盖图之上。
+//! - 体素线框：LINE_LIST 实例化 draw（每条棱 2 顶点），世界空间线段，LOAD 在最上层。
+//!   与覆盖图/方片正交，任一组合可单独开关。
 //!
 //! LDR 布局在 SMAA 后停在 SHADER_READ_ONLY，这里转附件、画完转回——neighborhood 接着采样。
 
@@ -20,6 +22,9 @@ use crate::render::core::record::graphics::{
 /// 视图 push 字节：视图号 / 法线来源 / 屏幕宽高。
 pub const GI_VIEW_PUSH_SIZE: u32 = 16;
 
+/// 体素线框 push 字节：视图号 / 选项位 / 宽高 / 收缩比例 + 对齐填充。
+pub const VOXEL_WIRE_PUSH_SIZE: u32 = 32;
+
 /// ⑧ 段 patch 视图的录制输入（视图关为 None）。
 #[derive(Clone, Copy)]
 pub struct GiViewDraw {
@@ -27,6 +32,12 @@ pub struct GiViewDraw {
     pub cover: Option<PipelineRef>,
     /// 形态 B 方片管线（form 0 时为 None）。
     pub marker: Option<PipelineRef>,
+    /// 体素格子线框管线（`wire.is_none()` 时为 None）：画在世界空间线段，可与覆盖图/方片并存。
+    pub wire: Option<PipelineRef>,
+    /// 体素线框 push（32B，见 [`pack_voxel_wire_push`]）；`wire` 为 None 时不读。
+    pub wire_push: [u8; VOXEL_WIRE_PUSH_SIZE as usize],
+    /// 体素线框实例数 = 级联数 × res³ × 3 条棱。
+    pub wire_edges: u32,
     /// 16B push（偏移见 [`pack_view_push`]）。
     pub push: [u8; GI_VIEW_PUSH_SIZE as usize],
     pub frame_set: DescSet,
@@ -112,6 +123,28 @@ impl GiViewDraw {
                 device.cmd_draw(cb, 6, self.capacity, 0, 0);
                 device.cmd_end_rendering(cb);
             }
+            // 体素线框：LOAD 在覆盖图之上，LINE_LIST 按棱实例化（每条棱 2 顶点）
+            if let Some(wire) = &self.wire {
+                let attachment = load_color_attachment(self.ldr_view);
+                device.cmd_begin_rendering(
+                    cb,
+                    &vk::RenderingInfo::default()
+                        .render_area(full_rect(self.extent))
+                        .layer_count(1)
+                        .color_attachments(std::slice::from_ref(&attachment)),
+                );
+                bind_graphics(device, cb, wire, &marker_sets);
+                set_viewport_scissor(device, cb, self.extent);
+                device.cmd_push_constants(
+                    cb,
+                    wire.layout,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    &self.wire_push,
+                );
+                device.cmd_draw(cb, 2, self.wire_edges, 0, 0);
+                device.cmd_end_rendering(cb);
+            }
 
             // 转回可采样：SMAA neighborhood 读 LDR
             ImageBarrier::color_to_sampled(self.ldr_image).record(device, cb);
@@ -132,5 +165,20 @@ pub fn pack_view_push(
         0,
         &[view, normal_source, extent.width, extent.height],
     );
+    push
+}
+
+/// 体素线框 push（32B）：视图号(u32@0) / 选项位(u32@4) / 宽(u32@8) / 高(u32@12) /
+/// 收缩比例(f32@16) / 填充(12B)。选项位 bit1 = 只画最细级。
+#[must_use]
+pub fn pack_voxel_wire_push(
+    view: u32,
+    options: u32,
+    extent: vk::Extent2D,
+    shrink: f32,
+) -> [u8; VOXEL_WIRE_PUSH_SIZE as usize] {
+    let mut push = [0u8; VOXEL_WIRE_PUSH_SIZE as usize];
+    put_u32s(&mut push, 0, &[view, options, extent.width, extent.height]);
+    crate::common::bytes::put_f32(&mut push, 16, shrink);
     push
 }

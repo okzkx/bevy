@@ -364,6 +364,20 @@ impl GiPage<'_> {
                 });
                 ui.separator();
 
+                ui.strong("体素格子线框（SCGI Volume 网格）");
+                ui.checkbox(&mut gi.voxel_wire, "叠画体素线框（与调试视图正交）");
+                let wire_on = gi.voxel_wire;
+                ui.add_enabled_ui(wire_on, |ui| {
+                    ui.checkbox(
+                        &mut gi.voxel_wire_finest_only,
+                        "只画最细级（看单个体素粗细）",
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut gi.voxel_wire_shrink, 0.0..=0.5)
+                            .text("收缩比例（0 = 满格 / 0.5 = 收到体素中心）"),
+                    );
+                });
+
                 ui.strong("表面缓存播种与池整理");
                 ui.horizontal_wrapped(|ui| {
                     ui.label("采集法线：");
