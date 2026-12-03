@@ -166,6 +166,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);
     var guide_offset = guide_pixel - low * 4u;
     var reference = gather_one(guide_pixel, push.normal_source);
+    // 参考几何真正取到的全分辨率像素：颜色累加时据此去重（见下方循环）。
+    var reference_pixel = guide_pixel;
     // 几何身份不随采样抖动；中心无效时按固定次序选一个真实表面。
     if (!reference.surface_valid) {
         for (var phase = 0u; phase < 16u; phase = phase + 1u) {
@@ -174,6 +176,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             if (candidate.surface_valid) {
                 reference = candidate;
                 guide_offset = pixel - low * 4u;
+                reference_pixel = pixel;
                 break;
             }
         }
@@ -188,6 +191,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             if (candidate.surface_valid && candidate.usable) {
                 reference = candidate;
                 guide_offset = pixel - low * 4u;
+                reference_pixel = pixel;
                 break;
             }
         }
@@ -210,8 +214,27 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var acc_l1z = reference.l1z;
     var weight_sum = 1.0;
 
+    // 去重集合：参考像素已按权重 1 计入累加，抖动样本里与它（或与前一个已接受样本）
+    // 重合的像素必须跳过，否则同一像素被计两次，在 patch 边界把结果系统性拉向该格。
+    // 默认 3 样本时只有"中心=参考"这一对重合（稳定样本数仍 3：参考/播种/对角）；
+    // `lookup_samples > 3` 时 `gather_sample_offsets` 的轮转相位会再吐回播种点/对角点/中心，
+    // 这里一并跳过，避免高样本档把这几格重复加权。
+    var used: array<vec2u, GATHER_SAMPLE_COUNT + 1u>;
+    used[0] = reference_pixel;
+    var used_count = 1u;
+
     for (var i = 0u; i < sample_count; i = i + 1u) {
         let pixel = min(low_to_full(low, offsets[i]), vec2u(push.full_w - 1u, push.full_h - 1u));
+        var duplicate = false;
+        for (var j = 0u; j < used_count; j = j + 1u) {
+            if (all(pixel == used[j])) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) {
+            continue;
+        }
         // 首样本跟随播种相位（权重 0.01，只作弱引导，不主导颜色）。
         let base_weight = select(1.0, SEED_SAMPLE_WEIGHT, i == 0u);
         let sample = gather_one(pixel, push.normal_source);
@@ -224,6 +247,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if (!sample.usable || weight <= 0.0) {
             continue;
         }
+        used[used_count] = pixel;
+        used_count = used_count + 1u;
         acc_l0 = acc_l0 + sample.l0 * weight;
         acc_l1x = acc_l1x + sample.l1x * weight;
         acc_l1y = acc_l1y + sample.l1y * weight;
