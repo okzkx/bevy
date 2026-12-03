@@ -10,7 +10,7 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::storage_sets;
 use crate::render::core::device::memory::buffer::GpuBuffer;
-use crate::render::core::device::memory::rings::FrameRings;
+use crate::render::core::device::memory::framerings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::Context;
 

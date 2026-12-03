@@ -17,7 +17,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::memory::buffer::GpuBuffer;
-use crate::render::core::device::memory::rings::FrameRings;
+use crate::render::core::device::memory::framerings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::core::device::readback::OneShotReadback;
 use crate::render::core::record::barrier::ImageBarrier;

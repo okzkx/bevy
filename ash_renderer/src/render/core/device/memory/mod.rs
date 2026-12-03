@@ -3,5 +3,5 @@
 
 pub(in crate::render) mod buffer;
 pub(in crate::render) mod contract;
-pub(in crate::render) mod rings;
+pub(in crate::render) mod framerings;
 pub(in crate::render) mod role;

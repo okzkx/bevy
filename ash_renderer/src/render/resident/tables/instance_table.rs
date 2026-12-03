@@ -45,7 +45,7 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::device::memory::buffer::{GpuBuffer, ResidentBuffer};
 use crate::render::core::device::memory::contract::{align_up, MemoryContract};
-use crate::render::core::device::memory::rings::FrameRings;
+use crate::render::core::device::memory::framerings::FrameRings;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
