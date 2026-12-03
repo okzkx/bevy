@@ -29,7 +29,7 @@
 - 只分类"帧槽环"与"单份常驻表"两类；动态容器（如 `BlasRegistry::scratch_graveyard`）与一次性中间产物继续保持裸 `GpuBuffer`。
 - 不引入新依赖、不改任何 WGSL、不改 UBO/记录布局、不改 BRP 方法名与参数语义。
 - 11.2 的口径就是现行《[代码生成规范](../../../rules/代码生成规范.md)》§3（不另立规则），只覆盖 `.rs` 注释，不覆盖 WGSL 注释、日志字符串与 `.agents/docs/` 历史文档。
-- 11.3 只改文件归属（按《[代码生成规范](../../../rules/代码生成规范.md)》§2.2）：不改类型名/字段/方法体，不做 Table 单数化（`InstanceTables→InstanceTable` 等）与 `LightTable→LightClusterTable` 合并（另立段），不改注释（归 11.2）与 WGSL/布局/BRP。
+- 11.3 只改文件归属（按《[代码生成规范](../../../rules/代码生成规范.md)》§2.2）：不改类型名/字段/方法体，不改注释（归 11.2）与 WGSL/布局/BRP。Table 单数化（`InstanceTables→InstanceTable`、`SurfaceCacheTables→SurfaceCacheTable`、`LightClusters→LightClusterTable`、`LightTable→LightStore`）已于 2026-12-03 就地执行（11.3 基线用新名）；剩余 `LightStore` 合成进 `LightClusterTable` 的合并另立段。
 
 ## 材料
 
