@@ -125,6 +125,43 @@ $$
 
 工程里 `volume.rs` 的 `cell_index`/`volume_position`/`volume_to_storage` 和 `gi_cell.wgsl` 里同名函数是同一套代数，CPU 和 GPU 各写一份、必须一致。改其中任何一个都要同步另一个。
 
+## GPU 内的结构形态
+
+前面的代数最终落到一组显存常驻的表上。**定义与生命周期全部集中在** `render/resident/tables/surface_cache.rs`（WGSL 镜像结构在 `shaders/common/gi_cell.wgsl` 顶部）。
+
+```text
+GiSetLayout（进程级）—— 描述符集布局，被所有 GI 管线引用，永不重建
+SurfaceCacheTables（进程级）—— 所有 buffer + descriptor pool + 每帧槽 descriptor set
+  ├─ cell 双表（GPU 主导，2^21 项 × 4B = 8 MiB × 2）
+  │    b0 cell_patch   cell → patch 槽号（INVALID_PATCH = 空）
+  │    b1 cell_marks   同帧仲裁标签（每帧即弃，帧号×2+1）
+  ├─ patch 表（池容量 65536 项）
+  │    b2 geometry 32B / b3 irr0 64B / b4 irr1 64B（估计双缓冲）
+  │    b5 statistics 48B / b6 patch_cell 4B（反向指针）
+  │    b14/b15 filtered 各 64B（空间滤波写 A、时域滤波写 B）
+  └─ 每帧槽 ×2（MAX_FRAMES_IN_FLIGHT）
+       b9 GI UBO 304B / b8 counters 64B
+       b10 光源表 / b11 采样清单 / b12 自发光 / b13 bounce 请求
+```
+
+- **布局与表分离**：`GiSetLayout` 单独持有 `vk::DescriptorSetLayout`，因为已建管线的 pipeline layout 引用它；重建表（改 Volume 规格）只换 buffer 和 descriptor set，**不换布局**，否则会踩 `VUID-vkCmdBindPipeline-pipeline-parameter`。
+- **`cell_marks` 不跨帧**：它是 `atomicExchange` 用的纪元标签（`frame*2+1`），让 `patch_alloc` 与 `bounce_alloc` 在同一帧里对同一个 cell 只有一个线程拿到建造权；用完不清也无妨，值不会再重复。
+- **两份辐照度是估计的双缓冲**，另两份 `filtered` 是滤波输出（空间滤波写 0、时域滤波写 1、屏幕查表读 1）。
+- 起步档整组显存约 **43 MiB**（cell 16 MiB + patch ≈22 MiB + 杂项 ≈4.6 MiB），`gi_stats` 的 `memory.total_bytes` 直接报这个数。
+
+## 生命周期：什么时候建、什么时候变、什么时候拆
+
+| 阶段 | 触发点 | 动作 |
+|---|---|---|
+| **创建** | 进程启动（`driver/host/init.rs`，在帧 UBO 之后） | 先建 `GiSetLayout`，再 `SurfaceCacheTables::new`：**一次性写满初值**（`cell_patch` 全 `INVALID_PATCH`、`cell_marks` 全 0、patch 表全 0、`patch_cell` 全 `0xFF`、ring/计数全 0）。不用 GPU 清零 dispatch 代替——0 尺寸 dispatch 与未初始化读都会踩 VUID。关 GI 也照建（BRP 读数与开局免重建）。 |
+| **每帧** | 每帧录制 | 宿主只做三件事：`clear_counters`（清本帧槽）、`write_uniforms`（写本帧 UBO）、写光源表。其余全部由 GPU 计算 pass 读写（见 03 的 `scrolling → eviction → defrag → alloc`）。**cell 表不每帧清空**，全靠滚动/淘汰按槽回收。 |
+| **重建** | BRP `gi_set` 改 `size/res/cascades/capacity` | 先 `device_wait_idle` 排空（表可能与在飞帧共用）→ `SurfaceCacheTables::new` 新建 → `world.insert_resource` 替换。**布局不动**。 |
+| **拆除** | 退出 `teardown_vulkan`（窗口销毁前） | 按 `init_chain!` 登记顺序逐个 `Drop`：先拆管线（引用布局），再拆表（`Drop` 只销毁 pool，连带释放 descriptor set），最后拆 `GiSetLayout`。 |
+
+注意 `SurfaceCacheTables` 的 `Drop` **不等 GPU**——注释写明“重建前调用方已 `device_wait_idle`、退出排空由 teardown 先行”，排空责任在调用方，不在析构。
+
+> 本节的“表结构”是从 cell 代数（前半篇）出发的静态视图；patch 槽本身的**出生 / 刷新 / 淘汰 / 整理**这条动态链在 [03-patch池与生命周期](03-patch池与生命周期.md)。两篇合起来才是 Volume 从“格子”到“数据”的完整闭环。
+
 ## 怎么读代码
 
 - 先读 `volume.rs` 顶部常量（`BUCKETS_PER_CELL`、`MAX_CASCADES`、`INVALID_PATCH`）和 `SurfaceCacheConfig`。
@@ -146,5 +183,6 @@ $$
 ## 来源
 
 - 源码：`ash_renderer/src/render/passes/gi/volume.rs`（`SurfaceCacheConfig`、`resolve_cascade`、`volume_position`、`volume_to_storage`、`cell_index`）、`shaders/common/gi_cell.wgsl`、`shaders/common/octahedral.wgsl`、`shaders/scene/gi/scrolling.wgsl`。
+- GPU 表结构与生命周期：`ash_renderer/src/render/resident/tables/surface_cache.rs`（`GI_SET_DESC`、`SurfaceCacheTables`、`GiSetLayout`、各记录尺寸常量）、`ash_renderer/src/driver/host/init.rs`（建表顺序）、`ash_renderer/src/remote/features/gi.rs`（`gi_set` 的重建路径）。
 - 施工记录：`../../开发步骤/9-表面缓存全局光照/9.5-patch池与分配回收/patch池与格子系统讲解：法线口径、播种网格与级联排列.md`。
 - 相关笔记：[Unity SCGI 实现](../光照与材质/Unity%20SCGI%20实现.md)。
