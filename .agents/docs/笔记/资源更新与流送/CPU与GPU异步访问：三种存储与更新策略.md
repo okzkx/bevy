@@ -65,6 +65,8 @@
 
 ## 横向选择：份数和同步位置在哪里
 
+本三分法只描述**宿主写侧**（CPU 往表里写）；GPU 自己写、自己读的表不在此列，见 [Buffer 形态总表](Buffer形态总表.md) 的 II 类枚举。
+
 | 维度 | 单表＋换记录槽 | 每帧槽一份 | 等待后原地修改／重建 |
 |---|---|---|---|
 | 物理布局 | 一块固定 buffer；新旧记录槽暂时并存 | 两份 buffer（本项目）；各有对应的帧槽描述符 | 一份当前资源；修改／替换前先让相关旧使用完成 |
@@ -73,7 +75,7 @@
 | 本项目例子 | InstanceTables 对象表，MeshPool 的回收记录同类但粒度不同 | LightTable、模型环、材质环 | swapchain 与相关尺寸资源重建 |
 | 关键防线 | 不在旧读完成前复用旧记录槽 | 当前槽 fence 完成，所有槽最终得到最新值 | 等待范围覆盖所有相关在飞使用，拆除顺序另核对 |
 
-**同一个系统里三种能并存。** SCGI 表面缓存的 `surface_cache.rs` 一处就齐了（结构见 [02-Volume与cell格子系统](../SCGI/02-Volume与cell格子系统.md) 的「GPU 内的结构形态」一节）——`cell_patch` 与 patch 各表是单份 `VkBuffer`（方式一，靠 `scrolling.wgsl`/`defrag.wgsl` 换槽）；`ubos`、`counters`、`gi_lights` 是长度为 2 的 `Vec<GpuBuffer>`（方式二）；改 `size/res/cascades/capacity` 时 `device_wait_idle` 后整组重建（方式三，`remote/features/gi.rs`）。所以“一个类型对应一种策略”不成立，必须逐个 binding 看。
+**同一个系统里三种能并存。** SCGI 表面缓存的 `surface_cache.rs` 一处就齐了（结构见 [02-Volume与cell格子系统](../SCGI/02-Volume与cell格子系统.md) 的「GPU 内的结构形态」一节）——`cell_patch` 与 patch 各表是单份 `VkBuffer`（单份但由 GPU 自管换槽 II-2，不是方式一；靠 `scrolling.wgsl`/`defrag.wgsl` 换槽，详见 [Buffer 形态总表](Buffer形态总表.md)）；`ubos`、`counters`、`gi_lights` 是长度为 2 的 `Vec<GpuBuffer>`（方式二）；改 `size/res/cascades/capacity` 时 `device_wait_idle` 后整组重建（方式三，`remote/features/gi.rs`）。所以“一个类型对应一种策略”不成立，必须逐个 binding 看。
 
 **内存属性、写入媒介、WAR 防护是三个互不推导的维度。** 内存属性（是否 `VK_MEMORY_PROPERTY_HOST_VISIBLE`）决定 CPU 能否映射直写；写入媒介决定字节怎么上 GPU（下面一段详述）；WAR 防护（`VkFence`、槽引用计数、`vkDeviceWaitIdle`）决定旧读是否结束。常见错配是“以为把 buffer 改成 HOST_VISIBLE 就等于解决了竞态”。
 
