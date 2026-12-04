@@ -28,9 +28,11 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
+use crate::render::core::device::memory::frame_parity::FrameParity;
 use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
+use crate::render::core::device::memory::resident_usage::ResidentUsage;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::resident::tables::light_store::{LightRecord, LIGHT_RECORD_SIZE};
@@ -403,17 +405,24 @@ pub struct SurfaceCacheTable {
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
     ubos: FrameRings,
+    /// 用法 II-2（GPU 槽生命周期）：cell→patch 双向表之一。
     cell_patch: ResidentBuffer,
+    /// 用法 II-3（GPU 纪元标签）：cell 分配标记。
     cell_marks: ResidentBuffer,
+    /// 用法 II-2（GPU 槽生命周期）：patch 几何表。
     patch_geometry: ResidentBuffer,
-    patch_irradiance0: ResidentBuffer,
-    patch_irradiance1: ResidentBuffer,
-    /// 9.7.2 空间滤波输出（`b14`）：每帧 estimation 之后写，供 9.7.3 时域滤波与屏幕查表读。
+    /// 用法 II-4（帧奇偶乒乓）：估计辐照度双份，GPU 按 `frame&1` 写一份、读另一份。
+    patch_irradiance: FrameParity,
+    /// 用法 II-5（每帧固定重写）：9.7.2 空间滤波输出（`b14`），供 9.7.3 时域滤波与屏幕
+    /// 查表读。
     filtered_irradiance0: ResidentBuffer,
-    /// 9.7.3 时域滤波输出（`b15`）：屏幕查表读这一份。
+    /// 用法 II-5（每帧固定重写）：9.7.3 时域滤波输出（`b15`），屏幕查表读这一份。
     filtered_irradiance1: ResidentBuffer,
+    /// 用法 II-2（GPU 槽生命周期）：patch 统计表。
     patch_statistics: ResidentBuffer,
+    /// 用法 II-2（GPU 槽生命周期）：patch→cell 反向指针表。
     patch_cell: ResidentBuffer,
+    /// 用法 II-1（GPU 原子环形游标）：ring 配置 `atomicAdd` 领槽。
     ring: ResidentBuffer,
     counters: FrameRings,
     /// 9.6.2 光源紧凑表（每帧槽一份，宿主写活灯记录，`b10`）。
@@ -459,64 +468,80 @@ impl SurfaceCacheTable {
         let patch_bytes = patch_table_bytes(capacity);
 
         let started = Instant::now();
-        let mut cell_patch =
-            ResidentBuffer::create(device, contract, cell_bytes, BufferRole::Storage)?;
-        let mut cell_marks =
-            ResidentBuffer::create(device, contract, cell_bytes, BufferRole::Storage)?;
+        let irradiance_bytes = capacity * PATCH_IRRADIANCE_SIZE;
+        let mut cell_patch = ResidentBuffer::create(
+            device,
+            contract,
+            cell_bytes,
+            BufferRole::Storage,
+            ResidentUsage::GpuSlotLifecycle,
+        )?;
+        let mut cell_marks = ResidentBuffer::create(
+            device,
+            contract,
+            cell_bytes,
+            BufferRole::Storage,
+            ResidentUsage::GpuEpochTag,
+        )?;
         let mut patch_geometry = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_GEOMETRY_SIZE,
             BufferRole::Storage,
+            ResidentUsage::GpuSlotLifecycle,
         )?;
-        let mut patch_irradiance0 = ResidentBuffer::create(
-            device,
-            contract,
-            capacity * PATCH_IRRADIANCE_SIZE,
-            BufferRole::Storage,
-        )?;
-        let mut patch_irradiance1 = ResidentBuffer::create(
-            device,
-            contract,
-            capacity * PATCH_IRRADIANCE_SIZE,
-            BufferRole::Storage,
-        )?;
+        let mut patch_irradiance =
+            FrameParity::new(device, contract, irradiance_bytes, BufferRole::Storage)?;
         // 9.7.2/9.7.3 滤波表：与 patch 辐照度同尺寸各一份（65536 × 64B = 4 MiB ×2）
         let mut filtered_irradiance0 = ResidentBuffer::create(
             device,
             contract,
-            capacity * PATCH_IRRADIANCE_SIZE,
+            irradiance_bytes,
             BufferRole::Storage,
+            ResidentUsage::GpuFrameRewrite,
         )?;
         let mut filtered_irradiance1 = ResidentBuffer::create(
             device,
             contract,
-            capacity * PATCH_IRRADIANCE_SIZE,
+            irradiance_bytes,
             BufferRole::Storage,
+            ResidentUsage::GpuFrameRewrite,
         )?;
         let mut patch_statistics = ResidentBuffer::create(
             device,
             contract,
             capacity * PATCH_STATISTICS_SIZE,
             BufferRole::Storage,
+            ResidentUsage::GpuSlotLifecycle,
         )?;
-        let mut patch_cell =
-            ResidentBuffer::create(device, contract, capacity * 4, BufferRole::Storage)?;
-        let mut ring =
-            ResidentBuffer::create(device, contract, RING_CONFIG_SIZE, BufferRole::Storage)?;
+        let mut patch_cell = ResidentBuffer::create(
+            device,
+            contract,
+            capacity * 4,
+            BufferRole::Storage,
+            ResidentUsage::GpuSlotLifecycle,
+        )?;
+        let mut ring = ResidentBuffer::create(
+            device,
+            contract,
+            RING_CONFIG_SIZE,
+            BufferRole::Storage,
+            ResidentUsage::GpuRingCursor,
+        )?;
 
         // 一次性写满：cell 双表 INVALID、marks / patch 表 / ring / 计数全 0
         let invalid = vec![0xFFu8; cell_bytes as usize];
-        cell_patch.write(0, &invalid)?;
-        cell_marks.write(0, &vec![0u8; cell_bytes as usize])?;
-        patch_geometry.write(0, &vec![0u8; (capacity * PATCH_GEOMETRY_SIZE) as usize])?;
-        patch_irradiance0.write(0, &vec![0u8; (capacity * PATCH_IRRADIANCE_SIZE) as usize])?;
-        patch_irradiance1.write(0, &vec![0u8; (capacity * PATCH_IRRADIANCE_SIZE) as usize])?;
-        filtered_irradiance0.write(0, &vec![0u8; (capacity * PATCH_IRRADIANCE_SIZE) as usize])?;
-        filtered_irradiance1.write(0, &vec![0u8; (capacity * PATCH_IRRADIANCE_SIZE) as usize])?;
-        patch_statistics.write(0, &vec![0u8; (capacity * PATCH_STATISTICS_SIZE) as usize])?;
-        patch_cell.write(0, &vec![0xFFu8; (capacity * 4) as usize])?;
-        ring.write(0, &[0u8; RING_CONFIG_SIZE as usize])?;
+        cell_patch.write_init(0, &invalid)?;
+        cell_marks.write_init(0, &vec![0u8; cell_bytes as usize])?;
+        patch_geometry.write_init(0, &vec![0u8; (capacity * PATCH_GEOMETRY_SIZE) as usize])?;
+        for buffer in patch_irradiance.iter_mut() {
+            buffer.write(0, &vec![0u8; irradiance_bytes as usize])?;
+        }
+        filtered_irradiance0.write_init(0, &vec![0u8; irradiance_bytes as usize])?;
+        filtered_irradiance1.write_init(0, &vec![0u8; irradiance_bytes as usize])?;
+        patch_statistics.write_init(0, &vec![0u8; (capacity * PATCH_STATISTICS_SIZE) as usize])?;
+        patch_cell.write_init(0, &vec![0xFFu8; (capacity * 4) as usize])?;
+        ring.write_init(0, &[0u8; RING_CONFIG_SIZE as usize])?;
 
         let mut ubos = FrameRings::new(device, contract, GI_UBO_SIZE, BufferRole::FrameUniform)?;
         let initial = pack_surface_cache_uniforms(&identity_uniforms());
@@ -565,8 +590,7 @@ impl SurfaceCacheTable {
             cell_patch,
             cell_marks,
             patch_geometry,
-            patch_irradiance0,
-            patch_irradiance1,
+            patch_irradiance,
             filtered_irradiance0,
             filtered_irradiance1,
             patch_statistics,
@@ -631,8 +655,8 @@ impl SurfaceCacheTable {
                 .buffer(0, self.cell_patch.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(1, self.cell_marks.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(2, self.patch_geometry.buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(3, self.patch_irradiance0.buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(4, self.patch_irradiance1.buffer(), 0, vk::WHOLE_SIZE)
+                .buffer(3, self.patch_irradiance.raw(0), 0, vk::WHOLE_SIZE)
+                .buffer(4, self.patch_irradiance.raw(1), 0, vk::WHOLE_SIZE)
                 .buffer(5, self.patch_statistics.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(6, self.patch_cell.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(7, self.ring.buffer(), 0, vk::WHOLE_SIZE)
@@ -732,7 +756,7 @@ impl SurfaceCacheTable {
     }
 
     /// ring 配置（BRP 读数与单元测试）。
-    pub fn ring(&mut self) -> &mut GpuBuffer {
+    pub fn ring(&mut self) -> &mut ResidentBuffer {
         &mut self.ring
     }
 
@@ -748,42 +772,42 @@ impl SurfaceCacheTable {
     }
 
     /// cell→patch 表（BRP census 读回）。
-    pub fn cell_patch(&mut self) -> &mut GpuBuffer {
+    pub fn cell_patch(&mut self) -> &mut ResidentBuffer {
         &mut self.cell_patch
     }
 
     /// patch→cell 表。
-    pub fn patch_cell(&mut self) -> &mut GpuBuffer {
+    pub fn patch_cell(&mut self) -> &mut ResidentBuffer {
         &mut self.patch_cell
     }
 
     /// patch 几何表。
-    pub fn patch_geometry(&mut self) -> &mut GpuBuffer {
+    pub fn patch_geometry(&mut self) -> &mut ResidentBuffer {
         &mut self.patch_geometry
     }
 
     /// patch 统计表。
-    pub fn patch_statistics(&mut self) -> &mut GpuBuffer {
+    pub fn patch_statistics(&mut self) -> &mut ResidentBuffer {
         &mut self.patch_statistics
     }
 
     /// 辐照度第 0 份（ping-pong 的 A；9.6 的估计写 `frame&1` 选中的那一份）。
     pub fn patch_irradiance0(&mut self) -> &mut GpuBuffer {
-        &mut self.patch_irradiance0
+        self.patch_irradiance.buffer_mut(0)
     }
 
     /// 辐照度第 1 份（ping-pong 的 B）。
     pub fn patch_irradiance1(&mut self) -> &mut GpuBuffer {
-        &mut self.patch_irradiance1
+        self.patch_irradiance.buffer_mut(1)
     }
 
     /// 9.7.2 空间滤波输出表（BRP 在 GPU 排空后读回）。
-    pub fn filtered_irradiance0(&mut self) -> &mut GpuBuffer {
+    pub fn filtered_irradiance0(&mut self) -> &mut ResidentBuffer {
         &mut self.filtered_irradiance0
     }
 
     /// 9.7.3 时域滤波输出表（BRP 在 GPU 排空后读回）。
-    pub fn filtered_irradiance1(&mut self) -> &mut GpuBuffer {
+    pub fn filtered_irradiance1(&mut self) -> &mut ResidentBuffer {
         &mut self.filtered_irradiance1
     }
 

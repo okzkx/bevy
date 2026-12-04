@@ -48,6 +48,7 @@ use crate::render::core::device::memory::contract::{align_up, MemoryContract};
 use crate::render::core::device::memory::frame_rings::FrameRings;
 use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
 use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
+use crate::render::core::device::memory::resident_usage::ResidentUsage;
 use crate::render::core::device::memory::role::BufferRole;
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -342,6 +343,7 @@ pub fn conservative_world_aabb(
 #[derive(bevy::prelude::Resource)]
 pub struct InstanceTable {
     device: Device,
+    /// 用法 I-1（宿主换槽 + 延迟回收）：对象记录表，宿主经上传批次改写。
     object_buffer: ResidentBuffer,
     model_rings: FrameRings,
     material_rings: FrameRings,
@@ -412,6 +414,7 @@ impl InstanceTable {
             contract,
             object_bytes,
             BufferRole::DeviceStorage,
+            ResidentUsage::HostSlotSwap,
             sharing_families,
         )?;
         // 失败即 `?` 早退：已建 buffer 还没进 Self，随局部变量 Drop

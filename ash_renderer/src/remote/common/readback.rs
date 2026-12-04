@@ -4,18 +4,20 @@
 
 use bevy::remote::BrpError;
 
-use crate::render::GpuBuffer;
+use crate::render::HostRead;
 
 use super::params::internal_err;
 
 /// 从偏移 0 读回 `len` 字节；读失败报 internal（`what` 写明读的是哪段）。
 pub(crate) fn read_buffer(
-    buffer: &mut GpuBuffer,
+    buffer: &mut impl HostRead,
     len: usize,
     what: &str,
 ) -> Result<Vec<u8>, BrpError> {
     let mut bytes = vec![0u8; len];
-    buffer.read(0, &mut bytes).map_err(internal_err(what))?;
+    buffer
+        .host_read(0, &mut bytes)
+        .map_err(internal_err(what))?;
     Ok(bytes)
 }
 

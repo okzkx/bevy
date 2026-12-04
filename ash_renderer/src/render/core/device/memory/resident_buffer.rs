@@ -4,19 +4,22 @@ use ash::Device;
 
 use super::contract::MemoryContract;
 use super::gpu_buffer::GpuBuffer;
+use super::resident_usage::ResidentUsage;
 use super::role::BufferRole;
 use crate::common::error::Result;
 
-/// 单份常驻表：宿主或 GPU 以整表为单位更新，不存在每帧物理副本。
+/// 单份常驻表：一个 `GpuBuffer` 加一个访问形态标签。
 ///
-/// 只标注物理份数，不承诺写入协议与归还纪律——宿主增量写（对象表）与 GPU 原子写
-/// （SCGI 的 `cell_patch`/`ring`）都用这个类型；写前是否等 fence 仍看调用点。
-/// descriptor set 归 descriptor pool，也不属于本类型。
-#[repr(transparent)]
-pub struct ResidentBuffer(GpuBuffer);
+/// 只标注物理份数（一份）与宿主侧可用操作；形态（谁写、靠什么防覆盖）见
+/// [`ResidentUsage`]。构造初值用 [`Self::write_init`]，回读用 [`Self::read`]；不提供
+/// 运行期任意写口——宿主运行期改写常驻表只发生在 `HostSlotSwap`，且走上传批次而非本类型。
+pub struct ResidentBuffer {
+    buffer: GpuBuffer,
+    usage: ResidentUsage,
+}
 
 impl ResidentBuffer {
-    /// 按角色创建一份常驻 buffer。
+    /// 按角色与形态创建一份常驻 buffer。
     ///
     /// # Errors
     /// 同 [`GpuBuffer::create`]。
@@ -25,8 +28,9 @@ impl ResidentBuffer {
         contract: &MemoryContract,
         size: u64,
         role: BufferRole,
+        usage: ResidentUsage,
     ) -> Result<Self> {
-        Self::with_families(device, contract, size, role, &[])
+        Self::with_families(device, contract, size, role, usage, &[])
     }
 
     /// 同 [`Self::create`]，`sharing_families` 给两个不同队列族时按 CONCURRENT 创建。
@@ -38,9 +42,34 @@ impl ResidentBuffer {
         contract: &MemoryContract,
         size: u64,
         role: BufferRole,
+        usage: ResidentUsage,
         sharing_families: &[u32],
     ) -> Result<Self> {
-        GpuBuffer::create_with_families(device, contract, size, role, sharing_families).map(Self)
+        let buffer =
+            GpuBuffer::create_with_families(device, contract, size, role, sharing_families)?;
+        Ok(Self { buffer, usage })
+    }
+
+    /// 访问形态。
+    #[must_use]
+    pub fn usage(&self) -> ResidentUsage {
+        self.usage
+    }
+
+    /// 建表/重建初值：只在 GPU 首次使用前写。运行期宿主不写常驻表（宿主换槽表走上传批次）。
+    ///
+    /// # Errors
+    /// 同 [`GpuBuffer::write`]。
+    pub fn write_init(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        self.buffer.write(offset, bytes)
+    }
+
+    /// 回读一段（BRP）：读是只读，任何形态都允许。
+    ///
+    /// # Errors
+    /// 同 [`GpuBuffer::read`]。
+    pub fn read(&mut self, offset: u64, out: &mut [u8]) -> Result<()> {
+        self.buffer.read(offset, out)
     }
 }
 
@@ -48,12 +77,6 @@ impl std::ops::Deref for ResidentBuffer {
     type Target = GpuBuffer;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for ResidentBuffer {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &self.buffer
     }
 }
