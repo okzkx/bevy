@@ -1,21 +1,21 @@
 # 11.5 Light 代码优化（任务面板）
 
-> 2026-12-04 立案，⬜ 未开工。施工依据：[施工计划：Light 代码优化](施工计划：Light代码优化.md)（2026-12-04 立案）。
+> 2026-12-04 立案，✅ 收官（2026-12-04）。施工依据：[施工计划：Light 代码优化](施工计划：Light代码优化.md)（2026-12-04 立案）。
 > 本目录记录"实际做了什么"；计划文档只流转状态，不回写实现细节。
 
 **一句话**：把光源从"一个只占 b1 的存储类 + 一张 cluster 表 + 三个各自持有它的帧侧单元"收敛成"一张光源表自持全部字段、帧侧只有一份录入入口"——`LightStore` 合成进 `LightClusterTable` 当私有字段，记录契约 `LightRecord` 与常量拆成独立文件 `light_record.rs`（供 `passes/gi` 与三个 WGSL 共用），删掉 `ring_buffer` 外露句柄与 `LightClusterTable::new`/`rebuild` 的 `light_buffers` 形参，GI 与 BRP 改走 `spawn_light`/`write_light_dirty` 一类转发方法。本段为 11.3 计划 §6-D0 预留的"另立段"给出正式编号；不改 WGSL、`LightRecord` 64B 布局、BRP 方法名与渲染结果，也不接管方向光上分簇。
 
-**状态：⬜ 已立案（2026-12-04 用户增补）**——未施工，判定线尚未开始，下表任务全为待办。
+**状态：✅ 收官（2026-12-04）**——判定线①～⑥ 全过，⑦运行期读数无运行实例未测（已记录）。下表任务均已完成。
 
 ## 任务与施工记录
 
 | 任务 | 内容 | 记录 |
 |---|---|---|
-| 11.5.1 | 口径落地（D1 拆出 `light_record.rs` / D2 转发命名已拍板）、引用点复扫、基线记录 | 开工时建 `11.5.1-口径与引用点.md` |
-| 11.5.2 | `LightStore` 成为 `LightClusterTable` 私有字段，b1 句柄收进 `create_resources`，`new`/`rebuild` 删 `light_buffers` 形参 | 开工时建 `11.5.2-字段合并.md` |
-| 11.5.3 | 转发方法与帧侧收口：`ClusterInput` 两 `ResMut` 收一个，`resize_gate` 与 `init` 删外露句柄 | 开工时建 `11.5.3-帧侧收口.md` |
-| 11.5.4 | GI 与 BRP 改走转发：`prepare_gi` 形参、四个 BRP 方法签名、`render/mod.rs` 重出口裁剪 | 开工时建 `11.5.4-GI与BRP改走转发.md` |
-| 11.5.5 | 判定线核销、三处状态同步与收尾 | 开工时建 `11.5.5-判定线核销.md` |
+| 11.5.1 | 口径落地（D1 拆出 `light_record.rs` / D2 转发命名已拍板）、引用点复扫、基线记录 | [11.5.1-口径与引用点](11.5.1-口径与引用点.md) |
+| 11.5.2 | `LightStore` 成为 `LightClusterTable` 私有字段，b1 句柄收进 `create_resources`，`new`/`rebuild` 删 `light_buffers` 形参 | [11.5.2-字段合并](11.5.2-字段合并.md) |
+| 11.5.3 | 转发方法与帧侧收口：`ClusterInput` 两 `ResMut` 收一个，`resize_gate` 与 `init` 删外露句柄 | [11.5.3-帧侧收口](11.5.3-帧侧收口.md) |
+| 11.5.4 | GI 与 BRP 改走转发：`prepare_gi` 形参、四个 BRP 方法签名、`render/mod.rs` 重出口裁剪 | [11.5.4-GI与BRP改走转发](11.5.4-GI与BRP改走转发.md) |
+| 11.5.5 | 判定线核销、三处状态同步与收尾 | [11.5.5-判定线核销](11.5.5-判定线核销.md) |
 
 ## 前置闸门
 
