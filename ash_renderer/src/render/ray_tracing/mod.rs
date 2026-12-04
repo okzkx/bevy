@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn gi_restart_cannot_reuse_frozen_counter_history() {
-        let source = include_str!("../../driver/host/frame/gi/prepare_gi.rs");
+        let source = include_str!("../../driver/render_loop/prepare/gi.rs");
         let capture = source
             .find("let history_contiguous = local.was_enabled;")
             .unwrap();

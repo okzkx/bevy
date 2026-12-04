@@ -16,7 +16,7 @@
 //! 与贴图、描述符槽的回收共用 flush 开头的同一次等待。空洞不合并（区间长度天然是对齐倍数，
 //! first-fit 够用）。
 //!
-//! Drop 不等 GPU：在飞上传由扩容路径在迁移前等完，退出时 `host::teardown_vulkan` 已先
+//! Drop 不等 GPU：在飞上传由扩容路径在迁移前等完，退出时 `driver::lifecycle::teardown_vulkan` 已先
 //! `device_wait_idle`。
 
 use std::collections::HashMap;

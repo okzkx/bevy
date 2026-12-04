@@ -1,6 +1,6 @@
 //! 场景着色模式：帧 UBO `mode` 字段的宿主侧形态与唯一名称表。
 //!
-//! 资源由 `AshHostPlugin` 插入（初值取 env `ASH_RENDER_MODE`），overlay 单选钮与 BRP
+//! 资源由 `AshDriverPlugin` 插入（初值取 env `ASH_RENDER_MODE`），overlay 单选钮与 BRP
 //! `set_render_mode` 写、`draw_frame` 读；UI 文本、BRP 参数、env 拼写、日志共用
 //! [`RenderMode::label`] 这一份名称表。
 

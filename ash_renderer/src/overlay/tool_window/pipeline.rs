@@ -429,13 +429,21 @@ impl PipelinePage<'_> {
                         match spec.expand_target {
                             SubGroup::None => {}
                             SubGroup::Compute => {
-                                let arrow = if self.state.compute_open { "▼" } else { "▶" };
+                                let arrow = if self.state.compute_open {
+                                    "▼"
+                                } else {
+                                    "▶"
+                                };
                                 if ui.small_button(arrow).clicked() {
                                     self.state.compute_open = !self.state.compute_open;
                                 }
                             }
                             SubGroup::Feature => {
-                                let arrow = if self.state.features_open { "▼" } else { "▶" };
+                                let arrow = if self.state.features_open {
+                                    "▼"
+                                } else {
+                                    "▶"
+                                };
                                 if ui.small_button(arrow).clicked() {
                                     self.state.features_open = !self.state.features_open;
                                 }
@@ -455,7 +463,8 @@ impl PipelinePage<'_> {
                             ui.monospace(format!("{ms:.3}"));
                         }
                         (TraceState::Recorded, None) => {
-                            ui.weak("—").on_hover_text("无独立 GPU 时间点，耗时并入父段");
+                            ui.weak("—")
+                                .on_hover_text("无独立 GPU 时间点，耗时并入父段");
                         }
                         (state, _) => {
                             ui.weak("—")

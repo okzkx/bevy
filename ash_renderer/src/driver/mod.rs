@@ -1,20 +1,139 @@
-//! 渲染驱动层：bevy 调度侧的编排插件，横跨 [`crate::scene`]（读账本与变更
-//! 发现）与 [`crate::render`]（驱动资源）——ECS 世界 ↔ GPU 资源的翻译层；帧内
-//! 调 [`crate::overlay`] 的绘制段（`paint_overlay`）。下层与 overlay/remote
-//! 均不引用本层，排序需求经下层暴露的 SystemSet（如 `ResidencySet`）由本层声明。
+//! 渲染驱动层：bevy 调度侧的编排插件，横跨 [`crate::scene`]（读账本与变更发现）与
+//! [`crate::render`]（驱动资源）——ECS 世界 ↔ GPU 资源的翻译层；帧内调
+//! [`crate::overlay`] 的绘制段（`paint_overlay`）。下层与 overlay/remote 均不引用本层，
+//! 排序需求经下层暴露的 SystemSet（如 `ResidencySet`）由本层声明。
 //!
 //! 命名澄清：这里的"驱动"指驱动帧循环与上传链的编排代码，**不是 GPU 驱动**。
 //!
-//! | 子模块 | 职责 | 调度位置 |
-//! |---|---|---|
-//! | [`host`] | 宿主桥：插件 + 禁渲染补位 + 系统进调度（系统本体在子模块 `init`/`frame`） | 插件装配 |
-//! | [`upload`] | 上传编排（flush_uploads）：账本脏行盘点 → 转换 → 容量保证 → 合批提交 | Last（before draw_frame） |
+//! main 只做统筹（插件组装，见 `src/main.rs`），Vulkan 侧的全部编排住本层：
 //!
-//! 层内依赖：upload 的排序引用 [`host::draw_frame`]（"先上传后画"），host 不引用
-//! upload——依赖单向；全部模块只消费 [`crate::render`] 重出口的类型。
+//! | 时机 | 系统 | 系统本体 | 职责 |
+//! |---|---|---|---|
+//! | `Startup` | `init_vulkan` | [`lifecycle`] | 串链创建全部 Vulkan 资源（**全有或全无**）；失败冒泡统一通道 → 优雅退出 |
+//! | `Last` | `flush_uploads`（[`upload`] 注册，先于本表下一行） | [`upload`] | 上传链：账本脏行盘点 → 合批 transfer 提交，先于帧循环 |
+//! | `Last` | `draw_frame.run_if(resource_exists::<Context>)` | [`render_loop`] | 帧循环：处理 resize → 等 fence → acquire → 组装 DrawList → 录制提交 → present |
+//! | `Last` | `teardown_vulkan.in_set(OnAppExitSystems)` | [`lifecycle`] | AppExit 写入后、窗口销毁前反序拆除 |
+//!
+//! 本层不持有 Vulkan 状态，只做接线（禁渲染补位见 build 内注释）与系统注册；创建链
+//! 细节在 [`crate::render`]，子模块只消费重出口类型。子模块按职责分：`lifecycle`
+//! 初始化与拆除、`render_loop` 帧循环编排、`drawlist` DrawList 组装、`pacing` 帧率同步、
+//! `resize`/`streaming`/`ring` 帧级辅助、`view`/`diagnostics` 视图与诊断、`upload` 上传编排。
+//!
+//! 失败处理（**非必要不 panic**）：[`lifecycle`]/[`render_loop`] 的系统签名 `Result<(), BevyError>`，
+//! `?` 冒泡给 `tier_handler` 按 Severity 分流——不影响运行的（如 OUT_OF_DATE/SUBOPTIMAL
+//! 重建后重试）warn 后继续；影响运行的优雅退出（资源反序拆除、窗口自关、退出码 1）。
+//! acquire 之后的失败为何必须退出见 [`render_loop`] 模块文档。
 
-pub mod host;
+use bevy::{
+    app::OnAppExitSystems,
+    image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
+    prelude::*,
+    winit::{UpdateMode, WinitSettings},
+};
+
+use crate::render::{
+    BloomSettings, ColorScopeReader, ColorScopeSettings, Context, CullDiagnostics, CullSettings,
+    ExposureSettings, FrameSyncSettings, FrameTrace, IblSettings, IndirectStats, LodDiagnostics,
+    LodSettings, OcclusionDiagnostics, OcclusionSettings, PerfLedger, RenderMode, ShadowSettings,
+    SkySettings, SmaaSettings,
+};
+use crate::scene::DrawListVerify;
+use ash_macros::system;
+
+mod diagnostics;
+/// 上传编排要复用"锚档资产"判定（BLAS 归属与 BLAS 地址表同源）：driver 内可见。
+pub(in crate::driver) mod drawlist;
+mod lifecycle;
+mod pacing;
+mod render_loop;
+mod resize;
+mod ring;
+mod streaming;
 pub mod upload;
+mod view;
 
-pub use host::AshHostPlugin;
+use lifecycle::{init_vulkan, teardown_vulkan};
+use pacing::{apply_frame_sync, fallback_wait};
+/// 帧循环系统经本层重导出：upload 的排序引用走 `crate::driver::draw_frame`
+///（"先上传后画"的编排契约以本层为锚点）。
+pub(crate) use render_loop::draw_frame;
+
 pub use upload::AshUploadPlugin;
+
+/// 驱动层插件：禁渲染补位（`CompressedImageFormatSupport` 自报）+ Vulkan 三系统进调度。
+///
+/// 禁渲染名单本身是统筹决策，留在 main；凡"禁了渲染之后必须有人补位"的运行期
+/// 职责都归本插件。
+pub struct AshDriverPlugin;
+
+impl Plugin for AshDriverPlugin {
+    fn build(&self, app: &mut App) {
+        // 禁渲染补位：压缩纹理支持自报 + ImageLoader 注册。两者原本由渲染插件的
+        // finish() 完成——禁渲染后无人做，贴图 load 会永远卡在 Loading。
+        // NONE 只表示不解压缩纹理格式（basis/ktx2），png/jpeg 照常；贴图解码不依赖 GPU。
+        app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
+            .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
+            // 各 GPU 特性的开关与诊断账面 + 帧样本账：纯 ECS 侧状态，overlay
+            // 缺席时 BRP 仍可用
+            .init_resource::<CullSettings>()
+            .init_resource::<CullDiagnostics>()
+            .init_resource::<IndirectStats>()
+            .init_resource::<OcclusionSettings>()
+            .init_resource::<OcclusionDiagnostics>()
+            .init_resource::<LodSettings>()
+            .init_resource::<LodDiagnostics>()
+            .init_resource::<ShadowSettings>()
+            // Bloom 开关与参数：BRP bloom_set 直达
+            .init_resource::<BloomSettings>()
+            // 自动曝光（独立显示段模块）：BRP exposure_set 直达
+            .init_resource::<ExposureSettings>()
+            // 颜色校验：默认关，egui「颜色」页与 BRP color_scope_set 写同一份
+            .init_resource::<ColorScopeSettings>()
+            .init_resource::<ColorScopeReader>()
+            // SMAA 开关：BRP smaa_set 直达
+            .init_resource::<SmaaSettings>()
+            // 程序化天空参数：天空面板与 BRP sky_set 写同一份
+            .init_resource::<SkySettings>()
+            // 环境光照设置（默认关）：BRP ibl_set 写
+            .init_resource::<IblSettings>()
+            .init_resource::<PerfLedger>()
+            // 管线逐段追踪：draw_frame 每帧覆盖写，overlay 管线总览只读；不参与控制
+            .init_resource::<FrameTrace>()
+            // DrawList 组装对照账面（BRP 开关对照模式）
+            .init_resource::<DrawListVerify>()
+            // 着色模式：初值 = env ASH_RENDER_MODE；overlay 缺席时帧循环与 BRP 照常读写
+            .insert_resource(RenderMode::from_env())
+            // 帧率同步设置：开关默认 true（首次运行自动同步）+ 刷新率读数
+            .init_resource::<FrameSyncSettings>()
+            // update 节流：MAILBOX 没有 vsync 背压，默认 Continuous 会空转烧 CPU；
+            // Reactive(1/60) 让空闲时 update 按主屏刷新率封顶，事件（拖拽/输入）仍即时驱动。
+            // 之后由 apply_frame_sync 每帧维护，这里只是显示器信息就绪前的初值。
+            .insert_resource(WinitSettings {
+                focused_mode: UpdateMode::reactive(fallback_wait()),
+                unfocused_mode: UpdateMode::reactive_low_power(fallback_wait()),
+            })
+            .add_systems(Startup, (announce, init_vulkan))
+            .add_systems(Update, apply_frame_sync)
+            // 守卫：初始化失败时资源不插入（全有或全无），缺 Context 直接跳过，
+            // 等 AppExit 走退出链——否则 Res<Context> 缺席会让帧循环每帧报错
+            .add_systems(
+                Last,
+                draw_frame
+                    .run_if(resource_exists::<Context>)
+                    .before(OnAppExitSystems),
+            )
+            // 退出拆除：OnAppExitSystems 在 AppExit 写入之后、despawn_windows 销毁窗口
+            // 之前跑——Vulkan 对象（surface）必须死在 hwnd 之前。
+            .add_systems(
+                Last,
+                teardown_vulkan
+                    .in_set(OnAppExitSystems)
+                    .run_if(|messages: Res<Messages<AppExit>>| !messages.is_empty()),
+            );
+    }
+}
+
+#[system]
+fn announce() {
+    info!("宿主壳启动：渲染族 8 插件已禁用，无 RenderApp / 无 wgpu 初始化");
+}

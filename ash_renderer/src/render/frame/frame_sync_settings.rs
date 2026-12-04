@@ -1,4 +1,4 @@
-//! 帧率同步设置：开关 + 主屏刷新率读数。`AshHostPlugin` 插入；driver 的
+//! 帧率同步设置：开关 + 主屏刷新率读数。`AshDriverPlugin` 插入；driver 的
 //! `apply_frame_sync` 每帧回填刷新率并按开关改写 winit update mode；overlay 监控页与
 //! BRP `frame_sync`/`monitor_stats` 读写本资源。
 

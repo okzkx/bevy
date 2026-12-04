@@ -2,15 +2,15 @@
 //!
 //! main 只做统筹：决定装哪些插件、禁哪些插件，然后交出调度——**不执行任何
 //! Vulkan 调用**。Vulkan 侧的编排（init / draw_frame / teardown）住在
-//! [`ash_renderer::driver::host`]；ECS 侧场景机制在 [`ash_renderer::scene`]。
+//! [`ash_renderer::driver`]；ECS 侧场景机制在 [`ash_renderer::scene`]。
 //!
 //! 禁用名单 = 渲染族 8 件 + 连带的 `UiPlugin`/`PbrPlugin`。帧循环跑在 bevy runner
-//! 里：winit `about_to_wait` 驱动 `app.update()`。失败处理见 host 模块文档与
+//! 里：winit `about_to_wait` 驱动 `app.update()`。失败处理见 driver 模块文档与
 //! 《错误处理体系：两Tier思想与优雅退出》篇。
 
 use ash_renderer::{
     common::error::{fatal_gate, tier_handler},
-    driver::{AshHostPlugin, AshUploadPlugin},
+    driver::{AshDriverPlugin, AshUploadPlugin},
     overlay::OverlayPlugin,
     remote::AshRemotePlugin,
     scene::{
@@ -104,7 +104,7 @@ fn main() -> AppExit {
         .add_plugins(OverlayPlugin)
         // 上传编排：Last 里盘点账本脏行 → 网格/贴图去重转换 → 合批提交，先于帧循环
         .add_plugins(AshUploadPlugin)
-        // 宿主桥：禁渲染补位 + init/draw_frame/teardown 三系统进调度
-        .add_plugins(AshHostPlugin)
+        // 驱动层：禁渲染补位 + init/draw_frame/teardown 三系统进调度
+        .add_plugins(AshDriverPlugin)
         .run()
 }

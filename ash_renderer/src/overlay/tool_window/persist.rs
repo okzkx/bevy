@@ -44,13 +44,7 @@ pub(super) fn load() -> Option<SavedUiState> {
 }
 
 /// 写回 UI 状态：temp + rename，失败只 warn，不打断渲染。
-pub(super) fn save(
-    page: &str,
-    group_open: &[bool],
-    visible: bool,
-    pos: [f32; 2],
-    size: [f32; 2],
-) {
+pub(super) fn save(page: &str, group_open: &[bool], visible: bool, pos: [f32; 2], size: [f32; 2]) {
     let value = serde_json::json!({
         "version": 1,
         "page": page,

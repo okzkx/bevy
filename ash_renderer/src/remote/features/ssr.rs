@@ -18,7 +18,9 @@ use ash_macros::system;
 use crate::remote::common::params::{
     internal_err, invalid_params, parse_params_or_default, res, res_mut,
 };
-use crate::render::{readback_image_region, Context, PerfLedger, ReflectionSettings, ReflectionTargets};
+use crate::render::{
+    readback_image_region, Context, PerfLedger, ReflectionSettings, ReflectionTargets,
+};
 
 /// 抽样步长（纹素）：每行取 `1 / READBACK_STRIDE` 行、行内每 4 个取 1 个。
 ///
@@ -126,7 +128,9 @@ pub(crate) fn ssr_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
     if let Some(v) = p.scale
         && !(1..=4).contains(&v)
     {
-        return Err(invalid_params("scale 需在 [1, 4] 内（1 = 全分辨率，2 = 半分辨率）"));
+        return Err(invalid_params(
+            "scale 需在 [1, 4] 内（1 = 全分辨率，2 = 半分辨率）",
+        ));
     }
     if let Some(v) = p.enabled {
         settings.enabled = v;

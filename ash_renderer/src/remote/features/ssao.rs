@@ -17,9 +17,7 @@ use ash_macros::system;
 use crate::remote::common::params::{
     internal_err, invalid_params, parse_params, parse_params_or_default, res, res_mut,
 };
-use crate::render::{
-    readback_image_region, Context, PerfLedger, SsaoSettings, SsaoTargets,
-};
+use crate::render::{readback_image_region, Context, PerfLedger, SsaoSettings, SsaoTargets};
 
 /// 抽样步长（纹素）：每行取 `1 / READBACK_STRIDE` 行、行内每 4 个取 1 个。
 ///
@@ -207,7 +205,11 @@ pub(crate) fn ssao_stats(In(params): In<Option<Value>>, world: &mut World) -> Br
         .map_err(internal_err("SSAO 全分辨率 AO 回读失败"))?
     };
     let (sum, dark, count, min_ao, max_ao) = ao_histogram(&bytes, rw);
-    let mean_ao = if count == 0 { None } else { Some(sum / count as f64) };
+    let mean_ao = if count == 0 {
+        None
+    } else {
+        Some(sum / count as f64)
+    };
     let dark_ratio = if count == 0 {
         None
     } else {
@@ -405,8 +407,14 @@ mod tests {
         assert_eq!(stats_region(None, extent), (0, 0, 100, 50));
         assert_eq!(stats_region(Some([10, 5, 20, 10]), extent), (10, 5, 20, 10));
         // 起点越界 + 尺寸越界：裁到画面内。
-        assert_eq!(stats_region(Some([90, 45, 20, 10]), extent), (90, 45, 10, 5));
+        assert_eq!(
+            stats_region(Some([90, 45, 20, 10]), extent),
+            (90, 45, 10, 5)
+        );
         // 起点完全在画面外：裁空。
-        assert_eq!(stats_region(Some([200, 100, 10, 10]), extent), (100, 50, 0, 0));
+        assert_eq!(
+            stats_region(Some([200, 100, 10, 10]), extent),
+            (100, 50, 0, 0)
+        );
     }
 }

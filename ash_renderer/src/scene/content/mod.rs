@@ -22,26 +22,26 @@ impl Plugin for SceneEntryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<camera::SceneAutoFrame>()
             .add_systems(
-            Startup,
-            (
-                world_asset::load_scene,
-                camera::spawn_camera,
-                lights::spawn_lights,
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                world_asset::report_scene_arrival,
-                camera::auto_frame_scene,
-                camera::report_camera_setup.run_if(run_once),
-                lights::report_lights_setup.run_if(run_once),
-            ),
-        )
-        .add_systems(
-            PostUpdate,
-            collect_report::report_scene_collected.after(update_ledger),
-        );
+                Startup,
+                (
+                    world_asset::load_scene,
+                    camera::spawn_camera,
+                    lights::spawn_lights,
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    world_asset::report_scene_arrival,
+                    camera::auto_frame_scene,
+                    camera::report_camera_setup.run_if(run_once),
+                    lights::report_lights_setup.run_if(run_once),
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                collect_report::report_scene_collected.after(update_ledger),
+            );
     }
 }
 

@@ -209,8 +209,7 @@ impl SsaoTargets {
             self.full_views.push(full_view);
         }
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut writer =
-                DescriptorWriter::new(&SSAO_STORAGE_SET_DESC, self.storage_sets[slot]);
+            let mut writer = DescriptorWriter::new(&SSAO_STORAGE_SET_DESC, self.storage_sets[slot]);
             writer
                 .image(0, self.half_views[slot], vk::ImageLayout::GENERAL)
                 .image(1, self.full_views[slot], vk::ImageLayout::GENERAL);
@@ -365,11 +364,7 @@ impl SsaoTargets {
     }
 
     fn drop_targets(&mut self) {
-        for view in self
-            .half_views
-            .drain(..)
-            .chain(self.full_views.drain(..))
-        {
+        for view in self.half_views.drain(..).chain(self.full_views.drain(..)) {
             unsafe { self.device.destroy_image_view(view, None) };
         }
         self.half.clear();
