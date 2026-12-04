@@ -4,7 +4,7 @@
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::device::memory::BufferHandle;
+use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::GBufferTargets;
 

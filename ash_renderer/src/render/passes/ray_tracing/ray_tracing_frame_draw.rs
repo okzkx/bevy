@@ -2,7 +2,7 @@ use ash::{vk, Device};
 
 use crate::common::bytes::put_u32s;
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::barrier::ImageBarrier;
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::ray_tracing::{BlasRegistry, TlasFrame};
 

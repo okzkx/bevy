@@ -6,11 +6,10 @@ use ash::{vk, Device};
 use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::{BufferRole, GpuBuffer, MemoryContract};
+use crate::render::core::device::buffer::{BufferRole, GpuBuffer, MemoryContract};
 
-use super::types::{Ticket, UploadBatch};
-
-mod image;
+use super::batch::{Ticket, UploadBatch};
+use super::image;
 
 /// staging buffer、命令缓冲及该槽最后一次提交的票据。
 struct RingSlot {
@@ -24,17 +23,17 @@ struct RingSlot {
 /// 持有 transfer 和 graphics 队列、命令池、staging 槽及完成信号量。
 #[derive(bevy::prelude::Resource)]
 pub struct Uploader {
-    device: Device,
+    pub(super) device: Device,
     queue_family: u32,
     queue: vk::Queue,
     command_pool: vk::CommandPool,
     /// mip blit 在 graphics 队列录制；续批等待 transfer 票据，完成后发最终票据。
-    graphics_queue: vk::Queue,
+    pub(super) graphics_queue: vk::Queue,
     blit_pool: vk::CommandPool,
     slots: Vec<RingSlot>,
     cursor: usize,
     /// 保存已完成票据的时间线信号量。
-    ticket_semaphore: vk::Semaphore,
+    pub(super) ticket_semaphore: vk::Semaphore,
     /// 下一个要 signal 的票据；0 保留给空批次。
     next_ticket: Ticket,
     /// 最近一次 mip 续批在 graphics 队列发布的票据（0 = 没有）。后续 transfer 提交
@@ -416,7 +415,7 @@ impl Uploader {
 }
 
 /// 按首次出现顺序去重（本批的源 buffer、目标图像）。
-fn distinct<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+pub(super) fn distinct<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut seen = Vec::new();
     for item in items {
         if !seen.contains(&item) {

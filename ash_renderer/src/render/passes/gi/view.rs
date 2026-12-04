@@ -13,7 +13,7 @@ use ash::{vk, Device};
 
 use crate::common::bytes::put_u32s;
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::barrier::ImageBarrier;
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::graphics::{
     bind_graphics, color_attachment, full_rect, load_color_attachment, set_viewport_scissor,
     PipelineRef,

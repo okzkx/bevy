@@ -6,10 +6,7 @@
 
 use ash::Device;
 
-use super::buffer_handle::BufferHandle;
-use super::contract::MemoryContract;
-use super::gpu_buffer::GpuBuffer;
-use super::role::BufferRole;
+use super::super::allocation::{BufferHandle, BufferRole, GpuBuffer, MemoryContract};
 use crate::common::error::Result;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 

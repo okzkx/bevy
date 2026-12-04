@@ -7,10 +7,7 @@
 
 use ash::Device;
 
-use super::buffer_handle::BufferHandle;
-use super::contract::MemoryContract;
-use super::gpu_buffer::GpuBuffer;
-use super::role::BufferRole;
+use super::super::allocation::{BufferHandle, BufferRole, GpuBuffer, MemoryContract};
 use crate::common::error::Result;
 
 /// 帧奇偶两份 buffer（乒乓）。

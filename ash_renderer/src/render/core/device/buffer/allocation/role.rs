@@ -16,18 +16,22 @@ pub struct RoleSpec {
 /// buffer 用途角色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferRole {
+    // ── 顶点/索引池：图形阶段的几何数据池 ──
     /// 顶点/索引大池：transfer 写入，图形阶段读。
     DevicePool,
+    // ── 传输中转：staging 写入与回读出口 ──
     /// 上传暂存：宿主写，transfer 读。
     Staging,
     /// 回读：transfer 写，宿主读。
     Readback,
+    // ── 宿主可见：逐帧直写/直读，不经设备存储 ──
     /// 每帧 UBO（frame 描述符集的载体）：宿主每帧写，着色器读；每帧槽一个 buffer。
     FrameUniform,
     /// 宿主可见的 storage：帧槽环、探针参数表这类宿主直写/直读、GPU 按索引读写的数据。
     Storage,
     /// UI 顶点/索引：每帧整份重写，宿主直写不经 staging；容量固定，超容由调用方丢弃。
     DynamicDraw,
+    // ── 设备 storage：显存常驻、间接绘制与计数，宿主不逐帧直写 ──
     /// 显存里的常驻参数表（对象表、可见标记等）：只经上传批次改写，从不覆盖仍在被
     /// 在飞 draw 读的记录（更新走"新槽 + 旧槽停尸房"，见 instance_table）。
     DeviceStorage,
@@ -36,6 +40,7 @@ pub enum BufferRole {
     /// shadow 命令压缩计数：compute 每帧原子累加，`cmd_draw_indexed_indirect_count` 当
     /// count buffer 读，另作每帧拷贝到回读镜像的源；容量固定 8×u32。
     ShadowCounts,
+    // ── 加速结构：光线求交池、AS 构建期 scratch 与实例 ──
     /// 光线求交变体网格池：在 [`Self::DevicePool`] 基础上加 storage 读（命中重建）与 AS 构建输入
     /// 位（VUID-03673）+ BDA。只在 光线求交开启时创建（`SHADER_DEVICE_ADDRESS` 在 BDA 未启用时非法）。
     RayTracingPool,

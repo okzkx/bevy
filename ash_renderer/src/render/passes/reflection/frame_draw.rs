@@ -12,7 +12,7 @@
 use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::barrier::ImageBarrier;
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::fullscreen::{record_fullscreen_sampled, FullscreenPass};
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::reflection::ssr_pass::SsrFrameDraw;

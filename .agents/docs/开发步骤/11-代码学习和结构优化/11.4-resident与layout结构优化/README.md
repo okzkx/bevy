@@ -7,6 +7,12 @@
 
 **状态：⬜ 已立案（2026-12-04 用户增补；同日重新计划）**——11.2、11.3 已收官，本段未施工，判定线尚未开始，下表任务全为待办。
 
+> **2026-12-04 追加：先做 device 范围执行。** 用户指令「执行 plan-execute 做 11.4 优化，范围限定在 `@device`」，故先按《[施工计划：device 结构重构](施工计划：device结构重构.md)》（2026-12-04 立案）把 `core/device/` 按低层设备服务重新归位；下表 resident/layout 任务（11.4.2～11.4.7）全部顺延到 device 范围收尾之后，本表暂不改动。device 计划独立成文、与本计划解耦，两者共用本目录记录与判定线口径。
+>
+> 注：本段 11.4.2 里「`slot_allocator.rs`、`sampler.rs` → `core/device/`」的旧描述，在 device 重构把 `core/device/memory/` 改名 `core/device/buffer/` 之后，「不并进 `core/device/memory/`」一句已过时（应读作不并进 `buffer/` 归类）；施工时以现役目录为准。
+>
+> **device 范围 ✅ 收官（2026-12-04，分支 `goal/11.4`）**——D1～D4 完成、判定线 1～6 全过、7 按设计未测（无行为变化）。新目录：`device/{barrier, context/{mod,init,debug}, buffer/{allocation,form}, transfer/{batch,block,image,uploader}}`。记录：[D1 transfer 拍平](11.4.D1-transfer拍平与块算术拆分.md) · [D2 memory 改名 buffer](11.4.D2-memory改名buffer与分组.md) · [D3 barrier 下沉](11.4.D3-barrier下沉修分层.md) · [D4 context 拆目录](11.4.D4-context拆目录.md) · [D5 判定线核销](11.4.D5-判定线核销与收尾.md)。下表 resident/layout 任务（11.4.2～11.4.7）仍待开工。
+
 ## 任务与施工记录
 
 | 任务 | 内容 | 记录 |

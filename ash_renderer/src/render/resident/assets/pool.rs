@@ -1,6 +1,6 @@
 //! 网格大池：顶点/索引两条 DEVICE_LOCAL 池 + bump 偏移分配 + 按资产身份去重的驻留缓存。
 //!
-//! 内存类型/usage/对齐规则取自 [`crate::render::core::device::memory`]（[`BufferRole::DevicePool`]
+//! 内存类型/usage/对齐规则取自 [`crate::render::core::device::buffer`]（[`BufferRole::DevicePool`]
 //! + [`align_up`]），本模块只做三件事：
 //!
 //! 1. **bump 分配**：`used` 游标单调推进。顶点区间按 [`VERTEX_STRIDE`]（32B）对齐，让每个
@@ -29,7 +29,7 @@ use bevy::mesh::Mesh;
 
 use crate::common::error::{Result, VulkanError};
 
-use crate::render::core::device::memory::{
+use crate::render::core::device::buffer::{
     align_up, BufferHandle, BufferRole, GpuBuffer, MemoryContract,
 };
 use crate::render::core::device::transfer::{CopyRegion, UploadBatch, Uploader};

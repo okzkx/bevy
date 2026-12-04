@@ -12,8 +12,8 @@ use std::slice;
 use ash::{vk, Device};
 use bevy::log::info;
 
-use super::buffer_handle::BufferHandle;
 use super::contract::{align_up, MemoryContract};
+use super::handle::BufferHandle;
 use super::role::BufferRole;
 use crate::common::error::{Result, VulkanError};
 

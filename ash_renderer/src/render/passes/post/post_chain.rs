@@ -5,7 +5,7 @@ use std::slice;
 use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::barrier::ImageBarrier;
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::graphics::{
     bind_graphics, color_attachment, full_rect, set_viewport_scissor, PipelineRef,
 };

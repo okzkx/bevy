@@ -1,8 +1,8 @@
 //! 宿主回读能力：`GpuBuffer` 与 `ResidentBuffer` 的 `read` 统一成一个 trait，供 BRP 读数族
 //! 复用同一套「分配 + 读 + 报错」标准件。
 
-use super::gpu_buffer::GpuBuffer;
-use super::resident_buffer::ResidentBuffer;
+use super::allocation::GpuBuffer;
+use super::form::ResidentBuffer;
 use crate::common::error::Result;
 
 /// 宿主可回读一段字节的能力。
