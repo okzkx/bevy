@@ -15,7 +15,7 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::{
+use crate::render::core::device::buffer::{
     BufferHandle, BufferRole, FrameRings, GpuBuffer, MemoryContract,
 };
 use crate::render::MAX_FRAMES_IN_FLIGHT;

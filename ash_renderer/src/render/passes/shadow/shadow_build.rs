@@ -9,7 +9,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::BufferHandle;
+use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};

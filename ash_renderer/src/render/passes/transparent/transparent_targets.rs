@@ -9,7 +9,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::storage_sets;
-use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
+use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::Context;
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;

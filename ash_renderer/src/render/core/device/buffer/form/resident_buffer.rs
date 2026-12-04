@@ -2,10 +2,8 @@
 
 use ash::Device;
 
-use super::contract::MemoryContract;
-use super::gpu_buffer::GpuBuffer;
+use super::super::allocation::{BufferRole, GpuBuffer, MemoryContract};
 use super::resident_usage::ResidentUsage;
-use super::role::BufferRole;
 use crate::common::error::Result;
 
 /// 单份常驻表：一个 `GpuBuffer` 加一个访问形态标签。

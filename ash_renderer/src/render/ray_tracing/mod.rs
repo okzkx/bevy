@@ -17,7 +17,7 @@ use bevy::mesh::Mesh;
 use crate::common::error::Result;
 
 use crate::render::core::device::context::Context;
-use crate::render::core::device::memory::BufferHandle;
+use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::ray_tracing::RayTracingSupport;
 use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::resident::assets::pool::MeshSlot;

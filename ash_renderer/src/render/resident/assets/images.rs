@@ -21,7 +21,7 @@ use bevy::log::info;
 
 use super::image_spec::ImageSpec;
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::MemoryContract;
+use crate::render::core::device::buffer::MemoryContract;
 use crate::render::core::device::transfer::{is_block_compressed, Ticket, Uploader};
 use crate::render::resident::tables::bindless_texture_table::{BindlessTextureTable, SlotBinding};
 

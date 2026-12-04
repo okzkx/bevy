@@ -29,7 +29,7 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::MemoryContract;
+use crate::render::core::device::buffer::MemoryContract;
 use crate::render::core::device::transfer::{StagingImageCopy, UploadBatch, Uploader};
 use crate::render::resident::assets::image_spec::ImageSpec;
 use crate::render::resident::assets::images::GpuImage;

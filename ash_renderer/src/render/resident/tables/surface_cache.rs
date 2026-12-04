@@ -27,7 +27,7 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::{
+use crate::render::core::device::buffer::{
     BufferHandle, BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
 };
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};

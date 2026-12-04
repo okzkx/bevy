@@ -7,8 +7,8 @@ use ash::{vk, Device};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::record::barrier::{ImageBarrier, MemoryBarrierDesc};
 
+use super::buffer::BufferHandle;
 use super::context::Context;
-use super::memory::BufferHandle;
 
 /// 把一段 buffer 拷进一次性 staging 并回读到 `out`（拷 `out.len()` 字节）。
 ///

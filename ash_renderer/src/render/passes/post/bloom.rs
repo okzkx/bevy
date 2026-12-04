@@ -15,7 +15,7 @@ use bevy::log::info;
 
 use crate::common::bytes::put_f32;
 use crate::common::error::Result;
-use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
+use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};
 
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;

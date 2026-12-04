@@ -4,7 +4,7 @@
 use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::BufferHandle;
+use crate::render::core::device::buffer::BufferHandle;
 
 use super::descriptor_writer::DescriptorWriter;
 use super::set_layout::SetLayoutDesc;

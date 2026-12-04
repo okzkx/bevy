@@ -4,7 +4,7 @@ use bevy::log::info;
 use crate::common::error::Result;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
-use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
+use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::target::color::ColorTarget;
 use crate::render::resident::assets::pool::MeshPool;
 use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};

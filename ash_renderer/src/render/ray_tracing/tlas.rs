@@ -8,7 +8,7 @@ use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::context::Context;
-use crate::render::core::device::memory::{align_up, BufferRole, GpuBuffer};
+use crate::render::core::device::buffer::{align_up, BufferRole, GpuBuffer};
 use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 

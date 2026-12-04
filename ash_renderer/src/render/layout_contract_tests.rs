@@ -353,7 +353,7 @@ fn pool_sizes_and_flags_derive_from_declarations() {
 fn writer_validates_writes_against_declaration() {
     use crate::common::error::VulkanError;
     use crate::render::core::binding::descriptor_writer::DescriptorWriter;
-    use crate::render::core::device::memory::BufferHandle;
+    use crate::render::core::device::buffer::BufferHandle;
 
     let buf = |raw: u64| BufferHandle::new(vk::Buffer::from_raw(raw));
 

@@ -6,7 +6,7 @@ use ash::{vk, Device};
 use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::{BufferRole, GpuBuffer, MemoryContract};
+use crate::render::core::device::buffer::{BufferRole, GpuBuffer, MemoryContract};
 
 use super::batch::{Ticket, UploadBatch};
 use super::image;

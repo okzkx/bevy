@@ -18,7 +18,7 @@ use raw_window_handle::RawWindowHandle;
 
 use crate::common::error::{Result, VulkanError};
 
-use super::memory::{BufferHandle, MemoryContract};
+use super::buffer::{BufferHandle, MemoryContract};
 use super::ray_tracing::{RayTracingCaps, RayTracingSupport};
 
 const VALIDATION_LAYER: &std::ffi::CStr = c"VK_LAYER_KHRONOS_validation";

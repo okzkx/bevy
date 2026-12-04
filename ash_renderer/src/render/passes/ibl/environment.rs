@@ -26,7 +26,7 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::{BufferHandle, BufferRole, GpuBuffer};
+use crate::render::core::device::buffer::{BufferHandle, BufferRole, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
