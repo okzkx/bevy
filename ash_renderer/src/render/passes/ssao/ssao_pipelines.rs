@@ -7,8 +7,8 @@ use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
-use crate::render::passes::ambient::ssao_targets::SSAO_STORAGE_SET_DESC;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::passes::ssao::ssao_targets::SSAO_STORAGE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;
 

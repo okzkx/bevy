@@ -3,16 +3,29 @@
 //! 关档（[`SsaoSettings::enabled`] 为 `false`）时不录 SSAO 段，合成 pass 绑 1×1 白
 //! dummy，AO 乘 1.0 逐字节恒等；管线与集序始终不变。
 //!
+//! 两条 compute 管线（[`SSAO_PIPELINE`] / [`SSAO_UPSAMPLE_PIPELINE`]）都按
+//! 「帧 UBO → G-buffer 采样集 → AO storage 集」的固定集序建布局，各带一段 push
+//!（参数面，见 shader 里的 `PushSsao` / `PushUpsample`）；合成 pass 另用
+//! `SSAO_SAMPLE_SET_DESC` 读全分辨率 AO，所以 AO 图必须既能 storage 写也能 sampled
+//! 读（见 `ssao_targets`）。
+//!
 //! | 文件 | 内容 |
 //! |---|---|
 //! | `mod.rs` | 设置与模块出口 |
-//! | `ssao_pass.rs` | 两条 compute 管线与录制束 |
+//! | `ssao_pipelines.rs` | 两条 compute 管线 |
+//! | `ssao_frame_draw.rs` | 一帧的 SSAO 录制束 |
 //! | `ssao_targets.rs` | 半/全分辨率 AO 图、关档 dummy、描述符集 |
 
 use bevy::prelude::Resource;
 
-pub mod ssao_pass;
+mod ssao_frame_draw;
+mod ssao_pipelines;
 pub mod ssao_targets;
+
+pub use self::ssao_frame_draw::SsaoFrameDraw;
+pub use self::ssao_pipelines::SsaoPipelines;
+
+pub(crate) use self::ssao_pipelines::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};
 
 /// SSAO 设置（BRP `ssao_set` 与 overlay 面板共用同一份）。
 #[derive(Resource)]

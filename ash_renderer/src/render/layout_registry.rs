@@ -6,8 +6,6 @@
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;
-use crate::render::passes::ambient::ssao_pass::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};
-use crate::render::passes::ambient::ssao_targets::{SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC};
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::screen_gather::{SCGI_SAMPLE_SET_DESC, SCGI_TARGET_SET_DESC};
@@ -17,6 +15,8 @@ use crate::render::passes::gi::{
     PATCH_MARKER_PIPELINE, PATCH_VIEW_PIPELINE, SCREEN_GATHER_PIPELINE, SCROLLING_PIPELINE,
     SPATIAL_FILTER_PIPELINE, TEMPORAL_FILTER_PIPELINE, UPSAMPLE_PIPELINE, VOXEL_WIRE_PIPELINE,
 };
+use crate::render::passes::ssao::ssao_targets::{SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC};
+use crate::render::passes::ssao::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};
 
 use crate::render::passes::ibl::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC,
