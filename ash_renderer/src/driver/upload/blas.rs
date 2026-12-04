@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 
-use crate::{common::syntax::ResultTierExt, driver::drawlist::blas_asset_id};
+use crate::{common::error_syntax::ResultTierExt, driver::drawlist::blas_asset_id};
 
 use super::UploadData;
 

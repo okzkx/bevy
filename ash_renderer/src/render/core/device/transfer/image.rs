@@ -7,7 +7,7 @@ use ash::{vk, Device};
 use crate::common::error::Result;
 
 use super::batch::{StagingImageCopy, Ticket, UploadBatch};
-use super::block::{is_block_compressed, level_bytes};
+use super::block_compression::{is_block_compressed, level_bytes};
 use super::uploader::{distinct, Uploader};
 
 pub(super) fn record_image_uploads(

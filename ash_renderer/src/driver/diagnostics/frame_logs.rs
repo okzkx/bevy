@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use crate::common::syntax::OnceLog;
+use crate::common::error_syntax::OnceLog;
 
 /// 帧循环日志状态（跨帧 `Local`）：缺资源/相机告警去重 + 一次性里程碑日志。
 #[derive(Default)]

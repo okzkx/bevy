@@ -7,7 +7,7 @@ use crate::render::{
     ConvertedMesh, ImageSpec,
 };
 
-use super::scan::RowScan;
+use super::row_scan::RowScan;
 use super::{UploadData, UploadState};
 
 /// 待上传贴图条目：(身份, 句柄, 规格, 是否换条目重传, 块压缩直通产物)。

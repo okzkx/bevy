@@ -15,7 +15,7 @@ use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
-use crate::render::passes::reflection::targets::REFLECTION_SAMPLE_SET_DESC;
+use crate::render::passes::reflection::reflection_targets::REFLECTION_SAMPLE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;
 

@@ -14,7 +14,7 @@ use raw_window_handle::RawWindowHandle;
 use crate::common::error::{Result, VulkanError};
 
 use super::super::buffer::MemoryContract;
-use super::super::ray_tracing::{RayTracingCaps, RayTracingSupport};
+use super::super::ray_tracing_support::{RayTracingCaps, RayTracingSupport};
 use super::debug::{debug_callback, VALIDATION_FEATURES_EXT, VALIDATION_LAYER};
 use super::Context;
 

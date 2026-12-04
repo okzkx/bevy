@@ -2,13 +2,13 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::{Quat, Vec3};
 use bevy::prelude::*;
 
-use crate::common::syntax::{OnceLog, ResultTierExt};
+use crate::common::error_syntax::{OnceLog, ResultTierExt};
 use crate::render::{
     HizPyramid, InstanceTable, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback,
     OcclusionPass, OcclusionSettings, MARK_SIZE,
 };
 
-use crate::driver::render_loop::input::PassFrame;
+use crate::driver::render_loop::frame_input::PassFrame;
 use crate::driver::ring::{count_marked, fill_u32, read_ring};
 
 /// Hi-Z 遮挡：测试管线 + 金字塔（归约链录制句柄 + warmup 走账）+ 开关 + 诊断账面。

@@ -20,7 +20,7 @@ use bevy::ecs::error::BevyError;
 use bevy::log::info;
 
 use crate::common::error::Result;
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::render::core::device::transfer::Uploader;
 use crate::render::core::target::depth::DepthTarget;
 use crate::render::{Context, Ticket, MAX_FRAMES_IN_FLIGHT};

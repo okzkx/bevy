@@ -24,7 +24,7 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::shader_abi;
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
-use crate::render::core::device::readback::OneShotReadback;
+use crate::render::core::device::one_shot_readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};

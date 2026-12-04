@@ -9,19 +9,19 @@
 //! 与框架的接口：framework pass 每帧调 [`ToolWindowParams::tick_snapshot`]
 //!（节拍底座）、以 [`ToolWindowParams::changed`] 计入面板触发集、在 begin/end
 //! pass 之间调 [`ToolWindowParams::show`]；资源由 [`insert_tool_window_resources`]
-//! 在 Startup 落地。UI 状态（页/分组/可见/位置/尺寸）由 [`persist`] 落
+//! 在 Startup 落地。UI 状态（页/分组/可见/位置/尺寸）由 [`saved_ui_state`] 落
 //! `.temp/tool_window_ui.json`，渲染设置不持久化。
 
-pub(super) mod color;
+pub(super) mod color_scope;
 pub(super) mod culling;
 pub(super) mod entity_tree;
 pub(super) mod frame_stats;
 pub(super) mod gi;
 pub(super) mod monitor;
-pub(super) mod persist;
 pub(super) mod pipeline;
 pub(super) mod post;
 pub(super) mod ray_tracing;
+pub(super) mod saved_ui_state;
 pub(super) mod shading;
 pub(super) mod shadow;
 pub(super) mod sky;
@@ -38,7 +38,7 @@ use crate::render::{
     RenderMode, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings,
 };
 use crate::scene::{TransformEditQueue, WorkloadSettings};
-use color::{ColorPage, ColorPageState};
+use color_scope::{ColorPage, ColorPageState};
 use culling::CullingPage;
 use entity_tree::{
     EntityTreePage, EntityTreeState, SelectedDetails, SelectedEntity, TexturePreviewHandles,
@@ -190,7 +190,7 @@ impl ToolWindowState {
     /// 启动时读回上次的 UI 状态；文件缺失/损坏就用默认值。
     fn loaded() -> Self {
         let mut state = Self::default();
-        if let Some(saved) = persist::load() {
+        if let Some(saved) = saved_ui_state::load() {
             state.page = saved.page;
             for (slot, open) in state.group_open.iter_mut().zip(saved.group_open) {
                 *slot = open;
@@ -225,7 +225,7 @@ impl ToolWindowState {
     }
 
     fn save_now(&mut self) {
-        persist::save(
+        saved_ui_state::save(
             self.page.persist_key(),
             &self.group_open,
             self.visible,

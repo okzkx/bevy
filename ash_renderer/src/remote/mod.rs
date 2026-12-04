@@ -25,7 +25,7 @@
 //! | [`features::gi`] | 表面缓存：开关/视图/规格/估计参数（`gi_set`）、池水位与计数与 `gi_ms`（`gi_stats`）、视图 PPM 取证（`gi_dump`）、cell↔patch 对账（`gi_census`）、单 patch 辐照度对账（`gi_estimate_probe`） |
 //! | [`features::ssao`] | 屏幕空间环境光遮蔽：开关与参数（`ssao_set`），帧计时与 AO 均值/暗部占比（`ssao_stats`），AO 图原样导出（`ssao_dump`，取证用） |
 //! | [`features::ssr`] | 屏幕空间反射：开关与步进参数（`ssr_set`），帧计时与反射图命中率/权重均值（`ssr_stats`） |
-//! | [`features::draw`] | indirect 闭环读数与组装对照开关 |
+//! | [`features::draw_stats`] | indirect 闭环读数与组装对照开关 |
 //! | [`features::residency`] | 驻留管理器读数与设置 |
 //! | [`features::gap`] | GPU 缺口请求读数与模式 |
 //! | [`census::ring_census`](mod@census::ring_census) | 环与常驻表 GPU 内容 vs 宿主期望字节对账 |
@@ -84,7 +84,7 @@ use self::{
         },
         color_scope::{color_scope_get, color_scope_set},
         cull::{cull_set_enabled, cull_stats, hiz_census, occlusion_probe, occlusion_set_enabled},
-        draw::{draw_stats, drawlist_verify_set},
+        draw_stats::{draw_stats, drawlist_verify_set},
         gap::{gap_census, gap_set, gap_stats},
         gi::{gi_census, gi_dump, gi_estimate_probe, gi_set, gi_stats, scgi_low_probe, scgi_stats},
         ibl::{ibl_census, ibl_set, ibl_stats},

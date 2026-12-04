@@ -23,7 +23,7 @@
 //!
 //! 各层职责：
 //! - [`common`]：工具层（横切、零业务依赖）——GPU 记录字节打包（[`common::bytes`]）、
-//!   类型化错误与统一错误通道（[`common::error`]）、错误处理语法糖（[`common::syntax`]）；
+//!   类型化错误与统一错误通道（[`common::error`]）、错误处理语法糖（[`common::error_syntax`]）；
 //! - [`render`]：Vulkan 资源与录制——`core`（Vulkan 地基 + 管线标准件，含 device transfer）、
 //!   `resident`（常驻 GPU 数据：池/贴图/描述符表/实例表/光源表）、`passes`
 //!   （按功能：可见性链、G-buffer、阴影、光照、透明、后处理、UI）、`frame`（帧槽与

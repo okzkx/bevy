@@ -5,12 +5,12 @@
 use bevy::prelude::*;
 
 use crate::{
-    common::syntax::ResultTierExt,
+    common::error_syntax::ResultTierExt,
     render::{InstanceTable, GAP_MARK_SIZE},
     scene::GapSnapshot,
 };
 
-use crate::driver::render_loop::input::PassFrame;
+use crate::driver::render_loop::frame_input::PassFrame;
 use crate::driver::ring::read_ring;
 
 /// 缺口快照采样：帧起读缺口标记环（本帧槽 = 两帧前 compute 输出）。坑：驻留管理器

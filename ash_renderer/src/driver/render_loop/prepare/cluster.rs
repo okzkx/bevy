@@ -7,7 +7,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use ash::vk;
 
 use crate::{
-    common::syntax::ResultTierExt,
+    common::error_syntax::ResultTierExt,
     render::{pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, LightClusterTable},
 };
 

@@ -22,15 +22,15 @@ use bevy::{
     window::{PrimaryWindow, Window},
 };
 
-use super::input::{EguiInput, InputBridge};
+use super::egui_input::{EguiInput, InputBridge};
 use super::paint::AtlasMirror;
-use crate::common::syntax::{unwrap_or_return, OnceLog};
+use crate::common::error_syntax::{unwrap_or_return, OnceLog};
 use crate::overlay::tool_window::entity_tree::{
     add_tree_dirty_observers, collect_selected_details, maintain_entity_tree,
 };
 use crate::overlay::tool_window::{insert_tool_window_resources, ToolWindowParams};
+use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
-use crate::overlay::widgets::load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::render::{AtlasGpu, EguiPassTiming};
 use crate::scene::{apply_transform_edits, PointerCapture, PointerCaptureSet, TransformEditQueue};
 

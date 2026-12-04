@@ -43,12 +43,12 @@ use crate::render::passes::post::smaa::{
 use crate::render::passes::ray_tracing::{
     RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
 };
-use crate::render::passes::reflection::composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
-use crate::render::passes::reflection::copy_pipeline::REFLECTION_COPY_PIPELINE;
-use crate::render::passes::reflection::ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
-use crate::render::passes::reflection::targets::{
+use crate::render::passes::reflection::reflection_composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
+use crate::render::passes::reflection::reflection_copy_pipeline::REFLECTION_COPY_PIPELINE;
+use crate::render::passes::reflection::reflection_targets::{
     MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC,
 };
+use crate::render::passes::reflection::ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
 use crate::render::passes::shadow::shadow_build::SHADOW_BUILD_PIPELINE;
 use crate::render::passes::shadow::shadow_map::{
     SHADOW_SET_DESC, SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE,

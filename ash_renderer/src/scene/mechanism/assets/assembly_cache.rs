@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::{asset::AssetId, pbr::StandardMaterial, prelude::*};
 
-use super::ledger::InstanceRow;
+use super::instance_ledger::InstanceRow;
 
 /// 可绘行的组装产物：(实例槽, 材质身份, alpha<1)。
 type Drawable = (u32, AssetId<StandardMaterial>, bool);

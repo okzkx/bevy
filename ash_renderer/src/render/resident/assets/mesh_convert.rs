@@ -1,5 +1,5 @@
 //! 网格转换：`bevy::mesh::Mesh` → 交错 36B 顶点 + U32 索引。纯 CPU 字节整形，不调 Vulkan；
-//! 产出由 [`super::pool`] 与 `core::device::transfer` 上传。
+//! 产出由 [`super::mesh_pool`] 与 `core::device::transfer` 上传。
 //!
 //! 顶点布局（本模块是唯一生产点，与图形管线的 vertex-input 状态是同一份约定）：
 //!

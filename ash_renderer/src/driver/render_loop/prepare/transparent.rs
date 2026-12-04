@@ -5,7 +5,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    common::syntax::ResultTierExt,
+    common::error_syntax::ResultTierExt,
     render::{TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets},
 };
 

@@ -1,6 +1,6 @@
 use bevy::{ecs::error::BevyError, prelude::*};
 
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 
 use super::UploadData;
 

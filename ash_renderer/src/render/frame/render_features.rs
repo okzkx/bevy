@@ -9,7 +9,7 @@ use crate::render::passes::lighting::cluster::ClusterFrameDraw;
 use crate::render::passes::overlay::overlay_pipeline::UiDraw;
 use crate::render::passes::post::post_chain::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
-use crate::render::passes::reflection::frame_draw::ReflectionFrameDraw;
+use crate::render::passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
 use crate::render::passes::shadow::shadow_frame::ShadowFrameDraw;
 use crate::render::passes::ssao::SsaoFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;

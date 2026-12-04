@@ -16,11 +16,11 @@ use bevy::mesh::Mesh;
 
 use crate::common::error::Result;
 
-use crate::render::core::device::context::Context;
-use crate::render::core::device::buffer::BufferHandle;
-use crate::render::core::device::ray_tracing::RayTracingSupport;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
-use crate::render::resident::assets::pool::MeshSlot;
+use crate::render::core::device::buffer::BufferHandle;
+use crate::render::core::device::context::Context;
+use crate::render::core::device::ray_tracing_support::RayTracingSupport;
+use crate::render::resident::assets::mesh_pool::MeshSlot;
 
 pub use blas::BlasRegistry;
 pub use tlas::TlasFrame;

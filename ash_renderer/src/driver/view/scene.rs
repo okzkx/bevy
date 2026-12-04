@@ -11,7 +11,7 @@ use bevy::{
 };
 
 use crate::{
-    common::syntax::ResultTierExt,
+    common::error_syntax::ResultTierExt,
     render::{
         conservative_world_aabb, pack_frame_uniforms, FrameUniformTable, FrameUniformsData,
         IblEnvironment, IblSettings, ImageCache, InstanceTable, MeshPool, RenderMode, SkySettings,

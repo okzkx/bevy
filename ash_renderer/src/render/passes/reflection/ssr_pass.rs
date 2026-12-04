@@ -18,7 +18,7 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::reflection::targets::{MARCH_SET_DESC, RESOLVE_SET_DESC};
+use crate::render::passes::reflection::reflection_targets::{MARCH_SET_DESC, RESOLVE_SET_DESC};
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;
 

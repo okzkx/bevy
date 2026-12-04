@@ -14,7 +14,7 @@ mod init;
 use ash::{ext::debug_utils, khr::surface, vk, Device, Entry, Instance};
 
 use super::buffer::{BufferHandle, MemoryContract};
-use super::ray_tracing::RayTracingSupport;
+use super::ray_tracing_support::RayTracingSupport;
 
 /// 一个内存堆的显存预算读数。
 #[derive(Clone, Copy, Debug)]

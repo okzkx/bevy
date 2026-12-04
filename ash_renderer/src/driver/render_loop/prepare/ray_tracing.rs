@@ -6,7 +6,7 @@ use ash::vk;
 use bevy::ecs::error::BevyError;
 use bevy::prelude::*;
 
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::driver::drawlist::{write_blas_address_rows, write_blas_addresses_all};
 use crate::render::{
     ray_debug_draw, tlas_build_draw, Context, FramePool, InstanceTable, MeshPool,
@@ -14,7 +14,7 @@ use crate::render::{
 };
 use crate::scene::{InstanceLedger, LodGroups};
 
-use crate::driver::render_loop::input::RayTracingInput;
+use crate::driver::render_loop::frame_input::RayTracingInput;
 
 /// draw_frame 的 光线求交段跨帧状态。
 #[derive(Default)]

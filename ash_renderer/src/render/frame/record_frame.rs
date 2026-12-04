@@ -17,7 +17,7 @@ use ash::vk;
 use bevy::ecs::error::BevyError;
 
 use crate::common::error::Result;
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::core::record::graphics::{

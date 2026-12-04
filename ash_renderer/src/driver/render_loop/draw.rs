@@ -4,7 +4,7 @@
 //!
 //! 资源内聚在各模块：本模块只做编排和错误分流（OUT_OF_DATE 是"重试"不是"失败"）。
 //! 系统注册与禁渲染补位在 [`crate::driver`]（AshDriverPlugin），初始化与拆除链在
-//! [`crate::driver::lifecycle`]。参数束在 [`super::input`]，各族准备单元在
+//! [`crate::driver::lifecycle`]。参数束在 [`super::frame_input`]，各族准备单元在
 //! [`super::prepare`]。
 //!
 //! 调度：`Last`，与采集同帧闭环——Update 变更 → PostUpdate 传播 + `scene::ledger`
@@ -27,7 +27,7 @@ use bevy::{ecs::system::NonSendMarker, prelude::*};
 use ash_macros::system;
 
 use crate::{
-    common::syntax::{fatal, ResultTierExt},
+    common::error_syntax::{fatal, ResultTierExt},
     render::{
         ClusterFrameDraw, HizFrameDraw, IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw,
         RenderFeatures, RenderMode, SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
@@ -35,7 +35,7 @@ use crate::{
     scene::InstanceLedger,
 };
 
-use super::input::{FrameInput, PassFrame};
+use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,

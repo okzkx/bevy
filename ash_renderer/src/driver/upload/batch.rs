@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 
 use crate::{
-    common::syntax::{OptionTierExt, ResultTierExt},
+    common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
         block_bytes, sampler_key, ConvertedMesh, GpuImage, PoolRange, StagingCopy,
         StagingImageCopy, UploadBatch, OBJECT_RECORD_SIZE,
@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::prepare::ReadyAssets;
-use super::scan::RowScan;
+use super::row_scan::RowScan;
 use super::{UploadData, UploadState};
 
 /// 容量保证 → 建图 → 排批 → 一次 transfer 提交 → 驻留登记与槽位发布 → 销账与计量。

@@ -1,12 +1,12 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::common::syntax::{OnceLog, ResultTierExt};
+use crate::common::error_syntax::{OnceLog, ResultTierExt};
 use crate::render::{
     frustum_planes, CullDiagnostics, CullDraw, CullPass, CullSettings, InstanceTable, MARK_SIZE,
 };
 
-use crate::driver::render_loop::input::PassFrame;
+use crate::driver::render_loop::frame_input::PassFrame;
 use crate::driver::ring::{count_marked, fill_u32, read_ring};
 
 /// 视锥剔除：compute 管线 + 开关（egui/BRP 写，AshDriverPlugin 恒插入）+ 诊断账面。

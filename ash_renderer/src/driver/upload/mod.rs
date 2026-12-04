@@ -29,7 +29,7 @@ use bevy::{
 use ash_macros::system;
 
 use crate::{
-    common::syntax::{OnceLog, ResultTierExt},
+    common::error_syntax::{OnceLog, ResultTierExt},
     render::{
         AtlasGpu, BcnCache, BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable,
         MeshPool, RayScene, Uploader, OBJECT_RECORD_SIZE,
@@ -44,14 +44,14 @@ mod batch;
 mod blas;
 mod prepare;
 mod reclaim;
-mod scan;
+mod row_scan;
 
 use self::{
     batch::upload_batch,
     blas::reconcile_blas_builds,
     prepare::prepare_assets,
     reclaim::{drain_graveyards, reclaim_retired},
-    scan::scan_dirty_rows,
+    row_scan::scan_dirty_rows,
 };
 
 /// 上传编排插件:资源插入在 driver 的 Vulkan 初始化链完成(需要 Device),

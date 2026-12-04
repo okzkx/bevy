@@ -148,12 +148,12 @@ impl TransparentTargets {
         indices: &mut [u8],
         keys: &mut [u8],
     ) -> Result<()> {
-        crate::render::core::device::readback::readback_buffer(
+        crate::render::core::device::one_shot_readback::readback_buffer(
             ctx,
             self.index_lists.raw(slot),
             indices,
         )?;
-        crate::render::core::device::readback::readback_buffer(ctx, self.keys.raw(slot), keys)
+        crate::render::core::device::one_shot_readback::readback_buffer(ctx, self.keys.raw(slot), keys)
     }
 }
 

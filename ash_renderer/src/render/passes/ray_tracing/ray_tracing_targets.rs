@@ -6,7 +6,7 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::target::color::ColorTarget;
-use crate::render::resident::assets::pool::MeshPool;
+use crate::render::resident::assets::mesh_pool::MeshPool;
 use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};
 
 use super::ray_tracing_pipelines::RAY_TRACING_SET_DESC;
