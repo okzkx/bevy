@@ -8,19 +8,17 @@ use ash::vk;
 
 use crate::{
     common::syntax::ResultTierExt,
-    render::{
-        pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, LightClusterTable, LightStore,
-    },
+    render::{pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, LightClusterTable},
 };
 
 use crate::driver::view::FrameView;
 
-/// 光源分簇：cluster 资源、cluster_build 管线和光源常驻表。合成与透明前向共用。
+/// 光源分簇：cluster 资源与 cluster_build 管线（光源常驻表是 `clusters` 的私有字段）。
+/// 合成与透明前向共用。
 #[derive(SystemParam)]
 pub(in crate::driver) struct ClusterInput<'w> {
     pub(in crate::driver) clusters: ResMut<'w, LightClusterTable>,
     pub(in crate::driver) build_pass: Res<'w, ClusterBuildPass>,
-    pub(in crate::driver) lights: ResMut<'w, LightStore>,
 }
 
 impl ClusterInput<'_> {
@@ -36,15 +34,15 @@ impl ClusterInput<'_> {
             &view.inv_view_proj,
             extent,
             self.clusters.grid(),
-            self.lights.light_count(),
+            self.clusters.light_count(),
         );
         self.clusters
             .uniform(slot)
             .write(0, &cluster_uniform)
             .or_fatal("cluster 均匀数据写失败，渲染链无法继续")?;
         // 只写脏行；一行要在两个帧槽都写过才算清
-        self.lights
-            .write_dirty(slot)
+        self.clusters
+            .write_light_dirty(slot)
             .or_fatal("光源常驻表脏行写失败，渲染链无法继续")
     }
 }

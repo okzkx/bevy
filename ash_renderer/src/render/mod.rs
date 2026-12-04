@@ -216,9 +216,7 @@ pub use passes::transparent::{
     TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets,
     TRANSPARENT_CAPACITY,
 };
-pub use resident::tables::light_store::{
-    LightRecord, LightStore, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT,
-};
+pub use resident::tables::light_record::{LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT};
 pub use resident::tables::surface_cache::{
     pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
     SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,

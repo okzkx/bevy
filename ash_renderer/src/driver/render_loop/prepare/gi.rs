@@ -21,9 +21,9 @@ use crate::render::{
     pack_voxel_wire_push, plan_estimation_budget, scrolling_groups, spatial_filter_groups,
     upsample_groups, DescSet, GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw,
     GiEstimationDraw, GiFrameDraw, GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings,
-    GiSpatialFilterDraw, GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightRecord, LightStore,
-    ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE,
-    GI_BOUNCE_REQUEST_CAPACITY, MAX_CASCADES, UPDATE_MAX,
+    GiSpatialFilterDraw, GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightClusterTable,
+    LightRecord, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData, DENOISE_STEPS,
+    EVICT_AGE, GI_BOUNCE_REQUEST_CAPACITY, MAX_CASCADES, UPDATE_MAX,
 };
 
 /// draw_frame 的 GI 段跨帧状态。
@@ -84,7 +84,7 @@ pub(crate) fn prepare_gi(
     texture_set: DescSet,
     ray_set: Option<DescSet>,
     instance_count: u32,
-    lights: &LightStore,
+    lights: &LightClusterTable,
 ) -> Result<Option<GiFrameDraw>, BevyError> {
     let settings = &*gi.settings;
     if !settings.enabled {
@@ -109,9 +109,9 @@ pub(crate) fn prepare_gi(
     // 把活灯按紧凑顺序写进本帧槽的光源表（清单与 estimation 都按 0..light_count 索引）。
     // 每帧重写 16 KiB：比"变更检测 + 增量"简单，且环表的槽号是持久分配的、不能直接当紧凑下标。
     let light_records: Vec<LightRecord> = lights
-        .active_slots()
+        .active_light_slots()
         .into_iter()
-        .filter_map(|slot| lights.record(slot))
+        .filter_map(|slot| lights.light_record(slot))
         .collect();
     let light_count = light_records.len() as u32;
     gi.tables

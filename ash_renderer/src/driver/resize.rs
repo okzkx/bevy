@@ -100,10 +100,10 @@ pub(super) fn rebuild_size_dependent(
         .targets
         .rebuild(ctx, extent, &per_slot(|s| gpu.frames.depth_view(s)))
         .or_fatal("G-buffer 附件重建失败，渲染链无法继续")?;
-    // 光源常驻表与尺寸无关不重建，只把它的 buffer 重新绑进新描述符集
+    // 光源常驻表（b1）与尺寸无关不重建，由 cluster 表内部随新描述符集重新绑定
     cluster
         .clusters
-        .rebuild(ctx, extent, &per_slot(|s| cluster.lights.ring_buffer(s)))
+        .rebuild(ctx, extent)
         .or_fatal("光源分簇 cluster 表重建失败，渲染链无法继续")?;
     // tonemap/edge/blend 的 renderArea 与附件尺寸必须同帧对齐
     post.smaa

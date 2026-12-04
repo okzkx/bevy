@@ -20,7 +20,7 @@ use crate::{
         ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context, CullPass,
         ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable, GBufferPipeline,
         GBufferTargets, GiPipelines, GiSetLayout, GiSettings, GpuTimer, HizPyramid, IblEnvironment,
-        ImageCache, IndirectPass, InstanceTable, LightClusterTable, LightStore, LodPass, MeshPool,
+        ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass, MeshPool,
         OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene, RayTracingPipelines,
         RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline, ReflectionCopyPipeline,
         ReflectionSettings, ReflectionTargets, ScgiTargets, SetLayouts, ShadowBuildPass,
@@ -125,7 +125,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         &ctx.sharing_families(),
         ray_tracing_enabled,
     )?;
-    let light_store = LightStore::new(&ctx, ctx.memory_contract())?;
     // 表面缓存：布局先建（管线引用它，表重建不换）；表进程级、关态也建
     //（BRP 读数与运行期开局不需重建，显存 ≈30 MiB）
     let gi_set_layout = GiSetLayout::new(&ctx)?;
@@ -143,10 +142,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         .map(|s| frame_pool.depth_view(s))
         .collect();
     let gbuffer_targets = GBufferTargets::new(&ctx, swapchain.extent, &depth_views)?;
-    let light_ring_buffers = (0..MAX_FRAMES_IN_FLIGHT)
-        .map(|s| light_store.ring_buffer(s))
-        .collect::<Vec<_>>();
-    let light_cluster_table = LightClusterTable::new(&ctx, swapchain.extent, &light_ring_buffers)?;
+    let light_cluster_table = LightClusterTable::new(&ctx, swapchain.extent)?;
     let transparent_targets = TransparentTargets::new(&ctx)?;
     let shadow_targets = ShadowTargets::new(&ctx)?;
     let bloom_targets = BloomTargets::new(&ctx, swapchain.extent)?;
@@ -275,7 +271,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             image_cache,
             bindless_texture_table,
             instance_table,
-            light_store,
             gbuffer_targets,
             light_cluster_table,
             transparent_targets,
@@ -401,7 +396,6 @@ init_chain! {
     ClusterBuildPass => cluster_build_pass,
     TransparentTargets => transparent_targets,
     LightClusterTable => light_cluster_table,
-    LightStore => light_store,
     GiPipelines => gi_pipelines,
     SurfaceCacheTable => surface_cache_table,
     GiSetLayout => gi_set_layout,
