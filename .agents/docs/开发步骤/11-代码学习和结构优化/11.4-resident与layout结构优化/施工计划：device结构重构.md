@@ -1,6 +1,6 @@
 # 施工计划：device 结构重构（11.4 device 范围执行）
 
-**状态：🚧 施工中（2026-12-04，分支 `goal/11.4`）**——本文件是 2026-12-04 用户「执行 plan-execute 做 11.4 优化，范围限定在 @device」的施工依据，与同目录登记计划《[施工计划：resident 与 layout 结构优化](施工计划：resident与layout结构优化.md)》**解耦**：本次只动 `ash_renderer/src/render/core/device/` 及其最小接线（`core/mod.rs`、`core/record/mod.rs`、`render/mod.rs` 重出口），resident/layout 的 11.4.2～11.4.6 全部顺延。任务面板见 [段 README](README.md)。
+**状态：✅ 收官（2026-12-04，分支 `goal/11.4`）**——D1～D4 已实施、判定线 1～6 全过、7 按设计未测（无行为变化），见[判定线核销](11.4.D5-判定线核销与收尾.md)。本文件是 2026-12-04 用户「执行 plan-execute 做 11.4 优化，范围限定在 @device」的施工依据，与同目录登记计划《[施工计划：resident 与 layout 结构优化](施工计划：resident与layout结构优化.md)》**解耦**：本次只动 `ash_renderer/src/render/core/device/` 及其最小接线（`core/mod.rs`、`core/record/mod.rs`、`render/mod.rs` 重出口），resident/layout 的 11.4.2～11.4.6 全部顺延。任务面板见 [段 README](README.md)，施工记录见 `11.4.D1`～`11.4.D5`。
 
 ## 一句话说明
 
