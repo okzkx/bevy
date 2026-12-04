@@ -1,20 +1,28 @@
 //! Transform 编辑由 egui 与 BRP 共用。
 //! UI 在 egui pass 后、Transform 传播前应用队列；BRP 直接调用 [`apply_transform_edit`]。
-//!
-//! 一类型一文件：`TransformEdit` / `TransformEditError` / `TransformEditQueue` 各占一个子文件，
-//! 本 `mod.rs` 统一重导出，旧导入路径 `editing::transform_edit::X` 保持不变。
-
-mod transform_edit_error;
-mod transform_edit_queue;
-mod transform_edit_type;
 
 use bevy::{math::EulerRot, prelude::*};
 
 use ash_macros::system;
 
-pub use self::transform_edit_error::TransformEditError;
-pub use self::transform_edit_queue::TransformEditQueue;
-pub use self::transform_edit_type::TransformEdit;
+/// 一次 Transform 修改；旋转以度数输入，并按 YXZ 顺序转换。
+#[derive(Clone, Debug, Default)]
+pub struct TransformEdit {
+    pub translation: Option<Vec3>,
+    pub rotation_euler_deg: Option<Vec3>,
+    pub scale: Option<Vec3>,
+}
+
+/// 编辑被拒的原因：目标实体不在 World，或实体上没有 Transform。
+#[derive(Debug)]
+pub enum TransformEditError {
+    EntityMissing,
+    TransformMissing,
+}
+
+/// egui pass 生成、[`apply_transform_edits`] 消费的编辑队列。
+#[derive(Resource, Default)]
+pub struct TransformEditQueue(pub Vec<(Entity, TransformEdit)>);
 
 /// 仅覆盖 Some 指定的字段；目标须存在且包含 `Transform`。
 pub fn apply_transform_edit(

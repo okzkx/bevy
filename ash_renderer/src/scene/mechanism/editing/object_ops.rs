@@ -1,19 +1,46 @@
 //! 对象写操作，为 BRP 与其他写入方提供共享实现。
 //! 本模块不维护账本；组件变化由 Changed/Removed 通道发现。
 //! despawn 和摘组件由 Bevy 的 World 操作处理。
-//!
-//! 一类型一文件：`ObjectOpError` / `HandleSwapReadback` / `LoadedMeshReadback` 各占一个子文件，
-//! 本 `mod.rs` 统一重导出，旧导入路径 `editing::object_ops::X` 保持不变。
 
-mod handle_swap_readback;
-mod loaded_mesh_readback;
-mod object_op_error;
+use bevy::{
+    asset::{AssetPath, AssetServer},
+    pbr::StandardMaterial,
+    prelude::*,
+};
 
-use bevy::{asset::AssetPath, asset::AssetServer, pbr::StandardMaterial, prelude::*};
+/// 对象操作被拒绝的原因。
+#[derive(Debug)]
+pub enum ObjectOpError {
+    /// 目标实体不在 World。
+    EntityMissing(Entity),
+    /// 源实体不是可渲染 primitive（缺 Mesh3d/MeshMaterial3d）。
+    SourceNotPrimitive(Entity),
+    /// 目标实体缺要求的组件。
+    ComponentMissing(&'static str, Entity),
+    /// 请求没带任何要动的量。
+    NothingToDo,
+    /// 目标实体的材质资产不在容器里（槽写操作无处可写）。
+    MaterialAssetMissing(Entity),
+    /// 资产路径解析失败（坏标签/坏 source 语法，如 `file.gltf#`）。
+    InvalidAssetPath(String),
+    /// 请求参数形状非法（数值域越界等；与"缺参数"的 NothingToDo 分列）。
+    InvalidParams(String),
+    /// chunk id 不在场（整块操作按生成期编号寻址）。
+    ChunkMissing(u32),
+}
 
-pub use self::handle_swap_readback::HandleSwapReadback;
-pub use self::loaded_mesh_readback::LoadedMeshReadback;
-pub use self::object_op_error::ObjectOpError;
+#[derive(Debug, Default)]
+pub struct HandleSwapReadback {
+    pub mesh: Option<AssetId<Mesh>>,
+    pub material: Option<AssetId<StandardMaterial>>,
+}
+
+/// 加载中句柄的资产 ID；加载完成前后保持不变。
+#[derive(Debug)]
+pub struct LoadedMeshReadback {
+    pub entity: Entity,
+    pub mesh: AssetId<Mesh>,
+}
 
 /// 先用 `try_parse` 校验动态路径，避免非法输入在转换时 panic；失败作为操作错误返回。
 fn parse_asset_path(path: &str) -> Result<AssetPath<'static>, ObjectOpError> {

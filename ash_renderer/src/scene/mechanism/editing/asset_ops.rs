@@ -1,13 +1,6 @@
 //! 资产写操作，供 BRP 与其他写入方共用。
 //! 通过实体持有的资产句柄修改资产；`Assets::get_mut` 会发出修改事件。
 //! 像素 tint 仅支持 4 字节 RGBA 格式。
-//!
-//! 一类型一文件：`AssetOpError` / `MutateAsset` / `AssetOpReadback` 各占一个子文件，
-//! 本 `mod.rs` 统一重导出，旧导入路径 `editing::asset_ops::X` 保持不变。
-
-mod asset_op_error;
-mod asset_op_readback;
-mod mutate_asset;
 
 use bevy::{
     asset::AssetMut,
@@ -20,9 +13,51 @@ use wgpu_types::TextureFormat;
 
 use crate::scene::mechanism::InstanceLedger;
 
-pub use self::asset_op_error::AssetOpError;
-pub use self::asset_op_readback::AssetOpReadback;
-pub use self::mutate_asset::MutateAsset;
+/// 资产操作被拒的原因。
+#[derive(Debug)]
+pub enum AssetOpError {
+    /// 目标实体不在 World。
+    EntityMissing(Entity),
+    /// 目标实体不是可渲染 primitive（缺 Mesh3d/MeshMaterial3d）。
+    TargetNotPrimitive(Entity),
+    /// 槽拷贝源实体不是可渲染 primitive。
+    SourceNotPrimitive(Entity),
+    /// 柄在资产容器查无（资产已卸载/句柄悬空）。
+    AssetMissing(&'static str),
+    /// mesh 缺 POSITION 属性或非 F32 三元布局，顶点缩放拒绝。
+    MeshPositionsUnsupported,
+    /// image 非 4 字节 RGBA 族格式，像素 tint 拒绝。
+    ImageFormatUnsupported(TextureFormat),
+    /// 参数域不合法（PBR 标量出界等）。
+    InvalidParams(&'static str),
+    /// 请求没带任何要动的量。
+    NothingToDo,
+}
+
+/// mutate 读回：动过的资产身份（写后读对账用）。
+#[derive(Debug, Default)]
+pub struct AssetOpReadback {
+    pub material: Option<AssetId<StandardMaterial>>,
+    pub mesh: Option<AssetId<Mesh>>,
+    pub image: Option<AssetId<Image>>,
+}
+
+/// mutate 请求（与 BRP 参数同形，egui 面板直接复用）：逐项可选，至少一项。
+#[derive(Debug, Default)]
+pub struct MutateAsset {
+    /// 写入材质 base_color 的线性 RGBA 值。
+    pub base_color: Option<[f32; 4]>,
+    /// 改材质参数：metallic（`[0,1]`，PBR 面）。
+    pub metallic: Option<f32>,
+    /// 改材质参数：perceptual_roughness（`[0,1]`，PBR 面）。
+    pub perceptual_roughness: Option<f32>,
+    /// 复制源实体的 base_color_texture 槽；源材质无贴图时清空目标槽。
+    pub slot_base_color_from: Option<Entity>,
+    /// 改 Mesh 内容：POSITION 顶点绕原点均匀缩放系数。
+    pub mesh_vertex_scale: Option<f32>,
+    /// 改 Image 内容：base_color_texture 的 RGB 字节乘数（1.0 = 不变；不做色彩空间换算）。
+    pub image_tint: Option<[f32; 3]>,
+}
 
 /// 先只读预校验所有操作，再逐项写入，避免组合请求失败时留下部分修改。
 /// 实际写入通过 `Assets::get_mut` 发出修改事件。
