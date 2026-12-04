@@ -44,22 +44,22 @@ pub struct RenderFeatures<'a> {
     pub transparent: Option<TransparentFrame>,
     /// 环境光照：② 段烘焙（脏帧才录）与 ⑤ 段绑进合成/透明前向的 IBL 集。
     pub ibl: IblFrameDraw<'a>,
-    /// 求交器（9.4）：② 段 BLAS 待建命令 + TLAS 构建 + 调试图；光线求交关/未就绪为 None，
-    /// 整段跳过（光线求交关 = 与 9.3 逐位一致）。
+    /// 求交器：② 段 BLAS 待建命令 + TLAS 构建 + 调试图；光线求交关/未就绪为 None，
+    /// 整段跳过（光线求交关时画面不变）。
     pub ray_tracing: Option<RayTracingFrameDraw<'a>>,
-    /// 表面缓存（9.5）：④.5 段回收三件 + 屏幕播种，⑧ 段 patch 调试视图；GI 关为 None，
-    /// 整段跳过（GI 关 = 与 9.3 逐位一致）。
+    /// 表面缓存：④.5 段回收三件 + 屏幕播种，⑧ 段 patch 调试视图；GI 关为 None，
+    /// 整段跳过（GI 关时画面不变）。
     pub gi: Option<GiFrameDraw>,
-    /// 环境光遮蔽（10.2）：④.6 段两段 dispatch（半分辨率 AO → 全分辨率 AO）；关档为 None，
+    /// 环境光遮蔽：④.6 段两段 dispatch（半分辨率 AO → 全分辨率 AO）；关档为 None，
     /// 整段跳过（零命令零屏障），合成段仍绑 1×1 白 dummy 采样集乘 1.0。
     pub ssao: Option<SsaoFrameDraw>,
-    /// 10.2 合成 pass 第 7 集：SSAO 全分辨率 AO；关档绑 1×1 白图（乘 1.0 恒等），
+    /// 合成 pass 第 7 集：SSAO 全分辨率 AO；关档绑 1×1 白图（乘 1.0 恒等），
     /// 所以无论开关都恒绑，pipeline layout 不变。
     pub ssao_set: DescSet,
-    /// 屏幕空间反射（10.3）：④.7 段「HDR 拷贝 → 半分辨率步进 → 反光合成」，插在合成与
+    /// 屏幕空间反射：④.7 段「HDR 拷贝 → 半分辨率步进 → 反光合成」，插在合成与
     /// 透明层之间；关档或非 Lambert 调试模式为 None，整段跳过（零命令零屏障）。
     pub reflection: Option<ReflectionFrameDraw>,
-    /// 9.7.6 合成 pass 第 6 集：SCGI 全分辨率辐照度（`frame.scgi.x == 0` 时着色器不读它，
+    /// 合成 pass 第 6 集：SCGI 全分辨率辐照度（`frame.scgi.x == 0` 时着色器不读它，
     /// 但集恒绑——pipeline layout 恒定，"关 = 基线"才不用重建管线）。
     pub scgi_set: DescSet,
     // —— ⑦⑧ 后链 + UI ——

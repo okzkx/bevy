@@ -55,7 +55,7 @@ const SAMPLED_BINDING_MATPARAM: u32 = 5;
 const SAMPLED_BINDING_EMISSIVE: u32 = 6;
 
 const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
-/// G-buffer 采样集的可见阶段：片元（合成/Bloom/tonemap）+ compute（9.5 屏幕播种读
+/// G-buffer 采样集的可见阶段：片元（合成/Bloom/tonemap）+ compute（屏幕播种读
 /// 深度与法线）。扩阶段只放宽不改语义——同一份布局、同一份采样集，管线在 init 一次性建。
 const FS_CS: vk::ShaderStageFlags =
     crate::render::core::binding::set_layout::stages(&[FS, vk::ShaderStageFlags::COMPUTE]);
@@ -93,7 +93,7 @@ pub struct GBufferTargets {
     ///
     /// **生命周期不变量：进程级，只建一次，resize 不重建。** 管线只在 init 建一次，
     /// pipeline layout 里存的是这个句柄；若 resize 时销毁重建，已建管线就悬空
-    /// （`VUID-vkCmdBindPipeline-pipeline-parameter`，2026-11-24 现场踩到）。
+    /// （`VUID-vkCmdBindPipeline-pipeline-parameter`，现场踩到）。
     /// 尺寸相关的是 pool/sets/附件与采样器，它们随 resize 重建。
     set_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,

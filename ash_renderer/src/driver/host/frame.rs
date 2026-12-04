@@ -183,7 +183,7 @@ pub(crate) fn draw_frame(
     );
     // 环境光照烘焙计划：脏帧才重烘（sky_hash 含大气参数/太阳/100 m 量化海拔），
     // ibl_enabled=false 时只可能带"布局初始化"一次。判定只在这里做，录制层照单执行。
-    // 天空是环境光的上游（9.2.8）：天空关掉时不捕获、环境项回退常量 ambient
+    // 天空是环境光的上游：天空关掉时不捕获、环境项回退常量 ambient
     //（与 UBO 里 ibl_enabled 的合成口径一致）。
     let ibl_plan = scene.ibl_env.prepare(&IblBakeInput {
         sky: &scene.sky,
@@ -200,8 +200,8 @@ pub(crate) fn draw_frame(
     watch.rings_cluster_done();
     transparent.clear_slot_count(slot)?;
 
-    // —— 表面缓存（9.5）：Volume 跟随 → 写 GI UBO / 清计数 → 组装 ④.5 段束。
-    // GI 关/无相机返回 None（整段跳过，与 9.3 逐位一致）。视图画在 LDR 目标上，
+    // —— 表面缓存：Volume 跟随 → 写 GI UBO / 清计数 → 组装 ④.5 段束。
+    // GI 关/无相机返回 None（整段跳过，帧路径与无 GI 时逐位一致）。视图画在 LDR 目标上，
     // 句柄取自后链资源（同一次 swapchain 尺寸）。
     let gbuffer_sampled_set = post.gbuffer.targets.sampled_set(slot);
     let ldr_target = (
@@ -209,9 +209,9 @@ pub(crate) fn draw_frame(
         post.smaa.ldr_image(slot),
         post.smaa.ldr_extent(),
     );
-    // 9.6 estimation 的六集之一：光线求交集（复用 9.4 的 per-slot 集；光线求交关时没有集）。
+    // estimation 的六集之一：光线求交集（复用光线求交的 per-slot 集；光线求交关时没有集）。
     // 描述符集没写过的帧不绑（emerald 场景头几帧网格池/TLAS 未就绪，`ensure_bindings`
-    // 返回 false 且整段光线求交不录；此前这里照样把未更新的集交给 GI，validation 报
+    // 返回 false 且整段光线求交不录；硬绑未更新的集会触发 validation 报
     // "descriptor ... has never been updated"）。
     let gi_ray_set = ray_tracing
         .settings
@@ -226,15 +226,15 @@ pub(crate) fn draw_frame(
         });
     // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）
     let indirect_count = assembly.slots.len() as u32;
-    // 9.7.4：1/4 屏幕目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
+    // 1/4 屏幕目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
     gi.scgi
         .ensure(&gpu.ctx, extent)
         .or_fatal("SCGI 1/4 目标重建失败，渲染链无法继续")?;
-    // 10.2：AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
+    // AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
     ssao_targets
         .ensure(&gpu.ctx, extent)
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    // 10.2：SSAO 录段（关档 = None，零命令零屏障）；帧号只扰动 IGN 旋转，不做时域累积。
+    // SSAO 录段（关档 = None，零命令零屏障）；帧号只扰动 IGN 旋转，不做时域累积。
     let ssao_draw = prepare_ssao(
         ssao_targets,
         &ssao.settings,
@@ -245,17 +245,17 @@ pub(crate) fn draw_frame(
         gbuffer_sampled_set,
     );
     ssao_local.frame_index = ssao_local.frame_index.wrapping_add(1);
-    // 10.2：合成第 7 集恒绑——开到本槽全分辨率 AO，关绑 1×1 白图（乘 1.0 恒等）。
+    // 合成第 7 集恒绑——开到本槽全分辨率 AO，关绑 1×1 白图（乘 1.0 恒等）。
     let ssao_set = if ssao.settings.enabled {
         ssao_targets.sample_set(slot)
     } else {
         ssao_targets.dummy_sample_set()
     };
-    // 10.3：HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
+    // HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
     reflection_targets
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
-    // 10.3：反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
+    // 反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
     let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
     let reflection_draw = prepare_reflection(
         reflection_targets,
@@ -384,8 +384,8 @@ pub(crate) fn draw_frame(
         &mut logs.indirect_first_submit,
     )?;
 
-    // —— 求交器（9.4）：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
-    // 为 None（整段跳过，画面与 9.3 逐位一致）。容量增长会等全部在飞帧（低频）。
+    // —— 求交器：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
+    // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
     let ray_tracing_draw = prepare_ray_tracing(
         ray_tracing,
         ray_tracing_local,
@@ -444,7 +444,7 @@ pub(crate) fn draw_frame(
         post.exposure.neutral_state_set()
     };
 
-    // 颜色校验采样（9.9）：开关开且 tonemap 链启用才录一条 dispatch。必须在这里取
+    // 颜色校验采样：开关开且 tonemap 链启用才录一条 dispatch。必须在这里取
     // 可变借（`begin_frame` 要清零/写 bins 头），晚于下面 `res` 对 gbuffer 的不可变借。
     let color_scope = color_scope_draw(
         post,
@@ -467,7 +467,7 @@ pub(crate) fn draw_frame(
         gbuffer: &post.gbuffer.targets,
         composite: post.composite.rec(),
     };
-    // 9.7.6：合成 pass 第 6 集恒绑 SCGI 辐照度（SCGI 关时着色器不读它）
+    // 合成 pass 第 6 集恒绑 SCGI 辐照度（SCGI 关时着色器不读它）
     let scgi_set = gi.scgi.sample_set();
     let has_gi = gi_draw.is_some();
     let has_estimation = gi_draw
@@ -520,10 +520,10 @@ pub(crate) fn draw_frame(
         ray_tracing: ray_tracing_draw,
         // —— ④.5 表面缓存：回收三件 + 播种 + ⑧ 段视图（GI 关 = None）
         gi: gi_draw,
-        // —— ④.6 屏幕空间环境光遮蔽（10.2）：GI 后、合成前（关档 = None）
+        // —— ④.6 屏幕空间环境光遮蔽：GI 后、合成前（关档 = None）
         ssao: ssao_draw,
         ssao_set,
-        // —— ④.7 屏幕空间反射（10.3）：合成后、透明层前（关档 / 调试视图 = None）
+        // —— ④.7 屏幕空间反射：合成后、透明层前（关档 / 调试视图 = None）
         reflection: reflection_draw,
         // —— ⑦⑧ 后链 + UI
         post: PostChainDraw {
@@ -578,7 +578,7 @@ pub(crate) fn draw_frame(
     // —— 帧样本入账：只进计量。让路帧（最小化/acquire 过时）不经过此处。
     watch.push(&mut timing.perf, indirect_count, visible_among_live);
 
-    // —— 管线链追踪（10.5）：只读展示本帧每段的录制状态与已打点 GPU 毫秒，
+    // —— 管线链追踪：只读展示本帧每段的录制状态与已打点 GPU 毫秒，
     // 状态全部取自本帧既有门控，不反向参与任何控制。
     let rt = ray_tracing.settings.as_ref().map(|settings| **settings);
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);

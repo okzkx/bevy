@@ -35,9 +35,9 @@ pub enum RenderMode {
     IblDiffuse,
     /// IBL 高光贡献直出（`ibl_specular * EXPOSURE`；IBL 关时黑）。
     IblSpecular,
-    /// GlobalProbe 桶可视化：法线选桶 → 桶中心方向着色（9.3 的映射/接缝取证）。
+    /// GlobalProbe 桶可视化：法线选桶 → 桶中心方向着色（映射/接缝取证）。
     ProbeBuckets,
-    /// 屏幕空间 AO 灰度直出（10.2）：看半分辨率采样 + 双边上采样后的整帧 AO。
+    /// 屏幕空间 AO 灰度直出：看半分辨率采样 + 双边上采样后的整帧 AO。
     Ssao,
 }
 

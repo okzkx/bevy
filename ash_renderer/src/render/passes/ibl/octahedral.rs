@@ -92,7 +92,7 @@ mod tests {
             .collect()
     }
 
-    /// 六轴落桶与 Unity 同式（2026-11-23 对照 `GlobalProbe.hlsl` 手算）。
+    /// 六轴落桶与 Unity 同式（对照 `GlobalProbe.hlsl`）。
     #[test]
     fn six_axes_hit_expected_buckets() {
         let res = IBL_PROBE_RESOLUTION;

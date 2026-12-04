@@ -20,7 +20,6 @@ use super::image_spec::full_mip_chain;
 use crate::render::core::device::transfer::level_bytes;
 
 /// 缓存键与缓存文件格式都挂这个版本号：编码行为变了，旧缓存自然失效。
-/// v2：metallicRoughness 从 RGBA8 改走 BC7。
 pub const BAKE_VERSION: u32 = 2;
 
 /// 贴图数据角色。枚举顺序即优先级：同一张图被多个角色引用时取最小者（数据角色

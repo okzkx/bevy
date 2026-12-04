@@ -37,7 +37,7 @@ pub struct PostChainDraw {
 
 impl PostChainDraw {
     /// 录制 ⑦⑧ 后链的前半：Bloom → tonemap → SMAA edge/blend，LDR 停在可采样。
-    /// 中间可插入别的 LDR 绘制（9.5 patch 调试视图），完成后调用
+    /// 中间可插入别的 LDR 绘制（patch 调试视图），完成后调用
     /// [`Self::record_neighborhood`] 收尾。两步拆开只改调用边界，命令序列与拆前逐条相同。
     ///
     /// # Safety
@@ -94,7 +94,7 @@ impl PostChainDraw {
             device.cmd_end_rendering(cb);
             ImageBarrier::color_to_sampled(self.smaa_nb.ldr_image).record(device, cb);
 
-            // 颜色校验采样（9.9）：LDR 刚转 SHADER_READ_ONLY，HDR/Bloom 更早已是只读；
+            // 颜色校验采样：LDR 刚转 SHADER_READ_ONLY，HDR/Bloom 更早已是只读；
             // 只读三域、只写 bins，命令序列在其他 pass 之间插一条 dispatch。
             if let Some(scope) = &self.color_scope {
                 scope.record(device, cb);

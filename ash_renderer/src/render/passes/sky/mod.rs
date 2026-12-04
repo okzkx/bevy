@@ -1,6 +1,6 @@
 //! 物理天空：大气参数资源（[`SkySettings`]），散射积分本体在
 //! `shaders/common/sky.wgsl`。本模块不持有 GPU 资源——合成 pass 的背景分支每帧
-//! 从帧 UBO 取参求值，环境 cubemap 捕获（9.2）复用同一份参数。
+//! 从帧 UBO 取参求值，环境 cubemap 捕获复用同一份参数。
 //!
 //! 默认值照 Unity HDRP Physically Based Sky 的 Earth 默认（见字段注释），
 //! 单位一律 SI（米、1/米、弧度）。参数是每帧常量，走帧 UBO 的成熟纪律；
@@ -42,7 +42,7 @@ pub struct SkySettings {
     pub sun_gain: f32,
     /// 太阳圆盘角半径（弧度）。
     pub sun_radius: f32,
-    /// 常量天空开关（9.2 自检专用）：开 = `sky_radiance` 直接返回
+    /// 常量天空开关（自检专用）：开 = `sky_radiance` 直接返回
     /// [`Self::uniform_radiance`]，忽略大气/太阳与 `intensity`。
     /// 生产路径恒关；只由 BRP `sky_uniform` 写。
     pub uniform_enabled: bool,

@@ -1,4 +1,4 @@
-//! 后处理页：Bloom / tonemap / SMAA 的开关与参数（从旧管线控制页迁入）。
+//! 后处理页：Bloom / tonemap / SMAA 的开关与参数。
 //! checkbox/滑杆直写 [`BloomSettings`]/[`SmaaSettings`] 资源，`draw_frame`
 //! 每帧照资源组装 ⑦Bloom 与 ⑧tonemap/SMAA；BRP `bloom_set`/`smaa_set` 写同一份。
 //!

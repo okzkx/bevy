@@ -1,4 +1,4 @@
-//! 反射段的 HDR 拷贝通道（10.3.2）：把合成写完的 HDR 抄进本帧槽的 `hdr_copy`。
+//! 反射段的 HDR 拷贝通道：把合成写完的 HDR 抄进本帧槽的 `hdr_copy`。
 //!
 //! 只有 G-buffer 采样集一个集（b2 = HDR、b4 = 采样器），没有帧 UBO 也没有 push——
 //! 全屏管线本来就没有 push（见 `core/pipeline/fullscreen.rs`）。

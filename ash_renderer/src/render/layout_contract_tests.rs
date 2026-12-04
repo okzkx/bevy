@@ -368,7 +368,7 @@ fn writer_validates_writes_against_declaration() {
         w.buffer(10 + c, vk::Buffer::from_raw(40 + c as u64), 0, 128);
     }
     w.buffer(5, vk::Buffer::from_raw(30), 0, 128);
-    // b14 是 10.4 压缩绘制加的 count 缓冲，声明里要求写满
+    // b14 是压缩绘制的 count 缓冲，声明里要求写满
     w.buffer(14, vk::Buffer::from_raw(50), 0, 16);
     assert!(w.check().is_ok());
 

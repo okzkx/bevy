@@ -203,7 +203,7 @@ impl FrameUniformTable {
                         0.0,
                     ],
                     sky_sun: [sky.sun_gain, sky.sun_radius, 0.0, 0.0],
-                    // 天空是环境光的上游（9.2.8）：天空关掉时环境项回退步骤 8 的常量
+                    // 天空是环境光的上游：天空关掉时环境项回退常量
                     // ambient（不是黑），与 Unity 的 Ambient Mode=Skybox 同语义。
                     ibl_enabled: u32::from(ibl.enabled && sky.enabled),
                     ibl_mode: ibl.mode,
@@ -215,7 +215,7 @@ impl FrameUniformTable {
                         sky.uniform_radiance[2],
                         if sky.uniform_enabled { 1.0 } else { 0.0 },
                     ],
-                    // 9.7.6 SCGI 注入开关（与 gi.enabled 正交：生产者开、消费者另开）
+                    // SCGI 注入开关（与 gi.enabled 正交：生产者开、消费者另开）
                     scgi: [u32::from(scgi), 0, 0, 0],
                 }),
             )

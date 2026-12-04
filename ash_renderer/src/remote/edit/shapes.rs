@@ -30,7 +30,7 @@ struct SpawnShapeParams {
     /// 感知粗糙度 `[0,1]`（PBR 参数面；缺省 = StandardMaterial 默认 0.5）。
     #[serde(default)]
     perceptual_roughness: Option<f32>,
-    /// 自发光（线性 rgb；缺省 = 不发光）。9.6 判定线④ 用它造可复现的自发光几何体。
+    /// 自发光（线性 rgb；缺省 = 不发光）。用它造可复现的自发光几何体。
     #[serde(default)]
     emissive: Option<[f32; 3]>,
     #[serde(default)]

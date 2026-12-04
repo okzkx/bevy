@@ -126,7 +126,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         ray_tracing_enabled,
     )?;
     let light_store = LightStore::new(&ctx, ctx.memory_contract())?;
-    // 表面缓存（9.5）：布局先建（管线引用它，表重建不换）；表进程级、关态也建
+    // 表面缓存：布局先建（管线引用它，表重建不换）；表进程级、关态也建
     //（BRP 读数与运行期开局不需重建，显存 ≈30 MiB）
     let gi_set_layout = GiSetLayout::new(&ctx)?;
     let surface_cache_table =
@@ -152,7 +152,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let bloom_targets = BloomTargets::new(&ctx, swapchain.extent)?;
     // 自动曝光（独立显示段模块）：目标与 tonemap 的 set3 无关尺寸，只随帧槽
     let exposure_targets = ExposureTargets::new(&ctx)?;
-    // 颜色校验（9.9）：bins 定长（与分辨率无关），描述符集等帧侧真实视图再写
+    // 颜色校验：bins 定长（与分辨率无关），描述符集等帧侧真实视图再写
     let color_scope_targets = ColorScopeTargets::new(&ctx)?;
     // 会提交上传（构造内当场等完）：两张查找表贴图
     let smaa_targets = SmaaTargets::new(&ctx, &mut uploader, swapchain.extent)?;
@@ -167,16 +167,16 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // ---- 管线：无状态，只借 GPU 表与渲染目标提供的描述符布局。各布局先登记进
     // SetLayouts，各管线按自己的布局配方取用并与 shader ABI 对账。声明的附件格式必须和实际
     // 渲染用的附件完全一致，否则验证层报 VUID-08914 ----
-    // 9.7.4 的 1/4 屏幕目标：它的描述符布局在这里建（与 GiSetLayout 同形，管线按它取用），
+    // 1/4 屏幕目标：它的描述符布局在这里建（与 GiSetLayout 同形，管线按它取用），
     // 目标图在首次 `ensure` 时按 swapchain 尺寸建
     let mut scgi_targets = ScgiTargets::new(&ctx)?;
     // 启动就按初始尺寸建一次：合成 pass 每帧都绑这张采样图（SCGI 关时也不读，但布局必须合法）
     scgi_targets.ensure(&ctx, swapchain.extent)?;
-    // 10.2 SSAO：半/全分辨率 AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）。
+    // SSAO：半/全分辨率 AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）。
     // 启动就建一次：合成 pass 每帧都要绑全分辨率 AO（关档绑 dummy，但布局必须合法）
     let mut ssao_targets = SsaoTargets::new(&ctx)?;
     ssao_targets.ensure(&ctx, swapchain.extent)?;
-    // 10.3 SSR：本帧槽的 HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与池只建一次）。
+    // SSR：本帧槽的 HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与池只建一次）。
     // 启动就建一次：三段都按尺寸取视图，关档时目标不参与录制但描述符集必须存在
     let mut reflection_targets = ReflectionTargets::new(&ctx)?;
     // 启动按默认半分辨率建；若设置被改成全分辨率，下一帧 `ensure` 会按新 scale 重建。
@@ -224,7 +224,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // 全屏管线（FullscreenPipeline）
     let composite_pipeline = CompositePipeline::new(&ctx, &set_layouts)?;
     let ssao_pipelines = SsaoPipelines::new(&ctx, &set_layouts)?;
-    // 10.3 SSR：拷贝（全屏）、步进（compute）、反射合成（全屏）三条
+    // SSR：拷贝（全屏）、步进（compute）、反射合成（全屏）三条
     let reflection_copy_pipeline = ReflectionCopyPipeline::new(&ctx, &set_layouts)?;
     let ssr_pipelines = SsrPipelines::new(&ctx, &set_layouts)?;
     let reflection_composite_pipeline = ReflectionCompositePipeline::new(&ctx, &set_layouts)?;
@@ -232,7 +232,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let smaa_pipelines = SmaaPipelines::new(&ctx, &set_layouts)?;
     // 自动曝光的测光/适应两条 compute（要在 tonemap 之前录，布局已登记）
     let exposure_pipelines = ExposurePipelines::new(&ctx, &set_layouts)?;
-    // 颜色校验采样（9.9）：一条 compute，只写 bins 不改画面
+    // 颜色校验采样：一条 compute，只写 bins 不改画面
     let color_scope_pipelines = ColorScopePipelines::new(&ctx, &set_layouts)?;
     // tonemap 输出存线性值，最后写屏幕时由 SRGB 视图做唯一一次 sRGB 编码
     let present_tonemap_pipeline = PresentTonemapPipeline::new(&ctx, &set_layouts)?;

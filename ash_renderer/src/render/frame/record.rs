@@ -158,8 +158,8 @@ impl FramePool {
         feature.ibl.record_bake(device, cb, slot);
         mark.mark(TimestampPoint::IblCapture);
 
-        // 求交器（9.4）：BLAS 待建 → TLAS 组装/构建 → 屏障 → 调试图主射线。整段在 ② 段最前，
-        // 不依赖后面的剔除/组装；光线求交关/未就绪 = None，整段跳过（与 9.3 逐位一致）。
+        // 求交器：BLAS 待建 → TLAS 组装/构建 → 屏障 → 调试图主射线。整段在 ② 段最前，
+        // 不依赖后面的剔除/组装；光线求交关/未就绪 = None，整段跳过（画面不变）。
         if let Some(ray_tracing) = feature.ray_tracing.as_mut() {
             ray_tracing.record_tlas(device, cb, res.instance_set, slot);
         }
@@ -283,15 +283,15 @@ impl FramePool {
             barrier.record(device, cb);
         }
 
-        // ---- ④.5 表面缓存（9.5）：④ G-buffer 转只读之后、⑤ 合成之前 ----
+        // ---- ④.5 表面缓存：④ G-buffer 转只读之后、⑤ 合成之前 ----
         // 回收三件（滚动/淘汰/整理）→ 屏幕播种；GI 关 = None 整段跳过（零命令、零屏障，
-        // 与 9.3 逐位一致）。段末的 compute→片元屏障在 GiFrameDraw::record 内。
+        // 画面不变）。段末的 compute→片元屏障在 GiFrameDraw::record 内。
         if let Some(gi) = feature.gi.as_ref() {
             gi.record(device, cb);
         }
         mark.mark(TimestampPoint::SurfaceCache);
 
-        // ---- ④.6 屏幕空间环境光遮蔽（10.2）：GI 之后、合成之前 ----
+        // ---- ④.6 屏幕空间环境光遮蔽：GI 之后、合成之前 ----
         // 半分辨率 AO → 2×2 双边上采样；关档 = None 整段跳过（零命令、零屏障）。
         // 段末的 compute→片元屏障在 SsaoFrameDraw::record 内，合成段直接读全分辨率 AO。
         if let Some(ssao) = feature.ssao.as_ref() {
@@ -314,16 +314,16 @@ impl FramePool {
                 feature.cluster.set,
                 feature.shadow.set,
                 feature.ibl.set,
-                // 9.7.6：SCGI 全分辨率辐照度（`frame.scgi.x == 0` 时不读，集恒绑保 layout 恒定）
+                // SCGI 全分辨率辐照度（`frame.scgi.x == 0` 时不读，集恒绑保 layout 恒定）
                 feature.scgi_set,
-                // 10.2：SSAO 全分辨率 AO（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
+                // SSAO 全分辨率 AO（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
                 feature.ssao_set,
             ],
         }
         .record(device, cb);
         mark.mark(TimestampPoint::Composite);
 
-        // ---- ④.7 屏幕空间反射（10.3）：合成之后、透明层之前 ----
+        // ---- ④.7 屏幕空间反射：合成之后、透明层之前 ----
         // 拷贝 → 步进 → 反光合成，三步的屏障都在 ReflectionFrameDraw::record 里：HDR 转只读、
         // hdr_copy 写成可采样、步进后 compute|片元读、HDR 丢弃旧内容转回附件。关档或非 Lambert
         // 调试视图 = None 整段跳过（零命令零屏障）。必须在透明层之前——否则透明像素也会被反射
@@ -417,7 +417,7 @@ impl FramePool {
             .post
             .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
 
-        // ⑧ 段 patch 调试视图（9.5）：画在 LDR 上、SMAA neighborhood 与 UI 之前；
+        // ⑧ 段 patch 调试视图：画在 LDR 上、SMAA neighborhood 与 UI 之前；
         // 视图关 = None 整段跳过（零命令、零屏障）。
         if let Some(view) = feature.gi.as_ref().and_then(|gi| gi.view.as_ref()) {
             view.record(device, cb);

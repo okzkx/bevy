@@ -52,21 +52,21 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(super) gate: Local<'s, ResizeGate>,
     pub(super) logs: Local<'s, FrameLogs>,
     pub(super) occlusion_gate: Local<'s, OcclusionGate>,
-    /// 求交器（9.4）：光线求交资源族 + 总开关；设备不支持时 ray/targets/pipelines 全缺席。
+    /// 求交器：光线求交资源族 + 总开关；设备不支持时 ray/targets/pipelines 全缺席。
     pub(super) ray_tracing: RayTracingInput<'w>,
     pub(super) ray_tracing_local: Local<'s, RayTracingFrameLocal>,
-    /// 表面缓存（9.5）：设置 + 常驻表 + 六条管线。
+    /// 表面缓存：设置 + 常驻表 + 六条管线。
     pub(super) gi: GiInput<'w>,
     pub(super) gi_local: Local<'s, GiFrameLocal>,
-    /// 环境光遮蔽（10.2）：半/全分辨率 AO 目标与关档 dummy（resize 级）。
+    /// 环境光遮蔽：半/全分辨率 AO 目标与关档 dummy（resize 级）。
     pub(super) ssao_targets: ResMut<'w, SsaoTargets>,
-    /// 环境光遮蔽（10.2）：设置 + 两条 compute 管线。
+    /// 环境光遮蔽：设置 + 两条 compute 管线。
     pub(super) ssao: SsaoInput<'w>,
     /// SSAO 的帧号（IGN 旋转的扰动源，不做时域累积）。
     pub(super) ssao_local: Local<'s, SsaoFrameLocal>,
-    /// 屏幕空间反射（10.3）：HDR 拷贝与半分辨率反射图（resize 级）。
+    /// 屏幕空间反射：HDR 拷贝与半分辨率反射图（resize 级）。
     pub(super) reflection_targets: ResMut<'w, ReflectionTargets>,
-    /// 屏幕空间反射（10.3）：设置 + 三条管线。
+    /// 屏幕空间反射：设置 + 三条管线。
     pub(super) reflection: ReflectionInput<'w>,
 }
 

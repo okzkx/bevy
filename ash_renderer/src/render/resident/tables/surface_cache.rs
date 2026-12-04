@@ -1,4 +1,4 @@
-//! 表面缓存常驻表（9.5.2）：cell 双表 + patch 四表 + ring 配置 + 计数 + 每帧 GI UBO，
+//! 表面缓存常驻表：cell 双表 + patch 四表 + ring 配置 + 计数 + 每帧 GI UBO，
 //! 描述符集 `gi`（全 COMPUTE|FRAGMENT，视图在片元端读同一批表）。
 //!
 //! 生命周期：进程级（首次开 GI 后常驻；容量/分辨率变更才重建，重建前 device_wait_idle）。
@@ -8,11 +8,10 @@
 //! 内存口径（起步档 Res 32 / 4 级 / 池 65536）：
 //! - cell 双表：2,097,152 × 4B × 2 = 16 MiB
 //! - patch 表：几何 2 MiB + 辐照度两份 8 MiB + 统计 3 MiB + 反向指针 256 KiB
-//! - ring 48B + 计数 64B × 2 槽 + GI UBO 288B × 2 槽
+//! - ring 48B + 计数 64B × 2 槽 + GI UBO 304B × 2 槽
 //!
-//! 与计划 §0.2 的差异（施工记录里钉明）：PatchStatistics 是 48B 而不是 32B——两份 vec4
-//! 之后还有 4 个 u32（state/request/update_count/heartbeat），32B 只够放两个；
-//! 总表因此从 ≈28.5 MiB 变为 ≈30.5 MiB。
+//! PatchStatistics 是 48B：两份 vec4 之后还有 4 个 u32（state/request/update_count/heartbeat），
+//! 32B 只够放两个；总表约 30.5 MiB。
 
 use std::time::Instant;
 
@@ -49,9 +48,9 @@ const GI_STAGES: vk::ShaderStageFlags = stages(&[
 
 /// GI 描述符集：b0 cell→patch / b1 cell 分配标记 / b2 几何 / b3 辐照度 0 / b4 辐照度 1 /
 /// b5 统计 / b6 patch→cell / b7 ring 配置 / b8 计数 / b9 GI UBO /
-/// b10 光源紧凑表（9.6.2 光源侧清单的灯记录，**不是** cluster 的那份环形槽表）/
-/// b11 光源侧采样清单（9.6.2）/ b12 自发光三角形表（9.6.2，每帧重建）/
-/// b13 bounce 分配请求表（9.6.3，estimation 写、同帧 bounce_alloc 消费）。
+/// b10 光源紧凑表（光源侧清单的灯记录，**不是** cluster 的那份环形槽表）/
+/// b11 光源侧采样清单 / b12 自发光三角形表（每帧重建）/
+/// b13 bounce 分配请求表（estimation 写、同帧 bounce_alloc 消费）。
 pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "gi",
     &[
@@ -69,17 +68,15 @@ pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(11, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(12, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(13, DescKind::StorageBuffer, GI_STAGES),
-        // 9.7.2 滤波后的 patch 辐照度 A/B（空间滤波写 A、时域滤波写 B，屏幕侧读 B）
+        // 滤波后的 patch 辐照度 A/B（空间滤波写 A、时域滤波写 B，屏幕侧读 B）
         BindingDesc::new(14, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(15, DescKind::StorageBuffer, GI_STAGES),
     ],
 );
 
-/// 每帧 GI UBO 字节数（字段偏移见 [`SurfaceCacheUniformsLayout`] 的静态断言）。
-///
-/// 9.5 是 256B（`prev_view_proj 64 + target_pos 16 + volume 16 + 级联 128 + ring 16 +
-/// frame 16`）已排满；9.6.1 追加两个 vec4（估计参数 u32 组与 f32 组）→ 288B；
-/// 9.6.2 再追加一个 vec4（光源紧凑表的灯数与清单条数）→ 304B。
+/// 每帧 GI UBO 字节数（字段偏移见 [`SurfaceCacheUniformsLayout`] 的静态断言）：
+/// `prev_view_proj 64 + target_pos 16 + volume 16 + 级联 128 + ring 16 + frame 16 +
+/// estimation 16 + estimation_f 16 + estimation_l 16` = 304B。
 pub const GI_UBO_SIZE: u64 = 304;
 /// patch 几何记录：位置 vec4 + 法线 vec4。
 pub const PATCH_GEOMETRY_SIZE: u64 = 32;
@@ -97,7 +94,7 @@ const fn patch_table_bytes(capacity: u64) -> u64 {
 pub const RING_CONFIG_WORDS: usize = 12;
 pub const RING_CONFIG_SIZE: u64 = RING_CONFIG_WORDS as u64 * 4;
 /// 每帧计数器字数与字节数。
-/// 光源紧凑表容量：与 `light_store::LIGHT_STORE_CAPACITY` 同值（9.6.2 的清单按它上限）。
+/// 光源紧凑表容量：与 `light_store::LIGHT_STORE_CAPACITY` 同值（清单按它上限）。
 pub const GI_LIGHT_CAPACITY: u32 = 256;
 const _: () = assert!(
     GI_LIGHT_CAPACITY == crate::render::resident::tables::light_store::LIGHT_STORE_CAPACITY,
@@ -150,29 +147,29 @@ pub const COUNTER_DEFRAG_MOVED: usize = 3;
 pub const COUNTER_VIEW_HOLES: usize = 4;
 pub const COUNTER_VIEW_DEVIATION: usize = 5;
 pub const COUNTER_VIEW_COVERED: usize = 6;
-/// 9.6 估计计数（8 号留空，9 号起）：发出的射线数。
+/// 估计计数（8 号留空，9 号起）：发出的射线数。
 pub const COUNTER_EST_RAYS: usize = 9;
-/// 9.6：命中射线条数。
+/// 命中射线条数。
 pub const COUNTER_EST_HITS: usize = 10;
-/// 9.6：bounce 分配请求条数。
+/// bounce 分配请求条数。
 pub const COUNTER_EST_BOUNCE_REQUESTS: usize = 11;
-/// 9.6：本帧参与估计的 patch 数。
+/// 本帧参与估计的 patch 数。
 pub const COUNTER_EST_PATCHES: usize = 12;
-/// 9.6：本帧样本总数（含预热倍率），用于读数换算平均样本档。
+/// 本帧样本总数（含预热倍率），用于读数换算平均样本档。
 pub const COUNTER_EST_SAMPLES: usize = 13;
-/// 9.6.2：本帧自发光三角形条数（超过 [`GI_EMISSIVE_CAPACITY`] 时是超限值）。
+/// 本帧自发光三角形条数（超过 [`GI_EMISSIVE_CAPACITY`] 时是超限值）。
 pub const COUNTER_EMISSIVE_TRIANGLES: usize = 14;
-/// 9.6.3：多跳自查询命中缓存（找到 patch）的次数。
+/// 多跳自查询命中缓存（找到 patch）的次数。
 pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
-/// 9.6.3：多跳自查询落空（该 cell 无 patch）的次数——桶错位率的读数代理。
+/// 多跳自查询落空（该 cell 无 patch）的次数——桶错位率的读数代理。
 pub const COUNTER_EST_BOUNCE_MISSES: usize = 15;
-/// 10.8.1：本帧新 patch 里"用上一帧屏幕辐照度播种成功"的条数（接受率 = 它 / [`COUNTER_ALLOC`]）。
-/// 16 个槽里只有 7 号还空着（12/13 已被 9.6 的 patch 数与样本数占用）。
+/// 本帧新 patch 里"用上一帧屏幕辐照度播种成功"的条数（接受率 = 它 / [`COUNTER_ALLOC`]）。
+/// 16 个槽里只有 7 号还空着（12/13 已被 patch 数与样本数占用）。
 pub const COUNTER_SEED_ACCEPT: usize = 7;
 
 /// 每帧 GI UBO 的宿主侧数据（`draw_frame` 组装，[`pack_surface_cache_uniforms`] 打包）。
 pub struct SurfaceCacheUniformsData {
-    /// 上一帧 view_proj（9.6 的种子重投影用；本段只写不用）。
+    /// 上一帧 view_proj（种子重投影用：新 patch 反查上一帧屏幕格）。
     pub prev_view_proj: Mat4,
     /// Volume 焦点（主相机世界位置）。
     pub target_pos: Vec3,
@@ -187,35 +184,35 @@ pub struct SurfaceCacheUniformsData {
     /// 法线来源：0 平面 / 1 着色。
     pub normal_source: u32,
     /// 播种开关位域：bit0 = 分配/种子总开关（0 = 只回收不播种，BRP A/B 用），
-    /// bit1 = 新 patch 用上一帧屏幕辐照度播种（10.8.1）。
+    /// bit1 = 新 patch 用上一帧屏幕辐照度播种。
     pub seed_enabled: u32,
-    /// 10.8.3：是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
+    /// 是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
     pub bounce_alloc: u32,
     pub frame_index: u32,
     /// 淘汰年龄门限（帧）。
     pub evict_age: u32,
     pub bounce_enabled: u32,
     pub update_max: u32,
-    /// 9.6：每 patch 每帧样本档（预算换算后的实际值，宿主写）。
+    /// 每 patch 每帧样本档（预算换算后的实际值，宿主写）。
     pub samples: u32,
-    /// 9.6：预热倍率（`update_count == 0 && rank == 0` 的 patch 用 `samples × warmup` 条）。
+    /// 预热倍率（`update_count == 0 && rank == 0` 的 patch 用 `samples × warmup` 条）。
     pub warmup: u32,
-    /// 9.6：多跳开关（命中点查缓存读上一帧）。
+    /// 多跳开关（命中点查缓存读上一帧）。
     pub multi_bounce: u32,
-    /// 9.6：光源侧采样清单长度（每帧条数）。
+    /// 光源侧采样清单长度（每帧条数）。
     pub light_samples: u32,
-    /// 9.6：方差引导时域混合的短时滞后（0.75～0.95）。
+    /// 方差引导时域混合的短时滞后（0.75～0.95）。
     pub short_hysteresis: f32,
-    /// 9.6：自发光三角形强度倍数。
+    /// 自发光三角形强度倍数。
     pub emissive_intensity: f32,
-    /// 9.6.2：光源紧凑表里活灯的条数（estimation 的 `reciprocalDensity` 用它）。
+    /// 光源紧凑表里活灯的条数（estimation 的 `reciprocalDensity` 用它）。
     pub light_count: u32,
-    /// 9.6.2：本帧光源侧采样清单的条数（0 = 不做重连接取样）。
+    /// 本帧光源侧采样清单的条数（0 = 不做重连接取样）。
     pub light_sample_count: u32,
-    /// 9.6.5：帧稀释步长（1 = 不稀释；N > 1 时只有 `patch_hash % N == frame % N` 的 patch
+    /// 帧稀释步长（1 = 不稀释；N > 1 时只有 `patch_hash % N == frame % N` 的 patch
     /// 本帧参与估计）。
     pub estimation_stride: u32,
-    /// 9.6.5：预算换算用的活跃 patch 数（读数对账用：与 ring 水位同源）。
+    /// 预算换算用的活跃 patch 数（读数对账用：与 ring 水位同源）。
     pub estimation_active: u32,
 }
 
@@ -246,7 +243,7 @@ const _: () = {
     assert!(std::mem::size_of::<SurfaceCacheUniformsLayout>() == GI_UBO_SIZE as usize);
 };
 
-/// [`SurfaceCacheUniformsData`] → 256B uniform 字节。
+/// [`SurfaceCacheUniformsData`] → 304B uniform 字节。
 #[must_use]
 pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_SIZE as usize] {
     let mut out = [0u8; GI_UBO_SIZE as usize];
@@ -275,8 +272,8 @@ pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_
     put_u32(&mut out, 224, d.defrag_waves);
     put_u32(&mut out, 228, d.normal_source);
     put_u32(&mut out, 232, d.seed_enabled);
-    // 10.8.3：ring.w。曾经这里留成写死的 0，于是 `can_allocate` 恒假、bounce patch
-    // 从未被申请过（多跳只剩"读"，且 97% 读不到）——字段与打包必须同进同出。
+    // ring.w 必须打包真实值：留成写死的 0 会让 `can_allocate` 恒假、bounce patch 不被申请
+    //（多跳只剩"读"，且 97% 读不到）——字段与打包必须同进同出。
     put_u32(&mut out, 236, d.bounce_alloc);
     put_u32(&mut out, 240, d.frame_index);
     put_u32(&mut out, 244, d.evict_age);
@@ -413,10 +410,10 @@ pub struct SurfaceCacheTable {
     patch_geometry: ResidentBuffer,
     /// 用法 II-4（帧奇偶乒乓）：估计辐照度双份，GPU 按 `frame&1` 写一份、读另一份。
     patch_irradiance: FrameParity,
-    /// 用法 II-5（每帧固定重写）：9.7.2 空间滤波输出（`b14`），供 9.7.3 时域滤波与屏幕
+    /// 用法 II-5（每帧固定重写）：空间滤波输出（`b14`），供时域滤波与屏幕
     /// 查表读。
     filtered_irradiance0: ResidentBuffer,
-    /// 用法 II-5（每帧固定重写）：9.7.3 时域滤波输出（`b15`），屏幕查表读这一份。
+    /// 用法 II-5（每帧固定重写）：时域滤波输出（`b15`），屏幕查表读这一份。
     filtered_irradiance1: ResidentBuffer,
     /// 用法 II-2（GPU 槽生命周期）：patch 统计表。
     patch_statistics: ResidentBuffer,
@@ -425,13 +422,13 @@ pub struct SurfaceCacheTable {
     /// 用法 II-1（GPU 原子环形游标）：ring 配置 `atomicAdd` 领槽。
     ring: ResidentBuffer,
     counters: FrameRings,
-    /// 9.6.2 光源紧凑表（每帧槽一份，宿主写活灯记录，`b10`）。
+    /// 光源紧凑表（每帧槽一份，宿主写活灯记录，`b10`）。
     gi_lights: FrameRings,
-    /// 9.6.2 光源侧采样清单（每帧槽一份，compute 写、estimation 读，`b11`）。
+    /// 光源侧采样清单（每帧槽一份，compute 写、estimation 读，`b11`）。
     light_samples: FrameRings,
-    /// 9.6.2 自发光三角形表（每帧槽一份，每帧重建，`b12`）。
+    /// 自发光三角形表（每帧槽一份，每帧重建，`b12`）。
     emissive_triangles: FrameRings,
-    /// 9.6.3 bounce 分配请求表（每帧槽一份，`b13`）。
+    /// bounce 分配请求表（每帧槽一份，`b13`）。
     bounce_requests: FrameRings,
     /// 帧尝试失败/让路时清空；仅成功提交实际 GI 束后发布。
     submitted_gi: Option<SubmittedGiFrame>,
@@ -492,7 +489,7 @@ impl SurfaceCacheTable {
         )?;
         let mut patch_irradiance =
             FrameParity::new(device, contract, irradiance_bytes, BufferRole::Storage)?;
-        // 9.7.2/9.7.3 滤波表：与 patch 辐照度同尺寸各一份（65536 × 64B = 4 MiB ×2）
+        // 滤波表：与 patch 辐照度同尺寸各一份（65536 × 64B = 4 MiB ×2）
         let mut filtered_irradiance0 = ResidentBuffer::create(
             device,
             contract,
@@ -553,7 +550,7 @@ impl SurfaceCacheTable {
         for buffer in counters.iter_mut() {
             buffer.write(0, &[0u8; GI_COUNTERS_SIZE as usize])?;
         }
-        // 9.6.2：光源紧凑表与光源侧采样清单（各 2 槽 × 256 条 × 64B = 16 KiB/槽）
+        // 光源紧凑表与光源侧采样清单（各 2 槽 × 256 条 × 64B = 16 KiB/槽）
         let light_bytes = u64::from(GI_LIGHT_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
         let mut gi_lights = FrameRings::new(device, contract, light_bytes, BufferRole::Storage)?;
         let mut light_samples =
@@ -564,14 +561,14 @@ impl SurfaceCacheTable {
         for buffer in light_samples.iter_mut() {
             buffer.write(0, &vec![0u8; light_bytes as usize])?;
         }
-        // 9.6.2：自发光三角形表（2 槽 × 32768 条 × 64B = 4 MiB/槽）
+        // 自发光三角形表（2 槽 × 32768 条 × 64B = 2 MiB/槽）
         let emissive_bytes = u64::from(GI_EMISSIVE_CAPACITY) * GI_EMISSIVE_TRIANGLE_SIZE;
         let mut emissive_triangles =
             FrameRings::new(device, contract, emissive_bytes, BufferRole::Storage)?;
         for buffer in emissive_triangles.iter_mut() {
             buffer.write(0, &vec![0u8; emissive_bytes as usize])?;
         }
-        // 9.6.3：bounce 分配请求表（2 槽 × 4096 条 × 48B = 192 KiB/槽）
+        // bounce 分配请求表（2 槽 × 4096 条 × 48B = 192 KiB/槽）
         let request_bytes = u64::from(GI_BOUNCE_REQUEST_CAPACITY) * GI_BOUNCE_REQUEST_SIZE;
         let mut bounce_requests =
             FrameRings::new(device, contract, request_bytes, BufferRole::Storage)?;
@@ -791,7 +788,7 @@ impl SurfaceCacheTable {
         &mut self.patch_statistics
     }
 
-    /// 辐照度第 0 份（ping-pong 的 A；9.6 的估计写 `frame&1` 选中的那一份）。
+    /// 辐照度第 0 份（ping-pong 的 A；估计写 `frame&1` 选中的那一份）。
     pub fn patch_irradiance0(&mut self) -> &mut GpuBuffer {
         self.patch_irradiance.buffer_mut(0)
     }
@@ -801,22 +798,22 @@ impl SurfaceCacheTable {
         self.patch_irradiance.buffer_mut(1)
     }
 
-    /// 9.7.2 空间滤波输出表（BRP 在 GPU 排空后读回）。
+    /// 空间滤波输出表（BRP 在 GPU 排空后读回）。
     pub fn filtered_irradiance0(&mut self) -> &mut ResidentBuffer {
         &mut self.filtered_irradiance0
     }
 
-    /// 9.7.3 时域滤波输出表（BRP 在 GPU 排空后读回）。
+    /// 时域滤波输出表（BRP 在 GPU 排空后读回）。
     pub fn filtered_irradiance1(&mut self) -> &mut ResidentBuffer {
         &mut self.filtered_irradiance1
     }
 
-    /// 9.6.2：第 `slot` 帧槽的光源紧凑表。
+    /// 第 `slot` 帧槽的光源紧凑表。
     pub fn gi_lights(&mut self, slot: usize) -> &mut GpuBuffer {
         self.gi_lights.slot_mut(slot)
     }
 
-    /// 9.6.2：把活灯记录按紧凑顺序写进本帧槽（多余槽位写 0 = 死灯）。
+    /// 把活灯记录按紧凑顺序写进本帧槽（多余槽位写 0 = 死灯）。
     ///
     /// # Errors
     /// 灯数超过 [`GI_LIGHT_CAPACITY`] 或写入失败。
@@ -836,17 +833,17 @@ impl SurfaceCacheTable {
         self.gi_lights.slot_mut(slot).write(0, &bytes)
     }
 
-    /// 9.6.2：第 `slot` 帧槽的光源侧采样清单（诊断读数用）。
+    /// 第 `slot` 帧槽的光源侧采样清单（诊断读数用）。
     pub fn light_samples(&mut self, slot: usize) -> &mut GpuBuffer {
         self.light_samples.slot_mut(slot)
     }
 
-    /// 9.6.2：第 `slot` 帧槽的自发光三角形表（诊断读数用）。
+    /// 第 `slot` 帧槽的自发光三角形表（诊断读数用）。
     pub fn emissive_triangles(&mut self, slot: usize) -> &mut GpuBuffer {
         self.emissive_triangles.slot_mut(slot)
     }
 
-    /// 9.6.3：第 `slot` 帧槽的 bounce 分配请求表（诊断读数用）。
+    /// 第 `slot` 帧槽的 bounce 分配请求表（诊断读数用）。
     pub fn bounce_requests(&mut self, slot: usize) -> &mut GpuBuffer {
         self.bounce_requests.slot_mut(slot)
     }
@@ -957,7 +954,7 @@ mod tests {
         assert_eq!(word(224), 2);
         assert_eq!(word(228), 1);
         assert_eq!(word(232), 3);
-        // ring.w = bounce 申请开关：漏写会让 `can_allocate` 恒假（10.8.3 实测栽过一次）。
+        // ring.w = bounce 申请开关：漏写会让 `can_allocate` 恒假。
         assert_eq!(word(236), 1);
         assert_eq!(word(240), 123);
         assert_eq!(word(244), 240);

@@ -40,7 +40,7 @@ pub(crate) static FRAME_UNIFORM_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 /// 给出，改尺寸不影响 binding 形状与 pipeline layout。
 pub const FRAME_UBO_SIZE: u64 = 352;
 
-/// UBO `mode` 字段取值（语义见 `gbuffer_composite.wgsl`）；4 起只有合成 pass 使用，用来直出
+/// UBO `mode` 字段取值（语义见 `gbuffer_composite.wgsl`）；只有合成 pass 使用，用来直出
 /// G-buffer 单通道调试。
 pub const FRAME_MODE_LAMBERT: u32 = 0;
 pub const FRAME_MODE_UNLIT: u32 = 1;
@@ -58,9 +58,9 @@ pub const FRAME_MODE_DEPTH: u32 = 8;
 pub const FRAME_MODE_IBL_DIFFUSE: u32 = 9;
 /// IBL 高光贡献直出（`ibl_specular * EXPOSURE`；IBL 关时黑）。
 pub const FRAME_MODE_IBL_SPECULAR: u32 = 10;
-/// GlobalProbe 桶可视化：法线选桶 → 桶中心方向 RGB 编码（9.3 的映射取证）。
+/// GlobalProbe 桶可视化：法线选桶 → 桶中心方向 RGB 编码（核对法线→桶的映射）。
 pub const FRAME_MODE_PROBE_BUCKETS: u32 = 11;
-/// 屏幕空间 AO 灰度直出（10.2；关档时是 1×1 白图，整屏白）。
+/// 屏幕空间 AO 灰度直出（关档时是 1×1 白图，整屏白）。
 pub const FRAME_MODE_SSAO: u32 = 12;
 
 /// 无方向光时的占位方向（xyz 已是合法方向，避免归一化出 NaN；灯色全零）。
@@ -99,15 +99,15 @@ pub struct FrameUniformsData {
     pub sky_ground: [f32; 4],
     /// x = 太阳圆盘增益；y = 太阳角半径（弧度）；zw 未用。
     pub sky_sun: [f32; 4],
-    /// IBL 开关（0 关 / 1 开；关 = 回步骤 8 的 `albedo · ambient`，逐位一致）。
+    /// IBL 开关（0 关 / 1 开；关 = `albedo · ambient`，与不开 IBL 时逐位一致）。
     pub ibl_enabled: u32,
-    /// IBL 漫反射编码（本段恒 0 = SH-L2；9.3 的 1 = 16 桶）。
+    /// IBL 漫反射编码（0 = SH-L2；1 = GlobalProbe 16 桶）。
     pub ibl_mode: u32,
     /// IBL 强度倍数（积分到 HDR 的乘子）。
     pub ibl_intensity: f32,
-    /// 常量天空（9.2.0 自检开关）：xyz = 辐亮度；w = 1 开 / 0 关（开时忽略太阳与大气参数）。
+    /// 常量天空自检开关：xyz = 辐亮度；w = 1 开 / 0 关（开时忽略太阳与大气参数）。
     pub sky_uniform: [f32; 4],
-    /// 9.7.6 SCGI 注入开关与质量档：x = 开关（0 关 / 1 开）；y = 预留质量档；zw 保留。
+    /// SCGI 注入开关与质量档：x = 开关（0 关 / 1 开）；y = 预留质量档；zw 保留。
     pub scgi: [u32; 4],
 }
 
@@ -164,7 +164,7 @@ const _: () = {
     assert!(FRAME_UBO_SIZE == 352);
 };
 
-/// [`FrameUniformsData`] → 336B uniform 字节（偏移见 `FrameUniformTableLayout`）。
+/// [`FrameUniformsData`] → 352B uniform 字节（偏移见 `FrameUniformTableLayout`）。
 #[must_use]
 pub fn pack_frame_uniforms(d: &FrameUniformsData) -> [u8; FRAME_UBO_SIZE as usize] {
     let mut out = [0u8; FRAME_UBO_SIZE as usize];

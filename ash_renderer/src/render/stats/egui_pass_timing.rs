@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use bevy::prelude::*;
 
 /// egui pass 的墙钟耗时取样。它在 Update 里跑，不在 draw_frame 的计时范围内，单独记录
-/// 用来排查 FPS 下降；同时保留最近若干次真实 pass 的样本供分位读数（判定线用 p50，
+/// 用来排查 FPS 下降；同时保留最近若干次真实 pass 的样本供分位读数（用 p50，
 /// 而不是"抓一帧恰好为 0"的瞬间值）。
 #[derive(Resource, Default)]
 pub struct EguiPassTiming {
@@ -17,7 +17,7 @@ pub struct EguiPassTiming {
 }
 
 impl EguiPassTiming {
-    /// 取样容量：判定线要求 BRP 采样 ≥ 100 帧，留 128 的余量。
+    /// 取样容量：BRP 分位读数要 ≥ 100 帧，留 128 的余量。
     pub const CAPACITY: usize = 128;
 
     /// 记一次 pass；`ms == 0` 视为跳过帧，只更新 `last_ms`，不污染分位样本。

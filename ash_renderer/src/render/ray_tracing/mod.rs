@@ -1,4 +1,4 @@
-//! 求交器（9.4）：硬件 inline ray query 主后端。宿主侧只暴露 [`RayScene`]——BLAS 注册表
+//! 求交器：硬件 inline ray query 主后端。宿主侧只暴露 [`RayScene`]——BLAS 注册表
 //! 与每帧 TLAS 的构建/更新/查询入口都在它后面，`vk::AccelerationStructureKHR` 这类硬件
 //! 类型不出本模块（描述符集与录制层只拿句柄束）。WGSL 侧求交面收在
 //! `shaders/common/raytracing.wgsl`，换后端 = 换那份片段 + 换本目录的后端模块。
@@ -25,7 +25,7 @@ pub use blas::BlasRegistry;
 pub use tlas::TlasFrame;
 
 /// 光线求交总开关（BRP `ray_tracing_set`）：feature 门之上再一层，供 A/B 与降级验证。`false` 时
-/// 一切 光线求交命令不录、调试图不写——画面与 9.3 收官态逐位一致。
+/// 一切 光线求交命令不录、调试图不写——画面与不启用光线求交时逐位一致。
 #[derive(bevy::prelude::Resource, Clone, Copy, Debug, Default)]
 pub struct RayTracingSettings {
     /// 总开关（init 按能力门给初值；BRP ray_tracing_set 覆写）。
@@ -48,7 +48,7 @@ pub struct RayScene {
     tlas: TlasFrame,
 }
 
-/// BRP `ray_tracing_stats` 与施工记录同口径的读数。
+/// BRP `ray_tracing_stats` 返回的统计读数。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RaySceneStats {
     pub blas_count: usize,

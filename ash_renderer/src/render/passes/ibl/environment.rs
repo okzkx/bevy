@@ -1,6 +1,6 @@
 //! 环境 cubemap、SH-L2 缓冲与 DFG LUT：资源族、格式能力查询、描述符集与烘焙链录制。
 //!
-//! 一张图两个角色（段施工计划 §0.7）：`mip 0` = 天空锐利源（捕获输出、SH 投影与预滤波
+//! 一张图两个角色：`mip 0` = 天空锐利源（捕获输出、SH 投影与预滤波
 //! 的输入），`mip 1..8` = GGX 预滤波结果（高光采样）。同图靠子资源分区，捕获写 0 级、
 //! 预滤波写 1..8 级，互不同子资源；整流保持 `GENERAL`，写完一次性转
 //! `SHADER_READ_ONLY`（采样侧描述符声明的布局）。
@@ -152,9 +152,9 @@ pub(crate) static IBL_DFG_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 
 /// 合成/透明前向读的 IBL 集（两条管线的 group 4）：b0 = 预滤波 cube（全 mip）、
 /// b1 = 采样器（cube 与 LUT 共用）、b2 = DFG LUT、b3 = SH 系数（9×vec4）、
-/// b4 = GlobalProbe 16 桶（16×4 vec4 = 1KB，§9.3）。
+/// b4 = GlobalProbe 16 桶（16×4 vec4 = 1KB）。
 ///
-/// b3/b4 的可见阶段含 COMPUTE：9.5 播种（patch_alloc）把 SH/桶系数当种子基线读进
+/// b3/b4 的可见阶段含 COMPUTE：播种（patch_alloc）把 SH/桶系数当种子基线读进
 /// 新 patch；b0..b2 仍只有片元，compute 端不声明它们。
 pub(crate) static IBL_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "ibl",

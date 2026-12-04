@@ -1,8 +1,7 @@
 //! 场景进场：WorldAsset 的 load 请求与到货统计，零 Vulkan 代码。
 //!
 //! 进场本身只有三行（load + spawn + 轮询到货）；三个"禁渲染补位"
-//! （ImageLoader 注册、反射注册、资产根路径）机制见
-//! `.agents/docs/开发步骤/3-静态取数链路/3.1-ECS侧取数/3.1.2-场景进场：一个load请求与三个禁渲染补位.md`。
+//! （ImageLoader 注册、反射注册、资产根路径）。
 
 use bevy::{
     asset::AssetPath,

@@ -1,4 +1,4 @@
-//! 屏幕空间环境光遮蔽（10.2）：`ssao_set`（开关 + 半径/偏置/强度/步数）与
+//! 屏幕空间环境光遮蔽：`ssao_set`（开关 + 半径/偏置/强度/步数）与
 //! `ssao_stats`（GPU 计时 + 全分辨率 AO 均值/暗部占比 + 参数与新鲜度）。
 //!
 //! 与 egui「环境光遮蔽」页同源：两边读写同一份 [`SsaoSettings`]。关档时
@@ -6,7 +6,7 @@
 //! 不替设置方打开 GPU 段，关档的逐字节恒等判定才有意义。
 //!
 //! 回读口径：全分辨率 AO 图（`R32_SFLOAT`）按 [`READBACK_STRIDE`] 抽行采样，
-//! 均值与 `ao < 0.8` 占比只用于施工判定与面板显示，不参与绘制决策。
+//! 均值与 `ao < 0.8` 占比只用于判定与面板显示，不参与绘制决策。
 
 use bevy::{prelude::*, remote::BrpResult};
 use serde::Deserialize;
@@ -23,11 +23,11 @@ use crate::render::{
 
 /// 抽样步长（纹素）：每行取 `1 / READBACK_STRIDE` 行、行内每 4 个取 1 个。
 ///
-/// 1600×900 全图 5.8 MB、逐纹素解析要几十毫秒；施工判定只看均值与占比，
+/// 1600×900 全图 5.8 MB、逐纹素解析要几十毫秒；只看均值与占比，
 /// 1/16 抽样（约 9 万样本）足够稳定，单次调用降到毫秒级。
 const READBACK_STRIDE: u32 = 4;
 
-/// 「暗部」阈值：`ao` 低于它算接触阴影覆盖像素（判定线 3 的口径）。
+/// 「暗部」阈值：`ao` 低于它算接触阴影覆盖像素。
 const DARK_AO: f32 = 0.8;
 
 /// `ssao_set` 的可省字段（全缺省 = 不改任何字段）。
@@ -38,7 +38,7 @@ struct SetParams {
     bias: Option<f32>,
     intensity: Option<f32>,
     steps: Option<u32>,
-    /// 全分辨率诊断模式（判定线 4 对照用），缺省不改。
+    /// 全分辨率诊断模式（对照用），缺省不改。
     full_res: Option<bool>,
     freeze_rotation: Option<bool>,
 }
@@ -50,7 +50,7 @@ struct StatsParams {
     slot: Option<u32>,
     /// 只统计一个屏幕矩形 `[x, y, w, h]`（像素，左下原点外的图像行）。
     ///
-    /// 判定线 2/3 要在「只看平地的窗口」和「只看柱础的窗口」上取读数：整帧均值里
+    /// 要在「只看平地的窗口」和「只看柱础的窗口」上取读数：整帧均值里
     /// 天空与墙面都是 1.0，会把接触区的信号稀释；给定矩形后 `mean_ao` / `min_ao` /
     /// `max_ao` / `dark_ratio` 都只覆盖该矩形。缺省 = 整帧。越界部分被裁到画面内，
     /// 裁剪后为空则回 `null` 读数（不回退成整帧，避免读数口径悄悄变了）。
@@ -161,7 +161,7 @@ pub(crate) fn ssao_stats(In(params): In<Option<Value>>, world: &mut World) -> Br
         .percentile(0.5, |s| s.gpu_ssao_ms)
         .map(f64::from);
     let (rx, ry, rw, rh) = stats_region(p.rect, extent);
-    // 关档 / 目标没建 / 该槽还没写过：不做回读（判定线 1b：关档 stats 不碰 GPU）。
+    // 关档 / 目标没建 / 该槽还没写过：不做回读（关档时 stats 不碰 GPU）。
     if !enabled || extent.width == 0 || extent.height == 0 {
         return Ok(json!({
             "enabled": enabled,
@@ -249,7 +249,7 @@ struct DumpParams {
 
 /// `ash_renderer/ssao_dump`：把全分辨率 AO 图按行原样写成小端 `f32` 原始文件。
 ///
-/// 判定线 2/3/4 要在 Python 里算全像素均值、最小值与半/全分辨率 p99，
+/// 要在 Python 里算全像素均值、最小值与半/全分辨率 p99，
 /// `ssao_stats` 的 1/16 抽样只够面板显示。文件没有头：宽高取返回的 `extent`，
 /// 元素是 4 字节小端 f32；`path` 建议落在仓库根 `.temp/`（证据不入库）。
 ///
@@ -302,8 +302,8 @@ fn stats_region(rect: Option<[u32; 4]>, extent: ash::vk::Extent2D) -> (u32, u32,
 /// 按 [`READBACK_STRIDE`] 抽行/抽纹素统计 AO：返回（和、暗部数、样本数、最小、最大）。
 ///
 /// `bytes` 是 `width × height` 的 `R32_SFLOAT` 连续回读；抽行保证每行都能覆盖到，
-/// 避免只统计上半张画面。`min_ao` / `max_ao` 供判定线 2（「最大暗化为 0」）与
-/// 判定线 3（接触区下界）直接读；`width == 0`（矩形裁空）返回空统计。
+/// 避免只统计上半张画面。`min_ao` / `max_ao` 供「最大暗化为 0」与
+/// 「接触区下界」直接读；`width == 0`（矩形裁空）返回空统计。
 fn ao_histogram(bytes: &[u8], width: u32) -> (f64, u64, u64, f32, f32) {
     let stride = READBACK_STRIDE as usize;
     let width = width as usize;

@@ -40,7 +40,7 @@ pub(super) struct PostInput<'w> {
     pub(super) exposure: ResMut<'w, ExposureTargets>,
     pub(super) exposure_pipelines: Res<'w, ExposurePipelines>,
     pub(super) exposure_settings: Res<'w, ExposureSettings>,
-    /// 颜色校验采样（9.9）：三域直方图 bins、采样管线与开关。
+    /// 颜色校验采样：三域直方图 bins、采样管线与开关。
     pub(super) color_scope: ResMut<'w, ColorScopeTargets>,
     pub(super) color_scope_pipelines: Res<'w, ColorScopePipelines>,
     pub(super) color_scope_settings: ResMut<'w, ColorScopeSettings>,
@@ -171,7 +171,7 @@ pub(super) fn smaa_draws(post: &PostInput, slot: usize) -> (Option<SmaaEdgeBlend
     (edge_blend, nb)
 }
 
-/// 颜色校验采样录制输入（9.9）：开关开且 tonemap 链启用才录一条 dispatch。
+/// 颜色校验采样录制输入：开关开且 tonemap 链启用才录一条 dispatch。
 /// `chain_active` 由调用方按"非调试模式 + tonemap 开关"给出——调试直出时 LDR 里是
 /// 原始 HDR 可视化，C 域没有意义，面板显示"链未启用，无 C 域"。
 pub(super) fn color_scope_draw(

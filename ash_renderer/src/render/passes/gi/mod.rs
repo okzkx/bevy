@@ -1,14 +1,17 @@
-//! 表面缓存全局光照（9.5）：Volume/cell 格子系统、patch 池与分配回收、patch 调试视图。
+//! 表面缓存全局光照：Volume/cell 格子系统、patch 池与分配回收、光线求交估计与
+//! 空间/时域滤波、1/4 屏幕查表与全分辨率上采样、patch 调试视图。
 //!
-//! 本段只建池与生命周期（位置/法线/计数/回收），不出辐照度（9.6）、不接屏幕查询（9.7）；
-//! `GiSettings::enabled = false`（默认）= 不录任何 dispatch、不建视图，画面与 9.3 逐位一致。
+//! `GiSettings::enabled = false` = 不录任何 dispatch、不建视图，画面与关 GI 时逐位一致。
 //!
-//! 帧内顺序（④.5 段，G-buffer 转只读之后、合成之前）：
-//! `scrolling → eviction → defrag × waves → patch_alloc`，再加一道 compute→片元屏障给
-//! ⑧ 段视图读。先腾空间再分配，同帧被释放的槽本帧播种即可复用。
+//! 帧内顺序（④.5 段，G-buffer 转只读之后、合成之前）：`scrolling → eviction → defrag × waves
+//! → patch_alloc → emissive_build → light_sampling → estimation → bounce_alloc →
+//! spatial_filter → temporal_filter → screen_gather → denoise × 遍 → upsample`，再加一道
+//! compute→片元屏障给 ⑧ 段视图与合成查表读。先腾空间再分配，同帧被释放的槽本帧播种即可复用。
 //!
 //! 子模块：[`volume`] 格子系统 CPU 镜像；[`allocation`] 播种 dispatch 与录制束；
-//! [`view`] 调试视图（覆盖图/方片/体素线框）。常驻表与 GI UBO 在 `resident/tables/surface_cache.rs`。
+//! [`estimation`] 光线求交估计；[`filtering`] 空间/时域滤波；[`screen_gather`] 1/4 查表、
+//! 去噪与上采样；[`view`] 调试视图（覆盖图/方片/体素线框）。
+//! 常驻表与 GI UBO 在 `resident/tables/surface_cache.rs`。
 
 pub mod allocation;
 pub mod estimation;
@@ -51,10 +54,10 @@ const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
 /// 淘汰年龄门限（帧）：心跳超过它就回收（60 fps 下 4 秒，Unity 同值 240）。
 pub const EVICT_AGE: u32 = 240;
-/// 9.6 的时域更新目标次数（本段只写进 UBO，不使用）。
+/// 时域更新目标次数：`update_count` 累加到它就封顶（estimation 更新与视图收敛色阶都读它）。
 pub const UPDATE_MAX: u32 = 32;
 
-/// 10.8.2 一档画质画像的八项参数（Unity `SurfaceCacheGIVolumeOverride` 的
+/// 一档画质画像的九项参数（Unity `SurfaceCacheGIVolumeOverride` 的
 /// `PresetStatic` 同款分组：采样/滤波/去噪/预算一并给）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QualityPreset {
@@ -67,11 +70,11 @@ pub struct QualityPreset {
     pub spatial_radius: f32,
     pub defrag_waves: u32,
     /// 是否申请新建 bounce patch。Unity 只有 High/Ultra 打开，Medium 档
-    /// 只"读多跳、不新建"——这里照抄该分层（10.8.3 的开关）。
+    /// 只"读多跳、不新建"——这里照抄该分层。
     pub bounce_alloc: bool,
 }
 
-/// 10.8.2 画质档位：选档一次性写好九项；任何一项被单独改过就转 [`GiQuality::Custom`]
+/// 画质档位：选档一次性写好九项；任何一项被单独改过就转 [`GiQuality::Custom`]
 /// （`GiQuality::of` 反查，避免"档位写着 High、参数其实是手改值"的谎报）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GiQuality {
@@ -222,7 +225,7 @@ impl GiQuality {
 /// 表面缓存设置（宿主真源；BRP `gi_set` 写）。
 #[derive(Clone, Copy, bevy::prelude::Resource)]
 pub struct GiSettings {
-    /// 总开关：默认开（默认画质档位）；关 = 不录 dispatch、不建视图（画面与 9.3 逐位一致）。
+    /// 总开关：默认开（默认画质档位）；关 = 不录 dispatch、不建视图（画面与关 GI 时逐位一致）。
     pub enabled: bool,
     /// 调试视图号：0 = 关；1 覆盖 / 2 级联 / 3 桶 / 4 rank / 5 心跳 / 6 池水位 /
     /// 7 位置偏离 / 8 cell 归属。
@@ -235,47 +238,47 @@ pub struct GiSettings {
     pub seed: bool,
     /// 每帧整理波数（0 = 不整理；每波 512 条）。
     pub defrag_waves: u32,
-    /// 9.6 估计开关：关 = 不录 estimation dispatch，patch 表只有 IBL 种子
-    /// （与 9.5 收官画面逐字节一致；默认关）。
+    /// 估计开关：关 = 不录 estimation dispatch，patch 表只有 IBL 种子
+    /// （与关估计时画面逐字节一致；默认开）。
     pub estimation: bool,
-    /// 9.6 每 patch 每帧样本档（1/2/4/8）。预算不足时宿主按 §9.6.5 降到下界 1 再写 UBO。
+    /// 每 patch 每帧样本档（1/2/4/8）。预算不足时宿主降到下界 1 再写 UBO。
     pub samples: u32,
-    /// 9.6 预热倍率（1/2/4/8）：`update_count == 0` 且 rank 0 的 patch 一次吃这么多倍样本。
+    /// 预热倍率（1/2/4/8）：`update_count == 0` 且 rank 0 的 patch 一次吃这么多倍样本。
     pub warmup: u32,
-    /// 9.6 方差引导时域混合的短时滞后（0.5～0.99；越小越跟手、越大越稳）。
+    /// 方差引导时域混合的短时滞后（0.5～0.99；越小越跟手、越大越稳）。
     pub short_hysteresis: f32,
-    /// 9.6 多跳开关：命中点查自己所属 cell 的 patch（读上一帧）。
+    /// 多跳开关：命中点查自己所属 cell 的 patch（读上一帧）。
     pub multi_bounce: bool,
-    /// 9.6 每帧射线预算（射线数 = 活跃 patch × 样本档 × 每样本射线数）。
+    /// 每帧射线预算（射线数 = 活跃 patch × 样本档 × 每样本射线数）。
     pub budget: u32,
-    /// 9.6 自发光三角形强度倍数（Unity `_EmissiveTriangleIntensityMultiplier` 同款）。
+    /// 自发光三角形强度倍数（Unity `_EmissiveTriangleIntensityMultiplier` 同款）。
     pub emissive_intensity: f32,
-    /// 9.6 光源侧采样清单长度（每帧从灯位向锥内采样的条数）。
+    /// 光源侧采样清单长度（每帧从灯位向锥内采样的条数）。
     pub light_samples: u32,
-    /// 9.7.2 patch 级空间滤波开关（关 = 直拷 estimation 输出，A 与源逐位一致）。
+    /// patch 级空间滤波开关（关 = 直拷 estimation 输出，A 与源逐位一致）。
     pub spatial_filter: bool,
-    /// 9.7.2 切平面采样半径（该 patch 所在级联的体素边长倍数）。
+    /// 切平面采样半径（该 patch 所在级联的体素边长倍数）。
     pub spatial_radius: f32,
-    /// 9.7.3 patch 级时域后滤波开关（关 = 直拷空间滤波输出）。
+    /// patch 级时域后滤波开关（关 = 直拷空间滤波输出）。
     pub temporal_filter: bool,
-    /// 9.7.3 时域平滑度 [0,1]：上一帧权重 = `lerp(0.9, 0.95, smoothing)`。
+    /// 时域平滑度 [0,1]：上一帧权重 = `lerp(0.9, 0.95, smoothing)`。
     pub temporal_smoothing: f32,
-    /// 9.7.4 每 1/4 像素的查表样本数（1..=16；默认 3 = 播种点 + 对角 + 块心，前三样本
+    /// 每 1/4 像素的查表样本数（1..=16；默认 3 = 播种点 + 对角 + 块心，前三样本
     /// 的取值固定，样本数大于 3 时多出来的是块内其余子像素的低差异摊开）。
     pub lookup_samples: u32,
-    /// 9.7.5 1/4 目标去噪遍数（0 = 不去噪；每遍 3×3，步长 `{1,2,2,3}`）。
+    /// 1/4 目标去噪遍数（0 = 不去噪；每遍 3×3，步长 `{1,2,2,3}`）。
     pub denoise_passes: u32,
-    /// 9.7.5 上采样是否退回纯双线性（A/B 对照；默认双边）。
+    /// 上采样是否退回纯双线性（A/B 对照；默认双边）。
     pub upsample_bilinear: bool,
-    /// 9.7.6 SCGI 注入开关：合成 pass 是否用 `scgi_irradiance` 替换 Volume 内不透明像素的
-    /// IBL 漫反射。与 `enabled`（生产者）正交；关 = 整条屏幕链不录、画面回 9.6 收官基线。
+    /// SCGI 注入开关：合成 pass 是否用 `scgi_irradiance` 替换 Volume 内不透明像素的
+    /// IBL 漫反射。与 `enabled`（生产者）正交；关 = 整条屏幕链不录、画面回到不注入 SCGI 的基线。
     pub scgi: bool,
-    /// 10.8.2 画质档位（Low/Medium/High/Ultra/Custom）；改档一次性写好八项，
+    /// 画质档位（Low/Medium/High/Ultra/Custom）；改档一次性写好九项，
     /// 单项改动会让 `GiQuality::of` 把它归为 `Custom`。
     pub quality: GiQuality,
-    /// 10.8.1 新 patch 是否用上一帧 1/4 屏幕辐照度做种子（关 = 只吃 IBL 基线，9.5 语义）。
+    /// 新 patch 是否用上一帧 1/4 屏幕辐照度做种子（关 = 只吃 IBL 基线）。
     pub patch_seeding: bool,
-    /// 10.8.3 是否真正申请 bounce patch（关 = 命中点只读已有 patch，Unity Medium 档语义）。
+    /// 是否真正申请 bounce patch（关 = 命中点只读已有 patch，Unity Medium 档语义）。
     /// 与 `multi_bounce`（读多跳）正交：读多跳可以开、申请可以关。
     pub bounce_alloc: bool,
     /// Volume/池规格（只在关态改；改后重建表）。
@@ -306,10 +309,9 @@ impl Default for GiSettings {
             budget: 262_144,
             emissive_intensity: 1.0,
             light_samples: 128,
-            // 9.7 的开关默认关：与 `ibl_enabled` / `estimation` 同纪律，A/B 时由 BRP 或面板开
+            // 开关默认开：与 `ibl_enabled` / `estimation` 同纪律，A/B 时由 BRP 或面板关
             spatial_filter: true,
-            // 场景验收调档（2026-11-24）：1.5 体素 + 1 遍去噪在大面积平面上仍看得出块状，
-            // 3.0 + 2 遍基本抹平且不糊掉几何（见 9.7.7 施工记录 §滤波调档）
+            // 大面积平面上 1.5 体素 + 1 遍去噪仍看得出块状，3.0 + 2 遍基本抹平且不糊掉几何。
             spatial_radius: 3.0,
             temporal_filter: true,
             temporal_smoothing: 0.5,
@@ -317,7 +319,7 @@ impl Default for GiSettings {
             denoise_passes: 2,
             upsample_bilinear: false,
             scgi: true,
-            // 10.8：中档 = 9.7 收官参数（samples 2 / warmup 4 / 预算 26.2 万 / 3 样本 / 2 遍去噪）
+            // 中档 = 默认参数（samples 2 / warmup 4 / 预算 26.2 万 / 3 样本 / 2 遍去噪）
             quality: GiQuality::Medium,
             patch_seeding: true,
             bounce_alloc: false,
@@ -382,9 +384,9 @@ pub(crate) static DEFRAG_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.7.2 空间滤波（set0 帧 UBO / set1 GI + 24B push；线程 = 池容量）。
+/// 空间滤波（set0 帧 UBO / set1 GI + 24B push；线程 = 池容量）。
 ///
-/// 与 9.6 那四条不同，它**不受光线求交门控**：只用 buffer 与 GI UBO，任何设备都能建。
+/// 它**不受光线求交门控**：只用 buffer 与 GI UBO，任何设备都能建。
 pub(crate) static SPATIAL_FILTER_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_spatial_filter",
     shader: &shader_abi::SPATIAL_FILTER,
@@ -398,7 +400,7 @@ pub(crate) static SPATIAL_FILTER_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.7.3 时域后滤波（set0 帧 UBO / set1 GI + 24B push；线程 = 池容量）。
+/// 时域后滤波（set0 帧 UBO / set1 GI + 24B push；线程 = 池容量）。
 pub(crate) static TEMPORAL_FILTER_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_temporal_filter",
     shader: &shader_abi::TEMPORAL_FILTER,
@@ -412,7 +414,7 @@ pub(crate) static TEMPORAL_FILTER_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.7.4 1/4 屏幕查表（set0 帧 UBO / set1 GI / set2 G-buffer / set3 目标 + 32B push）。
+/// 1/4 屏幕查表（set0 帧 UBO / set1 GI / set2 G-buffer / set3 目标 + 32B push）。
 pub(crate) static SCREEN_GATHER_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_screen_gather",
     shader: &shader_abi::SCREEN_GATHER,
@@ -431,7 +433,7 @@ pub(crate) static SCREEN_GATHER_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.7.5a 1/4 目标去噪（set0 帧 UBO / set1 G-buffer / set2 目标 + 24B push）。
+/// 1/4 目标去噪（set0 帧 UBO / set1 G-buffer / set2 目标 + 24B push）。
 pub(crate) static DENOISE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_denoise",
     shader: &shader_abi::DENOISE,
@@ -449,7 +451,7 @@ pub(crate) static DENOISE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.7.5b 全分辨率双边上采样（set0 帧 UBO / set1 G-buffer / set2 目标 + 24B push）。
+/// 全分辨率双边上采样（set0 帧 UBO / set1 G-buffer / set2 目标 + 24B push）。
 pub(crate) static UPSAMPLE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_upsample",
     shader: &shader_abi::UPSAMPLE,
@@ -487,11 +489,11 @@ pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.6 estimation（set 序 = 帧 UBO / GI 表 / 实例表 / 光线求交集 / 阴影集 / bindless）。
+/// estimation（set 序 = 帧 UBO / GI 表 / 实例表 / 光线求交集 / 阴影集 / bindless）。
 ///
 /// 只在光线求交支持且开启的机器上建管线：含 `RayQueryKHR` 的 shader 在非光线求交设备上
-/// 建不了管线，塞进恒建清单会破坏"关闭 = 逐字节一致"的降级路径（9.4 同款教训）。
-/// 光线求交集是**复用** 9.4 那一份（b0 TLAS / b1 顶点池 / b2 索引池），本 shader 不声明
+/// 建不了管线，塞进恒建清单会破坏"关闭 = 逐字节一致"的降级路径。
+/// 光线求交集是**复用**同一份（b0 TLAS / b1 顶点池 / b2 索引池），本 shader 不声明
 /// 它的 b3 调试图与 b4 统计。
 pub(crate) static ESTIMATION_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_estimation",
@@ -510,7 +512,7 @@ pub(crate) static ESTIMATION_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.6.2 光源侧采样清单（set 序 = GI / 实例 / 光线求交 / bindless + 8B push）。
+/// 光源侧采样清单（set 序 = GI / 实例 / 光线求交 / bindless + 8B push）。
 ///
 /// 与 estimation 同样只在光线求交支持的机器上建；它的交换屏障是 compute→compute，
 /// 下游 estimation 同段录制，屏障随 `ComputeReadWrite` 走。
@@ -532,7 +534,7 @@ pub(crate) static LIGHT_SAMPLING_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.6.2 自发光三角形表重建（set 序 = GI / 实例 / 光线求交 / bindless + 4B push）。
+/// 自发光三角形表重建（set 序 = GI / 实例 / 光线求交 / bindless + 4B push）。
 ///
 /// 每帧重建：按对象槽展开自发光三角形，条数记进 `counters[14]`。只在光线求交支持的
 /// 机器上建（顶点/索引池要带 storage）。
@@ -554,7 +556,7 @@ pub(crate) static EMISSIVE_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 9.6.3 bounce 分配（set0 = GI 集；线程 = 请求上限，实际条数取 `counters[11]`）。
+/// bounce 分配（set0 = GI 集；线程 = 请求上限，实际条数取 `counters[11]`）。
 ///
 /// 录在 estimation 之后：同帧消费它写下的请求，新 patch 下一帧起参与估计。
 pub(crate) static BOUNCE_ALLOC_PIPELINE: PipelineDesc = PipelineDesc {
@@ -576,7 +578,7 @@ pub(crate) static PATCH_VIEW_PIPELINE: PipelineDesc = PipelineDesc {
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
         &GI_SET_DESC,
-        // 9.7.7 视图 14/15 读 SCGI 全分辨率辐照度（与合成 pass 同一个采样集）
+        // 视图 14/15 读 SCGI 全分辨率辐照度（与合成 pass 同一个采样集）
         &screen_gather::SCGI_SAMPLE_SET_DESC,
     ],
     push: Some(PushRange {
@@ -723,7 +725,7 @@ impl VoxelWirePipeline {
     }
 }
 
-/// 表面缓存的七条管线（进程级；estimation 只在光线求交支持的机器上建）。
+/// 表面缓存的十六条管线（进程级；estimation 等四条只在光线求交支持的机器上建）。
 #[derive(bevy::prelude::Resource)]
 pub struct GiPipelines {
     scrolling: ComputePipeline,
@@ -746,8 +748,8 @@ pub struct GiPipelines {
 }
 
 impl GiPipelines {
-    /// `ray_tracing` = 本机支持并开启了光线求交：只决定 estimation 管线建不建
-    /// （其余六条与 9.5 一致）。
+    /// `ray_tracing` = 本机支持并开启了光线求交：只决定 estimation / light_sampling /
+    /// emissive_build / bounce_alloc 四条管线建不建（其余恒建）。
     ///
     /// # Errors
     /// 配方对账不过或管线创建失败。
@@ -809,55 +811,55 @@ impl GiPipelines {
         self.alloc.handles()
     }
 
-    /// 9.6 estimation 的录制句柄（None = 本机不支持光线求交）。
+    /// estimation 的录制句柄（None = 本机不支持光线求交）。
     #[must_use]
     pub fn estimation(&self) -> Option<ComputeHandles> {
         self.estimation.as_ref().map(ComputePipeline::handles)
     }
 
-    /// 9.7.2 空间滤波的录制句柄（恒有：不依赖光线求交）。
+    /// 空间滤波的录制句柄（恒有：不依赖光线求交）。
     #[must_use]
     pub fn spatial_filter(&self) -> ComputeHandles {
         self.spatial_filter.handles()
     }
 
-    /// 9.7.3 时域后滤波的录制句柄（恒有：不依赖光线求交）。
+    /// 时域后滤波的录制句柄（恒有：不依赖光线求交）。
     #[must_use]
     pub fn temporal_filter(&self) -> ComputeHandles {
         self.temporal_filter.handles()
     }
 
-    /// 9.7.4 1/4 屏幕查表的录制句柄（恒有：不依赖光线求交）。
+    /// 1/4 屏幕查表的录制句柄（恒有：不依赖光线求交）。
     #[must_use]
     pub fn screen_gather(&self) -> ComputeHandles {
         self.screen_gather.handles()
     }
 
-    /// 9.7.5a 1/4 目标去噪的录制句柄。
+    /// 1/4 目标去噪的录制句柄。
     #[must_use]
     pub fn denoise(&self) -> ComputeHandles {
         self.denoise.handles()
     }
 
-    /// 9.7.5b 全分辨率上采样的录制句柄。
+    /// 全分辨率上采样的录制句柄。
     #[must_use]
     pub fn upsample(&self) -> ComputeHandles {
         self.upsample.handles()
     }
 
-    /// 9.6.2 光源侧采样清单的录制句柄（None = 本机不支持光线求交）。
+    /// 光源侧采样清单的录制句柄（None = 本机不支持光线求交）。
     #[must_use]
     pub fn light_sampling(&self) -> Option<ComputeHandles> {
         self.light_sampling.as_ref().map(ComputePipeline::handles)
     }
 
-    /// 9.6.2 自发光三角形表重建的录制句柄（None = 本机不支持光线求交）。
+    /// 自发光三角形表重建的录制句柄（None = 本机不支持光线求交）。
     #[must_use]
     pub fn emissive_build(&self) -> Option<ComputeHandles> {
         self.emissive_build.as_ref().map(ComputePipeline::handles)
     }
 
-    /// 9.6.3 bounce 分配的录制句柄（None = 本机不支持光线求交）。
+    /// bounce 分配的录制句柄（None = 本机不支持光线求交）。
     #[must_use]
     pub fn bounce_alloc(&self) -> Option<ComputeHandles> {
         self.bounce_alloc.as_ref().map(ComputePipeline::handles)
@@ -893,23 +895,23 @@ pub struct GiFrameDraw {
     pub defrag_waves: u32,
     /// 屏幕播种（播种关 / 无相机的帧为 None）。
     pub alloc: Option<GiAllocDraw>,
-    /// 9.6.2 自发光三角形表重建（估计关 / 无光线求交的帧为 None；每帧重建）。
+    /// 自发光三角形表重建（估计关 / 无光线求交的帧为 None；每帧重建）。
     pub emissive_build: Option<GiEmissiveBuildDraw>,
-    /// 9.6.2 光源侧采样清单（估计关 / 无灯 / 无光线求交的帧为 None）。
+    /// 光源侧采样清单（估计关 / 无灯 / 无光线求交的帧为 None）。
     pub light_sampling: Option<GiLightSampleDraw>,
-    /// 9.6 estimation（估计关 / 无光线求交 / 无实例的帧为 None）。
+    /// estimation（估计关 / 无光线求交 / 无实例的帧为 None）。
     pub estimation: Option<GiEstimationDraw>,
-    /// 9.6.3 bounce 分配（估计关 / 多跳关 / 无光线求交的帧为 None）。
+    /// bounce 分配（估计关 / 多跳关 / 无光线求交的帧为 None）。
     pub bounce_alloc: Option<GiBounceAllocDraw>,
-    /// 9.7.2 空间滤波（估计关的帧为 None；开关关时仍在，push 置 0 做直拷）。
+    /// 空间滤波（估计关的帧为 None；开关关时仍在，push 置 0 做直拷）。
     pub spatial_filter: Option<GiSpatialFilterDraw>,
-    /// 9.7.3 时域后滤波（跟空间滤波同生灭；开关关时仍在，push 置 0 做直拷）。
+    /// 时域后滤波（跟空间滤波同生灭；开关关时仍在，push 置 0 做直拷）。
     pub temporal_filter: Option<GiTemporalFilterDraw>,
-    /// 9.7.4 1/4 屏幕查表（时域滤波之后；目标还没建好或没有相机时为 None）。
+    /// 1/4 屏幕查表（时域滤波之后；目标还没建好或没有相机时为 None）。
     pub screen_gather: Option<GiScreenGatherDraw>,
-    /// 9.7.5a 1/4 目标去噪（遍数 0 或没有查表时为 None；多遍按 A↔B 交替录）。
+    /// 1/4 目标去噪（遍数 0 或没有查表时为 None；多遍按 A↔B 交替录）。
     pub denoise: Vec<GiDenoiseDraw>,
-    /// 9.7.5b 全分辨率上采样（跟查表同生灭）。
+    /// 全分辨率上采样（跟查表同生灭）。
     pub upsample: Option<GiUpsampleDraw>,
     /// 本帧槽 GI 集（回收三件与播种共绑）。
     pub gi_set: DescSet,
@@ -951,42 +953,42 @@ impl GiFrameDraw {
         if let Some(alloc) = &self.alloc {
             alloc.record(device, cb, self.gi_set);
         }
-        // 9.6.2：自发光表重建 → 清单 → estimation（后两者都读前者的产出）
+        // 自发光表重建 → 清单 → estimation（后两者都读前者的产出）
         if let Some(emissive_build) = &self.emissive_build {
             emissive_build.record(device, cb);
         }
         if let Some(light_sampling) = &self.light_sampling {
             light_sampling.record(device, cb);
         }
-        // 9.6：播种之后、段末屏障之前——estimation 读本帧刚刷新/分配的 patch 几何
+        // 播种之后、段末屏障之前——estimation 读本帧刚刷新/分配的 patch 几何
         if let Some(estimation) = &self.estimation {
             estimation.record(device, cb);
         }
-        // 9.6.3：同帧消费 estimation 写下的分配请求（新 patch 下一帧起参与估计）
+        // 同帧消费 estimation 写下的分配请求（新 patch 下一帧起参与估计）
         if let Some(bounce_alloc) = &self.bounce_alloc {
             bounce_alloc.record(device, cb);
         }
-        // 9.7.2：空间滤波读本帧 estimation 的输出，写独立的 filtered 表（不原地改）
+        // 空间滤波读本帧 estimation 的输出，写独立的 filtered 表（不原地改）
         if let Some(spatial_filter) = &self.spatial_filter {
             spatial_filter.record(device, cb);
         }
-        // 9.7.3：时域后滤波读 A（本帧空间输出）与上一帧的 B，写 B
+        // 时域后滤波读 A（本帧空间输出）与上一帧的 B，写 B
         if let Some(temporal_filter) = &self.temporal_filter {
             temporal_filter.record(device, cb);
         }
-        // 9.7.4：1/4 屏幕查表读 B，写两张 1/4 目标（P0 组）
+        // 1/4 屏幕查表读 B，写两张 1/4 目标（P0 组）
         if let Some(screen_gather) = &self.screen_gather {
             screen_gather.record(device, cb);
         }
-        // 9.7.5a：去噪多遍（每遍读一组写另一组，靠描述符集换方向）
+        // 去噪多遍（每遍读一组写另一组，靠描述符集换方向）
         for denoise in &self.denoise {
             denoise.record(device, cb);
         }
-        // 9.7.5b：全分辨率双边上采样 → `scgi_irradiance`
+        // 全分辨率双边上采样 → `scgi_irradiance`
         if let Some(upsample) = &self.upsample {
             upsample.record(device, cb);
         }
-        // 缓存表 compute 写 → ⑧ 段片元读（视图）与 9.7 的片元查表
+        // 缓存表 compute 写 → ⑧ 段片元读（视图）与合成片元查表
         unsafe { Handoff::ComputeFragmentRead.barrier().record(device, cb) };
     }
 }
