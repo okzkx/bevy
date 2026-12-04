@@ -34,6 +34,14 @@ pub enum AssetOpError {
     NothingToDo,
 }
 
+/// mutate 读回：动过的资产身份（写后读对账用）。
+#[derive(Debug, Default)]
+pub struct AssetOpReadback {
+    pub material: Option<AssetId<StandardMaterial>>,
+    pub mesh: Option<AssetId<Mesh>>,
+    pub image: Option<AssetId<Image>>,
+}
+
 /// mutate 请求（与 BRP 参数同形，egui 面板直接复用）：逐项可选，至少一项。
 #[derive(Debug, Default)]
 pub struct MutateAsset {
@@ -49,14 +57,6 @@ pub struct MutateAsset {
     pub mesh_vertex_scale: Option<f32>,
     /// 改 Image 内容：base_color_texture 的 RGB 字节乘数（1.0 = 不变；不做色彩空间换算）。
     pub image_tint: Option<[f32; 3]>,
-}
-
-/// mutate 读回：动过的资产身份（写后读对账用）。
-#[derive(Debug, Default)]
-pub struct AssetOpReadback {
-    pub material: Option<AssetId<StandardMaterial>>,
-    pub mesh: Option<AssetId<Mesh>>,
-    pub image: Option<AssetId<Image>>,
 }
 
 /// 先只读预校验所有操作，再逐项写入，避免组合请求失败时留下部分修改。

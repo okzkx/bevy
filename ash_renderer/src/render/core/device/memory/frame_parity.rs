@@ -5,8 +5,9 @@
 //! 写的那份，不是当前槽。物理两份恰好等于 `MAX_FRAMES_IN_FLIGHT = 2` 只是巧合，语义按
 //! 奇偶、不按帧槽。
 
-use ash::{vk, Device};
+use ash::Device;
 
+use super::buffer_handle::BufferHandle;
 use super::contract::MemoryContract;
 use super::gpu_buffer::GpuBuffer;
 use super::role::BufferRole;
@@ -52,9 +53,9 @@ impl FrameParity {
         &mut self.buffers[index]
     }
 
-    /// 描述符绑定用的裸句柄。
+    /// 描述符绑定用的句柄。
     #[must_use]
-    pub fn raw(&self, index: usize) -> vk::Buffer {
+    pub fn raw(&self, index: usize) -> BufferHandle {
         self.buffers[index].buffer()
     }
 

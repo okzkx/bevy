@@ -94,10 +94,9 @@ pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用
 pub use self::core::binding::set_layout::DescSet;
-pub use self::core::device::memory::contract::{align_up, MemoryContract};
-pub use self::core::device::memory::gpu_buffer::GpuBuffer;
-pub use self::core::device::memory::host_read::HostRead;
-pub use self::core::device::memory::role::BufferRole;
+pub use self::core::device::memory::{
+    align_up, BufferHandle, BufferRole, GpuBuffer, HostRead, MemoryContract,
+};
 pub use self::core::device::swapchain::{
     AcquireOutcome, PresentTarget, Swapchain, SWAPCHAIN_COLOR_FORMAT,
 };
@@ -106,9 +105,6 @@ pub use frame::frame_pool::{Frame, FramePool, UploadWait};
 pub use frame::render_features::RenderFeatures;
 pub use frame::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
-pub use passes::ambient::ssao_pass::{SsaoFrameDraw, SsaoPipelines};
-pub use passes::ambient::ssao_targets::{SsaoTargets, SSAO_FORMAT};
-pub use passes::ambient::SsaoSettings;
 pub use passes::gbuffer::gbuffer_pipeline::GBufferPipeline;
 pub use passes::gbuffer::gbuffer_targets::{
     GBufferTargets, ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT,
@@ -214,6 +210,8 @@ pub use passes::shadow::shadow_map::{
     ShadowPipeline, ShadowTargets, ShadowWriteDraw, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET,
 };
 pub use passes::sky::SkySettings;
+pub use passes::ssao::ssao_targets::{SsaoTargets, SSAO_FORMAT};
+pub use passes::ssao::{SsaoFrameDraw, SsaoPipelines, SsaoSettings};
 pub use passes::transparent::{
     TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets,
     TRANSPARENT_CAPACITY,

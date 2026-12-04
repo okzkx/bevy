@@ -16,9 +16,7 @@ use bevy::mesh::Mesh;
 use crate::common::error::{Result, VulkanError};
 
 use crate::render::core::device::context::Context;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::contract::align_up;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{align_up, BufferHandle, BufferRole, GpuBuffer};
 use crate::render::resident::assets::pool::MeshSlot;
 
 /// 一个已建成的 BLAS：AS 对象、它引用的存储 buffer（保活）与设备地址。
@@ -82,8 +80,8 @@ impl BlasRegistry {
         properties: vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>,
         id: AssetId<Mesh>,
         slot: &MeshSlot,
-        vertex_buffer: vk::Buffer,
-        index_buffer: vk::Buffer,
+        vertex_buffer: BufferHandle,
+        index_buffer: BufferHandle,
     ) -> Result<bool> {
         if self.entries.contains_key(&id) || self.pending.iter().any(|p| p.id == id) {
             return Ok(false);
@@ -138,7 +136,7 @@ impl BlasRegistry {
         let as_ = unsafe {
             self.accel.create_acceleration_structure(
                 &vk::AccelerationStructureCreateInfoKHR::default()
-                    .buffer(storage.buffer())
+                    .buffer(storage.buffer().raw())
                     .offset(0)
                     .size(sizes.acceleration_structure_size)
                     .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),

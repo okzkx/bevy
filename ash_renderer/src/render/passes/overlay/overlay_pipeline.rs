@@ -29,6 +29,7 @@ use crate::render::Context;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{stages, DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::device::memory::BufferHandle;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
 use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, set_viewport, PipelineRef,
@@ -120,14 +121,14 @@ impl UiPaint {
         overlay: PipelineRef,
         bindless_set: DescSet,
         extent: vk::Extent2D,
-        buffers: (vk::Buffer, vk::Buffer),
+        buffers: (BufferHandle, BufferHandle),
     ) {
         unsafe {
             // 描述符绑定跟随 pipeline layout：切到 overlay 管线后 set0 要按它的 layout 重绑
             bind_graphics(device, cb, &overlay, &[bindless_set]);
             // 场景分支不一定跑过，UI 自己设 viewport
             set_viewport(device, cb, extent);
-            bind_vertex_index(device, cb, buffers.0, buffers.1);
+            bind_vertex_index(device, cb, buffers.0.raw(), buffers.1.raw());
             for call in &self.draws {
                 // 每个 clip 设一次 scissor（零尺寸 = 全裁）+ 打包本 clip 的 push
                 //（screen_size 整帧同值，纹理/采样器槽位逐 clip 各自的）
@@ -174,7 +175,7 @@ pub struct UiDraw<'a> {
     /// 本帧 UI 绘制产物。
     pub paint: &'a UiPaint,
     /// 本帧槽 UI 顶点/索引 buffer（本帧已写入）。
-    pub buffers: (vk::Buffer, vk::Buffer),
+    pub buffers: (BufferHandle, BufferHandle),
 }
 
 impl UiDraw<'_> {

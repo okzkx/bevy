@@ -9,11 +9,11 @@
 //! 第 4 步之后 HDR 停在 COLOR_ATTACHMENT_OPTIMAL，正好是透明层 LOAD 混合需要的布局；
 //! 关档时本束为 `None`，record.rs 里连屏障都不录，帧图与不开反射时完全一致。
 
-use ash::{Device, vk};
+use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::record::barrier::ImageBarrier;
-use crate::render::core::record::fullscreen::{FullscreenPass, record_fullscreen_sampled};
+use crate::render::core::record::fullscreen::{record_fullscreen_sampled, FullscreenPass};
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::reflection::ssr_pass::SsrFrameDraw;
 

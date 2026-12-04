@@ -14,14 +14,11 @@
 //!
 //! shadow 标志位（flags bit0）本表只记录不使用，由阴影采样侧决定。
 
-use ash::vk;
 use bevy::log::info;
 
 use crate::common::bytes::{put_u32, put_vec4};
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::contract::MemoryContract;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, MemoryContract};
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -132,7 +129,7 @@ impl LightStore {
 
     /// 第 `slot` 帧槽的 buffer 句柄（cluster 描述符绑定用）。
     #[must_use]
-    pub fn ring_buffer(&self, slot: usize) -> vk::Buffer {
+    pub fn ring_buffer(&self, slot: usize) -> BufferHandle {
         self.rings.raw(slot)
     }
 

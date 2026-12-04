@@ -26,8 +26,7 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -763,21 +762,21 @@ impl IblEnvironment {
         DescSet::new(&IBL_SET_DESC, self.frame_set)
     }
 
-    /// SH 系数缓冲的裸句柄（BRP 读数拷贝源）。
+    /// SH 系数缓冲的句柄（BRP 读数拷贝源）。
     #[must_use]
-    pub fn sh_buffer(&self) -> vk::Buffer {
+    pub fn sh_buffer(&self) -> BufferHandle {
         self.sh.buffer()
     }
 
-    /// 自检 stats 缓冲的裸句柄（BRP 读数拷贝源）。
+    /// 自检 stats 缓冲的句柄（BRP 读数拷贝源）。
     #[must_use]
-    pub fn stats_buffer(&self) -> vk::Buffer {
+    pub fn stats_buffer(&self) -> BufferHandle {
         self.stats.buffer()
     }
 
-    /// GlobalProbe 16 桶缓冲的裸句柄（BRP 读数拷贝源）。
+    /// GlobalProbe 16 桶缓冲的句柄（BRP 读数拷贝源）。
     #[must_use]
-    pub fn probe_buffer(&self) -> vk::Buffer {
+    pub fn probe_buffer(&self) -> BufferHandle {
         self.probe.buffer()
     }
 
@@ -870,9 +869,9 @@ impl IblEnvironment {
                 .record(device, cb);
                 // SH / stats / GlobalProbe 清零：首帧捕获之前被读到也是确定值
                 //（0 = 无环境光/未捕获）
-                device.cmd_fill_buffer(cb, self.sh.buffer(), 0, vk::WHOLE_SIZE, 0);
-                device.cmd_fill_buffer(cb, self.stats.buffer(), 0, vk::WHOLE_SIZE, 0);
-                device.cmd_fill_buffer(cb, self.probe.buffer(), 0, vk::WHOLE_SIZE, 0);
+                device.cmd_fill_buffer(cb, self.sh.buffer().raw(), 0, vk::WHOLE_SIZE, 0);
+                device.cmd_fill_buffer(cb, self.stats.buffer().raw(), 0, vk::WHOLE_SIZE, 0);
+                device.cmd_fill_buffer(cb, self.probe.buffer().raw(), 0, vk::WHOLE_SIZE, 0);
                 MemoryBarrierDesc {
                     src_stage: vk::PipelineStageFlags::TRANSFER,
                     src_access: vk::AccessFlags::TRANSFER_WRITE,

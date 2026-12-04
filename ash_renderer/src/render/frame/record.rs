@@ -140,7 +140,13 @@ impl FramePool {
         // 透明排序键预填 -inf：bitonic 全容量升序排序把真实条目推到尾部（gather 反向取），
         // 空位的键必须是 -inf。要在所有 compute dispatch 之前。
         if let Some(t) = feature.transparent.as_ref() {
-            device.cmd_fill_buffer(cb, t.t_keys, 0, vk::WHOLE_SIZE, f32::NEG_INFINITY.to_bits());
+            device.cmd_fill_buffer(
+                cb,
+                t.t_keys.raw(),
+                0,
+                vk::WHOLE_SIZE,
+                f32::NEG_INFINITY.to_bits(),
+            );
             // 填充是 transfer 写，后续 sort/collect 的 compute 读写前必须可见
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::TRANSFER,
@@ -249,10 +255,10 @@ impl FramePool {
             // 坑：viewport 正高度，原因见 set_viewport
             set_viewport_scissor(device, cb, extent);
             // 整池绑一次，每条命令自带 vertexOffset/firstIndex
-            bind_vertex_index(device, cb, vertex_buffer, index_buffer);
+            bind_vertex_index(device, cb, vertex_buffer.raw(), index_buffer.raw());
             device.cmd_draw_indexed_indirect(
                 cb,
-                res.indirect_buffer,
+                res.indirect_buffer.raw(),
                 0,
                 res.indirect_count,
                 INDIRECT_COMMAND_STRIDE,
@@ -374,11 +380,11 @@ impl FramePool {
                 ],
             );
             set_viewport_scissor(device, cb, extent);
-            bind_vertex_index(device, cb, vertex_buffer, index_buffer);
+            bind_vertex_index(device, cb, vertex_buffer.raw(), index_buffer.raw());
             // 一次 indirect 消费透明命令环（非透明行 instanceCount=0）
             device.cmd_draw_indexed_indirect(
                 cb,
-                t.t_commands,
+                t.t_commands.raw(),
                 0,
                 t.command_count,
                 INDIRECT_COMMAND_SIZE as u32,

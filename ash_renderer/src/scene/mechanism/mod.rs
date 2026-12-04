@@ -41,7 +41,7 @@ pub use host::{
     AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin, AshVisibilityExemptPlugin,
 };
 pub(crate) use interaction::{
-    CameraCommandError, CameraOrbitCommand, apply_camera_command, apply_orbit_command,
+    apply_camera_command, apply_orbit_command, CameraCommandError, CameraOrbitCommand,
 };
 pub use interaction::{
     apply_sun_rotation, clamp_elevation, AshCameraControlPlugin, AshLightControlPlugin,

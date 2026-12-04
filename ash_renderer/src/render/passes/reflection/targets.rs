@@ -172,7 +172,11 @@ impl ReflectionTargets {
             device: &Device,
             desc: &SetLayoutDesc,
             count: u32,
-        ) -> Result<(vk::DescriptorSetLayout, vk::DescriptorPool, Vec<vk::DescriptorSet>)> {
+        ) -> Result<(
+            vk::DescriptorSetLayout,
+            vk::DescriptorPool,
+            Vec<vk::DescriptorSet>,
+        )> {
             let layout = desc.create(device)?;
             let sizes = desc.pool_sizes_vec(count);
             let pool = unsafe {
@@ -194,8 +198,7 @@ impl ReflectionTargets {
             Ok((layout, pool, sets))
         }
 
-        let (layout, pool, sets) =
-            make_sets(device, &MARCH_SET_DESC, MAX_FRAMES_IN_FLIGHT as u32)?;
+        let (layout, pool, sets) = make_sets(device, &MARCH_SET_DESC, MAX_FRAMES_IN_FLIGHT as u32)?;
         this.march_layout = layout;
         this.march_pool = pool;
         this.march_sets = sets;
@@ -205,8 +208,11 @@ impl ReflectionTargets {
         this.resolve_layout = layout;
         this.resolve_pool = pool;
         this.resolve_sets = sets.as_chunks::<2>().0.to_vec();
-        let (layout, pool, sets) =
-            make_sets(device, &REFLECTION_SAMPLE_SET_DESC, (MAX_FRAMES_IN_FLIGHT * 2) as u32)?;
+        let (layout, pool, sets) = make_sets(
+            device,
+            &REFLECTION_SAMPLE_SET_DESC,
+            (MAX_FRAMES_IN_FLIGHT * 2) as u32,
+        )?;
         this.sample_layout = layout;
         this.sample_pool = pool;
         this.sample_sets = sets.as_chunks::<2>().0.to_vec();
@@ -309,10 +315,26 @@ impl ReflectionTargets {
                 writer.image(0, self.half[slot].view(), vk::ImageLayout::GENERAL);
                 writer.image(1, self.key[slot].view(), vk::ImageLayout::GENERAL);
                 // 读源 = 上一帧同奇偶写的那张；写目标 = 另一张。
-                writer.image(2, self.history_color[slot][parity].view(), vk::ImageLayout::GENERAL);
-                writer.image(3, self.history_depth[slot][parity].view(), vk::ImageLayout::GENERAL);
-                writer.image(4, self.history_color[slot][other].view(), vk::ImageLayout::GENERAL);
-                writer.image(5, self.history_depth[slot][other].view(), vk::ImageLayout::GENERAL);
+                writer.image(
+                    2,
+                    self.history_color[slot][parity].view(),
+                    vk::ImageLayout::GENERAL,
+                );
+                writer.image(
+                    3,
+                    self.history_depth[slot][parity].view(),
+                    vk::ImageLayout::GENERAL,
+                );
+                writer.image(
+                    4,
+                    self.history_color[slot][other].view(),
+                    vk::ImageLayout::GENERAL,
+                );
+                writer.image(
+                    5,
+                    self.history_depth[slot][other].view(),
+                    vk::ImageLayout::GENERAL,
+                );
                 writer.submit(device)?;
 
                 // 合成读的是本帧解析刚写出的那张（写目标 = history_color[other]）。
@@ -320,10 +342,18 @@ impl ReflectionTargets {
                     &REFLECTION_SAMPLE_SET_DESC,
                     self.sample_sets[slot][parity],
                 );
-                writer.image(0, self.history_color[slot][other].view(), vk::ImageLayout::GENERAL);
+                writer.image(
+                    0,
+                    self.history_color[slot][other].view(),
+                    vk::ImageLayout::GENERAL,
+                );
                 // hdr_copy 由拷贝 pass 每帧写成 COLOR_ATTACHMENT_OPTIMAL → SHADER_READ_ONLY，
                 // 描述符这里按 SHADER_READ_ONLY 写（帧内屏障负责把布局摆到这个状态）
-                writer.image(1, self.copy[slot].view(), vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                writer.image(
+                    1,
+                    self.copy[slot].view(),
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                );
                 writer.submit(device)?;
             }
         }
@@ -583,10 +613,7 @@ impl ReflectionTargets {
     /// `slot` 必须小于 `MAX_FRAMES_IN_FLIGHT`（由帧池轮转保证）。
     #[must_use]
     pub fn sample_set(&self, slot: usize, parity: usize) -> DescSet {
-        DescSet::new(
-            &REFLECTION_SAMPLE_SET_DESC,
-            self.sample_sets[slot][parity],
-        )
+        DescSet::new(&REFLECTION_SAMPLE_SET_DESC, self.sample_sets[slot][parity])
     }
 
     /// 指定帧槽的 `hdr_copy`（拷贝 pass 的颜色附件、合成 pass 的采样源）。

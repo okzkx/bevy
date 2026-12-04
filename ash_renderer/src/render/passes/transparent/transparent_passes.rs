@@ -8,6 +8,7 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::device::memory::BufferHandle;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::core::record::graphics::PipelineRef;
@@ -78,9 +79,9 @@ pub struct TransparentFrame {
     /// 本帧槽透明命令环（t_ 前缀 = transparent，区别于主管线的命令环）：gather 把
     /// 排好序的透明行写成 IndirectCommand（20B，与 build_indirect 同布局），透明
     /// 前向一次 indirect 读。t_ 系列与 shader 内 t_index_list/t_keys 同名同源。
-    pub t_commands: vk::Buffer,
+    pub t_commands: BufferHandle,
     /// 每帧录制前填 -inf。
-    pub t_keys: vk::Buffer,
+    pub t_keys: BufferHandle,
     /// 命令条数 = 在场行数；不是透明的行 instanceCount 为 0。
     pub command_count: u32,
 }

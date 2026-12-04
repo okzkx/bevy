@@ -43,27 +43,15 @@ pub(crate) struct AssemblyCache {
     pub last_drain_rows: u64,
 }
 
-/// 组装产物只读视图：draw_frame 在组装维护与奇偶集取走之后创建，供环写入
-/// 与诊断读数全程借用——`pending_rows` 由调用方按 `账本行数 − slots.len()`
-/// 现算（缓存维护后恒成立）。
-pub(crate) struct AssemblyView<'a> {
-    /// 可绘行实例槽号列表（Entity 序，与全量走访产物逐行一致）。
-    pub slots: &'a [u32],
-    /// 可绘行的去重材质身份（材质环全量重写的输入；迭代序不指定）。
-    pub materials: &'a [AssetId<StandardMaterial>],
-    /// alpha<1 的可绘行数。
-    pub alpha_override: usize,
-}
-
 impl AssemblyCache {
     /// 标记一行待重估（幂等——重复标记零成本）。
-    pub(super) fn mark_stale(&mut self, entity: Entity) {
+    pub(in crate::scene::mechanism::assets) fn mark_stale(&mut self, entity: Entity) {
         self.stale.insert(entity);
     }
 
     /// 增量维护：消费重估集，按 `eval` 维护可绘行缓存。全量重建仅在首帧播种
     /// 或换形（锚开关翻转 / LOD 登记换代）发生；其余帧只重估重估集。
-    pub(super) fn update(
+    pub(in crate::scene::mechanism::assets) fn update(
         &mut self,
         rows: &BTreeMap<Entity, InstanceRow>,
         eval: AssemblyEval<'_>,
@@ -113,7 +101,7 @@ impl AssemblyCache {
     }
 
     #[must_use]
-    pub(super) fn view(&self) -> AssemblyView<'_> {
+    pub(in crate::scene::mechanism::assets) fn view(&self) -> AssemblyView<'_> {
         AssemblyView {
             slots: &self.slots,
             materials: &self.materials,
@@ -122,7 +110,7 @@ impl AssemblyCache {
     }
 
     #[must_use]
-    pub(super) fn drawable_len(&self) -> usize {
+    pub(in crate::scene::mechanism::assets) fn drawable_len(&self) -> usize {
         self.drawable.len()
     }
 
@@ -162,4 +150,16 @@ impl AssemblyCache {
         self.materials.clear();
         self.materials.extend(self.material_refs.keys().copied());
     }
+}
+
+/// 组装产物只读视图：draw_frame 在组装维护与奇偶集取走之后创建，供环写入
+/// 与诊断读数全程借用——`pending_rows` 由调用方按 `账本行数 − slots.len()`
+/// 现算（缓存维护后恒成立）。
+pub(crate) struct AssemblyView<'a> {
+    /// 可绘行实例槽号列表（Entity 序，与全量走访产物逐行一致）。
+    pub slots: &'a [u32],
+    /// 可绘行的去重材质身份（材质环全量重写的输入；迭代序不指定）。
+    pub materials: &'a [AssetId<StandardMaterial>],
+    /// alpha<1 的可绘行数。
+    pub alpha_override: usize,
 }

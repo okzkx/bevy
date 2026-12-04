@@ -2,7 +2,11 @@
 //! 本模块不维护账本；组件变化由 Changed/Removed 通道发现。
 //! despawn 和摘组件由 Bevy 的 World 操作处理。
 
-use bevy::{asset::AssetPath, asset::AssetServer, pbr::StandardMaterial, prelude::*};
+use bevy::{
+    asset::{AssetPath, AssetServer},
+    pbr::StandardMaterial,
+    prelude::*,
+};
 
 /// 对象操作被拒绝的原因。
 #[derive(Debug)]
@@ -23,6 +27,19 @@ pub enum ObjectOpError {
     InvalidParams(String),
     /// chunk id 不在场（整块操作按生成期编号寻址）。
     ChunkMissing(u32),
+}
+
+#[derive(Debug, Default)]
+pub struct HandleSwapReadback {
+    pub mesh: Option<AssetId<Mesh>>,
+    pub material: Option<AssetId<StandardMaterial>>,
+}
+
+/// 加载中句柄的资产 ID；加载完成前后保持不变。
+#[derive(Debug)]
+pub struct LoadedMeshReadback {
+    pub entity: Entity,
+    pub mesh: AssetId<Mesh>,
 }
 
 /// 先用 `try_parse` 校验动态路径，避免非法输入在转换时 panic；失败作为操作错误返回。
@@ -85,12 +102,6 @@ pub fn spawn_primitive_clone(
     Ok(spawned.id())
 }
 
-#[derive(Debug, Default)]
-pub struct HandleSwapReadback {
-    pub mesh: Option<AssetId<Mesh>>,
-    pub material: Option<AssetId<StandardMaterial>>,
-}
-
 /// 将源实体的 mesh/material 句柄写入目标；目标与源共享资产。至少提供一个来源实体。
 ///
 /// # Errors
@@ -129,13 +140,6 @@ pub fn replace_handles(
         slot.0 = handle;
     }
     Ok(readback)
-}
-
-/// 加载中句柄的资产 ID；加载完成前后保持不变。
-#[derive(Debug)]
-pub struct LoadedMeshReadback {
-    pub entity: Entity,
-    pub mesh: AssetId<Mesh>,
 }
 
 /// 发起异步加载并把加载中句柄写进 `entity` 的 `Mesh3d`。

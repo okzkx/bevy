@@ -3,7 +3,6 @@
 
 use super::frame_pool::UploadWait;
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::passes::ambient::ssao_pass::SsaoFrameDraw;
 use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::ibl::IblFrameDraw;
 use crate::render::passes::lighting::cluster::ClusterFrameDraw;
@@ -12,6 +11,7 @@ use crate::render::passes::post::post_chain::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
 use crate::render::passes::reflection::frame_draw::ReflectionFrameDraw;
 use crate::render::passes::shadow::shadow_frame::ShadowFrameDraw;
+use crate::render::passes::ssao::SsaoFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
 use crate::render::passes::visibility::cull::CullDraw;
 use crate::render::passes::visibility::hiz_frame::HizFrameDraw;

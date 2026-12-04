@@ -28,9 +28,7 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::Context;
@@ -388,7 +386,7 @@ impl ExposureTargets {
 
     /// 某帧槽的适应状态 buffer 句柄（颜色校验采样集与 tonemap 同源）。
     #[must_use]
-    pub fn state_buffer(&self, slot: usize) -> vk::Buffer {
+    pub fn state_buffer(&self, slot: usize) -> BufferHandle {
         self.states.raw(slot)
     }
 

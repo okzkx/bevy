@@ -4,6 +4,7 @@
 use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
+use crate::render::core::device::memory::BufferHandle;
 
 use super::descriptor_writer::DescriptorWriter;
 use super::set_layout::SetLayoutDesc;
@@ -21,7 +22,7 @@ pub(crate) unsafe fn create_sets<const N: usize>(
     device: &Device,
     desc: &'static SetLayoutDesc,
     layout: vk::DescriptorSetLayout,
-    slots: &[[vk::Buffer; N]],
+    slots: &[[BufferHandle; N]],
 ) -> Result<(vk::DescriptorPool, Vec<vk::DescriptorSet>)> {
     let n = desc.dense_storage().ok_or_else(|| {
         VulkanError::Init(format!(

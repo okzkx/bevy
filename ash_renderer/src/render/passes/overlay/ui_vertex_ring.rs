@@ -6,11 +6,10 @@
 //! 不走 MeshPool：池在 DEVICE_LOCAL 显存里、经 staging 上传，适合资产；UI 每帧整换，
 //! 直写更省事。复用安全：写入发生在 `wait_for_slot` 之后，即本槽上一轮提交已完成。
 
-use ash::vk;
 use bevy::prelude::*;
 
 use crate::common::error::Result;
-use crate::render::{BufferRole, Context, GpuBuffer, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{BufferHandle, BufferRole, Context, GpuBuffer, MAX_FRAMES_IN_FLIGHT};
 
 use super::overlay_pipeline::UI_VERTEX_STRIDE;
 
@@ -71,7 +70,7 @@ impl UiVertexRing {
     }
 
     /// 本帧槽顶点/索引 buffer 句柄（录制段绑定用）。
-    pub(crate) fn buffers(&self, slot: usize) -> (vk::Buffer, vk::Buffer) {
+    pub(crate) fn buffers(&self, slot: usize) -> (BufferHandle, BufferHandle) {
         let s = &self.slots[slot];
         (s.vertex.buffer(), s.index.buffer())
     }

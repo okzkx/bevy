@@ -12,6 +12,7 @@ use std::slice;
 use ash::{vk, Device};
 use bevy::log::info;
 
+use super::buffer_handle::BufferHandle;
 use super::contract::{align_up, MemoryContract};
 use super::role::BufferRole;
 use crate::common::error::{Result, VulkanError};
@@ -169,10 +170,10 @@ impl GpuBuffer {
         }
     }
 
-    /// 绑定的 Vulkan buffer 句柄。
+    /// 借出的 Vulkan buffer 句柄（不拥有，活得活到本 buffer 销毁前）。
     #[must_use]
-    pub fn buffer(&self) -> vk::Buffer {
-        self.buffer
+    pub fn buffer(&self) -> BufferHandle {
+        BufferHandle::new(self.buffer)
     }
 
     /// 分配整体字节数（requirements.size；可能大于创建时请求的 size）。

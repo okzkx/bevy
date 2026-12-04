@@ -210,8 +210,8 @@ impl ToolWindowState {
     fn note_rect(&mut self, rect: egui::Rect) {
         let pos = [rect.min.x, rect.min.y];
         let size = [rect.width().max(420.0), rect.height().max(240.0)];
-        let pos_changed = (pos[0] - self.saved_pos[0]).abs() > 0.5
-            || (pos[1] - self.saved_pos[1]).abs() > 0.5;
+        let pos_changed =
+            (pos[0] - self.saved_pos[0]).abs() > 0.5 || (pos[1] - self.saved_pos[1]).abs() > 0.5;
         let size_changed = (size[0] - self.saved_size[0]).abs() > 0.5
             || (size[1] - self.saved_size[1]).abs() > 0.5;
         if pos_changed {
@@ -461,10 +461,10 @@ impl ToolWindowParams<'_, '_> {
     /// 建工具窗口并按当前页分发内容（须在 begin/end pass 之间调用）；实体树页
     /// 的 Transform 拖改落进编辑队列。F1 显隐、F2 回管线总览在本入口消费。
     pub(in crate::overlay) fn show(&mut self, ctx: &egui::Context, window: &Window, ppp: f32) {
-        let toggle_visible = ctx
-            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F1));
-        let open_pipeline = ctx
-            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F2));
+        let toggle_visible =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F1));
+        let open_pipeline =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F2));
         if toggle_visible {
             self.tool_state.visible = !self.tool_state.visible;
             self.tool_state.mark_dirty();

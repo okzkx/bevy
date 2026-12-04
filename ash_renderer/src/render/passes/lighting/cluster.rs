@@ -19,9 +19,7 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::storage_sets;
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::LightRecord;
@@ -246,7 +244,11 @@ impl LightClusterTable {
     ///
     /// # Errors
     /// buffer 创建/内存分配/描述符对象创建失败。
-    pub fn new(ctx: &Context, extent: vk::Extent2D, light_buffers: &[vk::Buffer]) -> Result<Self> {
+    pub fn new(
+        ctx: &Context,
+        extent: vk::Extent2D,
+        light_buffers: &[BufferHandle],
+    ) -> Result<Self> {
         let grid = cluster_grid(extent);
         let set_layout = LIGHT_CLUSTER_SET_DESC.create(&ctx.device)?;
         let (uniforms, lists, counts, pool, sets) =
@@ -279,7 +281,7 @@ impl LightClusterTable {
         ctx: &Context,
         set_layout: vk::DescriptorSetLayout,
         grid: &ClusterGrid,
-        light_buffers: &[vk::Buffer],
+        light_buffers: &[BufferHandle],
     ) -> Result<(
         FrameRings,
         FrameRings,
@@ -370,7 +372,7 @@ impl LightClusterTable {
         &mut self,
         ctx: &Context,
         extent: vk::Extent2D,
-        light_buffers: &[vk::Buffer],
+        light_buffers: &[BufferHandle],
     ) -> Result<()> {
         if self.extent == extent {
             return Ok(());

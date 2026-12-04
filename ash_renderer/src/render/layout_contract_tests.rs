@@ -353,23 +353,26 @@ fn pool_sizes_and_flags_derive_from_declarations() {
 fn writer_validates_writes_against_declaration() {
     use crate::common::error::VulkanError;
     use crate::render::core::binding::descriptor_writer::DescriptorWriter;
+    use crate::render::core::device::memory::BufferHandle;
+
+    let buf = |raw: u64| BufferHandle::new(vk::Buffer::from_raw(raw));
 
     // 合法写入：shadow 集 b0 UBO + 4 张图 + 10 storage，一次写满
     let set = vk::DescriptorSet::from_raw(7);
     let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
-    w.buffer(0, vk::Buffer::from_raw(1), 0, 64);
+    w.buffer(0, buf(1), 0, 64);
     for c in 0..4u32 {
         w.image(
             1 + c,
             vk::ImageView::from_raw(10 + c as u64),
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         );
-        w.buffer(6 + c, vk::Buffer::from_raw(20 + c as u64), 0, 128);
-        w.buffer(10 + c, vk::Buffer::from_raw(40 + c as u64), 0, 128);
+        w.buffer(6 + c, buf(20 + c as u64), 0, 128);
+        w.buffer(10 + c, buf(40 + c as u64), 0, 128);
     }
-    w.buffer(5, vk::Buffer::from_raw(30), 0, 128);
+    w.buffer(5, buf(30), 0, 128);
     // b14 是压缩绘制的 count 缓冲，声明里要求写满
-    w.buffer(14, vk::Buffer::from_raw(50), 0, 16);
+    w.buffer(14, buf(50), 0, 16);
     assert!(w.check().is_ok());
 
     // 种类错：往 UBO 槽写图
@@ -383,12 +386,12 @@ fn writer_validates_writes_against_declaration() {
 
     // binding 不存在
     let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
-    w.buffer(99, vk::Buffer::from_raw(1), 0, 4);
+    w.buffer(99, buf(1), 0, 4);
     assert!(w.check().is_err());
 
     // 完备性：b1..b4 没写
     let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
-    w.buffer(0, vk::Buffer::from_raw(1), 0, 4);
+    w.buffer(0, buf(1), 0, 4);
     let e = w.check().unwrap_err().to_string();
     assert!(e.contains("b1：声明要求写满 1 个，还缺 1"), "{e}");
 

@@ -15,9 +15,7 @@ use bevy::log::info;
 
 use crate::common::bytes::put_f32;
 use crate::common::error::Result;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};
 
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -477,7 +475,7 @@ impl BloomTargets {
 
     /// 第 `slot` 帧槽的 Bloom 参数 UBO（present set2 b3 与本管线同源）。
     #[must_use]
-    pub fn params_buffer(&self, slot: usize) -> vk::Buffer {
+    pub fn params_buffer(&self, slot: usize) -> BufferHandle {
         self.ubos.raw(slot)
     }
 

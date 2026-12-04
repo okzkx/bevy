@@ -6,12 +6,12 @@ use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::passes::ambient::ssao_targets::SSAO_SAMPLE_SET_DESC;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::screen_gather::SCGI_SAMPLE_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
+use crate::render::passes::ssao::ssao_targets::SSAO_SAMPLE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;
 

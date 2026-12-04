@@ -214,7 +214,7 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
     let mut combined_marks: [Vec<u32>; FRAMES] = [Vec::new(), Vec::new()];
     let mut occ_only_marks: [Vec<u32>; FRAMES] = [Vec::new(), Vec::new()];
     let mut commands: [Vec<[u32; 5]>; FRAMES] = [Vec::new(), Vec::new()];
-    let indirect_buffers: [ash::vk::Buffer; FRAMES] = {
+    let indirect_buffers = {
         let tables = res::<InstanceTable>(world)?;
         [tables.indirect_buffer(0), tables.indirect_buffer(1)]
     };

@@ -13,9 +13,7 @@ use bevy::log::info;
 
 use crate::common::bytes::put_u32;
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,
     PipelineRef,
@@ -99,15 +97,15 @@ pub struct ShadowWriteDraw {
     /// bindless 纹理表（MASK 裁切采样 base_color；与场景管线同一个集对象）。
     pub bindless_set: DescSet,
     pub views: [vk::ImageView; SHADOW_CASCADES],
-    pub commands: [vk::Buffer; SHADOW_CASCADES],
-    pub mask_commands: [vk::Buffer; SHADOW_CASCADES],
+    pub commands: [BufferHandle; SHADOW_CASCADES],
+    pub mask_commands: [BufferHandle; SHADOW_CASCADES],
     /// 顶点/索引池（indirect 命令引脚定位到池内——与主管线同一池契约）。
-    pub vertex_buffer: vk::Buffer,
-    pub index_buffer: vk::Buffer,
+    pub vertex_buffer: BufferHandle,
+    pub index_buffer: BufferHandle,
     /// 命令条数上界（= 在场行数，CPU 在账信息）。
     pub command_count: u32,
     /// 本帧槽压缩计数缓冲（`draw_indirect_count` 的 count buffer；compact=false 时不读）。
-    pub counts: vk::Buffer,
+    pub counts: BufferHandle,
     /// 压缩后按 GPU 计数绘制；false = 全量命令回退（设备无 drawIndirectCount）。
     pub compact: bool,
 }
@@ -320,13 +318,13 @@ impl ShadowTargets {
 
     /// 本帧槽压缩计数缓冲（DEVICE_LOCAL，draw 的 count buffer）。
     #[must_use]
-    pub fn counts(&self, slot: usize) -> vk::Buffer {
+    pub fn counts(&self, slot: usize) -> BufferHandle {
         self.counts.raw(slot)
     }
 
     /// 本帧槽计数回读镜像（host 可见，build 后由 GPU 每帧拷贝）。
     #[must_use]
-    pub fn counts_readback(&self, slot: usize) -> vk::Buffer {
+    pub fn counts_readback(&self, slot: usize) -> BufferHandle {
         self.counts_readback.raw(slot)
     }
 
@@ -348,13 +346,13 @@ impl ShadowTargets {
 
     /// 本帧槽 cascade c 命令环（INDIRECT 用途，shadow draw 读）。
     #[must_use]
-    pub fn command(&self, slot: usize, cascade: usize) -> vk::Buffer {
+    pub fn command(&self, slot: usize, cascade: usize) -> BufferHandle {
         self.commands[cascade].raw(slot)
     }
 
     /// 本帧槽 cascade c 的 MASK 行命令环（INDIRECT 用途，alpha 裁切管线读）。
     #[must_use]
-    pub fn mask_command(&self, slot: usize, cascade: usize) -> vk::Buffer {
+    pub fn mask_command(&self, slot: usize, cascade: usize) -> BufferHandle {
         self.mask_commands[cascade].raw(slot)
     }
 
@@ -570,7 +568,12 @@ impl ShadowWriteDraw {
                 put_u32(&mut cascade_push, 0, c as u32);
                 // 不透明行：无 FS 的 depth-only 管线（无 discard，early-Z 有效）
                 bind_graphics(device, cb, &self.pipeline, &[self.instance_set, shadow_set]);
-                bind_vertex_index(device, cb, self.vertex_buffer, self.index_buffer);
+                bind_vertex_index(
+                    device,
+                    cb,
+                    self.vertex_buffer.raw(),
+                    self.index_buffer.raw(),
+                );
                 set_viewport_scissor(device, cb, map_extent);
                 device.cmd_push_constants(
                     cb,
@@ -583,9 +586,9 @@ impl ShadowWriteDraw {
                     // 压缩态：命令环前 counts[c] 条有效（GPU 本帧原子累加），按 GPU 计数绘制
                     device.cmd_draw_indexed_indirect_count(
                         cb,
-                        self.commands[c],
+                        self.commands[c].raw(),
                         0,
-                        self.counts,
+                        self.counts.raw(),
                         u64::from(c as u32) * 4,
                         self.command_count,
                         INDIRECT_COMMAND_SIZE as u32,
@@ -593,7 +596,7 @@ impl ShadowWriteDraw {
                 } else {
                     device.cmd_draw_indexed_indirect(
                         cb,
-                        self.commands[c],
+                        self.commands[c].raw(),
                         0,
                         self.command_count,
                         INDIRECT_COMMAND_SIZE as u32,
@@ -608,7 +611,12 @@ impl ShadowWriteDraw {
                         &self.mask_pipeline,
                         &[self.instance_set, shadow_set, self.bindless_set],
                     );
-                    bind_vertex_index(device, cb, self.vertex_buffer, self.index_buffer);
+                    bind_vertex_index(
+                        device,
+                        cb,
+                        self.vertex_buffer.raw(),
+                        self.index_buffer.raw(),
+                    );
                     set_viewport_scissor(device, cb, map_extent);
                     device.cmd_push_constants(
                         cb,
@@ -620,9 +628,9 @@ impl ShadowWriteDraw {
                     if self.compact {
                         device.cmd_draw_indexed_indirect_count(
                             cb,
-                            self.mask_commands[c],
+                            self.mask_commands[c].raw(),
                             0,
-                            self.counts,
+                            self.counts.raw(),
                             u64::from(SHADOW_MASK_COUNT_OFFSET),
                             self.command_count,
                             INDIRECT_COMMAND_SIZE as u32,
@@ -630,7 +638,7 @@ impl ShadowWriteDraw {
                     } else {
                         device.cmd_draw_indexed_indirect(
                             cb,
-                            self.mask_commands[c],
+                            self.mask_commands[c].raw(),
                             0,
                             self.command_count,
                             INDIRECT_COMMAND_SIZE as u32,

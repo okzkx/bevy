@@ -8,11 +8,7 @@
 use crate::render::{FrameTrace, RayTracingSettings, SegmentId};
 
 /// 调试图子视图（名称与 `ray_tracing_dump` 解码一致）。
-const VIEWS: &[(u32, &str)] = &[
-    (0, "命中距离 t"),
-    (1, "世界法线"),
-    (2, "实例槽 hash"),
-];
+const VIEWS: &[(u32, &str)] = &[(0, "命中距离 t"), (1, "世界法线"), (2, "实例槽 hash")];
 
 /// 光线求交页的一次构建输入；设置资源可能不存在（能力未初始化）。
 pub(in crate::overlay) struct RayTracingPage<'a> {

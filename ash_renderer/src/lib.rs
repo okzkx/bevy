@@ -39,10 +39,10 @@
 //!   [`remote::AshRemotePlugin`] 是协议面注册单点，方法族按域分子模块；写侧复用
 //!   scene 机制层的 Transform 编辑、相机给值与对象/资产操作封装，读侧直读 scene/
 //!   render 的账面，与 overlay 同源而不经过 overlay；
-//! - [`driver`]：帧编排——`host`（宿主桥插件：禁渲染补位 + 设置资源插入 + 系统进
-//!   调度；子模块 `init` 初始化链与反序拆除、`frame` 帧循环 `draw_frame`、
-//!   `drawlist` DrawList 组装、`frame_sync` 帧率同步应用）、`upload`（上传编排
-//!   `flush_uploads`：Last 里排在驻留 tick 之后、draw_frame 之前）；
+//! - [`driver`]：帧编排——[`AshDriverPlugin`](driver::AshDriverPlugin)（禁渲染补位 +
+//!   设置资源插入 + 系统进调度；子模块 `lifecycle` 初始化链与反序拆除、`render_loop`
+//!   帧循环 `draw_frame`、`drawlist` DrawList 组装、`pacing` 帧率同步应用）、`upload`
+//!   （上传编排 `flush_uploads`：Last 里排在驻留 tick 之后、draw_frame 之前）；
 //! - main.rs：纯组装（装配级配置 + 插件清单，业务逻辑不进 main）。
 
 // 文档按 `cargo doc --document-private-items` 阅读，模块文档链到私有项是有意的

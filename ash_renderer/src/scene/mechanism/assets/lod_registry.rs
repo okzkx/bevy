@@ -88,6 +88,14 @@ impl LodGroups {
     }
 }
 
+/// LOD 阶梯读回：实体号与各档资产身份（对账锚点，BRP `spawn_lod` 返回值）。
+#[derive(Debug)]
+pub struct LodLadderReadback {
+    pub entity: Entity,
+    /// 各档 mesh 资产身份（level 0 = 基准，与实体 Mesh3d 同身份）。
+    pub levels: Vec<AssetId<Mesh>>,
+}
+
 /// 档位细分阶梯：sphere = ico 细分 4/3/2/1（三角形数约
 /// 1280/320/80/20，四档覆盖"近清远粗"的可观测跨度）。level 0 与测试体
 /// 形状缓存同参数（ico 4）——基准柄复用零重复资产。
@@ -114,14 +122,6 @@ fn build_lod_mesh(shape: TestShape, level: u32) -> Result<Mesh, ObjectOpError> {
                 .into(),
         )),
     }
-}
-
-/// LOD 阶梯读回：实体号与各档资产身份（对账锚点，BRP `spawn_lod` 返回值）。
-#[derive(Debug)]
-pub struct LodLadderReadback {
-    pub entity: Entity,
-    /// 各档 mesh 资产身份（level 0 = 基准，与实体 Mesh3d 同身份）。
-    pub levels: Vec<AssetId<Mesh>>,
 }
 
 /// spawn 一个 LOD 阶梯测试体：基准档走 [`spawn_test_shape`]（复用形状/
@@ -190,7 +190,6 @@ pub fn spawn_lod_ladder(
         levels: registered,
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::{LodGroups, MAX_LOD_LEVELS};

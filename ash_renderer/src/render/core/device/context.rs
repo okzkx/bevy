@@ -18,7 +18,7 @@ use raw_window_handle::RawWindowHandle;
 
 use crate::common::error::{Result, VulkanError};
 
-use super::memory::contract::MemoryContract;
+use super::memory::{BufferHandle, MemoryContract};
 use super::ray_tracing::{RayTracingCaps, RayTracingSupport};
 
 const VALIDATION_LAYER: &std::ffi::CStr = c"VK_LAYER_KHRONOS_validation";
@@ -768,11 +768,12 @@ impl Context {
 
     /// 取 buffer 设备地址（BDA 未启用时是非法调用，调用方须先过 `ray_tracing_support`）。
     #[must_use]
-    pub fn buffer_address(&self, buffer: vk::Buffer) -> vk::DeviceAddress {
+    pub fn buffer_address(&self, buffer: BufferHandle) -> vk::DeviceAddress {
         // Safety：buffer 由调用方保证存活且创建时带 SHADER_DEVICE_ADDRESS；BDA 启用由能力门保证
         unsafe {
-            self.device
-                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
+            self.device.get_buffer_device_address(
+                &vk::BufferDeviceAddressInfo::default().buffer(buffer.raw()),
+            )
         }
     }
 

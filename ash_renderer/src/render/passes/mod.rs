@@ -15,10 +15,9 @@
 //! | `ray_tracing` | 求交器调试面：光线求交描述符集、RGBA16F 调试图、TLAS 组装与主射线两条 compute |
 //! | `gi` | 表面缓存全局光照：Volume/cell 格子系统、patch 池与分配回收、估计与时空滤波、屏幕查表、patch 调试视图 |
 //! | `overlay` | UI：overlay 管线、字体图集、UI 顶点环 |
-//! | `ambient` | 环境光遮蔽：半分辨率 SSAO、深度感知上采样与 AO 目标（AO 只乘环境项） |
+//! | `ssao` | 屏幕空间环境光遮蔽：半分辨率 SSAO、深度感知上采样与 AO 目标（AO 只乘环境项） |
 //! | `reflection` | 屏幕空间反射：HDR 拷贝、半分辨率世界空间步进、扣 IBL 高光的反射合成 |
 
-pub(crate) mod ambient;
 pub(crate) mod gbuffer;
 pub(crate) mod gi;
 pub(crate) mod ibl;
@@ -29,5 +28,6 @@ pub(crate) mod ray_tracing;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod sky;
+pub(crate) mod ssao;
 pub(crate) mod transparent;
 pub(crate) mod visibility;

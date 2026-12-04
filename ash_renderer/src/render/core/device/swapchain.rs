@@ -264,7 +264,7 @@ impl Swapchain {
 
     /// 窗口尺寸变化或 OUT_OF_DATE 后重建。窗口最小化（尺寸为 0），或尺寸没变且未过时，什么都不做。
     ///
-    /// 坑：一次真重建约 60ms，调用方必须去抖（`driver/host/frame.rs` 的 `ResizeGate`），不要拖拽中每步都调。
+    /// 坑：一次真重建约 60ms，调用方必须去抖（`driver/resize.rs` 的 `ResizeGate`），不要拖拽中每步都调。
     pub fn rebuild(&mut self, ctx: &Context) -> Result<()> {
         let caps = unsafe {
             ctx.surface_fns
@@ -330,7 +330,7 @@ impl Swapchain {
     /// - 其余失败致命。
     ///
     /// 坑：本帧没拿到图、后续步骤都没跑，让路安全；acquire 成功之后的失败必须致命
-    /// （提交侧约定，见 `driver/host/frame.rs` 模块文档）。
+    /// （提交侧约定，见 `driver/render_loop/mod.rs` 模块文档）。
     pub fn acquire_index(&mut self, semaphore: vk::Semaphore) -> Result<u32, BevyError> {
         match self.acquire(semaphore) {
             Ok(AcquireOutcome::Ready(index)) => Ok(index),

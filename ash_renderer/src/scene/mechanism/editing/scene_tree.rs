@@ -12,30 +12,18 @@ use bevy::{
     world_serialization::WorldAssetRoot,
 };
 
-/// 层级树索引使用的查询字段。
-pub(crate) type EntityRow = (
-    Entity,
-    Option<&'static Name>,
-    Option<&'static Children>,
-    Has<ChildOf>,
-    Has<Camera>,
-    Has<DirectionalLight>,
-    Option<&'static Mesh3d>,
-    Option<&'static MeshMaterial3d<StandardMaterial>>,
-    Has<WorldAssetRoot>,
-    Option<&'static Transform>,
-    Option<&'static GlobalTransform>,
-);
-
-/// 消费方递归时使用的深度上限，避免病态层级触发栈溢出。
-pub(crate) const TREE_MAX_DEPTH: usize = 1024;
-
 pub(crate) struct SceneTreeNode {
     pub(crate) label: String,
     /// 子实体清单（含不相关者，消费方按表过滤）。
     pub(crate) children: Vec<Entity>,
     /// 是否有父实体。
     has_parent: bool,
+}
+
+impl SceneTreeNode {
+    pub(crate) fn has_parent(&self) -> bool {
+        self.has_parent
+    }
 }
 
 pub(crate) struct SceneTreeIndex {
@@ -84,7 +72,7 @@ impl SceneTreeIndex {
         }
         let mut roots: Vec<Entity> = nodes
             .iter()
-            .filter(|(_, node)| !node.has_parent)
+            .filter(|(_, node)| !node.has_parent())
             .map(|(entity, _)| *entity)
             .collect();
         roots.sort_by_key(|e| e.index());
@@ -95,6 +83,24 @@ impl SceneTreeIndex {
         }
     }
 }
+
+/// 层级树索引使用的查询字段。
+pub(crate) type EntityRow = (
+    Entity,
+    Option<&'static Name>,
+    Option<&'static Children>,
+    Has<ChildOf>,
+    Has<Camera>,
+    Has<DirectionalLight>,
+    Option<&'static Mesh3d>,
+    Option<&'static MeshMaterial3d<StandardMaterial>>,
+    Has<WorldAssetRoot>,
+    Option<&'static Transform>,
+    Option<&'static GlobalTransform>,
+);
+
+/// 消费方递归时使用的深度上限，避免病态层级触发栈溢出。
+pub(crate) const TREE_MAX_DEPTH: usize = 1024;
 
 /// 优先使用 Name；否则按实体角色命名，并显示实体号和组件标签。
 fn node_label(

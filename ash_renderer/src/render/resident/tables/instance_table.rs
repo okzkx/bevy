@@ -44,12 +44,10 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::contract::{align_up, MemoryContract};
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
-use crate::render::core::device::memory::resident_usage::ResidentUsage;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{
+    align_up, BufferHandle, BufferRole, FrameRings, GpuBuffer, MemoryContract, ResidentBuffer,
+    ResidentUsage,
+};
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -683,7 +681,7 @@ impl InstanceTable {
 
     /// 对象表 buffer 句柄（staging 批次拷贝目标）。
     #[must_use]
-    pub fn object_buffer(&self) -> vk::Buffer {
+    pub fn object_buffer(&self) -> BufferHandle {
         self.object_buffer.buffer()
     }
 
@@ -719,7 +717,7 @@ impl InstanceTable {
 
     /// 第 `frame` 帧槽的 indirect 命令环句柄（纯设备侧，宿主不读写）。
     #[must_use]
-    pub fn indirect_buffer(&self, frame: usize) -> vk::Buffer {
+    pub fn indirect_buffer(&self, frame: usize) -> BufferHandle {
         self.command_rings.raw(frame)
     }
 
@@ -750,7 +748,7 @@ impl InstanceTable {
     /// 第 `frame` 帧槽的 TLAS 实例数组句柄（光线求交关时 None；tlas_build compute 写、
     /// TLAS 构建经设备地址读）。
     #[must_use]
-    pub fn tlas_instance_buffer(&self, frame: usize) -> Option<vk::Buffer> {
+    pub fn tlas_instance_buffer(&self, frame: usize) -> Option<BufferHandle> {
         self.tlas_instance_rings
             .as_ref()
             .map(|rings| rings.slot(frame).buffer())

@@ -16,7 +16,7 @@
 //! 与贴图、描述符槽的回收共用 flush 开头的同一次等待。空洞不合并（区间长度天然是对齐倍数，
 //! first-fit 够用）。
 //!
-//! Drop 不等 GPU：在飞上传由扩容路径在迁移前等完，退出时 `host::teardown_vulkan` 已先
+//! Drop 不等 GPU：在飞上传由扩容路径在迁移前等完，退出时 `driver::lifecycle::teardown_vulkan` 已先
 //! `device_wait_idle`。
 
 use std::collections::HashMap;
@@ -29,9 +29,9 @@ use bevy::mesh::Mesh;
 
 use crate::common::error::{Result, VulkanError};
 
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::contract::{align_up, MemoryContract};
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{
+    align_up, BufferHandle, BufferRole, GpuBuffer, MemoryContract,
+};
 use crate::render::core::device::transfer::{CopyRegion, UploadBatch, Uploader};
 use crate::render::VERTEX_STRIDE;
 
@@ -160,19 +160,19 @@ impl MeshPool {
 
     /// 顶点池 buffer 句柄（还没分配过则 None）。
     #[must_use]
-    pub fn vertex_buffer(&self) -> Option<vk::Buffer> {
+    pub fn vertex_buffer(&self) -> Option<BufferHandle> {
         self.vertex.as_ref().map(GpuBuffer::buffer)
     }
 
     /// 索引池 buffer 句柄（还没分配过则 None）。
     #[must_use]
-    pub fn index_buffer(&self) -> Option<vk::Buffer> {
+    pub fn index_buffer(&self) -> Option<BufferHandle> {
         self.index.as_ref().map(GpuBuffer::buffer)
     }
 
     /// 顶点池 (句柄, 分配字节)：光线求交描述符集按整池绑定 storage（命中重建读顶点）。
     #[must_use]
-    pub fn vertex_buffer_info(&self) -> Option<(vk::Buffer, u64)> {
+    pub fn vertex_buffer_info(&self) -> Option<(BufferHandle, u64)> {
         self.vertex
             .as_ref()
             .map(|b| (b.buffer(), b.allocation_size()))
@@ -180,7 +180,7 @@ impl MeshPool {
 
     /// 索引池 (句柄, 分配字节)。
     #[must_use]
-    pub fn index_buffer_info(&self) -> Option<(vk::Buffer, u64)> {
+    pub fn index_buffer_info(&self) -> Option<(BufferHandle, u64)> {
         self.index
             .as_ref()
             .map(|b| (b.buffer(), b.allocation_size()))
@@ -201,10 +201,11 @@ impl MeshPool {
     }
 
     /// BDA 查询（池持有 Device；BDA 未启用时调用非法，调用点已由 `ray_tracing` 守卫）。
-    fn buffer_address(&self, buffer: vk::Buffer) -> vk::DeviceAddress {
+    fn buffer_address(&self, buffer: BufferHandle) -> vk::DeviceAddress {
         unsafe {
-            self.device
-                .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
+            self.device.get_buffer_device_address(
+                &vk::BufferDeviceAddressInfo::default().buffer(buffer.raw()),
+            )
         }
     }
 
@@ -303,15 +304,15 @@ impl MeshPool {
                 .submit_batch(UploadBatch {
                     device_copies: vec![
                         CopyRegion {
-                            src: old_vertex,
-                            dst: new_vertex.buffer(),
+                            src: old_vertex.raw(),
+                            dst: new_vertex.buffer().raw(),
                             src_offset: 0,
                             dst_offset: 0,
                             size: self.used_vertex,
                         },
                         CopyRegion {
-                            src: old_index,
-                            dst: new_index.buffer(),
+                            src: old_index.raw(),
+                            dst: new_index.buffer().raw(),
                             src_offset: 0,
                             dst_offset: 0,
                             size: self.used_index,

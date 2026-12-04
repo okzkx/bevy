@@ -23,8 +23,8 @@
 use bevy::prelude::Resource;
 
 pub mod composite_pipeline;
-pub mod frame_draw;
 pub mod copy_pipeline;
+pub mod frame_draw;
 pub mod ssr_pass;
 pub mod targets;
 

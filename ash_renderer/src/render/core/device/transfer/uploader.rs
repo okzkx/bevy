@@ -6,9 +6,7 @@ use ash::{vk, Device};
 use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::contract::MemoryContract;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferRole, GpuBuffer, MemoryContract};
 
 use super::types::{Ticket, UploadBatch};
 
@@ -293,7 +291,7 @@ impl Uploader {
                 // 调用方保证偏移与长度按 4 字节对齐，且缓冲区具备传输用途。
                 device.cmd_copy_buffer(
                     slot.command_buffer,
-                    staging_buffer.buffer(),
+                    staging_buffer.buffer().raw(),
                     region.dst,
                     &[vk::BufferCopy {
                         src_offset: region.src_offset,
@@ -307,7 +305,7 @@ impl Uploader {
                     device,
                     slot.command_buffer,
                     queue_family,
-                    staging_buffer.buffer(),
+                    staging_buffer.buffer().raw(),
                     &batch,
                 );
             }

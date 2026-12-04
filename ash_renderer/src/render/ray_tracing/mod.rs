@@ -17,6 +17,7 @@ use bevy::mesh::Mesh;
 use crate::common::error::Result;
 
 use crate::render::core::device::context::Context;
+use crate::render::core::device::memory::BufferHandle;
 use crate::render::core::device::ray_tracing::RayTracingSupport;
 use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::resident::assets::pool::MeshSlot;
@@ -102,8 +103,8 @@ impl RayScene {
         ctx: &Context,
         id: AssetId<Mesh>,
         slot: &MeshSlot,
-        vertex_buffer: vk::Buffer,
-        index_buffer: vk::Buffer,
+        vertex_buffer: BufferHandle,
+        index_buffer: BufferHandle,
     ) -> Result<bool> {
         self.blas
             .ensure_build(ctx, self.properties, id, slot, vertex_buffer, index_buffer)
@@ -299,7 +300,7 @@ mod tests {
 
     #[test]
     fn gi_restart_cannot_reuse_frozen_counter_history() {
-        let source = include_str!("../../driver/host/frame/gi.rs");
+        let source = include_str!("../../driver/render_loop/prepare/gi.rs");
         let capture = source
             .find("let history_contiguous = local.was_enabled;")
             .unwrap();

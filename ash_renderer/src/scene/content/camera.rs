@@ -16,8 +16,8 @@ use ash_macros::system;
 use super::fmt_vec3;
 use crate::render::ExposureSettings;
 use crate::scene::mechanism::{
-    CameraOrbit, CameraOrbitCommand, SunOrbit, apply_orbit_command, apply_sun_rotation,
-    clamp_elevation,
+    apply_orbit_command, apply_sun_rotation, clamp_elevation, CameraOrbit, CameraOrbitCommand,
+    SunOrbit,
 };
 
 /// 相机取景参数：Sponza 中庭机位（彩旗拱廊狮头喷泉全景）。Sponza 世界 AABB ≈
@@ -223,9 +223,7 @@ pub(super) fn auto_frame_scene(
         apply_outdoor_sun(&mut suns);
         // 曝光中灰也要跟着换：室内口径的 key 会把户外街景压成黑块（见常量注释）。
         exposure.key = OUTDOOR_EXPOSURE_KEY;
-        info!(
-            "户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）"
-        );
+        info!("户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）");
     }
     state.pending = false;
     info!(
