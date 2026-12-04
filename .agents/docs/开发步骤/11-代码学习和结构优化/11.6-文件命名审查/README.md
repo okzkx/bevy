@@ -3,7 +3,7 @@
 > 2026-12-04 立案，⬜ 未开工。施工依据：[施工计划：文件命名审查](施工计划：文件命名审查.md)（2026-12-04 立案）。
 > 本目录记录"实际做了什么"；计划文档只流转状态，不回写实现细节。
 
-**一句话**：把 `ash_renderer` 全部 279 个 `.rs` 文件名按"打开前能否说清职责"过一遍，改名"名不符实"的文件（如 `core/device/ray_tracing.rs` 实为能力门，应叫 `ray_tracing_support.rs`），由多个 SubAgent 按顶层模块分片并行审查、主 Agent 统一口径并合并；只改文件名、`mod`/`use` 与源扫描 `include_str!` 路径，不拆文件、不搬位置、不合并类型、不改内容语义与渲染结果。
+**一句话**：把 `ash_renderer` 全部 284 个 `.rs` 文件名按"打开前能否说清职责"过一遍，改名两类——名不符实的（如 `core/device/ray_tracing.rs` 实为能力门，应叫 `ray_tracing_support.rs`）与简写丢可读性的（如 `buffer/allocation/contract.rs`/`handle.rs`/`role.rs` 实为 `MemoryContract`/`BufferHandle`/`BufferRole`，应叫 `memory_contract.rs`/`buffer_handle.rs`/`buffer_role.rs`），由多个 SubAgent 按顶层模块分片并行审查、主 Agent 统一口径并合并；只改文件名、`mod`/`use` 与源扫描 `include_str!` 路径，不拆文件、不搬位置、不合并类型、不改内容语义与渲染结果。
 
 **状态：⬜ 已立案（2026-12-04 用户增补）**——未施工，判定线尚未开始，下表任务全为待办。
 
@@ -25,7 +25,7 @@
 
 ## 判定线
 
-草案见[施工计划 §4](施工计划：文件命名审查.md#4-判定线草案)，共 7 条；核心是"**只动文件名与路径**（`git diff -M` 内容改动只在 `mod`/`use`/`include` 行）+ **测试与类型清单守恒** + **旧模块名零残留**"。
+草案见[施工计划 §4](施工计划：文件命名审查.md#4-判定线草案)，共 7 条；核心是"**只动文件名与路径**（`git diff -M` 内容改动只在 `mod`/`use`/`include` 行）+ **测试与类型清单守恒** + **旧模块名零残留** + **简写项已还原**（`contract.rs`/`handle.rs`/`role.rs` 一类碎片名不得残留）"。
 
 ## 分片与已核实样例
 
@@ -43,10 +43,10 @@
 | S8 | `render/passes/` | 55 |
 | S9 | `render/frame/` + `render/stats/` + `render/registry` + `render` 根 | 13 |
 
-已核实样例（详见计划 §1.3）：`core/device/ray_tracing.rs`→`ray_tracing_support.rs`、`common/syntax.rs`→`error_syntax.rs`/`tier_sugar.rs`、`render/frame/record.rs`→`record_frame.rs`；五处 `ray_tracing` 同名跨层待消歧。
+已核实样例（详见计划 §1.3）：名不符实——`core/device/ray_tracing.rs`→`ray_tracing_support.rs`、`common/syntax.rs`→`error_syntax.rs`/`tier_sugar.rs`、`render/frame/record.rs`→`record_frame.rs`；简写丢可读性——`core/device/buffer/allocation/contract.rs`→`memory_contract.rs`（`MemoryContract`）、`handle.rs`→`buffer_handle.rs`（`BufferHandle`）、`role.rs`→`buffer_role.rs`（`BufferRole`）；五处 `ray_tracing` 同名跨层待消歧。
 
 ## 材料清单
 
 - 计划：[施工计划：文件命名审查](施工计划：文件命名审查.md)（2026-12-04 立案）。
-- 规则正本：《[代码生成规范](../../../../rules/代码生成规范.md)》§2.2（`snake_case` 与主体类型对应）。
+- 规则正本：《[代码生成规范](../../../../rules/代码生成规范.md)》§2.2——文件名应当是文件里的主角名词、不得把主角名砍成失去上下文的简写（只保留领域通行缩写）。
 - 相关背景：[11.2 注释版本号清理](../11.2-注释版本号清理/README.md)（SubAgent 分片 + 主 Agent 统一口径的先例）、[11.3 共享类型拆文件](../11.3-共享类型拆文件/README.md)（文件归属先例；本段只改名不拆）、[11.4 resident 与 layout 结构优化](../11.4-resident与layout结构优化/README.md)（搬位置；本段不动位置）、[11.5 Light 代码优化](../11.5-Light代码优化/README.md)（新增 `light_record.rs`，本段改名需避开其施工窗口）。
