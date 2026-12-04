@@ -26,9 +26,8 @@ use crate::{
         ReflectionSettings, ReflectionTargets, ScgiTargets, SetLayouts, ShadowBuildPass,
         ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoPipelines, SsaoSettings,
         SsaoTargets, SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain,
-        TransparentPasses,
-        TransparentPipeline, TransparentTargets,
-        UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        TransparentPasses, TransparentPipeline, TransparentTargets, UiVertexRing, Uploader,
+        MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -249,19 +248,19 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // RayQueryKHR，只在光线求交支持的机器上建
     let gi_pipelines = GiPipelines::new(&ctx, &set_layouts, ray_scene.is_some())?;
     // 光线求交管线：只在设备支持时创建（光线求交集布局已登记）
-    let ray_tracing_pipelines = match &ray_scene {
-        Some(_) => Some(RayTracingPipelines::new(&ctx, &set_layouts)?),
-        None => None,
-    };
+    let ray_tracing_pipelines = ray_scene
+        .as_ref()
+        .map(|_| RayTracingPipelines::new(&ctx, &set_layouts))
+        .transpose()?;
     // 光线求交三件成组：要么全有（ray 在某一方面非空），要么全无
-    let ray_tracing = match (ray_scene, ray_tracing_targets, ray_tracing_pipelines) {
-        (Some(ray), Some(targets), Some(pipelines)) => Some(RayTracingExtras {
+    let ray_tracing = ray_scene
+        .zip(ray_tracing_targets)
+        .zip(ray_tracing_pipelines)
+        .map(|((ray, targets), pipelines)| RayTracingExtras {
             ray,
             targets,
             pipelines,
-        }),
-        _ => None,
-    };
+        });
 
     Ok(VulkanBundle {
         chain: InitChain {
