@@ -8,9 +8,7 @@ use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::context::Context;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::contract::align_up;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{align_up, BufferRole, GpuBuffer};
 use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -97,7 +95,7 @@ impl TlasFrame {
         let as_ = unsafe {
             self.accel.create_acceleration_structure(
                 &vk::AccelerationStructureCreateInfoKHR::default()
-                    .buffer(storage.buffer())
+                    .buffer(storage.buffer().raw())
                     .offset(0)
                     .size(sizes.acceleration_structure_size)
                     .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL),

@@ -27,12 +27,9 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::frame_parity::FrameParity;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::resident_buffer::ResidentBuffer;
-use crate::render::core::device::memory::resident_usage::ResidentUsage;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{
+    BufferHandle, BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
+};
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::resident::tables::light_store::{LightRecord, LIGHT_RECORD_SIZE};
 use crate::render::Context;
@@ -759,7 +756,7 @@ impl SurfaceCacheTable {
 
     /// 第 `frame` 帧槽 GI UBO 句柄（BRP 对账）。
     #[must_use]
-    pub fn ubo_handle(&self, frame: usize) -> vk::Buffer {
+    pub fn ubo_handle(&self, frame: usize) -> BufferHandle {
         self.ubos.raw(frame)
     }
 

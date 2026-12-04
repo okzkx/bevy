@@ -845,7 +845,7 @@ fn upload_batch(
         let v_src = staging.len() as u64;
         staging.extend_from_slice(&c.vertices);
         uploads.push(StagingCopy {
-            dst: vertex_buffer,
+            dst: vertex_buffer.raw(),
             src_offset: v_src,
             dst_offset: vertex.offset,
             size: vertex.size,
@@ -853,7 +853,7 @@ fn upload_batch(
         let i_src = staging.len() as u64;
         staging.extend_from_slice(&c.indices);
         uploads.push(StagingCopy {
-            dst: index_buffer,
+            dst: index_buffer.raw(),
             src_offset: i_src,
             dst_offset: index.offset,
             size: index.size,
@@ -913,7 +913,7 @@ fn upload_batch(
         let src_offset = staging.len() as u64;
         staging.extend_from_slice(record);
         uploads.push(StagingCopy {
-            dst: instance_table.object_buffer(),
+            dst: instance_table.object_buffer().raw(),
             src_offset,
             dst_offset: u64::from(*slot) * OBJECT_RECORD_SIZE,
             size: OBJECT_RECORD_SIZE,

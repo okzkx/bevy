@@ -9,9 +9,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::storage_sets;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::Context;
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
@@ -122,13 +120,13 @@ impl TransparentTargets {
     }
 
     #[must_use]
-    pub fn command_buffer(&self, slot: usize) -> vk::Buffer {
+    pub fn command_buffer(&self, slot: usize) -> BufferHandle {
         self.commands.raw(slot)
     }
 
     /// 第 `slot` 帧槽的深度键 buffer；每帧先填 -inf，空位排序后落在最前面。
     #[must_use]
-    pub fn key_buffer(&self, slot: usize) -> vk::Buffer {
+    pub fn key_buffer(&self, slot: usize) -> BufferHandle {
         self.keys.raw(slot)
     }
 

@@ -9,6 +9,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::device::memory::BufferHandle;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -39,9 +40,9 @@ pub struct ShadowBuildDraw {
     pub push: [u8; SHADOW_BUILD_PUSH_SIZE as usize],
     pub groups: u32,
     /// 本帧槽压缩计数（DEVICE_LOCAL）：dispatch 前清零，shader 原子累加。
-    pub counts: vk::Buffer,
+    pub counts: BufferHandle,
     /// 计数回读镜像（host 可见）：dispatch 后从 counts 拷入，shadow_stats 读。
-    pub counts_readback: vk::Buffer,
+    pub counts_readback: BufferHandle,
     /// true = 压缩命令 + GPU 计数绘制；false = 全量命令（无 drawIndirectCount 时回退）。
     pub compact: bool,
 }
@@ -69,8 +70,8 @@ impl ShadowBuildPass {
         &self,
         count: u32,
         compact: bool,
-        counts: vk::Buffer,
-        counts_readback: vk::Buffer,
+        counts: BufferHandle,
+        counts_readback: BufferHandle,
     ) -> ShadowBuildDraw {
         let mut push = [0u8; SHADOW_BUILD_PUSH_SIZE as usize];
         put_u32(&mut push, 0, count);
@@ -98,15 +99,13 @@ impl ShadowBuildDraw {
         shadow_set: DescSet,
     ) {
         unsafe {
-            device.cmd_fill_buffer(command_buffer, self.counts, 0, SHADOW_COUNTS_SIZE, 0);
+            device.cmd_fill_buffer(command_buffer, self.counts.raw(), 0, SHADOW_COUNTS_SIZE, 0);
         }
         // 上一帧 draw 读计数 / 拷贝源 → 本帧清零写；再交给 compute 原子累加。
         unsafe {
             MemoryBarrierDesc {
-                src_stage: vk::PipelineStageFlags::DRAW_INDIRECT
-                    | vk::PipelineStageFlags::TRANSFER,
-                src_access: vk::AccessFlags::INDIRECT_COMMAND_READ
-                    | vk::AccessFlags::TRANSFER_READ,
+                src_stage: vk::PipelineStageFlags::DRAW_INDIRECT | vk::PipelineStageFlags::TRANSFER,
+                src_access: vk::AccessFlags::INDIRECT_COMMAND_READ | vk::AccessFlags::TRANSFER_READ,
                 dst_stage: vk::PipelineStageFlags::TRANSFER,
                 dst_access: vk::AccessFlags::TRANSFER_WRITE,
             }
@@ -141,8 +140,8 @@ impl ShadowBuildDraw {
         unsafe {
             device.cmd_copy_buffer(
                 command_buffer,
-                self.counts,
-                self.counts_readback,
+                self.counts.raw(),
+                self.counts_readback.raw(),
                 std::slice::from_ref(&copy),
             );
         }

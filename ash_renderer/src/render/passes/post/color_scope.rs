@@ -23,9 +23,7 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::device::readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::MemoryBarrierDesc;
@@ -118,9 +116,9 @@ pub struct ColorScopeBindings {
     /// Bloom 链自带的线性采样器。
     pub bloom_sampler: vk::Sampler,
     /// Bloom 参数 UBO（本帧槽，present 同源）。
-    pub bloom_params: vk::Buffer,
+    pub bloom_params: BufferHandle,
     /// 曝光状态 buffer（本帧槽 `[adapted, scale, avg_log2, 1]`）。
-    pub exposure_state: vk::Buffer,
+    pub exposure_state: BufferHandle,
     /// C 域源：tonemap 写出的 LDR 视图。
     pub ldr: vk::ImageView,
 }
@@ -319,7 +317,7 @@ impl ColorScopeTargets {
                 .size(COLOR_SCOPE_BINS_BYTES);
             ctx.device.cmd_copy_buffer(
                 readback.cb,
-                self.bins.raw(slot),
+                self.bins.raw(slot).raw(),
                 readback.staging,
                 std::slice::from_ref(&region),
             );
@@ -639,7 +637,7 @@ pub struct ColorScopeDraw {
     /// 本帧号（push constant，shader 写进 bins 头）。
     frame_index: u32,
     /// 本帧槽的 bins（录制侧先整份清零）。
-    bins: vk::Buffer,
+    bins: BufferHandle,
 }
 
 impl ColorScopeDraw {
@@ -650,7 +648,7 @@ impl ColorScopeDraw {
         set: DescSet,
         extent: vk::Extent2D,
         frame_index: u32,
-        bins: vk::Buffer,
+        bins: BufferHandle,
     ) -> Self {
         Self {
             handles,
@@ -665,7 +663,7 @@ impl ColorScopeDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         let push = self.frame_index.to_le_bytes();
         unsafe {
-            device.cmd_fill_buffer(cb, self.bins, 0, COLOR_SCOPE_BINS_BYTES, 0);
+            device.cmd_fill_buffer(cb, self.bins.raw(), 0, COLOR_SCOPE_BINS_BYTES, 0);
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::TRANSFER,
                 src_access: vk::AccessFlags::TRANSFER_WRITE,

@@ -4,10 +4,11 @@
 //! 协议：写某一槽之前等哪一槽的 fence 仍由调用方负责（见
 //! `light_store.rs::write_dirty` 的"须在 `wait_for_slot` 之后调用"）。
 
-use ash::{vk, Device};
+use ash::Device;
 
-use super::gpu_buffer::GpuBuffer;
+use super::buffer_handle::BufferHandle;
 use super::contract::MemoryContract;
+use super::gpu_buffer::GpuBuffer;
 use super::role::BufferRole;
 use crate::common::error::Result;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -62,9 +63,9 @@ impl FrameRings {
         &mut self.buffers[frame % len]
     }
 
-    /// 描述符绑定用的裸句柄。
+    /// 描述符绑定/绘制用的句柄。
     #[must_use]
-    pub fn raw(&self, frame: usize) -> vk::Buffer {
+    pub fn raw(&self, frame: usize) -> BufferHandle {
         self.slot(frame).buffer()
     }
 }

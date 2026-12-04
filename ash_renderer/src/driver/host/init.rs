@@ -143,9 +143,9 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         .map(|s| frame_pool.depth_view(s))
         .collect();
     let gbuffer_targets = GBufferTargets::new(&ctx, swapchain.extent, &depth_views)?;
-    let light_ring_buffers: Vec<vk::Buffer> = (0..MAX_FRAMES_IN_FLIGHT)
+    let light_ring_buffers = (0..MAX_FRAMES_IN_FLIGHT)
         .map(|s| light_store.ring_buffer(s))
-        .collect();
+        .collect::<Vec<_>>();
     let light_cluster_table = LightClusterTable::new(&ctx, swapchain.extent, &light_ring_buffers)?;
     let transparent_targets = TransparentTargets::new(&ctx)?;
     let shadow_targets = ShadowTargets::new(&ctx)?;

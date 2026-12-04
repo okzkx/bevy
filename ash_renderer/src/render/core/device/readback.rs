@@ -8,12 +8,13 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::record::barrier::{ImageBarrier, MemoryBarrierDesc};
 
 use super::context::Context;
+use super::memory::BufferHandle;
 
 /// 把一段 buffer 拷进一次性 staging 并回读到 `out`（拷 `out.len()` 字节）。
 ///
 /// # Errors
 /// staging 创建/提交/等待失败（设备丢失等）。
-pub(crate) fn readback_buffer(ctx: &Context, src: vk::Buffer, out: &mut [u8]) -> Result<()> {
+pub(crate) fn readback_buffer(ctx: &Context, src: BufferHandle, out: &mut [u8]) -> Result<()> {
     // 零长度是合法的诊断输入（对象槽高水位/在场列表为空）：0 字节 buffer 与 0 字节
     // 拷贝都违反规范（VUID-VkBufferCreateInfo-size-00912 / VkBufferCopy-size-01988），直接当成功。
     if out.is_empty() {
@@ -35,7 +36,7 @@ pub(crate) fn readback_buffer(ctx: &Context, src: vk::Buffer, out: &mut [u8]) ->
         let region = vk::BufferCopy::default().size(byte_size);
         device.cmd_copy_buffer(
             readback.cb,
-            src,
+            src.raw(),
             readback.staging,
             std::slice::from_ref(&region),
         );

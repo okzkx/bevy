@@ -15,10 +15,9 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::memory::contract::MemoryContract;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{
+    BufferHandle, BufferRole, FrameRings, GpuBuffer, MemoryContract,
+};
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 /// set1 每帧 UBO（b0，[`FRAME_UBO_SIZE`]）。stage 取 `COMPUTE|VERTEX|FRAGMENT` 超集，
@@ -300,7 +299,7 @@ impl FrameUniformTable {
 
     /// 第 `frame` 帧槽 UBO 的裸句柄（只读；给要在自己描述符集里绑帧 UBO 的内部 pass）。
     #[must_use]
-    pub fn ubo_handle(&self, frame: usize) -> vk::Buffer {
+    pub fn ubo_handle(&self, frame: usize) -> BufferHandle {
         self.ubos.raw(frame)
     }
 }

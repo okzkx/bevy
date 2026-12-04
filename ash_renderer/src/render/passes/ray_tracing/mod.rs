@@ -23,9 +23,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::memory::gpu_buffer::GpuBuffer;
-use crate::render::core::device::memory::frame_rings::FrameRings;
-use crate::render::core::device::memory::role::BufferRole;
+use crate::render::core::device::memory::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::barrier::ImageBarrier;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -133,8 +131,8 @@ pub struct RayTracingTargets {
     extent: vk::Extent2D,
     /// 上次写进描述符的 (顶点池, 索引池, TLAS[0], TLAS[1])：句柄变了才重写。
     bound: Option<(
-        vk::Buffer,
-        vk::Buffer,
+        BufferHandle,
+        BufferHandle,
         vk::AccelerationStructureKHR,
         vk::AccelerationStructureKHR,
     )>,

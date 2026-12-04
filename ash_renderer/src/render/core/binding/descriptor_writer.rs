@@ -10,6 +10,7 @@
 use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
+use crate::render::core::device::memory::BufferHandle;
 
 use super::set_layout::{DescKind, SetLayoutDesc};
 
@@ -71,7 +72,7 @@ impl DescriptorWriter {
     pub(crate) fn buffer(
         &mut self,
         binding: u32,
-        buffer: vk::Buffer,
+        buffer: BufferHandle,
         offset: u64,
         range: u64,
     ) -> &mut Self {
@@ -83,7 +84,7 @@ impl DescriptorWriter {
         &mut self,
         binding: u32,
         element: u32,
-        buffer: vk::Buffer,
+        buffer: BufferHandle,
         offset: u64,
         range: u64,
     ) -> &mut Self {
@@ -91,7 +92,7 @@ impl DescriptorWriter {
             binding,
             element,
             info: vk::DescriptorBufferInfo::default()
-                .buffer(buffer)
+                .buffer(buffer.raw())
                 .offset(offset)
                 .range(range),
         });
