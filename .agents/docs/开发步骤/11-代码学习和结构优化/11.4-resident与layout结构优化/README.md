@@ -7,6 +7,10 @@
 
 **状态：⬜ 已立案（2026-12-04 用户增补；同日重新计划）**——11.2、11.3 已收官，本段未施工，判定线尚未开始，下表任务全为待办。
 
+> **2026-12-04 追加：先做 device 范围执行。** 用户指令「执行 plan-execute 做 11.4 优化，范围限定在 `@device`」，故先按《[施工计划：device 结构重构](施工计划：device结构重构.md)》（2026-12-04 立案）把 `core/device/` 按低层设备服务重新归位；下表 resident/layout 任务（11.4.2～11.4.7）全部顺延到 device 范围收尾之后，本表暂不改动。device 计划独立成文、与本计划解耦，两者共用本目录记录与判定线口径。
+>
+> 注：本段 11.4.2 里「`slot_allocator.rs`、`sampler.rs` → `core/device/`」的旧描述，在 device 重构把 `core/device/memory/` 改名 `core/device/buffer/` 之后，「不并进 `core/device/memory/`」一句已过时（应读作不并进 `buffer/` 归类）；施工时以现役目录为准。
+
 ## 任务与施工记录
 
 | 任务 | 内容 | 记录 |
