@@ -1,6 +1,6 @@
-//! 求交器帧侧编排（9.4）：TLAS 容量保证 → 光线求交描述符集换绑 → 统计清零 → BLAS 地址表
-//! 增量/整表写入 → 22 段录制束（{@link RayTracingFrameDraw}）。光线求交关/设备不支持时整段返回 None，
-//! 帧路径与 9.3 逐位一致。
+//! 求交器帧侧编排：TLAS 容量保证 → 光线求交描述符集换绑 → 统计清零 → BLAS 地址表
+//! 增量/整表写入 → ② 段录制束（[`RayTracingFrameDraw`]）。光线求交关/设备不支持时整段返回 None，
+//! 帧路径与关光线求交时逐位一致。
 
 use ash::vk;
 use bevy::ecs::error::BevyError;

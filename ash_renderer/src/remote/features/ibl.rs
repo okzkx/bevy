@@ -223,7 +223,7 @@ struct IblCensusParams {
 /// 非有限值计数与中心像素（面方向与接缝的取证口）；`probe: true` 改回 GlobalProbe
 /// 16 桶的 64 个 float（映射/能量取证）；`lut: true` 改读 DFG LUT 的
 /// min/max/非有限计数，`lut + row` 回该行 128 个 A/B（DFG 形状的取证口——只看
-/// min/max 看不出"掠射端整段钳 1"这类形状问题，见 9.2.8）。只进验证，不进绘制路径。
+/// min/max 看不出"掠射端整段钳 1"这类形状问题）。只进验证，不进绘制路径。
 ///
 /// # Errors
 /// mip 越界 / 资源缺席 / 读回失败。

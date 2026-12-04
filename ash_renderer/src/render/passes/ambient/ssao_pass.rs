@@ -1,4 +1,4 @@
-//! SSAO 的两条 compute 管线（10.2）：半分辨率 AO 与深度感知上采样。
+//! SSAO 的两条 compute 管线：半分辨率 AO 与深度感知上采样。
 //!
 //! 两条管线都按「帧 UBO → G-buffer 采样集 → AO storage 集」的固定集序建布局，
 //! 各带一段 push（参数面，见 shader 里的 `PushSsao` / `PushUpsample`）；合成 pass
@@ -102,7 +102,7 @@ pub struct SsaoFrameDraw {
     full: vk::Extent2D,
     ssao_push: [u8; 32],
     upsample_push: [u8; 16],
-    /// 全分辨率诊断模式：只录一段（SSAO 直接写全分辨率），跳过上采样（判定线 4 对照用）。
+    /// 全分辨率诊断模式：只录一段（SSAO 直接写全分辨率），跳过上采样（对照用）。
     full_res: bool,
 }
 

@@ -1,14 +1,14 @@
-//! 环境光照（IBL）：9.1 物理天空 → 环境 cubemap → SH-L2 漫反射 + GGX 预滤波高光。
+//! 环境光照（IBL）：物理天空 → 环境 cubemap → SH-L2 漫反射 + GGX 预滤波高光。
 //!
 //! 本模块持有**设置**（[`IblSettings`]）、GPU 资源族（[`IblEnvironment`]）与帧内的
 //! 录制束（[`IblFrameDraw`]）。着色器求值在 `shaders/common/ibl.wgsl`，捕获/投影/
 //! 预滤波在 `shaders/scene/ibl/`。
 //!
-//! 两层语义（见段施工计划 §0.1）：IBL 是新的环境基线，不透明与透明都接；SCGI（9.7）
+//! 两层语义：IBL 是新的环境基线，不透明与透明都接；SCGI
 //! 只替换"不透明、Volume 内"的漫反射项，高光与透明层永远是 IBL。
 //!
 //! `enabled = false` 时不录任何捕获/投影 pass，不 dispatch（零成本），合成与透明
-//! 回到步骤 8 的 `albedo · ambient_color`，逐位一致——这是回归硬线。
+//! 回到 `albedo · ambient_color`，逐位一致——这是回归硬线。
 
 mod environment;
 pub(crate) mod octahedral;
@@ -30,16 +30,16 @@ pub(crate) use environment::{
     SH_PROJECT_PIPELINE, SH_REDUCE_PIPELINE, SKY_CAPTURE_PIPELINE,
 };
 
-/// IBL 漫反射编码：SH-L2（9.2 的默认）。
+/// IBL 漫反射编码：SH-L2（默认）。
 pub const IBL_MODE_SH_L2: u32 = 0;
-/// IBL 漫反射编码：GlobalProbe 16 桶（9.3；与 patch 同格式的兜底编码）。
+/// IBL 漫反射编码：GlobalProbe 16 桶（与 patch 同格式的兜底编码）。
 pub const IBL_MODE_PROBE16: u32 = 1;
 
 /// 环境光照设置（宿主真源；BRP `ibl_set` 与帧 UBO 同源）。
 #[derive(bevy::prelude::Resource)]
 pub struct IblSettings {
     /// IBL 开关：关 = 不录捕获链、合成/透明回 `albedo · ambient_color`（逐位一致）。
-    /// 默认开（默认画质档位）；关闭后仍保持 9.2 落地前的环境基线。
+    /// 默认开（默认画质档位）；关闭后仍保持不经 IBL 的环境基线。
     pub enabled: bool,
     /// IBL 强度倍数（漫反射与高光同乘）。
     pub intensity: f32,
@@ -49,7 +49,7 @@ pub struct IblSettings {
 
 impl Default for IblSettings {
     fn default() -> Self {
-        // 默认开：默认画质档位（2026-11-30 用户拍板）；A/B 仍可关回环境基线。
+        // 默认开：默认画质档位；A/B 仍可关回环境基线。
         Self {
             enabled: true,
             intensity: 1.0,

@@ -70,7 +70,7 @@ pub struct IncrementStats {
     pub rebound_rows: usize,
     /// 本帧矩阵更新行数。
     pub transform_updates: usize,
-    /// 本帧真实动手的总行数（增+清+换绑+矩阵，判定线"处理数"）。
+    /// 本帧真实动手的总行数（增+清+换绑+矩阵，"处理数"）。
     pub processed_rows: usize,
     /// 入账行累计（BRP 读数的增量对账用：操作前后差值 = 该操作入行数）。
     pub added_rows_total: u64,
@@ -78,7 +78,7 @@ pub struct IncrementStats {
     pub removed_rows_total: u64,
     /// 换绑行累计。
     pub rebound_rows_total: u64,
-    /// 矩阵更新行累计（移动判定线：拖一次只 +1）。
+    /// 矩阵更新行累计（移动实测：拖一次只 +1）。
     pub transform_updates_total: u64,
     /// flush 后仍在待盘点集的行数（资产未到货/被拒的重试队列）。
     pub dirty_rows: usize,

@@ -536,7 +536,7 @@ impl Context {
             .descriptor_binding_partially_bound(true)
             // shadow 命令压缩的 GPU 计数绘制；不支持时保持关、由全量命令回退承接
             .draw_indirect_count(draw_indirect_count_supported)
-            // 光线求交开则 BDA 必须开（AS 构建全走 device address）；光线求交关则与 9.3 同路径
+            // 光线求交开则 BDA 必须开（AS 构建全走 device address）；光线求交关则不开 BDA
             .buffer_device_address(ray_tracing_enabled);
         let mut vulkan13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
         // AS/RQ feature 只在扩展启用时才允许进 pNext；光线求交关时保持空结构不进链

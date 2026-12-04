@@ -246,7 +246,7 @@ pub(crate) fn sky_stats(In(_params): In<Option<Value>>, world: &mut World) -> Br
     Ok(current(res::<SkySettings>(world)?))
 }
 
-/// `ash_renderer/sky_uniform`：常量天空开关（9.2 自检专用）。独立方法——它带"清空
+/// `ash_renderer/sky_uniform`：常量天空开关（自检专用）。独立方法——它带"清空
 /// 语义"（关 = 回物理天空），与 `sky_set` 的"缺省字段不动"是两种更新形状。
 /// 请求 `{"enabled": bool, "color": [r,g,b]?}`；开时 `sky_radiance` 直接返回
 /// `color`（忽略大气/太阳/`intensity`），于是 SH-L2 的 `E(n) = π·color` 是解析真值。

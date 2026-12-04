@@ -1,6 +1,6 @@
-//! 9.7.4 1/4 屏幕查表的录制束与目标（`scgi_l0` / `scgi_l1`）。
+//! 1/4 屏幕查表的录制束与目标（`scgi_l0` / `scgi_l1`）。
 //!
-//! 目标两张、各双缓冲（去噪要"读 A 写 B"，9.7.5）：`l0` = RGBA16F 存 L0 辐照度（物理单位）
+//! 目标两张、各双缓冲（去噪要"读 A 写 B"）：`l0` = RGBA16F 存 L0 辐照度（物理单位）
 //! 加覆盖率 a；`l1` = RGBA8 存三轴方向比值。
 //!
 //! 两张图以 `initialLayout = UNDEFINED` 创建（`vkCreateImage` 只接受 UNDEFINED 或
@@ -9,7 +9,7 @@
 //! （内容每帧整体重写）。
 //!
 //! 目标随 swapchain 尺寸重建：**布局与描述符池只建一次**（`new`），重建只换 image/view 并
-//! 重写同一张描述符集（2026-11-24 G-buffer 布局悬空的教训：布局进进程级，resize 只重建附件）。
+//! 重写同一张描述符集（G-buffer 布局悬空的教训：布局进进程级，resize 只重建附件）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,7 +31,7 @@ pub const SCGI_L0_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 /// 1/4 L1 目标格式：三轴方向比值编码 + 备用通道。
 pub const SCGI_L1_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
-/// 每张中间目标的双缓冲份数（A = 查表写、B = 去噪写；9.7.5 起轮换）。
+/// 每张中间目标的双缓冲份数（A = 查表写、B = 去噪写；轮换）。
 pub const SCGI_BUFFERS: usize = 2;
 /// `scgi_l0` 每像素字节数（RGBA16F）。
 pub const SCGI_L0_BYTES: u64 = 8;

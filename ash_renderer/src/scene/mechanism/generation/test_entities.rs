@@ -80,7 +80,7 @@ pub fn spawn_test_shape(
     color: [f32; 3],
     metallic: Option<f32>,
     perceptual_roughness: Option<f32>,
-    // 自发光（线性 rgb）；9.6 判定线④ 用它造可复现的自发光几何体。
+    // 自发光（线性 rgb），用于造可复现的自发光几何体。
     emissive: Option<[f32; 3]>,
     translation: Option<Vec3>,
     rotation_euler_deg: Option<Vec3>,

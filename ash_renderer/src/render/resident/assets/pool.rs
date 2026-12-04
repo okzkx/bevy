@@ -124,7 +124,7 @@ pub struct MeshPool {
     ledger: MaintenanceLedger,
     recycled: RecycleLedger,
     /// 光线求交开启时池按 [`BufferRole::RayTracingPool`] 建（多 storage 读 + AS 构建输入 + BDA 位）；
-    /// 关时与 9.3 逐位一致的 [`BufferRole::DevicePool`]。
+    /// 关时退回 [`BufferRole::DevicePool`]（与不开光追时逐位一致）。
     ray_tracing: bool,
 }
 
@@ -351,7 +351,7 @@ impl MeshPool {
     }
 
     /// 本池的 buffer 角色：光线求交开时多带 storage 读（命中重建）与 AS 构建输入位 + BDA，
-    /// 关时保持 [`BufferRole::DevicePool`]（与 9.3 逐位一致）。
+    /// 关时保持 [`BufferRole::DevicePool`]（与不开光追时逐位一致）。
     fn pool_role(&self) -> BufferRole {
         if self.ray_tracing {
             BufferRole::RayTracingPool

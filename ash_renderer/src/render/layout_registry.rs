@@ -104,7 +104,7 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     // 光线求交：主机只在 光线求交支持时建（登记表恒列，契约测试按清单核对）
     &TLAS_BUILD_PIPELINE,
     &RAY_DEBUG_PIPELINE,
-    // 表面缓存（9.5）：回收三件 + 播种 + 调试视图两形态
+    // 表面缓存：回收三件 + 播种 + 调试视图两形态
     &SCROLLING_PIPELINE,
     &EVICTION_PIPELINE,
     &DEFRAG_PIPELINE,
@@ -113,12 +113,12 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     &PATCH_MARKER_PIPELINE,
     // 体素格子线框视图（LINE_LIST + alpha 混合 + 人工深度）
     &VOXEL_WIRE_PIPELINE,
-    // 9.6 估计：只在光线求交支持的机器上建（登记表恒列，契约测试按清单核对）
+    // 估计：只在光线求交支持的机器上建（登记表恒列，契约测试按清单核对）
     &ESTIMATION_PIPELINE,
     &LIGHT_SAMPLING_PIPELINE,
     &EMISSIVE_BUILD_PIPELINE,
     &BOUNCE_ALLOC_PIPELINE,
-    // 9.7 屏幕侧：空间/时域滤波（不受光线求交门控，恒建）
+    // 屏幕侧：空间/时域滤波（不受光线求交门控，恒建）
     &SPATIAL_FILTER_PIPELINE,
     &TEMPORAL_FILTER_PIPELINE,
     &SCREEN_GATHER_PIPELINE,
@@ -127,12 +127,12 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     // 显示段：自动曝光（测光 + 适应），与 SCGI/IBL 无关
     &EXPOSURE_MEASURE_PIPELINE,
     &EXPOSURE_ADAPT_PIPELINE,
-    // 9.9 颜色校验：三域直方图采样
+    // 颜色校验：三域直方图采样
     &COLOR_SCOPE_PIPELINE,
-    // 10.2 SSAO：半分辨率 AO + 深度感知上采样（两条 compute）
+    // SSAO：半分辨率 AO + 深度感知上采样（两条 compute）
     &SSAO_PIPELINE,
     &SSAO_UPSAMPLE_PIPELINE,
-    // 10.3 SSR：HDR 拷贝、半分辨率步进、半分辨率解析（邻域夹取 + 时域）、全分辨率反射合成
+    // SSR：HDR 拷贝、半分辨率步进、半分辨率解析（邻域夹取 + 时域）、全分辨率反射合成
     &REFLECTION_COPY_PIPELINE,
     &SSR_PIPELINE,
     &SSR_RESOLVE_PIPELINE,
@@ -164,19 +164,19 @@ pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
     &IBL_SET_DESC,
     &RAY_TRACING_SET_DESC,
     &GI_SET_DESC,
-    // 9.7.4 1/4 屏幕目标（两张图各双缓冲 + 全分辨率辐照度的五个 storage image 绑定）
+    // 1/4 屏幕目标（两张图各双缓冲 + 全分辨率辐照度的五个 storage image 绑定）
     &SCGI_TARGET_SET_DESC,
-    // 9.7.6 合成 pass 的采样集（单张全分辨率辐照度）
+    // 合成 pass 的采样集（单张全分辨率辐照度）
     &SCGI_SAMPLE_SET_DESC,
     // 显示段自动曝光：测光/适应共用集 + tonemap 读适应结果
     &EXPOSURE_SET_DESC,
     &EXPOSURE_STATE_SET_DESC,
-    // 9.9 颜色校验采样集
+    // 颜色校验采样集
     &COLOR_SCOPE_SET_DESC,
-    // 10.2 SSAO：compute 写目标（半/全分辨率）与合成采样集（关档绑 dummy）
+    // SSAO：compute 写目标（半/全分辨率）与合成采样集（关档绑 dummy）
     &SSAO_STORAGE_SET_DESC,
     &SSAO_SAMPLE_SET_DESC,
-    // 10.3 SSR：步进写目标（原始反射图 + 命中面键）、解析集（历史读写）、合成采样集
+    // SSR：步进写目标（原始反射图 + 命中面键）、解析集（历史读写）、合成采样集
     &MARCH_SET_DESC,
     &RESOLVE_SET_DESC,
     &REFLECTION_SAMPLE_SET_DESC,

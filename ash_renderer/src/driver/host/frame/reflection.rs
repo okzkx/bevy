@@ -1,8 +1,8 @@
-//! 屏幕空间反射的帧编排（10.3.3–10.3.4）：按设置决定录不录 ④.7 段，并打包 48 B push。
+//! 屏幕空间反射的帧编排：按设置决定录不录 ④.7 段，并打包 48 B push。
 //!
 //! 三个条件任一不满足就返回 `None`（整段跳过，零命令零屏障）：
 //! - 设置里没开；
-//! - 当前是 Lambert 以外的调试视图（判定线 1b：`mode 10` 等视图逐字节不变，反射不叠在调试图上）；
+//! - 当前是 Lambert 以外的调试视图（`mode 10` 等视图逐字节不变，反射不叠在调试图上）；
 //! - 尺寸为 0（最小化）。
 //!
 //! 参数面（[`ReflectionSettings`]）走 push constants，不进共享帧 UBO——SSR 是独立段，
@@ -48,7 +48,7 @@ pub(super) fn prepare_reflection(
     if !input.settings.enabled {
         return None;
     }
-    // 调试视图（mode 1–12）不叠反射：这些 view 逐字节等于 10.2 的读数
+    // 调试视图（mode 1–12）不叠反射：这些 view 逐字节等于关反射时的读数
     if mode != RenderMode::Lambert {
         return None;
     }

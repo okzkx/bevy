@@ -1,6 +1,6 @@
-//! 反射目标族（10.3）：每帧槽一张半分辨率反射图 + 一张全分辨率 `hdr_copy`。
+//! 反射目标族：每帧槽一张半分辨率反射图 + 一张全分辨率 `hdr_copy`。
 //!
-//! 尺寸分级同 10.2 的 AO 目标（**resize 级**）：布局与描述符池在 [`ReflectionTargets::new`]
+//! 尺寸分级同 AO 目标（**resize 级**）：布局与描述符池在 [`ReflectionTargets::new`]
 //! 建一次，[`ReflectionTargets::ensure`] 只换 image/view 并重写同一批描述符集。
 //!
 //! 反射图是 [`REFLECTION_FORMAT`]（RGBA16F）：`rgb` = 命中色（HDR 域，已含曝光），
@@ -9,7 +9,7 @@
 //! 走 [`ColorTarget::new_storage_sampled`]（既有两条构造都给不出这个组合）。
 //!
 //! `hdr_copy` 是普通颜色目标：拷贝 pass 把合成结果写进去，合成 pass 再读它、写回 HDR——
-//! 同一张图不能在一步里既采样又写（反馈环），这就是同帧拷贝的全部理由（主计划 §5 D3）。
+//! 同一张图不能在一步里既采样又写（反馈环），这就是同帧拷贝的全部理由。
 //!
 //! 关档（[`ReflectionSettings::enabled`] 为 false）时本段整段跳过，所以这里没有 dummy 图：
 //! 关档既不解绑集也不进合成 pass 的集序（与 SSAO 的「恒绑 1×1 白」不同，因为 SSR 的

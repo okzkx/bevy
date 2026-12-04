@@ -419,15 +419,15 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     smaa_settings: ResMut<'w, SmaaSettings>,
     sky_settings: ResMut<'w, SkySettings>,
     ibl_settings: ResMut<'w, IblSettings>,
-    /// 光线求交（9.4）：能力未初始化时资源缺席，页面显"未就绪"
+    /// 光线求交：能力未初始化时资源缺席，页面显"未就绪"
     ray_tracing_settings: Option<ResMut<'w, RayTracingSettings>>,
-    /// 表面缓存（9.5）：开关/视图/形态/播种/整理（draw_frame 读，BRP gi_set 同源）
+    /// 表面缓存：开关/视图/形态/播种/整理（draw_frame 读，BRP gi_set 同源）
     gi_settings: ResMut<'w, GiSettings>,
-    /// 环境光遮蔽（10.2）：独立页，与 BRP ssao_set 同源
+    /// 环境光遮蔽：独立页，与 BRP ssao_set 同源
     ssao_settings: ResMut<'w, SsaoSettings>,
-    /// 屏幕空间反射（10.3）：独立页，与 BRP ssr_set 同源
+    /// 屏幕空间反射：独立页，与 BRP ssr_set 同源
     reflection_settings: ResMut<'w, ReflectionSettings>,
-    /// 颜色校验（9.x）：开关/曝光/热力图
+    /// 颜色校验：开关/曝光/热力图
     color_scope_settings: ResMut<'w, ColorScopeSettings>,
     color_scope_reader: ResMut<'w, ColorScopeReader>,
     color_scope_targets: Option<Res<'w, ColorScopeTargets>>,

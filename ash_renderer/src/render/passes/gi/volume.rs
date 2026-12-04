@@ -1,9 +1,9 @@
-//! 格子系统 CPU 镜像（9.5.1）：与 `shaders/common/gi_cell.wgsl` 同一组公式——体素尺寸、
+//! 格子系统 CPU 镜像：与 `shaders/common/gi_cell.wgsl` 同一组公式——体素尺寸、
 //! 球判据、级联归属、体积坐标、存储槽、cell 线性化与心跳距离。宿主侧只做两件事：
 //! 每帧算各级整数体素偏移（决定滚动是否触发）、给单元测试与 BRP 对账当参照。
 //!
 //! 两份实现必须逐式一致（同一取整语义、同一有符号正模）；改一处必须同步另一处。
-//! 口径推导见 9.5 施工计划 §0.1 与讲解《patch 池与格子系统讲解》。
+//! 口径推导见讲解《patch 池与格子系统讲解》。
 
 use bevy::math::{IVec3, Mat4, Vec2, Vec3, Vec4};
 
@@ -234,12 +234,12 @@ pub(crate) fn flat_normal(
     }
 }
 
-/// 播种与 9.7 屏幕 gather 共用的 1/4 网格口径：本帧在 4×4 块内被播种的子像素（列, 行）。
+/// 播种与屏幕 gather 共用的 1/4 网格口径：本帧在 4×4 块内被播种的子像素（列, 行）。
 ///
 /// WGSL 同式见 `shaders/common/gi_lookup.wgsl` 的 `seed_subsample`：
 /// `sub = (frame·7) mod 16`，列 = `sub % 4`、行 = `sub / 4`。7 与 16 互质 → 16 帧走遍
 /// 整块且是双射（不是来回两点）。改动必须两边同步，否则 gather 的命中率读数不可信。
-#[allow(dead_code)] // 9.7.4 的 screen_gather 组装 push 时接入，本任务先落实现与单测
+#[allow(dead_code)] // 目前只有单测使用
 pub fn seed_subsample(frame_index: u32) -> (u32, u32) {
     let sub = frame_index.wrapping_mul(7) % 16;
     (sub % 4, sub / 4)
@@ -247,16 +247,16 @@ pub fn seed_subsample(frame_index: u32) -> (u32, u32) {
 
 /// 1/4 像素 + 块内偏移 → 全分辨率像素（与 `patch_alloc.wgsl` 的
 /// `full = low*4 + sub%4 / sub/4` 同式；两轴各自线性放大）。
-#[allow(dead_code)] // 同上：9.7.4 起被 screen_gather / 上采样口径复用
+#[allow(dead_code)] // 同上
 pub fn low_to_full(low: (u32, u32), sub: (u32, u32)) -> (u32, u32) {
     (low.0 * 4 + sub.0, low.1 * 4 + sub.1)
 }
 
 /// gather 的 3 个块内样本点：本帧播种点、它的对角、块心 `(1, 1)`。
 ///
-/// 三点都落在同一个 4×4 块内（9.7 施工计划 §9.7.1）。块心取四个中心像素的左上那个，
+/// 三点都落在同一个 4×4 块内。块心取四个中心像素的左上那个，
 /// 与 `low_to_full` 的整数算术一致。
-#[allow(dead_code)] // 同上：9.7.4 的 3 点采样口径
+#[allow(dead_code)] // 同上
 pub fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
     let (sx, sy) = seed_subsample(frame_index);
     [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
@@ -499,7 +499,7 @@ mod tests {
         }
     }
 
-    /// 9.7.1 闸门 3：1/4 网格口径——16 帧内子像素走遍 4×4 整块且不重复（双射）。
+    /// 1/4 网格口径——16 帧内子像素走遍 4×4 整块且不重复（双射）。
     ///
     /// 这条钉的正是 gather 与播种"必须同格"的前提：若 7 与 16 不互质（如改成 8），
     /// 子像素会在两点间来回，gather 有一半的块查到本帧根本没播种的位置。
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(seed_subsample(17), seed_subsample(1));
     }
 
-    /// 9.7.1 闸门 3：`low_to_full` 与播种的 `full = low*4 + sub%4 / sub/4` 逐点同式。
+    /// `low_to_full` 与播种的 `full = low*4 + sub%4 / sub/4` 逐点同式。
     ///
     /// 这里把播种侧公式独立重写一遍（不调用 `low_to_full`），两种写法给出同一坐标才算同源。
     #[test]
@@ -535,7 +535,7 @@ mod tests {
         }
     }
 
-    /// 9.7.1：三个 gather 样本点都在同一 4×4 块内，第一个是播种点、第二个是对角。
+    /// 三个 gather 样本点都在同一 4×4 块内，第一个是播种点、第二个是对角。
     #[test]
     fn gather_samples_stay_inside_block() {
         for frame in 0..20u32 {

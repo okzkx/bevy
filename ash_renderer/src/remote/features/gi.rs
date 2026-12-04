@@ -1,4 +1,4 @@
-//! 表面缓存方法族（9.5）：`gi_set` 写开关/视图/视图形态/法线来源/整理波数与 Volume 规格
+//! 表面缓存方法族：`gi_set` 写开关/视图/视图形态/法线来源/整理波数与 Volume 规格
 //! （规格只在关态改，改后重建表），`gi_stats` 读池水位/计数/显存/`gi_ms`，`gi_dump` 把
 //! LDR 帧（含 patch 视图）拷回写 PPM，`gi_census` 做 cell↔patch 双向一致与位置/桶归属对账。
 //! GI 关时 stats/dump/census 回 `enabled:false` 形态（不报错，脚本靠这个判分支）。
@@ -35,61 +35,61 @@ struct GiSetParams {
     seed: Option<bool>,
     #[serde(default)]
     defrag_waves: Option<u32>,
-    /// 9.6 估计开关。
+    /// 估计开关。
     #[serde(default)]
     estimation: Option<bool>,
-    /// 9.6 每 patch 每帧样本档（1/2/4/8）。
+    /// 每 patch 每帧样本档（1/2/4/8）。
     #[serde(default)]
     samples: Option<u32>,
-    /// 9.6 预热倍率（1/2/4/8）。
+    /// 预热倍率（1/2/4/8）。
     #[serde(default)]
     warmup: Option<u32>,
-    /// 9.6 方差引导时域混合的短时滞后（0.5～0.99）。
+    /// 方差引导时域混合的短时滞后（0.5～0.99）。
     #[serde(default)]
     short_hysteresis: Option<f32>,
-    /// 9.6 多跳开关。
+    /// 多跳开关。
     #[serde(default)]
     multi_bounce: Option<bool>,
-    /// 9.6 每帧射线预算。
+    /// 每帧射线预算。
     #[serde(default)]
     budget: Option<u32>,
-    /// 9.6 自发光强度倍数。
+    /// 自发光强度倍数。
     #[serde(default)]
     emissive_intensity: Option<f32>,
-    /// 9.6 光源侧采样清单长度。
+    /// 光源侧采样清单长度。
     #[serde(default)]
     light_samples: Option<u32>,
-    /// 9.7.2 patch 级空间滤波开关。
+    /// patch 级空间滤波开关。
     #[serde(default)]
     spatial_filter: Option<bool>,
-    /// 9.7.2 切平面采样半径（体素倍数）。
+    /// 切平面采样半径（体素倍数）。
     #[serde(default)]
     spatial_radius: Option<f32>,
-    /// 9.7.4 每 1/4 像素的查表样本数（1..=16，10.8.4 起上限提到 16）。
+    /// 每 1/4 像素的查表样本数（1..=16，上限 16）。
     #[serde(default)]
     lookup_samples: Option<u32>,
-    /// 9.7.5 1/4 目标去噪遍数（0..=4）。
+    /// 1/4 目标去噪遍数（0..=4）。
     #[serde(default)]
     denoise_passes: Option<u32>,
-    /// 9.7.5 上采样退回纯双线性（A/B）。
+    /// 上采样退回纯双线性（A/B）。
     #[serde(default)]
     upsample_bilinear: Option<bool>,
-    /// 9.7.6 SCGI 注入开关（关 = 整条屏幕链不录、合成回 IBL 基线）。
+    /// SCGI 注入开关（关 = 整条屏幕链不录、合成回 IBL 基线）。
     #[serde(default)]
     scgi: Option<bool>,
-    /// 9.7.3 patch 级时域后滤波开关。
+    /// patch 级时域后滤波开关。
     #[serde(default)]
     temporal_filter: Option<bool>,
-    /// 9.7.3 时域平滑度 [0,1]。
+    /// 时域平滑度 [0,1]。
     #[serde(default)]
     temporal_smoothing: Option<f32>,
-    /// 10.8.2 画质档位：low / medium / high / ultra / custom。
+    /// 画质档位：low / medium / high / ultra / custom。
     #[serde(default)]
     quality: Option<String>,
-    /// 10.8.1 新 patch 是否用上一帧 1/4 屏幕辐照度做种子。
+    /// 新 patch 是否用上一帧 1/4 屏幕辐照度做种子。
     #[serde(default)]
     patch_seeding: Option<bool>,
-    /// 10.8.3 是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
+    /// 是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
     #[serde(default)]
     bounce_alloc: Option<bool>,
     /// 体素格子线框视图开关。
@@ -119,7 +119,7 @@ fn settings_json(s: &GiSettings) -> Value {
         "normal_source": s.normal_source,
         "seed": s.seed,
         "defrag_waves": s.defrag_waves,
-        // 9.6 估计参数（面板与 BRP 同源）
+        // 估计参数（面板与 BRP 同源）
         "estimation": s.estimation,
         "samples": s.samples,
         "warmup": s.warmup,
@@ -134,7 +134,7 @@ fn settings_json(s: &GiSettings) -> Value {
         "denoise_passes": s.denoise_passes,
         "upsample_bilinear": s.upsample_bilinear,
         "scgi": s.scgi,
-        // 10.8：画质档位 + 种子/多跳申请两个独立开关（面板与 BRP 同源）
+        // 画质档位 + 种子/多跳申请两个独立开关（面板与 BRP 同源）
         "quality": s.quality.name(),
         "patch_seeding": s.patch_seeding,
         "bounce_alloc": s.bounce_alloc,
@@ -268,7 +268,7 @@ pub(crate) fn gi_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRes
         }
     }
     let mut settings = res_mut::<GiSettings>(world)?;
-    // 10.8.2：先按档位写八项，再让下面的单项覆盖；末尾由 `GiQuality::of` 反查归位。
+    // 先按档位写八项，再让下面的单项覆盖；末尾由 `GiQuality::of` 反查归位。
     if let Some(quality) = p.quality.as_deref().and_then(GiQuality::parse) {
         quality.apply(&mut settings);
     }
@@ -398,7 +398,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         .map_or(Ok(None), |mut timer| timer.fetch_gi(slot))
         .map_err(internal_err("GPU 表面缓存段计时取回失败"))?
         .unwrap_or(0.0);
-    // 9.6.2 光源侧清单读数：GET 本帧条数与有效条数（估计关的帧两者都是 0）
+    // 光源侧清单读数：GET 本帧条数与有效条数（估计关的帧两者都是 0）
     let (light_count, light_sample_total, light_sample_valid) = {
         let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
@@ -421,7 +421,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         }
         (light_count, sample_total, valid)
     };
-    // 9.6.5 预算与收敛读数：有效样本档/稀释步长从 UBO 读，收敛占比与平均方差抽 64 条 patch
+    // 预算与收敛读数：有效样本档/稀释步长从 UBO 读，收敛占比与平均方差抽 64 条 patch
     let (samples_effective, stride, budget_active, converged_ratio, variance_mean) = {
         let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
@@ -494,15 +494,15 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             "view_deviation": counters[COUNTER_VIEW_DEVIATION],
             "view_covered": counters[COUNTER_VIEW_COVERED],
         },
-        // 9.6 估计读数（估计关的帧全 0）：判定线要"射线数 / 命中数 / 参与 patch 数"
+        // 估计读数（估计关的帧全 0）：射线数 / 命中数 / 参与 patch 数
         "estimation": {
             "rays": counters[COUNTER_EST_RAYS],
             "hits": counters[COUNTER_EST_HITS],
             "bounce_requests": counters[COUNTER_EST_BOUNCE_REQUESTS],
-            // 9.6.3 多跳自查询：命中缓存 / 落空（落空率就是桶错位＋覆盖不足的读数代理）
+            // 多跳自查询：命中缓存 / 落空（落空率就是桶错位＋覆盖不足的读数代理）
             "bounce_hits": counters[COUNTER_EST_BOUNCE_HITS],
             "bounce_misses": counters[COUNTER_EST_BOUNCE_MISSES],
-            // 9.6.5 预算与收敛（样本档是预算换算后的实际值，不是设置值）
+            // 预算与收敛（样本档是预算换算后的实际值，不是设置值）
             "samples_effective": samples_effective,
             "stride": stride,
             "budget_active": budget_active,
@@ -511,15 +511,15 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             "patches": counters[COUNTER_EST_PATCHES],
             "samples": counters[COUNTER_EST_SAMPLES],
         },
-        // 9.6.2 自发光三角形条数（超过容量 = 已截断，读数是超限值）
+        // 自发光三角形条数（超过容量 = 已截断，读数是超限值）
         "emissive_triangles": counters[COUNTER_EMISSIVE_TRIANGLES],
-        // 9.6.2 光源侧采样清单：活灯数 / 本帧条数 / 命中有效的条数
+        // 光源侧采样清单：活灯数 / 本帧条数 / 命中有效的条数
         "light_samples": {
             "lights": light_count,
             "count": light_sample_total,
             "valid": light_sample_valid,
         },
-        // 10.8.1 播种读数：接受条数 / 本帧新分配条数（= 尝试数）/ 接受率
+        // 播种读数：接受条数 / 本帧新分配条数（= 尝试数）/ 接受率
         "seed": {
             "accept": counters[COUNTER_SEED_ACCEPT],
             "attempts": counters[COUNTER_ALLOC],
@@ -530,7 +530,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             },
             "patch_seeding": settings.patch_seeding,
         },
-        // 10.8.2/10.8.3：档位与两个解耦开关的当前值（readback 用）
+        // 档位与两个解耦开关的当前值（readback 用）
         "quality": settings.quality.name(),
         "bounce_alloc": settings.bounce_alloc,
         "patches": active,
@@ -577,9 +577,9 @@ struct ScgiStatsParams {
     #[serde(default)]
     roi: Option<[u32; 4]>,
 }
-/// `ash_renderer/scgi_stats`：读回 9.7 的全分辨率辐照度，报覆盖率与 L0 量级。
+/// `ash_renderer/scgi_stats`：读回全分辨率辐照度，报覆盖率与 L0 量级。
 ///
-/// 判定线②（常量天空下 `E = πL` 的精确锚）与"注入是不是把画面压暗了"的归因都靠它：
+/// 常量天空下 `E = πL` 的精确锚与"注入是不是把画面压暗了"的归因都靠它：
 /// 读的是 `scgi_irradiance` 的原始 RGBA16F 值（**物理单位**，不是 LDR），`a` 是覆盖率。
 /// 按 `stride` 稀疏采样（缺省 8），一次读回的 CPU 代价与上报体积都可控。
 ///
@@ -707,7 +707,7 @@ struct ScgiLowProbeParams {
 
 /// `ash_renderer/scgi_low_probe`：读回某像素所属 1/4 块的 L0/L1 原始内容（双缓冲各一份）。
 ///
-/// 9.7.4 的覆盖率不稳定性只能在这一层定位：全分辨率图的 `a` 已被去噪与上采样按几何权重
+/// 1/4 屏幕目标的覆盖率不稳定性只能在这一层定位：全分辨率图的 `a` 已被去噪与上采样按几何权重
 /// 重新归一，看不出"是查表没覆盖还是上采样稀释"。这里直接读 `scgi_l0`/`scgi_l1` 的块值，
 /// 把 `l0.w`（覆盖率）、RGBL1 与 `l1.w`（guide 相位）原样报出来。
 ///
@@ -1136,9 +1136,9 @@ struct GiEstimateProbeParams {
     #[serde(default)]
     normal: Option<[f32; 3]>,
 }
-/// `ash_renderer/gi_estimate_probe`（9.6）：单条 patch 的几何/统计/两份辐照度对账。
+/// `ash_renderer/gi_estimate_probe`：单条 patch 的几何/统计/两份辐照度对账。
 ///
-/// 判定线要"单点对账"（多跳色渗、自发光 A/B、收敛），靠视图只能看颜色，所以这里回读数。
+/// 单点对账（多跳色渗、自发光 A/B、收敛）：视图只能看颜色，所以这里回读数。
 /// 诊断路径：先 `device_wait_idle` 取一致快照（人工低频调用，不在每帧链上）。
 /// 两份辐照度都给出 + `parity`：本帧写的是 `patch_irradiance{parity}`，另一份是上一帧。
 ///

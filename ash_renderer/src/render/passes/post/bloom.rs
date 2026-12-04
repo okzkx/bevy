@@ -107,7 +107,7 @@ pub struct BloomParamsData {
     pub curve: f32,
     /// 亮度增益：tonemap 前 AP1 颜色乘它（1.0 = 纯 ACES，1.667 = ACES_LEGACY 观感）。
     pub gain: f32,
-    /// 校色强度（9.9.8）：曲线末端的 `mix` 系数，0 = 曝光后线性钳位、1 = 完整曲线。
+    /// 校色强度：曲线末端的 `mix` 系数，0 = 曝光后线性钳位、1 = 完整曲线。
     pub tonemap_strength: f32,
 }
 
@@ -166,7 +166,7 @@ pub struct BloomSettings {
     pub tonemap: bool,
     pub curve: TonemapCurve,
     pub gain: f32,
-    /// 校色强度（0…=1）：末端 `mix`，1.0 时与立案基线逐位一致。
+    /// 校色强度（0…=1）：末端 `mix`，1.0 = 完整曲线（不开本特性的画面）。
     pub tonemap_strength: f32,
 }
 
@@ -174,10 +174,8 @@ impl Default for BloomSettings {
     fn default() -> Self {
         // 预览曝光覆盖含真实遮挡的室内间接光；这只是全帧显示校准，不改变 GI 物理辐照度。
         // GI 与 IBL 对照使用同一增益，不能随 SCGI 开关自动切曝光。BRP/面板仍可独立调节。
-        //
-        // 9.9.9：随曝光 key 0.01 → 0.01305 同步从 8.0 降到 6.13，保持 key × gain = 0.08
-        // 不变（未触下限的场景曲线输入不变，室内基线 C 域 p50 差 0.00%）；纯天空/日落
-        // 由新的 `min_scale = 0.05` 接管压暗，不再被固定增益送进曲线肩部。
+        // gain 与曝光 key 配平（key × gain = 0.08），且纯天空/日落改由 `min_scale = 0.05`
+        // 接管压暗，不会被固定增益送进曲线肩部。
         Self {
             enabled: true,
             strength: 0.04,

@@ -1,6 +1,6 @@
 //! 光线求交页（②）：TLAS 总开关、调试图子视图与调试图开关。
-//! 之前这三项只能走 BRP `ray_tracing_set`，这里给出与其它 feature 同形的面板入口；
-//! 控件就地写 [`RayTracingSettings`]，`draw_frame` 每帧照资源准备 TLAS / 调试图。
+//! 与其它 feature 同形的面板入口，控件就地写 [`RayTracingSettings`]，BRP `ray_tracing_set`
+//! 写同一份；`draw_frame` 每帧照资源准备 TLAS / 调试图。
 //!
 //! 视图号与 `ray_tracing_dump` 的解码一致：0 = 命中距离 t，1 = 世界法线，
 //! 2 = 实例槽 hash。

@@ -1,4 +1,4 @@
-//! 颜色校验面板的采样侧（9.9）：三域直方图 bins 与采样 compute 管线。
+//! 颜色校验面板的采样侧：三域直方图 bins 与采样 compute 管线。
 //!
 //! 数据流：tonemap 出场屏障之后（LDR 已 `SHADER_READ_ONLY`）、SMAA edge 之前录一条
 //! compute dispatch，按 [`COLOR_SCOPE_STRIDE`] 抽样三个位置——
@@ -32,7 +32,7 @@ use crate::render::core::record::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::Context;
 
-/// 采样步长：每 2 像素取 1（1600×900 约 36 万样本）。
+/// 采样步长：每 4 像素取 1（1600×900 约 9 万样本）。
 pub const COLOR_SCOPE_STRIDE: u32 = 4;
 /// 头区 u32 数。
 pub const COLOR_SCOPE_HEADER_U32: u32 = 16;
@@ -467,7 +467,7 @@ impl ColorScopeSnapshot {
 
     /// B 域均值的同口径期望（EV）：测光 `avg_log2` + `log2(scale)`。
     /// 头里的 `avg_log2` 是测光（乘曝光倍数之前）的读数，而 B 域已乘过 `scale`，
-    /// 直接比会固定偏 `log2(scale)`——判定线⑤要按这个口径比才算"贴住测光"。
+    /// 直接比会固定偏 `log2(scale)`——按这个口径比才算"贴住测光"。
     #[must_use]
     pub fn expected_b_mean(&self) -> Option<f32> {
         let state = self.exposure_state();
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn domain_bases_are_after_header() {
         // 头 16 + 每域 1029：A/B/C 起始必须与 shader 的 BASE_A/B/C 相同，
-        // 否则面板/BRP 会把头里的字节当直方图（9.9 联调踩过一次）。
+        // 否则面板/BRP 会把头里的字节当直方图。
         assert_eq!(ColorScopeDomain::A.base(), 16);
         assert_eq!(ColorScopeDomain::B.base(), 16 + COLOR_SCOPE_DOMAIN_U32);
         assert_eq!(ColorScopeDomain::C.base(), 16 + 2 * COLOR_SCOPE_DOMAIN_U32);

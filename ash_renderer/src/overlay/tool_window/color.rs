@@ -1,4 +1,4 @@
-//! 颜色校验页（9.9）：tonemap 链三域的直方图读数 + 曝光/曲线/采样开关。
+//! 颜色校验页：tonemap 链三域的直方图读数 + 曝光/曲线/采样开关。
 //!
 //! 数据来自 [`ColorScopeReader`]（8 Hz 回读 bins 的节流器）。轴口径与
 //! `shaders/post/color_scope.wgsl` 同源：A/B 域是 −16…+8 EV 的绝对 log2 轴
@@ -296,7 +296,7 @@ impl ColorPage<'_> {
             snapshot.mean_log2(ColorScopeDomain::B),
             snapshot.expected_b_mean(),
         ) {
-            // 判定线⑤：B 域 bin 均值应与"测光 avg_log2 + log2(scale)"贴住（≤0.15 EV）；
+            // B 域 bin 均值应与"测光 avg_log2 + log2(scale)"贴住（≤0.15 EV）；
             // B 已乘曝光倍数，头里的 avg_log2 是乘法之前的测光值，直接比会固定偏 log2(scale)。
             let delta = mean - expected;
             let color = if delta.abs() <= 0.15 {

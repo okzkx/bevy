@@ -18,13 +18,13 @@
 //! | [`features::cluster`] | cluster 光照与透明层：灯表增删改读、cluster/透明排序对照 |
 //! | [`features::shadow`] | 阴影：开关 + 逐 cascade 标记对照 |
 //! | [`features::render_settings`] | 画面设置：Bloom/tonemap、SMAA、着色调试模式 |
-//! | [`features::color_scope`] | 颜色校验（9.9）：三域直方图开关/单帧采样（`color_scope_set`）与 bins 快照读数（`color_scope_get`） |
+//! | [`features::color_scope`] | 颜色校验：三域直方图开关/单帧采样（`color_scope_set`）与 bins 快照读数（`color_scope_get`） |
 //! | [`features::sky`] | 程序化天空：参数读写（`sky_set`/`sky_stats`）与常量天空自检开关（`sky_uniform`） |
 //! | [`features::ibl`] | 环境光照：开关/强度/漫反射编码（`ibl_set`）、SH-L2/自检/GlobalProbe 读数（`ibl_stats`）与 cubemap/DFG/桶全量读回（`ibl_census`） |
 //! | [`features::ray_tracing`] | 求交器：开关/调试图子视图（`ray_tracing_set`）、能力分位与 BLAS/TLAS/射线计数（`ray_tracing_stats`）、调试图 PPM 取证（`ray_tracing_dump`）、实例数组/地址表字节对照（`ray_tracing_census`） |
-//! | [`features::gi`] | 表面缓存（9.5/9.6）：开关/视图/规格/估计参数（`gi_set`）、池水位与计数与 `gi_ms`（`gi_stats`）、视图 PPM 取证（`gi_dump`）、cell↔patch 对账（`gi_census`）、单 patch 辐照度对账（`gi_estimate_probe`） |
-//! | [`features::ssao`] | 屏幕空间环境光遮蔽（10.2）：开关与参数（`ssao_set`），帧计时与 AO 均值/暗部占比（`ssao_stats`），AO 图原样导出（`ssao_dump`，判定线取证用） |
-//! | [`features::ssr`] | 屏幕空间反射（10.3）：开关与步进参数（`ssr_set`），帧计时与反射图命中率/权重均值（`ssr_stats`） |
+//! | [`features::gi`] | 表面缓存：开关/视图/规格/估计参数（`gi_set`）、池水位与计数与 `gi_ms`（`gi_stats`）、视图 PPM 取证（`gi_dump`）、cell↔patch 对账（`gi_census`）、单 patch 辐照度对账（`gi_estimate_probe`） |
+//! | [`features::ssao`] | 屏幕空间环境光遮蔽：开关与参数（`ssao_set`），帧计时与 AO 均值/暗部占比（`ssao_stats`），AO 图原样导出（`ssao_dump`，取证用） |
+//! | [`features::ssr`] | 屏幕空间反射：开关与步进参数（`ssr_set`），帧计时与反射图命中率/权重均值（`ssr_stats`） |
 //! | [`features::draw`] | indirect 闭环读数与组装对照开关 |
 //! | [`features::residency`] | 驻留管理器读数与设置 |
 //! | [`features::gap`] | GPU 缺口请求读数与模式 |

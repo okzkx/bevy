@@ -1,4 +1,4 @@
-//! patch 调试视图的录制束（9.5.6）：两形态都画在 ⑧ 段的 LDR 目标上、UI 之前，
+//! patch 调试视图的录制束：两形态都画在 ⑧ 段的 LDR 目标上、UI 之前，
 //! 不经过 ACES（`gi_dump` 复用 `frame_dump` 的 LDR→PPM 通道就能取到视图）。
 //!
 //! - 形态 A（主）覆盖图：全屏三角形，每像素按自己的深度与平面法线算 cell/patch，
@@ -43,7 +43,7 @@ pub struct GiViewDraw {
     pub frame_set: DescSet,
     pub gbuffer_set: DescSet,
     pub gi_set: DescSet,
-    /// 9.7.7 视图 14/15：SCGI 全分辨率辐照度采样集。
+    /// 视图 14/15：SCGI 全分辨率辐照度采样集。
     pub scgi_set: DescSet,
     /// 方片实例数 = 池容量（未用槽输出退化三角形）。
     pub capacity: u32,

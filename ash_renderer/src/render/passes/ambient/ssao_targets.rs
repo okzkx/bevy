@@ -1,8 +1,8 @@
-//! SSAO 目标族（10.2）：半分辨率 AO + 全分辨率 AO + 关档用的 1×1 白 dummy。
+//! SSAO 目标族：半分辨率 AO + 全分辨率 AO + 关档用的 1×1 白 dummy。
 //!
 //! 尺寸分四级里的 **resize 级**：布局与描述符池在 [`SsaoTargets::new`] 建一次，
-//! [`SsaoTargets::ensure`] 只换 image/view 并重写同一批描述符集（2026-11-24 G-buffer
-//! 布局悬空的教训：布局进进程级，resize 只重建附件）。
+//! [`SsaoTargets::ensure`] 只换 image/view 并重写同一批描述符集（布局进进程级，
+//! resize 只重建附件，避免 G-buffer 布局悬空）。
 //!
 //! 两张 AO 图都是 [`SSAO_FORMAT`]（R32F）：SSAO pass 用 storage 写半分辨率那张，上采样
 //! 写全分辨率那张，合成 pass 与 `ssao_stats` 读全分辨率那张。以 `initialLayout =
@@ -411,7 +411,7 @@ impl SsaoTargets {
 
     /// 全分辨率诊断模式的 storage 集：b0/b1 都绑全分辨率 AO，dispatch 出来的 AO 不经上采样。
     ///
-    /// 只给判定线 4（半/全分辨率对照）与读图取证用；正常渲染路径不碰它。
+    /// 只给半/全分辨率对照与读图取证用；正常渲染路径不碰它。
     ///
     /// # Panics
     /// `slot` 必须小于 `MAX_FRAMES_IN_FLIGHT`。

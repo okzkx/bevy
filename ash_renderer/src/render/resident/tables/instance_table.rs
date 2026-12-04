@@ -139,7 +139,7 @@ pub fn material_alpha_fields(material: &StandardMaterial) -> MaterialAlpha {
     }
 }
 
-/// 是否进透明层：blend 族恒透明；opaque 材质保留 factor alpha<1 的兜底（旧行为）。
+/// 是否进透明层：blend 族恒透明；opaque 材质保留 factor alpha<1 的兜底。
 /// Mask 行恒走不透明 pass（片元端裁切），即使 base_color.a < 1 也不进混合层。
 pub fn material_is_transparent(material: &StandardMaterial) -> bool {
     match material_alpha_fields(material).mode {
@@ -783,8 +783,7 @@ impl InstanceTable {
     /// "写一次"的，退役槽不清理的话，全表扫描的消费者（自发光三角形重建
     /// `emissive_build.wgsl` 每帧扫 `OBJECT_TABLE_CAPACITY` 个槽、只按 `index_count`/材质
     /// 跳空）会把已删除对象的旧记录当成活对象继续展开——删掉自发光物体后 GI 里残留光源，
-    /// 换绑后旧几何继续发光。Unity 在 `RemoveSubmeshInstance` 时即摘除
-    /// （`SurfaceCacheWorld.cs:378/826`）。
+    /// 换绑后旧几何继续发光。Unity 在 `RemoveSubmeshInstance` 时即摘除。
     ///
     /// # Errors
     /// 等待失败（待回收账保留，下帧重试）。

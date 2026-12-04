@@ -1,4 +1,4 @@
-//! 求交器方法族（9.4）：`ray_tracing_set` 写总开关/调试图子视图，`ray_tracing_stats` 读 光线求交计量
+//! 求交器方法族：`ray_tracing_set` 写总开关/调试图子视图，`ray_tracing_stats` 读 光线求交计量
 //!（能力分位、BLAS/TLAS 账、射线计数/命中率、光线求交两段 GPU 毫秒），`ray_tracing_dump` 把
 //! 调试图拷回宿主写 PPM。光线求交关/设备不支持时全部回 `enabled:false` 形态，不报错。
 
@@ -226,7 +226,7 @@ pub(crate) fn ray_tracing_dump(In(params): In<Option<Value>>, world: &mut World)
     }))
 }
 
-/// `ash_renderer/ray_tracing_census`：TLAS 实例数组与 BLAS 地址表的字节对照（调试/施工取证）。
+/// `ash_renderer/ray_tracing_census`：TLAS 实例数组与 BLAS 地址表的字节对照（调试/取证）。
 /// 请求 `{"slots"?: N, "instances"?: N}`（缺省各 16/8，上限 64）。只读，不驱动绘制。
 #[derive(serde::Deserialize, Default)]
 struct RayTracingCensusParams {

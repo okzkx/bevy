@@ -29,7 +29,7 @@ use crate::render::{
 use crate::scene::{anchor_level, DrawListVerify, InstanceLedger, InstanceRow, LodGroups};
 
 /// 一个 LOD 组里"最粗的已驻留变体"的身份（无组 = 自身）：BLAS 只给这一档建一份
-///（施工计划 §0.2 的几何档位规则；与 `anchor_level` 同源但不依赖 floor_anchor 开关）。
+///（与 `anchor_level` 同源但不依赖 floor_anchor 开关）。
 pub(crate) fn blas_asset_id(
     pool: &MeshPool,
     lod_groups: &LodGroups,

@@ -1,7 +1,7 @@
-//! 9.6 estimation 的录制束：一条 compute dispatch，每线程一条 patch。
+//! estimation 的录制束：一条 compute dispatch，每线程一条 patch。
 //!
 //! 描述符六集复用既有资源族（帧 UBO / GI 表 / 实例表 / 光线求交集 / 阴影集 / bindless），
-//! 其中光线求交集直接用 9.4 那一份（b0 TLAS / b1 顶点池 / b2 索引池）——estimation 的
+//! 其中光线求交集直接复用求交段那一份（b0 TLAS / b1 顶点池 / b2 索引池）——estimation 的
 //! shader 不声明它的调试图与统计，管线布局按 ABI 只要求"声明的 binding 在布局里存在"，
 //! 所以不需要另立一套求交集。
 //!
@@ -212,7 +212,7 @@ pub struct EstimationBudget {
 
 /// 按"活跃 patch 数 × 样本档 × 每样本最坏射线数 ≤ budget"换算样本档；仍超预算就转帧稀释。
 ///
-/// 优先级（计划 §0.6）：先保样本档（画面质量），档降到 1 还超才稀释帧率——因为降档是
+/// 优先级：先保样本档（画面质量），档降到 1 还超才稀释帧率——因为降档是
 /// 全场的均匀降质，而稀释只让每个 patch 慢一帧收敛。
 #[must_use]
 pub fn plan_estimation_budget(
@@ -299,7 +299,7 @@ mod tests {
         assert!(plan.stride >= 3, "stride={}", plan.stride);
     }
 
-    /// 常量天空的解析自检（9.6.4 的锚点）：半球均匀采样 + 投影 + 余弦卷积折叠后，
+    /// 常量天空的解析自检：半球均匀采样 + 投影 + 余弦卷积折叠后，
     /// 求值式 `l0 + l1·n` 在法线方向必须等于 `πL`。
     ///
     /// 这里用与 `shaders/common/gi_sampling.wgsl` 同值的两个折叠乘数做纯算术验证——

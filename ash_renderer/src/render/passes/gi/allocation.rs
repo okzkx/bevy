@@ -1,7 +1,7 @@
-//! 屏幕播种的录制束（9.5.3）：1/4 网格 dispatch 的 push/组数与五集绑定。
+//! 屏幕播种的录制束：1/4 网格 dispatch 的 push/组数与五集绑定。
 //!
-//! 种子优先取**上一帧的 1/4 屏幕辐照度**（10.8.1，Unity `PatchAllocation.compute` 的运动
-//! 矢量播种语义）；上一帧该格没有可用缓存时退回 IBL 基线（9.2 SH-L2 或 9.3 16 桶，按帧
+//! 种子优先取**上一帧的 1/4 屏幕辐照度**（Unity `PatchAllocation.compute` 的运动
+//! 矢量播种语义）；上一帧该格没有可用缓存时退回 IBL 基线（SH-L2 或 16 桶，按帧
 //! UBO 的 ibl_mode）。分配/刷新的语义在 `shaders/scene/gi/patch_alloc.wgsl` 的文件头。
 
 use ash::{vk, Device};
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!([word(0), word(1), word(2), word(3)], [480, 270, 1920, 1080]);
         assert_eq!(word(4), 77);
         assert_eq!(word(5), 1);
-        // 10.8.1：第 7 个字是历史有效性（0 = 首帧/resize，走 IBL 种子）
+        // 第 7 个字是历史有效性（0 = 首帧/resize，走 IBL 种子）
         assert_eq!(word(6), 1);
     }
 }

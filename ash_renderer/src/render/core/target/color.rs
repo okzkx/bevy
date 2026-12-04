@@ -117,7 +117,7 @@ impl ColorTarget {
     }
 
     /// 建「storage 写 + sampled 读」目标：compute 以 storage image 写，片元 pass 再采样读，
-    /// 另加 TRANSFER_SRC 给 BRP 回读。10.3 的半分辨率反射图用这条路径（步进 compute 写、
+    /// 另加 TRANSFER_SRC 给 BRP 回读。半分辨率反射图用这条路径（步进 compute 写、
     /// 合成 pass 读），既有两条构造都给不出这个组合。
     ///
     /// # Errors

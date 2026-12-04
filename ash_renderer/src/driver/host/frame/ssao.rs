@@ -1,7 +1,7 @@
-//! SSAO 帧编排（10.2.2）：按设置决定是否录这一段，并组装本帧的推送参数。
+//! SSAO 帧编排：按设置决定是否录这一段，并组装本帧的推送参数。
 //!
 //! 关档返回 `None`：不录 dispatch、不占时间戳查询、零屏障；合成端仍绑 1×1 白
-//! dummy（10.2.4 接线），所以管线与集序始终不变。
+//! dummy，所以管线与集序始终不变。
 //!
 //! 参数面（[`SsaoSettings`]）走 push constants，不从 FrameUniforms 走——SSAO 是
 //! 独立段，参数变化不该惊动共享帧 UBO 的布局。
@@ -46,7 +46,7 @@ pub(super) fn prepare_ssao(
     if full.width == 0 || full.height == 0 || half.width == 0 || half.height == 0 {
         return None;
     }
-    // 诊断模式（判定线 4）：直接写全分辨率 AO，不经上采样；合成端读同一张全分辨率图。
+    // 诊断模式：直接写全分辨率 AO，不经上采样；合成端读同一张全分辨率图。
     let storage_set = if settings.full_res {
         targets.full_res_storage_set(slot)
     } else {

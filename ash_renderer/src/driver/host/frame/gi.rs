@@ -1,8 +1,8 @@
-//! 表面缓存帧侧编排（9.5）：Volume 跟随（各级整数体素偏移）→ 写 GI UBO/清计数 →
+//! 表面缓存帧侧编排：Volume 跟随（各级整数体素偏移）→ 写 GI UBO/清计数 →
 //! 组装 ④.5 段录制束（回收三件 + 播种 + ⑧ 段视图）。GI 关/无相机整段返回 None，
-//! 帧路径与 9.3 逐位一致。
+//! 帧路径与无 GI 时逐位一致。
 //!
-//! 状态都在 [`GiFrameLocal`]：上一帧 view_proj（9.6 重投影用）、上一帧各级偏移（滚动
+//! 状态都在 [`GiFrameLocal`]：上一帧 view_proj（重投影用）、上一帧各级偏移（滚动
 //! 只在偏移变化的帧录）、连续帧号（心跳）与"上一帧是否开着"（重开首帧强制滚动一次）。
 
 use ash::vk;
@@ -27,7 +27,7 @@ use crate::render::{
 
 use super::scene::FrameView;
 
-/// 9.7.2 空间滤波的抖动样本数（Unity `SpatialFiltering` 同款默认 4；9.7.7 若要 A/B 再抬成参数）。
+/// 空间滤波的抖动样本数（Unity `SpatialFiltering` 同款默认 4）。
 const SPATIAL_FILTER_TAPS: u32 = 4;
 
 /// draw_frame 的表面缓存取用束。
@@ -36,13 +36,13 @@ pub(super) struct GiInput<'w> {
     pub(super) settings: Res<'w, GiSettings>,
     pub(super) tables: ResMut<'w, SurfaceCacheTable>,
     pub(super) pipelines: Res<'w, GiPipelines>,
-    /// 9.7.4 的 1/4 屏幕目标（随 swapchain 尺寸懒重建）。
+    /// 1/4 屏幕目标（随 swapchain 尺寸懒重建）。
     pub(super) scgi: ResMut<'w, ScgiTargets>,
 }
 
 /// draw_frame 的 GI 段跨帧状态。
 pub(super) struct GiFrameLocal {
-    /// 上一帧 view_proj（9.6 的种子重投影；本段只写）。
+    /// 上一帧 view_proj（种子重投影；本段只写）。
     prev_view_proj: Mat4,
     /// 上一帧各级偏移（滚动触发判定）。
     prev_offsets: [IVec3; MAX_CASCADES],
@@ -107,7 +107,7 @@ pub(super) fn prepare_gi(
     // GI 帧号在关态冻结，不能只凭相邻帧戳认定历史连续。
     let history_contiguous = local.was_enabled;
 
-    // 9.6.2：把活灯按紧凑顺序写进本帧槽的光源表（清单与 estimation 都按 0..light_count 索引）。
+    // 把活灯按紧凑顺序写进本帧槽的光源表（清单与 estimation 都按 0..light_count 索引）。
     // 每帧重写 16 KiB：比"变更检测 + 增量"简单，且环表的槽号是持久分配的、不能直接当紧凑下标。
     let light_records: Vec<LightRecord> = lights
         .active_slots()
@@ -127,7 +127,7 @@ pub(super) fn prepare_gi(
             .min(crate::render::GI_LIGHT_SAMPLE_CAPACITY)
     };
 
-    // 9.6.5 预算：活跃 patch 数取 ring 水位（上一帧的计数，一次 48B 主机读，误差一帧）
+    // 预算：活跃 patch 数取 ring 水位（上一帧的计数，一次 48B 主机读，误差一帧）
     let mut ring_words = [0u8; crate::render::RING_CONFIG_WORDS * 4];
     gi.tables
         .ring()
@@ -139,7 +139,7 @@ pub(super) fn prepare_gi(
         ring_words[crate::render::RING_ACTIVE * 4 + 2],
         ring_words[crate::render::RING_ACTIVE * 4 + 3],
     ]);
-    // 9.5 整理的按需门控：读配置的区间长度 == 活跃数 ⇒ ring 里没有洞，整段跳过。
+    // 整理的按需门控：读配置的区间长度 == 活跃数 ⇒ ring 里没有洞，整段跳过。
     // 否则每帧都要重扫并重写整个 ring——稳态下 `defrag_moved` 会等于活跃池，
     // 等于"每帧把全场搬一遍"（白烧带宽，并在补上 b14/b15 之前冲掉时域历史）。
     let word = |index: usize| {
@@ -175,12 +175,12 @@ pub(super) fn prepare_gi(
         cascade_offsets: offsets,
         defrag_waves: settings.defrag_waves.min(16),
         normal_source: settings.normal_source,
-        // bit0 = 分配/种子总开关；bit1 = 10.8.1 用上一帧屏幕辐照度播种。
+        // bit0 = 分配/种子总开关；bit1 = 用上一帧屏幕辐照度播种。
         seed_enabled: u32::from(settings.seed) | (u32::from(settings.patch_seeding) << 1),
         bounce_alloc: u32::from(settings.estimation && settings.bounce_alloc),
         frame_index,
         evict_age: EVICT_AGE,
-        // bounce 分配开关（frame.z）：只有估计真的在跑时才算"多跳"，否则 9.5 的淘汰
+        // bounce 分配开关（frame.z）：只有估计真的在跑时才算"多跳"，否则淘汰
         // 分支（rank 0→1、本轮不淘汰）会因为 multi_bounce 默认开而被误触发。
         bounce_enabled: u32::from(settings.estimation && settings.multi_bounce),
         update_max: UPDATE_MAX,
@@ -215,7 +215,7 @@ pub(super) fn prepare_gi(
     } else {
         0
     };
-    // 10.8.1 种子历史：`alloc` 在 `screen_gather` 之前录制，1/4 目标里是**上一帧**的去噪终值；
+    // 种子历史：`alloc` 在 `screen_gather` 之前录制，1/4 目标里是**上一帧**的去噪终值；
     // 最终结果落在哪个缓冲由 `denoise_passes` 的奇偶决定（与 upsample 读同一张，
     // 见下方 upsample 的 `target_set`），这里必须选同一张，否则种的是上一帧的中间结果。
     let history_reverse = settings.denoise_passes % 2 == 1;
@@ -244,7 +244,7 @@ pub(super) fn prepare_gi(
             scgi_set: history_set,
         }
     });
-    // 9.6.2 自发光表：估计开且光线求交开着就每帧重建（顶点/索引池要带 storage）
+    // 自发光表：估计开且光线求交开着就每帧重建（顶点/索引池要带 storage）
     let object_capacity = crate::render::OBJECT_TABLE_CAPACITY;
     let emissive_build = if settings.estimation && instance_count > 0 {
         match (ray_set, pipelines.emissive_build()) {
@@ -262,7 +262,7 @@ pub(super) fn prepare_gi(
     } else {
         None
     };
-    // 9.6.2 清单：估计开、有实例（要 TLAS）、有灯、光线求交开着才录
+    // 清单：估计开、有实例（要 TLAS）、有灯、光线求交开着才录
     let light_sampling = if settings.estimation && instance_count > 0 && light_sample_count > 0 {
         match (ray_set, pipelines.light_sampling()) {
             (Some(ray_set), Some(pass)) => Some(GiLightSampleDraw {
@@ -279,7 +279,7 @@ pub(super) fn prepare_gi(
     } else {
         None
     };
-    // 9.6.3 bounce 分配：只在估计 + 多跳 + 10.8.3 的申请开关都开着时录（关掉时请求表无人写）
+    // bounce 分配：只在估计 + 多跳 + 申请开关都开着时录（关掉时请求表无人写）
     let bounce_alloc = if settings.estimation && settings.multi_bounce && settings.bounce_alloc {
         pipelines.bounce_alloc().map(|pass| GiBounceAllocDraw {
             pass,
@@ -290,7 +290,7 @@ pub(super) fn prepare_gi(
         None
     };
     let cover = settings.cover_enabled().then(|| pipelines.cover());
-    // 9.6 estimation：估计开关 + 有实例（0 实例时 TLAS 从未构建，绝不能打射线）+
+    // estimation：估计开关 + 有实例（0 实例时 TLAS 从未构建，绝不能打射线）+
     // 光线求交开着（关闭时求交集不存在，管线也不建）。
     let estimation = if settings.estimation && instance_count > 0 {
         match (ray_set, pipelines.estimation()) {
@@ -309,7 +309,7 @@ pub(super) fn prepare_gi(
     } else {
         None
     };
-    // 9.7.2 空间滤波：9.7.6 起整条屏幕链由 `scgi` 把关——`scgi = 0` 时这里一条都不录，
+    // 空间滤波：整条屏幕链由 `scgi` 把关——`scgi = 0` 时这里一条都不录，
     // 于是"关 = 基线且零新增命令"成立。`scgi = 1` 时即使空间滤波开关关掉也**仍然录**，
     // push 里 enabled=0 → shader 直拷，`filtered` 表因此永远是"本帧可消费的完整一份"。
     let screen_chain = estimation.is_some() && settings.scgi;
@@ -326,7 +326,7 @@ pub(super) fn prepare_gi(
         frame_set,
         gi_set,
     });
-    // 9.7.3 时域后滤波：跟空间滤波同生灭（没有 A 就没有可混合的输入）。关态同样录，
+    // 时域后滤波：跟空间滤波同生灭（没有 A 就没有可混合的输入）。关态同样录，
     // push 里 enabled=0 → B = A 直拷。
     let temporal_filter = spatial_filter.as_ref().map(|_| GiTemporalFilterDraw {
         pass: pipelines.temporal_filter(),
@@ -340,7 +340,7 @@ pub(super) fn prepare_gi(
         frame_set,
         gi_set,
     });
-    // 9.7.4 1/4 屏幕查表：时域滤波之后跑（读 B）。目标图已在帧首 ensure 过，尺寸为 0 说明
+    // 1/4 屏幕查表：时域滤波之后跑（读 B）。目标图已在帧首 ensure 过，尺寸为 0 说明
     // 还没建（首帧前）——此时不录，下帧补上。
     let screen_gather = temporal_filter.as_ref().and_then(|_| {
         let low = gi.scgi.low_extent();
@@ -363,7 +363,7 @@ pub(super) fn prepare_gi(
             target_set: gi.scgi.set(),
         })
     });
-    // 9.7.5 去噪与上采样：跟着查表走。去噪每遍换一次描述符集（P0→P1、P1→P0 交替），
+    // 去噪与上采样：跟着查表走。去噪每遍换一次描述符集（P0→P1、P1→P0 交替），
     // 遍数 0 时上采样直接读 P0。
     let denoise = screen_gather.as_ref().map_or_else(Vec::new, |_| {
         let low = gi.scgi.low_extent();
@@ -423,7 +423,7 @@ pub(super) fn prepare_gi(
         frame_set,
         gbuffer_set,
         gi_set,
-        // 9.7.7：视图 14/15 读 SCGI 全分辨率辐照度
+        // 视图 14/15 读 SCGI 全分辨率辐照度
         scgi_set: gi.scgi.sample_set(),
         capacity: config.capacity,
         ldr_view: ldr.0,

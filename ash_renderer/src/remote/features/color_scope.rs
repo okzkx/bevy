@@ -1,4 +1,4 @@
-//! 颜色校验方法族（9.9）：`color_scope_set`（总开关 / 单帧采样）与
+//! 颜色校验方法族：`color_scope_set`（总开关 / 单帧采样）与
 //! `color_scope_get`（最近一次 bins 快照）。
 //!
 //! 与 egui「颜色」页同源：两边读同一份 bins、同一套常量（轴 −16…+8 EV、256 bin、

@@ -131,7 +131,7 @@ impl ImageBarrier {
 
     /// 深度附件写完，转成"着色器可采样"（SHADER_READ_ONLY）。
     ///
-    /// 下游消费侧含 compute：9.6 的 estimation 在 compute 里采样 CSM 级联（低档 PCF），
+    /// 下游消费侧含 compute：estimation 在 compute 里采样 CSM 级联（低档 PCF），
     /// 所以 dst_stage 是 FRAGMENT｜COMPUTE（只放宽，不多做屏障）。
     pub(crate) fn depth_attachment_to_sampled(image: vk::Image) -> Self {
         Self {
