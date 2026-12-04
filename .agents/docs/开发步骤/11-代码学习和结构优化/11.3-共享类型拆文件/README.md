@@ -20,7 +20,7 @@
 
 - 施工前先记录基线：`cargo test -p ash_renderer --lib` 通过数、`cargo clippy -p ash_renderer --all-targets` 告警数，以及拆前全树顶层共享类型名集合（判定线 1、3 的对照基线）。
 - 计划 §6 待决 D1（迁移形态）与 D4（分批范围）必须在 11.3.1 里定死后再派发 SubAgent，否则四片会对同一形态给出不同处理。
-- 计划 §6 待决 **D0（Table 单数化 / `LightStore` 合并）**：单数化改名（含 `LightClusters→LightClusterTable`、`LightTable→LightStore`）已于 2026-12-03 就地执行，11.3 基线用新名；剩余 `LightStore` 合成进 `LightClusterTable` 的合并仍不在本段，本段只搬文件。
+- 计划 §6 待决 **D0（Table 单数化 / `LightStore` 合并）**：单数化改名（含 `LightClusters→LightClusterTable`、`LightTable→LightStore`）已于 2026-12-03 就地执行，11.3 基线用新名；剩余 `LightStore` 合成进 `LightClusterTable` 的合并已立案为 **11.5「Light 代码优化」**，不在本段，本段只搬文件。
 - 与 11.2 的时序（§6-D5）：两段改同一批 `.rs`，倾向先收官 11.2 再开工本段，避免同文件冲突。
 
 ## 判定线
