@@ -47,11 +47,11 @@ mod lod;
 mod overlay;
 mod post;
 mod ray_tracing;
+mod reflection;
 mod resize_gate;
 mod ring;
 mod scene;
 mod shadow;
-mod reflection;
 mod ssao;
 mod stopwatch;
 mod transparent;
@@ -308,19 +308,17 @@ pub(crate) fn draw_frame(
 
     // 四环写入：模型增量 + 材质全量 + 在场全量 + LOD 表增量，都落本帧槽的环
     // （wait_for_slot 之后，fence 证据同本帧 UBO）。
-    scene
-        .instance_table
-        .write_model_ring(ledger, &dirty.model, slot)?;
-    scene.instance_table.write_material_ring(
+    drawlist::write_model_ring(&mut scene.instance_table, ledger, &dirty.model, slot)?;
+    drawlist::write_material_ring(
+        &mut scene.instance_table,
         sources.std_materials,
         &scene.image_cache,
         assembly.materials,
         slot,
     )?;
-    scene
-        .instance_table
-        .write_presence_ring(assembly.slots, slot)?;
-    scene.instance_table.write_lod_table_ring(
+    drawlist::write_presence_ring(&mut scene.instance_table, assembly.slots, slot)?;
+    drawlist::write_lod_table_ring(
+        &mut scene.instance_table,
         ledger,
         sources.pool,
         sources.lod_groups,

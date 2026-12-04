@@ -7,6 +7,7 @@ use bevy::ecs::error::BevyError;
 use bevy::prelude::*;
 
 use crate::common::syntax::ResultTierExt;
+use crate::driver::host::drawlist::{write_blas_address_rows, write_blas_addresses_all};
 use crate::render::{
     ray_debug_draw, tlas_build_draw, Context, FramePool, InstanceTable, MeshPool,
     RayTracingFrameDraw, MAX_FRAMES_IN_FLIGHT,
@@ -71,9 +72,17 @@ pub(super) fn prepare_ray_tracing<'a>(
     let generation = ray.blas_generation();
     if generation != local.last_blas_generation {
         local.last_blas_generation = generation;
-        instance_table.write_blas_addresses_all(ledger, pool, lod_groups, ray)?;
+        write_blas_addresses_all(instance_table, ledger, pool, lod_groups, ray)?;
     }
-    instance_table.write_blas_address_rows(ledger, pool, lod_groups, ray, dirty_models, slot)?;
+    write_blas_address_rows(
+        instance_table,
+        ledger,
+        pool,
+        lod_groups,
+        ray,
+        dirty_models,
+        slot,
+    )?;
     if !ready {
         return Ok(None);
     }
