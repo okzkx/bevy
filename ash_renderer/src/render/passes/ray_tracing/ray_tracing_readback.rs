@@ -1,7 +1,7 @@
 use ash::vk;
 
 use crate::common::error::Result;
-use crate::render::core::record::barrier::ImageBarrier;
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::Context;
 
 use super::ray_tracing_targets::RayTracingTargets;
@@ -17,7 +17,7 @@ pub fn readback_debug_image(
     slot: usize,
 ) -> Result<Vec<u8>> {
     use crate::render::core::device::readback::OneShotReadback;
-    use crate::render::core::record::barrier::MemoryBarrierDesc;
+    use crate::render::core::device::barrier::MemoryBarrierDesc;
 
     let extent = targets.extent();
     let byte_size = u64::from(extent.width) * u64::from(extent.height) * 8; // RGBA16F = 8B/px

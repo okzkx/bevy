@@ -28,7 +28,7 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::binding::shader_abi;
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
-use crate::render::core::record::barrier::{ImageBarrier, MemoryBarrierDesc};
+use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::sky::SkySettings;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UBO_SIZE;

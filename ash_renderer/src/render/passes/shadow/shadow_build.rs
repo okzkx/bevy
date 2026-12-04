@@ -11,7 +11,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::pipeline::compute::ComputePipeline;
-use crate::render::core::record::barrier::MemoryBarrierDesc;
+use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::shadow::shadow_map::{SHADOW_COUNTS_SIZE, SHADOW_SET_DESC};
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;

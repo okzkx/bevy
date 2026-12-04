@@ -5,8 +5,8 @@
 use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::record::barrier::{ImageBarrier, MemoryBarrierDesc};
 
+use super::barrier::{ImageBarrier, MemoryBarrierDesc};
 use super::buffer::BufferHandle;
 use super::context::Context;
 

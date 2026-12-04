@@ -9,7 +9,7 @@ use ash::{vk, Device};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::context::Context;
 use crate::render::core::device::buffer::{align_up, BufferRole, GpuBuffer};
-use crate::render::core::record::barrier::MemoryBarrierDesc;
+use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 /// 首建容量：即使空场景也要给 光线求交描述符集一个合法 TLAS 句柄（0 实例的 AS 不合法）。

@@ -4,7 +4,7 @@
 use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::{assert_set_sequence, DescSet, SetLayoutDesc};
-use crate::render::core::record::barrier::MemoryBarrierDesc;
+use crate::render::core::device::barrier::MemoryBarrierDesc;
 
 /// compute 管线的录制句柄（Copy）：Draw 输入束带它进录制层，录制不需要
 /// 持有方 Resource。
