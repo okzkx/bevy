@@ -1,7 +1,6 @@
 //! 光源常驻存储：点光源的常驻 storage buffer，按槽位增量更新（与模型环同一套脏行做法）。
 //!
-//! **它不是 `Table`**：本类型不持有描述符集，只作为 `LightClusterTable` 的 `b1` 缓冲托管
-//! （见 `tables/mod.rs` 的“只占一个 binding 不算表”）。
+//! `LightClusterTable` 的 `b1` 缓冲与槽位/脏行账，只在本模块与表内可见（私有字段 `lights`）。
 //!
 //! - **按帧槽各一份 + fence 保护**：存储本体 HOST_VISIBLE ×`MAX_FRAMES_IN_FLIGHT`，脏行在
 //!   `wait_for_slot` 之后才写，宿主写与 GPU 读不会同时落在同一份内存上。灯没变化时零
@@ -16,64 +15,14 @@
 
 use bevy::log::info;
 
-use crate::common::bytes::{put_u32, put_vec4};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, MemoryContract};
 use crate::render::resident::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
-/// 光源存储容量（槽位数）。
-pub(crate) const LIGHT_STORE_CAPACITY: u32 = 256;
-
-/// 光源记录字节数：vec4×2 + flags + 垫 = 64B。与 WGSL `LightRecord` 一致——WGSL 侧
-/// `_pad: vec3<u32>` 的对齐把步长撑到 64（pad 在 @48），Rust 侧 36..64 保持 0。
-pub(crate) const LIGHT_RECORD_SIZE: u64 = 64;
-
-/// 光源类型（flags bits 8..15）：只实现了点光；spot 只预留记录形状（锥体求交未实现）。
-pub const LIGHT_TYPE_POINT: u32 = 0;
-#[expect(dead_code, reason = "spot 未实现；记录形状预留（type 域契约）")]
-pub const LIGHT_TYPE_SPOT: u32 = 1;
-
-pub const LIGHT_FLAG_SHADOW: u32 = 1 << 0;
-pub const LIGHT_TYPE_SHIFT: u32 = 8;
-
-/// 一条光源记录（[`LightStore::spawn`] 的入参，也是 CPU 侧参照）。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LightRecord {
-    /// 世界空间位置（xyz）+ 作用半径（w，米；0 = 死灯，cluster 与着色都跳过）。
-    pub pos_radius: [f32; 4],
-    /// 颜色（rgb 线性）× 强度（w，candela；曝光换算归消费端）。
-    pub color_intensity: [f32; 4],
-    /// bit0 = shadow；bits 8..15 = type（[`LIGHT_TYPE_POINT`]）。
-    pub flags: u32,
-}
-
-impl LightRecord {
-    /// 死灯：空槽写进 GPU 的内容。
-    pub const DEAD: Self = Self {
-        pos_radius: [0.0; 4],
-        color_intensity: [0.0; 4],
-        flags: 0,
-    };
-
-    /// 打包成 64B：pos @0 / color @16 / flags @32，其余字节保持 0。
-    #[must_use]
-    pub fn pack(&self) -> [u8; LIGHT_RECORD_SIZE as usize] {
-        let mut out = [0u8; LIGHT_RECORD_SIZE as usize];
-        put_vec4(&mut out, 0, &self.pos_radius);
-        put_vec4(&mut out, 16, &self.color_intensity);
-        put_u32(&mut out, 32, self.flags);
-        out
-    }
-
-    #[must_use]
-    pub fn light_type(&self) -> u32 {
-        (self.flags >> LIGHT_TYPE_SHIFT) & 0xFF
-    }
-}
+use super::light_record::{LightRecord, LIGHT_RECORD_SIZE, LIGHT_STORE_CAPACITY};
 
 /// 光源常驻表：按帧槽各一份的 storage buffer + 槽位与脏行账。
-#[derive(bevy::prelude::Resource)]
 pub struct LightStore {
     rings: FrameRings,
     ledger: LightLedger,
@@ -127,9 +76,9 @@ impl LightStore {
         self.ledger.slots.high_water()
     }
 
-    /// 第 `slot` 帧槽的 buffer 句柄（cluster 描述符绑定用）。
+    /// 第 `slot` 帧槽的 buffer 句柄（`LightClusterTable` 建 b1 绑定时用；只在本 crate 内可见）。
     #[must_use]
-    pub fn ring_buffer(&self, slot: usize) -> BufferHandle {
+    pub(crate) fn ring_buffer(&self, slot: usize) -> BufferHandle {
         self.rings.raw(slot)
     }
 

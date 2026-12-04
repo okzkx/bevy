@@ -31,7 +31,7 @@ use crate::render::core::device::buffer::{
     BufferHandle, BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
 };
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
-use crate::render::resident::tables::light_store::{LightRecord, LIGHT_RECORD_SIZE};
+use crate::render::resident::tables::light_record::{LightRecord, LIGHT_RECORD_SIZE};
 use crate::render::Context;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
@@ -91,10 +91,10 @@ const fn patch_table_bytes(capacity: u64) -> u64 {
 pub const RING_CONFIG_WORDS: usize = 12;
 pub const RING_CONFIG_SIZE: u64 = RING_CONFIG_WORDS as u64 * 4;
 /// 每帧计数器字数与字节数。
-/// 光源紧凑表容量：与 `light_store::LIGHT_STORE_CAPACITY` 同值（清单按它上限）。
+/// 光源紧凑表容量：与 `light_record::LIGHT_STORE_CAPACITY` 同值（清单按它上限）。
 pub const GI_LIGHT_CAPACITY: u32 = 256;
 const _: () = assert!(
-    GI_LIGHT_CAPACITY == crate::render::resident::tables::light_store::LIGHT_STORE_CAPACITY,
+    GI_LIGHT_CAPACITY == crate::render::resident::tables::light_record::LIGHT_STORE_CAPACITY,
     "光源紧凑表容量必须与 cluster 侧光源常驻表一致"
 );
 /// 光源侧采样清单上限（每帧条数上限；`gi_set` 的 `light_samples` 不得超过它）。

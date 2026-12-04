@@ -313,7 +313,7 @@ fn resource_kind(
 /// ≥1 全体错位（实例：MaterialRecord 在 60 偏移插 vec3<u32> 垫尾时，字段被推到 64，
 /// 步长 80 ≠ 宿主记录的 64）。
 /// 宿主常量正本 = `src/render/resident/tables/instance_table.rs`（MATERIAL_RECORD_SIZE /
-/// OBJECT_RECORD_SIZE 等）与 `src/render/resident/tables/light_store.rs`（LIGHT_RECORD_SIZE）；
+/// OBJECT_RECORD_SIZE 等）与 `src/render/resident/tables/light_record.rs`（LIGHT_RECORD_SIZE）；
 /// 新增记录结构时在此登记。span 相等且对齐不超宿主步长即步长相等。
 const HOST_LAYOUT_GATE: &[(&str, u32)] = &[
     ("MaterialRecord", 80),

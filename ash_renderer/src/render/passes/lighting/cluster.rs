@@ -1,9 +1,8 @@
 //! 光源分簇：把视锥切成 32px tile × 32 深度片的格子，`cluster_build` 每帧算出
 //! 每格被哪些点光照到。不透明合成和透明前向都读这份列表。
 //!
-//! 光源本体在 [`crate::render::LightStore`]，这里只在 b1 引用它。
-//! [`cluster_reference`] 是同一算法的 CPU 版，供 BRP `cluster_census` 对照；
-//! 改 `cluster_build.wgsl` 的公式时两边要一起改。
+//! 光源常驻存储是本表的私有字段 `lights`（b1）；`cluster_reference` 是同一算法的 CPU 版，
+//! 供 BRP `cluster_census` 对照，改 `cluster_build.wgsl` 的公式时两边要一起改。
 
 use ash::{vk, Device};
 use bevy::log::info;
@@ -11,7 +10,7 @@ use bevy::math::{ops, Mat4, Vec3, Vec4};
 use bevy::prelude::Resource;
 
 use crate::common::bytes::{put_f32, put_mat4, put_u32};
-use crate::common::error::{Result, VulkanError};
+use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
@@ -19,9 +18,10 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::storage_sets;
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
+use crate::render::core::device::buffer::{BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
+use crate::render::resident::tables::light_store::LightStore;
 use crate::render::LightRecord;
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
@@ -231,10 +231,12 @@ pub struct LightClusterTable {
     lists: FrameRings,
     /// 每格光源数（CPU 可见，BRP 直读）。
     counts: FrameRings,
+    /// 光源常驻存储（b1）：与网格尺寸无关，resize 时不重建，随本表一起 Drop。
+    lights: LightStore,
 }
 
-// 按"一个描述符集一张表"：本表就是 `light_clusters` 集（b0..b3）。
-// b1 的缓冲区仍由 `LightStore` 托管——它只占一个 binding，不是表，应作为本表的字段合入。
+// 按"一个描述符集一张表"：本表就是 `light_clusters` 集（b0..b3），b1 的光源常驻存储
+// 由私有字段 `lights` 托管（它只占一个 binding，不是表）。
 impl Table for LightClusterTable {
     const DESC: &'static SetLayoutDesc = &LIGHT_CLUSTER_SET_DESC;
 }
@@ -244,15 +246,13 @@ impl LightClusterTable {
     ///
     /// # Errors
     /// buffer 创建/内存分配/描述符对象创建失败。
-    pub fn new(
-        ctx: &Context,
-        extent: vk::Extent2D,
-        light_buffers: &[BufferHandle],
-    ) -> Result<Self> {
+    pub fn new(ctx: &Context, extent: vk::Extent2D) -> Result<Self> {
         let grid = cluster_grid(extent);
         let set_layout = LIGHT_CLUSTER_SET_DESC.create(&ctx.device)?;
+        // 光源常驻存储（b1）与网格尺寸无关：先建，随本表生命周期存活，resize 时不重建。
+        let lights = LightStore::new(ctx, ctx.memory_contract())?;
         let (uniforms, lists, counts, pool, sets) =
-            Self::create_resources(ctx, set_layout, &grid, light_buffers)?;
+            Self::create_resources(ctx, set_layout, &grid, &lights)?;
         let this = Self {
             device: ctx.device.clone(),
             extent,
@@ -263,6 +263,7 @@ impl LightClusterTable {
             uniforms,
             lists,
             counts,
+            lights,
         };
         info!(
             "光源分簇资源就绪: cluster 网格 {}×{}×{}（{} clusters，tile {CLUSTER_TILE_SIZE}px）\
@@ -281,7 +282,7 @@ impl LightClusterTable {
         ctx: &Context,
         set_layout: vk::DescriptorSetLayout,
         grid: &ClusterGrid,
-        light_buffers: &[BufferHandle],
+        lights: &LightStore,
     ) -> Result<(
         FrameRings,
         FrameRings,
@@ -314,13 +315,10 @@ impl LightClusterTable {
         )?;
         let mut slots = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            // b1 只引用 LightStore 的帧槽 buffer，不归这里销毁
-            let light = *light_buffers
-                .get(slot)
-                .ok_or_else(|| VulkanError::Init("光源常驻表帧槽环数量少于 cluster 帧槽".into()))?;
             slots.push([
                 uniforms.slot(slot).buffer(),
-                light,
+                // b1 只引用 lights 的帧槽 buffer，不归这里销毁
+                lights.ring_buffer(slot),
                 lists.slot(slot).buffer(),
                 counts.slot(slot).buffer(),
             ]);
@@ -363,17 +361,74 @@ impl LightClusterTable {
         self.counts.slot_mut(slot)
     }
 
+    /// 分配一盏灯：返回稳定槽号（跨帧不变）。转发到内部 `lights`，供 BRP 录入。
+    ///
+    /// # Errors
+    /// 容量耗尽。
+    pub fn spawn_light(&mut self, record: LightRecord) -> Result<u32> {
+        self.lights.spawn(record)
+    }
+
+    /// 原位更新一盏灯（槽号不变，cluster 列表里的引用保持有效）。
+    ///
+    /// # Errors
+    /// 槽号越界或槽位为空。
+    pub fn update_light(&mut self, slot: u32, record: LightRecord) -> Result<()> {
+        self.lights.update(slot, record)
+    }
+
+    /// 回收一盏灯：立即归还可复用，两个帧槽里的旧内容由脏行账改写成死灯。
+    ///
+    /// # Errors
+    /// 槽号越界或槽位已空。
+    pub fn remove_light(&mut self, slot: u32) -> Result<()> {
+        self.lights.remove(slot)
+    }
+
+    /// 按槽号取 CPU 侧镜像；空槽 `None`。转发到内部 `lights`，供 GI 拼紧凑表。
+    #[must_use]
+    pub fn light_record(&self, slot: u32) -> Option<LightRecord> {
+        self.lights.record(slot)
+    }
+
+    /// cluster uniform 的 light_count：表遍历上界（用过的最大槽号 + 1，含空槽）。
+    #[must_use]
+    pub fn light_count(&self) -> u32 {
+        self.lights.light_count()
+    }
+
+    /// 在用的光源槽号列表（BRP 与 GI 读数）。
+    #[must_use]
+    pub fn active_light_slots(&self) -> Vec<u32> {
+        self.lights.active_slots()
+    }
+
+    /// 把光源脏行写进第 `slot` 帧槽，须在 `wait_for_slot` 之后调用。
+    ///
+    /// # Errors
+    /// buffer 写入失败。
+    pub fn write_light_dirty(&mut self, slot: usize) -> Result<()> {
+        self.lights.write_dirty(slot)
+    }
+
+    /// 待写的光源脏行数（灯没变化时应为 0）。
+    #[must_use]
+    pub fn light_dirty_count(&self) -> usize {
+        self.lights.dirty_count()
+    }
+
+    /// 光源脏行累计写入次数。
+    #[must_use]
+    pub fn light_dirty_writes_total(&self) -> u64 {
+        self.lights.dirty_writes_total()
+    }
+
     /// 尺寸没变直接返回；变了先等 GPU 空闲，再按新网格重建 buffer 和描述符集。
-    /// set 布局与尺寸无关，不动。
+    /// set 布局与尺寸无关，不动；`lights`（b1）与网格尺寸无关，也不重建。
     ///
     /// # Errors
     /// 等待排空或新 buffer/描述符创建失败。
-    pub fn rebuild(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        light_buffers: &[BufferHandle],
-    ) -> Result<()> {
+    pub fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.extent == extent {
             return Ok(());
         }
@@ -381,7 +436,7 @@ impl LightClusterTable {
         self.release_sets();
         self.grid = cluster_grid(extent);
         let (uniforms, lists, counts, pool, sets) =
-            Self::create_resources(ctx, self.set_layout, &self.grid, light_buffers)?;
+            Self::create_resources(ctx, self.set_layout, &self.grid, &self.lights)?;
         self.uniforms = uniforms;
         self.lists = lists;
         self.counts = counts;
@@ -410,7 +465,9 @@ impl LightClusterTable {
 
 impl Drop for LightClusterTable {
     fn drop(&mut self) {
-        // 不等 GPU：退出时 teardown 已先 device_wait_idle
+        // 不等 GPU：退出时 teardown 已先 device_wait_idle。
+        // 这里只释描述符池与布局；`lights` 的 FrameRings 随字段 Drop 释放（池只存句柄、
+        // 不持所有权），字段按声明顺序随后 Drop，无需手动处理。
         self.release_sets();
         if self.set_layout != vk::DescriptorSetLayout::null() {
             unsafe {

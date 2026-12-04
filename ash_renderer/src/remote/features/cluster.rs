@@ -16,7 +16,7 @@ use ash_macros::system;
 
 use crate::render::{
     cluster_reference, conservative_world_aabb, material_is_transparent, ClusterGrid, Context,
-    LightClusterTable, LightRecord, LightStore, MeshPool, TransparentTargets, LIGHT_FLAG_SHADOW,
+    LightClusterTable, LightRecord, MeshPool, TransparentTargets, LIGHT_FLAG_SHADOW,
     LIGHT_TYPE_POINT, TRANSPARENT_CAPACITY,
 };
 use crate::scene::InstanceLedger;
@@ -68,7 +68,7 @@ impl LightParams {
 #[system]
 pub(crate) fn light_spawn(
     In(params): In<Option<Value>>,
-    mut table: ResMut<'_, LightStore>,
+    mut table: ResMut<'_, LightClusterTable>,
 ) -> BrpResult {
     let p: LightParams = parse_params(params, "params 缺失：需要 pos 与 color")?;
     let pos = p
@@ -92,7 +92,7 @@ pub(crate) fn light_spawn(
     // 其余项已写入，这里只为合并 shadow 标志
     p.merge_onto(&mut record);
     let slot = table
-        .spawn(record)
+        .spawn_light(record)
         .map_err(internal_err("光源 spawn 失败"))?;
     info!("BRP spawn 点光 → 常驻表槽 {slot}（radius {radius}）");
     Ok(json!({ "slot": slot, "count": table.light_count() }))
@@ -114,15 +114,15 @@ struct LightUpdateParams {
 #[system]
 pub(crate) fn light_update(
     In(params): In<Option<Value>>,
-    mut table: ResMut<'_, LightStore>,
+    mut table: ResMut<'_, LightClusterTable>,
 ) -> BrpResult {
     let p: LightUpdateParams = parse_params(params, "params 缺失：需要 slot")?;
     let mut record = table
-        .record(p.slot)
+        .light_record(p.slot)
         .ok_or_else(|| invalid_params(format!("光源槽 {} 不在场", p.slot)))?;
     p.changes.merge_onto(&mut record);
     table
-        .update(p.slot, record)
+        .update_light(p.slot, record)
         .map_err(internal_err("光源 update 失败"))?;
     Ok(json!({ "slot": p.slot }))
 }
@@ -135,7 +135,7 @@ pub(crate) fn light_update(
 #[system]
 pub(crate) fn light_remove(
     In(params): In<Option<Value>>,
-    mut table: ResMut<'_, LightStore>,
+    mut table: ResMut<'_, LightClusterTable>,
 ) -> BrpResult {
     #[derive(serde::Deserialize)]
     struct P {
@@ -143,7 +143,7 @@ pub(crate) fn light_remove(
     }
     let p: P = parse_params(params, "params 缺失：需要 slot")?;
     table
-        .remove(p.slot)
+        .remove_light(p.slot)
         .map_err(internal_err("光源 remove 失败"))?;
     Ok(json!({ "slot": p.slot, "count": table.light_count() }))
 }
@@ -154,12 +154,15 @@ pub(crate) fn light_remove(
 /// # Errors
 /// 灯表资源缺席（系统参数校验失败，bevy_remote 回 internal）。
 #[system]
-pub(crate) fn light_stats(In(_params): In<Option<Value>>, table: Res<'_, LightStore>) -> BrpResult {
+pub(crate) fn light_stats(
+    In(_params): In<Option<Value>>,
+    table: Res<'_, LightClusterTable>,
+) -> BrpResult {
     let lights: Vec<Value> = table
-        .active_slots()
+        .active_light_slots()
         .into_iter()
         .filter_map(|slot| {
-            table.record(slot).map(|r| {
+            table.light_record(slot).map(|r| {
                 json!({
                     "slot": slot,
                     "pos": [r.pos_radius[0], r.pos_radius[1], r.pos_radius[2]],
@@ -176,8 +179,8 @@ pub(crate) fn light_stats(In(_params): In<Option<Value>>, table: Res<'_, LightSt
         "count": table.light_count(),
         "active": lights.len(),
         "capacity": 256, // 灯表容量（= render 内 LIGHT_STORE_CAPACITY，未导出）
-        "dirty": table.dirty_count(),
-        "dirty_writes_total": table.dirty_writes_total(),
+        "dirty": table.light_dirty_count(),
+        "dirty_writes_total": table.light_dirty_writes_total(),
         "lights": lights,
     }))
 }
@@ -191,10 +194,17 @@ pub(crate) fn light_stats(In(_params): In<Option<Value>>, table: Res<'_, LightSt
 #[system]
 pub(crate) fn cluster_census(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
     // 渲染目标 extent：cluster 网格与对照共用，随 swapchain 重建
-    let extent = res::<LightClusterTable>(world)?.extent();
+    // 光源读数走转发方法：一次只读借用取 extent / light_count / 记录镜像
+    let (extent, light_count, lights) = {
+        let table = res::<LightClusterTable>(world)?;
+        let light_count = table.light_count();
+        let lights = (0..light_count)
+            .map(|slot| table.light_record(slot).unwrap_or(LightRecord::DEAD))
+            .collect::<Vec<LightRecord>>();
+        (table.extent(), light_count, lights)
+    };
     let view_proj = brp_view_proj(world, "CPU 参照无法提取视锥")?;
     let inv_view_proj = view_proj.inverse();
-    let light_count = res::<LightStore>(world)?.light_count();
     let (grid, gpu_counts): (ClusterGrid, Vec<u32>) = {
         let mut clusters = res_mut::<LightClusterTable>(world)?;
         let grid = clusters.grid();
@@ -212,12 +222,6 @@ pub(crate) fn cluster_census(In(_params): In<Option<Value>>, world: &mut World) 
         )?,
         0,
     )?;
-    // CPU 参照（与 cluster_build.wgsl 同公式）：按槽号铺满遍历域，空槽 = 死灯
-    // 记录（radius 0，双侧一致跳过）
-    let table = res::<LightStore>(world)?;
-    let lights: Vec<LightRecord> = (0..light_count)
-        .map(|slot| table.record(slot).unwrap_or(LightRecord::DEAD))
-        .collect();
     let ref_lists = cluster_reference(view_proj, inv_view_proj, extent, grid, &lights);
     let mut mismatch = Vec::new();
     let mut mismatch_count = 0usize;

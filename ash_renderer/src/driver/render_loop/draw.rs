@@ -261,7 +261,7 @@ pub(crate) fn draw_frame(
         gpu.tables.descriptor_set(),
         gi_ray_set,
         indirect_count,
-        &cluster.lights,
+        &cluster.clusters,
     )?;
     // 消费开关以本帧实际的全分辨率生产者为准：GI / estimation / 求交器停机或无实例时
     // 不录上采样，合成必须回 IBL，不能读取上一帧或 resize 后尚未写过的目标。
