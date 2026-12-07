@@ -5,7 +5,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    common::syntax::{OnceLog, ResultTierExt},
+    common::error_syntax::{OnceLog, ResultTierExt},
     render::{IndirectDraw, IndirectPass, IndirectStats, INDIRECT_COMMAND_SIZE},
 };
 

@@ -14,7 +14,7 @@ use ash_macros::system;
 
 use crate::{
     common::error::Result,
-    common::syntax::ResultTierExt,
+    common::error_syntax::ResultTierExt,
     render::{
         AtlasGpu, BindlessTextureTable, BloomPipelines, BloomTargets, ClusterBuildPass,
         ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context, CullPass,

@@ -32,7 +32,7 @@ mod layout_contract_tests;
 
 pub use self::core::binding::set_layout::{SetLayout, SetLayouts};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
-pub use self::core::device::ray_tracing::{RayTracingCaps, RayTracingSupport};
+pub use self::core::device::ray_tracing_support::{RayTracingCaps, RayTracingSupport};
 pub use self::core::target::color::HDR_FORMAT;
 pub use self::ray_tracing::{BlasRegistry, RayScene, RaySceneStats, RayTracingSettings, TlasFrame};
 pub(crate) use layout_registry::{ALL_PIPELINES, ALL_SETS};
@@ -44,7 +44,7 @@ pub use passes::visibility::hiz::{
 };
 pub use passes::visibility::hiz_frame::HizFrameDraw;
 // 诊断回读助手：BRP 读数方法族（remote/）与 render 内部共用，crate 级重出口。
-pub(crate) use self::core::device::readback::{
+pub(crate) use self::core::device::one_shot_readback::{
     readback_buffer, readback_image_region, OneShotReadback,
 };
 pub(crate) use core::device::transfer::{block_bytes, Ticket};
@@ -63,11 +63,11 @@ pub use passes::visibility::occlusion::{
 pub(crate) use resident::assets::bcn::{bake, has_alpha, BakeError, BakedBcn, TextureRole};
 pub(crate) use resident::assets::bcn_cache::{cache_key, BcnCache};
 pub use resident::assets::image_spec::{image_spec, ImageSpec, ImageSpecError};
-pub use resident::assets::images::{GpuImage, ImageCache};
+pub use resident::assets::gpu_image::{GpuImage, ImageCache};
 pub use resident::assets::mesh_convert::{
     convert_mesh, ConvertedMesh, MeshConvertError, VERTEX_STRIDE,
 };
-pub use resident::assets::pool::{MeshPool, MeshSlot, PoolRange};
+pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};
 pub use resident::sampler::{sampler_key, SamplerKey};
 pub(crate) use resident::tables::bindless_texture_table::SlotBinding;
 pub use resident::tables::bindless_texture_table::{BindlessTextureTable, TABLE_CAPACITY};
@@ -91,7 +91,7 @@ pub use resident::tables::instance_table::{
 pub use stats::egui_pass_timing::EguiPassTiming;
 pub use stats::frame_trace::{FrameTrace, SegmentId, TraceState};
 pub(crate) use stats::monitor_history::MonitorHistory;
-pub use stats::perf::{FrameSample, GpuTimer, PerfLedger};
+pub use stats::perf_ledger::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用
 pub use self::core::binding::set_layout::DescSet;
 pub use self::core::device::buffer::{
@@ -109,9 +109,6 @@ pub use passes::gbuffer::gbuffer_pipeline::GBufferPipeline;
 pub use passes::gbuffer::gbuffer_targets::{
     GBufferTargets, ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT,
 };
-pub use passes::gi::allocation::{
-    alloc_grid, eviction_groups, pack_alloc_push, scrolling_groups, GiAllocDraw, GI_ALLOC_PUSH_SIZE,
-};
 pub use passes::gi::estimation::{
     bounce_alloc_groups, emissive_build_groups, estimation_groups, light_sampling_groups,
     pack_emissive_build_push, pack_light_sampling_push, plan_estimation_budget, EstimationBudget,
@@ -123,14 +120,17 @@ pub use passes::gi::filtering::{
     GiSpatialFilterDraw, GiTemporalFilterDraw, GI_SPATIAL_FILTER_PUSH_SIZE,
     GI_TEMPORAL_FILTER_PUSH_SIZE,
 };
+pub use passes::gi::patch_allocation::{
+    alloc_grid, eviction_groups, pack_alloc_push, scrolling_groups, GiAllocDraw, GI_ALLOC_PUSH_SIZE,
+};
+pub use passes::gi::patch_view::{
+    pack_view_push, pack_voxel_wire_push, GiViewDraw, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
+};
 pub use passes::gi::screen_gather::{
     low_extent as scgi_low_extent, pack_denoise_push, pack_screen_gather_push, pack_upsample_push,
     upsample_groups, GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw, ScgiTargets, DENOISE_STEPS,
     GI_DENOISE_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
     SCGI_IRRADIANCE_FORMAT, SCGI_L0_FORMAT, SCGI_L1_FORMAT,
-};
-pub use passes::gi::view::{
-    pack_view_push, pack_voxel_wire_push, GiViewDraw, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
 };
 pub use passes::gi::volume::{
     cascade_offsets as gi_cascade_offsets, cell_bucket as gi_cell_bucket,
@@ -194,13 +194,13 @@ pub use passes::ray_tracing::{
     ray_debug_draw, readback_debug_image, tlas_build_draw, RayTracingFrameDraw,
     RayTracingPipelines, RayTracingTargets,
 };
-pub use passes::reflection::composite_pipeline::ReflectionCompositePipeline;
-pub use passes::reflection::copy_pipeline::ReflectionCopyPipeline;
-pub use passes::reflection::frame_draw::ReflectionFrameDraw;
-pub use passes::reflection::ssr_pass::{SsrFrameDraw, SsrPipelines};
-pub use passes::reflection::targets::{ReflectionTargets, REFLECTION_FORMAT};
+pub use passes::reflection::reflection_composite_pipeline::ReflectionCompositePipeline;
+pub use passes::reflection::reflection_copy_pipeline::ReflectionCopyPipeline;
+pub use passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
+pub use passes::reflection::reflection_targets::{ReflectionTargets, REFLECTION_FORMAT};
+pub use passes::reflection::reflection_ssr_pass::{SsrFrameDraw, SsrPipelines};
 pub use passes::reflection::ReflectionSettings;
-pub use passes::shadow::cascades::{
+pub use passes::shadow::shadow_cascades::{
     cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
     ShadowUniformsData, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
 };
@@ -217,7 +217,7 @@ pub use passes::transparent::{
     TRANSPARENT_CAPACITY,
 };
 pub use resident::tables::light_record::{LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT};
-pub use resident::tables::surface_cache::{
+pub use resident::tables::surface_cache_table::{
     pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
     SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
     COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,

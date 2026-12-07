@@ -12,9 +12,9 @@ use std::slice;
 use ash::{vk, Device};
 use bevy::log::info;
 
-use super::contract::{align_up, MemoryContract};
-use super::handle::BufferHandle;
-use super::role::BufferRole;
+use super::buffer_handle::BufferHandle;
+use super::buffer_role::BufferRole;
+use super::memory_contract::{align_up, MemoryContract};
 use crate::common::error::{Result, VulkanError};
 
 /// 按角色创建、恰量分配并绑定的 buffer；宿主可见的持久映射。

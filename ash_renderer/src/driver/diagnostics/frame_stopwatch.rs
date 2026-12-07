@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use bevy::ecs::error::BevyError;
 
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::render::{FrameSample, GpuTimer, PerfLedger};
 
 /// 帧秒表（`frame_body` 的局部）：CPU 六段计时 + GPU 九段读数，帧末一次入账。

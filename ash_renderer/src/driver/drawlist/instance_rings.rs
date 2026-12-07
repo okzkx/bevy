@@ -14,7 +14,7 @@ use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
 use crate::common::bytes::put_u32s;
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::render::{
     material_alpha_fields, pack_lod_entry, pack_material_record, pack_model, BindlessTextureTable,
     ImageCache, InstanceTable, MeshPool, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE,

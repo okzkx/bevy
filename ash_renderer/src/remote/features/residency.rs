@@ -19,7 +19,7 @@ use crate::{
 
 use crate::remote::common::{
     params::{invalid_params, parse_params, res, res_mut},
-    reference::no_camera,
+    cpu_reference::no_camera,
 };
 
 /// `ash_renderer/residency_stats`：驻留读数（只读）。聚合段 = 预算/实占/

@@ -8,16 +8,16 @@
 //! spatial_filter → temporal_filter → screen_gather → denoise × 遍 → upsample`，再加一道
 //! compute→片元屏障给 ⑧ 段视图与合成查表读。先腾空间再分配，同帧被释放的槽本帧播种即可复用。
 //!
-//! 子模块：[`volume`] 格子系统 CPU 镜像；[`allocation`] 播种 dispatch 与录制束；
+//! 子模块：[`volume`] 格子系统 CPU 镜像；[`patch_allocation`] 播种 dispatch 与录制束；
 //! [`estimation`] 光线求交估计；[`filtering`] 空间/时域滤波；[`screen_gather`] 1/4 查表、
-//! 去噪与上采样；[`view`] 调试视图（覆盖图/方片/体素线框）。
-//! 常驻表与 GI UBO 在 `resident/tables/surface_cache.rs`。
+//! 去噪与上采样；[`patch_view`] 调试视图（覆盖图/方片/体素线框）。
+//! 常驻表与 GI UBO 在 `resident/tables/surface_cache_table.rs`。
 
-pub mod allocation;
 pub mod estimation;
 pub mod filtering;
+pub mod patch_allocation;
+pub mod patch_view;
 pub mod screen_gather;
-pub mod view;
 pub mod volume;
 
 use ash::{vk, Device};
@@ -38,16 +38,16 @@ use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::resident::tables::surface_cache::GI_SET_DESC;
+use crate::render::resident::tables::surface_cache_table::GI_SET_DESC;
 use crate::render::Context;
 
-pub use self::allocation::GiAllocDraw;
 pub use self::estimation::{
     GiBounceAllocDraw, GiEmissiveBuildDraw, GiEstimationDraw, GiLightSampleDraw,
 };
 pub use self::filtering::{GiSpatialFilterDraw, GiTemporalFilterDraw};
+pub use self::patch_allocation::GiAllocDraw;
+pub use self::patch_view::GiViewDraw;
 pub use self::screen_gather::{GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw};
-pub use self::view::GiViewDraw;
 pub use self::volume::SurfaceCacheConfig;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
@@ -483,7 +483,7 @@ pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc {
     ],
     push: Some(PushRange {
         stages: COMPUTE,
-        size: allocation::GI_ALLOC_PUSH_SIZE,
+        size: patch_allocation::GI_ALLOC_PUSH_SIZE,
     }),
     color_formats: &[],
     depth_format: None,
@@ -586,7 +586,7 @@ pub(crate) static PATCH_VIEW_PIPELINE: PipelineDesc = PipelineDesc {
             vk::ShaderStageFlags::VERTEX,
             vk::ShaderStageFlags::FRAGMENT,
         ]),
-        size: view::GI_VIEW_PUSH_SIZE,
+        size: patch_view::GI_VIEW_PUSH_SIZE,
     }),
     color_formats: &[LDR_FORMAT],
     depth_format: None,
@@ -607,7 +607,7 @@ pub(crate) static PATCH_MARKER_PIPELINE: PipelineDesc = PipelineDesc {
             vk::ShaderStageFlags::VERTEX,
             vk::ShaderStageFlags::FRAGMENT,
         ]),
-        size: view::GI_VIEW_PUSH_SIZE,
+        size: patch_view::GI_VIEW_PUSH_SIZE,
     }),
     color_formats: &[LDR_FORMAT],
     depth_format: None,
@@ -629,7 +629,7 @@ pub(crate) static VOXEL_WIRE_PIPELINE: PipelineDesc = PipelineDesc {
             vk::ShaderStageFlags::VERTEX,
             vk::ShaderStageFlags::FRAGMENT,
         ]),
-        size: view::VOXEL_WIRE_PUSH_SIZE,
+        size: patch_view::VOXEL_WIRE_PUSH_SIZE,
     }),
     color_formats: &[LDR_FORMAT],
     depth_format: None,

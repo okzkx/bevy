@@ -17,7 +17,7 @@ use bevy::{
 
 use ash_macros::system;
 
-use super::ledger::InstanceLedger;
+use super::instance_ledger::InstanceLedger;
 
 /// 待换内容的 mesh/image 身份；flush 成功提交新内容后清除，失败时保留供重试。
 /// 材质没有驻留内容，变化通过引用行重挂处理。
@@ -129,7 +129,7 @@ impl Plugin for AshAssetEventPlugin {
             .init_resource::<AssetRetirements>()
             .add_systems(
                 PostUpdate,
-                propagate_asset_changes.after(super::ledger::update_ledger),
+                propagate_asset_changes.after(super::instance_ledger::update_ledger),
             );
     }
 }

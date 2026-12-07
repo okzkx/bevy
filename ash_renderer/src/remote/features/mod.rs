@@ -5,7 +5,7 @@
 pub(crate) mod cluster;
 pub(crate) mod color_scope;
 pub(crate) mod cull;
-pub(crate) mod draw;
+pub(crate) mod draw_stats;
 pub(crate) mod gap;
 pub(crate) mod gi;
 pub(crate) mod ibl;

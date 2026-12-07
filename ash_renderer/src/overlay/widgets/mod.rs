@@ -2,4 +2,4 @@
 //! [`crate::overlay::tool_window`] 同属业务侧，纯 egui 形状、零独立渲染路径。
 
 pub(super) mod axis_gizmo;
-pub(super) mod load_popup;
+pub(super) mod asset_load_popup;

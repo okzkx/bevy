@@ -9,17 +9,17 @@
 //!
 //! | 时机 | 系统 | 系统本体 | 职责 |
 //! |---|---|---|---|
-//! | `Startup` | `init_vulkan` | [`lifecycle`] | 串链创建全部 Vulkan 资源（**全有或全无**）；失败冒泡统一通道 → 优雅退出 |
+//! | `Startup` | `init_vulkan` | [`vulkan_lifecycle`] | 串链创建全部 Vulkan 资源（**全有或全无**）；失败冒泡统一通道 → 优雅退出 |
 //! | `Last` | `flush_uploads`（[`upload`] 注册，先于本表下一行） | [`upload`] | 上传链：账本脏行盘点 → 合批 transfer 提交，先于帧循环 |
 //! | `Last` | `draw_frame.run_if(resource_exists::<Context>)` | [`render_loop`] | 帧循环：处理 resize → 等 fence → acquire → 组装 DrawList → 录制提交 → present |
-//! | `Last` | `teardown_vulkan.in_set(OnAppExitSystems)` | [`lifecycle`] | AppExit 写入后、窗口销毁前反序拆除 |
+//! | `Last` | `teardown_vulkan.in_set(OnAppExitSystems)` | [`vulkan_lifecycle`] | AppExit 写入后、窗口销毁前反序拆除 |
 //!
 //! 本层不持有 Vulkan 状态，只做接线（禁渲染补位见 build 内注释）与系统注册；创建链
-//! 细节在 [`crate::render`]，子模块只消费重出口类型。子模块按职责分：`lifecycle`
+//! 细节在 [`crate::render`]，子模块只消费重出口类型。子模块按职责分：`vulkan_lifecycle`
 //! 初始化与拆除、`render_loop` 帧循环编排、`drawlist` DrawList 组装、`pacing` 帧率同步、
 //! `resize`/`streaming`/`ring` 帧级辅助、`view`/`diagnostics` 视图与诊断、`upload` 上传编排。
 //!
-//! 失败处理（**非必要不 panic**）：[`lifecycle`]/[`render_loop`] 的系统签名 `Result<(), BevyError>`，
+//! 失败处理（**非必要不 panic**）：[`vulkan_lifecycle`]/[`render_loop`] 的系统签名 `Result<(), BevyError>`，
 //! `?` 冒泡给 `tier_handler` 按 Severity 分流——不影响运行的（如 OUT_OF_DATE/SUBOPTIMAL
 //! 重建后重试）warn 后继续；影响运行的优雅退出（资源反序拆除、窗口自关、退出码 1）。
 //! acquire 之后的失败为何必须退出见 [`render_loop`] 模块文档。
@@ -43,7 +43,6 @@ use ash_macros::system;
 mod diagnostics;
 /// 上传编排要复用"锚档资产"判定（BLAS 归属与 BLAS 地址表同源）：driver 内可见。
 pub(in crate::driver) mod drawlist;
-mod lifecycle;
 mod pacing;
 mod render_loop;
 mod resize;
@@ -51,12 +50,13 @@ mod ring;
 mod streaming;
 pub mod upload;
 mod view;
+mod vulkan_lifecycle;
 
-use lifecycle::{init_vulkan, teardown_vulkan};
 use pacing::{apply_frame_sync, fallback_wait};
 /// 帧循环系统经本层重导出：upload 的排序引用走 `crate::driver::draw_frame`
 ///（"先上传后画"的编排契约以本层为锚点）。
 pub(crate) use render_loop::draw_frame;
+use vulkan_lifecycle::{init_vulkan, teardown_vulkan};
 
 pub use upload::AshUploadPlugin;
 

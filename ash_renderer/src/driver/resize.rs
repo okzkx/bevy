@@ -5,11 +5,11 @@
 use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
-    common::syntax::ResultTierExt,
+    common::error_syntax::ResultTierExt,
     render::{Context, HizPyramid, ReflectionTargets, SsaoTargets, MAX_FRAMES_IN_FLIGHT},
 };
 
-use crate::driver::render_loop::input::{FrameGpuInput, RayTracingInput};
+use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
 use crate::driver::render_loop::prepare::{ClusterInput, PostInput};
 
 /// 坑：Windows 最小化即发 `Resized(0,0)`，此后对旧 swapchain 的 `acquire` 无限阻塞，

@@ -4,14 +4,14 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    common::syntax::{OnceLog, ResultTierExt},
+    common::error_syntax::{OnceLog, ResultTierExt},
     render::{
         InstanceTable, LodDiagnostics, LodDraw, LodPass, LodSettings, LOD_LEVEL_SIZE,
         MAX_LOD_LEVELS,
     },
 };
 
-use crate::driver::render_loop::input::PassFrame;
+use crate::driver::render_loop::frame_input::PassFrame;
 use crate::driver::ring::{fill_u32, read_ring};
 
 /// GPU LOD 选档：compute 管线 + 开关与判据参数 + 诊断账面。

@@ -5,7 +5,7 @@
 use bevy::{ecs::system::SystemParam, math::Mat4, prelude::*};
 
 use crate::{
-    common::syntax::{OptionTierExt, ResultTierExt},
+    common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
         cascade_matrices, frustum_planes, pack_shadow_uniforms, DescSet, InstanceTable, MeshPool,
         ShadowBuildPass, ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowPasses,

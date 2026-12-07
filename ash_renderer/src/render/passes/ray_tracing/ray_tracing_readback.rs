@@ -16,7 +16,7 @@ pub fn readback_debug_image(
     targets: &RayTracingTargets,
     slot: usize,
 ) -> Result<Vec<u8>> {
-    use crate::render::core::device::readback::OneShotReadback;
+    use crate::render::core::device::one_shot_readback::OneShotReadback;
     use crate::render::core::device::barrier::MemoryBarrierDesc;
 
     let extent = targets.extent();

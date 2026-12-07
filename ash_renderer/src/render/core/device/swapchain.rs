@@ -8,7 +8,7 @@ use bevy::ecs::error::BevyError;
 use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
-use crate::common::syntax::{fatal, warning};
+use crate::common::error_syntax::{fatal, warning};
 
 use super::context::Context;
 

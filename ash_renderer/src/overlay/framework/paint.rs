@@ -21,7 +21,7 @@ use bevy::{ecs::system::SystemParam, image::ImageSamplerDescriptor, prelude::*};
 use crate::{
     common::{
         error::{Result, VulkanError},
-        syntax::{OnceLog, ResultTierExt},
+        error_syntax::{OnceLog, ResultTierExt},
     },
     render::{
         sampler_key, AtlasGpu, BindlessTextureTable, Context, GpuImage, ImageSpec, SlotBinding,

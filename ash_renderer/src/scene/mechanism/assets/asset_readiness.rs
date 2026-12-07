@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{image::Image, pbr::StandardMaterial, prelude::*};
 
-/// 异步就绪计量（与 [`super::ledger::IncrementStats`] 分列）：
+/// 异步就绪计量（与 [`super::instance_ledger::IncrementStats`] 分列）：
 /// pending/等待/到货/失败/取消分开报，不把"零上传"说成"零账面成本"。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ReadinessStats {

@@ -9,7 +9,7 @@
 use bevy::asset::AssetId;
 use bevy::prelude::*;
 
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::render::{InstanceTable, MeshPool, RayScene, BLAS_ADDRESS_SIZE, MAX_FRAMES_IN_FLIGHT};
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 

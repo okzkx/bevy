@@ -20,7 +20,7 @@ use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::common::error::{Result, VulkanError};
-use crate::common::syntax::unwrap_or_return;
+use crate::common::error_syntax::unwrap_or_return;
 
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
@@ -28,7 +28,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::readback::OneShotReadback;
+use crate::render::core::device::one_shot_readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::Handoff;
 use crate::render::resident::assets::image_spec::full_mip_chain;

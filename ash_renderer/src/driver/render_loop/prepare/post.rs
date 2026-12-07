@@ -4,7 +4,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
-    common::{bytes::put_f32s, syntax::ResultTierExt},
+    common::{bytes::put_f32s, error_syntax::ResultTierExt},
     render::{
         pack_bloom_params, BloomFrameDraw, BloomParamsData, BloomPipelines, BloomSettings,
         BloomTargets, ColorScopeBindings, ColorScopeDraw, ColorScopePipelines, ColorScopeSettings,

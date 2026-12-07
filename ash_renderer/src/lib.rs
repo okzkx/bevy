@@ -23,7 +23,7 @@
 //!
 //! 各层职责：
 //! - [`common`]：工具层（横切、零业务依赖）——GPU 记录字节打包（[`common::bytes`]）、
-//!   类型化错误与统一错误通道（[`common::error`]）、错误处理语法糖（[`common::syntax`]）；
+//!   类型化错误与统一错误通道（[`common::error`]）、错误处理语法糖（[`common::error_syntax`]）；
 //! - [`render`]：Vulkan 资源与录制——`core`（Vulkan 地基 + 管线标准件，含 device transfer）、
 //!   `resident`（常驻 GPU 数据：池/贴图/描述符表/实例表/光源表）、`passes`
 //!   （按功能：可见性链、G-buffer、阴影、光照、透明、后处理、UI）、`frame`（帧槽与
@@ -40,7 +40,7 @@
 //!   scene 机制层的 Transform 编辑、相机给值与对象/资产操作封装，读侧直读 scene/
 //!   render 的账面，与 overlay 同源而不经过 overlay；
 //! - [`driver`]：帧编排——[`AshDriverPlugin`](driver::AshDriverPlugin)（禁渲染补位 +
-//!   设置资源插入 + 系统进调度；子模块 `lifecycle` 初始化链与反序拆除、`render_loop`
+//!   设置资源插入 + 系统进调度；子模块 `vulkan_lifecycle` 初始化链与反序拆除、`render_loop`
 //!   帧循环 `draw_frame`、`drawlist` DrawList 组装、`pacing` 帧率同步应用）、`upload`
 //!   （上传编排 `flush_uploads`：Last 里排在驻留 tick 之后、draw_frame 之前）；
 //! - main.rs：纯组装（装配级配置 + 插件清单，业务逻辑不进 main）。

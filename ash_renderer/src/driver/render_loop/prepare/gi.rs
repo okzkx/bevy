@@ -11,7 +11,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::{IVec3, Mat4};
 use bevy::prelude::*;
 
-use crate::common::syntax::ResultTierExt;
+use crate::common::error_syntax::ResultTierExt;
 use crate::driver::view::FrameView;
 use crate::render::{
     alloc_grid, bounce_alloc_groups, emissive_build_groups, estimation_groups, eviction_groups,

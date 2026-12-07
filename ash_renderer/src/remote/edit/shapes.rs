@@ -79,7 +79,7 @@ pub(crate) fn spawn_shape(In(params): In<Option<Value>>, world: &mut World) -> B
 }
 
 /// `ash_renderer/spawn_lod` 的请求参数：sphere 阶梯（ico 细分 4/3/2/1 四档，
-/// 形状口径见 lod_registry 模块注释），其余可选缺省同 spawn_shape。
+/// 形状口径见 lod_groups 模块注释），其余可选缺省同 spawn_shape。
 #[derive(serde::Deserialize)]
 struct SpawnLodParams {
     shape: TestShape,

@@ -3,6 +3,6 @@
 pub(crate) mod bcn;
 pub(crate) mod bcn_cache;
 pub(crate) mod image_spec;
-pub(crate) mod images;
+pub(crate) mod gpu_image;
 pub(crate) mod mesh_convert;
-pub(crate) mod pool;
+pub(crate) mod mesh_pool;

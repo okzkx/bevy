@@ -4,7 +4,7 @@ use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::ImageBarrier;
-use crate::render::passes::shadow::cascades::SHADOW_CASCADES;
+use crate::render::passes::shadow::shadow_cascades::SHADOW_CASCADES;
 use crate::render::passes::shadow::shadow_build::ShadowBuildDraw;
 use crate::render::passes::shadow::shadow_map::ShadowWriteDraw;
 

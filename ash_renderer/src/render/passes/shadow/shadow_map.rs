@@ -18,7 +18,7 @@ use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,
     PipelineRef,
 };
-use crate::render::passes::shadow::cascades::{
+use crate::render::passes::shadow::shadow_cascades::{
     SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
 };
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
