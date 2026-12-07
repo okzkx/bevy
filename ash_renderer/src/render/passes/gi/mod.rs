@@ -57,6 +57,216 @@ pub const EVICT_AGE: u32 = 240;
 /// 时域更新目标次数：`update_count` 累加到它就封顶（estimation 更新与视图收敛色阶都读它）。
 pub const UPDATE_MAX: u32 = 32;
 
+// ——————————————————————————————————————————————————————————————
+// 静态收敛门控（11.8）：相机静止 + 环境不变 + 场景无脏集连续足够多帧后，
+// 整条 GI 链改为跳过，直到任一信号失效。只加调度层，不改任何 pass 的算法。
+// ——————————————————————————————————————————————————————————————
+
+/// 进入冻结前需要连续满足"相机静止 + 环境不变 + 场景无脏集"的帧数。
+///
+/// 对齐 [`UPDATE_MAX`]：patch 的等效样本累计到它就封顶，此后继续每帧采样只是维持
+/// 而不是提高质量；因此"连续 32 帧没东西变"是"再来一帧也不会有新信息"的保守近似。
+pub const STATIC_FRAMES_TO_FREEZE: u32 = 32;
+
+/// 冻结后强制全量刷新的默认间隔（帧）：0 = 收敛后完全不跑（默认）。
+pub const FROZEN_REFRESH_DEFAULT: u32 = 0;
+
+/// 静态收敛门控的运行期配置（环境变量，只作验证与回退开关，不是画质参数）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GiGateConfig {
+    /// 门控总开关。关 = 每帧照旧全量跑（11.8.4 的 A/B 对照臂与回退用；默认开）。
+    pub enabled: bool,
+    /// 冻结后的强制刷新间隔（帧），0 = 收敛后完全不跑（默认）。
+    pub refresh_interval: u32,
+}
+
+impl Default for GiGateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            refresh_interval: FROZEN_REFRESH_DEFAULT,
+        }
+    }
+}
+
+/// 由两个环境变量原始值解析门控配置（纯函数，便于单测；`None` = 未设置/非法）。
+#[must_use]
+pub fn parse_gate_config(freeze: Option<&str>, refresh: Option<&str>) -> GiGateConfig {
+    let default = GiGateConfig::default();
+    GiGateConfig {
+        enabled: freeze
+            .map(str::trim)
+            .and_then(|raw| match raw {
+                "0" | "false" | "off" => Some(false),
+                "1" | "true" | "on" => Some(true),
+                _ => None,
+            })
+            .unwrap_or(default.enabled),
+        refresh_interval: refresh
+            .map(str::trim)
+            .and_then(|raw| raw.parse().ok())
+            .unwrap_or(default.refresh_interval),
+    }
+}
+
+/// 读环境变量 `ASH_GI_FREEZE`（0/1，默认 1）与 `ASH_GI_REFRESH`（帧数，默认 0）。
+///
+/// 不新开 [`GiSettings`] 项的理由：这是调度策略而不是画质参数，画质档位不该携带它；
+/// 同时 BRP `gi_stats.gate` 会把两个值如实报出来，可观测不留暗门。
+#[must_use]
+pub fn gi_gate_config() -> GiGateConfig {
+    parse_gate_config(
+        std::env::var("ASH_GI_FREEZE").ok().as_deref(),
+        std::env::var("ASH_GI_REFRESH").ok().as_deref(),
+    )
+}
+
+/// 环境指纹：方向光与环境项（含相机环境光覆盖）按位比较。
+///
+/// 任一项变化 = 环境变了，必须解冻重跑——`estimation.wgsl` 与 IBL 种子都读这些量，
+/// 冻结在旧值上会画出与灯光不符的间接光。按位（而不是 epsilon）比较是有意的：
+/// 宁可偶尔多跑一帧，也不要因为容差把真实的缓慢变化吃掉。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GiEnvKey {
+    dir: [u32; 3],
+    color: [u32; 4],
+    ambient: [u32; 4],
+}
+
+impl GiEnvKey {
+    #[must_use]
+    pub fn new(dir_to_light: [f32; 4], light_color: [f32; 4], ambient_color: [f32; 4]) -> Self {
+        let low = |v: [f32; 4]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
+        let full = |v: [f32; 4]| {
+            [
+                v[0].to_bits(),
+                v[1].to_bits(),
+                v[2].to_bits(),
+                v[3].to_bits(),
+            ]
+        };
+        Self {
+            dir: low(dir_to_light),
+            color: full(light_color),
+            ambient: full(ambient_color),
+        }
+    }
+}
+
+/// 门控的四路 CPU 信号（`draw_frame` 汇总，`prepare_gi` 只消费）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiStaticSignals {
+    /// 账本本帧无增删换绑/矩阵变更、无资产管理事件、无待盘点行，且两套奇偶脏标为空。
+    pub scene_clean: bool,
+    /// 光源常驻表累计写入次数：一帧内变大就说明有灯被改/增/删（含两个帧槽各写一次）。
+    pub light_writes_total: u64,
+    /// 本帧方向光与环境项指纹。
+    pub env_key: GiEnvKey,
+    /// 本帧有待烘焙的环境光照（天空/太阳/海拔变化 ⇒ `IblBakePlan` 非空）。
+    /// 环境光照正在变，间接光本帧就会变，必须解冻。
+    pub env_bake: bool,
+}
+
+/// 门控跨帧状态（本体在 `GiFrameLocal`，快照发布到常驻表供 BRP 读）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiGateState {
+    /// 连续满足全部静止信号的帧数（任一失效清零）。
+    pub static_frames: u32,
+    /// 上一帧是否冻结。
+    pub frozen: bool,
+    /// 距上一次真正录制全量 GI 链的帧数（全量帧清零，冻结帧递增）。
+    pub frames_since_full: u32,
+    /// 累计跳过帧数。
+    pub skipped_total: u64,
+    /// 上一次全量帧的 GI 帧号。
+    pub last_full_frame: u32,
+    /// 上一帧的光源累计写入次数（比大小用）。
+    pub prev_light_writes: Option<u64>,
+    /// 上一帧的环境指纹。
+    pub prev_env: Option<GiEnvKey>,
+}
+
+/// 门控只读快照（BRP `gi_stats.gate`；判定线⑧的读数源）。
+///
+/// 逐项列出信号而不只报 `frozen`：没冻结时要能一眼看出是哪一路没成立。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GiGateSnapshot {
+    pub frozen: bool,
+    /// 连续静止帧数是否已到 [`STATIC_FRAMES_TO_FREEZE`]。
+    pub converged: bool,
+    pub camera_static: bool,
+    pub env_static: bool,
+    pub light_static: bool,
+    pub scene_clean: bool,
+    /// 上一全量帧真的写过全分辨率辐照度（冻结期间合成要读它）。
+    pub history_ready: bool,
+    /// 开着调试视图/体素线框：这些读数逐帧在变，一律不冻结。
+    pub debug_view: bool,
+    /// 本帧环境光照需要重烘焙（`IblBakePlan` 非空）。
+    pub env_bake: bool,
+    /// 静态帧计数已到阈值。
+    pub static_frames: u32,
+    pub frames_since_full: u32,
+    pub last_full_frame: u32,
+    pub skipped_total: u64,
+    pub refresh_interval: u32,
+}
+
+/// 推进一步门控状态机，返回本帧快照（`frozen` = 本帧整链跳过）。
+///
+/// 三个信号都必须成立才累计静止帧；累计到 [`STATIC_FRAMES_TO_FREEZE`] 后，
+/// 还要"历史可用"（上一全量帧写过辐照度图）且没开调试视图才允许冻结。
+/// 冻结期间 `frames_since_full` 递增，到 `refresh_interval` 就放一帧全量（0 = 永不）。
+#[must_use]
+pub fn step_gi_gate(
+    state: &mut GiGateState,
+    config: GiGateConfig,
+    signals: GiStaticSignals,
+    camera_static: bool,
+    history_ready: bool,
+    debug_view: bool,
+    frame_index: u32,
+) -> GiGateSnapshot {
+    let refresh_interval = config.refresh_interval;
+    let env_static = state.prev_env == Some(signals.env_key) && !signals.env_bake;
+    let light_static = state.prev_light_writes == Some(signals.light_writes_total);
+    let scene_clean = signals.scene_clean;
+    if camera_static && env_static && light_static && scene_clean {
+        state.static_frames = state.static_frames.saturating_add(1);
+    } else {
+        state.static_frames = 0;
+    }
+    let converged = state.static_frames >= STATIC_FRAMES_TO_FREEZE;
+    let refresh_due = refresh_interval != 0 && state.frames_since_full >= refresh_interval;
+    let frozen = config.enabled && converged && history_ready && !debug_view && !refresh_due;
+    state.frozen = frozen;
+    state.prev_env = Some(signals.env_key);
+    state.prev_light_writes = Some(signals.light_writes_total);
+    if frozen {
+        state.frames_since_full = state.frames_since_full.saturating_add(1);
+        state.skipped_total = state.skipped_total.saturating_add(1);
+    } else {
+        state.frames_since_full = 0;
+        // 非冻结帧就是"本帧会全量跑"，把它的 GI 帧号记成最后一次全量帧。
+        state.last_full_frame = frame_index;
+    }
+    GiGateSnapshot {
+        frozen,
+        converged,
+        camera_static,
+        env_static,
+        light_static,
+        scene_clean,
+        history_ready,
+        debug_view,
+        env_bake: signals.env_bake,
+        static_frames: state.static_frames,
+        frames_since_full: state.frames_since_full,
+        last_full_frame: state.last_full_frame,
+        skipped_total: state.skipped_total,
+        refresh_interval,
+    }
+}
 /// 一档画质画像的九项参数（Unity `SurfaceCacheGIVolumeOverride` 的
 /// `PresetStatic` 同款分组：采样/滤波/去噪/预算一并给）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -990,5 +1200,340 @@ impl GiFrameDraw {
         }
         // 缓存表 compute 写 → ⑧ 段片元读（视图）与合成片元查表
         unsafe { Handoff::ComputeFragmentRead.barrier().record(device, cb) };
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    /// 默认静止信号（场景干净、灯不变、环境不变、无重烘）。
+    fn still_signals() -> GiStaticSignals {
+        GiStaticSignals {
+            scene_clean: true,
+            light_writes_total: 7,
+            env_key: GiEnvKey::new(
+                [0.0, 1.0, 0.0, 0.0],
+                [1.0, 0.9, 0.8, 1.0],
+                [0.1, 0.1, 0.1, 1.0],
+            ),
+            env_bake: false,
+        }
+    }
+
+    /// 先喂一帧把 `prev_env`/`prev_light_writes` 打上底（首帧必然是"变了"）。
+    fn prime(state: &mut GiGateState) -> GiGateSnapshot {
+        step_gi_gate(
+            state,
+            GiGateConfig::default(),
+            still_signals(),
+            true,
+            true,
+            false,
+            0,
+        )
+    }
+
+    #[test]
+    fn freeze_requires_the_full_static_run() {
+        let mut state = GiGateState::default();
+        let primed = prime(&mut state);
+        // 首帧没有基线可比，环境/灯光都算"变了"，不能算静止帧。
+        assert!(!primed.env_static);
+        assert!(!primed.light_static);
+        assert_eq!(primed.static_frames, 0);
+        assert!(!primed.frozen);
+
+        // 差一帧不冻结。
+        let mut s = state;
+        for _ in 1..STATIC_FRAMES_TO_FREEZE {
+            let snap = step_gi_gate(
+                &mut s,
+                GiGateConfig::default(),
+                still_signals(),
+                true,
+                true,
+                false,
+                0,
+            );
+            assert!(!snap.frozen, "static_frames={}", snap.static_frames);
+        }
+        assert_eq!(s.static_frames, STATIC_FRAMES_TO_FREEZE - 1);
+        let snap = step_gi_gate(
+            &mut s,
+            GiGateConfig::default(),
+            still_signals(),
+            true,
+            true,
+            false,
+            0,
+        );
+        assert_eq!(snap.static_frames, STATIC_FRAMES_TO_FREEZE);
+        assert!(snap.converged);
+        assert!(snap.frozen);
+    }
+
+    #[test]
+    fn every_signal_blocks_freezing_and_resets_the_run() {
+        // 相机一动，连续静止计数立刻清零。
+        for (label, mutate) in [
+            ("相机移动", 0u8),
+            ("场景脏", 1),
+            ("灯光变化", 2),
+            ("环境变化", 3),
+            ("环境重烘", 4),
+        ] {
+            let mut s = GiGateState::default();
+            prime(&mut s);
+            for _ in 1..=STATIC_FRAMES_TO_FREEZE {
+                let _ = step_gi_gate(
+                    &mut s,
+                    GiGateConfig::default(),
+                    still_signals(),
+                    true,
+                    true,
+                    false,
+                    0,
+                );
+            }
+            assert!(
+                s.static_frames >= STATIC_FRAMES_TO_FREEZE,
+                "{label} 前置未收敛"
+            );
+            // 触发一次失效信号。
+            let mut signals = still_signals();
+            let camera_static = match mutate {
+                0 => false,
+                1 => {
+                    signals.scene_clean = false;
+                    true
+                }
+                2 => {
+                    signals.light_writes_total += 1;
+                    true
+                }
+                3 => {
+                    signals.env_key = GiEnvKey::new([0.0, -1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]);
+                    true
+                }
+                _ => {
+                    signals.env_bake = true;
+                    true
+                }
+            };
+            let snap = step_gi_gate(
+                &mut s,
+                GiGateConfig::default(),
+                signals,
+                camera_static,
+                true,
+                false,
+                0,
+            );
+            assert_eq!(snap.static_frames, 0, "{label} 未清零连续静止计数");
+            assert!(!snap.frozen, "{label} 之后仍冻结");
+        }
+    }
+
+    #[test]
+    fn history_and_debug_view_gate_the_freeze_but_keep_the_run() {
+        // 历史没就绪（resize/首帧）不能冻结，但连续静止计数照常累计。
+        let mut s = GiGateState::default();
+        prime(&mut s);
+        for _ in 1..=STATIC_FRAMES_TO_FREEZE {
+            let _ = step_gi_gate(
+                &mut s,
+                GiGateConfig::default(),
+                still_signals(),
+                true,
+                false, // history_ready = false
+                false,
+                0,
+            );
+        }
+        assert!(s.static_frames >= STATIC_FRAMES_TO_FREEZE);
+        assert!(!s.frozen, "历史未就绪时不得冻结");
+
+        // 历史一就绪立刻冻结（不需要重新累计）。
+        let snap = step_gi_gate(
+            &mut s,
+            GiGateConfig::default(),
+            still_signals(),
+            true,
+            true,
+            false,
+            0,
+        );
+        assert!(snap.frozen);
+        assert!(snap.history_ready);
+
+        // 调试视图逐帧在变，恒不冻结。
+        let mut d = GiGateState::default();
+        prime(&mut d);
+        for _ in 1..=STATIC_FRAMES_TO_FREEZE {
+            let _ = step_gi_gate(
+                &mut d,
+                GiGateConfig::default(),
+                still_signals(),
+                true,
+                true,
+                false,
+                0,
+            );
+        }
+        let snap = step_gi_gate(
+            &mut d,
+            GiGateConfig::default(),
+            still_signals(),
+            true,
+            true,
+            true, // debug_view
+            0,
+        );
+        assert!(snap.debug_view);
+        assert!(!snap.frozen, "调试视图开着时不得冻结");
+    }
+
+    #[test]
+    fn disabled_config_never_freezes() {
+        let config = GiGateConfig {
+            enabled: false,
+            refresh_interval: 0,
+        };
+        let mut s = GiGateState::default();
+        let _ = step_gi_gate(&mut s, config, still_signals(), true, true, false, 0);
+        for i in 1..=(STATIC_FRAMES_TO_FREEZE * 2) {
+            let snap = step_gi_gate(&mut s, config, still_signals(), true, true, false, i);
+            assert!(!snap.frozen, "门控关时第 {i} 帧冻结了");
+            assert_eq!(snap.skipped_total, 0);
+        }
+    }
+
+    #[test]
+    fn refresh_interval_forces_a_periodic_full_frame() {
+        let config = GiGateConfig {
+            enabled: true,
+            refresh_interval: 4,
+        };
+        let mut s = GiGateState::default();
+        let _ = step_gi_gate(&mut s, config, still_signals(), true, true, false, 0);
+        for _ in 1..=STATIC_FRAMES_TO_FREEZE {
+            let _ = step_gi_gate(&mut s, config, still_signals(), true, true, false, 1);
+        }
+        // 冻结 4 帧后第 5 帧必须放行一次全量。
+        let mut frozen_run = 0;
+        let mut forced = 0;
+        for i in 0..20u32 {
+            let snap = step_gi_gate(&mut s, config, still_signals(), true, true, false, 100 + i);
+            if snap.frozen {
+                frozen_run += 1;
+            } else {
+                assert_eq!(
+                    snap.frames_since_full, 0,
+                    "非冻结帧的 frames_since_full 必须清零"
+                );
+                forced += 1;
+                frozen_run = 0;
+            }
+            assert!(frozen_run <= config.refresh_interval);
+        }
+        // 20 帧里应有若干次强制刷新，而不是一路冻结到底。
+        assert!(forced > 0, "refresh_interval 没有触发任何全量帧");
+        assert!(s.skipped_total > 0);
+    }
+
+    #[test]
+    fn zero_interval_skips_forever_after_convergence() {
+        let mut s = GiGateState::default();
+        prime(&mut s);
+        for i in 1..=(STATIC_FRAMES_TO_FREEZE + 50) {
+            let _ = step_gi_gate(
+                &mut s,
+                GiGateConfig::default(),
+                still_signals(),
+                true,
+                true,
+                false,
+                i,
+            );
+        }
+        // 收敛后一直冻结：跳过计数持续增长、frames_since_full 一直走高。
+        assert!(s.frozen);
+        assert!(s.skipped_total > 40, "跳过计数 {}", s.skipped_total);
+        assert!(s.frames_since_full > 40);
+    }
+
+    #[test]
+    fn last_full_frame_tracks_only_full_frames() {
+        let mut s = GiGateState::default();
+        prime(&mut s);
+        let mut last = 0u32;
+        for i in 1..=(STATIC_FRAMES_TO_FREEZE + 10) {
+            let snap = step_gi_gate(
+                &mut s,
+                GiGateConfig::default(),
+                still_signals(),
+                true,
+                true,
+                false,
+                i,
+            );
+            if snap.frozen {
+                // 冻结帧不得伪报成"最后一次全量帧"。
+                assert_eq!(snap.last_full_frame, last);
+            } else {
+                last = i;
+                assert_eq!(snap.last_full_frame, last);
+            }
+        }
+        assert!(s.frozen);
+        assert!(last > 0);
+        // 冻结发生在连续静止计数刚好到阈值的那一帧——那一帧本身已经是跳过帧，
+        // 所以最后一次全量帧是它的前一帧。
+        assert_eq!(
+            s.last_full_frame,
+            STATIC_FRAMES_TO_FREEZE - 1,
+            "最后一次全量帧应为收敛前最后一帧"
+        );
+    }
+
+    #[test]
+    fn env_key_is_bit_exact() {
+        let a = GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]);
+        assert_eq!(a, GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]));
+        // 一个 bit 的差也算变。
+        let mut tiny = [1.0f32; 4];
+        tiny[0] = f32::from_bits(1.0f32.to_bits() + 1);
+        assert_ne!(a, GiEnvKey::new([0.0, 1.0, 0.0, 0.0], tiny, [0.1; 4]));
+        assert_ne!(
+            a,
+            GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1, 0.1, 0.1, 0.2])
+        );
+    }
+
+    #[test]
+    fn gate_config_parses_env_overrides() {
+        // 纯函数：不碰进程环境，避免与其它单测串行/并行地互相踩。
+        assert_eq!(parse_gate_config(None, None), GiGateConfig::default());
+        assert_eq!(
+            parse_gate_config(Some("1"), Some("0")),
+            GiGateConfig::default()
+        );
+
+        let off = parse_gate_config(Some("0"), Some("8"));
+        assert!(!off.enabled);
+        assert_eq!(off.refresh_interval, 8);
+        for raw in ["false", "off", " 0 "] {
+            assert!(!parse_gate_config(Some(raw), None).enabled, "{raw}");
+        }
+        for raw in ["1", "true", "on", " 1 "] {
+            assert!(parse_gate_config(Some(raw), None).enabled, "{raw}");
+        }
+        // 非法/缺失一律回默认，不静默改成别的值。
+        assert!(parse_gate_config(Some("不是开关"), None).enabled);
+        assert_eq!(
+            parse_gate_config(None, Some("不是数字")).refresh_interval,
+            FROZEN_REFRESH_DEFAULT
+        );
     }
 }

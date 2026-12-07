@@ -20,10 +20,11 @@ use crate::render::{
     pack_spatial_filter_push, pack_temporal_filter_push, pack_upsample_push, pack_view_push,
     pack_voxel_wire_push, plan_estimation_budget, scrolling_groups, spatial_filter_groups,
     upsample_groups, DescSet, GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw,
-    GiEstimationDraw, GiFrameDraw, GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings,
-    GiSpatialFilterDraw, GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightClusterTable,
-    LightRecord, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData, DENOISE_STEPS,
-    EVICT_AGE, GI_BOUNCE_REQUEST_CAPACITY, MAX_CASCADES, UPDATE_MAX,
+    GiEstimationDraw, GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState, GiLightSampleDraw,
+    GiPipelines, GiScreenGatherDraw, GiSettings, GiSpatialFilterDraw, GiTemporalFilterDraw,
+    GiUpsampleDraw, GiViewDraw, LightClusterTable, LightRecord, ScgiTargets, SurfaceCacheTable,
+    SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE, GI_BOUNCE_REQUEST_CAPACITY, MAX_CASCADES,
+    UPDATE_MAX,
 };
 
 /// draw_frame 的 GI 段跨帧状态。
@@ -36,6 +37,10 @@ pub(crate) struct GiFrameLocal {
     pub(crate) frame_index: u32,
     /// 上一帧是否开着（重开首帧强制滚动一次）。
     pub(crate) was_enabled: bool,
+    /// 静态收敛门控状态机（11.8）：连续静止帧数、冻结标志、跳过计数。
+    pub(crate) gate: GiGateState,
+    /// 门控配置（环境变量只在首次取用时读一次，避免每帧一次 syscall）。
+    pub(crate) gate_config: Option<GiGateConfig>,
 }
 
 impl Default for GiFrameLocal {
@@ -45,6 +50,8 @@ impl Default for GiFrameLocal {
             prev_offsets: [IVec3::ZERO; MAX_CASCADES],
             frame_index: 0,
             was_enabled: false,
+            gate: GiGateState::default(),
+            gate_config: None,
         }
     }
 }
@@ -72,6 +79,7 @@ const SPATIAL_FILTER_TAPS: u32 = 4;
 pub(crate) fn prepare_gi(
     gi: &mut GiInput<'_>,
     local: &mut GiFrameLocal,
+    gate: &GiGateSnapshot,
     slot: usize,
     extent: vk::Extent2D,
     view: &FrameView<'_>,
@@ -96,6 +104,22 @@ pub(crate) fn prepare_gi(
         local.was_enabled = false;
         return Ok(None);
     };
+    // —— 静态收敛冻结帧（11.8）：整条 GI 链本帧不录，合成端继续读上一全量帧的
+    // 「全分辨率辐照度」（单缓冲持久图，布局恒 GENERAL，见 `ScgiTargets` 建表注释）。
+    //
+    // 这里**不能**复刻上面两个早退分支的 `local.was_enabled = false`：
+    // ① 那一位是 `history_contiguous` 的来源，置假会让重开首帧当成"历史断裂"，
+    //    时域滤波被迫丢弃已经收敛的历史（判定线④）；
+    // ② 下面四行状态推进同样必须整段跳过——`frame_index` 一旦推进，
+    //    `temporal_filter.wgsl` 的 `expected_frame = frame_index - 1` 就对不上缓冲里
+    //    的帧戳，恢复帧会白白丢历史；`prev_view_proj`/`prev_offsets` 推进则会让
+    //    "偏移没变/相机没动"的判定在恢复后被自己骗过。
+    //
+    // 冻结期间 GL 链外的每帧工作（光源紧凑表、预算、指标读回）也不做：
+    // 冻结帧不消费它们，恢复帧会按当时的 ring 状态重算一次。
+    if gate.frozen {
+        return Ok(None);
+    }
     let config = gi.tables.config();
     let center = camera.pos;
     let offsets = gi_cascade_offsets(center, &config);

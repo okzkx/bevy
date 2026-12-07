@@ -165,6 +165,39 @@ impl InstanceLedger {
         self.dirty.len()
     }
 
+    /// 本帧场景是否**完全静止**（11.8 静态收敛门控的第一路信号）。
+    ///
+    /// 五项全空才算静止，任何一项非零都说明"这一帧场景变了"：
+    /// - `dirty` 非空：有行等上传盘点（新增/换柄/资产失效波及）；
+    /// - `freed_slots` 非空：有实例槽等着回收，`flush_uploads` 还没消化；
+    /// - `stats` 里的四项本帧行列数（增/清/换绑/矩阵）任一非零；
+    /// - 本帧有资产事件（`asset_events`，含被忽略的变体——宁紧勿松）；
+    /// - 组装缓存还有不可绘行（`assembly_pending`，mesh/材质没到货的重试队列）。
+    ///
+    /// 两套奇偶脏集**不**在这里判：`draw_frame` 会在 `prepare_gi` 之前把它们取走，
+    /// 由调用方把"取走时是否为空"并进信号（见 [`Self::parity_dirty_pending`]）。
+    #[must_use]
+    pub fn is_quiescent(&self) -> bool {
+        let s = &self.stats;
+        self.dirty.is_empty()
+            && self.freed_slots.is_empty()
+            && s.added_rows == 0
+            && s.removed_rows == 0
+            && s.rebound_rows == 0
+            && s.transform_updates == 0
+            && s.asset_events == 0
+            && self.assembly_pending() == 0
+    }
+
+    /// 两套奇偶脏集当前是否都为空（供调用方在 `ParityDirty::take` **之前**取样）。
+    #[must_use]
+    pub fn parity_dirty_pending(&self) -> bool {
+        !self.model_dirty[0].is_empty()
+            || !self.model_dirty[1].is_empty()
+            || !self.lod_dirty[0].is_empty()
+            || !self.lod_dirty[1].is_empty()
+    }
+
     /// 清一行脏标（flush_uploads 盘点完调用）。
     pub(crate) fn clear_dirty(&mut self, entity: Entity) {
         self.dirty.remove(&entity);

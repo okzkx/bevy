@@ -374,7 +374,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         .get_resource::<GiSettings>()
         .map_or_else(GiSettings::default, |s| *s);
     let slot = res::<FramePool>(world)?.current_index();
-    let (ring, counters, memory, config) = {
+    let (ring, counters, memory, config, gate) = {
         let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ring = words(&read_buffer(
             tables.ring(),
@@ -386,7 +386,13 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             GI_COUNTER_WORDS * 4,
             "GI 计数缓冲读失败",
         )?);
-        (ring, counters, tables.memory(), tables.config())
+        (
+            ring,
+            counters,
+            tables.memory(),
+            tables.config(),
+            tables.gate(),
+        )
     };
     let flip = ring[RING_FLIP] as usize;
     let ring_start = ring[RING_CONFIGS + flip * 4];
@@ -543,6 +549,26 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             "total_bytes": memory.total(),
         },
         "gi_ms": gi_ms,
+        // 静态收敛门控只读镜像（11.8）：有没有真的在跳、跳了多少帧、是哪一路信号没成立。
+        // 判定线⑧的对账口——`enabled=false`（GI 总开关关）与 `frozen=true`（本段门控跳过）
+        // 是两件事，不能混为一谈。
+        "gate": {
+            "frozen": gate.frozen,
+            "converged": gate.converged,
+            "camera_static": gate.camera_static,
+            "env_static": gate.env_static,
+            "light_static": gate.light_static,
+            "scene_clean": gate.scene_clean,
+            "history_ready": gate.history_ready,
+            "debug_view": gate.debug_view,
+            "env_bake": gate.env_bake,
+            "static_frames": gate.static_frames,
+            "static_frames_to_freeze": crate::render::STATIC_FRAMES_TO_FREEZE,
+            "frames_since_full": gate.frames_since_full,
+            "last_full_frame": gate.last_full_frame,
+            "skipped_total": gate.skipped_total,
+            "refresh_interval": gate.refresh_interval,
+        },
     }))
 }
 /// `gi_dump` 参数：`path` 必填；`slot` 可选（帧槽 0/1）。

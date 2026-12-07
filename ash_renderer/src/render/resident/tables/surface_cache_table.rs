@@ -31,6 +31,7 @@ use crate::render::core::device::buffer::{
     BufferHandle, BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
 };
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
+use crate::render::passes::gi::GiGateSnapshot;
 use crate::render::resident::tables::light_record::{LightRecord, LIGHT_RECORD_SIZE};
 use crate::render::Context;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -430,6 +431,10 @@ pub struct SurfaceCacheTable {
     /// 帧尝试失败/让路时清空；仅成功提交实际 GI 束后发布。
     submitted_gi: Option<SubmittedGiFrame>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
+    /// 静态收敛门控的只读快照（11.8）：`draw_frame` 每帧推完状态机就写进来，
+    /// 供 BRP `gi_stats.gate` 读。**只读镜像**，判据本体在 `GiFrameLocal`（`Local` 对
+    /// BRP 不可见）——放常驻表是因为它已经是 GI 读数的既有出口，不必新开资源。
+    gate: GiGateSnapshot,
     memory: SurfaceCacheMemory,
 }
 
@@ -438,6 +443,17 @@ impl Table for SurfaceCacheTable {
 }
 
 impl SurfaceCacheTable {
+    /// 门控快照的只读访问（BRP `gi_stats.gate` 用；判定线⑧）。
+    #[must_use]
+    pub fn gate(&self) -> GiGateSnapshot {
+        self.gate
+    }
+
+    /// 发布本帧门控快照（`draw_frame` 推完状态机后调用）。
+    pub fn publish_gate(&mut self, snapshot: GiGateSnapshot) {
+        self.gate = snapshot;
+    }
+
     /// 按规格建全部表：一次写满初值（INVALID / 0），建 UBO 与两帧槽描述符集。
     /// `layout` 由 [`GiSetLayout`] 持有（表重建不换布局）。
     ///
@@ -597,6 +613,7 @@ impl SurfaceCacheTable {
             bounce_requests,
             submitted_gi: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
+            gate: GiGateSnapshot::default(),
             memory: SurfaceCacheMemory {
                 cell_bytes: cell_bytes * 2,
                 patch_bytes,
