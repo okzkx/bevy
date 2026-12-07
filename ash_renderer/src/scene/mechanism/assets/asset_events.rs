@@ -322,7 +322,7 @@ fn propagate_asset_changes(
     }
 
     ledger.stats.asset_dirty_rows = requeued;
-    info!(
+    debug!(
         "资产事件:Modified {modified_count} / 忽略 {ignored_count},失效凭据 mesh {} + 贴图 {},\
          关联重挂脏标 {requeued} 行;卸载待回收 mesh {} + 贴图 {},Unused 累计 {}",
         invalidations.meshes.len(),
