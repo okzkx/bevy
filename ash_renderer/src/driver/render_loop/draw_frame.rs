@@ -789,6 +789,11 @@ pub(crate) fn draw_frame(
         frame_trace.mark(SegmentId::Scgi, TraceState::Recorded);
     } else if view.camera.is_none() {
         frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "无相机");
+    } else if gate.frozen {
+        // 11.8 静态收敛冻结：本帧整条 GI 链**有意**不录，合成继续消费上一全量帧的
+        // 全分辨率辐照度。这是一条健康的常规路径，不能落到下面的 `Unknown`——
+        // 面板上的"?"会让人误以为门控出了故障。
+        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "静态收敛冻结");
     } else {
         frame_trace.mark_reason(SegmentId::Scgi, TraceState::Unknown, "GI 内部门控未明");
     }
@@ -1005,5 +1010,23 @@ mod tests {
         assert!(scgi_consumer_enabled(true, true, true));
         // `requested` 是硬闸：GI 关时冻结位不能放行（否则会读死图/未写过图）。
         assert!(!scgi_consumer_enabled(false, false, true));
+    }
+
+    #[test]
+    fn frozen_frames_are_traced_as_auto_skipped_not_unknown() {
+        // 冻结帧整链不录 ⇒ `trace_gi` 为假，会落到 SCGI 的 trace 分支。若没有专门的
+        // `gate.frozen` 分支，面板会把这条健康的常规路径显示成 "?"/"未知"，看起来像
+        // 门控故障。这里锁住三件事：冻结分支存在、在 `Unknown` 兜底之前、且带原因文本。
+        let source = include_str!("draw_frame.rs");
+        let frozen_at = source
+            .find("} else if gate.frozen {")
+            .expect("冻结帧需要专门的 trace 分支");
+        let unknown_at = source
+            .find("TraceState::Unknown, \"GI 内部门控未明\"")
+            .expect("Unknown 兜底分支应保留");
+        assert!(frozen_at < unknown_at, "冻结分支必须在 Unknown 兜底之前");
+        let branch = &source[frozen_at..unknown_at];
+        assert!(branch.contains("TraceState::AutoSkipped"));
+        assert!(branch.contains("静态收敛冻结"));
     }
 }
