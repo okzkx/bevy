@@ -1,4 +1,4 @@
-//! 贴图规格：[`ImageSpec`] 是 [`super::images::GpuImage::create`] 的输入（宽高、格式、mip、采样）。
+//! 贴图规格：[`ImageSpec`] 是 [`super::gpu_image::GpuImage::create`] 的输入（宽高、格式、mip、采样）。
 //! [`image_spec`] 从 bevy `Image` 核对并换算出规格，纯 CPU，不碰像素字节——上传时调用方
 //! 直接从 `Image.data` 取 mip0。非资产贴图（egui 图集、SMAA 查找表、fallback 白图）直接手写规格。
 //!
@@ -25,7 +25,7 @@ pub enum ImageSpecError {
     MissingData,
 }
 
-/// 一张贴图的渲染器规格。Vulkan 对象由 [`GpuImage::create`](super::images::GpuImage::create)
+/// 一张贴图的渲染器规格。Vulkan 对象由 [`GpuImage::create`](super::gpu_image::GpuImage::create)
 /// 按它建，像素字节由调用方从 `Image.data` 直接取进 staging（只取 mip0）。
 #[derive(Debug)]
 pub struct ImageSpec {
@@ -33,7 +33,7 @@ pub struct ImageSpec {
     pub height: u32,
     /// 已核对的格式（创建时再查 optimal tiling feature）。
     pub format: vk::Format,
-    /// 全链级数；实际建几级由 [`GpuImage::create`](super::images::GpuImage::create) 按格式
+    /// 全链级数；实际建几级由 [`GpuImage::create`](super::gpu_image::GpuImage::create) 按格式
     /// blit 能力决定，不支持则降为 1。
     pub mip_levels: u32,
     /// 已解析的采样设置（`Default` → `linear()`）。

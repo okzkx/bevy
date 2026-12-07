@@ -38,7 +38,7 @@
 //! （渲染功能读数与开关）/ `census`（全帧对账与监控）/ `common`（公共标准件）。
 //!
 //! 公共件收在 [`common`]：`params`（参数解析与协议错误）、`readback`（GPU 读回
-//! 与字节解析）、`reference`（CPU 参照用相机矩阵与投屏钳制）。
+//! 与字节解析）、`cpu_reference`（CPU 参照用相机矩阵与投屏钳制）。
 //!
 //! 机制与边界（详见 `.agents/docs/笔记/Bevy/bevy_remote：BRP远程协议与自定义方法.md`）：
 //! handler 本身是 Bevy system，跑在 `RemoteLast`（Last 之后）按帧节拍执行——写值

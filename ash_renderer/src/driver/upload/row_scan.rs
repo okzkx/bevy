@@ -170,7 +170,7 @@ fn scan_mesh_legs(
     let (anchor_id, anchor_handle) = anchor.unwrap_or((mesh_id, row.mesh.clone()));
     let anchor_leg = MeshLeg::of(anchor_id, pool, invalidations, readiness);
     // LOD 档位不被实体直接引用,本扫描是它们唯一的上传触发点;失败档保持 0,消费端向
-    // 更细档回退。异步未到货的档位重试由驻留管理器接管(见 lod_registry 模块文档)。
+    // 更细档回退。异步未到货的档位重试由驻留管理器接管(见 lod_groups 模块文档)。
     // 坑:level 0 = 基准 mesh 必须跳过,它由锚腿或基准高档腿处理,重复入批会让 commit
     // 撞"同身份重复登记"。位图在账时只盘点点名的档位;位图缺席 = 全档盘点。
     for (level, handle) in lod_groups

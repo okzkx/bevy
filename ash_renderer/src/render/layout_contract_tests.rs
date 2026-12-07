@@ -31,7 +31,7 @@ use crate::render::resident::tables::frame_uniform_table::{
     FrameUniformTable, FRAME_UNIFORM_SET_DESC,
 };
 use crate::render::resident::tables::instance_table::{InstanceTable, INSTANCE_SET_DESC};
-use crate::render::resident::tables::surface_cache::SurfaceCacheTable;
+use crate::render::resident::tables::surface_cache_table::SurfaceCacheTable;
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 

@@ -24,7 +24,7 @@ use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, color_attachment, full_rect, load_color_attachment,
     load_depth_attachment, reverse_z_depth_attachment, set_viewport_scissor,
 };
-use crate::render::stats::perf::{FrameMark, TimestampPoint};
+use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 use crate::render::{PresentTarget, INDIRECT_COMMAND_SIZE};
 
 /// indirect draw 的命令步长（`VkDrawIndexedIndirectCommand` 20B，与命令环同一常量）。

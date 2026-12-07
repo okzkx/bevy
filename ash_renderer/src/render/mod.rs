@@ -63,7 +63,7 @@ pub use passes::visibility::occlusion::{
 pub(crate) use resident::assets::bcn::{bake, has_alpha, BakeError, BakedBcn, TextureRole};
 pub(crate) use resident::assets::bcn_cache::{cache_key, BcnCache};
 pub use resident::assets::image_spec::{image_spec, ImageSpec, ImageSpecError};
-pub use resident::assets::images::{GpuImage, ImageCache};
+pub use resident::assets::gpu_image::{GpuImage, ImageCache};
 pub use resident::assets::mesh_convert::{
     convert_mesh, ConvertedMesh, MeshConvertError, VERTEX_STRIDE,
 };
@@ -91,7 +91,7 @@ pub use resident::tables::instance_table::{
 pub use stats::egui_pass_timing::EguiPassTiming;
 pub use stats::frame_trace::{FrameTrace, SegmentId, TraceState};
 pub(crate) use stats::monitor_history::MonitorHistory;
-pub use stats::perf::{FrameSample, GpuTimer, PerfLedger};
+pub use stats::perf_ledger::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用
 pub use self::core::binding::set_layout::DescSet;
 pub use self::core::device::buffer::{
@@ -198,7 +198,7 @@ pub use passes::reflection::reflection_composite_pipeline::ReflectionCompositePi
 pub use passes::reflection::reflection_copy_pipeline::ReflectionCopyPipeline;
 pub use passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
 pub use passes::reflection::reflection_targets::{ReflectionTargets, REFLECTION_FORMAT};
-pub use passes::reflection::ssr_pass::{SsrFrameDraw, SsrPipelines};
+pub use passes::reflection::reflection_ssr_pass::{SsrFrameDraw, SsrPipelines};
 pub use passes::reflection::ReflectionSettings;
 pub use passes::shadow::shadow_cascades::{
     cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
@@ -217,7 +217,7 @@ pub use passes::transparent::{
     TRANSPARENT_CAPACITY,
 };
 pub use resident::tables::light_record::{LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT};
-pub use resident::tables::surface_cache::{
+pub use resident::tables::surface_cache_table::{
     pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
     SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
     COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,

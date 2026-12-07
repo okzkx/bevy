@@ -20,4 +20,4 @@ pub(crate) mod frame_uniform_table;
 pub(crate) mod instance_table;
 pub(crate) mod light_record;
 pub(crate) mod light_store;
-pub(crate) mod surface_cache;
+pub(crate) mod surface_cache_table;

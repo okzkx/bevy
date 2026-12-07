@@ -2,7 +2,7 @@
 
 mod batch;
 mod block_compression;
-mod image;
+mod image_upload;
 mod uploader;
 
 pub(crate) use batch::Ticket;

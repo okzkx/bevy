@@ -18,7 +18,7 @@ pub(super) mod entity_tree;
 pub(super) mod frame_stats;
 pub(super) mod gi;
 pub(super) mod monitor;
-pub(super) mod pipeline;
+pub(super) mod pipeline_overview;
 pub(super) mod post;
 pub(super) mod ray_tracing;
 pub(super) mod saved_ui_state;
@@ -47,7 +47,7 @@ use entity_tree::{
 use frame_stats::{ChunkRows, FpsMeter, FrameStatsPage, PerfPanelCache, RendererStats};
 use gi::GiPage;
 use monitor::MonitorPage;
-use pipeline::{PipelinePage, PipelinePageState};
+use pipeline_overview::{PipelinePage, PipelinePageState};
 use post::PostPage;
 use ray_tracing::RayTracingPage;
 use shading::ShadingPage;

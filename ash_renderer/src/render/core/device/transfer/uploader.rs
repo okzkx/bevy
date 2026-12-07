@@ -9,7 +9,7 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferRole, GpuBuffer, MemoryContract};
 
 use super::batch::{Ticket, UploadBatch};
-use super::image;
+use super::image_upload;
 
 /// staging buffer、命令缓冲及该槽最后一次提交的票据。
 struct RingSlot {
@@ -300,7 +300,7 @@ impl Uploader {
                 );
             }
             if !batch.image_uploads.is_empty() {
-                image::record_image_uploads(
+                image_upload::record_image_uploads(
                     device,
                     slot.command_buffer,
                     queue_family,
@@ -393,7 +393,7 @@ impl Uploader {
         slot.in_flight = Some(ticket);
         self.next_ticket += 1;
         // 多级图像由续批等待该票据，生成完整 mip 链后再发布新票据。
-        let chained = image::chained_images(&batch.image_uploads);
+        let chained = image_upload::chained_images(&batch.image_uploads);
         if chained.is_empty() {
             return Ok(Some(ticket));
         }
@@ -401,7 +401,7 @@ impl Uploader {
         // 坑：transfer 批已提交并在飞，这里的失败不能直接上报——调用方把 Err 当
         // "本批未提交"，会立刻 Drop 本批目标图像/staging，在飞拷贝会写已销毁的
         // 对象。先把票据等落地再报错（设备丢失时等失败，原样上报即可）。
-        if let Err(err) = image::record_blit_continuation(self, blit_cb, ticket, &chained) {
+        if let Err(err) = image_upload::record_blit_continuation(self, blit_cb, ticket, &chained) {
             self.wait_until(ticket)?;
             return Err(err);
         }

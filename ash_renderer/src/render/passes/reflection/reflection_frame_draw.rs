@@ -15,7 +15,7 @@ use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::fullscreen::{record_fullscreen_sampled, FullscreenPass};
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::passes::reflection::ssr_pass::SsrFrameDraw;
+use crate::render::passes::reflection::reflection_ssr_pass::SsrFrameDraw;
 
 /// 反射三段（拷贝 / 步进 / 合成）的录制束：句柄与图像都是本帧槽的。
 pub struct ReflectionFrameDraw {

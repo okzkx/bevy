@@ -4,7 +4,7 @@
 //!
 //! 资源内聚在各模块：本模块只做编排和错误分流（OUT_OF_DATE 是"重试"不是"失败"）。
 //! 系统注册与禁渲染补位在 [`crate::driver`]（AshDriverPlugin），初始化与拆除链在
-//! [`crate::driver::lifecycle`]。参数束在 [`super::frame_input`]，各族准备单元在
+//! [`crate::driver::vulkan_lifecycle`]。参数束在 [`super::frame_input`]，各族准备单元在
 //! [`super::prepare`]。
 //!
 //! 调度：`Last`，与采集同帧闭环——Update 变更 → PostUpdate 传播 + `scene::ledger`
@@ -920,7 +920,7 @@ mod tests {
 
     #[test]
     fn scgi_initialization_is_published_only_after_successful_submission() {
-        let source = include_str!("draw.rs");
+        let source = include_str!("draw_frame.rs");
         let submit = source.find("gpu.frames.record_frame(&target").unwrap();
         let published = source.find("gi.scgi.mark_written();").unwrap();
         assert!(published > submit);
@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn failed_attempts_clear_provenance_and_probes_use_submitted_passes() {
-        let source = include_str!("draw.rs");
+        let source = include_str!("draw_frame.rs");
         let clear = source
             .find("input.gi.tables.invalidate_frame_submission();")
             .unwrap();

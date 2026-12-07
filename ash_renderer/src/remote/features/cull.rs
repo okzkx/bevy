@@ -30,7 +30,7 @@ use crate::{
 use crate::remote::common::{
     params::{internal_err, invalid_params, parse_enabled, parse_params, res, res_mut},
     readback::{read_buffer, u32_at},
-    reference::{brp_view_proj, clamp_rect_to_screen},
+    cpu_reference::{brp_view_proj, clamp_rect_to_screen},
 };
 
 /// 标记环全容量字节数（每槽一个 MARK_SIZE 字）。

@@ -40,7 +40,7 @@
 //!   scene 机制层的 Transform 编辑、相机给值与对象/资产操作封装，读侧直读 scene/
 //!   render 的账面，与 overlay 同源而不经过 overlay；
 //! - [`driver`]：帧编排——[`AshDriverPlugin`](driver::AshDriverPlugin)（禁渲染补位 +
-//!   设置资源插入 + 系统进调度；子模块 `lifecycle` 初始化链与反序拆除、`render_loop`
+//!   设置资源插入 + 系统进调度；子模块 `vulkan_lifecycle` 初始化链与反序拆除、`render_loop`
 //!   帧循环 `draw_frame`、`drawlist` DrawList 组装、`pacing` 帧率同步应用）、`upload`
 //!   （上传编排 `flush_uploads`：Last 里排在驻留 tick 之后、draw_frame 之前）；
 //! - main.rs：纯组装（装配级配置 + 插件清单，业务逻辑不进 main）。

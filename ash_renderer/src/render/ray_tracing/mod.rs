@@ -4,10 +4,10 @@
 //! `shaders/common/raytracing.wgsl`，换后端 = 换那份片段 + 换本目录的后端模块。
 //!
 //! 生命周期：BLAS 挂 mesh 资产身份（commit 排建 / replace 重建 / retire 排销毁，驻留事件
-//! 驱动，见 `blas.rs`）；TLAS 每帧从在场环全量重建（`tlas.rs`）。设备不支持 光线求交时
+//! 驱动，见 `blas_registry.rs`）；TLAS 每帧从在场环全量重建（`tlas.rs`）。设备不支持 光线求交时
 //! [`RayScene::new`] 返回 None，整个模块不实例化。
 
-mod blas;
+mod blas_registry;
 mod tlas;
 
 use ash::{vk, Device};
@@ -22,7 +22,7 @@ use crate::render::core::device::context::Context;
 use crate::render::core::device::ray_tracing_support::RayTracingSupport;
 use crate::render::resident::assets::mesh_pool::MeshSlot;
 
-pub use blas::BlasRegistry;
+pub use blas_registry::BlasRegistry;
 pub use tlas::TlasFrame;
 
 /// 光线求交总开关（BRP `ray_tracing_set`）：feature 门之上再一层，供 A/B 与降级验证。`false` 时

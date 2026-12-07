@@ -3,7 +3,7 @@
 //!
 //! 段内四件事，顺序即数据流：
 //! 1. 拷贝（`reflection_copy_pipeline`）：合成写完的 HDR → `hdr_copy`（全屏 pass，只采样 b2）。
-//! 2. 步进（`ssr_pass`）：半分辨率 compute，读 `hdr_copy`/深度/法线/材质，写半分辨率
+//! 2. 步进（`reflection_ssr_pass`）：半分辨率 compute，读 `hdr_copy`/深度/法线/材质，写半分辨率
 //!    反射图（rgb = 命中色，a = 权重 w）。
 //! 3. 合成（`reflection_composite_pipeline`）：全分辨率 pass，`HDR = hdr_copy + w·(命中色 − 原本的
 //!    IBL 高光)`；w = 0 时是加 0 的 IEEE 恒等。
@@ -17,7 +17,7 @@
 //! | `mod.rs` | 设置与模块出口 |
 //! | `reflection_targets.rs` | 反射图与 `hdr_copy`、描述符集、resize 重建 |
 //! | `reflection_copy_pipeline.rs` | HDR 拷贝全屏管线 |
-//! | `ssr_pass.rs` | 步进 compute 管线与录制束 |
+//! | `reflection_ssr_pass.rs` | 步进 compute 管线与录制束 |
 //! | `reflection_composite_pipeline.rs` | 反射合成全屏管线 |
 
 use bevy::prelude::Resource;
@@ -25,8 +25,8 @@ use bevy::prelude::Resource;
 pub mod reflection_composite_pipeline;
 pub mod reflection_copy_pipeline;
 pub mod reflection_frame_draw;
+pub mod reflection_ssr_pass;
 pub mod reflection_targets;
-pub mod ssr_pass;
 
 /// 屏幕空间反射设置（BRP `ssr_set` 与 overlay 面板共用同一份）。
 #[derive(Resource)]
