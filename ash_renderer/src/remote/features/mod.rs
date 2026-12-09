@@ -8,6 +8,7 @@ pub(crate) mod cull;
 pub(crate) mod draw_stats;
 pub(crate) mod gap;
 pub(crate) mod gi;
+pub(crate) mod grading;
 pub(crate) mod ibl;
 pub(crate) mod lod;
 pub(crate) mod ray_tracing;

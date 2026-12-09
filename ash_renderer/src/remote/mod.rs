@@ -87,6 +87,10 @@ use self::{
         draw_stats::{draw_stats, drawlist_verify_set},
         gap::{gap_census, gap_set, gap_stats},
         gi::{gi_census, gi_dump, gi_estimate_probe, gi_set, gi_stats, scgi_low_probe, scgi_stats},
+        grading::{
+            auto_wb_get, color_grading_get, color_grading_set, grading_presets_list, tod_grade_get,
+            tod_grade_set,
+        },
         ibl::{ibl_census, ibl_set, ibl_stats},
         lod::{lod_census, lod_set_enabled, lod_set_params},
         ray_tracing::{ray_tracing_census, ray_tracing_dump, ray_tracing_set, ray_tracing_stats},
@@ -168,6 +172,12 @@ impl Plugin for AshRemotePlugin {
                 .with_method_main("ash_renderer/smaa_set", smaa_set)
                 .with_method_main("ash_renderer/exposure_set", exposure_set)
                 .with_method_main("ash_renderer/exposure_get", exposure_get)
+                .with_method_main("ash_renderer/color_grading_get", color_grading_get)
+                .with_method_main("ash_renderer/color_grading_set", color_grading_set)
+                .with_method_main("ash_renderer/tod_grade_get", tod_grade_get)
+                .with_method_main("ash_renderer/tod_grade_set", tod_grade_set)
+                .with_method_main("ash_renderer/auto_wb_get", auto_wb_get)
+                .with_method_main("ash_renderer/grading_presets_list", grading_presets_list)
                 .with_method_main("ash_renderer/color_scope_set", color_scope_set)
                 .with_method_main("ash_renderer/color_scope_get", color_scope_get)
                 .with_method_main("ash_renderer/shadow_stats", shadow_stats)

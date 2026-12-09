@@ -17,15 +17,15 @@ use crate::{
     common::error_syntax::ResultTierExt,
     render::{
         AtlasGpu, BindlessTextureTable, BloomPipelines, BloomTargets, ClusterBuildPass,
-        ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context, CullPass,
-        ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable, GBufferPipeline,
-        GBufferTargets, GiPipelines, GiSetLayout, GiSettings, GpuTimer, HizPyramid, IblEnvironment,
-        ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass, MeshPool,
-        OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene, RayTracingPipelines,
-        RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline, ReflectionCopyPipeline,
-        ReflectionSettings, ReflectionTargets, ScgiTargets, SetLayouts, ShadowBuildPass,
-        ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoPipelines, SsaoSettings,
-        SsaoTargets, SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain,
+        ColorGradingTargets, ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context,
+        CullPass, ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable,
+        GBufferPipeline, GBufferTargets, GiPipelines, GiSetLayout, GiSettings, GpuTimer,
+        HizPyramid, IblEnvironment, ImageCache, IndirectPass, InstanceTable, LightClusterTable,
+        LodPass, MeshPool, OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene,
+        RayTracingPipelines, RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline,
+        ReflectionCopyPipeline, ReflectionSettings, ReflectionTargets, ScgiTargets, SetLayouts,
+        ShadowBuildPass, ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoPipelines,
+        SsaoSettings, SsaoTargets, SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain,
         TransparentPasses, TransparentPipeline, TransparentTargets, UiVertexRing, Uploader,
         MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
@@ -150,6 +150,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let exposure_targets = ExposureTargets::new(&ctx)?;
     // 颜色校验：bins 定长（与分辨率无关），描述符集等帧侧真实视图再写
     let color_scope_targets = ColorScopeTargets::new(&ctx)?;
+    // 显示域校色：参数 UBO 环与描述符集（只随帧槽，不随尺寸）
+    let color_grading_targets = ColorGradingTargets::new(&ctx)?;
     // 会提交上传（构造内当场等完）：两张查找表贴图
     let smaa_targets = SmaaTargets::new(&ctx, &mut uploader, swapchain.extent)?;
     let depth_images: Vec<vk::Image> = (0..MAX_FRAMES_IN_FLIGHT)
@@ -191,6 +193,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             exposure_targets.layouts()[0],
             exposure_targets.layouts()[1],
             color_scope_targets.layout(),
+            color_grading_targets.layout(),
             smaa_targets.layout_a(),
             smaa_targets.layout_b(),
             hiz_pyramid.occlusion_layout(),
@@ -278,6 +281,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             bloom_targets,
             exposure_targets,
             color_scope_targets,
+            color_grading_targets,
             smaa_targets,
             hiz_pyramid,
             ibl_environment,
@@ -389,6 +393,7 @@ init_chain! {
     ExposureTargets => exposure_targets,
     ColorScopePipelines => color_scope_pipelines,
     ColorScopeTargets => color_scope_targets,
+    ColorGradingTargets => color_grading_targets,
     SmaaPipelines => smaa_pipelines,
     SmaaTargets => smaa_targets,
     TransparentPipeline => transparent_pipeline,

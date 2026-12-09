@@ -30,9 +30,8 @@ use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
         gi_gate_config, step_gi_gate, ClusterFrameDraw, GiEnvKey, GiSettingsKey, GiStaticSignals,
-        HizFrameDraw,
-        IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures, RenderMode,
-        SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
+        HizFrameDraw, IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures,
+        RenderMode, SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
     },
     scene::InstanceLedger,
 };
@@ -42,8 +41,7 @@ use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
     exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, prepare_ssao,
-    EmissiveIncrement,
-    shadow_frame_draw, smaa_draws, transparent_draw,
+    shadow_frame_draw, smaa_draws, transparent_draw, EmissiveIncrement,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -471,10 +469,12 @@ pub(crate) fn draw_frame(
 
     // 颜色校验采样：开关开且 tonemap 链启用才录一条 dispatch。必须在这里取
     // 可变借（`begin_frame` 要清零/写 bins 头），晚于下面 `res` 对 gbuffer 的不可变借。
+    let grading_ev = post.grading_scope_ev();
     let color_scope = color_scope_draw(
         post,
         slot,
         render_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
+        grading_ev,
     )?;
 
     // —— ④⑤ 场景资源与规格（feature 各束的共用底座，②⑤⑧ 复绑）
@@ -555,6 +555,7 @@ pub(crate) fn draw_frame(
             tonemap: post.tonemap.rec(),
             bloom_params_set: post.bloom.params_set(slot),
             exposure_state_set,
+            grading_set: post.grading.set(slot),
             exposure,
             bloom: bloom_draw(post, slot),
             smaa_edge_blend,

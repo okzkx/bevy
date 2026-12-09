@@ -23,10 +23,10 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
+use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::device::one_shot_readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
-use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::Context;
 
@@ -48,8 +48,8 @@ pub const COLOR_SCOPE_BINS_BYTES: u64 = COLOR_SCOPE_BINS_U32 as u64 * 4;
 /// bins magic（`"CSCP"` 小端）：面板/BRP 据此判断还没采过样。
 pub const COLOR_SCOPE_MAGIC: u32 = u32::from_le_bytes(*b"CSCP");
 
-/// 采样 compute 的 push constant 字节数（一个 u32：采样帧号）。
-pub const COLOR_SCOPE_PUSH_BYTES: u32 = 4;
+/// 采样 compute 的 push constant 字节数（u32 采样帧号 + f32 校色 EV）。
+pub const COLOR_SCOPE_PUSH_BYTES: u32 = 8;
 
 /// A/B 直方图的 EV 下限（与 `shaders/post/color_scope.wgsl` 的 `AXIS_MIN_EV` 同源）。
 pub const COLOR_SCOPE_AXIS_MIN_EV: f32 = -16.0;
@@ -636,6 +636,8 @@ pub struct ColorScopeDraw {
     groups: (u32, u32),
     /// 本帧号（push constant，shader 写进 bins 头）。
     frame_index: u32,
+    /// 校色 EV（push constant）：B 域与 present 的曲线输入同式，关校色时调用方传 0。
+    ev: f32,
     /// 本帧槽的 bins（录制侧先整份清零）。
     bins: BufferHandle,
 }
@@ -648,6 +650,7 @@ impl ColorScopeDraw {
         set: DescSet,
         extent: vk::Extent2D,
         frame_index: u32,
+        ev: f32,
         bins: BufferHandle,
     ) -> Self {
         Self {
@@ -655,13 +658,16 @@ impl ColorScopeDraw {
             set,
             groups: color_scope_groups(extent),
             frame_index,
+            ev,
             bins,
         }
     }
 
     /// 清零 bins → 采样 dispatch → 下游（SMAA edge 的 FS 读）可见。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        let push = self.frame_index.to_le_bytes();
+        let mut push = [0u8; COLOR_SCOPE_PUSH_BYTES as usize];
+        push[..4].copy_from_slice(&self.frame_index.to_le_bytes());
+        push[4..8].copy_from_slice(&self.ev.to_le_bytes());
         unsafe {
             device.cmd_fill_buffer(cb, self.bins.raw(), 0, COLOR_SCOPE_BINS_BYTES, 0);
             MemoryBarrierDesc {

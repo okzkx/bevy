@@ -31,14 +31,16 @@ pub(super) mod ssr;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::render::{
-    BloomSettings, ColorScopeReader, ColorScopeSettings, ColorScopeTargets, Context,
-    CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
-    IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool, MonitorHistory,
-    OcclusionDiagnostics, OcclusionSettings, PerfLedger, RayTracingSettings, ReflectionSettings,
-    RenderMode, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings,
+    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
+    ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
+    FrameTrace, GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings,
+    MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger,
+    RayTracingSettings, ReflectionSettings, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
+    SsaoSettings, TodGradeState,
 };
 use crate::scene::{TransformEditQueue, WorkloadSettings};
 use color_scope::{ColorPage, ColorPageState};
+mod grading;
 use culling::CullingPage;
 use entity_tree::{
     EntityTreePage, EntityTreeState, SelectedDetails, SelectedEntity, TexturePreviewHandles,
@@ -46,6 +48,7 @@ use entity_tree::{
 };
 use frame_stats::{ChunkRows, FpsMeter, FrameStatsPage, PerfPanelCache, RendererStats};
 use gi::GiPage;
+use grading::GradingSection;
 use monitor::MonitorPage;
 use pipeline_overview::{PipelinePage, PipelinePageState};
 use post::PostPage;
@@ -435,6 +438,12 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     exposure_settings: ResMut<'w, ExposureSettings>,
     /// 颜色页跨帧纹理
     color_page: ResMut<'w, ColorPageState>,
+    /// 显示域校色（11.9；面板直写，BRP color_grading_* 同源）
+    grading_settings: ResMut<'w, ColorGradingSettings>,
+    /// TOD 当前插值结果（只读）
+    tod_grade: Res<'w, TodGradeState>,
+    /// 自动白平衡现状（只读）
+    auto_wb: Res<'w, AutoWbState>,
 }
 
 impl ToolWindowParams<'_, '_> {
@@ -598,6 +607,13 @@ impl ToolWindowParams<'_, '_> {
                     exposure: &mut self.exposure_settings,
                     mode: *self.mode,
                     state: &mut self.color_page,
+                }
+                .show(body);
+                body.separator();
+                GradingSection {
+                    settings: &mut self.grading_settings,
+                    tod: &self.tod_grade,
+                    auto_wb: &self.auto_wb,
                 }
                 .show(body);
                 page

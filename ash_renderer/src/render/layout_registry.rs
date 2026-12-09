@@ -31,6 +31,7 @@ use crate::render::passes::post::bloom::{
     BLOOM_DOWN_PIPELINE, BLOOM_PREFILTER_PIPELINE, BLOOM_TEX_SET_DESC, BLOOM_UP_PIPELINE,
     BLOOM_UP_SET_DESC,
 };
+use crate::render::passes::post::color_grading::COLOR_GRADING_SET_DESC;
 use crate::render::passes::post::color_scope::{COLOR_SCOPE_PIPELINE, COLOR_SCOPE_SET_DESC};
 use crate::render::passes::post::exposure::{
     EXPOSURE_ADAPT_PIPELINE, EXPOSURE_MEASURE_PIPELINE, EXPOSURE_SET_DESC, EXPOSURE_STATE_SET_DESC,
@@ -45,10 +46,10 @@ use crate::render::passes::ray_tracing::{
 };
 use crate::render::passes::reflection::reflection_composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
 use crate::render::passes::reflection::reflection_copy_pipeline::REFLECTION_COPY_PIPELINE;
+use crate::render::passes::reflection::reflection_ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
 use crate::render::passes::reflection::reflection_targets::{
     MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC,
 };
-use crate::render::passes::reflection::reflection_ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
 use crate::render::passes::shadow::shadow_build::SHADOW_BUILD_PIPELINE;
 use crate::render::passes::shadow::shadow_map::{
     SHADOW_SET_DESC, SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE,
@@ -173,6 +174,8 @@ pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
     &EXPOSURE_STATE_SET_DESC,
     // 颜色校验采样集
     &COLOR_SCOPE_SET_DESC,
+    // 显示域校色参数集（tonemap 的 set4）
+    &COLOR_GRADING_SET_DESC,
     // SSAO：compute 写目标（半/全分辨率）与合成采样集（关档绑 dummy）
     &SSAO_STORAGE_SET_DESC,
     &SSAO_SAMPLE_SET_DESC,

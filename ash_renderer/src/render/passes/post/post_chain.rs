@@ -23,6 +23,8 @@ pub struct PostChainDraw {
     pub bloom_params_set: DescSet,
     /// tonemap 读自动曝光倍数的 set（总是绑；手动模式 shader 内倍数恒 1）。
     pub exposure_state_set: DescSet,
+    /// tonemap 的显示域校色参数集（总是绑；关闭时 shader 内 `active=0` 旁路）。
+    pub grading_set: DescSet,
     /// 自动曝光的两条 dispatch（测光 + 适应）。调试显示模式下为 `None`。
     pub exposure: Option<ExposureDraw>,
     /// Bloom 链（关闭为 None）。
@@ -86,6 +88,7 @@ impl PostChainDraw {
                     gbuffer_sampled,
                     self.bloom_params_set,
                     self.exposure_state_set,
+                    self.grading_set,
                 ],
             );
             set_viewport_scissor(device, cb, self.smaa_nb.ldr_extent);
