@@ -48,7 +48,6 @@ use entity_tree::{
 };
 use frame_stats::{ChunkRows, FpsMeter, FrameStatsPage, PerfPanelCache, RendererStats};
 use gi::GiPage;
-use grading::GradingSection;
 use monitor::MonitorPage;
 use pipeline_overview::{PipelinePage, PipelinePageState};
 use post::PostPage;
@@ -605,15 +604,11 @@ impl ToolWindowParams<'_, '_> {
                     vulkan: self.vulkan.as_deref(),
                     bloom: &mut self.bloom_settings,
                     exposure: &mut self.exposure_settings,
-                    mode: *self.mode,
-                    state: &mut self.color_page,
-                }
-                .show(body);
-                body.separator();
-                GradingSection {
-                    settings: &mut self.grading_settings,
+                    grading: &mut self.grading_settings,
                     tod: &self.tod_grade,
                     auto_wb: &self.auto_wb,
+                    mode: *self.mode,
+                    state: &mut self.color_page,
                 }
                 .show(body);
                 page
