@@ -29,7 +29,8 @@ use ash_macros::system;
 use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
-        gi_gate_config, step_gi_gate, ClusterFrameDraw, GiEnvKey, GiStaticSignals, HizFrameDraw,
+        gi_gate_config, step_gi_gate, ClusterFrameDraw, GiEnvKey, GiSettingsKey, GiStaticSignals,
+        HizFrameDraw,
         IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures, RenderMode,
         SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
     },
@@ -41,6 +42,7 @@ use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
     exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, prepare_ssao,
+    EmissiveIncrement,
     shadow_frame_draw, smaa_draws, transparent_draw,
 };
 use crate::driver::{
@@ -143,7 +145,13 @@ pub(crate) fn draw_frame(
     // "本帧有没有模型环待写"就永远得到"没有"（判定线①会误判成静止）。
     let ledger_quiescent = scene.ledger.is_quiescent();
     let parity_pending = scene.ledger.parity_dirty_pending();
+    // 11.8.7 只场景变档：本帧是否"只有模型矩阵在动"（其余五项全空）。判据必须在
+    // `take` 之前取：`take` 会清两套奇偶集，之后 LOD 待写就再也看不出来了。
+    let model_only = scene.ledger.model_only_change();
+    let lod_pending = scene.ledger.parity_dirty_pending_lod();
     let dirty = ParityDirty::take(&mut scene.ledger, slot);
+    // 模型脏实体 → 对象表槽（自发光表增量重建的输入；空 = 全量重建）。
+    let emissive_changed_slots = scene.ledger.model_dirty_slots(&dirty.model);
     let ledger: &InstanceLedger = &scene.ledger;
     let assembly = ledger.assembly_view();
     let pending_rows = ledger.len() - assembly.slots.len();
@@ -194,6 +202,9 @@ pub(crate) fn draw_frame(
         light_writes_total: cluster.clusters.light_dirty_writes_total(),
         env_key: GiEnvKey::new(light.dir_to_light, light.light_color, light.ambient_color),
         env_bake: !ibl_plan.is_empty(),
+        // 设置指纹（11.8.5）：本帧 `GiSettings` 逐字段位模式。面板直改与 BRP `gi_set`
+        // 两条路径都会落到同一个资源上，比对指纹即可覆盖，无需在写方法里埋计数器。
+        settings_key: GiSettingsKey::new(&gi.settings),
     };
     let camera_static = view.view_proj == gi_local.prev_view_proj && gi_local.was_enabled;
     // 先取值再借 `gate`：`step_gi_gate` 要可变借 `gi_local.gate`，同时再读同结构的
@@ -295,6 +306,11 @@ pub(crate) fn draw_frame(
         gi_ray_set,
         indirect_count,
         &cluster.clusters,
+        EmissiveIncrement {
+            slots: &emissive_changed_slots,
+            model_only,
+            lod_pending,
+        },
     )?;
     // 消费开关以本帧实际的全分辨率生产者为准：GI / estimation / 求交器停机或无实例时
     // 不录上采样，合成必须回 IBL，不能读取上一帧或 resize 后尚未写过的目标。

@@ -8,7 +8,7 @@
 //! 内存口径（起步档 Res 32 / 4 级 / 池 65536）：
 //! - cell 双表：2,097,152 × 4B × 2 = 16 MiB
 //! - patch 表：几何 2 MiB + 辐照度两份 8 MiB + 统计 3 MiB + 反向指针 256 KiB
-//! - ring 48B + 计数 64B × 2 槽 + GI UBO 304B × 2 槽
+//! - ring 48B + 计数 64B × 2 槽 + GI UBO 320B × 2 槽
 //!
 //! PatchStatistics 是 48B：两份 vec4 之后还有 4 个 u32（state/request/update_count/heartbeat），
 //! 32B 只够放两个；总表约 30.5 MiB。
@@ -32,6 +32,7 @@ use crate::render::core::device::buffer::{
 };
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::passes::gi::GiGateSnapshot;
+use crate::render::resident::tables::instance_table::OBJECT_TABLE_CAPACITY;
 use crate::render::resident::tables::light_record::{LightRecord, LIGHT_RECORD_SIZE};
 use crate::render::Context;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
@@ -69,13 +70,18 @@ pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         // 滤波后的 patch 辐照度 A/B（空间滤波写 A、时域滤波写 B，屏幕侧读 B）
         BindingDesc::new(14, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(15, DescKind::StorageBuffer, GI_STAGES),
+        // 自发光对象的表内区间（11.8.7 增量表）：对象槽 → (base, valid_count)。
+        BindingDesc::new(16, DescKind::StorageBuffer, GI_STAGES),
+        // 场景增量重估的脏物体包围球（11.8.7 第 2 项）：每帧槽一份，emissive_build
+        // 的增量帧从对象表 AABB + 模型矩阵现算写下，estimation 读它做邻域判定。
+        BindingDesc::new(17, DescKind::StorageBuffer, GI_STAGES),
     ],
 );
 
 /// 每帧 GI UBO 字节数（字段偏移见 [`SurfaceCacheUniformsLayout`] 的静态断言）：
 /// `prev_view_proj 64 + target_pos 16 + volume 16 + 级联 128 + ring 16 + frame 16 +
-/// estimation 16 + estimation_f 16 + estimation_l 16` = 304B。
-pub const GI_UBO_SIZE: u64 = 304;
+/// estimation 16 + estimation_f 16 + estimation_l 16 + scene_gate 16` = 320B。
+pub const GI_UBO_SIZE: u64 = 320;
 /// patch 几何记录：位置 vec4 + 法线 vec4。
 pub const PATCH_GEOMETRY_SIZE: u64 = 32;
 /// patch 辐照度记录：l0 / l1x / l1y / l1z 各一个 vec4。
@@ -109,6 +115,17 @@ const _: () = assert!(
 
 /// 自发光三角形表上限（超限截断，`counters[14]` 仍会记到超限值，便于读数发现）。
 pub const GI_EMISSIVE_CAPACITY: u32 = 32768;
+/// 自发光三角形总数在 `counters` 里的字数下标（增量帧要保留它，见
+/// `clear_counters_keep_emissive`）。
+pub const GI_EMISSIVE_COUNTER_WORD: usize = 14;
+
+/// 自发光区间记录的字节数：base(表内起始下标) / count(有效三角形数) / 预留 2 字。
+pub const GI_EMISSIVE_SPAN_SIZE: u64 = 16;
+/// 场景增量重估时一次最多带几个脏物体包围球；与 emissive_build 的变更槽容量同值
+/// （两者的输入是同一张"模型脏槽"清单，超容量时一起退全量）。
+pub const GI_PATCH_DIRTY_CAPACITY: u32 = 12;
+/// 一个脏物体包围球的字节数：xyz = 世界中心；w = 半径（含补边）。
+pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 /// 一条自发光三角形记录的字节数：p0(+面积) / e1 / e2 / 自发光辐亮度。
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
 /// 每帧 bounce 分配请求的上限（超限丢弃，`counters[11]` 仍记到超限值）。
@@ -212,6 +229,10 @@ pub struct SurfaceCacheUniformsData {
     pub estimation_stride: u32,
     /// 预算换算用的活跃 patch 数（读数对账用：与 ring 水位同源）。
     pub estimation_active: u32,
+    /// 场景增量重估（11.8.7 第 2 项）：x = 开关（1 = 只重估脏盒邻域）；
+    /// y = 收敛门限（`update_count ≥ 它`且不在邻域的 patch 跳过）；z = 脏盒条数
+    /// （≤ [`GI_PATCH_DIRTY_CAPACITY`]，条数取自 `b17`）；w 保留。
+    pub scene_gate: [u32; 4],
 }
 
 /// [`SurfaceCacheUniformsData`] 的 WGSL uniform 布局镜像：静态断言钉偏移。
@@ -226,6 +247,7 @@ struct SurfaceCacheUniformsLayout {
     estimation: [u32; 4],
     estimation_f: [f32; 4],
     estimation_l: [u32; 4],
+    scene_gate: [u32; 4],
 }
 
 const _: () = {
@@ -238,10 +260,11 @@ const _: () = {
     assert!(std::mem::offset_of!(SurfaceCacheUniformsLayout, estimation) == 256);
     assert!(std::mem::offset_of!(SurfaceCacheUniformsLayout, estimation_f) == 272);
     assert!(std::mem::offset_of!(SurfaceCacheUniformsLayout, estimation_l) == 288);
+    assert!(std::mem::offset_of!(SurfaceCacheUniformsLayout, scene_gate) == 304);
     assert!(std::mem::size_of::<SurfaceCacheUniformsLayout>() == GI_UBO_SIZE as usize);
 };
 
-/// [`SurfaceCacheUniformsData`] → 304B uniform 字节。
+/// [`SurfaceCacheUniformsData`] → 320B uniform 字节。
 #[must_use]
 pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_SIZE as usize] {
     let mut out = [0u8; GI_UBO_SIZE as usize];
@@ -289,6 +312,10 @@ pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_
     put_u32(&mut out, 292, d.light_sample_count);
     put_u32(&mut out, 296, d.estimation_stride);
     put_u32(&mut out, 300, d.estimation_active);
+    put_u32(&mut out, 304, d.scene_gate[0]);
+    put_u32(&mut out, 308, d.scene_gate[1]);
+    put_u32(&mut out, 312, d.scene_gate[2]);
+    put_u32(&mut out, 316, d.scene_gate[3]);
     out
 }
 
@@ -335,6 +362,8 @@ fn identity_uniforms() -> SurfaceCacheUniformsData {
         light_sample_count: 0,
         estimation_stride: 1,
         estimation_active: 0,
+        // 默认关：只有增量帧的 `prepare_gi` 打开它（脏盒条数也是那时候才知道）。
+        scene_gate: [0, 0, 0, 0],
     }
 }
 
@@ -426,6 +455,13 @@ pub struct SurfaceCacheTable {
     light_samples: FrameRings,
     /// 自发光三角形表（每帧槽一份，每帧重建，`b12`）。
     emissive_triangles: FrameRings,
+    /// 自发光对象区间表（每帧槽一份，与 `emissive_triangles` 同槽配对，`b16`）：
+    /// 对象槽下标 → (base, valid_count)。全量重建时整体刷新；只场景变档按它原地覆盖。
+    emissive_spans: FrameRings,
+    /// 脏物体包围球（每帧槽一份，`b17`）：emissive_build 的增量帧写下，estimation 读它
+    /// 判定"这条 patch 要不要重估"（11.8.7 第 2 项）。全量帧不写、`scene_gate.x = 0`
+    /// 让 estimation 忽略它。
+    patch_dirty: FrameRings,
     /// bounce 分配请求表（每帧槽一份，`b13`）。
     bounce_requests: FrameRings,
     /// 帧尝试失败/让路时清空；仅成功提交实际 GI 束后发布。
@@ -435,7 +471,36 @@ pub struct SurfaceCacheTable {
     /// 供 BRP `gi_stats.gate` 读。**只读镜像**，判据本体在 `GiFrameLocal`（`Local` 对
     /// BRP 不可见）——放常驻表是因为它已经是 GI 读数的既有出口，不必新开资源。
     gate: GiGateSnapshot,
+    /// 自发光表重建的模式累计（11.8.7 验收读数）：全量帧 vs 增量帧各走了多少次、
+    /// 最近一帧带几个变更槽。放常驻表是为了从既有 `gi_stats` 出口读，不必新开资源。
+    emissive_build: GiEmissiveBuildStat,
     memory: SurfaceCacheMemory,
+}
+
+/// 自发光表重建模式的累计读数（11.8.7）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiEmissiveBuildStat {
+    /// 最近一帧是增量（只重写变更槽）还是全量（整表重扫）。
+    pub incremental: bool,
+    /// 最近一帧的变更槽数（全量帧为 0）。
+    pub changed: u32,
+    /// 累计全量重建帧数。
+    pub full_frames: u64,
+    /// 累计增量重建帧数。
+    pub incremental_frames: u64,
+}
+
+impl GiEmissiveBuildStat {
+    /// 记一帧重建（`changed` 空 = 全量）。
+    pub fn note(&mut self, changed: u32) {
+        self.incremental = changed > 0;
+        self.changed = changed;
+        if changed > 0 {
+            self.incremental_frames += 1;
+        } else {
+            self.full_frames += 1;
+        }
+    }
 }
 
 impl Table for SurfaceCacheTable {
@@ -447,6 +512,17 @@ impl SurfaceCacheTable {
     #[must_use]
     pub fn gate(&self) -> GiGateSnapshot {
         self.gate
+    }
+
+    /// 读自发光表重建模式的累计读数（11.8.7）。
+    #[must_use]
+    pub fn emissive_build_stat(&self) -> GiEmissiveBuildStat {
+        self.emissive_build
+    }
+
+    /// 记一帧自发光表重建的模式（`prepare_gi` 组装重建束时调用；GI 关的帧不记）。
+    pub fn note_emissive_build(&mut self, changed: u32) {
+        self.emissive_build.note(changed);
     }
 
     /// 发布本帧门控快照（`draw_frame` 推完状态机后调用）。
@@ -581,6 +657,21 @@ impl SurfaceCacheTable {
         for buffer in emissive_triangles.iter_mut() {
             buffer.write(0, &vec![0u8; emissive_bytes as usize])?;
         }
+        // 自发光对象区间表（2 槽 × 对象表容量 × 16B = 2 MiB/槽）：与自发光三角形表
+        // 同槽配对，因为两张表的装填顺序（原子加）逐槽独立，区间只在本槽内成立。
+        let span_bytes = u64::from(OBJECT_TABLE_CAPACITY) * GI_EMISSIVE_SPAN_SIZE;
+        let mut emissive_spans =
+            FrameRings::new(device, contract, span_bytes, BufferRole::Storage)?;
+        for buffer in emissive_spans.iter_mut() {
+            buffer.write(0, &vec![0u8; span_bytes as usize])?;
+        }
+        // 脏物体包围球（2 槽 × 12 条 × 16B = 192 B/槽）：只有增量帧写，全量帧不读。
+        let dirty_bytes = u64::from(GI_PATCH_DIRTY_CAPACITY) * GI_PATCH_DIRTY_SIZE;
+        let mut patch_dirty =
+            FrameRings::new(device, contract, dirty_bytes, BufferRole::Storage)?;
+        for buffer in patch_dirty.iter_mut() {
+            buffer.write(0, &vec![0u8; dirty_bytes as usize])?;
+        }
         // bounce 分配请求表（2 槽 × 4096 条 × 48B = 192 KiB/槽）
         let request_bytes = u64::from(GI_BOUNCE_REQUEST_CAPACITY) * GI_BOUNCE_REQUEST_SIZE;
         let mut bounce_requests =
@@ -610,10 +701,13 @@ impl SurfaceCacheTable {
             gi_lights,
             light_samples,
             emissive_triangles,
+            emissive_spans,
+            patch_dirty,
             bounce_requests,
             submitted_gi: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
+            emissive_build: GiEmissiveBuildStat::default(),
             memory: SurfaceCacheMemory {
                 cell_bytes: cell_bytes * 2,
                 patch_bytes,
@@ -678,7 +772,9 @@ impl SurfaceCacheTable {
                 .buffer(12, self.emissive_triangles.raw(frame), 0, vk::WHOLE_SIZE)
                 .buffer(13, self.bounce_requests.raw(frame), 0, vk::WHOLE_SIZE)
                 .buffer(14, self.filtered_irradiance0.buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(15, self.filtered_irradiance1.buffer(), 0, vk::WHOLE_SIZE);
+                .buffer(15, self.filtered_irradiance1.buffer(), 0, vk::WHOLE_SIZE)
+                .buffer(16, self.emissive_spans.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(17, self.patch_dirty.raw(frame), 0, vk::WHOLE_SIZE);
             writer.submit(device)?;
         }
         Ok(())
@@ -759,6 +855,21 @@ impl SurfaceCacheTable {
         self.counters
             .slot_mut(frame)
             .write(0, &[0u8; GI_COUNTERS_SIZE as usize])
+    }
+
+    /// 清计数缓冲，但保留 `counters[14]`（自发光三角形总数，11.8.7）。
+    ///
+    /// 增量帧不重扫整表，`emissive_build` 不会重新累加这个数；必须让它沿用同槽上一次
+    /// 全量帧留下的总数，否则 `estimation.wgsl` 读到 0，自发光采样整段消失（灯还亮着，
+    /// 但不再照亮任何物体——这种"少了一条光"的画面很难一眼看出是计数被清）。
+    pub fn clear_counters_keep_emissive(&mut self, frame: usize) -> Result<()> {
+        let mut current = [0u8; GI_COUNTERS_SIZE as usize];
+        let buffer = self.counters.slot_mut(frame);
+        buffer.read(0, &mut current)?;
+        let mut zeros = [0u8; GI_COUNTERS_SIZE as usize];
+        zeros[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4]
+            .copy_from_slice(&current[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4]);
+        self.counters.slot_mut(frame).write(0, &zeros)
     }
 
     /// 第 `frame` 帧槽计数缓冲（BRP 读数）。
@@ -853,6 +964,21 @@ impl SurfaceCacheTable {
     }
 
     /// 第 `slot` 帧槽的自发光三角形表（诊断读数用）。
+    /// 自发光对象区间表（11.8.7 增量表；与自发光三角形表同槽配对）。
+    #[must_use]
+    pub fn emissive_spans(&self, slot: usize) -> &GpuBuffer {
+        self.emissive_spans.slot(slot)
+    }
+
+    /// 脏物体包围球（11.8.7 第 2 项）：增量帧由 emissive_build 写、estimation 读，
+    /// 也供 BRP `gi_stats` 读出本次判定的输入。
+    #[must_use]
+    pub fn patch_dirty(&self, slot: usize) -> &GpuBuffer {
+        self.patch_dirty.slot(slot)
+    }
+
+    /// 自发光三角形表（可写：全量重建/增量覆盖都写它）。
+    #[must_use]
     pub fn emissive_triangles(&mut self, slot: usize) -> &mut GpuBuffer {
         self.emissive_triangles.slot_mut(slot)
     }
@@ -935,8 +1061,10 @@ mod tests {
         };
         assert_eq!(memory.cell_bytes, 16_777_216);
         assert_eq!(memory.patch_bytes, 22_282_240);
-        assert_eq!(memory.misc_bytes, 4_653_840);
-        assert_eq!(memory.total(), 43_713_296);
+        // 11.8.7：GI UBO 304→320B，两槽共 +32B（`patch_dirty` 表不进 misc 口径，
+        // 与未计入的 `emissive_spans` 同属诊断读数的已知低估）。
+        assert_eq!(memory.misc_bytes, 4_653_872);
+        assert_eq!(memory.total(), 43_713_328);
     }
 
     /// UBO 打包偏移与字段值逐项对账（跨端布局的宿主侧锚点）。

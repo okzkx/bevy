@@ -189,6 +189,40 @@ impl InstanceLedger {
             && self.assembly_pending() == 0
     }
 
+    /// 本帧是否**只有模型矩阵**在变（11.8.7 只场景变档的判据，比 [`Self::is_quiescent`] 松一格）。
+    ///
+    /// 与静止判据的差别只有一处：`transform_updates > 0` 允许出现（那正是"物体在动"），
+    /// 其余五项仍必须全空——新增/删除/换柄/资产事件/组装待办任何一种出现，都可能改变
+    /// 对象表的**内容身份**（槽位或三角形集合），此时自发光表的原地覆盖前提不成立，
+    /// 必须退回全量重建。
+    ///
+    /// 两套奇偶脏集同样不在这里判：`draw_frame` 取走 `ParityDirty` 后由调用方并进信号，
+    /// 其中 `lod` 非空说明实例槽可能换位（LOD 组档位），也不满足原地覆盖前提。
+    #[must_use]
+    pub fn model_only_change(&self) -> bool {
+        let s = &self.stats;
+        self.dirty.is_empty()
+            && self.freed_slots.is_empty()
+            && s.added_rows == 0
+            && s.removed_rows == 0
+            && s.rebound_rows == 0
+            && s.asset_events == 0
+            && self.assembly_pending() == 0
+    }
+
+    /// 把本帧模型脏集映射成对象表槽号（11.8.7 自发光增量表用）。
+    ///
+    /// 未驻留（`instance_slot == None`）或已不在账本的行跳过——它们本来就不会出现在
+    /// 自发光表里。输入是 `ParityDirty::take` 取回的实体列表，实体在集合里唯一、
+    /// 一个实体只有一个槽，所以结果天然去重。
+    #[must_use]
+    pub fn model_dirty_slots(&self, entities: &[Entity]) -> Vec<u32> {
+        entities
+            .iter()
+            .filter_map(|entity| self.rows.get(entity).and_then(|row| row.instance_slot))
+            .collect()
+    }
+
     /// 两套奇偶脏集当前是否都为空（供调用方在 `ParityDirty::take` **之前**取样）。
     #[must_use]
     pub fn parity_dirty_pending(&self) -> bool {
@@ -196,6 +230,13 @@ impl InstanceLedger {
             || !self.model_dirty[1].is_empty()
             || !self.lod_dirty[0].is_empty()
             || !self.lod_dirty[1].is_empty()
+    }
+
+    /// LOD 表脏集（换槽/LOD 档位变化）当前是否非空，供 [`Self::model_only_change`] 的调用方
+    /// 在 `take` 之前并入判据：LOD 换位会改变实例槽，自发光表的原地覆盖前提随之失效。
+    #[must_use]
+    pub fn parity_dirty_pending_lod(&self) -> bool {
+        !self.lod_dirty[0].is_empty() || !self.lod_dirty[1].is_empty()
     }
 
     /// 清一行脏标（flush_uploads 盘点完调用）。

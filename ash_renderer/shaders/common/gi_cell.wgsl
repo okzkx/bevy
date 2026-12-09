@@ -75,6 +75,9 @@ struct GiUniforms {
     estimation_f: vec4f,
     // 9.6.2 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；zw 保留。
     estimation_l: vec4u,
+    // 11.8.7 场景增量重估：x = 开关（1 = 只重估脏盒邻域）；y = 收敛门限；
+    // z = 本帧脏盒条数（读 `patch_dirty[0..z]`，最多 12 条）；w 保留。
+    scene_gate: vec4u,
 }
 
 // ---- 整数与体素算术 ----
