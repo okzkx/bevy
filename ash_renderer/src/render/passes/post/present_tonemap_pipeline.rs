@@ -18,7 +18,7 @@ use crate::render::Context;
 
 /// set 依次为帧 UBO（调试模式旁路用）、G-buffer 采样集（取 HDR）、Bloom 升采样集
 ///（取 Bloom 结果和参数）、自动曝光的适应状态（取全帧曝光倍数）、显示域校色参数
-///（曲线后、写 LDR 前；默认关时 shader 整段旁路）。
+///（曲线后、写 LDR 前；总开关关时 shader 整段旁路）。
 pub(crate) static PRESENT_TONEMAP_PIPELINE: PipelineDesc = PipelineDesc {
     label: "present_tonemap",
     shader: &shader_abi::PRESENT_TONEMAP,

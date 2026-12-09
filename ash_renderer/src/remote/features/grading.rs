@@ -279,6 +279,34 @@ pub(crate) fn auto_wb_get(In(params): In<Option<Value>>, world: &mut World) -> B
     }))
 }
 
+/// `ash_renderer/auto_wb_set`：自动白平衡部分更新（只写传入字段）。
+#[system]
+pub(crate) fn auto_wb_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let p: AutoWbParams = parse_params_or_default(params)?;
+    {
+        let mut s = res_mut::<ColorGradingSettings>(world)?;
+        if let Some(v) = p.enabled {
+            s.auto_wb.enabled = v;
+        }
+        if let Some(v) = p.strength {
+            s.auto_wb.strength = v;
+        }
+        if let Some(v) = p.limit {
+            s.auto_wb.limit = v;
+        }
+        if let Some(v) = p.rate {
+            s.auto_wb.rate = v;
+        }
+        if let Some(v) = p.mood_gate_low_deg {
+            s.auto_wb.mood_gate_low_deg = v;
+        }
+        if let Some(v) = p.mood_gate_high_deg {
+            s.auto_wb.mood_gate_high_deg = v;
+        }
+    }
+    auto_wb_get(In(None), world)
+}
+
 /// `ash_renderer/grading_presets_list`：预设清单（名称/中文名/参数）。
 #[system]
 pub(crate) fn grading_presets_list(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {

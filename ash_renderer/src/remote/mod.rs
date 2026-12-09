@@ -88,8 +88,8 @@ use self::{
         gap::{gap_census, gap_set, gap_stats},
         gi::{gi_census, gi_dump, gi_estimate_probe, gi_set, gi_stats, scgi_low_probe, scgi_stats},
         grading::{
-            auto_wb_get, color_grading_get, color_grading_set, grading_presets_list, tod_grade_get,
-            tod_grade_set,
+            auto_wb_get, auto_wb_set, color_grading_get, color_grading_set, grading_presets_list,
+            tod_grade_get, tod_grade_set,
         },
         ibl::{ibl_census, ibl_set, ibl_stats},
         lod::{lod_census, lod_set_enabled, lod_set_params},
@@ -177,6 +177,7 @@ impl Plugin for AshRemotePlugin {
                 .with_method_main("ash_renderer/tod_grade_get", tod_grade_get)
                 .with_method_main("ash_renderer/tod_grade_set", tod_grade_set)
                 .with_method_main("ash_renderer/auto_wb_get", auto_wb_get)
+                .with_method_main("ash_renderer/auto_wb_set", auto_wb_set)
                 .with_method_main("ash_renderer/grading_presets_list", grading_presets_list)
                 .with_method_main("ash_renderer/color_scope_set", color_scope_set)
                 .with_method_main("ash_renderer/color_scope_get", color_scope_get)

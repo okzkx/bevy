@@ -70,7 +70,7 @@ pub const DEFAULT_KEYFRAMES: [TodKeyframe; 5] = [
 /// 关键帧组（固定 5 条，仰角升序；BRP 可逐条改）。
 #[derive(Debug, Clone, bevy::prelude::Resource)]
 pub struct TodGradeSettings {
-    /// 开关（默认关：手调字段接管，画面与 11.9 前一致）。
+    /// 开关（默认开：按仰角关键帧接管；关时手调字段接管，画面与 11.9 前一致）。
     pub enabled: bool,
     /// 5 条关键帧（顺序固定，仰角升序，区间外按端点夹取）。
     pub keyframes: [TodKeyframe; 5],
@@ -79,7 +79,7 @@ pub struct TodGradeSettings {
 impl Default for TodGradeSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             keyframes: DEFAULT_KEYFRAMES,
         }
     }
@@ -215,10 +215,13 @@ mod tests {
 
     #[test]
     fn disabled_state_is_neutral() {
-        let s = TodGradeSettings::default();
+        let s = TodGradeSettings {
+            enabled: false,
+            ..TodGradeSettings::default()
+        };
         let mut st = TodGradeState::default();
         st.refresh(&s, 45.0);
-        assert!(st.output.is_neutral(), "默认关：输出必须中性");
+        assert!(st.output.is_neutral(), "关时：输出必须中性");
         assert!((st.elevation_deg - 45.0).abs() < 1e-6);
     }
 

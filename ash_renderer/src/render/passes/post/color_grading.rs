@@ -57,10 +57,10 @@ pub(crate) static COLOR_GRADING_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     )],
 );
 
-/// 自动白平衡（11.9.2）：温和、有界、慢速，默认关。
+/// 自动白平衡（11.9.2）：温和、有界、慢速，默认开（2026-12-09 用户要求）。
 #[derive(Debug, Clone)]
 pub struct AutoWhiteBalanceSettings {
-    /// 开关（默认关；开启时也要求 `ColorGradingSettings.enabled`）。
+    /// 开关（默认开；开启时也要求 `ColorGradingSettings.enabled`）。
     pub enabled: bool,
     /// 最大校正比例（0…1）：1 表示完全把 CbCr 均值拉到 0，默认 0.25。
     pub strength: f32,
@@ -77,7 +77,7 @@ pub struct AutoWhiteBalanceSettings {
 impl Default for AutoWhiteBalanceSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             strength: 0.25,
             limit: 0.08,
             rate: 0.8,
@@ -93,7 +93,7 @@ impl Default for AutoWhiteBalanceSettings {
 /// 相当于目标白点 `6500 - temperature_k`），与 Lightroom 的温度滑杆同向。
 #[derive(Debug, Clone, bevy::prelude::Resource)]
 pub struct ColorGradingSettings {
-    /// 总开关（默认关：关时 CPU 把参数置为中性，画面逐位不变）。
+    /// 总开关（默认开；关时 CPU 把参数置为中性，画面逐位不变）。
     pub enabled: bool,
     /// 强度（0…1，默认 1）：`0` 等于关，`1` 全额校色。
     pub strength: f32,
@@ -124,7 +124,7 @@ pub struct ColorGradingSettings {
 impl Default for ColorGradingSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             strength: 1.0,
             temperature_k: 0.0,
             tint: 0.0,
@@ -182,8 +182,12 @@ impl EffectiveGrading {
 #[must_use]
 pub fn resolve_effective(settings: &ColorGradingSettings, tod: &TodGradeState) -> EffectiveGrading {
     if settings.tod.enabled {
+        // 关键帧表存的是「场景光色温」绝对值 K；校色侧的 `temperature_k` 是相对
+        // 6500K 的偏移（正 = 暖）。若直接喂绝对值，27° 会得到 −6025 的偏移，
+        // 画面会整片偏红（2026-12-09 实测发现的真实 bug）。这里换算成偏置：
+        // K 越低 → 偏置越大（越暖）。
         EffectiveGrading {
-            temperature_k: tod.output.temperature_k,
+            temperature_k: REFERENCE_WHITE_KELVIN - tod.output.temperature_k,
             ev: tod.output.ev,
             contrast: tod.output.contrast,
             saturation: tod.output.saturation,
@@ -356,9 +360,9 @@ fn blackbody_linear_srgb(kelvin: f32) -> [f32; 3] {
     let y = if t <= 2222.0 {
         -1.106_381_4 * (x * x * x) - 1.348_110_2 * (x * x) + 2.185_558_3 * x - 0.202_196_8
     } else if t <= 4000.0 {
-        -0.954_947_6 * (x * x * x) - 1.374_185_9 * (x * x) + 2.091_370_2 * x - 0.167_488_7
+        -0.954_947_6 * (x * x * x) - 1.374_185_9 * (x * x) + 2.091_37 * x - 0.167_488_7
     } else {
-        3.081_758 * (x * x * x) - 5.873_386_7 * (x * x) + 3.751_13 * x - 0.370_014_8
+        3.081_758 * (x * x * x) - 5.873_387 * (x * x) + 3.751_13 * x - 0.370_014_8
     };
     let y = y.max(1e-4);
     let big_y = 1.0;
@@ -367,7 +371,7 @@ fn blackbody_linear_srgb(kelvin: f32) -> [f32; 3] {
     // XYZ → linear sRGB（与 shader 的 XYZ_TO_SRGB 同向：行主序乘法）
     [
         3.240_454_2 * big_x - 1.537_138_5 * big_y - 0.498_531_4 * big_z,
-        -0.969_266_0 * big_x + 1.876_010_8 * big_y + 0.041_556_0 * big_z,
+        -0.969_266 * big_x + 1.876_010_8 * big_y + 0.041_556_0 * big_z,
         0.055_643_4 * big_x - 0.204_025_9 * big_y + 1.057_225_2 * big_z,
     ]
 }
@@ -793,12 +797,26 @@ mod tests {
     }
 
     #[test]
-    fn default_off_is_neutral_and_bypassed() {
+    fn defaults_enable_all_three() {
         let s = ColorGradingSettings::default();
+        assert!(s.enabled, "校色默认开");
+        assert!(s.tod.enabled, "TOD 默认开");
+        assert!(s.auto_wb.enabled, "自动白平衡默认开");
+    }
+
+    #[test]
+    fn manual_neutral_is_bypassed() {
+        let s = ColorGradingSettings {
+            tod: TodGradeSettings {
+                enabled: false,
+                ..ColorGradingSettings::default().tod
+            },
+            ..ColorGradingSettings::default()
+        };
         let e = resolve_effective(&s, &TodGradeState::default());
-        assert!(s.is_neutral(&e), "默认参数必须中性");
+        assert!(s.is_neutral(&e), "手动参数全中性");
         let p = build_params(&s, &e, [1.0; 3]);
-        assert_eq!(p.active, 0.0, "默认关：shader 必须整段旁路");
+        assert_eq!(p.active, 0.0, "总开关关：shader 必须整段旁路");
         assert_eq!(grade_display([0.1, 0.5, 0.9], &p), [0.1, 0.5, 0.9]);
     }
 
@@ -806,6 +824,10 @@ mod tests {
     fn enabled_neutral_still_bypassed_bitwise() {
         let s = ColorGradingSettings {
             enabled: true,
+            tod: TodGradeSettings {
+                enabled: false,
+                ..ColorGradingSettings::default().tod
+            },
             ..ColorGradingSettings::default()
         };
         let e = resolve_effective(&s, &TodGradeState::default());
@@ -1002,7 +1024,11 @@ mod tests {
         tod.output.temperature_k = 700.0;
         tod.output.ev = 0.25;
         let e = resolve_effective(&s, &tod);
-        assert_eq!(e.temperature_k, 700.0, "TOD 开：取关键帧");
+        assert_eq!(
+            e.temperature_k,
+            REFERENCE_WHITE_KELVIN - 700.0,
+            "TOD 开：关键帧绝对色温换算为校色偏置"
+        );
         assert_eq!(e.ev, 0.25);
         s.tod.enabled = false;
         let e = resolve_effective(&s, &tod);

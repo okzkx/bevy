@@ -27,7 +27,7 @@ impl GradingSection<'_> {
         } = self;
         ui.heading("显示域校色");
         ui.weak(
-            "曲线之后、写 LDR 之前：白平衡 → 对比 → 饱和 → LGG。默认关；关时画面与基线逐位一致。",
+            "曲线之后、写 LDR 之前：白平衡 → 对比 → 饱和 → LGG。默认开；总开关关时画面与基线逐位一致。",
         );
         ui.checkbox(&mut settings.enabled, "开启校色（显示域）");
         ui.add(
@@ -172,7 +172,7 @@ impl GradingSection<'_> {
             &mut settings.auto_wb.enabled,
             "自动白平衡（读颜色校验 CbCr）",
         );
-        ui.weak("需要「颜色校验采样」打开；只校色度、不校亮度，默认关。");
+        ui.weak("需要 9.9 颜色校验采样；开启本项时会自动带开采样。只校色度、不校亮度。");
         egui::Grid::new("auto_wb_grid")
             .num_columns(2)
             .show(ui, |ui| {

@@ -11,7 +11,7 @@ use bevy::prelude::*;
 
 use crate::render::{
     estimate_cbcr, mood_gate, smooth_gain, target_wb_gain, AutoWbState, ColorGradingSettings,
-    ColorScopeReader, TodGradeState,
+    ColorScopeReader, ColorScopeSettings, TodGradeState,
 };
 use crate::scene::SunOrbit;
 use ash_macros::system;
@@ -42,6 +42,7 @@ pub(in crate::driver) fn update_tod_grade(
 pub(in crate::driver) fn update_auto_wb(
     mut auto_wb: ResMut<AutoWbState>,
     settings: Res<ColorGradingSettings>,
+    mut scope: ResMut<ColorScopeSettings>,
     reader: Res<ColorScopeReader>,
     tod: Res<TodGradeState>,
     time: Res<Time>,
@@ -49,6 +50,11 @@ pub(in crate::driver) fn update_auto_wb(
     if !(settings.enabled && settings.auto_wb.enabled) {
         auto_wb.reset();
         return;
+    }
+    // 自动白平衡的数据源是 9.9 颜色校验的 C 域 bins；采样关着时 bins 永远为空。
+    // 用户只开「自动白平衡」时不要求他再去找 9.9 的采样开关，这里单方向带开。
+    if !scope.enabled {
+        scope.enabled = true;
     }
     let Some(snapshot) = reader.snapshot() else {
         return;
