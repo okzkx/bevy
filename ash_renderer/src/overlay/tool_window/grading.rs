@@ -63,35 +63,52 @@ impl GradingSection<'_> {
             p.apply(settings);
         }
 
-        ui.add(
-            egui::Slider::new(&mut settings.temperature_k, -2000.0..=2000.0)
-                .text("色温偏移 K")
-                .fixed_decimals(0),
-        );
+        // 手调四项与 TOD 抢方向盘：TOD 开启时由关键帧接管；用户一旦拖动，
+        // 自动关闭 TOD，让手调立即生效（否则会出现“拖了没反应”的困惑）。
+        let mut manual_touched = false;
+        manual_touched |= ui
+            .add(
+                egui::Slider::new(&mut settings.temperature_k, -2000.0..=2000.0)
+                    .text("色温偏移 K")
+                    .fixed_decimals(0),
+            )
+            .changed();
         ui.add(
             egui::Slider::new(&mut settings.tint, -1.0..=1.0)
                 .text("绿-品红")
                 .fixed_decimals(2),
         );
-        ui.add(
-            egui::Slider::new(&mut settings.contrast, 0.5..=2.0)
-                .text("对比")
-                .fixed_decimals(2),
-        );
+        manual_touched |= ui
+            .add(
+                egui::Slider::new(&mut settings.contrast, 0.5..=2.0)
+                    .text("对比")
+                    .fixed_decimals(2),
+            )
+            .changed();
         ui.add(
             egui::Slider::new(&mut settings.contrast_pivot, 0.2..=0.8)
                 .text("支点")
                 .fixed_decimals(2),
         );
-        ui.add(
-            egui::Slider::new(&mut settings.saturation, 0.0..=2.0)
-                .text("饱和")
-                .fixed_decimals(2),
-        );
-        ui.add(
-            egui::Slider::new(&mut settings.ev_offset, -4.0..=4.0)
-                .text("曝光偏移 EV（线性域 2^EV）")
-                .fixed_decimals(2),
+        manual_touched |= ui
+            .add(
+                egui::Slider::new(&mut settings.saturation, 0.0..=2.0)
+                    .text("饱和")
+                    .fixed_decimals(2),
+            )
+            .changed();
+        manual_touched |= ui
+            .add(
+                egui::Slider::new(&mut settings.ev_offset, -4.0..=4.0)
+                    .text("曝光偏移 EV（线性域 2^EV）")
+                    .fixed_decimals(2),
+            )
+            .changed();
+        if manual_touched {
+            settings.take_manual_control();
+        }
+        ui.weak(
+            "TOD 开启时接管色温 / EV / 对比 / 饱和；拖动这四项会自动关闭 TOD，让手调立即生效。",
         );
 
         egui::CollapsingHeader::new("Lift / Gamma / Gain")
@@ -164,7 +181,7 @@ impl GradingSection<'_> {
                 }
             });
         if settings.tod.enabled {
-            ui.weak("TOD 生效时忽略上方手调色温/对比/饱和；EV 也以关键帧为准。");
+            ui.weak("TOD 生效时由关键帧接管色温 / EV / 对比 / 饱和（上方手调项不再参与）。");
         }
 
         ui.separator();

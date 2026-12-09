@@ -142,6 +142,17 @@ impl Default for ColorGradingSettings {
 }
 
 impl ColorGradingSettings {
+    /// 面板手调接管：用户拖动色温/对比/饱和/EV 任一项时关闭 TOD，
+    /// 让手调立即生效；返回是否真的从 TOD 切回手调。
+    pub fn take_manual_control(&mut self) -> bool {
+        if self.tod.enabled {
+            self.tod.enabled = false;
+            true
+        } else {
+            false
+        }
+    }
+
     /// 校色参数是否全中性（含 EV）：中性时 shader 整段旁路。
     #[must_use]
     pub fn is_neutral(&self, effective: &EffectiveGrading) -> bool {
@@ -149,8 +160,8 @@ impl ColorGradingSettings {
             || (effective.ev_abs() < 1e-6
                 && effective.temperature_k.abs() < 1e-3
                 && self.tint.abs() < 1e-6
-                && (self.contrast - 1.0).abs() < 1e-6
-                && (self.saturation - 1.0).abs() < 1e-6
+                && (effective.contrast - 1.0).abs() < 1e-6
+                && (effective.saturation - 1.0).abs() < 1e-6
                 && self.lift == [0.0; 3]
                 && self.gamma == [1.0; 3]
                 && self.gain == [1.0; 3])
@@ -303,9 +314,9 @@ pub fn build_params(
     ColorGradingParamsData {
         active,
         strength: settings.strength.clamp(0.0, 1.0),
-        contrast: settings.contrast,
+        contrast: effective.contrast,
         pivot: settings.contrast_pivot,
-        saturation: settings.saturation,
+        saturation: effective.saturation,
         ev_log2: effective.ev,
         lgg_active: if lgg_active { 1.0 } else { 0.0 },
         pad: 0.0,
@@ -1034,5 +1045,42 @@ mod tests {
         let e = resolve_effective(&s, &tod);
         assert_eq!(e.temperature_k, -100.0, "TOD 关：取手调");
         assert_eq!(e.ev, -0.2);
+    }
+    #[test]
+    fn tod_drives_all_four_axes_through_build_params() {
+        let mut s = ColorGradingSettings {
+            contrast: 0.8,
+            saturation: 1.6,
+            temperature_k: 900.0,
+            ev_offset: 0.6,
+            ..ColorGradingSettings::default()
+        };
+        s.tod.enabled = true;
+        let mut tod = TodGradeState::default();
+        tod.output.temperature_k = REFERENCE_WHITE_KELVIN;
+        tod.output.ev = 0.12;
+        tod.output.contrast = 1.25;
+        tod.output.saturation = 0.72;
+        let e = resolve_effective(&s, &tod);
+        let p = build_params(&s, &e, [1.0; 3]);
+        assert_eq!(p.contrast, 1.25, "TOD 对比必须接管 UBO");
+        assert_eq!(p.saturation, 0.72, "TOD 饱和必须接管 UBO");
+        assert_eq!(p.ev_log2, 0.12);
+        assert!((p.wb_gain[0] - 1.0).abs() < 1e-4, "6500K 换算偏置为 0");
+        assert!(!s.is_neutral(&e), "TOD 的对比/饱和非中性时必须判非中性");
+    }
+    #[test]
+    fn manual_touch_takes_control_from_tod() {
+        let mut s = ColorGradingSettings {
+            tod: TodGradeSettings {
+                enabled: false,
+                ..TodGradeSettings::default()
+            },
+            ..ColorGradingSettings::default()
+        };
+        assert!(!s.take_manual_control(), "TOD 本来就关时无切换");
+        s.tod.enabled = true;
+        assert!(s.take_manual_control());
+        assert!(!s.tod.enabled, "手调一旦介入，TOD 必须退出");
     }
 }
