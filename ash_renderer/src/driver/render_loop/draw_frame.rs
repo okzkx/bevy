@@ -29,8 +29,10 @@ use ash_macros::system;
 use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
-        ClusterFrameDraw, HizFrameDraw, IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw,
-        RenderFeatures, RenderMode, SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
+        gi_gate_config, step_gi_gate, ClusterFrameDraw, GiEnvKey, GiSettingsKey, GiStaticSignals,
+        HizFrameDraw,
+        IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures, RenderMode,
+        SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
     },
     scene::InstanceLedger,
 };
@@ -40,6 +42,7 @@ use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
     exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, prepare_ssao,
+    EmissiveIncrement,
     shadow_frame_draw, smaa_draws, transparent_draw,
 };
 use crate::driver::{
@@ -138,7 +141,17 @@ pub(crate) fn draw_frame(
     watch.assemble_done();
     scene.verify.verify_assembly(&scene.ledger, sources);
     // 奇偶脏集先于视图取走，此后 assembly 视图对账本共享借用
+    // —— 静态门控要在取走**之前**取样：取走本身会把两套集合清空，之后再问
+    // "本帧有没有模型环待写"就永远得到"没有"（判定线①会误判成静止）。
+    let ledger_quiescent = scene.ledger.is_quiescent();
+    let parity_pending = scene.ledger.parity_dirty_pending();
+    // 11.8.7 只场景变档：本帧是否"只有模型矩阵在动"（其余五项全空）。判据必须在
+    // `take` 之前取：`take` 会清两套奇偶集，之后 LOD 待写就再也看不出来了。
+    let model_only = scene.ledger.model_only_change();
+    let lod_pending = scene.ledger.parity_dirty_pending_lod();
     let dirty = ParityDirty::take(&mut scene.ledger, slot);
+    // 模型脏实体 → 对象表槽（自发光表增量重建的输入；空 = 全量重建）。
+    let emissive_changed_slots = scene.ledger.model_dirty_slots(&dirty.model);
     let ledger: &InstanceLedger = &scene.ledger;
     let assembly = ledger.assembly_view();
     let pending_rows = ledger.len() - assembly.slots.len();
@@ -178,6 +191,36 @@ pub(crate) fn draw_frame(
     // —— 表面缓存：Volume 跟随 → 写 GI UBO / 清计数 → 组装 ④.5 段束。
     // GI 关/无相机返回 None（整段跳过，帧路径与无 GI 时逐位一致）。视图画在 LDR 目标上，
     // 句柄取自后链资源（同一次 swapchain 尺寸）。
+    //
+    // —— 静态收敛门控（11.8）：先推状态机拿快照，再把快照交给 `prepare_gi` 决定录不录。
+    // 相机静止按 `view_proj` 逐位比（不做容差：帧内矩阵只要有一个 bit 变了就不是静止）；
+    // 环境项指纹取本帧 `FrameLight` 的三组量 + IBL 是否需要重烘；场景侧取账本静止布尔。
+    // 历史可用 = SCGI 全分辨率辐照度图真的被上一次全量帧写过（resize/重建后为假，立即解冻）。
+    let gate_config = *gi_local.gate_config.get_or_insert_with(gi_gate_config);
+    let gate_signals = GiStaticSignals {
+        scene_clean: ledger_quiescent && !parity_pending,
+        light_writes_total: cluster.clusters.light_dirty_writes_total(),
+        env_key: GiEnvKey::new(light.dir_to_light, light.light_color, light.ambient_color),
+        env_bake: !ibl_plan.is_empty(),
+        // 设置指纹（11.8.5）：本帧 `GiSettings` 逐字段位模式。面板直改与 BRP `gi_set`
+        // 两条路径都会落到同一个资源上，比对指纹即可覆盖，无需在写方法里埋计数器。
+        settings_key: GiSettingsKey::new(&gi.settings),
+    };
+    let camera_static = view.view_proj == gi_local.prev_view_proj && gi_local.was_enabled;
+    // 先取值再借 `gate`：`step_gi_gate` 要可变借 `gi_local.gate`，同时再读同结构的
+    // 其它字段会被借用检查拒绝（这两个值在调用前后都不变）。
+    let history_ready = gi_local.was_enabled && gi.scgi.initialized();
+    let frame_index = gi_local.frame_index;
+    let gate = step_gi_gate(
+        &mut gi_local.gate,
+        gate_config,
+        gate_signals,
+        camera_static,
+        history_ready,
+        gi.settings.view > 0 || gi.settings.voxel_wire,
+        frame_index,
+    );
+    gi.tables.publish_gate(gate);
     let gbuffer_sampled_set = post.gbuffer.targets.sampled_set(slot);
     let ldr_target = (
         post.smaa.ldr_view(slot),
@@ -249,6 +292,7 @@ pub(crate) fn draw_frame(
     let gi_draw = prepare_gi(
         gi,
         gi_local,
+        &gate,
         slot,
         extent,
         &view,
@@ -262,13 +306,21 @@ pub(crate) fn draw_frame(
         gi_ray_set,
         indirect_count,
         &cluster.clusters,
+        EmissiveIncrement {
+            slots: &emissive_changed_slots,
+            model_only,
+            lod_pending,
+        },
     )?;
     // 消费开关以本帧实际的全分辨率生产者为准：GI / estimation / 求交器停机或无实例时
     // 不录上采样，合成必须回 IBL，不能读取上一帧或 resize 后尚未写过的目标。
+    // 唯一的例外是静态收敛冻结帧：本帧没录，但上一全量帧写下的辐照度图仍然有效
+    // （单缓冲持久图、布局恒 GENERAL），合成必须继续读它——否则冻结帧会闪回 IBL 基线。
     // UBO 写入仍在本槽 fence 之后、提交之前；prepare_gi 只组装命令，不在 CPU 上读它。
     let scgi_this_frame = scgi_consumer_enabled(
         gi.settings.scgi,
         gi_draw.as_ref().is_some_and(|draw| draw.upsample.is_some()),
+        gate.frozen && gi.settings.enabled && gate.history_ready,
     );
     gpu.frame_uniform_table.write_frame_ubo(
         slot,
@@ -753,6 +805,11 @@ pub(crate) fn draw_frame(
         frame_trace.mark(SegmentId::Scgi, TraceState::Recorded);
     } else if view.camera.is_none() {
         frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "无相机");
+    } else if gate.frozen {
+        // 11.8 静态收敛冻结：本帧整条 GI 链**有意**不录，合成继续消费上一全量帧的
+        // 全分辨率辐照度。这是一条健康的常规路径，不能落到下面的 `Unknown`——
+        // 面板上的"?"会让人误以为门控出了故障。
+        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "静态收敛冻结");
     } else {
         frame_trace.mark_reason(SegmentId::Scgi, TraceState::Unknown, "GI 内部门控未明");
     }
@@ -910,8 +967,16 @@ pub(crate) fn draw_frame(
 }
 
 /// 用户开关只表达请求；只有本帧真的写全分辨率辐照度，合成才能消费这张图。
-fn scgi_consumer_enabled(requested: bool, has_upsample: bool) -> bool {
-    requested && has_upsample
+///
+/// `frozen_with_valid_history` 是 11.8 静态收敛冻结帧的例外：本帧没录上采样，但上一
+/// 全量帧写下的辐照度图仍在（单缓冲持久图、布局恒 GENERAL、`mark_written` 早已置位），
+/// 合成继续读它才不会闪回 IBL 基线。`requested` 仍是硬闸：GI 关时这一位不能放行。
+fn scgi_consumer_enabled(
+    requested: bool,
+    has_upsample: bool,
+    frozen_with_valid_history: bool,
+) -> bool {
+    requested && (has_upsample || frozen_with_valid_history)
 }
 
 #[cfg(test)]
@@ -951,9 +1016,33 @@ mod tests {
 
     #[test]
     fn scgi_consumer_requires_current_frame_upsample() {
-        assert!(!scgi_consumer_enabled(false, false));
-        assert!(!scgi_consumer_enabled(false, true));
-        assert!(!scgi_consumer_enabled(true, false));
-        assert!(scgi_consumer_enabled(true, true));
+        // 无冻结（11.8 之前的全部帧）：只有本帧真录了上采样才消费。
+        assert!(!scgi_consumer_enabled(false, false, false));
+        assert!(!scgi_consumer_enabled(false, true, false));
+        assert!(!scgi_consumer_enabled(true, false, false));
+        assert!(scgi_consumer_enabled(true, true, false));
+        // 冻结且有有效历史：本帧没录也继续消费上一全量帧的辐照度图。
+        assert!(scgi_consumer_enabled(true, false, true));
+        assert!(scgi_consumer_enabled(true, true, true));
+        // `requested` 是硬闸：GI 关时冻结位不能放行（否则会读死图/未写过图）。
+        assert!(!scgi_consumer_enabled(false, false, true));
+    }
+
+    #[test]
+    fn frozen_frames_are_traced_as_auto_skipped_not_unknown() {
+        // 冻结帧整链不录 ⇒ `trace_gi` 为假，会落到 SCGI 的 trace 分支。若没有专门的
+        // `gate.frozen` 分支，面板会把这条健康的常规路径显示成 "?"/"未知"，看起来像
+        // 门控故障。这里锁住三件事：冻结分支存在、在 `Unknown` 兜底之前、且带原因文本。
+        let source = include_str!("draw_frame.rs");
+        let frozen_at = source
+            .find("} else if gate.frozen {")
+            .expect("冻结帧需要专门的 trace 分支");
+        let unknown_at = source
+            .find("TraceState::Unknown, \"GI 内部门控未明\"")
+            .expect("Unknown 兜底分支应保留");
+        assert!(frozen_at < unknown_at, "冻结分支必须在 Unknown 兜底之前");
+        let branch = &source[frozen_at..unknown_at];
+        assert!(branch.contains("TraceState::AutoSkipped"));
+        assert!(branch.contains("静态收敛冻结"));
     }
 }

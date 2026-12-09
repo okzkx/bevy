@@ -19,7 +19,7 @@ pub(in crate::driver) use self::culling::{
     create_frustum_cull_draw, create_occlusion_draw, FrustumCullInput, OcclusionGate,
     OcclusionInput,
 };
-pub(in crate::driver) use self::gi::{prepare_gi, GiFrameLocal, GiInput};
+pub(in crate::driver) use self::gi::{prepare_gi, EmissiveIncrement, GiFrameLocal, GiInput};
 pub(in crate::driver) use self::indirect::{create_indirect_draw, IndirectInput};
 pub(in crate::driver) use self::lod::{create_lod_draw, LodInput};
 pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput};

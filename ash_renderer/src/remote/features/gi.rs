@@ -8,7 +8,8 @@ use crate::remote::common::{
 };
 use crate::render::{
     gi_cell_bucket, gi_cell_cascade, gi_cell_storage, gi_direction_bucket, gi_storage_to_volume,
-    gi_volume_world_center, gi_voxel_size, Context, FramePool, GiQuality, GiSetLayout, GiSettings,
+    gi_volume_world_center, gi_voxel_size, Context, FramePool, GiGateTier, GiQuality, GiSetLayout,
+    GiSettings,
     GpuTimer, SurfaceCacheConfig, SurfaceCacheTable, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED,
     COUNTER_EMISSIVE_TRIANGLES, COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES,
     COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS,
@@ -374,7 +375,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         .get_resource::<GiSettings>()
         .map_or_else(GiSettings::default, |s| *s);
     let slot = res::<FramePool>(world)?.current_index();
-    let (ring, counters, memory, config) = {
+    let (ring, counters, memory, config, gate, emissive_build) = {
         let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ring = words(&read_buffer(
             tables.ring(),
@@ -386,7 +387,14 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             GI_COUNTER_WORDS * 4,
             "GI 计数缓冲读失败",
         )?);
-        (ring, counters, tables.memory(), tables.config())
+        (
+            ring,
+            counters,
+            tables.memory(),
+            tables.config(),
+            tables.gate(),
+            tables.emissive_build_stat(),
+        )
     };
     let flip = ring[RING_FLIP] as usize;
     let ring_start = ring[RING_CONFIGS + flip * 4];
@@ -422,12 +430,15 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
         (light_count, sample_total, valid)
     };
     // 预算与收敛读数：有效样本档/稀释步长从 UBO 读，收敛占比与平均方差抽 64 条 patch
-    let (samples_effective, stride, budget_active, converged_ratio, variance_mean) = {
+    let (samples_effective, stride, budget_active, converged_ratio, variance_mean, patch_gate) = {
         let mut tables = res_mut::<SurfaceCacheTable>(world)?;
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let samples_effective = u32_at(&ubo, 256)?;
         let stride = u32_at(&ubo, 296)?;
         let budget_active = u32_at(&ubo, 300)?;
+        // 11.8.7 第 2 项：本帧 estimation 是否只重估脏盒邻域（x）+ 脏盒条数（z）。
+        let gate_on = u32_at(&ubo, 304)? != 0;
+        let dirty_boxes = u32_at(&ubo, 312)?;
         let update_max = u32_at(&ubo, 252)?;
         let mut converged = 0u32;
         let mut variance_sum = 0.0f64;
@@ -468,6 +479,7 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             budget_active,
             converged_ratio,
             variance_mean,
+            (gate_on, dirty_boxes),
         )
     };
     let cell_count = config.cell_count().max(1);
@@ -510,6 +522,9 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             "variance_mean": variance_mean,
             "patches": counters[COUNTER_EST_PATCHES],
             "samples": counters[COUNTER_EST_SAMPLES],
+            // 11.8.7 场景增量重估：本帧是否只估脏盒邻域、脏盒条数（0 条 = 退全量口径）
+            "patch_incremental": patch_gate.0,
+            "dirty_boxes": patch_gate.1,
         },
         // 自发光三角形条数（超过容量 = 已截断，读数是超限值）
         "emissive_triangles": counters[COUNTER_EMISSIVE_TRIANGLES],
@@ -543,6 +558,43 @@ pub(crate) fn gi_stats(In(_params): In<Option<Value>>, world: &mut World) -> Brp
             "total_bytes": memory.total(),
         },
         "gi_ms": gi_ms,
+        // 静态收敛门控只读镜像（11.8）：有没有真的在跳、跳了多少帧、是哪一路信号没成立。
+        // 判定线⑧的对账口——`enabled=false`（GI 总开关关）与 `frozen=true`（本段门控跳过）
+        // 是两件事，不能混为一谈。
+        "gate": {
+            "frozen": gate.frozen,
+            // 本帧录了哪一段（11.8.6）：full / screen_only / frozen。
+            // 判定线⑨的读数口——"只跑了屏幕链"必须能从这里看出来。
+            "tier": match gate.tier {
+                GiGateTier::Full => "full",
+                GiGateTier::ScreenOnly => "screen_only",
+                GiGateTier::Frozen => "frozen",
+            },
+            "world_settled": gate.world_settled,
+            "converged": gate.converged,
+            "camera_static": gate.camera_static,
+            "env_static": gate.env_static,
+            "light_static": gate.light_static,
+            "scene_clean": gate.scene_clean,
+            "settings_static": gate.settings_static,
+            "history_ready": gate.history_ready,
+            "debug_view": gate.debug_view,
+            "env_bake": gate.env_bake,
+            "static_frames": gate.static_frames,
+            "static_frames_to_freeze": crate::render::STATIC_FRAMES_TO_FREEZE,
+            "frames_since_full": gate.frames_since_full,
+            "last_full_frame": gate.last_full_frame,
+            "skipped_total": gate.skipped_total,
+            "refresh_interval": gate.refresh_interval,
+        },
+        // 自发光表重建模式（11.8.7）：只场景变档下增量帧应当占多数，
+        // 全量帧只在"内容身份变了"或"变更槽超容量"时出现。
+        "emissive_build": {
+            "incremental": emissive_build.incremental,
+            "changed": emissive_build.changed,
+            "full_frames": emissive_build.full_frames,
+            "incremental_frames": emissive_build.incremental_frames,
+        },
     }))
 }
 /// `gi_dump` 参数：`path` 必填；`slot` 可选（帧槽 0/1）。

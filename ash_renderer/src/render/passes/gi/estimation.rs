@@ -106,8 +106,11 @@ pub fn pack_light_sampling_push(
     push
 }
 
-/// 自发光重建的 push 字节：对象表容量。
-pub const GI_EMISSIVE_BUILD_PUSH_SIZE: u32 = 4;
+/// 自发光重建的 push 字节：对象表容量 / 变更对象数 / 变更对象槽（12 个）。
+pub const GI_EMISSIVE_BUILD_PUSH_SIZE: u32 = 56;
+
+/// 增量重建一次最多带几个变更对象槽；超过就退全量（push 常量容量所限）。
+pub const GI_EMISSIVE_CHANGED_CAPACITY: usize = 12;
 
 /// 自发光三角形表重建的录制输入（`prepare_gi` 组装，先于清单与 estimation 录）。
 #[derive(Clone, Copy)]
@@ -146,14 +149,29 @@ impl GiEmissiveBuildDraw {
     }
 }
 
-/// 自发光重建 push：对象表容量。
+/// 自发光重建 push：对象表容量 / 变更对象数 / 变更对象槽。
+///
+/// `changed` 为空表示全量重建（`changed_count = 0`），与 9.6.2 行为一致；非空表示只重写
+/// 这些对象槽的区间（11.8.7 增量表）。列表先按容量截断，调用方负责保证不超过
+/// [`GI_EMISSIVE_CHANGED_CAPACITY`]，超出时自己退全量。
 #[must_use]
 pub fn pack_emissive_build_push(
     object_capacity: u32,
+    changed: &[u32],
 ) -> [u8; GI_EMISSIVE_BUILD_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_EMISSIVE_BUILD_PUSH_SIZE as usize];
-    put_u32s(&mut push, 0, &[object_capacity]);
+    let slot_count = changed.len().min(GI_EMISSIVE_CHANGED_CAPACITY);
+    put_u32s(&mut push, 0, &[object_capacity, slot_count as u32]);
+    if slot_count > 0 {
+        put_u32s(&mut push, 8, &changed[..slot_count]);
+    }
     push
+}
+
+/// 增量重建的组数 = ceil(变更对象数 / 64)，至少 1 组（`changed` 非空时）。
+#[must_use]
+pub fn emissive_build_groups_for(changed_count: usize) -> u32 {
+    (changed_count.div_ceil(64)).max(1) as u32
 }
 
 /// bounce 分配的录制输入（`prepare_gi` 组装，录在 estimation 之后）。
@@ -261,6 +279,17 @@ mod tests {
         assert_eq!(light_sampling_groups(128), 2);
         assert_eq!(light_sampling_groups(1), 1);
         assert_eq!(emissive_build_groups(131_072), 2048);
+        let full = pack_emissive_build_push(131_072, &[]);
+        assert_eq!(full.len(), 56);
+        assert_eq!(u32::from_le_bytes([full[0], full[1], full[2], full[3]]), 131_072);
+        assert_eq!(u32::from_le_bytes([full[4], full[5], full[6], full[7]]), 0);
+        let inc = pack_emissive_build_push(131_072, &[7, 9]);
+        assert_eq!(u32::from_le_bytes([inc[4], inc[5], inc[6], inc[7]]), 2);
+        assert_eq!(u32::from_le_bytes([inc[8], inc[9], inc[10], inc[11]]), 7);
+        assert_eq!(u32::from_le_bytes([inc[12], inc[13], inc[14], inc[15]]), 9);
+        assert_eq!(emissive_build_groups_for(0), 1);
+        assert_eq!(emissive_build_groups_for(64), 1);
+        assert_eq!(emissive_build_groups_for(65), 2);
         assert_eq!(bounce_alloc_groups(4096), 64);
     }
 

@@ -49,6 +49,9 @@ enable wgpu_binding_array;
 @group(1) @binding(11) var<storage, read> light_samples: array<LightSample>;
 @group(1) @binding(12) var<storage, read> emissive_triangles: array<EmissiveTriangle>;
 @group(1) @binding(13) var<storage, read_write> bounce_requests: array<BounceRequest>;
+// 11.8.7 第 2 项：脏物体包围球（xyz = 世界中心，w = 半径 + 补边），由 emissive_build 的
+// 增量帧写下。条数由 `gi.scene_gate.z` 给出；`scene_gate.x == 0` 时整张表不读。
+@group(1) @binding(17) var<storage, read> patch_dirty: array<vec4f>;
 @group(2) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(2) @binding(2) var<storage, read> materials: array<MaterialRecord>;
 @group(3) @binding(0) var scene_tlas: acceleration_structure;
@@ -322,6 +325,22 @@ fn filter_temporally_variance_guided(
     return gi_rgbl1_lerp(new_estimate, old_estimate, update_weight);
 }
 
+/// 该 patch 是否落在某个"本帧几何变了的物体"邻域内（11.8.7 第 2 项）。
+///
+/// 判定用包围球而不是包围盒：邻域只是"该重估"的**充分**条件，宽一点只会多估几个
+/// patch，窄一点却会留下旧阴影（判定线⑩）。球半径在写侧已经含 `2 体素 + 0.5 m` 补边。
+fn is_near_dirty_box(p: vec3f) -> bool {
+    // 上限与宿主 `GI_PATCH_DIRTY_CAPACITY` 同值（12）；写侧不会超过它。
+    let count = min(gi.scene_gate.z, 12u);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let sphere = patch_dirty[i];
+        if (distance(p, sphere.xyz) <= sphere.w) {
+            return true;
+        }
+    }
+    return false;
+}
+
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let patch_idx = gid.x;
@@ -357,9 +376,26 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let normal = normal_raw / len_normal;
-    let stats = patch_statistics[patch_idx];
+    var stats = patch_statistics[patch_idx];
     let rank = stats.state & 0xFFu;
-    let old_count = stats.update_count;
+    var old_count = stats.update_count;
+    // 11.8.7 第 2 项（只场景变档）：本帧只有"脏物体邻域"的 patch 需要重估，已经收敛且
+    // 离所有脏球都远的 patch 直接沿用上一帧的辐照度（历史传递在上面已经做过）。
+    //
+    // 三条边界：
+    // ① 只门 rank 0（屏幕可见）：rank 1 是 bounce patch，它的心跳靠"被多跳射线打到"刷，
+    //    跳过它会让它在 EVICT_AGE 后按年龄回收，能量从 0 重爬（9.10 P1-B3 的坑）。
+    // ② 邻域内的 patch 视为**新 patch**（`old_count = 0`）：`update_count` 不动的话
+    //    时域混合按指数 0.995 慢吞吞替换，几何变了要几秒才看出新阴影。
+    // ③ 门限取 `scene_gate.y`（= `frame.w` updateMax），与 `converged_ratio` 同源。
+    if (gi.scene_gate.x != 0u && rank == 0u) {
+        if (is_near_dirty_box(position)) {
+            old_count = 0u;
+            stats.update_count = 0u;
+        } else if (stats.update_count >= gi.scene_gate.y) {
+            return;
+        }
+    }
 
     // 预热：新 patch（从没估计过、且不是 bounce 出来的）一次吃 samples × warmup 条样本，
     // 让首帧就有可用的低方差估计；否则逐帧 samples 条。样本偏移两态不同（Unity 同款），
