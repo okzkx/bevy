@@ -6,7 +6,8 @@ use bevy::{
 
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
-    render::{pack_object_record, MeshPool, TextureRole, MAX_LOD_LEVELS, OBJECT_RECORD_SIZE},
+    driver::assets::TextureRole,
+    render::{pack_object_record, MeshPool, MAX_LOD_LEVELS, OBJECT_RECORD_SIZE},
     scene::{anchor_level, AssetInvalidations, AssetReadiness, InstanceRow},
 };
 

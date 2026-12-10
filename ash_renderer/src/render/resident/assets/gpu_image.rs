@@ -1,5 +1,5 @@
 //! 贴图资源：按 [`ImageSpec`] 建 VkImage/view，按资产身份驻留缓存。格式核对在
-//! [`super::image_spec`]，采样器键在 [`crate::render::resident::sampler`]。
+//! [`crate::render::core::asset::image_spec`]，采样器键在 [`crate::render::core::device::sampler`]。
 //!
 //! 三条约束（详见 `.agents/docs/开发步骤/3-静态取数链路/3.3-贴图与bindless描述符/
 //! 显存机制：Buffer与Image之别、swizzle不透明与访问路径特化.md` §0）：
@@ -19,7 +19,7 @@ use bevy::asset::AssetId;
 use bevy::image::Image as BevyImage;
 use bevy::log::info;
 
-use super::image_spec::ImageSpec;
+use crate::render::core::asset::image_spec::ImageSpec;
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::MemoryContract;
 use crate::render::core::device::transfer::{is_block_compressed, Ticket, Uploader};
@@ -44,7 +44,7 @@ impl GpuImage {
     /// offset 0 绑定 → 建 view。任一步失败回收已建对象。
     ///
     /// 采样器不在这里建：同参数的贴图共享一个采样器槽，若采样器随某张图生灭，先卸载的
-    /// 那张会让共享方悬空；所以采样器归 [`BindlessTextureTable`] 按 [`SamplerKey`](crate::render::resident::sampler::SamplerKey) 持有。
+    /// 那张会让共享方悬空；所以采样器归 [`BindlessTextureTable`] 按 [`SamplerKey`](crate::render::core::device::sampler::SamplerKey) 持有。
     ///
     /// `sharing_families` 有 ≥2 个不同族时按 CONCURRENT 创建。坑：用 EXCLUSIVE + release/
     /// acquire 时，验证层对"已写入但还没被 draw 访问的 UPDATE_AFTER_BIND 数组元素"的布局

@@ -1,18 +1,21 @@
-//! Vulkan 渲染层，分五个目录。底下三层依赖只朝下：`core` ← `resident` ← `passes`；
-//! `frame` 在最上面把各 pass 串成一帧；`stats` 只做读数，谁都可以写它。
+//! Vulkan 渲染层，分七个目录。底下三层依赖只朝下：`core` ← `resident` ← `passes`；
+//! `frame` 在最上面把各 pass 串成一帧；`stats` 只做读数，谁都可以写它；`ray_tracing`
+//! 是求交器注册表；`registry` 是布局契约登记表。
 //!
 //! | 目录 | 内容 |
 //! |---|---|
 //! | `core` | `device`：context、swapchain、内存与 buffer、诊断回读、队列传输与 timeline ticket；`target`：颜色/深度附件；`binding`：set 布局声明、shader ABI 表、管线布局配方；`pipeline`：图形/compute/全屏管线骨架；`record`：绑定、屏障、dispatch、全屏 pass 的录制助手 |
 //! | `resident` | 常驻 GPU 数据：mesh 大池、贴图缓存、bindless 描述符表、每帧 UBO、实例表、光源表 |
 //! | `passes` | 渲染功能，一个功能一个模块：visibility（剔除/Hi-Z/遮挡/LOD/indirect）、gbuffer、shadow、lighting、transparent、post、sky、ibl、overlay |
+//! | `ray_tracing` | 求交器注册表：BLAS/TLAS 的生命周期与地址表 |
 //! | `frame` | 帧槽与同步、整帧录制编排、帧率同步设置、着色调试模式 |
 //! | `stats` | GPU 计时、帧样本账、监控历史、egui pass 计时 |
+//! | `registry` | 布局契约登记表：全部管线/set 声明清单与契约测试 |
 //!
 //! 生命周期分四级：进程级（随进程活）、resize 级（随窗口尺寸重建）、资产级（随资产增删）、
 //! 帧级（按帧槽轮转）；各类型属于哪一级写在它自己的文档里。
 //!
-//! `layout_registry` 登记全部管线/set 声明，要引用 `passes` 与 `resident`，所以放在本层
+//! `registry` 登记全部管线/set 声明，要引用 `passes` 与 `resident`，所以放在本层
 //! 根上而不是 `core`；布局契约测试跟着它。
 //!
 //! 拆分点：同步对象不挂任何一张 swapchain image 上——重建 swapchain 时原地不动；
@@ -21,21 +24,18 @@
 
 mod core;
 mod frame;
-mod layout_registry;
+mod registry;
 mod passes;
 mod ray_tracing;
 mod resident;
 mod stats;
-
-#[cfg(test)]
-mod layout_contract_tests;
 
 pub use self::core::binding::set_layout::{SetLayout, SetLayouts};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub use self::core::device::ray_tracing_support::{RayTracingCaps, RayTracingSupport};
 pub use self::core::target::color::HDR_FORMAT;
 pub use self::ray_tracing::{BlasRegistry, RayScene, RaySceneStats, RayTracingSettings, TlasFrame};
-pub(crate) use layout_registry::{ALL_PIPELINES, ALL_SETS};
+pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 pub use passes::visibility::cull::{
     aabb_visible, frustum_planes, CullDiagnostics, CullDraw, CullPass, CullSettings,
 };
@@ -47,7 +47,7 @@ pub use passes::visibility::hiz_frame::HizFrameDraw;
 pub(crate) use self::core::device::one_shot_readback::{
     readback_buffer, readback_image_region, OneShotReadback,
 };
-pub(crate) use core::device::transfer::{block_bytes, Ticket};
+pub(crate) use core::device::transfer::{block_bytes, level_bytes, Ticket};
 pub use core::device::transfer::{
     CopyRegion, ImageRelease, Release, StagingCopy, StagingImageCopy, UploadBatch, Uploader,
 };
@@ -60,15 +60,13 @@ pub use passes::visibility::occlusion::{
     aabb_screen_rect, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionPass,
     OcclusionSettings,
 };
-pub(crate) use resident::assets::bcn::{bake, has_alpha, BakeError, BakedBcn, TextureRole};
-pub(crate) use resident::assets::bcn_cache::{cache_key, BcnCache};
 pub use resident::assets::gpu_image::{GpuImage, ImageCache};
-pub use resident::assets::image_spec::{image_spec, ImageSpec, ImageSpecError};
-pub use resident::assets::mesh_convert::{
-    convert_mesh, ConvertedMesh, MeshConvertError, VERTEX_STRIDE,
-};
+pub use core::asset::image_spec::{image_spec, ImageSpec, ImageSpecError};
+pub(crate) use core::asset::image_spec::full_mip_chain;
+pub use core::asset::mesh_convert::{convert_mesh, ConvertedMesh, MeshConvertError};
+pub(crate) use core::asset::mesh_convert::VERTEX_STRIDE;
 pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};
-pub use resident::sampler::{sampler_key, SamplerKey};
+pub use core::device::sampler::{sampler_key, SamplerKey};
 pub(crate) use resident::tables::bindless_texture_table::SlotBinding;
 pub use resident::tables::bindless_texture_table::{BindlessTextureTable, TABLE_CAPACITY};
 pub use resident::tables::frame_uniform_table::{
@@ -229,7 +227,7 @@ pub use passes::transparent::{
     TRANSPARENT_CAPACITY,
 };
 pub use resident::tables::light_record::{LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT};
-pub use resident::tables::surface_cache_table::{
+pub use passes::gi::table::{
     pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
     SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
     COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,

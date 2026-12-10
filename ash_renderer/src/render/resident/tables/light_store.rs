@@ -17,7 +17,7 @@ use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, MemoryContract};
-use crate::render::resident::slot_allocator::SlotAllocator;
+use crate::render::core::device::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 use super::light_record::{LightRecord, LIGHT_RECORD_SIZE, LIGHT_STORE_CAPACITY};

@@ -72,7 +72,7 @@ pub fn image_spec(image: &BevyImage) -> Result<ImageSpec, ImageSpecError> {
 
 /// 2D 贴图的全 mip 链级数：`floor(log2(max(w,h))) + 1`（1×1 → 1 级，1024×256 → 11 级）。
 #[must_use]
-pub fn full_mip_chain(width: u32, height: u32) -> u32 {
+pub(crate) fn full_mip_chain(width: u32, height: u32) -> u32 {
     let m = width.max(height).max(1);
     (u32::BITS - m.leading_zeros()).max(1)
 }

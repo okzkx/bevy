@@ -68,7 +68,7 @@ use crate::render::passes::visibility::occlusion::OCCLUSION_PIPELINE;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::resident::tables::surface_cache_table::GI_SET_DESC;
+use crate::render::passes::gi::table::GI_SET_DESC;
 
 /// 宿主建的全部管线。
 pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
@@ -184,3 +184,6 @@ pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
     &RESOLVE_SET_DESC,
     &REFLECTION_SAMPLE_SET_DESC,
 ];
+
+#[cfg(test)]
+mod tests;

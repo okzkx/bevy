@@ -1,6 +1,6 @@
 //! 布局契约报表方法族：`layout_contract`——宿主全部描述符集布局声明与管线配方
 //! 的机器可读清单（只读）。数据源是编译期静态登记表
-//! `render/layout_registry.rs`，与 shader ABI 对账同源，
+//! `render/registry/mod.rs`，与 shader ABI 对账同源，
 //! 免翻代码即可对账 set/binding 表。
 
 use bevy::{prelude::*, remote::BrpResult};

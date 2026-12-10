@@ -48,7 +48,7 @@ use crate::render::core::device::buffer::{
     align_up, BufferHandle, BufferRole, FrameRings, GpuBuffer, MemoryContract, ResidentBuffer,
     ResidentUsage,
 };
-use crate::render::resident::slot_allocator::SlotAllocator;
+use crate::render::core::device::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 /// 对象表容量（实例槽数）：131072 ≥ 10 万实例压测档，用尽报错不截断。

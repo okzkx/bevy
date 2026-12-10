@@ -4,7 +4,7 @@
 
 use ash::vk::{self, Handle};
 
-use super::layout_registry::{ALL_PIPELINES, ALL_SETS};
+use super::{ALL_PIPELINES, ALL_SETS};
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayout, SetLayoutDesc, SetLayouts,
@@ -31,7 +31,7 @@ use crate::render::resident::tables::frame_uniform_table::{
     FrameUniformTable, FRAME_UNIFORM_SET_DESC,
 };
 use crate::render::resident::tables::instance_table::{InstanceTable, INSTANCE_SET_DESC};
-use crate::render::resident::tables::surface_cache_table::SurfaceCacheTable;
+use crate::render::passes::gi::table::SurfaceCacheTable;
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 

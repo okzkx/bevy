@@ -11,7 +11,7 @@
 //! - 范围只到常驻表家族。pass 内一次性的中间集（bloom / smaa / hiz 等）不是表，
 //!   是那条 pass 的资源包，不实现本 trait。
 //!
-//! 编译期钉住"表 → 它唯一的声明"；`layout_contract_tests` 再钉住"声明已登记、
+//! 编译期钉住"表 → 它唯一的声明"；`registry::tests` 再钉住"声明已登记、
 //! 且不被两张表共用"。
 
 use super::set_layout::SetLayoutDesc;

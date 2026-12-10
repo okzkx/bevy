@@ -31,7 +31,7 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::device::one_shot_readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::Handoff;
-use crate::render::resident::assets::image_spec::full_mip_chain;
+use crate::render::core::asset::image_spec::full_mip_chain;
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;

@@ -2,9 +2,9 @@ use std::collections::HashSet;
 
 use bevy::{asset::AssetId, image::Image, prelude::*};
 
+use crate::driver::assets::{bake, cache_key, has_alpha, BakeError, BakedBcn, BcnCache};
 use crate::render::{
-    bake, cache_key, convert_mesh, has_alpha, image_spec, BakeError, BakedBcn, BcnCache,
-    ConvertedMesh, ImageSpec,
+    convert_mesh, image_spec, ConvertedMesh, ImageSpec,
 };
 
 use super::row_scan::RowScan;

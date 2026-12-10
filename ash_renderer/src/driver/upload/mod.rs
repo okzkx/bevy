@@ -30,8 +30,9 @@ use ash_macros::system;
 
 use crate::{
     common::error_syntax::{OnceLog, ResultTierExt},
+    driver::assets::BcnCache,
     render::{
-        AtlasGpu, BcnCache, BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable,
+        AtlasGpu, BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable,
         MeshPool, RayScene, Uploader, OBJECT_RECORD_SIZE,
     },
     scene::{
