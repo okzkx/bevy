@@ -209,6 +209,8 @@ struct PassGate<'w, 's> {
     last_size: Local<'s, [f32; 3]>,
     /// gizmo 上次绘制时读到的相机旋转（None = 相机缺席）
     last_cam_rot: Local<'s, Option<Option<Quat>>>,
+    /// gizmo 上次绘制时读到的灯姿态与灯盘开关（灯姿态变化 → 灯盘本帧重画）
+    last_light: Local<'s, Option<(Option<Quat>, bool)>>,
     /// 面板 pass 跳过帧标记（门控翻转帧补发一次当前位置）
     skipped_since_pass: Local<'s, bool>,
     /// egui 自身请求的立即重绘（动画/悬停渐变/光标闪烁）→ 下帧强制重跑
@@ -251,8 +253,12 @@ fn run_egui_pass(
     let size = [window.width(), window.height(), ppp];
     let size_changed = *gate.last_size != size;
     let cam_rot = ui.cameras.iter().next().map(|g| g.rotation());
+    // 记账留到 gizmo 子 pass 真跑成之后（下方）：交互帧让路不吃掉"该重画"的边沿
     let cam_rot_changed = *gate.last_cam_rot != Some(cam_rot);
-    *gate.last_cam_rot = Some(cam_rot);
+    // 灯盘：灯实体姿态（`+Z` = 太阳方向，恰好一盏才给）+ 显隐开关；任一变化即重画
+    let mut light_rot = ui.tools.light_rotation();
+    let mut light_show = ui.tools.light_gizmo_show();
+    let light_changed = *gate.last_light != Some((light_rot, light_show));
     // 指针在面板层上（gizmo 层纯显示无悬停态，不计入）；与输入仲裁同一判定
     let over_ui = |pos: egui::Pos2| pointer_over_ui(&state.ctx, pos);
     let mut panel_events = false;
@@ -284,7 +290,7 @@ fn run_egui_pass(
         || ui.load_activity.active
         || ui.tools.changed()
         || panel_events;
-    let gizmo_due = !*gate.pass_ever_ran || size_changed || cam_rot_changed;
+    let mut gizmo_due = !*gate.pass_ever_ran || size_changed || cam_rot_changed || light_changed;
     *gate.force_next = false;
 
     if panel_due {
@@ -333,7 +339,28 @@ fn run_egui_pass(
         bridge.state.stash_events(std::mem::take(&mut raw.events));
         *gate.skipped_since_pass = true;
     }
-    if gizmo_due {
+    // 面板写回（滑杆/勾选）后同帧复核：滑杆一拖，灯盘本帧就转；开关一勾本帧生效，
+    // 不必等下个快照节拍（判定线 10/12）。
+    let light_after = ui.tools.light_rotation();
+    let show_after = ui.tools.light_gizmo_show();
+    if (light_after, show_after) != (light_rot, light_show) {
+        light_rot = light_after;
+        light_show = show_after;
+        gizmo_due = true;
+    }
+    if ui.tools.light_gizmo_changed() {
+        gizmo_due = true;
+    }
+    // egui 每帧只容忍一个 pass：gizmo 子 pass 收尾时的 hit-test 会覆盖面板控件的
+    // hover/click 判定（面板永远点不中）。面板交互帧让路——指针在 UI 上、正在拖、
+    // 或有指针事件时都不跑子 pass；指针在 3D 区时照常跑（相机旋转仍逐帧跟手）。
+    let gizmo_blocked = panel_events
+        || *gate.ui_drag
+        || bridge
+            .state
+            .pointer_pos()
+            .is_some_and(|pos| pointer_over_ui(&state.ctx, pos));
+    if gizmo_due && !gizmo_blocked {
         // gizmo 纯显示零交互：空事件子 pass（事件只消费一次，归面板 pass）
         state.ctx.set_pixels_per_point(ppp);
         state.ctx.begin_pass(egui::RawInput {
@@ -354,6 +381,8 @@ fn run_egui_pass(
         AxisGizmo {
             ctx: &state.ctx,
             cam_rotation: cam_rot,
+            light_rotation: light_rot,
+            show_light: light_show,
         }
         .show();
         let egui::FullOutput {
@@ -364,6 +393,9 @@ fn run_egui_pass(
         mirror.fold(&mut textures_delta);
         frame.gizmo.shapes = shapes;
         frame.gizmo.generation += 1;
+        // 记账：子 pass 真跑成，才算这两路"已绘制"（交互帧让路不吞边沿）
+        *gate.last_cam_rot = Some(cam_rot);
+        *gate.last_light = Some((light_rot, light_show));
         *gate.pass_ever_ran = true;
     }
     *gate.last_size = size;
