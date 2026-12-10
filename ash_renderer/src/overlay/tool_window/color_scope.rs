@@ -168,7 +168,7 @@ impl ColorPage<'_> {
         let mut sample_once = false;
         let mut sampling_turned_off = false;
 
-        ui.weak("页面按父开关组织：① 采样门控自动白平衡与 ⑤ 读数；③ 曲线门控 C 域；④ 校色内手动 / TOD 二选一。");
+        ui.weak("页面按父开关组织：① 采样门控自动白平衡与读数（读数收在 ① 的折叠项里）；③ 曲线门控 C 域；④ 校色内手动 / TOD 二选一。");
 
         // ── ① 采样（父开关：门控读数与自动白平衡） ──
         ui.add_space(2.0);
@@ -208,7 +208,7 @@ impl ColorPage<'_> {
                     "采样已开，但 tonemap 链未启用（当前非 Lambert 或 tone mapping 关）：本帧不 dispatch，读数与自动白平衡为空。",
                 );
             } else {
-                ui.weak("开：⑤ 读数与自动白平衡可用（约 125 ms 出首帧快照）。");
+                ui.weak("开：读数与自动白平衡可用（约 125 ms 出首帧快照）。");
             }
         });
         ui.monospace("BRP: ash_renderer/color_scope_get");
@@ -225,6 +225,28 @@ impl ColorPage<'_> {
             };
             super::grading::show_auto_wb(ui, grading, auto_wb, ready, hint);
         });
+
+        // ── 读数（依赖 ① 采样）：收成 ① 下的折叠项，默认展开 ──
+        egui::CollapsingHeader::new("读数：A/B/C 域直方图与 CbCr 散布（依赖本次采样）")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.weak(
+                    "A 域 = 原始 HDR（present 采样点，未 Bloom、未乘曝光）；\
+                     B 域 = 曲线输入（Bloom×强度 + 曝光 + 校色 EV 之后）；\
+                     C 域 = 曲线写进 LDR 后的 sRGB 值（tone mapping 关时没有 C）。",
+                );
+                ui.weak(
+                    "读法：A→B 看曝光/泛光把分布推了多少；B 的 bin 均值应贴近测光 \
+                     avg_log2+log2(scale)；C 看最终显示是否触顶、中灰落在哪。",
+                );
+                if !settings.enabled {
+                    ui.weak("开启 ① 颜色校验采样后，这里显示 A/B/C 域直方图与 CbCr 散布。");
+                } else if !chain_active {
+                    ui.weak("链未启用：采样不运行，无读数。");
+                } else {
+                    show_readings(ui, reader, targets, state);
+                }
+            });
 
         // 回读：只在开着采样时做，节流在 reader 内部
         if settings.enabled {
@@ -354,21 +376,10 @@ impl ColorPage<'_> {
         } else {
             ui.weak("关：手动 / TOD 全部隐藏，不参与显示链。");
         }
-
-        // ── ⑤ 读数（父开关：采样 && 链启用才出图） ──
-        ui.separator();
-        ui.strong("⑤ 读数（依赖采样）");
-        if !settings.enabled {
-            ui.weak("开启 ① 颜色校验采样后，这里显示 A/B/C 域直方图与 CbCr 散布。");
-        } else if !chain_active {
-            ui.weak("链未启用：采样不运行，无读数。");
-        } else {
-            show_readings(ui, reader, targets, state);
-        }
     }
 }
 
-/// ⑤ 读数：快照头 + A/B/C 域 + CbCr 散布（只在采样开且链启用时调用）。
+/// 读数：快照头 + A/B/C 域 + CbCr 散布（只在采样开且链启用时调用）。
 fn show_readings(
     ui: &mut egui::Ui,
     reader: &mut ColorScopeReader,
