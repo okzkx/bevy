@@ -14,6 +14,7 @@
 
 pub(super) mod color_scope;
 pub(super) mod culling;
+pub(super) mod direct_light;
 pub(super) mod entity_tree;
 pub(super) mod frame_stats;
 pub(super) mod gi;
@@ -28,8 +29,9 @@ pub(super) mod sky;
 pub(super) mod ssao;
 pub(super) mod ssr;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{ecs::system::SystemParam, light::DirectionalLight, prelude::*};
 
+use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
     ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
@@ -38,10 +40,13 @@ use crate::render::{
     RayTracingSettings, ReflectionSettings, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
     SsaoSettings, TodGradeState,
 };
-use crate::scene::{TransformEditQueue, WorkloadSettings};
+use crate::scene::{
+    apply_sun_rotation, sun_rotation, SunOrbit, TransformEditQueue, WorkloadSettings,
+};
 use color_scope::{ColorPage, ColorPageState};
 mod grading;
 use culling::CullingPage;
+use direct_light::{DirectLightPage, DirectLightUiState};
 use entity_tree::{
     EntityTreePage, EntityTreeState, SelectedDetails, SelectedEntity, TexturePreviewHandles,
     TextureThumbnails, TransformDragCache,
@@ -69,6 +74,7 @@ pub(in crate::overlay) enum ToolPage {
     Gi,
     Ssao,
     Sky,
+    DirectLight,
     Color,
     Ssr,
     Post,
@@ -88,6 +94,7 @@ impl ToolPage {
             Self::Gi => "全局光照（IBL / GI）",
             Self::Ssao => "环境光遮蔽 SSAO",
             Self::Sky => "程序化天空盒",
+            Self::DirectLight => "直接光方向",
             Self::Color => "颜色校验",
             Self::Ssr => "屏幕空间反射",
             Self::Post => "后处理",
@@ -108,6 +115,7 @@ impl ToolPage {
             Self::Gi => "gi",
             Self::Ssao => "ssao",
             Self::Sky => "sky",
+            Self::DirectLight => "direct_light",
             Self::Color => "color",
             Self::Ssr => "ssr",
             Self::Post => "post",
@@ -127,6 +135,7 @@ impl ToolPage {
             "gi" | "ibl" => Self::Gi,
             "ssao" => Self::Ssao,
             "sky" => Self::Sky,
+            "direct_light" => Self::DirectLight,
             "color" => Self::Color,
             "ssr" => Self::Ssr,
             "post" => Self::Post,
@@ -151,6 +160,7 @@ const GROUPS: &[(&str, &[ToolPage])] = &[
             ToolPage::Gi,
             ToolPage::Ssao,
             ToolPage::Sky,
+            ToolPage::DirectLight,
             ToolPage::Color,
             ToolPage::Ssr,
             ToolPage::Post,
@@ -329,10 +339,8 @@ fn show_nav(ui: &mut egui::Ui, state: &mut ToolWindowState) {
         }
         ui.indent(group, |ui| {
             for &page in *pages {
-                if ui
-                    .selectable_label(state.page == page, page.title())
-                    .clicked()
-                {
+                let resp = ui.selectable_label(state.page == page, page.title());
+                if resp.clicked() {
                     state.page = page;
                     state.mark_dirty();
                 }
@@ -371,6 +379,9 @@ pub(in crate::overlay) fn insert_tool_window_resources(commands: &mut Commands) 
     commands.insert_resource(ColorPageState::default());
     // 管线总览：子行折叠态
     commands.insert_resource(PipelinePageState::default());
+    // 直接光方向页：跨帧「应用到全部」勾选 + 光方向辅助盘显隐（内存态）
+    commands.insert_resource(DirectLightUiState::default());
+    commands.insert_resource(AxisGizmoSettings::default());
 }
 
 /// 工具窗口各页的参数束：各页读写的资源合成一个 SystemParam（避开系统参数
@@ -446,6 +457,21 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     tod_grade: Res<'w, TodGradeState>,
     /// 自动白平衡现状（只读）
     auto_wb: Res<'w, AutoWbState>,
+    /// 直接光方向：日光实体与位姿（面板写回与中键拖拽、BRP sun_set 同源）
+    lights: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut SunOrbit,
+            &'static mut Transform,
+            &'static mut DirectionalLight,
+        ),
+    >,
+    /// 直接光页跨帧 UI 状态（「应用到全部方向光」勾选）
+    direct_light_ui: ResMut<'w, DirectLightUiState>,
+    /// 光方向辅助盘显隐（坐标轴指示器开关；内存态）
+    light_gizmo: ResMut<'w, AxisGizmoSettings>,
 }
 
 impl ToolWindowParams<'_, '_> {
@@ -467,6 +493,27 @@ impl ToolWindowParams<'_, '_> {
     /// 切页折叠/点选/显隐/树形态变化（资源 Changed）：面板 pass 触发源之一。
     pub(in crate::overlay) fn changed(&self) -> bool {
         self.tool_state.is_changed() || self.selected.is_changed() || self.tree_state.is_changed()
+    }
+
+    /// 方向光实体姿态（`+Z` = 太阳方向）：恰好一盏方向光才给，多盏/空场景 = `None`
+    ///（无单一姿态，灯盘不画）。与写回共用 [`sun_rotation`] 口径。
+    pub(in crate::overlay) fn light_rotation(&mut self) -> Option<Quat> {
+        let mut lights = self.lights.iter_mut();
+        let (_, orbit, _, _) = lights.next()?;
+        if lights.next().is_some() {
+            return None;
+        }
+        Some(sun_rotation(&orbit))
+    }
+
+    /// 光方向辅助盘是否显示（面板勾选；内存态）。
+    pub(in crate::overlay) fn light_gizmo_show(&self) -> bool {
+        self.light_gizmo.show_light
+    }
+
+    /// 光方向辅助盘开关是否本帧变过（资源 Changed → gizmo 立即重画）。
+    pub(in crate::overlay) fn light_gizmo_changed(&self) -> bool {
+        self.light_gizmo.is_changed()
     }
 
     /// 建工具窗口并按当前页分发内容（须在 begin/end pass 之间调用）；实体树页
@@ -557,6 +604,49 @@ impl ToolWindowParams<'_, '_> {
                     sky: &mut self.sky_settings,
                 }
                 .show(body);
+                page
+            }
+            ToolPage::DirectLight => {
+                let mut count = 0usize;
+                let mut first: Option<(Entity, SunOrbit, f32)> = None;
+                for (entity, orbit, _, light) in &mut self.lights {
+                    count += 1;
+                    if first.is_none() {
+                        first = Some((entity, *orbit, light.illuminance));
+                    }
+                }
+                let first_entity = first.map(|(entity, _, _)| entity);
+                let (orbit, illuminance) = first.map_or(
+                    (
+                        SunOrbit {
+                            azimuth: 0.0,
+                            elevation: 0.0,
+                        },
+                        1.0,
+                    ),
+                    |(_, orbit, illuminance)| (orbit, illuminance),
+                );
+                let edit = DirectLightPage {
+                    light_count: count,
+                    orbit,
+                    illuminance,
+                    tod_elevation_deg: self.tod_grade.elevation_deg,
+                    keyframes: &self.grading_settings.tod.keyframes,
+                    all_lights: &mut self.direct_light_ui.all_lights,
+                    gizmo: &mut self.light_gizmo,
+                }
+                .show(body);
+                if let Some(edit) = edit {
+                    let target = direct_light::target_orbit(edit.azimuth_deg, edit.elevation_deg);
+                    for (entity, mut orbit, mut transform, mut light) in &mut self.lights {
+                        if !edit.all_lights && Some(entity) != first_entity {
+                            continue;
+                        }
+                        *orbit = target;
+                        apply_sun_rotation(&target, &mut transform);
+                        light.illuminance = edit.illuminance;
+                    }
+                }
                 page
             }
             ToolPage::Shadow => {

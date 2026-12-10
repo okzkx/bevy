@@ -54,7 +54,8 @@ impl EguiInput {
         self.pointer_pos
     }
 
-    /// 任一指针按键处于按下态（拖拽进行中的判定源）。
+    /// 任一指针按键处于按下态（测试断言用：面板 pass 跳过帧后按键态归位）。
+    #[cfg(test)]
     pub(crate) fn any_button_down(&self) -> bool {
         self.buttons_down.iter().any(|down| *down)
     }
