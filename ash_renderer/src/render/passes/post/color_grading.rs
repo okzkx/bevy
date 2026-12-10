@@ -62,9 +62,9 @@ pub(crate) static COLOR_GRADING_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 pub struct AutoWhiteBalanceSettings {
     /// 开关（默认开；开启时也要求 `ColorGradingSettings.enabled`）。
     pub enabled: bool,
-    /// 最大校正比例（0…1）：1 表示完全把 CbCr 均值拉到 0，默认 0.25。
+    /// 强度（0…1，默认 1.0）：1 = 按 CbCr 均值把偏色完整拉回 0，0.5 只走半程。
     pub strength: f32,
-    /// 单通道增益偏离 1 的硬限幅（默认 0.08）。
+    /// 单通道增益偏离 1 的硬限幅（默认 0.30，即最多 ±30%）。
     pub limit: f32,
     /// 时域速率（1/s，默认 0.8）：越大跟随越快。
     pub rate: f32,
@@ -78,8 +78,8 @@ impl Default for AutoWhiteBalanceSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            strength: 0.25,
-            limit: 0.08,
+            strength: 1.0,
+            limit: 0.30,
             rate: 0.8,
             mood_gate_low_deg: 15.0,
             mood_gate_high_deg: 45.0,
@@ -666,8 +666,16 @@ pub fn target_wb_gain(
     gate: f32,
 ) -> [f32; 3] {
     let k = s.strength.clamp(0.0, 1.0) * gate.clamp(0.0, 1.0);
-    // 均值偏正（R 偏多）→ 压 R；Cb 偏正（B 偏多）→ 压 B
-    let mut gain = [1.0 - mean_cr * k, 1.0, 1.0 - mean_cb * k];
+    // 先按 CbCr 定义求"把该均值拉回 0"的一阶精确增益：
+    // shader 里 Cb=(B-Y)/1.8556、Cr=(R-Y)/1.5748，故 B≈Y+1.8556·Cb、R≈Y+1.5748·Cr，
+    // 目标增益 = 1/(1+系数·均值)；再按 strength/门控 在 1 与该目标之间插值。
+    let target_r = 1.0 / (1.0 + 1.5748 * mean_cr);
+    let target_b = 1.0 / (1.0 + 1.8556 * mean_cb);
+    let mut gain = [
+        1.0 + (target_r - 1.0) * k,
+        1.0,
+        1.0 + (target_b - 1.0) * k,
+    ];
     for g in gain.iter_mut() {
         *g = g.clamp(1.0 - s.limit, 1.0 + s.limit);
     }
@@ -1010,6 +1018,22 @@ mod tests {
         // 门控：低仰角不校正
         assert_eq!(mood_gate(5.0, &s), 0.0);
         assert!(mood_gate(60.0, &s) > 0.9);
+    }
+
+    #[test]
+    fn wb_gain_follows_cbcr_definition() {
+        let s = AutoWhiteBalanceSettings {
+            strength: 1.0,
+            limit: 0.30,
+            ..AutoWhiteBalanceSettings::default()
+        };
+        let g = target_wb_gain(0.05, -0.1, &s, 1.0);
+        // G 恒为 1，归一化后它变成一个整体缩放因子；用 g/f 还原未归一化的 R/B 目标。
+        let f = g[1];
+        let want_b = 1.0 / (1.0 + 1.8556 * 0.05);
+        let want_r = 1.0 / (1.0 - 1.5748 * 0.1);
+        assert!((g[2] / f - want_b).abs() < 1e-3, "B 按 Cb 定义：{g:?}");
+        assert!((g[0] / f - want_r).abs() < 1e-3, "R 按 Cr 定义：{g:?}");
     }
 
     #[test]

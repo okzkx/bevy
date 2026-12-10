@@ -145,13 +145,14 @@ pub(in crate::overlay) fn show_tod(
         });
 }
 
-/// 自动白平衡（校色的子项）。父级依赖 ① 颜色校验采样：
-/// `ready == false` 时复选框不可勾、参数与增益读数隐藏，只留依赖提示。
+/// 自动白平衡（挂在 ① 采样下）。父级依赖 ① 颜色校验采样与 ④ 校色总开关：
+/// `ready == false` 时复选框不可勾、参数与增益读数隐藏，`disabled_hint` 说明原因。
 pub(in crate::overlay) fn show_auto_wb(
     ui: &mut egui::Ui,
     settings: &mut ColorGradingSettings,
     auto_wb: &AutoWbState,
     ready: bool,
+    disabled_hint: &str,
 ) {
     ui.add_enabled(
         ready,
@@ -161,14 +162,11 @@ pub(in crate::overlay) fn show_auto_wb(
         ),
     );
     if !ready {
-        ui.weak(if settings.auto_wb.enabled {
-            "采样或 tonemap 链当前不可用：本项暂停并保持上次增益。"
-        } else {
-            "依赖 ① 颜色校验采样（CbCr 直方图）；开启采样后才可勾选。"
-        });
+        ui.weak(disabled_hint);
         return;
     }
     ui.weak("只校色度、不校亮度；增益按上一帧 CbCr 估计做时域逼近。");
+    ui.weak("画面已接近中性时 CbCr 均值≈0、增益≈1，开关变化本来就很小。");
     egui::Grid::new("auto_wb_grid")
         .num_columns(2)
         .show(ui, |ui| {

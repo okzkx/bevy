@@ -168,7 +168,7 @@ impl ColorPage<'_> {
         let mut sample_once = false;
         let mut sampling_turned_off = false;
 
-        ui.weak("页面按父开关组织：① 采样门控 ⑤ 读数与自动白平衡；③ 曲线门控 C 域；④ 校色内手动 / TOD 二选一。");
+        ui.weak("页面按父开关组织：① 采样门控自动白平衡与 ⑤ 读数；③ 曲线门控 C 域；④ 校色内手动 / TOD 二选一。");
 
         // ── ① 采样（父开关：门控读数与自动白平衡） ──
         ui.add_space(2.0);
@@ -212,6 +212,19 @@ impl ColorPage<'_> {
             }
         });
         ui.monospace("BRP: ash_renderer/color_scope_get");
+        ui.separator();
+        ui.label("自动白平衡（依赖本项采样）");
+        ui.indent("auto_wb", |ui| {
+            let ready = settings.enabled && chain_active && grading.enabled;
+            let hint = if !grading.enabled {
+                "校色总开关关闭：打开 ④ 开启校色后才参与画面。"
+            } else if !settings.enabled {
+                "依赖 ① 颜色校验采样（CbCr 直方图）；开启采样后才可勾选。"
+            } else {
+                "采样或 tonemap 链当前不可用：本项暂停并保持上次增益。"
+            };
+            super::grading::show_auto_wb(ui, grading, auto_wb, ready, hint);
+        });
 
         // 回读：只在开着采样时做，节流在 reader 内部
         if settings.enabled {
@@ -338,18 +351,8 @@ impl ColorPage<'_> {
                     super::grading::show_manual(ui, grading);
                 }
             });
-            ui.separator();
-            ui.label("自动白平衡（依赖 ① 采样）");
-            ui.indent("auto_wb", |ui| {
-                super::grading::show_auto_wb(
-                    ui,
-                    grading,
-                    auto_wb,
-                    settings.enabled && chain_active,
-                );
-            });
         } else {
-            ui.weak("关：手动 / TOD / 自动白平衡全部隐藏，不参与显示链。");
+            ui.weak("关：手动 / TOD 全部隐藏，不参与显示链。");
         }
 
         // ── ⑤ 读数（父开关：采样 && 链启用才出图） ──
