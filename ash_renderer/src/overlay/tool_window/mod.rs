@@ -298,6 +298,9 @@ impl ToolWindow<'_> {
                         egui::ScrollArea::vertical()
                             .id_salt(("工具窗口页面", state.page))
                             .auto_shrink([false, false])
+                            // 限定页面的可视高度，内容超出时出现滚动区；
+                            // 不设上限时竖直 Ui 会把内容撑开、窗口只裁剪不滚动。
+                            .max_height(height - 40.0)
                             .show(ui, |ui| target = page_ui(ui, state.page));
                     });
                 });
