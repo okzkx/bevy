@@ -1,6 +1,6 @@
 # 施工计划：Console 输出整理（11.11）
 
-**状态：🟡 进行中（2026-12-10 用户增补；11.11.1 盘点完成，未改代码）**。任务面板见 [段 README](README.md)。
+**状态：✅ 收官（2026-12-10，分支 `goal/11.11`，判定线 7/7 通过；施工记录见 11.11.1～11.11.4）**。任务面板见 [段 README](README.md)。
 
 **一句话说明**：本段盘点并统一 `ash_renderer` 运行期的 console 日志——级别校准、领域前缀、一次性/节流与 `RUST_LOG` 过滤契约，让输出可读、可 grep、关键诊断不丢；本段不改错误处理语义与退出路径、不改渲染行为/BRP/面板，不新增日志后端或依赖，也不做面板内的 Console 查看页。
 
@@ -58,13 +58,13 @@
 6. 领域前缀在 `cargo run 2>&1 | grep '\[领域\]'` 下可枚举；默认 filter 下 wgpu/naga 错误仍可见。
 7. `RUST_LOG=off` 时 console 静默，Tier 错误仍按既有路径上报/退出。
 
-## 5. 待钉明（开工前拍板）
+## 5. 待钉明（已拍板，2026-12-10）
 
-- D1 范围确认：本段按“终端 console 日志输出”理解；若用户指的是工具面板内新增 Console 查看页（日志页），则归步骤 12 或另立 UI 段，本段只做日志侧，停下重议。
-- D2 前缀实现：原地加前缀 vs `common` helper。
-- D3 默认 filter：是否在 `LogPlugin` 上调 `level`/`filter`（会改变用户默认看到的第三方噪声）。
-- D4 是否同时把日志落文件（本段默认不做）。
-- D5 是否在 release 隐藏 Windows console 窗口（本段默认不改子系统）。
+- D1 范围确认：✅ 维持“终端 console 日志输出”；面板 Console 查看页另立 UI 段。
+- D2 前缀实现：✅ 采纳 11.11.1 建议——不给 167 处全量加 `[域]`、不做 `log_scope!` helper，靠模块 target 过滤；仅给跨模块里程碑与汇总行加 6 个短标签（`[startup]/[scene]/[load]/[asset]/[ui]/[exit]`）。
+- D3 默认 filter：✅ 维持 `LogPlugin` 默认 `INFO` 与 `DEFAULT_FILTER` 不动。
+- D4 落文件：✅ 维持不做。
+- D5 隐藏 release console 窗口：✅ 维持不改。
 
 ## 6. 边界
 
