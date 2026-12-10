@@ -1,4 +1,4 @@
-//! 颜色校验页：tonemap 链三域的直方图读数 + 曝光/曲线/采样开关。
+//! 颜色校验页：父开关组织（采样 / 曝光 / 曲线 / 显示域校色 / 读数）。
 //!
 //! 数据来自 [`ColorScopeReader`]（8 Hz 回读 bins 的节流器）。轴口径与
 //! `shaders/post/color_scope.wgsl` 同源：A/B 域是 −16…+8 EV 的绝对 log2 轴
@@ -8,8 +8,9 @@
 use bevy::math::ops::{ln, powf};
 
 use crate::render::{
-    BloomSettings, ColorScopeDomain, ColorScopeReader, ColorScopeSettings, ColorScopeSnapshot,
-    ColorScopeTargets, Context, ExposureMode, ExposureSettings, RenderMode, TonemapCurve,
+    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeDomain, ColorScopeReader,
+    ColorScopeSettings, ColorScopeSnapshot, ColorScopeTargets, Context, ExposureMode,
+    ExposureSettings, RenderMode, TodGradeState, TonemapCurve,
 };
 
 /// 单张直方图高度（points）。
@@ -134,6 +135,12 @@ pub(in crate::overlay) struct ColorPage<'a> {
     pub(in crate::overlay) bloom: &'a mut BloomSettings,
     /// 曝光（自动眼适应；BRP 未包装，面板直写资源）。
     pub(in crate::overlay) exposure: &'a mut ExposureSettings,
+    /// 显示域校色（11.9；与「手动 / TOD」页签、自动白平衡同一份资源）。
+    pub(in crate::overlay) grading: &'a mut ColorGradingSettings,
+    /// TOD 当前插值结果（只读）。
+    pub(in crate::overlay) tod: &'a TodGradeState,
+    /// 自动白平衡现状（只读）。
+    pub(in crate::overlay) auto_wb: &'a AutoWbState,
     /// 着色模式（判断后链是否启用）。
     pub(in crate::overlay) mode: RenderMode,
     /// 跨帧纹理缓存。
@@ -142,9 +149,7 @@ pub(in crate::overlay) struct ColorPage<'a> {
 
 impl ColorPage<'_> {
     pub(in crate::overlay) fn show(self, ui: &mut egui::Ui) {
-        // 页面在工具窗口的纵向 ScrollArea 里：egui 默认给内容区的最大高度是视口高度
-        //（"尽量不滚动、优先压缩"），靠近底部时图片/图块会被按剩余高度缩水，
-        // 内容高度随之少算。放开上限后按自然高度排版，滚动到底能看全。
+        // 页面在工具窗口的纵向 ScrollArea 里：放开高度上限，按自然高度排版。
         ui.set_max_height(f32::INFINITY);
         let Self {
             settings,
@@ -155,14 +160,26 @@ impl ColorPage<'_> {
             exposure,
             mode,
             state,
+            grading,
+            tod,
+            auto_wb,
         } = self;
         let chain_active = mode == RenderMode::Lambert && bloom.tonemap;
-
         let mut sample_once = false;
+        let mut sampling_turned_off = false;
+
+        ui.weak("页面按父开关组织：① 采样门控自动白平衡与读数（读数收在 ① 的折叠项里）；③ 曲线门控 C 域；④ 校色内手动 / TOD 二选一。");
+
+        // ── ① 采样（父开关：门控读数与自动白平衡） ──
+        ui.add_space(2.0);
+        ui.strong("① 颜色校验采样（父开关）");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut settings.enabled, "颜色校验采样");
+            let resp = ui.checkbox(&mut settings.enabled, "颜色校验采样");
+            if resp.changed() && !settings.enabled {
+                sampling_turned_off = true;
+            }
             sample_once = ui
-                .button("单帧采样")
+                .add_enabled(!settings.enabled, egui::Button::new("单帧采样"))
                 .on_hover_text(
                     "只录一帧（不动总开关），录完自动复位；BRP 的 color_scope_set {once:true} 同义",
                 )
@@ -178,13 +195,58 @@ impl ColorPage<'_> {
         if sample_once {
             settings.once = true;
         }
-        ui.monospace("BRP: ash_renderer/color_scope_get");
-        if settings.enabled && !chain_active {
-            ui.colored_label(
-                WARN_COLOR,
-                "链未启用（当前非 Lambert 或 tone mapping 关闭）：present 直出 HDR，C 域无数据",
-            );
+        // 子效果依赖采样：父关时一并关掉自动白平衡，避免它每帧把采样重新带开。
+        if sampling_turned_off {
+            grading.auto_wb.enabled = false;
         }
+        ui.indent("sampling_note", |ui| {
+            if !settings.enabled {
+                ui.weak("关：直方图与自动白平衡不可用；子项随之隐藏或禁用。");
+            } else if !chain_active {
+                ui.colored_label(
+                    WARN_COLOR,
+                    "采样已开，但 tonemap 链未启用（当前非 Lambert 或 tone mapping 关）：本帧不 dispatch，读数与自动白平衡为空。",
+                );
+            } else {
+                ui.weak("开：读数与自动白平衡可用（约 125 ms 出首帧快照）。");
+            }
+        });
+        ui.monospace("BRP: ash_renderer/color_scope_get");
+        ui.separator();
+        ui.label("自动白平衡（依赖本项采样）");
+        ui.indent("auto_wb", |ui| {
+            let ready = settings.enabled && chain_active && grading.enabled;
+            let hint = if !grading.enabled {
+                "校色总开关关闭：打开 ④ 开启校色后才参与画面。"
+            } else if !settings.enabled {
+                "依赖 ① 颜色校验采样（CbCr 直方图）；开启采样后才可勾选。"
+            } else {
+                "采样或 tonemap 链当前不可用：本项暂停并保持上次增益。"
+            };
+            super::grading::show_auto_wb(ui, grading, auto_wb, ready, hint);
+        });
+
+        // ── 读数（依赖 ① 采样）：收成 ① 下的折叠项，默认展开 ──
+        egui::CollapsingHeader::new("读数：A/B/C 域直方图与 CbCr 散布（依赖本次采样）")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.weak(
+                    "A 域 = 原始 HDR（present 采样点，未 Bloom、未乘曝光）；\
+                     B 域 = 曲线输入（Bloom×强度 + 曝光 + 校色 EV 之后）；\
+                     C 域 = 曲线写进 LDR 后的 sRGB 值（tone mapping 关时没有 C）。",
+                );
+                ui.weak(
+                    "读法：A→B 看曝光/泛光把分布推了多少；B 的 bin 均值应贴近测光 \
+                     avg_log2+log2(scale)；C 看最终显示是否触顶、中灰落在哪。",
+                );
+                if !settings.enabled {
+                    ui.weak("开启 ① 颜色校验采样后，这里显示 A/B/C 域直方图与 CbCr 散布。");
+                } else if !chain_active {
+                    ui.weak("链未启用：采样不运行，无读数。");
+                } else {
+                    show_readings(ui, reader, targets, state);
+                }
+            });
 
         // 回读：只在开着采样时做，节流在 reader 内部
         if settings.enabled {
@@ -200,13 +262,20 @@ impl ColorPage<'_> {
             }
         }
 
+        // ── ② 曝光（自动眼适应：读 HDR，不依赖采样；自动/手动互斥） ──
         ui.separator();
-        ui.strong("曝光（自动眼适应）");
+        ui.strong("② 曝光（自动眼适应）");
         ui.horizontal(|ui| {
             ui.radio_value(&mut exposure.mode, ExposureMode::Auto, "自动");
             ui.radio_value(&mut exposure.mode, ExposureMode::Manual, "手动（旁路）");
         });
         if exposure.mode == ExposureMode::Auto {
+            if !chain_active {
+                ui.colored_label(
+                    WARN_COLOR,
+                    "链未启用时 tonemap 不消费曝光倍数，自动眼适应仍在测光但不改变画面。",
+                );
+            }
             ui.add(
                 egui::Slider::new(&mut exposure.key, 0.002..=0.05)
                     .logarithmic(true)
@@ -235,106 +304,155 @@ impl ColorPage<'_> {
             );
         }
 
+        // ── ③ 曲线（父开关：关时子项隐藏，C 域无数据） ──
         ui.separator();
-        ui.strong("曲线与增益");
+        ui.strong("③ tone mapping 曲线");
         ui.checkbox(&mut bloom.tonemap, "tone mapping（关 = present 直出 HDR）");
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut bloom.curve, TonemapCurve::Narkowicz, "Narkowicz");
-            ui.radio_value(
-                &mut bloom.curve,
-                TonemapCurve::FilamentAces,
-                "Filament ACES",
-            );
-        });
-        if bloom.curve == TonemapCurve::FilamentAces {
+        if bloom.tonemap {
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut bloom.curve, TonemapCurve::Narkowicz, "Narkowicz");
+                ui.radio_value(
+                    &mut bloom.curve,
+                    TonemapCurve::FilamentAces,
+                    "Filament ACES",
+                );
+            });
+            if bloom.curve == TonemapCurve::FilamentAces {
+                ui.add(
+                    egui::Slider::new(&mut bloom.gain, 0.5..=16.0)
+                        .logarithmic(true)
+                        .text("ACES 亮度增益")
+                        .fixed_decimals(2),
+                );
+            }
             ui.add(
-                egui::Slider::new(&mut bloom.gain, 0.5..=16.0)
-                    .logarithmic(true)
-                    .text("ACES 亮度增益")
+                egui::Slider::new(&mut bloom.tonemap_strength, 0.0..=1.0)
+                    .text("校色强度")
+                    .fixed_decimals(3),
+            )
+            .on_hover_text(
+                "曲线末端 mix：0 = 曝光后线性钳位（灰平、保留高光层次），1 = 完整曲线；\
+                 默认 1.0 与立案基线逐位一致。BRP: bloom_set {tonemap_strength}",
+            );
+        } else {
+            ui.weak("关：present 直出 HDR；采样 pass 不 dispatch，C 域无数据。");
+        }
+
+        // ── ④ 显示域校色（父开关 → 手动/TOD 页签 → 自动白平衡） ──
+        ui.separator();
+        ui.strong("④ 显示域校色");
+        ui.weak("曲线之后、写 LDR 之前：白平衡 → 对比 → 饱和 → LGG。关时画面与基线逐位一致。");
+        ui.checkbox(&mut grading.enabled, "开启校色（显示域）");
+        if grading.enabled {
+            ui.add(
+                egui::Slider::new(&mut grading.strength, 0.0..=1.0)
+                    .text("强度")
                     .fixed_decimals(2),
             );
-        }
-
-        ui.add(
-            egui::Slider::new(&mut bloom.tonemap_strength, 0.0..=1.0)
-                .text("校色强度")
-                .fixed_decimals(3),
-        )
-        .on_hover_text(
-            "曲线末端 mix：0 = 曝光后线性钳位（灰平、保留高光层次），1 = 完整曲线；\
-             默认 1.0 与立案基线逐位一致。BRP: bloom_set {tonemap_strength}",
-        );
-
-        ui.separator();
-        ui.strong("快照");
-        ui.monospace("轴：A/B −16…+8 EV（0.09375 EV/bin）· C 0…1 sRGB（1/256 per bin）");
-        let Some(snapshot) = reader.snapshot() else {
-            ui.weak("还没有 bins 快照（打开采样后约 125 ms 出现）");
-            return;
-        };
-        show_snapshot_header(ui, snapshot, targets);
-        if !snapshot.magic_ok() {
-            ui.colored_label(ERROR_COLOR, "bins 头 magic 不符：本槽还没被采样过");
-            return;
-        }
-
-        ui.separator();
-        domain_block(
-            ui,
-            snapshot,
-            ColorScopeDomain::A,
-            "A 域：原始 HDR（present 采样点，未加 Bloom、未乘曝光）",
-        );
-        ui.separator();
-        domain_block(
-            ui,
-            snapshot,
-            ColorScopeDomain::B,
-            "B 域：曲线输入色（Bloom×强度 + 曝光后，与 present 同式）",
-        );
-        if let (Some(mean), Some(expected)) = (
-            snapshot.mean_log2(ColorScopeDomain::B),
-            snapshot.expected_b_mean(),
-        ) {
-            // B 域 bin 均值应与"测光 avg_log2 + log2(scale)"贴住（≤0.15 EV）；
-            // B 已乘曝光倍数，头里的 avg_log2 是乘法之前的测光值，直接比会固定偏 log2(scale)。
-            let delta = mean - expected;
-            let color = if delta.abs() <= 0.15 {
-                G_COLOR
-            } else {
-                WARN_COLOR
-            };
-            ui.colored_label(
-                color,
-                format!(
-                    "B 域均值 {mean:+.2} EV · 期望（avg_log2+log2 scale）{expected:+.2} EV · 差 {delta:+.2} EV"
-                ),
-            );
-        }
-        ui.separator();
-        domain_block(
-            ui,
-            snapshot,
-            ColorScopeDomain::C,
-            "C 域：tonemap 输出 LDR（sRGB 编码轴；线性钳位在 0/1 的样本另行计数）",
-        );
-
-        ui.separator();
-        ui.strong("C 域 CbCr 散布（64×64，行 Cr、列 Cb）");
-        if let Some(texture) = state.cbcr_texture(ui.ctx(), snapshot) {
-            // 先精确占位再手绘：Image 会按剩余空间收缩，滚动区底部会把热力图压扁/裁掉。
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(CBCR_EDGE, CBCR_EDGE), egui::Sense::hover());
-            ui.painter().image(
-                texture.id(),
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-            ui.monospace("色块 = 该 CbCr 的可显示色，亮度按 log(1+样本数)");
+            ui.horizontal(|ui| {
+                ui.label("模式");
+                if ui
+                    .selectable_label(!grading.tod.enabled, "手动调色")
+                    .on_hover_text("手动四项轴；选中即关闭 TOD")
+                    .clicked()
+                {
+                    grading.tod.enabled = false;
+                }
+                if ui
+                    .selectable_label(grading.tod.enabled, "TOD 随仰角")
+                    .on_hover_text("由太阳仰角关键帧接管色温 / EV / 对比 / 饱和")
+                    .clicked()
+                {
+                    grading.tod.enabled = true;
+                }
+            });
+            ui.indent("grading_mode", |ui| {
+                if grading.tod.enabled {
+                    super::grading::show_tod(ui, grading, tod);
+                } else {
+                    super::grading::show_manual(ui, grading);
+                }
+            });
         } else {
-            ui.weak("还没有 C 域样本");
+            ui.weak("关：手动 / TOD 全部隐藏，不参与显示链。");
         }
+    }
+}
+
+/// 读数：快照头 + A/B/C 域 + CbCr 散布（只在采样开且链启用时调用）。
+fn show_readings(
+    ui: &mut egui::Ui,
+    reader: &mut ColorScopeReader,
+    targets: Option<&ColorScopeTargets>,
+    state: &mut ColorPageState,
+) {
+    let Some(snapshot) = reader.snapshot() else {
+        ui.weak("还没有 bins 快照（打开采样后约 125 ms 出现）");
+        return;
+    };
+    ui.monospace("轴：A/B −16…+8 EV（0.09375 EV/bin）· C 0…1 sRGB（1/256 per bin）");
+    show_snapshot_header(ui, snapshot, targets);
+    if !snapshot.magic_ok() {
+        ui.colored_label(ERROR_COLOR, "bins 头 magic 不符：本槽还没被采样过");
+        return;
+    }
+
+    ui.separator();
+    domain_block(
+        ui,
+        snapshot,
+        ColorScopeDomain::A,
+        "A 域：原始 HDR（present 采样点，未加 Bloom、未乘曝光）",
+    );
+    ui.separator();
+    domain_block(
+        ui,
+        snapshot,
+        ColorScopeDomain::B,
+        "B 域：曲线输入色（Bloom×强度 + 曝光后，与 present 同式）",
+    );
+    if let (Some(mean), Some(expected)) = (
+        snapshot.mean_log2(ColorScopeDomain::B),
+        snapshot.expected_b_mean(),
+    ) {
+        // B 域 bin 均值应与"测光 avg_log2 + log2(scale)"贴住（≤0.15 EV）；
+        // B 已乘曝光倍数，头里的 avg_log2 是乘法之前的测光值，直接比会固定偏 log2(scale)。
+        let delta = mean - expected;
+        let color = if delta.abs() <= 0.15 {
+            G_COLOR
+        } else {
+            WARN_COLOR
+        };
+        ui.colored_label(
+            color,
+            format!(
+                "B 域均值 {mean:+.2} EV · 期望（avg_log2+log2 scale）{expected:+.2} EV · 差 {delta:+.2} EV"
+            ),
+        );
+    }
+    ui.separator();
+    domain_block(
+        ui,
+        snapshot,
+        ColorScopeDomain::C,
+        "C 域：tonemap 输出 LDR（sRGB 编码轴；线性钳位在 0/1 的样本另行计数）",
+    );
+
+    ui.separator();
+    ui.strong("C 域 CbCr 散布（64×64，行 Cr、列 Cb）");
+    if let Some(texture) = state.cbcr_texture(ui.ctx(), snapshot) {
+        // 先精确占位再手绘：Image 会按剩余空间收缩，滚动区底部会把热力图压扁/裁掉。
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(CBCR_EDGE, CBCR_EDGE), egui::Sense::hover());
+        ui.painter().image(
+            texture.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+        ui.monospace("色块 = 该 CbCr 的可显示色，亮度按 log(1+样本数)");
+    } else {
+        ui.weak("还没有 C 域样本");
     }
 }
 

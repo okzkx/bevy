@@ -28,9 +28,15 @@
 @group(0) @binding(6) var ldr_tex: texture_2d<f32>;
 @group(0) @binding(7) var<storage, read_write> bins: array<atomic<u32>>;
 
-// 宿主每帧压入的采样帧号（写进 bins 头，供 frame_age 对账）。WGSL 新语法用
-// `immediate` 地址空间（同一管线布局里的 push constant）。
-var<immediate> frame_index: u32;
+// 宿主每帧压入的采样帧号（写进 bins 头，供 frame_age 对账）与校色 EV（与 present 的
+// grade.ev_log2 同源；关校色时宿主压 0，exp2(0)=1 恒等）。
+// naga 要求整个推入常量区只有一个 `var<immediate>`，所以打包成结构体；
+// `immediate` 是 WGSL 新语法（同一管线布局里的 push constant）。
+struct ColorScopePush {
+    frame_index: u32,
+    ev_log2: f32,
+};
+var<immediate> push: ColorScopePush;
 
 // 与宿主侧 COLOR_SCOPE_* 常量一一对应（layout_contract 测试会核对总长）
 const STRIDE: u32 = 4u;
@@ -142,7 +148,7 @@ fn cs_main(
         atomicStore(&bins[1], STRIDE);
         atomicStore(&bins[2], dims.x);
         atomicStore(&bins[3], dims.y);
-        atomicStore(&bins[4], frame_index);
+        atomicStore(&bins[4], push.frame_index);
         let state = exposure_state[0];
         atomicStore(&bins[5], bitcast<u32>(state.x));
         atomicStore(&bins[6], bitcast<u32>(state.y));
@@ -166,7 +172,13 @@ fn cs_main(
         if (bloom_params.enabled > 0.5) {
             bloom = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
         }
-        let b = tonemap_input_color(hdr, bloom, bloom_params, exposure_scale_of(exposure_state[0]));
+        let b = tonemap_input_color(
+            hdr,
+            bloom,
+            bloom_params,
+            exposure_scale_of(exposure_state[0]),
+            push.ev_log2,
+        );
         add_log2_axis(BASE_B, b);
 
         // C 域：tonemap 写进 LDR 的线性 UNORM 值，面板轴用 sRGB 编码后的感知值

@@ -6,12 +6,14 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     common::{bytes::put_f32s, error_syntax::ResultTierExt},
     render::{
-        pack_bloom_params, BloomFrameDraw, BloomParamsData, BloomPipelines, BloomSettings,
-        BloomTargets, ColorScopeBindings, ColorScopeDraw, ColorScopePipelines, ColorScopeSettings,
-        ColorScopeTargets, CompositePipeline, Context, ExposureDraw, ExposureParamsData,
-        ExposurePipelines, ExposureSettings, ExposureTargets, GBufferPipeline, GBufferTargets,
-        PresentTonemapPipeline, SmaaEdgeBlendDraw, SmaaNbDraw, SmaaPipelines, SmaaSettings,
-        SmaaTargets,
+        build_color_grading_params, pack_bloom_params, pack_color_grading_params,
+        resolve_effective, AutoWbState, BloomFrameDraw, BloomParamsData, BloomPipelines,
+        BloomSettings, BloomTargets, ColorGradingParamsData, ColorGradingSettings,
+        ColorGradingTargets, ColorScopeBindings, ColorScopeDraw, ColorScopePipelines,
+        ColorScopeSettings, ColorScopeTargets, CompositePipeline, Context, ExposureDraw,
+        ExposureParamsData, ExposurePipelines, ExposureSettings, ExposureTargets, GBufferPipeline,
+        GBufferTargets, PresentTonemapPipeline, SmaaEdgeBlendDraw, SmaaNbDraw, SmaaPipelines,
+        SmaaSettings, SmaaTargets, TodGradeState,
     },
 };
 
@@ -44,6 +46,11 @@ pub(in crate::driver) struct PostInput<'w> {
     pub(in crate::driver) color_scope: ResMut<'w, ColorScopeTargets>,
     pub(in crate::driver) color_scope_pipelines: Res<'w, ColorScopePipelines>,
     pub(in crate::driver) color_scope_settings: ResMut<'w, ColorScopeSettings>,
+    /// 显示域校色：参数 UBO/描述符集、开关、TOD 插值状态与自动白平衡时域状态。
+    pub(in crate::driver) grading: ResMut<'w, ColorGradingTargets>,
+    pub(in crate::driver) grading_settings: ResMut<'w, ColorGradingSettings>,
+    pub(in crate::driver) tod: Res<'w, TodGradeState>,
+    pub(in crate::driver) auto_wb: Res<'w, AutoWbState>,
     pub(in crate::driver) ctx: Res<'w, Context>,
     pub(in crate::driver) time: Res<'w, Time>,
 }
@@ -104,11 +111,32 @@ impl PostInput<'_> {
                 },
             )
             .or_fatal("曝光参数 UBO 写失败，渲染链无法继续")?;
+        // 显示域校色：TOD 覆盖 > 手调；自动白平衡增益来自上一帧 CbCr 估计。U 字段每帧
+        // 重写（HDR 随 resize 重建与本模块无关，UBO 只依赖设置）。
+        let params = self.grading_params();
+        self.grading
+            .write(slot, &pack_color_grading_params(&params))
+            .or_fatal("校色参数 UBO 写失败，渲染链无法继续")?;
         let hdr_view = self.gbuffer.targets.hdr_view(slot);
         let ctx = &self.ctx;
         self.exposure
             .bind_hdr(ctx, slot, hdr_view)
             .or_fatal("曝光描述符集写失败，渲染链无法继续")
+    }
+    /// 本帧校色参数（TOD 非中性时覆盖色温/EV/对比/饱和，自动白平衡增益叠加）。
+    pub(in crate::driver) fn grading_params(&self) -> ColorGradingParamsData {
+        let effective = resolve_effective(&self.grading_settings, &self.tod);
+        build_color_grading_params(&self.grading_settings, &effective, self.auto_wb.gain)
+    }
+
+    /// 颜色校验 B 域要用的 EV：校色关（或全中性）时恒 0，保证与 present 同式。
+    pub(in crate::driver) fn grading_scope_ev(&self) -> f32 {
+        let params = self.grading_params();
+        if params.active > 0.5 {
+            params.ev_log2
+        } else {
+            0.0
+        }
     }
 }
 
@@ -181,6 +209,7 @@ pub(in crate::driver) fn color_scope_draw(
     post: &mut PostInput,
     slot: usize,
     chain_active: bool,
+    ev: f32,
 ) -> Result<Option<ColorScopeDraw>, BevyError> {
     let request_once = post.color_scope_settings.once;
     if !(post.color_scope_settings.enabled || request_once) || !chain_active {
@@ -220,6 +249,7 @@ pub(in crate::driver) fn color_scope_draw(
         color_scope.set(slot),
         extent,
         frame_index as u32,
+        ev,
         color_scope.bins(slot).buffer(),
     )))
 }

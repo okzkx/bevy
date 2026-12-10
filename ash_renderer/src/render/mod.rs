@@ -62,8 +62,8 @@ pub use passes::visibility::occlusion::{
 };
 pub(crate) use resident::assets::bcn::{bake, has_alpha, BakeError, BakedBcn, TextureRole};
 pub(crate) use resident::assets::bcn_cache::{cache_key, BcnCache};
-pub use resident::assets::image_spec::{image_spec, ImageSpec, ImageSpecError};
 pub use resident::assets::gpu_image::{GpuImage, ImageCache};
+pub use resident::assets::image_spec::{image_spec, ImageSpec, ImageSpecError};
 pub use resident::assets::mesh_convert::{
     convert_mesh, ConvertedMesh, MeshConvertError, VERTEX_STRIDE,
 };
@@ -110,12 +110,11 @@ pub use passes::gbuffer::gbuffer_targets::{
     GBufferTargets, ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT,
 };
 pub use passes::gi::estimation::{
-    bounce_alloc_groups, emissive_build_groups, estimation_groups, light_sampling_groups,
-    emissive_build_groups_for, pack_emissive_build_push, pack_light_sampling_push,
-    plan_estimation_budget, EstimationBudget,
-    GiBounceAllocDraw, GiEmissiveBuildDraw, GiEstimationDraw, GiLightSampleDraw,
-    GI_EMISSIVE_BUILD_PUSH_SIZE, GI_EMISSIVE_CHANGED_CAPACITY, GI_LIGHT_SAMPLING_PUSH_SIZE,
-    RAYS_PER_SAMPLE_WORST,
+    bounce_alloc_groups, emissive_build_groups, emissive_build_groups_for, estimation_groups,
+    light_sampling_groups, pack_emissive_build_push, pack_light_sampling_push,
+    plan_estimation_budget, EstimationBudget, GiBounceAllocDraw, GiEmissiveBuildDraw,
+    GiEstimationDraw, GiLightSampleDraw, GI_EMISSIVE_BUILD_PUSH_SIZE, GI_EMISSIVE_CHANGED_CAPACITY,
+    GI_LIGHT_SAMPLING_PUSH_SIZE, RAYS_PER_SAMPLE_WORST,
 };
 pub use passes::gi::filtering::{
     pack_spatial_filter_push, pack_temporal_filter_push, spatial_filter_groups,
@@ -148,10 +147,10 @@ pub(crate) use passes::gi::volume::{
     flat_normal as gi_flat_normal, world_from_depth as gi_world_from_depth,
 };
 pub use passes::gi::{
-    emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate, GiEnvKey,
-    GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState,
-    GiGateTier, GiPipelines, GiQuality, GiSettings, GiSettingsKey, GiStaticSignals, QualityPreset,
-    SurfaceCacheConfig, EVICT_AGE, SETTINGS_KEY_SLOTS, STATIC_FRAMES_TO_FREEZE, UPDATE_MAX,
+    emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
+    GiEnvKey, GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier, GiPipelines,
+    GiQuality, GiSettings, GiSettingsKey, GiStaticSignals, QualityPreset, SurfaceCacheConfig,
+    EVICT_AGE, SETTINGS_KEY_SLOTS, STATIC_FRAMES_TO_FREEZE, UPDATE_MAX,
 };
 pub(crate) use passes::ibl::octahedral::{
     bucket_to_direction, direction_to_bucket, eval_probe_bucket,
@@ -176,6 +175,12 @@ pub use passes::post::bloom::{
     pack_bloom_params, BloomFrameDraw, BloomParamsData, BloomPipelines, BloomSettings,
     BloomTargets, TonemapCurve,
 };
+pub use passes::post::color_grading::{
+    build_params as build_color_grading_params, estimate_cbcr, find_preset as find_grading_preset,
+    mood_gate, pack_color_grading_params, resolve_effective, smooth_gain, target_wb_gain,
+    AutoWbState, AutoWhiteBalanceSettings, ColorGradingParamsData, ColorGradingSettings,
+    ColorGradingTargets, EffectiveGrading, GradingPreset, PRESETS as GRADING_PRESETS,
+};
 pub use passes::post::color_scope::{
     ColorScopeBindings, ColorScopeCounts, ColorScopeDomain, ColorScopeDraw, ColorScopePipelines,
     ColorScopeRatios, ColorScopeReader, ColorScopeSettings, ColorScopeSnapshot, ColorScopeTargets,
@@ -194,6 +199,9 @@ pub use passes::post::smaa::LDR_FORMAT;
 pub use passes::post::smaa::{
     SmaaEdgeBlendDraw, SmaaNbDraw, SmaaPipelines, SmaaSettings, SmaaTargets,
 };
+pub use passes::post::tod_grade::{
+    TodGradeOutput, TodGradePlugin, TodGradeSettings, TodGradeState, TodKeyframe, DEFAULT_KEYFRAMES,
+};
 pub use passes::ray_tracing::{
     ray_debug_draw, readback_debug_image, tlas_build_draw, RayTracingFrameDraw,
     RayTracingPipelines, RayTracingTargets,
@@ -201,14 +209,14 @@ pub use passes::ray_tracing::{
 pub use passes::reflection::reflection_composite_pipeline::ReflectionCompositePipeline;
 pub use passes::reflection::reflection_copy_pipeline::ReflectionCopyPipeline;
 pub use passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
-pub use passes::reflection::reflection_targets::{ReflectionTargets, REFLECTION_FORMAT};
 pub use passes::reflection::reflection_ssr_pass::{SsrFrameDraw, SsrPipelines};
+pub use passes::reflection::reflection_targets::{ReflectionTargets, REFLECTION_FORMAT};
 pub use passes::reflection::ReflectionSettings;
+pub use passes::shadow::shadow_build::ShadowBuildPass;
 pub use passes::shadow::shadow_cascades::{
     cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
     ShadowUniformsData, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
 };
-pub use passes::shadow::shadow_build::ShadowBuildPass;
 pub use passes::shadow::shadow_frame::{ShadowFrameDraw, ShadowPasses};
 pub use passes::shadow::shadow_map::{
     ShadowPipeline, ShadowTargets, ShadowWriteDraw, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET,
@@ -230,7 +238,6 @@ pub use resident::tables::surface_cache_table::{
     COUNTER_VIEW_HOLES, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE,
     GI_COUNTER_WORDS, GI_EMISSIVE_CAPACITY, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
     GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE,
-    GI_UBO_SIZE, PATCH_GEOMETRY_SIZE,
-    PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE, RING_ACTIVE, RING_CONFIGS, RING_CONFIG_SIZE,
-    RING_CONFIG_WORDS, RING_FLIP, RING_WATERMARK,
+    GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE, RING_ACTIVE,
+    RING_CONFIGS, RING_CONFIG_SIZE, RING_CONFIG_WORDS, RING_FLIP, RING_WATERMARK,
 };

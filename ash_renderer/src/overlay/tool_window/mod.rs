@@ -31,14 +31,16 @@ pub(super) mod ssr;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::render::{
-    BloomSettings, ColorScopeReader, ColorScopeSettings, ColorScopeTargets, Context,
-    CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
-    IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool, MonitorHistory,
-    OcclusionDiagnostics, OcclusionSettings, PerfLedger, RayTracingSettings, ReflectionSettings,
-    RenderMode, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings,
+    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
+    ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
+    FrameTrace, GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings,
+    MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger,
+    RayTracingSettings, ReflectionSettings, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
+    SsaoSettings, TodGradeState,
 };
 use crate::scene::{TransformEditQueue, WorkloadSettings};
 use color_scope::{ColorPage, ColorPageState};
+mod grading;
 use culling::CullingPage;
 use entity_tree::{
     EntityTreePage, EntityTreeState, SelectedDetails, SelectedEntity, TexturePreviewHandles,
@@ -296,6 +298,9 @@ impl ToolWindow<'_> {
                         egui::ScrollArea::vertical()
                             .id_salt(("工具窗口页面", state.page))
                             .auto_shrink([false, false])
+                            // 限定页面的可视高度，内容超出时出现滚动区；
+                            // 不设上限时竖直 Ui 会把内容撑开、窗口只裁剪不滚动。
+                            .max_height(height - 40.0)
                             .show(ui, |ui| target = page_ui(ui, state.page));
                     });
                 });
@@ -435,6 +440,12 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     exposure_settings: ResMut<'w, ExposureSettings>,
     /// 颜色页跨帧纹理
     color_page: ResMut<'w, ColorPageState>,
+    /// 显示域校色（11.9；面板直写，BRP color_grading_* 同源）
+    grading_settings: ResMut<'w, ColorGradingSettings>,
+    /// TOD 当前插值结果（只读）
+    tod_grade: Res<'w, TodGradeState>,
+    /// 自动白平衡现状（只读）
+    auto_wb: Res<'w, AutoWbState>,
 }
 
 impl ToolWindowParams<'_, '_> {
@@ -596,6 +607,9 @@ impl ToolWindowParams<'_, '_> {
                     vulkan: self.vulkan.as_deref(),
                     bloom: &mut self.bloom_settings,
                     exposure: &mut self.exposure_settings,
+                    grading: &mut self.grading_settings,
+                    tod: &self.tod_grade,
+                    auto_wb: &self.auto_wb,
                     mode: *self.mode,
                     state: &mut self.color_page,
                 }

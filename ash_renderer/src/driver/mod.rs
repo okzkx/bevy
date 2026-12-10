@@ -32,10 +32,11 @@ use bevy::{
 };
 
 use crate::render::{
-    BloomSettings, ColorScopeReader, ColorScopeSettings, Context, CullDiagnostics, CullSettings,
-    ExposureSettings, FrameSyncSettings, FrameTrace, IblSettings, IndirectStats, LodDiagnostics,
-    LodSettings, OcclusionDiagnostics, OcclusionSettings, PerfLedger, RenderMode, ShadowSettings,
-    SkySettings, SmaaSettings,
+    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
+    ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
+    FrameTrace, IblSettings, IndirectStats, LodDiagnostics, LodSettings, OcclusionDiagnostics,
+    OcclusionSettings, PerfLedger, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
+    TodGradeState,
 };
 use crate::scene::DrawListVerify;
 use ash_macros::system;
@@ -56,6 +57,7 @@ use pacing::{apply_frame_sync, fallback_wait};
 /// 帧循环系统经本层重导出：upload 的排序引用走 `crate::driver::draw_frame`
 ///（"先上传后画"的编排契约以本层为锚点）。
 pub(crate) use render_loop::draw_frame;
+use view::{update_auto_wb, update_tod_grade};
 use vulkan_lifecycle::{init_vulkan, teardown_vulkan};
 
 pub use upload::AshUploadPlugin;
@@ -90,6 +92,10 @@ impl Plugin for AshDriverPlugin {
             // 颜色校验：默认关，egui「颜色」页与 BRP color_scope_set 写同一份
             .init_resource::<ColorScopeSettings>()
             .init_resource::<ColorScopeReader>()
+            // 显示域校色（11.9）：总开关默认关 + TOD 关键帧（嵌在设置里）+ 自动白平衡
+            .init_resource::<ColorGradingSettings>()
+            .init_resource::<AutoWbState>()
+            .init_resource::<TodGradeState>()
             // SMAA 开关：BRP smaa_set 直达
             .init_resource::<SmaaSettings>()
             // 程序化天空参数：天空面板与 BRP sky_set 写同一份
@@ -113,13 +119,20 @@ impl Plugin for AshDriverPlugin {
                 unfocused_mode: UpdateMode::reactive_low_power(fallback_wait()),
             })
             .add_systems(Startup, (announce, init_vulkan))
-            .add_systems(Update, apply_frame_sync)
+            .add_systems(Update, (apply_frame_sync, update_tod_grade, update_auto_wb))
             // 守卫：初始化失败时资源不插入（全有或全无），缺 Context 直接跳过，
             // 等 AppExit 走退出链——否则 Res<Context> 缺席会让帧循环每帧报错
             .add_systems(
                 Last,
-                draw_frame
-                    .run_if(resource_exists::<Context>)
+                (
+                    draw_frame.run_if(resource_exists::<Context>),
+                    // 自动白平衡的测光输入：bins 要回读到 CPU 才有 CbCr 均值。
+                    // 节流由 ColorScopeReader 自己掌握（默认 125 ms），这里只管到点喂一次。
+                    refresh_auto_wb_snapshot
+                        .after(draw_frame)
+                        .run_if(resource_exists::<Context>),
+                )
+                    .chain()
                     .before(OnAppExitSystems),
             )
             // 退出拆除：OnAppExitSystems 在 AppExit 写入之后、despawn_windows 销毁窗口
@@ -130,6 +143,25 @@ impl Plugin for AshDriverPlugin {
                     .in_set(OnAppExitSystems)
                     .run_if(|messages: Res<Messages<AppExit>>| !messages.is_empty()),
             );
+    }
+}
+
+/// 自动白平衡测光回读：颜色校验开着且自动白平衡要用时，按 reader 的节流间隔
+/// 把最近一帧 bins 拷回 CPU；[`crate::driver::view::update_auto_wb`] 下一帧消费快照。
+#[system]
+fn refresh_auto_wb_snapshot(
+    mut reader: ResMut<ColorScopeReader>,
+    settings: Res<ColorGradingSettings>,
+    scope: Res<ColorScopeSettings>,
+    targets: Res<ColorScopeTargets>,
+    ctx: Res<Context>,
+) {
+    if !(settings.enabled && settings.auto_wb.enabled && scope.enabled) {
+        return;
+    }
+    match reader.refresh(&ctx, &targets, targets.last_slot(), false) {
+        Ok(_) => {}
+        Err(err) => warn!("自动白平衡测光回读失败：{err}"),
     }
 }
 

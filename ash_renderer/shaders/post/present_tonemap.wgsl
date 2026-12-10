@@ -11,13 +11,15 @@
 //
 // 接口：set0 = 帧 UBO（读 mode）；set1 = G-buffer 采样集（b2 hdr）；set2 =
 // bloom 参数集（b0 up0 / b1 闲置 / b2 采样器 / b3 参数 UBO）；set3 = 自动曝光的
-// 适应状态（b0 storage：x = 适应后的 log2 亮度，y = 全帧曝光倍数）。
+// 适应状态（b0 storage：x = 适应后的 log2 亮度，y = 全帧曝光倍数）；set4 = 显示域
+// 校色参数（common/color_grading.wgsl，默认关时整段旁路）。
 // 曝光是独立模块（shaders/post/exposure.wgsl），手动模式下倍数恒 1，本 shader
 // 与没有它时逐像素相同。
 // 调试显示模式（mode != 0）时 HDR 里是直出的可视化，跳过 bloom 与色调映射，免得失真。
 // #import frame
 // #import fullscreen
 // #import tonemap_shared
+// #import color_grading
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(2) var hdr_tex: texture_2d<f32>;
@@ -26,6 +28,7 @@
 @group(2) @binding(2) var bloom_sampler: sampler;
 @group(2) @binding(3) var<uniform> bloom_params: BloomParams;
 @group(3) @binding(0) var<storage, read> exposure_state: array<vec4f>;
+@group(4) @binding(0) var<uniform> grade: ColorGradingParams;
 
 // Narkowicz ACES 拟合（线性进出）
 fn aces_narkowicz(x: vec3f) -> vec3f {
@@ -223,12 +226,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         // 只取采样值：乘强度、加 hdr 的次序由 tonemap_shared 统一（与 9.9 抽取前一致）
         bloom = textureSampleLevel(bloom_tex, bloom_sampler, in.uv, 0.0).rgb;
     }
-    // 自动曝光倍数 + Bloom 叠加都走公共片段：颜色校验面板的 B 域与这里同式
+    // 曝光偏移 EV 只在校色开启时生效（关时恒 0，exp2(0)=1 逐位恒等）
+    let ev = select(0.0, grade.ev_log2, grade.active_mix > 0.5);
+    // 自动曝光倍数 + Bloom 叠加 + EV 都走公共片段：颜色校验面板的 B 域与这里同式
     let color = tonemap_input_color(
         hdr,
         bloom,
         bloom_params,
         exposure_scale_of(exposure_state[0]),
+        ev,
     );
     var mapped: vec3f;
     if (bloom_params.curve < 0.5) {
@@ -238,5 +244,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         mapped = REC2020_TO_SRGB * ACES(rec2020, bloom_params.gain);
     }
     // 校色强度（9.9.8）：1.0（默认）时原样返回 mapped，与立案基线逐位一致
-    return vec4f(apply_tonemap_strength(color, mapped, bloom_params), 1.0);
+    let tonemapped = apply_tonemap_strength(color, mapped, bloom_params);
+    // 显示域校色（11.9）：默认关时 apply_color_grading 原样返回
+    return vec4f(apply_color_grading(tonemapped, grade), 1.0);
 }
