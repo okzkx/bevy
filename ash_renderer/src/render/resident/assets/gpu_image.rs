@@ -19,9 +19,9 @@ use bevy::asset::AssetId;
 use bevy::image::Image as BevyImage;
 use bevy::log::info;
 
-use crate::render::core::asset::image_spec::ImageSpec;
 use crate::common::error::{Result, VulkanError};
-use crate::render::core::device::buffer::MemoryContract;
+use crate::render::core::asset::image_spec::ImageSpec;
+use crate::render::core::device::buffer::{create_bound_image_memory, MemoryContract};
 use crate::render::core::device::transfer::{is_block_compressed, Ticket, Uploader};
 use crate::render::resident::tables::bindless_texture_table::{BindlessTextureTable, SlotBinding};
 
@@ -139,21 +139,7 @@ impl GpuImage {
         image: vk::Image,
     ) -> Result<Self> {
         unsafe {
-            let reqs = device.get_image_memory_requirements(image);
-            let memory_type = contract.find_type(
-                reqs.memory_type_bits,
-                vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                vk::MemoryPropertyFlags::empty(),
-            )?;
-            let memory = device.allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(reqs.size)
-                    .memory_type_index(memory_type),
-                None,
-            )?;
-            device
-                .bind_image_memory(image, memory, 0)
-                .inspect_err(|_| device.free_memory(memory, None))?;
+            let bound = create_bound_image_memory(device, contract, image)?;
             // 全量 COLOR 子资源、全部实际 mip 级
             let view = device
                 .create_image_view(
@@ -169,8 +155,8 @@ impl GpuImage {
                         ),
                     None,
                 )
-                .inspect_err(|_| device.free_memory(memory, None))?;
-            let heap = contract.heap_of_type(memory_type);
+                .inspect_err(|_| device.free_memory(bound.memory, None))?;
+            let heap = contract.heap_of_type(bound.memory_type);
             info!(
                 "贴图按契约就绪: {0:?} {1}×{2} → requirements 分配 {reqs_size}B(对齐 {reqs_alignment}B), \
                  内存类型 {memory_type} 堆 {heap_index}({heap_size}B, {heap_flags:?}), \
@@ -178,19 +164,20 @@ impl GpuImage {
                 spec.format,
                 spec.width,
                 spec.height,
-                reqs_size = reqs.size,
-                reqs_alignment = reqs.alignment,
-                heap_index = contract.heap_index_of_type(memory_type),
+                reqs_size = bound.size,
+                reqs_alignment = bound.alignment,
+                memory_type = bound.memory_type,
+                heap_index = contract.heap_index_of_type(bound.memory_type),
                 heap_size = heap.size,
                 heap_flags = heap.flags,
             );
             Ok(Self {
                 device: device.clone(),
                 image,
-                memory,
+                memory: bound.memory,
                 view,
                 mip_levels,
-                alloc_bytes: reqs.size,
+                alloc_bytes: bound.size,
             })
         }
     }

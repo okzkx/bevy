@@ -4,6 +4,7 @@
 use ash::vk;
 
 use crate::common::error::{Result, VulkanError};
+use crate::render::core::device::buffer::create_bound_image_memory;
 use crate::render::core::device::context::Context;
 
 /// 建成的附件句柄，归调用方持有，按 view → image → memory 顺序销毁。
@@ -65,22 +66,7 @@ unsafe fn bind_and_view(
     aspect: vk::ImageAspectFlags,
 ) -> Result<Attachment> {
     unsafe {
-        let reqs = ctx.device.get_image_memory_requirements(image);
-        let memory_type = ctx.memory_contract().find_type(
-            reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            vk::MemoryPropertyFlags::empty(),
-        )?;
-        let memory = ctx.device.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(reqs.size)
-                .memory_type_index(memory_type),
-            None,
-        )?;
-        if let Err(e) = ctx.device.bind_image_memory(image, memory, 0) {
-            ctx.device.free_memory(memory, None);
-            return Err(VulkanError::Vk(e));
-        }
+        let bound = create_bound_image_memory(&ctx.device, ctx.memory_contract(), image)?;
         let view = ctx.device.create_image_view(
             &vk::ImageViewCreateInfo::default()
                 .image(image)
@@ -97,16 +83,16 @@ unsafe fn bind_and_view(
         let view = match view {
             Ok(v) => v,
             Err(e) => {
-                ctx.device.free_memory(memory, None);
+                ctx.device.free_memory(bound.memory, None);
                 return Err(VulkanError::Vk(e));
             }
         };
         Ok(Attachment {
             image,
-            memory,
+            memory: bound.memory,
             view,
-            memory_type,
-            size: reqs.size,
+            memory_type: bound.memory_type,
+            size: bound.size,
         })
     }
 }

@@ -12,6 +12,7 @@ use std::slice;
 use ash::{vk, Device};
 use bevy::log::info;
 
+use super::super::{create_bound_buffer_memory, BoundMemory};
 use super::buffer_handle::BufferHandle;
 use super::buffer_role::BufferRole;
 use super::memory_contract::{align_up, MemoryContract};
@@ -111,48 +112,25 @@ impl GpuBuffer {
         buffer: vk::Buffer,
     ) -> Result<Self> {
         unsafe {
-            let reqs = device.get_buffer_memory_requirements(buffer);
-            let spec = role.spec();
-            let memory_type =
-                contract.find_type(reqs.memory_type_bits, spec.required, spec.preferred)?;
-            let property_flags = contract.type_properties(memory_type);
-            // BDA 缓冲的分配必须链 VkMemoryAllocateFlagsInfo{DEVICE_ADDRESS}（VUID-03339）。
-            // 从 usage 推导而不是另立角色字段：两份真源会漂移。
-            let wants_bda = spec
-                .usage
-                .contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS);
-            let mut address_flags = vk::MemoryAllocateFlagsInfo::default()
-                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-            let mut allocate_info = vk::MemoryAllocateInfo::default()
-                .allocation_size(reqs.size)
-                .memory_type_index(memory_type);
-            if wants_bda {
-                allocate_info = allocate_info.push_next(&mut address_flags);
-            }
-            let memory = device.allocate_memory(&allocate_info, None)?;
-            if let Err(e) = device.bind_buffer_memory(buffer, memory, 0) {
-                device.free_memory(memory, None);
-                return Err(VulkanError::Vk(e));
-            }
+            let bound: BoundMemory = create_bound_buffer_memory(device, contract, role, buffer)?;
+            let property_flags = contract.type_properties(bound.memory_type);
             let mapped = if property_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE) {
-                match device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) {
-                    Ok(ptr) => ptr.cast::<u8>(),
-                    Err(e) => {
-                        device.free_memory(memory, None);
-                        return Err(VulkanError::Vk(e));
-                    }
-                }
+                device
+                    .map_memory(bound.memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
+                    .inspect_err(|_| device.free_memory(bound.memory, None))?
+                    .cast::<u8>()
             } else {
                 std::ptr::null_mut()
             };
-            let heap = contract.heap_of_type(memory_type);
+            let heap = contract.heap_of_type(bound.memory_type);
             info!(
                 "{role:?} buffer 按契约就绪: 请求 {size}B → requirements 分配 {reqs_size}B(对齐 {reqs_alignment}B), \
                  内存类型 {memory_type}({property_flags:?}) 堆 {heap_index}({heap_size}B, {heap_flags:?}), \
                  flush 策略 {policy}",
-                reqs_size = reqs.size,
-                reqs_alignment = reqs.alignment,
-                heap_index = contract.heap_index_of_type(memory_type),
+                reqs_size = bound.size,
+                reqs_alignment = bound.alignment,
+                memory_type = bound.memory_type,
+                heap_index = contract.heap_index_of_type(bound.memory_type),
                 heap_size = heap.size,
                 heap_flags = heap.flags,
                 policy = flush_policy(property_flags),
@@ -160,9 +138,9 @@ impl GpuBuffer {
             Ok(Self {
                 device: device.clone(),
                 buffer,
-                memory,
-                allocation_size: reqs.size,
-                memory_type,
+                memory: bound.memory,
+                allocation_size: bound.size,
+                memory_type: bound.memory_type,
                 property_flags,
                 mapped,
                 non_coherent_atom_size: contract.non_coherent_atom_size(),

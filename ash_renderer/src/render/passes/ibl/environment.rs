@@ -26,7 +26,9 @@ use crate::render::core::binding::set_layout::{
     merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::buffer::{BufferHandle, BufferRole, GpuBuffer};
+use crate::render::core::device::buffer::{
+    create_bound_image_memory, BufferHandle, BufferRole, GpuBuffer,
+};
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -1316,28 +1318,12 @@ fn create_image(
             None,
         )
     }?;
-    let result = unsafe {
-        let reqs = device.get_image_memory_requirements(image);
-        let memory_type = ctx.memory_contract().find_type(
-            reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            vk::MemoryPropertyFlags::empty(),
-        );
-        memory_type.and_then(|memory_type| {
-            let memory = device.allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(reqs.size)
-                    .memory_type_index(memory_type),
-                None,
-            )?;
-            device.bind_image_memory(image, memory, 0)?;
-            Ok(IblImage {
-                device: device.clone(),
-                image,
-                memory,
-            })
-        })
-    };
+    let result =
+        create_bound_image_memory(device, ctx.memory_contract(), image).map(|bound| IblImage {
+            device: device.clone(),
+            image,
+            memory: bound.memory,
+        });
     match result {
         Ok(image) => {
             ctx.name_object(image.image, &format!("ibl_image: {label}"));
