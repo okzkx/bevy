@@ -135,12 +135,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             if (sd <= 1e-6) {
                 continue;
             }
-            let sndc = vec3f(
-                (f32(spix.x) + 0.5) / f32(push.full_w) * 2.0 - 1.0,
-                1.0 - (f32(spix.y) + 0.5) / f32(push.full_h) * 2.0,
-                sd,
-            );
-            let sdepth = clip_w(vec4f(sndc, 1.0));
+            // 视深必须由「该像素深度反投影出的世界点」再投影得到；把 NDC 点当
+            // clip-space 点喂给 clip_w 只在矩阵 w 行恰好是 (0,0,-1,0) 时才对，
+            // 开阔平原上会算出偏小/偏大的 delta，整片被误判遮挡（10.13 复核）。
+            let s_world = world_from_depth(suv, sd);
+            let sdepth = (frame.view_proj * vec4f(s_world, 1.0)).w;
             let delta = clip.w - sdepth;
             if (delta > push.bias && delta < 2.0 * push.radius_m) {
                 occluded = occluded + 1u;
