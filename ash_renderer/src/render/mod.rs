@@ -24,9 +24,9 @@
 
 mod core;
 mod frame;
-mod registry;
 mod passes;
 mod ray_tracing;
+mod registry;
 mod resident;
 mod stats;
 
@@ -35,7 +35,6 @@ pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub use self::core::device::ray_tracing_support::{RayTracingCaps, RayTracingSupport};
 pub use self::core::target::color::HDR_FORMAT;
 pub use self::ray_tracing::{BlasRegistry, RayScene, RaySceneStats, RayTracingSettings, TlasFrame};
-pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 pub use passes::visibility::cull::{
     aabb_visible, frustum_planes, CullDiagnostics, CullDraw, CullPass, CullSettings,
 };
@@ -43,10 +42,16 @@ pub use passes::visibility::hiz::{
     occluded_reverse_z, occlusion_mip_level, reduce_tile_reverse_z, HizCensus, HizPyramid,
 };
 pub use passes::visibility::hiz_frame::HizFrameDraw;
+pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 // 诊断回读助手：BRP 读数方法族（remote/）与 render 内部共用，crate 级重出口。
 pub(crate) use self::core::device::one_shot_readback::{
     readback_buffer, readback_image_region, OneShotReadback,
 };
+pub(crate) use core::asset::image_spec::full_mip_chain;
+pub use core::asset::image_spec::{image_spec, ImageSpec, ImageSpecError};
+pub(crate) use core::asset::mesh_convert::VERTEX_STRIDE;
+pub use core::asset::mesh_convert::{convert_mesh, ConvertedMesh, MeshConvertError};
+pub use core::device::sampler::{sampler_key, SamplerKey};
 pub(crate) use core::device::transfer::{block_bytes, level_bytes, Ticket};
 pub use core::device::transfer::{
     CopyRegion, ImageRelease, Release, StagingCopy, StagingImageCopy, UploadBatch, Uploader,
@@ -61,12 +66,7 @@ pub use passes::visibility::occlusion::{
     OcclusionSettings,
 };
 pub use resident::assets::gpu_image::{GpuImage, ImageCache};
-pub use core::asset::image_spec::{image_spec, ImageSpec, ImageSpecError};
-pub(crate) use core::asset::image_spec::full_mip_chain;
-pub use core::asset::mesh_convert::{convert_mesh, ConvertedMesh, MeshConvertError};
-pub(crate) use core::asset::mesh_convert::VERTEX_STRIDE;
 pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};
-pub use core::device::sampler::{sampler_key, SamplerKey};
 pub(crate) use resident::tables::bindless_texture_table::SlotBinding;
 pub use resident::tables::bindless_texture_table::{BindlessTextureTable, TABLE_CAPACITY};
 pub use resident::tables::frame_uniform_table::{
@@ -130,6 +130,18 @@ pub use passes::gi::screen_gather::{
     upsample_groups, GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw, ScgiTargets, DENOISE_STEPS,
     GI_DENOISE_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
     SCGI_IRRADIANCE_FORMAT, SCGI_L0_FORMAT, SCGI_L1_FORMAT,
+};
+pub use passes::gi::table::{
+    pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
+    SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
+    COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
+    COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,
+    COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION,
+    COUNTER_VIEW_HOLES, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE,
+    GI_COUNTER_WORDS, GI_EMISSIVE_CAPACITY, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE,
+    GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE, RING_ACTIVE,
+    RING_CONFIGS, RING_CONFIG_SIZE, RING_CONFIG_WORDS, RING_FLIP, RING_WATERMARK,
 };
 pub use passes::gi::volume::{
     cascade_offsets as gi_cascade_offsets, cell_bucket as gi_cell_bucket,
@@ -227,15 +239,3 @@ pub use passes::transparent::{
     TRANSPARENT_CAPACITY,
 };
 pub use resident::tables::light_record::{LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT};
-pub use passes::gi::table::{
-    pack_surface_cache_uniforms, GiSetLayout, SurfaceCacheMemory, SurfaceCacheTable,
-    SurfaceCacheUniformsData, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
-    COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
-    COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,
-    COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION,
-    COUNTER_VIEW_HOLES, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE,
-    GI_COUNTER_WORDS, GI_EMISSIVE_CAPACITY, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
-    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE,
-    GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE, RING_ACTIVE,
-    RING_CONFIGS, RING_CONFIG_SIZE, RING_CONFIG_WORDS, RING_FLIP, RING_WATERMARK,
-};

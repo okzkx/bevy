@@ -22,16 +22,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::common::error::{Result, VulkanError};
 use crate::common::error_syntax::unwrap_or_return;
 
+use crate::render::core::asset::image_spec::full_mip_chain;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
+use crate::render::core::device::buffer::create_bound_image_memory;
 use crate::render::core::device::one_shot_readback::OneShotReadback;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::Handoff;
-use crate::render::core::asset::image_spec::full_mip_chain;
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
@@ -484,12 +485,12 @@ impl HizPyramid {
                     None,
                 )
             }?;
-            let memory = unsafe { create_bound_memory(ctx, image) }
+            let bound = create_bound_image_memory(device, ctx.memory_contract(), image)
                 .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
             slots.push(HizImage {
                 device: device.clone(),
                 image,
-                memory,
+                memory: bound.memory,
             });
         }
         self.slots = slots;
@@ -735,33 +736,6 @@ unsafe fn create_view(
         .format(format)
         .subresource_range(range);
     Ok(unsafe { device.create_image_view(&info, None) }?)
-}
-
-/// image 的 dedicated memory：DEVICE_LOCAL 选型 → 恰量分配 → offset 0 绑定（失败回收
-/// memory，image 归调用方回收）。
-///
-/// # Safety
-/// `image` 须为刚创建成功的合法句柄。
-unsafe fn create_bound_memory(ctx: &Context, image: vk::Image) -> Result<vk::DeviceMemory> {
-    unsafe {
-        let reqs = ctx.device.get_image_memory_requirements(image);
-        let memory_type = ctx.memory_contract().find_type(
-            reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            vk::MemoryPropertyFlags::empty(),
-        )?;
-        let memory = ctx.device.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(reqs.size)
-                .memory_type_index(memory_type),
-            None,
-        )?;
-        if let Err(e) = ctx.device.bind_image_memory(image, memory, 0) {
-            ctx.device.free_memory(memory, None);
-            return Err(VulkanError::Vk(e));
-        }
-        Ok(memory)
-    }
 }
 
 #[cfg(test)]

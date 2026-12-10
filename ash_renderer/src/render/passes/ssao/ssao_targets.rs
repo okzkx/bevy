@@ -19,6 +19,7 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
+use crate::render::core::device::buffer::create_bound_image_memory;
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
@@ -545,17 +546,12 @@ fn create_image(
             None,
         )
     }?;
-    let memory = match create_bound_memory(ctx, image) {
-        Ok(memory) => memory,
-        Err(e) => {
-            unsafe { device.destroy_image(image, None) };
-            return Err(e);
-        }
-    };
+    let bound = create_bound_image_memory(device, ctx.memory_contract(), image)
+        .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
     Ok(SsaoImage {
         device: device.clone(),
         image,
-        memory,
+        memory: bound.memory,
     })
 }
 
@@ -566,27 +562,4 @@ fn create_view(device: &Device, image: vk::Image, format: vk::Format) -> Result<
         .format(format)
         .subresource_range(subresource_range());
     Ok(unsafe { device.create_image_view(&info, None) }?)
-}
-
-/// image 的 dedicated memory（DEVICE_LOCAL、恰量分配、offset 0）。
-fn create_bound_memory(ctx: &Context, image: vk::Image) -> Result<vk::DeviceMemory> {
-    unsafe {
-        let reqs = ctx.device.get_image_memory_requirements(image);
-        let memory_type = ctx.memory_contract().find_type(
-            reqs.memory_type_bits,
-            vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            vk::MemoryPropertyFlags::empty(),
-        )?;
-        let memory = ctx.device.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(reqs.size)
-                .memory_type_index(memory_type),
-            None,
-        )?;
-        if let Err(e) = ctx.device.bind_image_memory(image, memory, 0) {
-            ctx.device.free_memory(memory, None);
-            return Err(e.into());
-        }
-        Ok(memory)
-    }
 }

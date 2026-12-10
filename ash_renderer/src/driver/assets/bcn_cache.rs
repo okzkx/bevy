@@ -14,8 +14,8 @@ use ash::vk;
 use bevy::log::warn;
 
 use super::bcn::{BakedBcn, TextureRole, BAKE_VERSION};
-use crate::render::{block_bytes, level_bytes};
 use crate::render::full_mip_chain;
+use crate::render::{block_bytes, level_bytes};
 
 /// 缓存目录（相对运行目录；与资产根同侧，gitignore 挡住不入库）。
 const CACHE_DIR: &str = "assets/bcn_cache";
@@ -146,8 +146,8 @@ fn cache_from_bytes(bytes: &[u8]) -> Result<BakedBcn, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::bcn;
+    use super::*;
 
     fn solid(width: u32, height: u32) -> Vec<u8> {
         vec![10, 20, 30, 255]

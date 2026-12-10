@@ -3,9 +3,7 @@ use std::collections::HashSet;
 use bevy::{asset::AssetId, image::Image, prelude::*};
 
 use crate::driver::assets::{bake, cache_key, has_alpha, BakeError, BakedBcn, BcnCache};
-use crate::render::{
-    convert_mesh, image_spec, ConvertedMesh, ImageSpec,
-};
+use crate::render::{convert_mesh, image_spec, ConvertedMesh, ImageSpec};
 
 use super::row_scan::RowScan;
 use super::{UploadData, UploadState};

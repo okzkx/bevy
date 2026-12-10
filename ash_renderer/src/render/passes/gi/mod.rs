@@ -13,12 +13,12 @@
 //! 去噪与上采样；[`patch_view`] 调试视图（覆盖图/方片/体素线框）。
 //! 常驻表与 GI UBO 在 [`table`]。
 
-pub(crate) mod table;
 pub mod estimation;
 pub mod filtering;
 pub mod patch_allocation;
 pub mod patch_view;
 pub mod screen_gather;
+pub(crate) mod table;
 pub mod volume;
 
 use ash::{vk, Device};
@@ -32,6 +32,7 @@ use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::pipeline::graphics::create_graphics_pipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::passes::gi::table::GI_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
 use crate::render::passes::post::smaa::LDR_FORMAT;
 use crate::render::passes::ray_tracing::RAY_TRACING_SET_DESC;
@@ -39,7 +40,6 @@ use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::passes::gi::table::GI_SET_DESC;
 use crate::render::Context;
 
 pub use self::estimation::{
@@ -404,11 +404,8 @@ pub fn step_gi_gate(
     // world-side 缓存能不能复用（11.8.6）：只要 world 侧没脏、历史可用、没开调试视图、
     // 没到强制刷新期，世界空间缓存就仍然有效——**相机是否在动不影响这一条**，这是本段的
     // 全部收益来源。
-    let world_reuse_ok = config.enabled
-        && state.world_settled
-        && history_ready
-        && !debug_view
-        && !refresh_due;
+    let world_reuse_ok =
+        config.enabled && state.world_settled && history_ready && !debug_view && !refresh_due;
     // 三档：不能复用就全量；能复用但相机还在动 → 只跑屏幕链；相机停下且**重新收敛**过
     // 才允许整链冻结。
     //
@@ -1984,7 +1981,8 @@ mod gate_tests {
     }
 
     #[test]
-    fn env_key_is_bit_exact() {        let a = GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]);
+    fn env_key_is_bit_exact() {
+        let a = GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]);
         assert_eq!(a, GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]));
         // 一个 bit 的差也算变。
         let mut tiny = [1.0f32; 4];
@@ -2034,27 +2032,153 @@ mod gate_tests {
         assert_ne!(GiSettingsKey::new(&base), GiSettingsKey::new(&tiny));
         // 每个登记字段单独改都必须被识别（漏登记 = 重新引入缺口）。
         let cases: [(&str, GiSettings); 21] = [
-            ("estimation", GiSettings { estimation: !base.estimation, ..base }),
-            ("seed", GiSettings { seed: !base.seed, ..base }),
-            ("normal_source", GiSettings { normal_source: base.normal_source + 1, ..base }),
-            ("samples", GiSettings { samples: base.samples + 1, ..base }),
-            ("warmup", GiSettings { warmup: base.warmup + 1, ..base }),
-            ("short_hysteresis", GiSettings { short_hysteresis: base.short_hysteresis + 0.01, ..base }),
-            ("multi_bounce", GiSettings { multi_bounce: !base.multi_bounce, ..base }),
-            ("bounce_alloc", GiSettings { bounce_alloc: !base.bounce_alloc, ..base }),
-            ("budget", GiSettings { budget: base.budget.rotate_left(1), ..base }),
-            ("emissive_intensity", GiSettings { emissive_intensity: base.emissive_intensity + 0.25, ..base }),
-            ("light_samples", GiSettings { light_samples: base.light_samples + 1, ..base }),
-            ("spatial_filter", GiSettings { spatial_filter: !base.spatial_filter, ..base }),
-            ("spatial_radius", GiSettings { spatial_radius: base.spatial_radius + 0.5, ..base }),
-            ("temporal_filter", GiSettings { temporal_filter: !base.temporal_filter, ..base }),
-            ("temporal_smoothing", GiSettings { temporal_smoothing: base.temporal_smoothing + 0.05, ..base }),
-            ("lookup_samples", GiSettings { lookup_samples: base.lookup_samples + 1, ..base }),
-            ("denoise_passes", GiSettings { denoise_passes: base.denoise_passes + 1, ..base }),
-            ("upsample_bilinear", GiSettings { upsample_bilinear: !base.upsample_bilinear, ..base }),
-            ("scgi", GiSettings { scgi: !base.scgi, ..base }),
-            ("patch_seeding", GiSettings { patch_seeding: !base.patch_seeding, ..base }),
-            ("defrag_waves", GiSettings { defrag_waves: base.defrag_waves + 1, ..base }),
+            (
+                "estimation",
+                GiSettings {
+                    estimation: !base.estimation,
+                    ..base
+                },
+            ),
+            (
+                "seed",
+                GiSettings {
+                    seed: !base.seed,
+                    ..base
+                },
+            ),
+            (
+                "normal_source",
+                GiSettings {
+                    normal_source: base.normal_source + 1,
+                    ..base
+                },
+            ),
+            (
+                "samples",
+                GiSettings {
+                    samples: base.samples + 1,
+                    ..base
+                },
+            ),
+            (
+                "warmup",
+                GiSettings {
+                    warmup: base.warmup + 1,
+                    ..base
+                },
+            ),
+            (
+                "short_hysteresis",
+                GiSettings {
+                    short_hysteresis: base.short_hysteresis + 0.01,
+                    ..base
+                },
+            ),
+            (
+                "multi_bounce",
+                GiSettings {
+                    multi_bounce: !base.multi_bounce,
+                    ..base
+                },
+            ),
+            (
+                "bounce_alloc",
+                GiSettings {
+                    bounce_alloc: !base.bounce_alloc,
+                    ..base
+                },
+            ),
+            (
+                "budget",
+                GiSettings {
+                    budget: base.budget.rotate_left(1),
+                    ..base
+                },
+            ),
+            (
+                "emissive_intensity",
+                GiSettings {
+                    emissive_intensity: base.emissive_intensity + 0.25,
+                    ..base
+                },
+            ),
+            (
+                "light_samples",
+                GiSettings {
+                    light_samples: base.light_samples + 1,
+                    ..base
+                },
+            ),
+            (
+                "spatial_filter",
+                GiSettings {
+                    spatial_filter: !base.spatial_filter,
+                    ..base
+                },
+            ),
+            (
+                "spatial_radius",
+                GiSettings {
+                    spatial_radius: base.spatial_radius + 0.5,
+                    ..base
+                },
+            ),
+            (
+                "temporal_filter",
+                GiSettings {
+                    temporal_filter: !base.temporal_filter,
+                    ..base
+                },
+            ),
+            (
+                "temporal_smoothing",
+                GiSettings {
+                    temporal_smoothing: base.temporal_smoothing + 0.05,
+                    ..base
+                },
+            ),
+            (
+                "lookup_samples",
+                GiSettings {
+                    lookup_samples: base.lookup_samples + 1,
+                    ..base
+                },
+            ),
+            (
+                "denoise_passes",
+                GiSettings {
+                    denoise_passes: base.denoise_passes + 1,
+                    ..base
+                },
+            ),
+            (
+                "upsample_bilinear",
+                GiSettings {
+                    upsample_bilinear: !base.upsample_bilinear,
+                    ..base
+                },
+            ),
+            (
+                "scgi",
+                GiSettings {
+                    scgi: !base.scgi,
+                    ..base
+                },
+            ),
+            (
+                "patch_seeding",
+                GiSettings {
+                    patch_seeding: !base.patch_seeding,
+                    ..base
+                },
+            ),
+            (
+                "defrag_waves",
+                GiSettings {
+                    defrag_waves: base.defrag_waves + 1,
+                    ..base
+                },
+            ),
         ];
         for (label, changed) in cases {
             assert_ne!(

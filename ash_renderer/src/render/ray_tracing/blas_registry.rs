@@ -15,8 +15,8 @@ use bevy::mesh::Mesh;
 
 use crate::common::error::{Result, VulkanError};
 
-use crate::render::core::device::context::Context;
 use crate::render::core::device::buffer::{align_up, BufferHandle, BufferRole, GpuBuffer};
+use crate::render::core::device::context::Context;
 use crate::render::resident::assets::mesh_pool::MeshSlot;
 
 /// 一个已建成的 BLAS：AS 对象、它引用的存储 buffer（保活）与设备地址。

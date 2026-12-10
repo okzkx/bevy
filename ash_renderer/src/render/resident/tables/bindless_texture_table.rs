@@ -24,17 +24,17 @@ use bevy::image::ImageSamplerDescriptor;
 use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
+use crate::render::core::asset::image_spec::ImageSpec;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::MemoryContract;
-use crate::render::core::device::transfer::{StagingImageCopy, UploadBatch, Uploader};
-use crate::render::core::asset::image_spec::ImageSpec;
-use crate::render::resident::assets::gpu_image::GpuImage;
 use crate::render::core::device::sampler::{sampler_key, SamplerKey};
 use crate::render::core::device::slot_allocator::SlotAllocator;
+use crate::render::core::device::transfer::{StagingImageCopy, UploadBatch, Uploader};
+use crate::render::resident::assets::gpu_image::GpuImage;
 
 /// set0 两个数组的长度：贴图槽数 = 采样器槽数。
 pub const TABLE_CAPACITY: u32 = 1024;

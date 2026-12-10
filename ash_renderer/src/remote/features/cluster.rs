@@ -22,9 +22,9 @@ use crate::render::{
 use crate::scene::InstanceLedger;
 
 use crate::remote::common::{
+    cpu_reference::brp_view_proj,
     params::{internal_err, invalid_params, parse_params, res, res_mut},
     readback::{read_buffer, u32_at, words},
-    cpu_reference::brp_view_proj,
 };
 
 /// 光源注入公共参数（spawn 全量必填；update 全量可选——逐项合并）。

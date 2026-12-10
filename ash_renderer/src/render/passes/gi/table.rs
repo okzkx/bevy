@@ -667,8 +667,7 @@ impl SurfaceCacheTable {
         }
         // 脏物体包围球（2 槽 × 12 条 × 16B = 192 B/槽）：只有增量帧写，全量帧不读。
         let dirty_bytes = u64::from(GI_PATCH_DIRTY_CAPACITY) * GI_PATCH_DIRTY_SIZE;
-        let mut patch_dirty =
-            FrameRings::new(device, contract, dirty_bytes, BufferRole::Storage)?;
+        let mut patch_dirty = FrameRings::new(device, contract, dirty_bytes, BufferRole::Storage)?;
         for buffer in patch_dirty.iter_mut() {
             buffer.write(0, &vec![0u8; dirty_bytes as usize])?;
         }
@@ -867,8 +866,9 @@ impl SurfaceCacheTable {
         let buffer = self.counters.slot_mut(frame);
         buffer.read(0, &mut current)?;
         let mut zeros = [0u8; GI_COUNTERS_SIZE as usize];
-        zeros[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4]
-            .copy_from_slice(&current[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4]);
+        zeros[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4].copy_from_slice(
+            &current[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4],
+        );
         self.counters.slot_mut(frame).write(0, &zeros)
     }
 
