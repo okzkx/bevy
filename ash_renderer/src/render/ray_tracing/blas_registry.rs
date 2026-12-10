@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use ash::{vk, Device};
 use bevy::asset::AssetId;
-use bevy::log::info;
+use bevy::log::{debug, info};
 use bevy::mesh::Mesh;
 
 use crate::common::error::{Result, VulkanError};
@@ -163,7 +163,7 @@ impl BlasRegistry {
                 "AS scratch 对齐窗口越界（分配大小不足）".into(),
             ));
         }
-        info!(
+        debug!(
             "BLAS 排建: {id:?} {primitive_count} 三角形，storage {}B + scratch {}B（build_scratch {}B）",
             sizes.acceleration_structure_size,
             scratch.allocation_size(),
@@ -249,7 +249,11 @@ impl BlasRegistry {
                 .cmd_build_acceleration_structures(cb, &infos, &range_slices);
         }
         let count = self.pending.len();
+        let mut storage_bytes = 0u64;
+        let mut scratch_bytes = 0u64;
         for p in self.pending.drain(..) {
+            storage_bytes += p.storage.allocation_size();
+            scratch_bytes += p.scratch.allocation_size();
             let address = unsafe {
                 self.accel.get_acceleration_structure_device_address(
                     &vk::AccelerationStructureDeviceAddressInfoKHR::default()
@@ -268,8 +272,10 @@ impl BlasRegistry {
         }
         self.generation += 1;
         info!(
-            "BLAS 构建命令已录: {count} 条（一次 cmd_build_acceleration_structures，逐条独立 scratch），缓存 {} 条",
-            self.entries.len()
+            "[asset] BLAS 构建命令已录: {count} 条（storage {:.2} MiB + scratch {:.2} MiB，一次 cmd_build_acceleration_structures），缓存 {} 条",
+            storage_bytes as f64 / (1024.0 * 1024.0),
+            scratch_bytes as f64 / (1024.0 * 1024.0),
+            self.entries.len(),
         );
         count
     }
@@ -304,7 +310,7 @@ impl BlasRegistry {
         let scratch_count = self.scratch_graveyard.len();
         self.scratch_graveyard.clear();
         if retired_count > 0 || scratch_count > 0 {
-            info!(
+            debug!(
                 "BLAS 停尸房排空:拆 AS/storage {retired_count} 组，释放 scratch {scratch_count} 条（帧侧等待已过）"
             );
         }

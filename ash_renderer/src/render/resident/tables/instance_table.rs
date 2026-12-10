@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use ash::{vk, Device};
 use bevy::asset::AssetId;
-use bevy::log::info;
+use bevy::log::{debug, info};
 use bevy::material::AlphaMode;
 use bevy::math::Mat4;
 use bevy::pbr::StandardMaterial;
@@ -795,7 +795,7 @@ impl InstanceTable {
         wait_draws()?;
         let slots = self.object_slots.drain_retired_slots();
         self.slots_retired_total += slots.len() as u64;
-        info!(
+        debug!(
             "对象表待回收队列排空:归还 {} 个实例槽(图形最后使用已过,可复用;旧记录待清零)",
             slots.len()
         );

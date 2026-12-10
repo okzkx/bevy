@@ -12,7 +12,7 @@
 //! 块字节数与逐级字节数的正本在 `transfer::types`（上传录制端同一套算术）。
 
 use ash::vk;
-use bevy::log::info;
+use bevy::log::debug;
 use texpresso;
 use thiserror::Error;
 
@@ -169,7 +169,7 @@ pub(in crate::driver) fn bake(
                 .map_err(|e| BakeError::Bc7(e.to_string()))?;
         }
     }
-    info!(
+    debug!(
         "BCn 烘焙: {src_w}×{src_h} → {w}×{h} {format:?} {mip_levels} 级, \
         源 {src}B → 块数据 {dst}B, 耗时 {ms}ms",
         src_w = width,

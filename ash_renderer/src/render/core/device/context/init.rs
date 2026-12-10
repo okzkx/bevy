@@ -8,7 +8,7 @@ use ash::{
     khr::{surface, win32_surface},
     vk, Device, Entry, Instance,
 };
-use bevy::log::{error, info};
+use bevy::log::{debug, info, warn};
 use raw_window_handle::RawWindowHandle;
 
 use crate::common::error::{Result, VulkanError};
@@ -85,7 +85,7 @@ impl Context {
             .iter()
             .any(|props| unsafe { std::ffi::CStr::from_ptr(props.layer_name.as_ptr()) } == VALIDATION_LAYER);
         if !validation {
-            error!("未找到 {VALIDATION_LAYER:?}，验证层未启用");
+            warn!("未找到 {VALIDATION_LAYER:?}，验证层未启用");
         }
 
         // ---- Instance ----
@@ -124,7 +124,7 @@ impl Context {
             Some([vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION])
         } else {
             if validation {
-                error!(
+                warn!(
                     "{VALIDATION_LAYER:?} 可用但缺少 {VALIDATION_FEATURES_EXT:?}，同步验证未启用"
                 );
             }
@@ -497,7 +497,7 @@ impl Context {
         if budget_enabled {
             dev_exts.push(ash::ext::memory_budget::NAME.as_ptr());
         } else {
-            info!(
+            debug!(
                 "VK_EXT_memory_budget 设备不支持：显存 budget/usage 读数不可用（监控面板隐藏该行）"
             );
         }
@@ -568,7 +568,7 @@ impl Context {
         // Safety：physical_device 来自枚举结果，instance 仍存活
         let memory_contract = unsafe { MemoryContract::new(&instance, physical_device) };
         info!(
-            "Vulkan 进程级上下文就绪: API v{}.{}.{}  设备 {dev_name} ({:?})  图形队列族 {queue_family_index}（GRAPHICS+COMPUTE+PRESENT 同族）  transfer: 族 {transfer_queue_family_index}（{transfer_note}）  features[支持→已启用]: timelineSemaphore {}→on  dynamicRendering {}→on  descriptorIndexing+4 位 {}→on  multiDrawIndirect {}→on  maxDrawIndirectCount {}  drawIndirectCount {}→{}  swapchain_mutable_format on  synchronization2 off（屏障走传统形状）  验证层 {}",
+            "[startup] Vulkan 进程级上下文就绪: API v{}.{}.{}  设备 {dev_name} ({:?})  图形队列族 {queue_family_index}（GRAPHICS+COMPUTE+PRESENT 同族）  transfer: 族 {transfer_queue_family_index}（{transfer_note}）  features[支持→已启用]: timelineSemaphore {}→on  dynamicRendering {}→on  descriptorIndexing+4 位 {}→on  multiDrawIndirect {}→on  maxDrawIndirectCount {}  drawIndirectCount {}→{}  swapchain_mutable_format on  synchronization2 off（屏障走传统形状）  验证层 {}",
             vk::api_version_major(dev_props.api_version),
             vk::api_version_minor(dev_props.api_version),
             vk::api_version_patch(dev_props.api_version),

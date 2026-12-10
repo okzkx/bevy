@@ -15,7 +15,7 @@
 //! 重建后两个帧槽的金字塔内容都未定义，前 2 帧遮挡测试整段跳过（`ready()`）。
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::{debug, info};
 use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -397,7 +397,7 @@ impl HizPyramid {
         self.build_images_and_views(ctx, depth_images)?;
         self.write_reduction_sets(ctx)?;
         self.build_occlusion_sets(ctx)?;
-        info!(
+        debug!(
             "Hi-Z 金字塔随 swapchain 重建: {}x{} ×{} 级（{} 帧槽，warmup 重置，遮挡测试随后就绪）",
             extent.width, extent.height, self.levels, MAX_FRAMES_IN_FLIGHT,
         );

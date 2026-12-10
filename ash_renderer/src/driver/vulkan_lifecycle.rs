@@ -55,7 +55,7 @@ pub(super) fn init_vulkan(
         names.extend(["RayScene", "RayTracingTargets", "RayTracingPipelines"]);
     }
     info!(
-        "Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
+        "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
         names.join(" + "),
     );
     Ok(())
@@ -336,7 +336,7 @@ pub(super) fn teardown_vulkan(world: &mut World) {
     let had_vulkan = world.get_resource::<Context>().is_some();
     if let Some(ctx) = world.get_resource::<Context>() {
         match unsafe { ctx.device.device_wait_idle() } {
-            Ok(()) => info!("退出排空：device_wait_idle 完成，队列无在飞工作"),
+            Ok(()) => info!("[exit] 退出排空：device_wait_idle 完成，队列无在飞工作"),
             Err(e) => warn!("退出排空失败（设备丢失？），继续按反序拆除: {e}"),
         }
     }
@@ -348,7 +348,7 @@ pub(super) fn teardown_vulkan(world: &mut World) {
     // 初始化失败时资源从未插入，这里的移除都是空操作
     InitChain::remove_all(world);
     if had_vulkan {
-        info!("退出拆除完成：排空 → 帧级(帧池/UI 顶点环) → resize 级 → 管线(场景/overlay) → 资产级(池/上传/每帧 UBO/描述符表/贴图缓存/图集 graveyard) → 进程级");
+        info!("[exit] 退出拆除完成：排空 → 帧级(帧池/UI 顶点环) → resize 级 → 管线(场景/overlay) → 资产级(池/上传/每帧 UBO/描述符表/贴图缓存/图集 graveyard) → 进程级");
     }
 }
 /// 资源表：写成 `类型 => 字段` 的由创建链产出；只写类型的由别处插入，这里只负责拆除。

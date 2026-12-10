@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use ash::{vk, Device, Instance};
 use bevy::asset::AssetId;
 use bevy::image::Image as BevyImage;
-use bevy::log::info;
+use bevy::log::debug;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::asset::image_spec::ImageSpec;
@@ -157,10 +157,10 @@ impl GpuImage {
                 )
                 .inspect_err(|_| device.free_memory(bound.memory, None))?;
             let heap = contract.heap_of_type(bound.memory_type);
-            info!(
+            debug!(
                 "贴图按契约就绪: {0:?} {1}×{2} → requirements 分配 {reqs_size}B(对齐 {reqs_alignment}B), \
                  内存类型 {memory_type} 堆 {heap_index}({heap_size}B, {heap_flags:?}), \
-                 usage {usage:?} 全含于 optimal features {features:?},                  mip 链 {mip_levels} 级",
+                 usage {usage:?} 全含于 optimal features {features:?}, mip 链 {mip_levels} 级",
                 spec.format,
                 spec.width,
                 spec.height,
@@ -300,7 +300,7 @@ impl ImageCache {
         uploader.wait_until(max_ticket)?;
         let count = self.graveyard.len();
         self.graveyard.clear();
-        info!("贴图待回收队列排空:销毁 {count} 张旧图（双条件齐备:图形最后使用 + 上传票据）");
+        debug!("贴图待回收队列排空:销毁 {count} 张旧图（双条件齐备:图形最后使用 + 上传票据）");
         Ok(())
     }
 

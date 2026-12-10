@@ -13,7 +13,7 @@
 use ash_macros::system;
 use bevy::prelude::*;
 
-use crate::render::Uploader;
+use crate::render::{take_buffer_alloc_summary, AtlasGpu, Uploader};
 use crate::scene::AssetReadiness;
 
 /// 完成判据的稳态确认窗（帧）：pending/票据清零后持续满足的帧数——加载末期
@@ -45,6 +45,7 @@ pub(in crate::overlay) fn load_activity_tick(
     mut activity: ResMut<LoadActivity>,
     readiness: Res<AssetReadiness>,
     uploader: Option<Res<Uploader>>,
+    mut atlas: Option<ResMut<AtlasGpu>>,
     unexpanded_roots: Query<(), (With<WorldAssetRoot>, Without<Children>)>,
 ) {
     let pending = readiness.stats.pending_meshes + readiness.stats.pending_images;
@@ -61,7 +62,20 @@ pub(in crate::overlay) fn load_activity_tick(
             activity.settled_frames += 1;
             if activity.settled_frames >= SETTLE_FRAMES {
                 activity.active = false;
-                info!("资产加载完成：进场根全展开 ∧ pending 清零 ∧ 票据在飞清零——弹窗冷却隐藏");
+                info!("[load] 资产加载完成：进场根全展开 ∧ pending 清零 ∧ 票据在飞清零——弹窗冷却隐藏");
+                if let Some((count, bytes, detail)) = take_buffer_alloc_summary() {
+                    info!(
+                        "[asset] GPU 缓冲分配汇总：共 {count} 份（{:.2} MiB）：{detail}",
+                        bytes as f64 / (1024.0 * 1024.0),
+                    );
+                }
+                if let Some((gens, [w, h], drains, destroyed)) =
+                    atlas.as_deref_mut().and_then(AtlasGpu::take_load_summary)
+                {
+                    info!(
+                        "[ui] 图集换代汇总：本次加载 {gens} 代（终态 {w}×{h}），graveyard 排空 {drains} 次（销毁 {destroyed} 张旧代）",
+                    );
+                }
             }
         } else {
             activity.settled_frames = 0;

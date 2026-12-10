@@ -435,7 +435,7 @@ pub(crate) fn update_ledger(
             processed += 1;
             // 组装联动：行退场，重估把可绘态撤出缓存（含材质引用计数）
             ledger.mark_assembly_stale(entity);
-            info!(
+            debug!(
                 "账本清行 {entity:?}（Mesh3d/材质被摘或 despawn，剩 {} 行）",
                 ledger.rows.len()
             );
@@ -457,7 +457,7 @@ pub(crate) fn update_ledger(
             None => {
                 added += 1;
                 processed += 1;
-                info!(
+                debug!(
                     "账本入行 {entity:?}（mesh {}，{} 行）",
                     new_row.mesh.id(),
                     ledger.rows.len() + 1
@@ -466,7 +466,7 @@ pub(crate) fn update_ledger(
             Some(old) if old.mesh != new_row.mesh || old.material != new_row.material => {
                 rebound += 1;
                 processed += 1;
-                info!(
+                debug!(
                     "账本换绑 {entity:?}（mesh {} → {}）",
                     old.mesh.id(),
                     new_row.mesh.id()

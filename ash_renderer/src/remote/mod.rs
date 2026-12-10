@@ -217,7 +217,7 @@ impl Plugin for AshRemotePlugin {
             host.0 = port + 1;
         }
         info!(
-            "BRP（{}）: http://127.0.0.1:{port}（render subapp :{}）",
+            "[startup] BRP（{}）: http://127.0.0.1:{port}（render subapp :{}）",
             if is_dev_instance() {
                 "开发实例"
             } else {

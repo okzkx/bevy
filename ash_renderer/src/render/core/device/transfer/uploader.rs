@@ -3,7 +3,7 @@
 use std::slice;
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::debug;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferRole, GpuBuffer, MemoryContract};
@@ -43,6 +43,10 @@ pub struct Uploader {
     staging_capacity: u64,
     /// 扩容 staging 槽时使用的设备内存属性。
     contract: MemoryContract,
+    /// staging 槽位等票复用次数（供上传链汇总日志）。
+    staging_reuse_count: u64,
+    /// staging 槽位扩容次数（供上传链汇总日志）。
+    staging_grow_count: u64,
 }
 
 impl Uploader {
@@ -167,6 +171,8 @@ impl Uploader {
             chain_ticket: 0,
             staging_capacity,
             contract: contract.clone(),
+            staging_reuse_count: 0,
+            staging_grow_count: 0,
         })
     }
 
@@ -174,6 +180,12 @@ impl Uploader {
     #[must_use]
     pub fn last_issued_ticket(&self) -> Ticket {
         self.next_ticket - 1
+    }
+
+    /// staging 槽位累计 `(复用次数, 扩容次数)`（供上传链汇总日志读取）。
+    #[must_use]
+    pub fn staging_stats(&self) -> (u64, u64) {
+        (self.staging_reuse_count, self.staging_grow_count)
     }
 
     /// 传输队列族索引。
@@ -246,7 +258,8 @@ impl Uploader {
         let completed = self.completed_ticket()?;
         if let Some(p) = pending.filter(|p| completed < *p) {
             self.wait_until(p)?;
-            info!("staging 槽位 {index} 复用:等上批票据 {p} 完成后重录(按完成票据复用)");
+            self.staging_reuse_count += 1;
+            debug!("staging 槽位 {index} 复用:等上批票据 {p} 完成后重录(按完成票据复用)");
         }
         let need_new = self.slots[index]
             .staging
@@ -259,7 +272,8 @@ impl Uploader {
                 staging_len.max(self.staging_capacity),
                 BufferRole::Staging,
             )?;
-            info!(
+            self.staging_grow_count += 1;
+            debug!(
                 "staging 槽位 {index} 扩到 {}B(请求 {staging_len}B,上批票据已完成)",
                 grown.allocation_size()
             );
@@ -409,7 +423,7 @@ impl Uploader {
         self.slots[index].in_flight = Some(published);
         self.next_ticket = published + 1;
         self.chain_ticket = published;
-        info!("mip 生成续批:graphics 队列 blit {} 张(transfer 票据 #{ticket} → 发布票据 #{published})", chained.len());
+        debug!("mip 生成续批:graphics 队列 blit {} 张(transfer 票据 #{ticket} → 发布票据 #{published})", chained.len());
         Ok(Some(published))
     }
 }

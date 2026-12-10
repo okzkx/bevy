@@ -93,6 +93,16 @@ struct UploadState {
     blas_dirty: bool,
     /// 上次重扫 BLAS 时的 LOD 组代数（档位到货/退场会改变"最粗已驻留变体"）。
     last_lod_generation: u64,
+    /// BCn 路由计数（首次清账汇总日志读取：缓存命中 / 现烤 / RGBA8 直通）。
+    bcn_cache_hits: usize,
+    bcn_baked: usize,
+    bcn_passthrough: usize,
+    /// 上传批次累计计数（首次清账汇总日志读取）。
+    batches_uploaded: usize,
+    meshes_uploaded: usize,
+    images_uploaded: usize,
+    records_uploaded: usize,
+    last_ticket: u64,
 }
 
 /// flush_uploads 的参数束(SystemParam):系统访问的全部资源。
@@ -179,23 +189,53 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
         staged.append(&mut scan.staged_records);
         scan.staged_records = staged;
     }
-    // 脏集清空且账本非空 = 全部资产驻留,此后每帧盘点 0 行、上传 0B。必须放空批早退
-    // 之前:清空脏集的那帧多半就是空批帧
-    if data.ledger.dirty_count() == 0 && !data.ledger.is_empty() {
-        state.settled_logged.log(|| {
-            info!(
-            "增量链首次清空:账本 {} 行全部资产驻留,脏集空——稳态帧零盘点零上传(作为增量判定基准)",
-            data.ledger.len()
-        )
-        });
-    }
     let ready = prepare_assets(&mut data, &mut scan, &mut state);
     if ready.converted.is_empty() && ready.image_specs.is_empty() && scan.staged_records.is_empty()
     {
         // 空批不提交;pending 帧末对账照走,未到货的等待帧数照常累计
         data.readiness
             .reconcile(&ready.marked_meshes, &ready.marked_images);
-        return Ok(());
+    } else {
+        upload_batch(&mut data, &scan, ready, &mut state)?;
     }
-    upload_batch(&mut data, &scan, ready, &mut state)
+    // 脏集清空且账本非空 = 全部资产驻留,此后每帧盘点 0 行、上传 0B。放到 upload_batch
+    // 之后（空批/非空批共同落点）：清空脏集的那帧可能同时提交对象记录批，汇总才不漏这批。
+    if data.ledger.dirty_count() == 0 && !data.ledger.is_empty() {
+        let (bcn_hits, bcn_baked, bcn_pass) = (
+            state.bcn_cache_hits,
+            state.bcn_baked,
+            state.bcn_passthrough,
+        );
+        let (batches, meshes, images, records, last_ticket) = (
+            state.batches_uploaded,
+            state.meshes_uploaded,
+            state.images_uploaded,
+            state.records_uploaded,
+            state.last_ticket,
+        );
+        state.settled_logged.log(|| {
+            let recycle = data.pool.recycle_ledger();
+            let (staging_reuse, staging_grow) = data.uploader.staging_stats();
+            info!(
+                "[load] 增量链首次清空：账本 {} 行全部资产驻留，脏集空——稳态帧零盘点零上传（作为增量判定基准）",
+                data.ledger.len()
+            );
+            info!(
+                "[asset] 资产驻留就绪：网格 {} 份（顶点 {:.2} MiB / 索引 {:.2} MiB）、贴图 {} 张（设备 {:.2} MiB；BCn 缓存命中 {} / 现烤 {} / 直通 {}）、账本 {} 行",
+                data.pool.resident_count(),
+                recycle.resident_vertex_bytes as f64 / (1024.0 * 1024.0),
+                recycle.resident_index_bytes as f64 / (1024.0 * 1024.0),
+                data.image_cache.resident_count(),
+                data.image_cache.resident_bytes() as f64 / (1024.0 * 1024.0),
+                bcn_hits,
+                bcn_baked,
+                bcn_pass,
+                data.ledger.len(),
+            );
+            info!(
+                "[asset] 上传链汇总：批次 {batches}（mesh {meshes} / 贴图 {images} / 对象记录 {records}），staging 复用 {staging_reuse} 次、扩容 {staging_grow} 次，末批票据 #{last_ticket}",
+            );
+        });
+    }
+    Ok(())
 }

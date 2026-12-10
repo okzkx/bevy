@@ -40,7 +40,7 @@ impl FrameLogs {
         if pending_rows > 0 {
             if !self.warned_pending {
                 self.warned_pending = true;
-                info!(
+                debug!(
                     "DrawList 暂缓 {}/{} 行（实例槽/mesh/材质未就绪，上传链自愈后消失）",
                     pending_rows, total_rows,
                 );

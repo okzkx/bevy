@@ -194,7 +194,7 @@ fn propagate_asset_changes(
         );
     }
     if failures > 0 {
-        info!("资产失败读侧:本帧 {failures} 个身份进 failed 集，行是否出队由 flush 盘点决定");
+        debug!("资产失败读侧:本帧 {failures} 个身份进 failed 集，行是否出队由 flush 盘点决定");
     }
     let mut modified_count = 0usize;
     let mut invalidating_count = 0usize; // mesh+image 的 Modified（进失效集，计量口径）

@@ -104,6 +104,10 @@ impl Swapchain {
 
     /// 按窗口当前尺寸建交换链。格式必须是 BGRA8_UNORM（否则报错），呈现模式偏好 MAILBOX（不支持时退回 FIFO）。
     pub fn new(ctx: &Context) -> Result<Self> {
+        Self::create(ctx, false)
+    }
+
+    fn create(ctx: &Context, is_rebuild: bool) -> Result<Self> {
         let fns = swapchain::Device::new(&ctx.instance, &ctx.device);
 
         // 每次重建都重查：current_extent 是驱动认定的窗口尺寸，以它为准
@@ -223,16 +227,29 @@ impl Swapchain {
             }?);
         }
 
-        info!(
-            "swapchain 就绪: {}x{}，{} images，底板 {:?} / 渲染 view {:?}，present={:?}，render_finished 按 image 配 {} 个",
-            caps.current_extent.width,
-            caps.current_extent.height,
-            images.len(),
-            surface_format.format,
-            view_format,
-            present_mode,
-            guard.semaphores.len(),
-        );
+        if is_rebuild {
+            info!(
+                "swapchain 重建就绪: {}x{}，{} images，底板 {:?} / 渲染 view {:?}，present={:?}，render_finished 按 image 配 {} 个",
+                caps.current_extent.width,
+                caps.current_extent.height,
+                images.len(),
+                surface_format.format,
+                view_format,
+                present_mode,
+                guard.semaphores.len(),
+            );
+        } else {
+            info!(
+                "[startup] swapchain 就绪: {}x{}，{} images，底板 {:?} / 渲染 view {:?}，present={:?}，render_finished 按 image 配 {} 个",
+                caps.current_extent.width,
+                caps.current_extent.height,
+                images.len(),
+                surface_format.format,
+                view_format,
+                present_mode,
+                guard.semaphores.len(),
+            );
+        }
 
         let views = std::mem::take(&mut guard.views);
         let render_finished = std::mem::take(&mut guard.semaphores);
@@ -288,7 +305,7 @@ impl Swapchain {
         unsafe { ctx.device.device_wait_idle() }?;
         // 坑：不能直接写 `*self = Self::new(ctx)?`——右边先求值，会变成先建新再拆旧
         self.destroy();
-        *self = Self::new(ctx)?; // 失败时 self 是空壳，下次调用不论尺寸都会重试
+        *self = Self::create(ctx, true)?; // 失败时 self 是空壳，下次调用不论尺寸都会重试
         Ok(())
     }
 

@@ -92,7 +92,7 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
     retirements.stats.resident_reclaimed_total += reclaimed;
     retirements.stats.slots_reclaimed_total += drained_slots as u64;
     if reclaimed > 0 || drained_slots > 0 {
-        info!(
+        debug!(
             "卸载回收完成:驻留条目 {reclaimed} 个(mesh+image,区间/旧图进待回收队列下帧排空),\
              描述符槽归还 {drained_slots} 条"
         );

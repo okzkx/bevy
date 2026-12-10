@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use ash::{vk, Device};
 use bevy::asset::AssetId;
-use bevy::log::info;
+use bevy::log::{debug, info};
 use bevy::mesh::Mesh;
 
 use crate::common::error::{Result, VulkanError};
@@ -456,7 +456,7 @@ impl MeshPool {
             self.free_vertex.push(vertex);
             self.free_index.push(index);
         }
-        info!("网格区间待回收队列排空:归还 {count} 组区间(双条件齐备:图形最后使用 + 上传票据)");
+        debug!("网格区间待回收队列排空:归还 {count} 组区间(双条件齐备:图形最后使用 + 上传票据)");
         Ok(())
     }
 

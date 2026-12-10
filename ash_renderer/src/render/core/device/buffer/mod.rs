@@ -10,8 +10,8 @@ mod form;
 mod host_read;
 
 pub use self::allocation::{
-    align_up, create_bound_buffer_memory, create_bound_image_memory, BoundMemory, BufferHandle,
-    BufferRole, GpuBuffer, MemoryContract,
+    align_up, create_bound_buffer_memory, create_bound_image_memory, take_buffer_alloc_summary,
+    BoundMemory, BufferHandle, BufferRole, GpuBuffer, MemoryContract,
 };
 pub use self::form::{FrameParity, FrameRings, ResidentBuffer, ResidentUsage};
 pub use self::host_read::HostRead;

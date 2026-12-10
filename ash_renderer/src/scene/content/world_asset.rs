@@ -58,7 +58,7 @@ pub(super) fn load_scene(mut commands: Commands, server: Res<AssetServer>) {
         // 非默认场景：实体到齐后按包围盒自动取景（默认机位是按 Sponza 中庭反解的）。
         commands.insert_resource(super::camera::SceneAutoFrame::request());
     }
-    info!("场景进场：已请求 {path}#Scene0，实体树待依赖就绪后异步展开");
+    info!("[scene] 场景进场：已请求 {path}#Scene0，实体树待依赖就绪后异步展开");
 }
 
 /// 到货报告（Update，报一次即歇）：primitive 实体出现 = 实体树已展开，
@@ -87,14 +87,14 @@ pub(super) fn report_scene_arrival(
     let with_material = with_material.iter().count();
     if scene_override().is_some() {
         info!(
-            "场景进场到货（--scene 自定义，无期望值）：primitive 实体 {total}，带 MeshMaterial3d {with_material}/{total}；容器——Mesh {}、StandardMaterial {}、Image {}",
+            "[scene] 场景进场到货（--scene 自定义，无期望值）：primitive 实体 {total}，带 MeshMaterial3d {with_material}/{total}；容器——Mesh {}、StandardMaterial {}、Image {}",
             meshes.len(),
             std_materials.len(),
             images.len(),
         );
     } else {
         info!(
-            "场景进场到货：primitive 实体 {total}（期望 103），带 MeshMaterial3d {with_material}/{total}（期望 103/103）；容器——Mesh {}（期望 103 = 每 primitive 一份）、StandardMaterial {}（期望 25 = 每材质一份，兜底 DefaultMaterial 无人持柄不驻留）、Image {}（期望 71 = 内置 2 + 文件 69）",
+            "[scene] 场景进场到货：primitive 实体 {total}（期望 103），带 MeshMaterial3d {with_material}/{total}（期望 103/103）；容器——Mesh {}（期望 103 = 每 primitive 一份）、StandardMaterial {}（期望 25 = 每材质一份，兜底 DefaultMaterial 无人持柄不驻留）、Image {}（期望 71 = 内置 2 + 文件 69）",
             meshes.len(),
             std_materials.len(),
             images.len(),

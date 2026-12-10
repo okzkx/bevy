@@ -32,6 +32,7 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 
+use crate::common::error_syntax::OnceLog;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
     ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
@@ -157,17 +158,18 @@ fn refresh_auto_wb_snapshot(
     scope: Res<ColorScopeSettings>,
     targets: Res<ColorScopeTargets>,
     ctx: Res<Context>,
+    mut warned_readback: Local<OnceLog>,
 ) {
     if !(settings.enabled && settings.auto_wb.enabled && scope.enabled) {
         return;
     }
     match reader.refresh(&ctx, &targets, targets.last_slot(), false) {
         Ok(_) => {}
-        Err(err) => warn!("自动白平衡测光回读失败：{err}"),
+        Err(err) => warned_readback.log(|| warn!("自动白平衡测光回读失败：{err}")),
     }
 }
 
 #[system]
 fn announce() {
-    info!("宿主壳启动：渲染族 8 插件已禁用，无 RenderApp / 无 wgpu 初始化");
+    info!("[startup] 宿主壳启动：渲染族 8 插件已禁用，无 RenderApp / 无 wgpu 初始化");
 }

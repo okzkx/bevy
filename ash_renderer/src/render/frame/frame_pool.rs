@@ -17,7 +17,7 @@ use std::slice;
 
 use ash::{vk, Device};
 use bevy::ecs::error::BevyError;
-use bevy::log::info;
+use bevy::log::{debug, info};
 
 use crate::common::error::Result;
 use crate::common::error_syntax::ResultTierExt;
@@ -171,7 +171,7 @@ impl FramePool {
             .collect();
         let command_pool = std::mem::replace(&mut guard.command_pool, vk::CommandPool::null());
         info!(
-            "帧资源就绪：{MAX_FRAMES_IN_FLIGHT} 组在飞（命令缓冲 + image_available + fence + 深度附件 {}x{}；render_finished 按 image 住在 Swapchain）",
+            "[startup] 帧资源就绪：{MAX_FRAMES_IN_FLIGHT} 组在飞（命令缓冲 + image_available + fence + 深度附件 D32_SFLOAT {}x{}；render_finished 按 image 住在 Swapchain）",
             swapchain_extent.width, swapchain_extent.height,
         );
         Ok(Self {
@@ -226,7 +226,7 @@ impl FramePool {
             frame.depth = DepthTarget::new(ctx, extent)?;
         }
         self.depth_extent = extent;
-        info!(
+        debug!(
             "深度附件随 swapchain 重建: {}x{} × {} 帧槽",
             extent.width,
             extent.height,

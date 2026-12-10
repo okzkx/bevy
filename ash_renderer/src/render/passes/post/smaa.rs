@@ -12,7 +12,7 @@
 
 use ash::{vk, Device};
 use bevy::image::{CompressedImageFormats, Image, ImageType};
-use bevy::log::info;
+use bevy::log::{debug, info};
 use bevy::prelude::Resource;
 
 use crate::common::error::{Result, VulkanError};
@@ -387,7 +387,7 @@ impl SmaaTargets {
         self.sets_nb.clear();
         self.build_targets(ctx, extent)?;
         unsafe { self.build_descriptors() }?;
-        info!("SMAA 三目标随 swapchain 重建: {extent:?}");
+        debug!("SMAA 三目标随 swapchain 重建: {extent:?}");
         Ok(())
     }
 

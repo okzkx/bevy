@@ -82,17 +82,18 @@ pub fn convert_mesh(mesh: &Mesh) -> Result<ConvertedMesh, MeshConvertError> {
             vertex_count,
         ));
     }
+    let mut fallback_notes: Vec<String> = Vec::new();
     let normals = match mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL) {
         Ok(VertexAttributeValues::Float32x3(n)) if n.len() == vertex_count => Some(n),
         Ok(VertexAttributeValues::Float32x3(n)) => {
-            bevy::log::warn!(
-                "NORMAL 长度 {} 与顶点数 {vertex_count} 不符,按全 0 填充",
+            fallback_notes.push(format!(
+                "NORMAL 长度 {} 与顶点数 {vertex_count} 不符（按全 0 填充）",
                 n.len()
-            );
+            ));
             None
         }
         Ok(other) => {
-            bevy::log::warn!("NORMAL 是 {other:?} 而非 Float32x3,按全 0 填充");
+            fallback_notes.push(format!("NORMAL 是 {other:?} 而非 Float32x3（按全 0 填充）"));
             None
         }
         Err(_) => None,
@@ -100,14 +101,14 @@ pub fn convert_mesh(mesh: &Mesh) -> Result<ConvertedMesh, MeshConvertError> {
     let uvs = match mesh.try_attribute(Mesh::ATTRIBUTE_UV_0) {
         Ok(VertexAttributeValues::Float32x2(uv)) if uv.len() == vertex_count => Some(uv),
         Ok(VertexAttributeValues::Float32x2(uv)) => {
-            bevy::log::warn!(
-                "UV_0 长度 {} 与顶点数 {vertex_count} 不符,按全 0 填充",
+            fallback_notes.push(format!(
+                "UV_0 长度 {} 与顶点数 {vertex_count} 不符（按全 0 填充）",
                 uv.len()
-            );
+            ));
             None
         }
         Ok(other) => {
-            bevy::log::warn!("UV_0 是 {other:?} 而非 Float32x2,按全 0 填充");
+            fallback_notes.push(format!("UV_0 是 {other:?} 而非 Float32x2（按全 0 填充）"));
             None
         }
         Err(_) => None,
@@ -125,25 +126,33 @@ pub fn convert_mesh(mesh: &Mesh) -> Result<ConvertedMesh, MeshConvertError> {
             Some(list.clone())
         }
         Ok(VertexAttributeValues::Float32x4(list)) => {
-            bevy::log::warn!(
-                "COLOR_0 长度 {} 与顶点数 {vertex_count} 不符,按全白填充",
+            fallback_notes.push(format!(
+                "COLOR_0 长度 {} 与顶点数 {vertex_count} 不符（按全白填充）",
                 list.len()
-            );
+            ));
             None
         }
         Ok(VertexAttributeValues::Unorm8x4(list)) => {
-            bevy::log::warn!(
-                "COLOR_0 长度 {} 与顶点数 {vertex_count} 不符,按全白填充",
+            fallback_notes.push(format!(
+                "COLOR_0 长度 {} 与顶点数 {vertex_count} 不符（按全白填充）",
                 list.len()
-            );
+            ));
             None
         }
         Ok(other) => {
-            bevy::log::warn!("COLOR_0 是 {other:?} 而非 Float32x4/Unorm8x4,按全白填充");
+            fallback_notes.push(format!(
+                "COLOR_0 是 {other:?} 而非 Float32x4/Unorm8x4（按全白填充）"
+            ));
             None
         }
         Err(_) => None,
     };
+    if !fallback_notes.is_empty() {
+        bevy::log::warn!(
+            "网格属性降级填充（{vertex_count} 顶点）：{}",
+            fallback_notes.join("；")
+        );
+    }
 
     // 逐顶点按 f32 小端展开（to_le_bytes 不依赖平台字节序），同一遍扫出包围盒
     let mut vertices = Vec::with_capacity(vertex_count * VERTEX_STRIDE as usize);

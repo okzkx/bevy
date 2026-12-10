@@ -21,7 +21,7 @@
 //! 视图归 FramePool，本结构须先于 FramePool 销毁（拆除序保证）。
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::{debug, info};
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -231,7 +231,7 @@ impl GBufferTargets {
             layout_before, self.set_layout,
             "resize 不得重建 G-buffer 采样集布局（已建管线的 pipeline layout 会悬空）"
         );
-        info!(
+        debug!(
             "G-buffer 附件随 swapchain 重建: {}x{} × {} 帧槽",
             extent.width,
             extent.height,

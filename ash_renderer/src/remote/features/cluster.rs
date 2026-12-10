@@ -94,7 +94,7 @@ pub(crate) fn light_spawn(
     let slot = table
         .spawn_light(record)
         .map_err(internal_err("光源 spawn 失败"))?;
-    info!("BRP spawn 点光 → 常驻表槽 {slot}（radius {radius}）");
+    debug!("BRP spawn 点光 → 常驻表槽 {slot}（radius {radius}）");
     Ok(json!({ "slot": slot, "count": table.light_count() }))
 }
 
