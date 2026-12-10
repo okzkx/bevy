@@ -2,7 +2,7 @@
 //!（[`crate::render::FramePool::rebuild_depth`]）；阴影的四张级联深度图也用它。
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::debug;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::context::Context;
@@ -59,7 +59,7 @@ impl DepthTarget {
                 | vk::ImageUsageFlags::TRANSFER_SRC,
             vk::ImageAspectFlags::DEPTH,
         )?;
-        info!(
+        debug!(
             "深度附件就绪: D32_SFLOAT，内存类型 {memory_type}（DEVICE_LOCAL），requirements 分配 {size}B",
             memory_type = a.memory_type,
             size = a.size,

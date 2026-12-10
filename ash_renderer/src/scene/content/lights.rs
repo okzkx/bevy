@@ -45,7 +45,7 @@ pub(super) fn spawn_lights(mut commands: Commands) {
         SunOrbit::from_dir(-(rotation * Vec3::NEG_Z)),
     ));
     info!(
-        "灯光进场：方向光 20000 lx（FULL_DAYLIGHT）沿实体 forward；环境光覆盖为 800（满日照 4% 天空补光，替换 LightPlugin 默认 80）"
+        "[scene] 灯光进场：方向光 20000 lx（FULL_DAYLIGHT）沿实体 forward；环境光覆盖为 800（满日照 4% 天空补光，替换 LightPlugin 默认 80）"
     );
 }
 
@@ -69,7 +69,7 @@ pub(super) fn report_lights_setup(
         return;
     };
     info!(
-        "灯光就位：方向光 {light_count} 盏沿前向 {}；{ambient_note}",
+        "[scene] 灯光就位：方向光 {light_count} 盏沿前向 {}；{ambient_note}",
         fmt_vec3(*light_tf.forward()),
     );
 }

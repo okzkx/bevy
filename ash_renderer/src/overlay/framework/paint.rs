@@ -45,6 +45,8 @@ pub struct AtlasMirror {
     user_frees: Vec<egui::TextureId>,
     /// 局部补丁先于首个整图的告警去重（理论不发生）。
     warned_orphan: OnceLog,
+    /// 用户贴图局部补丁不支持的告警去重。
+    warned_user_patch: OnceLog,
 }
 
 impl AtlasMirror {
@@ -61,7 +63,9 @@ impl AtlasMirror {
                 if *id != egui::TextureId::Managed(0) {
                     match d.pos {
                         None => self.user_sets.push((*id, (**patch).clone())),
-                        Some(_) => warn!("egui 用户贴图 {id:?} 局部补丁不实现，增量跳过"),
+                        Some(_) => self
+                            .warned_user_patch
+                            .log(|| warn!("egui 用户贴图 {id:?} 局部补丁不实现，增量跳过")),
                     }
                     continue;
                 }
@@ -220,7 +224,7 @@ fn paint_overlay_steps(
         let (gpu_image, ticket, slots) = upload_user_texture(ctx, tables, uploader, &image)?;
         gpu.install_user(tables, key, gpu_image, ticket, slots);
         log.user_uploaded.log(|| {
-            info!(
+            debug!(
                 "用户贴图整传 #{ticket}：{}×{}，纹理槽 {}/{}",
                 image.size[0], image.size[1], slots.texture, slots.sampler
             );
@@ -280,8 +284,15 @@ fn paint_overlay_steps(
         })?;
         // 槽位发布在提交成功后（失败不留指向未上传数据的槽）；只写新槽（不覆盖在飞消费的旧槽）
         let slots = tables.publish(gpu_image.view(), &sampler_key(&spec.sampler))?;
-        gpu.install(tables, gpu_image, ticket, slots, mirror_generation);
-        info!(
+        gpu.install(
+            tables,
+            gpu_image,
+            ticket,
+            slots,
+            mirror_generation,
+            [spec.width, spec.height],
+        );
+        debug!(
             "图集整传 #{ticket}：{}×{}（第 {mirror_generation} 代），纹理槽 {}/{}；\
              旧代入 graveyard（当前 {} 张待排空）",
             spec.width,

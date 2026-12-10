@@ -297,7 +297,12 @@ pub(super) fn upload_batch(
         failed_settled_rows,
         ..
     } = scan;
-    info!(
+    state.batches_uploaded += 1;
+    state.meshes_uploaded += planned_count;
+    state.images_uploaded += image_specs.len();
+    state.records_uploaded += staged_records.len();
+    state.last_ticket = ticket;
+    debug!(
         "上传批次 #{ticket}:mesh {} 个(其中换内容 {replaced_meshes},顶点 {vertex_bytes}B / 索引 {index_bytes}B)\
          + 贴图 {} 张(其中换内容重传 {replaced_images},{image_bytes}B,sRGB 角色 {srgb_count} / 线性 {},mip 链 {mip_chained} 张,BCn 直通 {bcn_count} 张)\
          + 对象记录 {} 条(换槽重写,{record_bytes}B);\

@@ -1,5 +1,5 @@
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::{debug, info};
 
 use crate::common::error::Result;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -111,8 +111,8 @@ impl RayTracingTargets {
             BufferRole::Storage,
         )?;
         self.extent = extent;
-        info!(
-            "光线求交调试图就绪: {}×{} RGBA16F storage ×{MAX_FRAMES_IN_FLIGHT} 帧槽 + 统计缓冲 {RAY_TRACING_STATS_SIZE}B/槽",
+        debug!(
+            "光线求交调试图随 swapchain 重建: {}×{} RGBA16F storage ×{MAX_FRAMES_IN_FLIGHT} 帧槽 + 统计缓冲 {RAY_TRACING_STATS_SIZE}B/槽",
             extent.width, extent.height
         );
         Ok(())
@@ -161,7 +161,7 @@ impl RayTracingTargets {
             writer.submit(&self.device)?;
         }
         self.bound = Some(key);
-        info!(
+        debug!(
             "光线求交描述符集写入: TLAS×{MAX_FRAMES_IN_FLIGHT} + 顶点池 {}B + 索引池 {}B（网格池/TLAS 句柄变化后重写）",
             vertex.1, index.1
         );

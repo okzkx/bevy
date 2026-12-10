@@ -5,7 +5,7 @@
 //! 供 BRP `cluster_census` 对照，改 `cluster_build.wgsl` 的公式时两边要一起改。
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::{debug, info};
 use bevy::math::{ops, Mat4, Vec3, Vec4};
 use bevy::prelude::Resource;
 
@@ -443,7 +443,7 @@ impl LightClusterTable {
         self.pool = pool;
         self.sets = sets;
         self.extent = extent;
-        info!(
+        debug!(
             "光源分簇资源随 swapchain 重建: cluster 网格 {}×{}×{}（{} clusters）",
             self.grid.tiles_x,
             self.grid.tiles_y,

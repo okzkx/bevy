@@ -130,12 +130,12 @@ pub(super) fn report_scene_collected(
 
     if resolved && max_dt <= 1e-4 && max_dev <= 0.01 {
         info!(
-            "场景采集：primitive {total}（期望 103，三样俱全 {joined}/{total}，带父链 {with_parent}/{total}）；传播契约全过（最大位移 {max_dt:.4}、最大前向夹角 {max_dev:.4}°——Sponza 单节点 scale 0.008 非恒等：传播值覆盖种子值）；顶点合计 {verts_sum} / 索引合计 {idx_sum}；材质 {}（unlit {unlit}）贴图槽 {tex_slots} 去重 {}（容器 Image {}）\n{}",
+            "[scene] 场景采集：primitive {total}（期望 103，三样俱全 {joined}/{total}，带父链 {with_parent}/{total}）；传播契约全过（最大位移 {max_dt:.4}、最大前向夹角 {max_dev:.4}°——Sponza 单节点 scale 0.008 非恒等：传播值覆盖种子值）；顶点合计 {verts_sum} / 索引合计 {idx_sum}；材质 {}（unlit {unlit}）贴图槽 {tex_slots} 去重 {}（容器 Image {}）",
             data.std_materials.len(),
             tex_ids.len(),
             data.images.len(),
-            detail.join("\n"),
         );
+        debug!("[scene] 场景采集实例明细：\n{}", detail.join("\n"));
         state.done = true;
     } else if state.timed_out(time.delta_secs()) {
         warn!(

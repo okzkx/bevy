@@ -147,7 +147,7 @@ fn init_egui(mut commands: Commands) {
     // AtlasGpu 由 teardown_vulkan 拆除（旧代与描述符表同寿）
     commands.insert_resource(AtlasMirror::default());
     commands.insert_resource(AtlasGpu::default());
-    info!("egui 状态就绪：Context + 字体（default_fonts + msyh 回退），pass 自下一帧（Update）");
+    info!("[startup] egui 状态就绪：Context + 字体（default_fonts + msyh 回退），pass 自下一帧（Update）");
 }
 
 /// 默认字体 + 微软雅黑 CJK 回退。msyh 缺席时返回原样（warn 一次）。

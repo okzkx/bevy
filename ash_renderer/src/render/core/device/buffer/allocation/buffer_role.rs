@@ -54,6 +54,46 @@ pub enum BufferRole {
 }
 
 impl BufferRole {
+    /// 枚举变体总数（供按角色汇总分配统计定长数组使用）。
+    pub const COUNT: usize = 13;
+
+    /// 全部角色按索引序排列（与 [`Self::index`] 对应）。
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::DevicePool,
+        Self::Staging,
+        Self::Readback,
+        Self::FrameUniform,
+        Self::Storage,
+        Self::DynamicDraw,
+        Self::DeviceStorage,
+        Self::IndirectCommands,
+        Self::ShadowCounts,
+        Self::RayTracingPool,
+        Self::AccelerationStructureScratch,
+        Self::AccelerationStructureStorage,
+        Self::TlasInstances,
+    ];
+
+    /// 角色在 [`Self::ALL`] 中的索引。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::DevicePool => 0,
+            Self::Staging => 1,
+            Self::Readback => 2,
+            Self::FrameUniform => 3,
+            Self::Storage => 4,
+            Self::DynamicDraw => 5,
+            Self::DeviceStorage => 6,
+            Self::IndirectCommands => 7,
+            Self::ShadowCounts => 8,
+            Self::RayTracingPool => 9,
+            Self::AccelerationStructureScratch => 10,
+            Self::AccelerationStructureStorage => 11,
+            Self::TlasInstances => 12,
+        }
+    }
+
     /// 角色规格。Staging 以外的 `TRANSFER_SRC` 是给内容抽查用的：池迁移/扩容、回读校验
     /// 和 BRP 环对账都要把这些 buffer 当拷贝源。
     #[must_use]

@@ -11,7 +11,7 @@
 //! sampler, uniform]（up 链双源 + 参数；tonemap 的 bloom 输入集复用同布局，b1 闲置）。
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::{debug, info};
 
 use crate::common::bytes::put_f32;
 use crate::common::error::Result;
@@ -274,7 +274,7 @@ impl BloomTargets {
         self.sets_params.clear();
         self.build_targets(ctx, extent)?;
         unsafe { self.build_descriptors() }?;
-        info!(
+        debug!(
             "Bloom 链随 swapchain 重建: 级 0 = {}×{}",
             self.extents[0].width, self.extents[0].height,
         );

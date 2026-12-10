@@ -93,7 +93,8 @@ pub use stats::perf_ledger::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用
 pub use self::core::binding::set_layout::DescSet;
 pub use self::core::device::buffer::{
-    align_up, BufferHandle, BufferRole, GpuBuffer, HostRead, MemoryContract,
+    align_up, take_buffer_alloc_summary, BufferHandle, BufferRole, GpuBuffer, HostRead,
+    MemoryContract,
 };
 pub use self::core::device::swapchain::{
     AcquireOutcome, PresentTarget, Swapchain, SWAPCHAIN_COLOR_FORMAT,

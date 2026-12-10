@@ -10,5 +10,5 @@ mod memory_contract;
 pub use self::bound_memory::{create_bound_buffer_memory, create_bound_image_memory, BoundMemory};
 pub use self::buffer_handle::BufferHandle;
 pub use self::buffer_role::BufferRole;
-pub use self::gpu_buffer::GpuBuffer;
+pub use self::gpu_buffer::{take_buffer_alloc_summary, GpuBuffer};
 pub use self::memory_contract::{align_up, MemoryContract};

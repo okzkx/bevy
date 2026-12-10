@@ -79,8 +79,22 @@ pub(super) fn prepare_assets(
                     }
                     readiness.expel_image(id);
                 }
-                Ok(bcn) => match image_spec(image) {
+                Ok(outcome) => match image_spec(image) {
                     Ok(mut spec) => {
+                        let bcn = match outcome {
+                            BcnOutcome::CacheHit(baked) => {
+                                state.bcn_cache_hits += 1;
+                                Some(baked)
+                            }
+                            BcnOutcome::Baked(baked) => {
+                                state.bcn_baked += 1;
+                                Some(baked)
+                            }
+                            BcnOutcome::Passthrough => {
+                                state.bcn_passthrough += 1;
+                                None
+                            }
+                        };
                         if let Some(baked) = &bcn {
                             // 规格换 BCn：格式/补后尺寸/预烘焙级数全部来自烘焙产物
                             spec.format = baked.format;
@@ -103,32 +117,39 @@ pub(super) fn prepare_assets(
     ready
 }
 
+/// BCn 路由结果：缓存命中 / 现烤 / RGBA8 直通。
+enum BcnOutcome {
+    CacheHit(BakedBcn),
+    Baked(BakedBcn),
+    Passthrough,
+}
+
 /// BCn 直通判定与烘焙：贴图登记了压缩角色才进这条路径——查磁盘缓存，未命中
-/// 现烤并写回。`Ok(None)` = 无角色/角色不压缩（走 RGBA8 现行路径）；
+/// 现烤并写回。`Passthrough` = 无角色/角色不压缩（走 RGBA8 现行路径）；
 /// `Err` = 烘焙拒绝（数据形状矛盾，调用方按规格拒绝处理）。
 fn bcn_direct(
     state: &mut UploadState,
     scan: &RowScan,
     id: AssetId<Image>,
     image: &Image,
-) -> Result<Option<BakedBcn>, BakeError> {
+) -> Result<BcnOutcome, BakeError> {
     let Some(&role) = scan.image_roles.get(&id) else {
-        return Ok(None);
+        return Ok(BcnOutcome::Passthrough);
     };
     let Some(data) = image.data.as_ref() else {
-        return Ok(None); // 无像素数据交给规格映射拒绝
+        return Ok(BcnOutcome::Passthrough); // 无像素数据交给规格映射拒绝
     };
     if role.target_format(has_alpha(data)).is_none() {
-        return Ok(None); // 该角色未配压缩格式
+        return Ok(BcnOutcome::Passthrough); // 该角色未配压缩格式
     }
     let cache = state.bcn_cache.get_or_insert_with(BcnCache::open);
     let key = cache_key(role, data, image.width(), image.height());
     if let Some(baked) = cache.load(key) {
-        return Ok(Some(baked));
+        return Ok(BcnOutcome::CacheHit(baked));
     }
     let baked = bake(role, data, image.width(), image.height())?;
     if let Err(e) = cache.store(key, &baked) {
         warn!("贴图 {id:?} BCn 缓存写回失败({e}),本次现烤直用不落盘");
     }
-    Ok(Some(baked))
+    Ok(BcnOutcome::Baked(baked))
 }

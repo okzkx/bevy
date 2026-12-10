@@ -41,7 +41,7 @@ pub(super) fn reconcile_blas_builds(data: &mut UploadData) -> Result<(), BevyErr
         }
     }
     if built > 0 {
-        info!("BLAS 排建: 本轮新增 {built} 份(构建命令在本帧 ② 段录制)");
+        debug!("BLAS 排建: 本轮新增 {built} 份(构建命令在本帧 ② 段录制)");
     }
     Ok(())
 }

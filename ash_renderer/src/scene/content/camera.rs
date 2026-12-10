@@ -90,7 +90,7 @@ pub(super) fn spawn_camera(mut commands: Commands, windows: Query<&Window, With<
         CameraOrbit::from_pose(CAMERA_POS, CAMERA_TARGET),
     ));
     info!(
-        "相机进场：Camera+Projection+Transform @ {} 看向 {}（Sponza 中庭取景，宽高比{aspect_note}）",
+        "[scene] 相机进场：Camera+Projection+Transform @ {} 看向 {}（Sponza 中庭取景，宽高比{aspect_note}）",
         fmt_vec3(CAMERA_POS),
         fmt_vec3(CAMERA_TARGET),
     );
@@ -120,7 +120,7 @@ pub(super) fn report_camera_setup(cameras: Query<(&GlobalTransform, &Projection)
         warn!("相机朝向核验越线：前向与位置→注视点夹角 {deviation:.4}° > 1°（朝向语义被破坏）");
     }
     info!(
-        "相机就位：1 台 @ {} 前向 {} 与位置→注视点夹角 {deviation:.4}°（looking_at 语义），{aspect}",
+        "[scene] 相机就位：1 台 @ {} 前向 {} 与位置→注视点夹角 {deviation:.4}°（looking_at 语义），{aspect}",
         fmt_vec3(cam_tf.translation()),
         fmt_vec3(*cam_tf.forward()),
     );

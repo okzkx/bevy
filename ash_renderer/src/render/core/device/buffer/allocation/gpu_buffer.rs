@@ -8,15 +8,55 @@
 //!   帧槽 fence 负责。池内子分配、去重缓存和容量维护归调用方。
 
 use std::slice;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ash::{vk, Device};
-use bevy::log::info;
+use bevy::log::debug;
 
 use super::super::{create_bound_buffer_memory, BoundMemory};
 use super::buffer_handle::BufferHandle;
 use super::buffer_role::BufferRole;
 use super::memory_contract::{align_up, MemoryContract};
 use crate::common::error::{Result, VulkanError};
+
+/// 按角色统计的 `GpuBuffer` 累计分配次数（创建成功即累加，汇总输出时清零取走）。
+static BUFFER_ALLOC_COUNTS: [AtomicU64; BufferRole::COUNT] =
+    [const { AtomicU64::new(0) }; BufferRole::COUNT];
+/// 按角色统计的 `GpuBuffer` 累计分配字节（`requirements.size`）。
+static BUFFER_ALLOC_BYTES: [AtomicU64; BufferRole::COUNT] =
+    [const { AtomicU64::new(0) }; BufferRole::COUNT];
+
+/// 取走自上次汇总以来的 `GpuBuffer` 分配统计，返回 `(总份数, 总字节, 按角色明细)`；
+/// 无新增分配时返回 `None`。
+#[must_use]
+pub fn take_buffer_alloc_summary() -> Option<(u64, u64, String)> {
+    let mut total_count = 0u64;
+    let mut total_bytes = 0u64;
+    let mut parts: Vec<(u64, String)> = Vec::new();
+    for role in BufferRole::ALL {
+        let idx = role.index();
+        let count = BUFFER_ALLOC_COUNTS[idx].swap(0, Ordering::Relaxed);
+        let bytes = BUFFER_ALLOC_BYTES[idx].swap(0, Ordering::Relaxed);
+        if count > 0 {
+            total_count += count;
+            total_bytes += bytes;
+            parts.push((
+                count,
+                format!("{role:?} {count}({:.1}MiB)", bytes as f64 / (1024.0 * 1024.0)),
+            ));
+        }
+    }
+    if total_count == 0 {
+        return None;
+    }
+    parts.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let detail = parts
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect::<Vec<_>>()
+        .join(" / ");
+    Some((total_count, total_bytes, detail))
+}
 
 /// 按角色创建、恰量分配并绑定的 buffer；宿主可见的持久映射。
 pub struct GpuBuffer {
@@ -123,7 +163,10 @@ impl GpuBuffer {
                 std::ptr::null_mut()
             };
             let heap = contract.heap_of_type(bound.memory_type);
-            info!(
+            let idx = role.index();
+            BUFFER_ALLOC_COUNTS[idx].fetch_add(1, Ordering::Relaxed);
+            BUFFER_ALLOC_BYTES[idx].fetch_add(bound.size, Ordering::Relaxed);
+            debug!(
                 "{role:?} buffer 按契约就绪: 请求 {size}B → requirements 分配 {reqs_size}B(对齐 {reqs_alignment}B), \
                  内存类型 {memory_type}({property_flags:?}) 堆 {heap_index}({heap_size}B, {heap_flags:?}), \
                  flush 策略 {policy}",
