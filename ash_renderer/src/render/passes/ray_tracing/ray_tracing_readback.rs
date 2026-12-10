@@ -16,8 +16,8 @@ pub fn readback_debug_image(
     targets: &RayTracingTargets,
     slot: usize,
 ) -> Result<Vec<u8>> {
-    use crate::render::core::device::one_shot_readback::OneShotReadback;
     use crate::render::core::device::barrier::MemoryBarrierDesc;
+    use crate::render::core::device::one_shot_readback::OneShotReadback;
 
     let extent = targets.extent();
     let byte_size = u64::from(extent.width) * u64::from(extent.height) * 8; // RGBA16F = 8B/px

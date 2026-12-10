@@ -671,11 +671,7 @@ pub fn target_wb_gain(
     // 目标增益 = 1/(1+系数·均值)；再按 strength/门控 在 1 与该目标之间插值。
     let target_r = 1.0 / (1.0 + 1.5748 * mean_cr);
     let target_b = 1.0 / (1.0 + 1.8556 * mean_cb);
-    let mut gain = [
-        1.0 + (target_r - 1.0) * k,
-        1.0,
-        1.0 + (target_b - 1.0) * k,
-    ];
+    let mut gain = [1.0 + (target_r - 1.0) * k, 1.0, 1.0 + (target_b - 1.0) * k];
     for g in gain.iter_mut() {
         *g = g.clamp(1.0 - s.limit, 1.0 + s.limit);
     }

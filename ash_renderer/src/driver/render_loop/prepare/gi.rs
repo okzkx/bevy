@@ -15,19 +15,16 @@ use crate::common::error_syntax::ResultTierExt;
 use crate::driver::view::FrameView;
 use crate::render::{
     alloc_grid, bounce_alloc_groups, emissive_build_groups, emissive_build_groups_for,
-    estimation_groups, eviction_groups,
-    gi_cascade_offsets, light_sampling_groups, pack_alloc_push, pack_denoise_push,
-    pack_emissive_build_push, pack_light_sampling_push, pack_screen_gather_push,
+    estimation_groups, eviction_groups, gi_cascade_offsets, light_sampling_groups, pack_alloc_push,
+    pack_denoise_push, pack_emissive_build_push, pack_light_sampling_push, pack_screen_gather_push,
     pack_spatial_filter_push, pack_temporal_filter_push, pack_upsample_push, pack_view_push,
     pack_voxel_wire_push, plan_estimation_budget, scrolling_groups, spatial_filter_groups,
     upsample_groups, DescSet, GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw,
     GiEstimationDraw, GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier,
-    GiLightSampleDraw,
-    GiPipelines, GiScreenGatherDraw, GiSettings, GiSpatialFilterDraw, GiTemporalFilterDraw,
-    GiUpsampleDraw, GiViewDraw, LightClusterTable, LightRecord, ScgiTargets, SurfaceCacheTable,
-    SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE, GI_BOUNCE_REQUEST_CAPACITY,
-    GI_EMISSIVE_CHANGED_CAPACITY, MAX_CASCADES,
-    UPDATE_MAX,
+    GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings, GiSpatialFilterDraw,
+    GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightClusterTable, LightRecord, ScgiTargets,
+    SurfaceCacheTable, SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE,
+    GI_BOUNCE_REQUEST_CAPACITY, GI_EMISSIVE_CHANGED_CAPACITY, MAX_CASCADES, UPDATE_MAX,
 };
 
 /// draw_frame 的 GI 段跨帧状态。
@@ -261,12 +258,11 @@ pub(crate) fn prepare_gi(
     let emissive_incremental_allowed = *local
         .emissive_incremental
         .get_or_insert_with(crate::render::emissive_incremental_enabled);
-    let emissive_changed: &[u32] =
-        if world_side && settings.estimation && instance_count > 0 {
-            emissive_increment.applied(emissive_incremental_allowed)
-        } else {
-            &[]
-        };
+    let emissive_changed: &[u32] = if world_side && settings.estimation && instance_count > 0 {
+        emissive_increment.applied(emissive_incremental_allowed)
+    } else {
+        &[]
+    };
     // 11.8.7 第 2 项：场景增量重估的开关与脏球条数。判据与自发光增量**同源**——
     // 两者读同一张"模型脏槽"清单（`EmissiveIncrement::slots`），所以"自发光走增量"
     // 与"estimation 只估邻域"总是同进同出：脏球正是 emissive_build 的增量帧写的。
@@ -399,40 +395,34 @@ pub(crate) fn prepare_gi(
         None
     };
     // 清单：估计开、有实例（要 TLAS）、有灯、光线求交开着才录
-    let light_sampling = if world_side
-        && settings.estimation
-        && instance_count > 0
-        && light_sample_count > 0
-    {
-        match (ray_set, pipelines.light_sampling()) {
-            (Some(ray_set), Some(pass)) => Some(GiLightSampleDraw {
-                pass,
-                push: pack_light_sampling_push(light_sample_count, light_count),
-                groups: light_sampling_groups(light_sample_count),
-                gi_set,
-                instance_set,
-                ray_set,
-                texture_set,
-            }),
-            _ => None,
-        }
-    } else {
-        None
-    };
+    let light_sampling =
+        if world_side && settings.estimation && instance_count > 0 && light_sample_count > 0 {
+            match (ray_set, pipelines.light_sampling()) {
+                (Some(ray_set), Some(pass)) => Some(GiLightSampleDraw {
+                    pass,
+                    push: pack_light_sampling_push(light_sample_count, light_count),
+                    groups: light_sampling_groups(light_sample_count),
+                    gi_set,
+                    instance_set,
+                    ray_set,
+                    texture_set,
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
     // bounce 分配：只在估计 + 多跳 + 申请开关都开着时录（关掉时请求表无人写）
-    let bounce_alloc = if world_side
-        && settings.estimation
-        && settings.multi_bounce
-        && settings.bounce_alloc
-    {
-        pipelines.bounce_alloc().map(|pass| GiBounceAllocDraw {
-            pass,
-            groups: bounce_alloc_groups(GI_BOUNCE_REQUEST_CAPACITY),
-            gi_set,
-        })
-    } else {
-        None
-    };
+    let bounce_alloc =
+        if world_side && settings.estimation && settings.multi_bounce && settings.bounce_alloc {
+            pipelines.bounce_alloc().map(|pass| GiBounceAllocDraw {
+                pass,
+                groups: bounce_alloc_groups(GI_BOUNCE_REQUEST_CAPACITY),
+                gi_set,
+            })
+        } else {
+            None
+        };
     let cover = settings.cover_enabled().then(|| pipelines.cover());
     // estimation：估计开关 + 有实例（0 实例时 TLAS 从未构建，绝不能打射线）+
     // 光线求交开着（关闭时求交集不存在，管线也不建）。只相机动档不录——这一条是整个

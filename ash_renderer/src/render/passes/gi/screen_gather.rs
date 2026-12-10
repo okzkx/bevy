@@ -524,8 +524,8 @@ impl ScgiTargets {
     /// # Errors
     /// 一次性回读资源创建/提交/等待失败。
     pub fn readback_irradiance(&self, ctx: &Context) -> Result<Vec<u8>> {
-        use crate::render::core::device::one_shot_readback::OneShotReadback;
         use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
+        use crate::render::core::device::one_shot_readback::OneShotReadback;
 
         let extent = self.full_extent;
         let byte_size = u64::from(extent.width) * u64::from(extent.height) * SCGI_IRRADIANCE_BYTES;

@@ -16,9 +16,9 @@ use bevy::log::info;
 use bevy::prelude::Resource;
 
 use crate::common::error::{Result, VulkanError};
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::buffer::{BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::device::one_shot_readback::OneShotReadback;
-use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::resident::assets::gpu_image::GpuImage;
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 

@@ -18,6 +18,7 @@ use crate::render::passes::gi::{
 use crate::render::passes::ssao::ssao_targets::{SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC};
 use crate::render::passes::ssao::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};
 
+use crate::render::passes::gi::table::GI_SET_DESC;
 use crate::render::passes::ibl::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC,
     IBL_GLOBAL_PROBE_SET_DESC, IBL_PREFILTER_SET_DESC, IBL_SET_DESC, IBL_SH_CHECK_SET_DESC,
@@ -68,7 +69,6 @@ use crate::render::passes::visibility::occlusion::OCCLUSION_PIPELINE;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::passes::gi::table::GI_SET_DESC;
 
 /// 宿主建的全部管线。
 pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[

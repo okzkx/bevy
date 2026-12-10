@@ -153,7 +153,11 @@ impl TransparentTargets {
             self.index_lists.raw(slot),
             indices,
         )?;
-        crate::render::core::device::one_shot_readback::readback_buffer(ctx, self.keys.raw(slot), keys)
+        crate::render::core::device::one_shot_readback::readback_buffer(
+            ctx,
+            self.keys.raw(slot),
+            keys,
+        )
     }
 }
 

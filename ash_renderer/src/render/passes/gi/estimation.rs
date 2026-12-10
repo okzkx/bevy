@@ -281,7 +281,10 @@ mod tests {
         assert_eq!(emissive_build_groups(131_072), 2048);
         let full = pack_emissive_build_push(131_072, &[]);
         assert_eq!(full.len(), 56);
-        assert_eq!(u32::from_le_bytes([full[0], full[1], full[2], full[3]]), 131_072);
+        assert_eq!(
+            u32::from_le_bytes([full[0], full[1], full[2], full[3]]),
+            131_072
+        );
         assert_eq!(u32::from_le_bytes([full[4], full[5], full[6], full[7]]), 0);
         let inc = pack_emissive_build_push(131_072, &[7, 9]);
         assert_eq!(u32::from_le_bytes([inc[4], inc[5], inc[6], inc[7]]), 2);
