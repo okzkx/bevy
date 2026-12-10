@@ -13,6 +13,8 @@ mod mechanism;
 
 // content
 pub use content::SceneEntryPlugin;
+// overlay 直接光面板读的预设（单点定义在业务侧内容里）
+pub(crate) use content::{default_light_rotation, OUTDOOR_SUN};
 
 // mechanism/assets
 pub use mechanism::{
@@ -46,6 +48,6 @@ pub use mechanism::{
 // mechanism/interaction
 pub(crate) use mechanism::{apply_camera_command, CameraCommandError, CameraOrbitCommand};
 pub use mechanism::{
-    apply_sun_rotation, clamp_elevation, AshCameraControlPlugin, AshLightControlPlugin,
-    PointerCapture, PointerCaptureSet, SunOrbit,
+    apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
+    AshLightControlPlugin, PointerCapture, PointerCaptureSet, SunOrbit,
 };

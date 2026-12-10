@@ -65,6 +65,16 @@ pub fn apply_sun_rotation(orbit: &SunOrbit, transform: &mut Transform) {
     transform.look_at(-orbit.sun_dir(), Vec3::Y);
 }
 
+/// 方向光实体应有的旋转（`+Z` = 指向太阳，`forward` = 背向太阳）。
+///
+/// 与 [`apply_sun_rotation`] 共用同一 `look_at` 口径：面板/BRP 写回、overlay 灯盘读数
+/// 与场景实际照射方向必须同源，不能各自算一份。
+pub fn sun_rotation(orbit: &SunOrbit) -> Quat {
+    let mut transform = Transform::IDENTITY;
+    apply_sun_rotation(orbit, &mut transform);
+    transform.rotation
+}
+
 /// 注册日光控制系统及指针仲裁资源。
 pub struct AshLightControlPlugin;
 
@@ -200,6 +210,27 @@ mod tests {
         assert!(
             (forward - expected.normalize()).length() < 1e-4,
             "forward 应背对太阳，实际 {forward:?} 期望 {expected:?}"
+        );
+    }
+
+    /// 灯盘读数口径：实体 `+Z` 指向太阳，`forward` 背向太阳（与写回同一 look_at）。
+    #[test]
+    fn sun_rotation_plus_z_points_at_sun() {
+        let orbit = SunOrbit {
+            azimuth: 1.1,
+            elevation: 0.6,
+        };
+        let rotation = sun_rotation(&orbit);
+        let sdir = orbit.sun_dir();
+        let plus_z = rotation * Vec3::Z;
+        let forward = rotation * Vec3::NEG_Z;
+        assert!(
+            (plus_z - sdir).length() < 1e-4,
+            "+Z 应指向太阳，实际 {plus_z:?} 期望 {sdir:?}"
+        );
+        assert!(
+            (forward + sdir).length() < 1e-4,
+            "forward 应背向太阳，实际 {forward:?}"
         );
     }
 }

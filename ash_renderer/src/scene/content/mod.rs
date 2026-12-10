@@ -9,6 +9,9 @@ mod collect_report;
 mod lights;
 mod world_asset;
 
+pub(crate) use camera::OUTDOOR_SUN;
+pub(crate) use lights::default_light_rotation;
+
 use super::mechanism::update_ledger;
 use bevy::prelude::*;
 

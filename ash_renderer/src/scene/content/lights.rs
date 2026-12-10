@@ -16,6 +16,14 @@ use crate::scene::mechanism::SunOrbit;
 
 use ash_macros::system;
 
+/// 场景默认的灯实体旋转：`+Z` 指向太阳（与官方对照进程同源，室内机位口径）。
+///
+/// 单点定义：进场 spawn、直接光面板的「室内默认」预设都从这里取，避免两处各写一份
+/// 欧拉角后漂移。
+pub(crate) fn default_light_rotation() -> Quat {
+    Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.15, PI * -0.15)
+}
+
 /// 灯光进场（Startup）：方向光一个实体（朝向与官方对照进程同源），挂上由进场
 /// 朝向反解的 [`SunOrbit`] 供中键拖拽驱动（首次拖拽前朝向不变）。
 /// 坑：LightPlugin 默认环境光 80 对 20000 lx 满日照是 1:250 失衡，室内只剩环境项
@@ -26,7 +34,7 @@ pub(super) fn spawn_lights(mut commands: Commands) {
         brightness: 800.0,
         ..default()
     });
-    let rotation = Quat::from_euler(EulerRot::ZYX, 0.0, PI * -0.15, PI * -0.15);
+    let rotation = default_light_rotation();
     commands.spawn((
         DirectionalLight {
             illuminance: light_consts::lux::FULL_DAYLIGHT,

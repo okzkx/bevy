@@ -44,6 +44,6 @@ pub(crate) use interaction::{
     apply_camera_command, apply_orbit_command, CameraCommandError, CameraOrbitCommand,
 };
 pub use interaction::{
-    apply_sun_rotation, clamp_elevation, AshCameraControlPlugin, AshLightControlPlugin,
-    CameraOrbit, PointerCapture, PointerCaptureSet, SunOrbit,
+    apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
+    AshLightControlPlugin, CameraOrbit, PointerCapture, PointerCaptureSet, SunOrbit,
 };
