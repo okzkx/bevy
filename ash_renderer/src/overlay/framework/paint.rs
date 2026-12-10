@@ -156,10 +156,9 @@ pub(crate) struct OverlayLogState {
     /// 首次用户贴图整传收账
     user_uploaded: OnceLog,
     painted_logged: OnceLog,
-    /// 两层镶嵌缓存：(shapes 代数, 镶嵌产物)——代数未变的帧直接复用，按 pass
+    /// 面板镶嵌缓存：(shapes 代数, 镶嵌产物)——代数未变的帧直接复用，按 pass
     /// 代数判等零比较成本（逐形状比较会占 tessellate 一半成本）。
     panel_meshes: (u64, Vec<egui::epaint::ClippedPrimitive>),
-    gizmo_meshes: (u64, Vec<egui::epaint::ClippedPrimitive>),
 }
 
 /// overlay 绘制段：用户贴图增量消化 → 图集整传（有新代时）→ 镶嵌 → 顶点环写入
@@ -295,7 +294,6 @@ fn paint_overlay_steps(
     // —— 2) 镶嵌：代数未变的层直接复用缓存产物（pass 帧取走当帧 shapes 重镶嵌）——
     let ppp = frame.pixels_per_point;
     tessellate_layer(&egui.ctx, &mut frame.panel, &mut log.panel_meshes, ppp);
-    tessellate_layer(&egui.ctx, &mut frame.gizmo, &mut log.gizmo_meshes, ppp);
     // —— 3) 摊平：面板层先、gizmo 层后（gizmo 压顶）。逐 clip 解析纹理槽位：
     // Managed(0) 走图集，其余查用户贴图表；图集代缺席 = 字体 draw 无处采样 ——
     let atlas = gpu.current_slots();
@@ -304,7 +302,7 @@ fn paint_overlay_steps(
             .log(|| warn!("图集 GPU 代缺席（镜像从未折入整图增量），字体 draw 丢弃"));
     }
     let mut stream = UiStream::default();
-    for meshes in [&log.panel_meshes.1, &log.gizmo_meshes.1] {
+    for meshes in [&log.panel_meshes.1] {
         stream.append(
             meshes,
             ppp,
