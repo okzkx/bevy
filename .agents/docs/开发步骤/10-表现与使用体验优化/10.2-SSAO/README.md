@@ -43,3 +43,15 @@
 - 计划：[施工计划：SSAO](施工计划：SSAO.md)（281 行，立案期核实 16 条 + R1–R9 裁决 + 任务拆解 + 判定线草案）。
 - 取证原始：`.temp/10.2/`（AO 原始 f32、PPM/PNG 截图、A/B 与统计 JSON、run 日志；不入库）。
 - BRP：`tools/brp.py`，开发实例端口 `15703`；判定图机位统一默认 `target [0,3,0] / yaw 90° / pitch 0 / radius 4.9994`，曝光用 `exposure_set {"mode":"manual"}`。
+
+## 2026-12-10 补修：样本视深比较口径
+
+- 症状：开阔平原（纯天光 1000、太阳 0、SSAO 开）`ssao_stats` 读数 mean_ao 0.55、中心区 0.30；SCGI/IBL 显示比 1.22。10.7 判定 ① 因此记「1.64 → 1.22 未达」，并被误读成 SCGI 能量误差。
+- 根因：`ssao.wgsl` 主循环把采样点的 `(ndc, sd)` 直接喂 `clip_w(vec4f(...))` 得到样本视深。`clip_w` 返回矩阵第 4 行点乘，只有 w 行是 `(0,0,-1,0)` 时 `(ndc,1)` 才等价于 clip 空间点；开阔平原上样本视深系统性偏移，落在 `(bias, 2*radius)` 的样本过多 → 误判遮挡。10.2.3 定稿时用 `clip_w` 算片段自身视深是正确的，后续把同一函数套到采样点 NDC 上才引入错误。
+- 修复（`ash_renderer/shaders/scene/ambient/ssao.wgsl:141-143`）：样本世界位置 `world_from_depth(suv, sd)` → 再投影取 `(frame.view_proj * vec4f(s_world, 1.0)).w`，与片段自身 `clip.w`、与合成端 `MODE_DEPTH` 同一口径，不再假设矩阵形状。
+- 验证（2026-12-10，dev 构建，1600×900，独立宿主 15703）：
+  - 开阔平原：`ssao_stats` rect/full/center 全部 mean=min=max=1.0、dark 0%；SCGI/IBL 显示比 0.9934（修前 1.2248）。
+  - 默认场景（两次现场：`mode_probe.py` 与 `verify_fix.py`）：mean_ao 0.914–0.926 / dark 11.4–13.7%（修前 0.897 / 15.4%），暗区集中在拱底、窗洞、墙脚等真实接触处；AO 视图无整片泛黑。
+  - 开销：`ssao_ms` 0.28–0.31 ms，与修前同量级。
+- 判定线影响：4.2「平地无 halo（mean ≥ 0.98）」由 0.999977 进一步到严格 1.0；10.7 ① 的 1.22 更正为 0.9934（判定脚本关 SSAO 口径 0.9964）。取证脚本见 `.temp/10.13/ssao_probe3.py`、`verify_fix.py`，AO 视图 `.temp/10.13/m_d_ssao.png`。
+
