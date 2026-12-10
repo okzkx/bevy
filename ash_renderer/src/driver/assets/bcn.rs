@@ -16,16 +16,16 @@ use bevy::log::info;
 use texpresso;
 use thiserror::Error;
 
-use super::image_spec::full_mip_chain;
-use crate::render::core::device::transfer::level_bytes;
+use crate::render::full_mip_chain;
+use crate::render::level_bytes;
 
 /// 缓存键与缓存文件格式都挂这个版本号：编码行为变了，旧缓存自然失效。
-pub const BAKE_VERSION: u32 = 2;
+pub(in crate::driver) const BAKE_VERSION: u32 = 2;
 
 /// 贴图数据角色。枚举顺序即优先级：同一张图被多个角色引用时取最小者（数据角色
 /// 优先于颜色角色——数据图用颜色格式会糊，颜色图用数据格式会丢通道）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TextureRole {
+pub(in crate::driver) enum TextureRole {
     /// glTF normalTexture：切线空间法线 XY（Z 采样后重建）。
     Normal,
     /// glTF metallicRoughnessTexture（roughness 在 G、metallic 在 B）。
@@ -42,7 +42,7 @@ impl TextureRole {
     /// 角色 → BCn 目标格式（sRGB 语义随角色定：颜色类 sRGB、数据类线性）。
     /// `None` = 该角色不压缩，调用方走 RGBA8 现行路径。
     #[must_use]
-    pub fn target_format(self, has_alpha: bool) -> Option<vk::Format> {
+    pub(in crate::driver) fn target_format(self, has_alpha: bool) -> Option<vk::Format> {
         match self {
             Self::Normal => Some(vk::Format::BC5_UNORM_BLOCK),
             Self::Occlusion => Some(vk::Format::BC4_UNORM_BLOCK),
@@ -59,7 +59,7 @@ impl TextureRole {
 
 /// 烘焙拒绝：不影响帧循环，调用方 warn 后按 RGBA8 现行路径兜底。
 #[derive(Debug, Error)]
-pub enum BakeError {
+pub(in crate::driver) enum BakeError {
     #[error("角色 {0:?} 不压缩，不应进烘焙")]
     NotCompressible(TextureRole),
     #[error("贴图像素数据不足：需要 {need}B，实际 {got}B")]
@@ -70,7 +70,7 @@ pub enum BakeError {
 
 /// 一次烘焙的产物：各级块数据连排，offset 按 [`level_bytes`] 累计即得。
 #[derive(Debug)]
-pub struct BakedBcn {
+pub(in crate::driver) struct BakedBcn {
     pub format: vk::Format,
     /// level-0 宽高（已补到 4 的倍数，建 VkImage 按这对）。
     pub width: u32,
@@ -86,7 +86,7 @@ impl BakedBcn {
     /// 不夹会让非方形贴图的末级算成 0 字节，与 bake 实际写入不符（staging 少分配
     /// 一级、磁盘缓存长度校验永不命中、每次加载重烤）。
     #[must_use]
-    pub fn level_bytes(&self, level: u32) -> u64 {
+    pub(in crate::driver) fn level_bytes(&self, level: u32) -> u64 {
         level_bytes(
             self.format,
             (self.width >> level).max(1),
@@ -96,14 +96,14 @@ impl BakedBcn {
 
     /// 全链字节合计（= staging 连排的源长度）。
     #[must_use]
-    pub fn total_bytes(&self) -> u64 {
+    pub(in crate::driver) fn total_bytes(&self) -> u64 {
         (0..self.mip_levels).map(|l| self.level_bytes(l)).sum()
     }
 }
 
 /// alpha 全 255 探测（BC1 只有 1 位二值 alpha，有插值 alpha 就得 BC3）。
 #[must_use]
-pub fn has_alpha(rgba: &[u8]) -> bool {
+pub(in crate::driver) fn has_alpha(rgba: &[u8]) -> bool {
     rgba.iter().skip(3).step_by(4).any(|&a| a != 255)
 }
 
@@ -111,7 +111,7 @@ pub fn has_alpha(rgba: &[u8]) -> bool {
 ///
 /// # Errors
 /// 角色不压缩、像素数据不足。
-pub fn bake(
+pub(in crate::driver) fn bake(
     role: TextureRole,
     rgba: &[u8],
     width: u32,
@@ -268,7 +268,7 @@ fn downsample_rgba8(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::core::device::transfer::block_bytes;
+    use crate::render::block_bytes;
 
     #[test]
     fn block_byte_table() {

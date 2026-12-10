@@ -17,7 +17,8 @@
 //! 本层不持有 Vulkan 状态，只做接线（禁渲染补位见 build 内注释）与系统注册；创建链
 //! 细节在 [`crate::render`]，子模块只消费重出口类型。子模块按职责分：`vulkan_lifecycle`
 //! 初始化与拆除、`render_loop` 帧循环编排、`drawlist` DrawList 组装、`pacing` 帧率同步、
-//! `resize`/`streaming`/`ring` 帧级辅助、`view`/`diagnostics` 视图与诊断、`upload` 上传编排。
+//! `resize`/`streaming`/`ring` 帧级辅助、`view`/`diagnostics` 视图与诊断、`upload` 上传编排、
+//! `assets` 上传链的资产业务（BCn 烘焙与磁盘缓存）。
 //!
 //! 失败处理（**非必要不 panic**）：[`vulkan_lifecycle`]/[`render_loop`] 的系统签名 `Result<(), BevyError>`，
 //! `?` 冒泡给 `tier_handler` 按 Severity 分流——不影响运行的（如 OUT_OF_DATE/SUBOPTIMAL
@@ -41,6 +42,7 @@ use crate::render::{
 use crate::scene::DrawListVerify;
 use ash_macros::system;
 
+pub(in crate::driver) mod assets;
 mod diagnostics;
 /// 上传编排要复用"锚档资产"判定（BLAS 归属与 BLAS 地址表同源）：driver 内可见。
 pub(in crate::driver) mod drawlist;

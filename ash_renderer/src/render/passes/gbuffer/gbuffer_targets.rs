@@ -29,7 +29,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::target::color::{ColorTarget, HDR_FORMAT};
-use crate::render::resident::sampler::anisotropy_settings;
+use crate::render::core::device::sampler::anisotropy_settings;
 use crate::render::Context;
 
 /// albedo 附件格式：存采样时已解码的线性反照率；sRGB 编码只在最终写 swapchain 时做一次。

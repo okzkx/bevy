@@ -12,7 +12,7 @@
 //!   描述符。所以贴图换内容是"发布到新槽 + 旧槽交回"，旧槽等 GPU 用完才回到空闲栈。
 //! - **采样器按参数去重并计引用**：同参数的贴图共用一个采样器槽，最后一次发布交回时才回收。
 //!   采样器统一按设备上限开各向异性（双线性过滤才开，见
-//!   [`crate::render::resident::sampler::anisotropy_settings`]）。
+//!   [`crate::render::core::device::sampler::anisotropy_settings`]）。
 //!
 //! 坑：`ImageSampler::Default` 解析成线性采样器，和槽 0 同参数，所以普通贴图、fallback、
 //! egui 图集会共用采样器槽 0。采样器能不能回收只能由本表的引用数判断，调用方看不全用户。
@@ -31,10 +31,10 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::MemoryContract;
 use crate::render::core::device::transfer::{StagingImageCopy, UploadBatch, Uploader};
-use crate::render::resident::assets::image_spec::ImageSpec;
+use crate::render::core::asset::image_spec::ImageSpec;
 use crate::render::resident::assets::gpu_image::GpuImage;
-use crate::render::resident::sampler::{sampler_key, SamplerKey};
-use crate::render::resident::slot_allocator::SlotAllocator;
+use crate::render::core::device::sampler::{sampler_key, SamplerKey};
+use crate::render::core::device::slot_allocator::SlotAllocator;
 
 /// set0 两个数组的长度：贴图槽数 = 采样器槽数。
 pub const TABLE_CAPACITY: u32 = 1024;

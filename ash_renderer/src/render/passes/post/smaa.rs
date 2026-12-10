@@ -176,7 +176,7 @@ fn upload_lut(
 ) -> Result<GpuImage> {
     let sharing = ctx.sharing_families();
     let (data, w, h) = decode_lut_png(bytes, role)?;
-    let spec = crate::render::resident::assets::image_spec::ImageSpec {
+    let spec = crate::render::core::asset::image_spec::ImageSpec {
         width: w,
         height: h,
         format: vk::Format::R8G8B8A8_UNORM,
@@ -299,7 +299,7 @@ impl SmaaTargets {
             self.set_layout_a = SMAA_A_SET_DESC.create(device)?;
             self.set_layout_b = SMAA_B_SET_DESC.create(device)?;
             let slots = MAX_FRAMES_IN_FLIGHT;
-            self.sampler = crate::render::resident::sampler::sampler_key(
+            self.sampler = crate::render::core::device::sampler::sampler_key(
                 &bevy::image::ImageSamplerDescriptor::linear(),
             )
             .create_sampler(device, ctx.max_sampler_anisotropy())?;

@@ -11,8 +11,9 @@
 //! 子模块：[`volume`] 格子系统 CPU 镜像；[`patch_allocation`] 播种 dispatch 与录制束；
 //! [`estimation`] 光线求交估计；[`filtering`] 空间/时域滤波；[`screen_gather`] 1/4 查表、
 //! 去噪与上采样；[`patch_view`] 调试视图（覆盖图/方片/体素线框）。
-//! 常驻表与 GI UBO 在 `resident/tables/surface_cache_table.rs`。
+//! 常驻表与 GI UBO 在 [`table`]。
 
+pub(crate) mod table;
 pub mod estimation;
 pub mod filtering;
 pub mod patch_allocation;
@@ -38,7 +39,7 @@ use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::resident::tables::surface_cache_table::GI_SET_DESC;
+use crate::render::passes::gi::table::GI_SET_DESC;
 use crate::render::Context;
 
 pub use self::estimation::{

@@ -26,7 +26,7 @@ use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 
 /// 交错顶点的 stride（字节），上传与 vertex-input 共用。
 /// 位置 12B + 法线 12B + UV 8B + 顶点色 4B = 36B（管线 vertex-input 与本值必须同步）。
-pub const VERTEX_STRIDE: u64 = 36;
+pub(crate) const VERTEX_STRIDE: u64 = 36;
 
 /// 转换拒收的原因。
 #[derive(Debug, thiserror::Error)]

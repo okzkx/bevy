@@ -12,7 +12,7 @@
 //! - pass 内一次性的中间集（bloom / smaa / hiz 等）也不是表，是那条 pass 的资源包。
 //!
 //! 规范由 `Table` trait 落地：每条 `impl Table` 的 `DESC` 在编译期钉住"表 → 它唯一的
-//! 声明"，`layout_contract_tests::every_table_owns_one_registered_set` 再钉住"声明已登记、
+//! 声明"，`registry::tests::every_table_owns_one_registered_set` 再钉住"声明已登记、
 //! 且不被两张表共用"。
 
 pub(crate) mod bindless_texture_table;
@@ -20,4 +20,3 @@ pub(crate) mod frame_uniform_table;
 pub(crate) mod instance_table;
 pub(crate) mod light_record;
 pub(crate) mod light_store;
-pub(crate) mod surface_cache_table;

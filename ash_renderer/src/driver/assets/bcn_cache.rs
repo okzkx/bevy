@@ -14,8 +14,8 @@ use ash::vk;
 use bevy::log::warn;
 
 use super::bcn::{BakedBcn, TextureRole, BAKE_VERSION};
-use crate::render::core::device::transfer::{block_bytes, level_bytes};
-use crate::render::resident::assets::image_spec::full_mip_chain;
+use crate::render::{block_bytes, level_bytes};
+use crate::render::full_mip_chain;
 
 /// 缓存目录（相对运行目录；与资产根同侧，gitignore 挡住不入库）。
 const CACHE_DIR: &str = "assets/bcn_cache";
@@ -26,7 +26,7 @@ const HEADER_LEN: usize = 8 + 4 + 4 + 4 + 4 + 4;
 
 /// 缓存键：烘焙版本、角色、宽高、mip0 字节全进哈希域。
 #[must_use]
-pub fn cache_key(role: TextureRole, rgba: &[u8], width: u32, height: u32) -> u64 {
+pub(in crate::driver) fn cache_key(role: TextureRole, rgba: &[u8], width: u32, height: u32) -> u64 {
     let mut h = DefaultHasher::new();
     BAKE_VERSION.hash(&mut h);
     role.hash(&mut h);
@@ -37,7 +37,7 @@ pub fn cache_key(role: TextureRole, rgba: &[u8], width: u32, height: u32) -> u64
 }
 
 /// BCn 烘焙缓存（目录懒建）。
-pub struct BcnCache {
+pub(in crate::driver) struct BcnCache {
     dir: PathBuf,
 }
 
@@ -50,7 +50,7 @@ impl Default for BcnCache {
 impl BcnCache {
     /// 打开缓存目录（不存在则建；建失败时读写各调用点按缺失处理）。
     #[must_use]
-    pub fn open() -> Self {
+    pub(in crate::driver) fn open() -> Self {
         let dir = std::path::Path::new(CACHE_DIR);
         if let Err(e) = std::fs::create_dir_all(dir) {
             warn!("BCn 缓存目录 {CACHE_DIR} 创建失败({e}),本次全程现烤不落盘");
@@ -65,7 +65,7 @@ impl BcnCache {
     }
 
     /// 读缓存。文件缺失、魔数/版本/长度不符一律返回 None（当缺失处理，重烤覆盖）。
-    pub fn load(&self, key: u64) -> Option<BakedBcn> {
+    pub(in crate::driver) fn load(&self, key: u64) -> Option<BakedBcn> {
         let bytes = std::fs::read(self.file_path(key)).ok()?;
         match cache_from_bytes(&bytes) {
             Ok(baked) => Some(baked),
@@ -80,7 +80,7 @@ impl BcnCache {
     ///
     /// # Errors
     /// 目录写失败。
-    pub fn store(&self, key: u64, baked: &BakedBcn) -> io::Result<()> {
+    pub(in crate::driver) fn store(&self, key: u64, baked: &BakedBcn) -> io::Result<()> {
         let tmp = self.dir.join(format!("{key:016x}.tmp"));
         std::fs::write(&tmp, cache_to_bytes(baked))?;
         std::fs::rename(&tmp, self.file_path(key))?;
@@ -147,7 +147,7 @@ fn cache_from_bytes(bytes: &[u8]) -> Result<BakedBcn, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::resident::assets::bcn;
+    use super::super::bcn;
 
     fn solid(width: u32, height: u32) -> Vec<u8> {
         vec![10, 20, 30, 255]
