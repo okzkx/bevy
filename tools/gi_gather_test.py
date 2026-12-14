@@ -314,11 +314,11 @@ def main():
     try:
         rpc("ash_renderer/sky_set", {"enabled": True})
         rpc("ash_renderer/ibl_set", {"enabled": True})
-        # 曝光必须钉 manual：① 的 IBL/SCGI 同量级判据与 ⑤ 的逐字节判据都依赖
-        # "场景不变 → 像素不变"。9.9.9 曝光重标定后，自动曝光在 3 s 等待里仍会漂移
-        # （实测 scale 0.131635→0.128574，见 9.10.4 探针），会把逐字节不变量打破，
-        # 而 manual 模式倍数恒 1（ash_renderer/src/remote/features/render_settings.rs）。
+        # 曝光与自动白平衡均须钉死：① 的 IBL/SCGI 同量级判据与 ⑤ 的逐字节判据都依赖
+        # "场景不变 → 像素不变"。9.9.9 自动曝光与 11.9 自动白平衡在 3 s 等待里仍会持续漂移，
+        # 会打破逐字节不变量；manual 曝光 + 关 auto_wb 后画面完全确定。
         rpc("ash_renderer/exposure_set", {"mode": "manual"})
+        rpc("ash_renderer/color_grading_set", {"auto_wb": {"enabled": False}})
 
         build_field()
         anchor()
@@ -410,6 +410,7 @@ def main():
         return 0 if all(ok for _, ok in _results) else 1
     finally:
         try:
+            rpc("ash_renderer/color_grading_set", {"auto_wb": {"enabled": True}})
             rpc("ash_renderer/exposure_set", {"mode": "auto"})
         except Exception:  # 宿主已关时忽略
             pass

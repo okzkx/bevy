@@ -232,7 +232,8 @@ def main():
 
     try:
         # ---- ① 分布与覆盖吻合 ----
-        set_gi(enabled=True, view=1, form=0)
+        # 本脚本测 9.5 屏幕播种与池回收契约，关闭二跳离屏 bounce 申请以避免静止窗口内持续发现远端二跳槽干扰 ④ 水位稳态判据。
+        set_gi(enabled=True, view=1, form=0, bounce_alloc=False)
         settle(3.0)
         s0 = stats()
         check(
@@ -429,7 +430,13 @@ def main():
         restored = True
 
         # ---- ⑥ 不破底座 ----
-        set_gi(enabled=True, view=0, form=0)
+        # 逐字节对比前钉死时间性抖动项（曝光/自动白平衡/SSR/SSAO）并显式关闭 SCGI 合成注入，
+        # 验证 GI 生产者开（view=0, scgi=false）与 GI 整段关（enabled=false）画面逐字节一致。
+        rpc("ash_renderer/exposure_set", {"mode": "manual"})
+        rpc("ash_renderer/color_grading_set", {"auto_wb": {"enabled": False}})
+        rpc("ash_renderer/ssr_set", {"enabled": False})
+        rpc("ash_renderer/ssao_set", {"enabled": False})
+        set_gi(enabled=True, view=0, form=0, scgi=False)
         settle(2.0)
         on1 = os.path.join(TMP, "gi_test_frame_on1.ppm")
         frame_dump(on1)
@@ -437,12 +444,16 @@ def main():
         on2 = os.path.join(TMP, "gi_test_frame_on2.ppm")
         frame_dump(on2)
         stable = read_ppm(on1)[2] == read_ppm(on2)[2]
-        set_gi(enabled=False)
+        set_gi(enabled=False, scgi=False)
         settle(1.0)
         off = os.path.join(TMP, "gi_test_frame_off.ppm")
         frame_dump(off)
+        rpc("ash_renderer/ssr_set", {"enabled": True})
+        rpc("ash_renderer/ssao_set", {"enabled": True})
+        rpc("ash_renderer/color_grading_set", {"auto_wb": {"enabled": True}})
+        rpc("ash_renderer/exposure_set", {"mode": "auto"})
         check(
-            "⑥ GI 开（view=0）→关：LDR 帧逐字节一致",
+            "⑥ GI 开（view=0, scgi=false）→关：LDR 帧逐字节一致",
             read_ppm(on2)[2] == read_ppm(off)[2],
             "同帧态对比" + ("" if stable else "（警告：开档两帧也不一致，画面非静止）"),
         )

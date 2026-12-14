@@ -313,17 +313,15 @@ fn paint_overlay_steps(
             .log(|| warn!("图集 GPU 代缺席（镜像从未折入整图增量），字体 draw 丢弃"));
     }
     let mut stream = UiStream::default();
-    for meshes in [&log.panel_meshes.1] {
-        stream.append(
-            meshes,
-            ppp,
-            screen_px,
-            atlas,
-            gpu,
-            &mut log.warned_callback,
-            &mut log.warned_user_tex,
-        );
-    }
+    stream.append(
+        &log.panel_meshes.1,
+        ppp,
+        screen_px,
+        atlas,
+        gpu,
+        &mut log.warned_callback,
+        &mut log.warned_user_tex,
+    );
     if stream.draws.is_empty() {
         return Ok(None); // 本帧无可画内容（如首个 pass 前的空帧）
     }
