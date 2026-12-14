@@ -8,17 +8,21 @@
 
 use bevy::prelude::*;
 
-/// 坐标轴指示器的显示开关（内存态，不落盘：只影响 overlay 绘制，不是渲染设置；
-/// 与 11.13 的相机盘开关共用本资源）。
+/// 坐标轴指示器的显示开关（内存态，不落盘：只影响 overlay 绘制，不是渲染设置）。
 #[derive(Resource, Debug, Clone, Copy)]
 pub(in crate::overlay) struct AxisGizmoSettings {
-    /// 「显示光方向指示器」：默认开；关掉后灯盘不画，相机盘照旧。
+    /// 「显示视角方向指示器」（右侧相机盘）：默认开；关掉后相机盘不画，灯盘留原位。
+    pub(in crate::overlay) show_camera: bool,
+    /// 「显示光方向指示器」（左侧灯盘）：默认开；关掉后灯盘不画，相机盘照旧。
     pub(in crate::overlay) show_light: bool,
 }
 
 impl Default for AxisGizmoSettings {
     fn default() -> Self {
-        Self { show_light: true }
+        Self {
+            show_camera: true,
+            show_light: true,
+        }
     }
 }
 
@@ -29,7 +33,9 @@ pub(in crate::overlay) struct AxisGizmo<'a> {
     pub(in crate::overlay) cam_rotation: Option<Quat>,
     /// 灯实体姿态（`+Z` = `sun_dir`）；`None` = 无方向光或多于一盏，灯盘不画。
     pub(in crate::overlay) light_rotation: Option<Quat>,
-    /// 灯盘显示开关（面板勾选；关掉只少画灯盘，相机盘与 pass 代数不变）。
+    /// 相机盘显示开关（面板勾选；内存态）。
+    pub(in crate::overlay) show_camera: bool,
+    /// 灯盘显示开关（面板勾选；内存态）。
     pub(in crate::overlay) show_light: bool,
 }
 
@@ -45,17 +51,21 @@ impl AxisGizmo<'_> {
             ctx,
             cam_rotation,
             light_rotation,
+            show_camera,
             show_light,
         } = self;
         let Some(cam_rot) = cam_rotation else {
             return;
         };
+        if !show_camera && (!show_light || light_rotation.is_none()) {
+            return;
+        }
         let screen = ctx.viewport_rect();
         let cam_center = egui::pos2(
             screen.right() - MARGIN - RADIUS,
             screen.top() + MARGIN + RADIUS,
         );
-        // 灯盘与相机盘同半径并列在左侧；先画灯盘再画相机盘，层序与重叠时压层一致。
+        // 灯盘留在相机盘左侧固定位，避免切换相机盘时灯盘水平跳动。
         if show_light && let Some(light_rot) = light_rotation {
             let light_center = egui::pos2(cam_center.x - (2.0 * RADIUS + GAP), cam_center.y);
             draw_dial(
@@ -66,13 +76,15 @@ impl AxisGizmo<'_> {
                 true,
             );
         }
-        draw_dial(
-            ctx,
-            cam_center,
-            cam_rot.inverse(),
-            egui::Id::new("axis_gizmo"),
-            false,
-        );
+        if show_camera {
+            draw_dial(
+                ctx,
+                cam_center,
+                cam_rot.inverse(),
+                egui::Id::new("axis_gizmo"),
+                false,
+            );
+        }
     }
 }
 

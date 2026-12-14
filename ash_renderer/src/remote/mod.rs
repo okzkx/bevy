@@ -74,7 +74,9 @@ use self::{
         generate::{chunk_census, chunk_despawn, generate_chunks_cmd, generate_scene},
         mouse::{mouse_button, mouse_move, mouse_status, mouse_wheel},
         objects::{increment_stats, replace_handles, spawn_primitive},
-        scene::{scene_tree, set_camera, set_transform, sun_get, sun_set},
+        scene::{
+            camera_get, camera_motion_set, scene_tree, set_camera, set_transform, sun_get, sun_set,
+        },
         shapes::{spawn_lod, spawn_shape},
     },
     features::{
@@ -115,6 +117,8 @@ impl Plugin for AshRemotePlugin {
                 .with_method_main("ash_renderer/scene_tree", scene_tree)
                 .with_method_main("ash_renderer/set_transform", set_transform)
                 .with_method_main("ash_renderer/set_camera", set_camera)
+                .with_method_main("ash_renderer/camera_get", camera_get)
+                .with_method_main("ash_renderer/camera_motion_set", camera_motion_set)
                 .with_method_main("ash_renderer/spawn_primitive", spawn_primitive)
                 .with_method_main("ash_renderer/spawn_shape", spawn_shape)
                 .with_method_main("ash_renderer/spawn_lod", spawn_lod)

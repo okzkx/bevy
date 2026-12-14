@@ -12,6 +12,7 @@
 //! 在 Startup 落地。UI 状态（页/分组/可见/位置/尺寸）由 [`saved_ui_state`] 落
 //! `.temp/tool_window_ui.json`，渲染设置不持久化。
 
+pub(super) mod camera;
 pub(super) mod color_scope;
 pub(super) mod culling;
 pub(super) mod direct_light;
@@ -41,8 +42,10 @@ use crate::render::{
     SsaoSettings, TodGradeState,
 };
 use crate::scene::{
-    apply_sun_rotation, sun_rotation, SunOrbit, TransformEditQueue, WorkloadSettings,
+    apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
+    SunOrbit, TransformEditQueue, WorkloadSettings,
 };
+use camera::CameraPage;
 use color_scope::{ColorPage, ColorPageState};
 mod grading;
 use culling::CullingPage;
@@ -80,6 +83,7 @@ pub(in crate::overlay) enum ToolPage {
     Post,
     FrameStats,
     Monitor,
+    Camera,
     EntityTree,
 }
 
@@ -100,6 +104,7 @@ impl ToolPage {
             Self::Post => "后处理",
             Self::FrameStats => "帧统计",
             Self::Monitor => "持续监控",
+            Self::Camera => "相机控制",
             Self::EntityTree => "实体层级树",
         }
     }
@@ -121,6 +126,7 @@ impl ToolPage {
             Self::Post => "post",
             Self::FrameStats => "frame_stats",
             Self::Monitor => "monitor",
+            Self::Camera => "camera",
             Self::EntityTree => "entity_tree",
         }
     }
@@ -141,6 +147,7 @@ impl ToolPage {
             "post" => Self::Post,
             "frame_stats" => Self::FrameStats,
             "monitor" => Self::Monitor,
+            "camera" => Self::Camera,
             "entity_tree" => Self::EntityTree,
             _ => return None,
         })
@@ -167,7 +174,7 @@ const GROUPS: &[(&str, &[ToolPage])] = &[
         ],
     ),
     ("性能", &[ToolPage::FrameStats, ToolPage::Monitor]),
-    ("场景", &[ToolPage::EntityTree]),
+    ("场景", &[ToolPage::Camera, ToolPage::EntityTree]),
 ];
 
 /// 工具窗口的导航状态：当前页、各分组折叠态、显隐与上次落盘的窗口几何。
@@ -470,8 +477,12 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     >,
     /// 直接光页跨帧 UI 状态（「应用到全部方向光」勾选）
     direct_light_ui: ResMut<'w, DirectLightUiState>,
-    /// 光方向辅助盘显隐（坐标轴指示器开关；内存态）
+    /// 坐标轴指示器开关（相机盘 + 光方向辅助盘；内存态）
     light_gizmo: ResMut<'w, AxisGizmoSettings>,
+    /// 相机控制设置与双源输入仲裁态（相机控制页读写）
+    camera_motion: ResMut<'w, CameraMotionSettings>,
+    camera_arbiter: Res<'w, CameraInputArbiter>,
+    camera_orbits: Query<'w, 's, &'static CameraOrbit, With<Camera>>,
 }
 
 impl ToolWindowParams<'_, '_> {
@@ -506,12 +517,17 @@ impl ToolWindowParams<'_, '_> {
         Some(sun_rotation(&orbit))
     }
 
+    /// 相机方向辅助盘是否显示（面板勾选；内存态）。
+    pub(in crate::overlay) fn camera_gizmo_show(&self) -> bool {
+        self.light_gizmo.show_camera
+    }
+
     /// 光方向辅助盘是否显示（面板勾选；内存态）。
     pub(in crate::overlay) fn light_gizmo_show(&self) -> bool {
         self.light_gizmo.show_light
     }
 
-    /// 光方向辅助盘开关是否本帧变过（资源 Changed → gizmo 立即重画）。
+    /// 坐标轴指示器任一开关是否本帧变过（资源 Changed → gizmo 立即重画）。
     pub(in crate::overlay) fn light_gizmo_changed(&self) -> bool {
         self.light_gizmo.is_changed()
     }
@@ -728,6 +744,16 @@ impl ToolWindowParams<'_, '_> {
                     mesh_pool: &self.mesh_pool,
                     image_cache: &self.image_cache,
                     frame_sync: &mut self.frame_sync,
+                }
+                .show(body);
+                page
+            }
+            ToolPage::Camera => {
+                CameraPage {
+                    settings: &mut self.camera_motion,
+                    arbiter: &self.camera_arbiter,
+                    orbit: self.camera_orbits.iter().next().copied(),
+                    gizmo: &mut self.light_gizmo,
                 }
                 .show(body);
                 page

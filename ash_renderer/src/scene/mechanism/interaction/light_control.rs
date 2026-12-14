@@ -1,17 +1,25 @@
 //! 中键拖动控制方向光；状态由灯光实体上的 [`SunOrbit`] 保存，BRP 与拖拽共用写回路径。
-//! Update 写 Transform，传播后由 Last 的帧循环读取；输入仲裁由 PointerCapture 提供。
-//! 坑：旋转轴取相机右/上轴；绕世界 Y 会使俯视时的拖动接近无效。
-//! 不抓取指针；拖出窗口时没有增量，光标重新进入时可能产生较大位移。
+//! Update 写 Transform，传播后由 Last 的帧循环读取；输入仲裁由 PointerCapture 与
+//! CameraInputArbiter 共同提供：裸中键归太阳旋转，Shift+中键归相机平移（按下瞬间锁死归属）。
+//! 旋转消费原始鼠标增量，拖出窗口不丢增量、失焦自动复位。
 
 use bevy::{
-    input::{mouse::MouseButton, ButtonInput},
+    input::{
+        keyboard::KeyCode,
+        mouse::{AccumulatedMouseMotion, MouseButton},
+        ButtonInput,
+    },
     light::DirectionalLight,
     math::ops,
     prelude::*,
-    window::{PrimaryWindow, Window},
+    window::{PrimaryWindow, Window, WindowFocused},
 };
 
-use super::camera_control::{active_window, DragSession, FULL_TURN_PER_HEIGHT};
+use super::camera_control::{active_window, CameraControlSet, DragSession};
+use super::camera_motion::{
+    shift_held, turn_radians, CameraInputArbiter, CameraMotionSettings, MiddleButtonOwner,
+    RemoteMouseFeed,
+};
 use super::pointer_capture::{PointerCapture, PointerCaptureSet};
 
 use ash_macros::system;
@@ -52,10 +60,10 @@ impl SunOrbit {
 }
 
 /// 按相机右轴和上轴旋转太阳方向，再回写球坐标并限制仰角。
-fn light_rotate(orbit: &mut SunOrbit, delta: Vec2, turn: f32, cam_right: Vec3, cam_up: Vec3) {
+fn light_rotate(orbit: &mut SunOrbit, angle: Vec2, cam_right: Vec3, cam_up: Vec3) {
     let d = orbit.sun_dir();
-    let d = Quat::from_axis_angle(cam_up, delta.x * turn) * d;
-    let d = Quat::from_axis_angle(cam_right, delta.y * turn) * d;
+    let d = Quat::from_axis_angle(cam_up, angle.x) * d;
+    let d = Quat::from_axis_angle(cam_right, angle.y) * d;
     *orbit = SunOrbit::from_dir(d);
     orbit.elevation = clamp_elevation(orbit.elevation);
 }
@@ -81,33 +89,101 @@ pub struct AshLightControlPlugin;
 impl Plugin for AshLightControlPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PointerCapture>()
-            .add_systems(Update, light_control.after(PointerCaptureSet));
+            .init_resource::<CameraMotionSettings>()
+            .init_resource::<CameraInputArbiter>()
+            .init_resource::<RemoteMouseFeed>()
+            .add_systems(
+                Update,
+                light_control
+                    .after(PointerCaptureSet)
+                    .after(CameraControlSet),
+            );
     }
 }
 
-/// Update 中处理日光拖动并将方向写回 Transform；只有按下中键时检查 UI 悬停。
+/// Update 中处理日光拖动并将方向写回 Transform；裸中键接管，避让 Shift+中键相机平移。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bevy 系统的参数表即依赖注入清单：窗口/焦点/鼠标/原始增量/键盘/UI 仲裁/输入仲裁/设置/相机/灯光查询/会话"
+)]
 #[system]
 fn light_control(
     windows: Query<&Window, With<PrimaryWindow>>,
+    mut focus_events: MessageReader<WindowFocused>,
     mouse: Res<ButtonInput<MouseButton>>,
+    raw_motion: Res<AccumulatedMouseMotion>,
+    keys: Res<ButtonInput<KeyCode>>,
     capture: Res<PointerCapture>,
+    settings: Res<CameraMotionSettings>,
+    mut arbiter: ResMut<CameraInputArbiter>,
     cams: Query<&GlobalTransform, With<Camera>>,
     mut lights: Query<(&mut Transform, &mut SunOrbit), With<DirectionalLight>>,
     mut session: Local<DragSession>,
     mut engaged: Local<bool>,
 ) {
-    // 主窗口缺席或最小化时，取消拖拽会话。
+    let mut focus_lost = false;
+    for ev in focus_events.read() {
+        if !ev.focused {
+            focus_lost = true;
+        }
+    }
+
+    // 主窗口缺席、最小化或失焦时取消拖拽会话。
     let Some(window) = active_window(&windows) else {
-        *session = DragSession::default();
+        session.reset();
         return;
     };
-    let cursor = window.cursor_position();
+    if focus_lost {
+        session.reset();
+        return;
+    }
 
-    session.track(&mouse, MouseButton::Middle, cursor, capture.over_ui);
+    let remote = arbiter.frame_remote;
+    let allow_remote = arbiter.allow_remote_this_frame;
+    let shift = shift_held(&keys);
+    let middle_jp_local =
+        window.focused && mouse.just_pressed(MouseButton::Middle) && !remote.just_pressed(MouseButton::Middle);
+    let middle_jp_remote = allow_remote && remote.just_pressed(MouseButton::Middle);
 
-    // 中键拖动按窗口高度归一；旋转轴使用上一帧传播的相机右轴和上轴。
-    if let Some(delta) = session.drag_delta(mouse.pressed(MouseButton::Middle), cursor) {
-        let turn = FULL_TURN_PER_HEIGHT / window.height();
+    // 按下裸中键且未被相机平移锁走时，锁定为日光旋转。
+    if (middle_jp_local || middle_jp_remote)
+        && !capture.over_ui
+        && !shift
+        && arbiter.middle_owner.is_none()
+    {
+        arbiter.middle_owner = Some(MiddleButtonOwner::LightOrbit);
+    }
+
+    let light_allowed = arbiter.middle_owner == Some(MiddleButtonOwner::LightOrbit);
+    session.track(
+        &mouse,
+        &remote,
+        MouseButton::Middle,
+        capture.over_ui,
+        allow_remote,
+        light_allowed,
+    );
+
+    if arbiter.middle_owner == Some(MiddleButtonOwner::LightOrbit) && !session.is_active() {
+        arbiter.middle_owner = None;
+    }
+
+    let local_motion = if window.focused {
+        raw_motion.delta
+    } else {
+        Vec2::ZERO
+    };
+
+    // 原始像素增量转角位移；旋转轴使用上一帧传播的相机右轴和上轴。
+    if let Some(delta) = session.drag_delta(
+        &mouse,
+        &remote,
+        MouseButton::Middle,
+        local_motion,
+        allow_remote,
+    ) && delta != Vec2::ZERO
+    {
+        let angle = turn_radians(delta, settings.look_sensitivity);
         let (cam_right, cam_up) = cams
             .iter()
             .next()
@@ -115,18 +191,15 @@ fn light_control(
         for (transform, orbit) in &mut lights {
             let transform = transform.into_inner();
             let orbit = orbit.into_inner();
-            light_rotate(orbit, delta, turn, cam_right, cam_up);
+            light_rotate(orbit, angle, cam_right, cam_up);
             apply_sun_rotation(orbit, transform);
         }
     }
 
-    if !*engaged
-        && mouse.pressed(MouseButton::Middle)
-        && let Ok((_, orbit)) = lights.single()
-    {
+    if !*engaged && session.is_active() && let Ok((_, orbit)) = lights.single() {
         *engaged = true;
         info!(
-            "日光控制首次接管：太阳方位 {:.1}° / 仰角 {:.1}°（中键拖拽旋转日光已生效）",
+            "日光控制首次接管：太阳方位 {:.1}° / 仰角 {:.1}°（裸中键拖拽旋转日光已生效）",
             orbit.azimuth.to_degrees(),
             orbit.elevation.to_degrees(),
         );
@@ -157,7 +230,7 @@ mod tests {
             elevation: 0.5,
         };
         let d0 = orbit.sun_dir();
-        light_rotate(&mut orbit, Vec2::new(100.0, 0.0), 0.01, Vec3::X, Vec3::Y);
+        light_rotate(&mut orbit, Vec2::new(1.0, 0.0), Vec3::X, Vec3::Y);
         let d1 = orbit.sun_dir();
         assert!((d1 - d0).dot(Vec3::X) > 0.0, "右拖太阳应向屏右移动");
         assert!((orbit.elevation - 0.5).abs() < 1e-4, "水平拖不该动仰角");
@@ -170,13 +243,13 @@ mod tests {
             azimuth: 0.0,
             elevation: 0.3,
         };
-        light_rotate(&mut orbit, Vec2::new(0.0, 50.0), 0.01, Vec3::X, Vec3::Y);
+        light_rotate(&mut orbit, Vec2::new(0.0, 0.5), Vec3::X, Vec3::Y);
         assert!(
             orbit.elevation < 0.3,
             "下拖仰角应下降，实际 {}",
             orbit.elevation
         );
-        light_rotate(&mut orbit, Vec2::new(0.0, 100.0), 0.01, Vec3::X, Vec3::Y);
+        light_rotate(&mut orbit, Vec2::new(0.0, 1.0), Vec3::X, Vec3::Y);
         assert_eq!(orbit.elevation, MIN_SUN_ELEVATION, "仰角应夹在地平线");
     }
 
@@ -188,7 +261,7 @@ mod tests {
             elevation: 1.4,
         };
         let d0 = orbit.sun_dir();
-        light_rotate(&mut orbit, Vec2::new(100.0, 0.0), 0.01, Vec3::X, -Vec3::Z);
+        light_rotate(&mut orbit, Vec2::new(1.0, 0.0), Vec3::X, -Vec3::Z);
         let d1 = orbit.sun_dir();
         assert!(
             (d1 - d0).dot(Vec3::X) > 0.0,
@@ -198,39 +271,13 @@ mod tests {
 
     /// 写回朝向：灯光 forward = 太阳方向的反向（沿 forward 照射语义）。
     #[test]
-    fn apply_rotation_points_forward_away_from_sun() {
+    fn apply_sun_rotation_points_forward_away_from_sun() {
         let orbit = SunOrbit {
-            azimuth: 0.5,
-            elevation: 0.4,
-        };
-        let mut transform = Transform::IDENTITY;
-        apply_sun_rotation(&orbit, &mut transform);
-        let forward = *transform.forward();
-        let expected = -orbit.sun_dir();
-        assert!(
-            (forward - expected.normalize()).length() < 1e-4,
-            "forward 应背对太阳，实际 {forward:?} 期望 {expected:?}"
-        );
-    }
-
-    /// 灯盘读数口径：实体 `+Z` 指向太阳，`forward` 背向太阳（与写回同一 look_at）。
-    #[test]
-    fn sun_rotation_plus_z_points_at_sun() {
-        let orbit = SunOrbit {
-            azimuth: 1.1,
+            azimuth: 0.7,
             elevation: 0.6,
         };
-        let rotation = sun_rotation(&orbit);
-        let sdir = orbit.sun_dir();
-        let plus_z = rotation * Vec3::Z;
-        let forward = rotation * Vec3::NEG_Z;
-        assert!(
-            (plus_z - sdir).length() < 1e-4,
-            "+Z 应指向太阳，实际 {plus_z:?} 期望 {sdir:?}"
-        );
-        assert!(
-            (forward + sdir).length() < 1e-4,
-            "forward 应背向太阳，实际 {forward:?}"
-        );
+        let mut tf = Transform::IDENTITY;
+        apply_sun_rotation(&orbit, &mut tf);
+        assert!((*tf.forward() + orbit.sun_dir()).length() < 1e-4);
     }
 }

@@ -203,8 +203,8 @@ struct PassGate<'w, 's> {
     pass_ever_ran: Local<'s, bool>,
     /// 窗口尺寸/ppp 快照（[宽, 高, ppp]；变化 → 面板重跑）
     last_size: Local<'s, [f32; 3]>,
-    /// 上次面板 pass 时读到的相机旋转（None = 相机缺席）
-    last_cam_rot: Local<'s, Option<Option<Quat>>>,
+    /// 上次面板 pass 时读到的相机旋转与相机盘开关（None = 相机缺席）
+    last_cam_rot: Local<'s, Option<(Option<Quat>, bool)>>,
     /// 上次面板 pass 时读到的灯姿态与灯盘开关（变化 → 面板 pass 重跑，灯盘重画）
     last_light: Local<'s, Option<(Option<Quat>, bool)>>,
     /// 面板 pass 跳过帧标记（门控翻转帧补发一次当前位置）
@@ -250,11 +250,17 @@ fn run_egui_pass(
     let size = [window.width(), window.height(), ppp];
     let size_changed = *gate.last_size != size;
     let cam_rot = ui.cameras.iter().next().map(|g| g.rotation());
-    // 记账留到 pass 真跑成之后（下方）：跳过帧不吃掉"该重画"的边沿
-    let cam_rot_changed = *gate.last_cam_rot != Some(cam_rot);
+    let cam_show = ui.tools.camera_gizmo_show();
     // 灯盘：灯实体姿态（`+Z` = 太阳方向，恰好一盏才给）+ 显隐开关；任一变化即重画
     let light_rot = ui.tools.light_rotation();
     let light_show = ui.tools.light_gizmo_show();
+    let any_gizmo_visible = cam_show || (light_show && light_rot.is_some());
+    // 两盘全关时，相机旋转不触发面板 pass 重建；开关翻转本身始终触发。
+    let cam_show_changed = gate
+        .last_cam_rot
+        .is_none_or(|(_, last_show)| last_show != cam_show);
+    let cam_rot_changed = cam_show_changed
+        || (any_gizmo_visible && gate.last_cam_rot.is_none_or(|(last_rot, _)| last_rot != cam_rot));
     let light_changed = *gate.last_light != Some((light_rot, light_show));
     // 指针在面板层上；与输入仲裁同一判定
     let over_ui = |pos: egui::Pos2| pointer_over_ui(&state.ctx, pos);
@@ -306,6 +312,7 @@ fn run_egui_pass(
             ctx: &state.ctx,
             cam_rotation: cam_rot,
             light_rotation: light_rot,
+            show_camera: cam_show,
             show_light: light_show,
         }
         .show();
@@ -340,17 +347,22 @@ fn run_egui_pass(
         bridge.state.stash_events(std::mem::take(&mut raw.events));
         *gate.skipped_since_pass = true;
     }
-    // 面板写回（滑杆/勾选）后同帧复核：灯姿态/灯盘开关被本帧改掉时，强制下一 pass
-    // 重画（坐标轴指示器与面板同 pass，不能等下个快照节拍，判定线 10/12）。
+    // 面板写回（滑杆/勾选）后同帧复核：灯姿态或任一盘开关被本帧改掉时，强制下一 pass
+    // 重画（坐标轴指示器与面板同 pass，不能等下个快照节拍）。
+    let cam_show_after = ui.tools.camera_gizmo_show();
     let light_after = ui.tools.light_rotation();
     let show_after = ui.tools.light_gizmo_show();
-    if (light_after, show_after) != (light_rot, light_show) || ui.tools.light_gizmo_changed() {
+    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show)
+        || ui.tools.light_gizmo_changed()
+    {
         *gate.force_next = true;
     }
     // 记账：pass 真跑成后才算"已绘制"（跳过帧不吃掉该重画的边沿）
-    *gate.last_cam_rot = Some(cam_rot);
-    *gate.last_light = Some((light_after, show_after));
-    *gate.last_size = size;
+    if panel_due {
+        *gate.last_cam_rot = Some((cam_rot, cam_show_after));
+        *gate.last_light = Some((light_after, show_after));
+        *gate.last_size = size;
+    }
     frame.pixels_per_point = ppp;
     frame.screen_points = screen_points;
     // pass 自计时：两层合计；跳过帧为 0（监控读数如实反映节拍）。
