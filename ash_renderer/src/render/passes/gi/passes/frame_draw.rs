@@ -15,7 +15,9 @@ use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 use super::debug_view::GiViewDraw;
 use super::emissive::{GiEmissiveBuildDraw, GiEmissivePlanDraw, GiLightSampleDraw};
 use super::estimation::{GiBounceAllocDraw, GiEstimationDraw};
-use super::screen_chain::{GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw};
+use super::screen_chain::{
+    GiDenoiseDraw, GiScreenGatherDraw, GiScreenGuideDraw, GiScreenTemporalDraw, GiUpsampleDraw,
+};
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
 use super::world_prep::GiAllocDraw;
 
@@ -35,7 +37,9 @@ pub struct GiFrameDraw {
     pub bounce_alloc: Option<GiBounceAllocDraw>,
     pub spatial_filter: Option<GiSpatialFilterDraw>,
     pub temporal_filter: Option<GiTemporalFilterDraw>,
+    pub screen_guide: Option<GiScreenGuideDraw>,
     pub screen_gather: Option<GiScreenGatherDraw>,
+    pub screen_temporal: Option<GiScreenTemporalDraw>,
     pub denoise: Vec<GiDenoiseDraw>,
     pub upsample: Option<GiUpsampleDraw>,
     pub gi_set: DescSet,
@@ -171,8 +175,14 @@ impl GiFrameDraw {
             temporal_filter.record(device, cb);
         }
         mark.mark(TimestampPoint::GiWorldFilter);
+        if let Some(screen_guide) = &self.screen_guide {
+            screen_guide.record(device, cb);
+        }
         if let Some(screen_gather) = &self.screen_gather {
             screen_gather.record(device, cb);
+        }
+        if let Some(screen_temporal) = &self.screen_temporal {
+            screen_temporal.record(device, cb);
         }
         for denoise in &self.denoise {
             denoise.record(device, cb);

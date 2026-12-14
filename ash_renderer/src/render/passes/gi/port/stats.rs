@@ -412,7 +412,10 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
     let mut buffers = Vec::with_capacity(2);
     for index in 0..2 {
         let l0_raw = read(scgi.low_l0_image(index), 8)?;
-        let l1_raw = read(scgi.low_l1_image(index), 4)?;
+        let [l1x_img, l1y_img, l1z_img] = scgi.low_l1_images(index);
+        let l1x_raw = read(l1x_img, 4)?;
+        let l1y_raw = read(l1y_img, 4)?;
+        let l1z_raw = read(l1z_img, 4)?;
         let mut rgba = [0.0f32; 4];
         for (i, slot) in rgba.iter_mut().enumerate() {
             *slot = f16_at(&l0_raw, i * 2)?;
@@ -424,7 +427,10 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
                 rgba[2] * GI_INV_PRE_EXPOSURE,
             ],
             "coverage": rgba[3],
-            "l1": [l1_raw[0], l1_raw[1], l1_raw[2], l1_raw[3]],
+            "l1": [l1x_raw[0], l1x_raw[1], l1x_raw[2], l1x_raw[3]],
+            "l1x": [l1x_raw[0], l1x_raw[1], l1x_raw[2], l1x_raw[3]],
+            "l1y": [l1y_raw[0], l1y_raw[1], l1y_raw[2], l1y_raw[3]],
+            "l1z": [l1z_raw[0], l1z_raw[1], l1z_raw[2], l1z_raw[3]],
         }));
     }
     Ok(json!({

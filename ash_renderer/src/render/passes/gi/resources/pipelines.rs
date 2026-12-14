@@ -14,8 +14,9 @@ use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::passes::{
     GI_ALLOC_PUSH_SIZE, GI_DENOISE_PUSH_SIZE, GI_EMISSIVE_PLAN_PUSH_SIZE,
-    GI_LIGHT_SAMPLING_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SPATIAL_FILTER_PUSH_SIZE,
-    GI_TEMPORAL_FILTER_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
+    GI_LIGHT_SAMPLING_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SCREEN_GUIDE_PUSH_SIZE,
+    GI_SCREEN_TEMPORAL_PUSH_SIZE, GI_SPATIAL_FILTER_PUSH_SIZE, GI_TEMPORAL_FILTER_PUSH_SIZE,
+    GI_UPSAMPLE_PUSH_SIZE, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
 };
 use crate::render::passes::ibl::IBL_SET_DESC;
 use crate::render::passes::post::smaa::LDR_FORMAT;
@@ -142,26 +143,43 @@ pub(crate) static TEMPORAL_FILTER_PIPELINE: PipelineDesc = compute_desc(
     GI_TEMPORAL_FILTER_PUSH_SIZE,
 );
 
+pub(crate) static SCREEN_GUIDE_PIPELINE: PipelineDesc = compute_desc(
+    "gi_screen_guide",
+    &shader_abi::SCREEN_GUIDE,
+    &[
+        &FRAME_UNIFORM_SET_DESC,
+        &GBUFFER_SAMPLED_SET_DESC,
+        &SCGI_TARGET_SET_DESC,
+    ],
+    GI_SCREEN_GUIDE_PUSH_SIZE,
+);
+
 pub(crate) static SCREEN_GATHER_PIPELINE: PipelineDesc = compute_desc(
     "gi_screen_gather",
     &shader_abi::SCREEN_GATHER,
     &[
         &FRAME_UNIFORM_SET_DESC,
         &GI_SET_DESC,
-        &GBUFFER_SAMPLED_SET_DESC,
         &SCGI_TARGET_SET_DESC,
     ],
     GI_SCREEN_GATHER_PUSH_SIZE,
 );
 
+pub(crate) static SCREEN_TEMPORAL_PIPELINE: PipelineDesc = compute_desc(
+    "gi_screen_temporal",
+    &shader_abi::SCREEN_TEMPORAL,
+    &[
+        &FRAME_UNIFORM_SET_DESC,
+        &GI_SET_DESC,
+        &SCGI_TARGET_SET_DESC,
+    ],
+    GI_SCREEN_TEMPORAL_PUSH_SIZE,
+);
+
 pub(crate) static DENOISE_PIPELINE: PipelineDesc = compute_desc(
     "gi_denoise",
     &shader_abi::DENOISE,
-    &[
-        &FRAME_UNIFORM_SET_DESC,
-        &GBUFFER_SAMPLED_SET_DESC,
-        &SCGI_TARGET_SET_DESC,
-    ],
+    &[&FRAME_UNIFORM_SET_DESC, &SCGI_TARGET_SET_DESC],
     GI_DENOISE_PUSH_SIZE,
 );
 
@@ -320,7 +338,9 @@ pub struct GiPipelines {
     bounce_alloc: Option<ComputePipeline>,
     spatial_filter: ComputePipeline,
     temporal_filter: ComputePipeline,
+    screen_guide: ComputePipeline,
     screen_gather: ComputePipeline,
+    screen_temporal: ComputePipeline,
     denoise: ComputePipeline,
     upsample: ComputePipeline,
     cover: FullscreenPipeline,
@@ -347,7 +367,9 @@ impl GiPipelines {
             bounce_alloc: rt(&BOUNCE_ALLOC_PIPELINE)?,
             spatial_filter: ComputePipeline::new(ctx, &SPATIAL_FILTER_PIPELINE, layouts)?,
             temporal_filter: ComputePipeline::new(ctx, &TEMPORAL_FILTER_PIPELINE, layouts)?,
+            screen_guide: ComputePipeline::new(ctx, &SCREEN_GUIDE_PIPELINE, layouts)?,
             screen_gather: ComputePipeline::new(ctx, &SCREEN_GATHER_PIPELINE, layouts)?,
+            screen_temporal: ComputePipeline::new(ctx, &SCREEN_TEMPORAL_PIPELINE, layouts)?,
             denoise: ComputePipeline::new(ctx, &DENOISE_PIPELINE, layouts)?,
             upsample: ComputePipeline::new(ctx, &UPSAMPLE_PIPELINE, layouts)?,
             cover: FullscreenPipeline::new(ctx, &PATCH_VIEW_PIPELINE, layouts)?,
@@ -401,8 +423,16 @@ impl GiPipelines {
         self.temporal_filter.handles()
     }
     #[must_use]
+    pub fn screen_guide(&self) -> ComputeHandles {
+        self.screen_guide.handles()
+    }
+    #[must_use]
     pub fn screen_gather(&self) -> ComputeHandles {
         self.screen_gather.handles()
+    }
+    #[must_use]
+    pub fn screen_temporal(&self) -> ComputeHandles {
+        self.screen_temporal.handles()
     }
     #[must_use]
     pub fn denoise(&self) -> ComputeHandles {

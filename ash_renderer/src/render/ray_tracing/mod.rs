@@ -389,18 +389,17 @@ mod tests {
 
     #[test]
     fn screen_guide_identity_is_independent_of_sample_phase() {
-        let source = include_str!("../../../shaders/scene/gi/screen_gather.wgsl");
+        let guide = include_str!("../../../shaders/scene/gi/screen_guide.wgsl");
+        let gather = include_str!("../../../shaders/scene/gi/screen_gather.wgsl");
         assert!(
-            source.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);")
+            guide.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);")
         );
-        assert!(source.contains("guide_offset = pixel - low * 4u;"));
-        assert!(!source.contains("let reference = gather_one(seed_pixel"));
-        // 参考几何即覆盖率来源：必须在有效几何之后按固定次序找"有缓存"的子像素。
-        assert!(source.contains("if (reference.surface_valid && !reference.usable)"));
-        assert!(source.contains("if (candidate.surface_valid && candidate.usable)"));
-        // 覆盖率不得再回到抖动样本的加权占比（那会随采样相位在 0.005 与 1.0 间整块翻转）。
-        assert!(!source.contains("covered_weight"));
-        assert!(!source.contains("attempted_weight"));
+        assert!(guide.contains("guide_offset = pixel - low * 4u;"));
+        assert!(guide.contains("@compute @workgroup_size(8, 8)"));
+        assert!(gather.contains("@compute @workgroup_size(8, 8)"));
+        assert!(!gather.contains("for (var phase = 0u; phase < 16u;"));
+        assert!(!gather.contains("covered_weight"));
+        assert!(!gather.contains("attempted_weight"));
         let choose = |valid: [bool; 16]| {
             if valid[5] {
                 Some(5)
@@ -429,13 +428,11 @@ mod tests {
     #[test]
     fn screen_gather_color_does_not_depend_on_sample_phase() {
         let source = include_str!("../../../shaders/scene/gi/screen_gather.wgsl");
-        // 累加必须以确定性参考样本打底，抖动样本只作细化：否则样本全落在未估计的格子上时
-        // weight_sum = 0，块被写成纯黑而覆盖率仍是 1，合成端在正常 E 与黑洞之间闪。
         assert!(source.contains("var acc_l0 = reference.l0;"));
         assert!(source.contains("var weight_sum = 1.0;"));
         assert!(!source.contains("var weight_sum = 0.0;"));
         assert!(source.contains("let coverage = select(0.0, edge_fade, reference.usable);"));
-        // 未估计过的参考不能注入（退回 IBL），否则会用播种值冒充辐照度。
+        assert!(source.contains("l1_encode_rgb("));
         assert!(!source.contains("let coverage = 1.0;"));
     }
 

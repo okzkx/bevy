@@ -14,8 +14,8 @@ use crate::render::passes::gi::config::{
     GiStaticSignals, EVICT_AGE, UPDATE_MAX,
 };
 use crate::render::passes::gi::resources::{
-    GiPipelines, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData, COUNTER_ALLOC,
-    COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_BOUNCE_REQUEST_CAPACITY,
+    GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
+    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_BOUNCE_REQUEST_CAPACITY,
     GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use crate::render::passes::lighting::cluster::LightClusterTable;
@@ -31,7 +31,7 @@ use super::estimation::{
     bounce_alloc_groups, plan_estimation_budget, GiBounceAllocDraw, GiEstimationDraw,
 };
 use super::frame_draw::GiFrameDraw;
-use super::screen_chain::build_screen_chain;
+use super::screen_chain::{build_screen_chain, ScreenChainDraws};
 use super::world_filter::{
     pack_spatial_filter_push, pack_temporal_filter_push, GiSpatialFilterDraw, GiTemporalFilterDraw,
 };
@@ -56,6 +56,7 @@ pub struct GiFrameState {
     pub(crate) emissive_built: bool,
     pub(crate) last_emissive_instances: u32,
     pub(crate) last_irradiance_source: u32,
+    pub(crate) lighting_boost_frames: u32,
 }
 
 impl GiFrameState {
@@ -64,6 +65,7 @@ impl GiFrameState {
         self.was_enabled = false;
         self.emissive_built = false;
         self.last_irradiance_source = 0;
+        self.lighting_boost_frames = 16;
         self.gate.world_settled = false;
         self.gate.static_frames = 0;
         self.gate.frozen = false;
@@ -208,6 +210,15 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
+    // 场景/灯光/环境变化时开启 16 帧衰减式光照响应窗口（把剩余帧数写入 scene_gate.w），
+    // 前 6 帧低滞后快追跳变、后 10 帧平滑拉升滞后压低方差，稳态即回 1/stride 低耗轮转。
+    if !gate.env_static || !gate.light_static || !gate.scene_clean || gate.env_bake {
+        state.lighting_boost_frames = 16;
+    } else if state.lighting_boost_frames > 0 {
+        state.lighting_boost_frames -= 1;
+    }
+    let lighting_boost = state.lighting_boost_frames;
+
     if gate.frozen {
         let scgi_consumer =
             scgi_consumer_enabled(settings.scgi, false, settings.enabled && gate.history_ready);
@@ -224,7 +235,6 @@ pub(crate) fn prepare_gi_frame(
     let offsets_changed =
         !state.was_enabled || offsets[..cascades] != state.prev_offsets[..cascades];
     let history_contiguous = state.was_enabled;
-    let world_side = true;
 
     let light_records: Vec<LightRecord> = req
         .lights
@@ -265,13 +275,12 @@ pub(crate) fn prepare_gi_frame(
     let emissive_incremental_allowed = *state
         .emissive_incremental
         .get_or_insert_with(emissive_incremental_enabled);
-    let emissive_changed: &[u32] = if world_side && settings.estimation && req.instance_count > 0 {
+    let emissive_changed: &[u32] = if settings.estimation && req.instance_count > 0 {
         req.emissive_increment.applied(emissive_incremental_allowed)
     } else {
         &[]
     };
-    let can_rebuild_emissive = world_side
-        && settings.estimation
+    let can_rebuild_emissive = settings.estimation
         && req.instance_count > 0
         && !state.emissive_built
         && req.ray_set.is_some()
@@ -319,7 +328,7 @@ pub(crate) fn prepare_gi_frame(
             } else {
                 0
             },
-            0,
+            lighting_boost,
         ],
     };
     tables.write_uniforms(slot, &data)?;
@@ -337,13 +346,8 @@ pub(crate) fn prepare_gi_frame(
     } else {
         0
     };
-    let history_reverse = settings.denoise_passes % 2 == 1;
-    let history_set = if history_reverse {
-        scgi.set_reverse(slot)
-    } else {
-        scgi.set(slot)
-    };
-    let history_valid = u32::from(settings.scgi && scgi.initialized());
+    let history_set = scgi.route_set(slot, frame_index, ScgiRoute::Tmp0ToHist);
+    let history_valid = settings.scgi && scgi.initialized();
     let alloc = settings.seed.then(|| {
         let (low, groups) = alloc_grid(extent);
         GiAllocDraw {
@@ -353,7 +357,7 @@ pub(crate) fn prepare_gi_frame(
                 extent,
                 frame_index,
                 settings.normal_source,
-                history_valid,
+                u32::from(history_valid),
             ),
             groups,
             frame_set: req.frame_set,
@@ -393,50 +397,23 @@ pub(crate) fn prepare_gi_frame(
             }),
         )
     } else {
-        if world_side && req.instance_count == 0 && (state.last_emissive_instances > 0 || !state.emissive_built) {
+        if req.instance_count == 0 && (state.last_emissive_instances > 0 || !state.emissive_built) {
             reset_emissive_meta = true;
             state.emissive_built = true;
             state.last_emissive_instances = 0;
         }
         (None, None)
     };
-    let light_sampling =
-        if world_side && settings.estimation && req.instance_count > 0 && light_sample_count > 0 {
-            match (req.ray_set, pipelines.light_sampling()) {
-                (Some(ray_set), Some(pass)) => Some(GiLightSampleDraw {
-                    pass,
-                    push: pack_light_sampling_push(light_sample_count, light_count),
-                    groups: light_sampling_groups(light_sample_count),
-                    gi_set,
-                    instance_set: req.instance_set,
-                    ray_set,
-                    texture_set: req.texture_set,
-                }),
-                _ => None,
-            }
-        } else {
-            None
-        };
-    let bounce_alloc =
-        if world_side && settings.estimation && settings.multi_bounce && settings.bounce_alloc {
-            pipelines.bounce_alloc().map(|pass| GiBounceAllocDraw {
+    let light_sampling = if settings.estimation && req.instance_count > 0 && light_sample_count > 0
+    {
+        match (req.ray_set, pipelines.light_sampling()) {
+            (Some(ray_set), Some(pass)) => Some(GiLightSampleDraw {
                 pass,
-                groups: bounce_alloc_groups(GI_BOUNCE_REQUEST_CAPACITY),
-                gi_set,
-            })
-        } else {
-            None
-        };
-    let estimation = if world_side && settings.estimation && req.instance_count > 0 {
-        match (req.ray_set, pipelines.estimation()) {
-            (Some(ray_set), Some(pass)) => Some(GiEstimationDraw {
-                pass,
-                dispatch_args_buf,
-                frame_set: req.frame_set,
+                push: pack_light_sampling_push(light_sample_count, light_count),
+                groups: light_sampling_groups(light_sample_count),
                 gi_set,
                 instance_set: req.instance_set,
                 ray_set,
-                ibl_set: req.ibl_set,
                 texture_set: req.texture_set,
             }),
             _ => None,
@@ -444,10 +421,35 @@ pub(crate) fn prepare_gi_frame(
     } else {
         None
     };
+    let bounce_alloc = (settings.estimation && settings.multi_bounce && settings.bounce_alloc)
+        .then(|| {
+            pipelines.bounce_alloc().map(|pass| GiBounceAllocDraw {
+                pass,
+                groups: bounce_alloc_groups(GI_BOUNCE_REQUEST_CAPACITY),
+                gi_set,
+            })
+        })
+        .flatten();
+    let estimation = (settings.estimation && req.instance_count > 0)
+        .then(|| {
+            match (req.ray_set, pipelines.estimation()) {
+                (Some(ray_set), Some(pass)) => Some(GiEstimationDraw {
+                    pass,
+                    dispatch_args_buf,
+                    frame_set: req.frame_set,
+                    gi_set,
+                    instance_set: req.instance_set,
+                    ray_set,
+                    ibl_set: req.ibl_set,
+                    texture_set: req.texture_set,
+                }),
+                _ => None,
+            }
+        })
+        .flatten();
     let screen_chain = settings.scgi && estimation.is_some();
-    // 零拷贝滤波旁路：关闭空间或时域滤波时直接跳过对应 dispatch，screen_gather 直连上游结果表。
-    let run_spatial = world_side && screen_chain && settings.spatial_filter;
-    let run_temporal = world_side && screen_chain && settings.temporal_filter && history_contiguous;
+    let run_spatial = screen_chain && settings.spatial_filter;
+    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
     let spatial_filter = run_spatial.then(|| GiSpatialFilterDraw {
         pass: pipelines.spatial_filter(),
         push: pack_spatial_filter_push(
@@ -474,7 +476,7 @@ pub(crate) fn prepare_gi_frame(
         frame_set: req.frame_set,
         gi_set,
     });
-    let irradiance_source = if world_side && screen_chain {
+    let irradiance_source = if screen_chain {
         let src = if run_temporal {
             0
         } else if run_spatial {
@@ -487,7 +489,7 @@ pub(crate) fn prepare_gi_frame(
     } else {
         state.last_irradiance_source
     };
-    let (screen_gather, denoise, upsample) = if screen_chain {
+    let screen_draws = if screen_chain {
         build_screen_chain(
             settings,
             pipelines,
@@ -496,13 +498,13 @@ pub(crate) fn prepare_gi_frame(
             extent,
             frame_index,
             irradiance_source,
-            alloc_grid(extent).1,
+            history_valid,
             req.frame_set,
             gi_set,
             req.gbuffer_set,
         )
     } else {
-        (None, Vec::new(), None)
+        ScreenChainDraws::empty()
     };
     let scgi_set = scgi.sample_set(slot, false);
     let view_draw = build_view_draw(
@@ -516,9 +518,9 @@ pub(crate) fn prepare_gi_frame(
         scgi_set,
         req.ldr,
     );
-    let has_upsample = upsample.is_some();
+    let has_upsample = screen_draws.upsample.is_some();
     let draw = GiFrameDraw {
-        world_side,
+        world_side: true,
         scrolling: offsets_changed.then(|| pipelines.scrolling()),
         scrolling_groups: scrolling_groups(config.cascades, config.res),
         eviction: pipelines.eviction(),
@@ -532,9 +534,11 @@ pub(crate) fn prepare_gi_frame(
         bounce_alloc,
         spatial_filter,
         temporal_filter,
-        screen_gather,
-        denoise,
-        upsample,
+        screen_guide: screen_draws.guide,
+        screen_gather: screen_draws.gather,
+        screen_temporal: screen_draws.temporal,
+        denoise: screen_draws.denoise,
+        upsample: screen_draws.upsample,
         gi_set,
         view: view_draw,
         ring_buf,
@@ -542,7 +546,7 @@ pub(crate) fn prepare_gi_frame(
         dispatch_args_buf,
         stats_readback_buf,
         reset_emissive_meta,
-        keep_stats_counters: !world_side,
+        keep_stats_counters: false,
     };
     Ok(GiPreparedFrame {
         prepared: Prepared::recorded(draw),

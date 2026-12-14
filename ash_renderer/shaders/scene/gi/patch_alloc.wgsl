@@ -42,10 +42,13 @@
 @group(3) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
 @group(3) @binding(18) var<storage, read_write> active_patches: array<u32>;
 @group(3) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
-// 上一帧 1/4 屏幕辐照度与 1/4 几何引导（normal.xyz + depth.w，用于反遮挡检验）。
-@group(4) @binding(0) var scgi_l0_hist: texture_storage_2d<rgba16float, read>;
-@group(4) @binding(1) var scgi_l1_hist: texture_storage_2d<rgba8unorm, read>;
-@group(4) @binding(5) var scgi_guide_hist: texture_storage_2d<rgba16float, read>;
+// 上一帧 1/4 时域稳像辐照度（L0 + 全彩 3×RGBA8 L1）与上一帧 1/4 几何引导（FP32 世界位置+深度 / 法线）。
+@group(4) @binding(8) var scgi_l0_hist: texture_2d<f32>;
+@group(4) @binding(9) var scgi_l1x_hist: texture_2d<f32>;
+@group(4) @binding(10) var scgi_l1y_hist: texture_2d<f32>;
+@group(4) @binding(11) var scgi_l1z_hist: texture_2d<f32>;
+@group(4) @binding(14) var scgi_prev_guide_pos: texture_2d<f32>;
+@group(4) @binding(15) var scgi_prev_guide_norm: texture_2d<f32>;
 
 var<immediate> push: PushAlloc;
 struct PushAlloc {
@@ -130,20 +133,20 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
         min(i32(uv.x * f32(push.low_w)), i32(push.low_w) - 1),
         min(i32(uv.y * f32(push.low_h)), i32(push.low_h) - 1),
     );
-    // 1/4 深度 + 法线一致性反遮挡检验：前景移开露出背景时立刻拒收旧前景亮色，彻底消除拖影。
-    let prev_guide = textureLoad(scgi_guide_hist, low);
-    let prev_depth = prev_guide.w;
+    // 1/4 FP32 深度 + 法线一致性反遮挡检验：前景移开露出背景时立刻拒收旧前景亮色，彻底消除拖影。
+    let prev_guide_pos = textureLoad(scgi_prev_guide_pos, low, 0);
+    let prev_depth = prev_guide_pos.w;
     if (!(prev_depth > 0.0)) {
         return out;
     }
     if (abs(ndc.z - prev_depth) > 0.05 * max(ndc.z, prev_depth)) {
         return out;
     }
-    if (dot(prev_guide.xyz, n) < 0.7) {
+    let prev_norm = textureLoad(scgi_prev_guide_norm, low, 0).xyz;
+    if (dot(prev_norm, n) < 0.7) {
         return out;
     }
-    let hist = textureLoad(scgi_l0_hist, low);
-    let ratio = textureLoad(scgi_l1_hist, low);
+    let hist = textureLoad(scgi_l0_hist, low, 0);
     // 覆盖率 = 该格上一帧有可用缓存；0 表示"缓存空、合成端退回 IBL"，这种值不能当种子。
     if (!(hist.a > 0.0)) {
         return out;
@@ -153,12 +156,14 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
     if (any(l0 != l0) || any(abs(l0) > vec3f(1e7))) {
         return out;
     }
-    // 解码口径 = common/gi_compression.wgsl 的 `l1_decode_ratio`（L1_ENCODE_SCALE = 0.25）。
+    let l1x_enc = textureLoad(scgi_l1x_hist, low, 0).rgb;
+    let l1y_enc = textureLoad(scgi_l1y_hist, low, 0).rgb;
+    let l1z_enc = textureLoad(scgi_l1z_hist, low, 0).rgb;
     let ratio_scale = 4.0;
     out.irradiance.l0 = vec4f(l0, 0.0);
-    out.irradiance.l1x = vec4f(l0 * ((ratio.r - 0.5) * ratio_scale), 0.0);
-    out.irradiance.l1y = vec4f(l0 * ((ratio.g - 0.5) * ratio_scale), 0.0);
-    out.irradiance.l1z = vec4f(l0 * ((ratio.b - 0.5) * ratio_scale), 0.0);
+    out.irradiance.l1x = vec4f(l0 * ((l1x_enc - vec3f(0.5)) * ratio_scale), 0.0);
+    out.irradiance.l1y = vec4f(l0 * ((l1y_enc - vec3f(0.5)) * ratio_scale), 0.0);
+    out.irradiance.l1z = vec4f(l0 * ((l1z_enc - vec3f(0.5)) * ratio_scale), 0.0);
     out.accepted = 1u;
     return out;
 }

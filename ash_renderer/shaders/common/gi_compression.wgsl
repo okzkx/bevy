@@ -61,29 +61,20 @@ fn scgi_geometry_weight(p: vec3f, n: vec3f, q: vec3f, m: vec3f, camera: vec3f) -
 // L0 判零门限：比它小的通道按"没有方向性"编码（避免除零放大噪声）。
 const L1_ZERO_EPSILON: f32 = 1e-6;
 
-// 三通道均值（方向的标量化）。
-fn l1_mean_rgb(v: vec3f) -> f32 {
-    return (v.x + v.y + v.z) / 3.0;
+// 全彩 RGB L1 编解码（3×RGBA8_UNORM）：每轴独立保留 R/G/B 三通道方向色度比值（[-2, 2] → [0, 1]）。
+fn l1_encode_rgb(l1_axis: vec3f, l0: vec3f) -> vec3f {
+    let safe_l0 = max(l0, vec3f(L1_ZERO_EPSILON));
+    let valid = vec3f(
+        select(0.0, 1.0, l0.r > L1_ZERO_EPSILON),
+        select(0.0, 1.0, l0.g > L1_ZERO_EPSILON),
+        select(0.0, 1.0, l0.b > L1_ZERO_EPSILON),
+    );
+    let ratio = (l1_axis / safe_l0) * valid;
+    return clamp(ratio * L1_ENCODE_SCALE + vec3f(0.5), vec3f(0.0), vec3f(1.0));
 }
 
-// 编码一轴：e = mean(l1)/mean(l0) / 4 + 0.5，clamp 到 [0,1]。
-fn l1_encode_axis(l1_axis: vec3f, l0: vec3f) -> f32 {
-    let l0_mean = l1_mean_rgb(l0);
-    if (l0_mean <= L1_ZERO_EPSILON) {
-        return 0.5;
-    }
-    let ratio = l1_mean_rgb(l1_axis) / l0_mean;
-    return clamp(ratio * L1_ENCODE_SCALE + 0.5, 0.0, 1.0);
-}
-
-// 解码一轴的比值（相对 L0 的方向系数）。
-fn l1_decode_ratio(encoded: f32) -> f32 {
-    return (encoded - 0.5) / L1_ENCODE_SCALE;
-}
-
-// 解码一轴的颜色：比值乘回 L0 的颜色（颜色跟随 L0 的那条近似）。
-fn l1_decode_axis(encoded: f32, l0: vec3f) -> vec3f {
-    return l0 * l1_decode_ratio(encoded);
+fn l1_decode_rgb(encoded: vec3f, l0: vec3f) -> vec3f {
+    return l0 * ((encoded - vec3f(0.5)) / L1_ENCODE_SCALE);
 }
 
 // SH 求值已折基常数和余弦卷积；反射 BRDF 的 albedo/π 仍由最终着色端另乘。

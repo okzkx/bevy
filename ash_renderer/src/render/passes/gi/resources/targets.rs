@@ -1,8 +1,12 @@
-//! 1/4 屏幕目标（`scgi_l0` / `scgi_l1` + 几何引导 `scgi_guide`）与**帧槽双缓冲**全分辨率辐照度目标（`scgi_irradiance`）。
+//! 1/4 屏幕目标（全彩 3×`RGBA8` L1 + L0 + 双帧 FP32/FP16 几何引导 + 独立持久时域历史）
+//! 与帧槽双缓冲全分辨率辐照度目标（`scgi_irradiance`）。
 //!
-//! 全分辨率 `scgi_irradiance` 按 `MAX_FRAMES_IN_FLIGHT = 2` 双缓冲隔离：帧槽 N 的上采样写
-//! `irradiance[N]`，合成 pass 在同帧槽读 `irradiance[N]`，与在飞帧 N−1 绝不边写边读；
-//! 静态冻结帧通过 `last_written_slot` 读取最后一次有效写入的槽位。
+//! 静态预烘焙 16 组描述符集（`2 帧槽 × 2 帧奇偶 × 4 路由`），零运行期描述符写：
+//! - 4 组 1/4 L0+L1x/y/z 缓冲：`hist[0]`, `hist[1]`（独立时域历史，永不被空间去噪污染）+
+//!   `tmp0`, `tmp1`（查表/去噪 ping-pong）；
+//! - 2 组 1/4 几何引导：`guide_pos[2]`（`RGBA32F`：`world_pos.xyz + depth.w`）与
+//!   `guide_norm[2]`（`RGBA16F`：`normal.xyz + guide_phase.w`）；
+//! - 2 组全分辨率 `irradiance[MAX_FRAMES_IN_FLIGHT]`（`RGBA16F`）。
 
 #[path = "targets_io.rs"]
 mod targets_io;
@@ -22,30 +26,58 @@ const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
 pub const SCGI_L0_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_L1_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-pub const SCGI_GUIDE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
-pub const SCGI_BUFFERS: usize = 2;
-#[cfg(test)]
-pub const SCGI_L0_BYTES: u64 = 8;
-#[cfg(test)]
-pub const SCGI_L1_BYTES: u64 = 4;
+pub const SCGI_GUIDE_POS_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
+pub const SCGI_GUIDE_NORM_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_IRRADIANCE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_IRRADIANCE_BYTES: u64 = 8;
-/// 目标图总数：1/4 双缓冲 ×2 + 1/4 几何引导图 + 全分辨率双帧槽。
-pub const SCGI_IMAGES: usize = SCGI_BUFFERS * 2 + 1 + MAX_FRAMES_IN_FLIGHT;
 
-const _: () = assert!(SCGI_IMAGES == 7);
+/// 4 组 1/4 辐照度包下标：0/1 = 帧奇偶持久历史 `hist[0/1]`，2/3 = 临时工作 `tmp0/tmp1`。
+const BUNDLE_COUNT: usize = 4;
+const BUNDLE_TMP0: usize = 2;
+const BUNDLE_TMP1: usize = 3;
+const PARITIES: usize = 2;
+const ROUTE_COUNT: usize = 4;
 
-/// 目标集：b0/b1 = 组 A（l0/l1），b2/b3 = 组 B（l0/l1），b4 = 本帧槽全分辨率辐照度，
-/// b5 = 1/4 几何引导图（`normal.xyz + depth.w`，供下帧反遮挡种子与时域校验）。
+/// 单帧内屏幕链的 4 条静态无别名路由（`in` 与 `out` 与 `hist_prev` 恒互异）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScgiRoute {
+    /// `in = tmp1`, `out = tmp0`（`screen_guide` / `screen_gather` / 奇数次 `denoise` / 终值在 `tmp1` 时的 `upsample`）。
+    Tmp1ToTmp0 = 0,
+    /// `in = tmp0`, `out = hist[curr]`（`screen_temporal` 与读 `hist[prev]`/`prev_guide` 的 `patch_alloc`）。
+    Tmp0ToHist = 1,
+    /// `in = hist[curr]`, `out = tmp1`（第 0 遍 `denoise` 与 `denoise_passes == 0` 时的 `upsample`）。
+    HistToTmp1 = 2,
+    /// `in = tmp0`, `out = tmp1`（偶数次 `denoise` `k >= 2` 与终值在 `tmp0` 时的 `upsample`）。
+    Tmp0ToTmp1 = 3,
+}
+
+/// 1/4 屏幕目标集（17 个绑定）：
+/// - `b0..b3`: `in_{l0,l1x,l1y,l1z}`（`SampledImage`，只读）
+/// - `b4..b7`: `out_{l0,l1x,l1y,l1z}`（`StorageImage`，只写）
+/// - `b8..b11`: `hist_{l0,l1x,l1y,l1z}`（`SampledImage`，上一帧持久历史）
+/// - `b12..b13`: `guide_{pos,norm}`（`StorageImage`，本帧引导写/读）
+/// - `b14..b15`: `prev_guide_{pos,norm}`（`SampledImage`，上一帧引导只读）
+/// - `b16`: `scgi_irradiance_out`（`StorageImage`，本帧槽全分辨率辐照度）
 pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "scgi_targets",
     &[
-        BindingDesc::new(0, DescKind::StorageImage, CS),
-        BindingDesc::new(1, DescKind::StorageImage, CS),
-        BindingDesc::new(2, DescKind::StorageImage, CS),
-        BindingDesc::new(3, DescKind::StorageImage, CS),
+        BindingDesc::new(0, DescKind::SampledImage, CS),
+        BindingDesc::new(1, DescKind::SampledImage, CS),
+        BindingDesc::new(2, DescKind::SampledImage, CS),
+        BindingDesc::new(3, DescKind::SampledImage, CS),
         BindingDesc::new(4, DescKind::StorageImage, CS),
         BindingDesc::new(5, DescKind::StorageImage, CS),
+        BindingDesc::new(6, DescKind::StorageImage, CS),
+        BindingDesc::new(7, DescKind::StorageImage, CS),
+        BindingDesc::new(8, DescKind::SampledImage, CS),
+        BindingDesc::new(9, DescKind::SampledImage, CS),
+        BindingDesc::new(10, DescKind::SampledImage, CS),
+        BindingDesc::new(11, DescKind::SampledImage, CS),
+        BindingDesc::new(12, DescKind::StorageImage, CS),
+        BindingDesc::new(13, DescKind::StorageImage, CS),
+        BindingDesc::new(14, DescKind::SampledImage, CS),
+        BindingDesc::new(15, DescKind::SampledImage, CS),
+        BindingDesc::new(16, DescKind::StorageImage, CS),
     ],
 );
 
@@ -59,7 +91,94 @@ pub(crate) static SCGI_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     )],
 );
 
-/// 1/4 屏幕中间目标（双缓冲 + 几何引导）+ 帧槽双缓冲全分辨率辐照度目标 + 常驻描述符集。
+struct LowBundle {
+    l0: ScgiImage,
+    l1x: ScgiImage,
+    l1y: ScgiImage,
+    l1z: ScgiImage,
+    l0_view: vk::ImageView,
+    l1x_view: vk::ImageView,
+    l1y_view: vk::ImageView,
+    l1z_view: vk::ImageView,
+}
+
+impl LowBundle {
+    fn create(ctx: &Context, low: vk::Extent2D) -> Result<Self> {
+        let device = &ctx.device;
+        let l0 = create_target(ctx, low, SCGI_L0_FORMAT)?;
+        let l1x = create_target(ctx, low, SCGI_L1_FORMAT)?;
+        let l1y = create_target(ctx, low, SCGI_L1_FORMAT)?;
+        let l1z = create_target(ctx, low, SCGI_L1_FORMAT)?;
+        let l0_view = create_view(device, l0.image, SCGI_L0_FORMAT)?;
+        let l1x_view = create_view(device, l1x.image, SCGI_L1_FORMAT)?;
+        let l1y_view = create_view(device, l1y.image, SCGI_L1_FORMAT)?;
+        let l1z_view = create_view(device, l1z.image, SCGI_L1_FORMAT)?;
+        Ok(Self {
+            l0,
+            l1x,
+            l1y,
+            l1z,
+            l0_view,
+            l1x_view,
+            l1y_view,
+            l1z_view,
+        })
+    }
+
+    fn destroy_views(&self, device: &Device) {
+        unsafe {
+            device.destroy_image_view(self.l0_view, None);
+            device.destroy_image_view(self.l1x_view, None);
+            device.destroy_image_view(self.l1y_view, None);
+            device.destroy_image_view(self.l1z_view, None);
+        }
+    }
+
+    fn push_images(&self, out: &mut Vec<vk::Image>) {
+        out.extend([
+            self.l0.image,
+            self.l1x.image,
+            self.l1y.image,
+            self.l1z.image,
+        ]);
+    }
+}
+
+struct GuideBundle {
+    pos: ScgiImage,
+    norm: ScgiImage,
+    pos_view: vk::ImageView,
+    norm_view: vk::ImageView,
+}
+
+impl GuideBundle {
+    fn create(ctx: &Context, low: vk::Extent2D) -> Result<Self> {
+        let device = &ctx.device;
+        let pos = create_target(ctx, low, SCGI_GUIDE_POS_FORMAT)?;
+        let norm = create_target(ctx, low, SCGI_GUIDE_NORM_FORMAT)?;
+        let pos_view = create_view(device, pos.image, SCGI_GUIDE_POS_FORMAT)?;
+        let norm_view = create_view(device, norm.image, SCGI_GUIDE_NORM_FORMAT)?;
+        Ok(Self {
+            pos,
+            norm,
+            pos_view,
+            norm_view,
+        })
+    }
+
+    fn destroy_views(&self, device: &Device) {
+        unsafe {
+            device.destroy_image_view(self.pos_view, None);
+            device.destroy_image_view(self.norm_view, None);
+        }
+    }
+
+    fn push_images(&self, out: &mut Vec<vk::Image>) {
+        out.extend([self.pos.image, self.norm.image]);
+    }
+}
+
+/// 1/4 全彩屏幕中间目标 + 双帧几何引导 + 帧槽双缓冲全分辨率辐照度目标 + 静态路由集。
 #[derive(bevy::prelude::Resource)]
 pub struct ScgiTargets {
     device: Device,
@@ -67,25 +186,16 @@ pub struct ScgiTargets {
     pool: vk::DescriptorPool,
     extent: vk::Extent2D,
     full_extent: vk::Extent2D,
-    l0: Vec<ScgiImage>,
-    l1: Vec<ScgiImage>,
-    guide: Option<ScgiImage>,
-    /// 全分辨率辐照度（按 `MAX_FRAMES_IN_FLIGHT` 双缓冲隔离）。
+    bundles: Vec<LowBundle>,
+    guides: Vec<GuideBundle>,
     irradiance: Vec<ScgiImage>,
-    l0_views: Vec<vk::ImageView>,
-    l1_views: Vec<vk::ImageView>,
-    guide_view: vk::ImageView,
     irradiance_views: Vec<vk::ImageView>,
-    /// 主方向目标集（每帧槽一份，b4 绑对应槽的 `irradiance`）。
-    set_main: [vk::DescriptorSet; MAX_FRAMES_IN_FLIGHT],
-    /// 反方向目标集（每帧槽一份，b4 绑对应槽的 `irradiance`）。
-    set_reverse: [vk::DescriptorSet; MAX_FRAMES_IN_FLIGHT],
+    /// 静态预烘焙集：`sets[slot][parity][route]`。
+    sets: [[[vk::DescriptorSet; ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
     sample_layout: vk::DescriptorSetLayout,
     sample_pool: vk::DescriptorPool,
-    /// 合成 pass 采样集（每帧槽一份，b0 绑对应槽的 `irradiance`）。
     sample_sets: [vk::DescriptorSet; MAX_FRAMES_IN_FLIGHT],
     transition_pool: vk::CommandPool,
-    /// 最近一次已提交写入全分辨率辐照度的帧槽；resize 或清空时重置为 `None`。
     last_written_slot: Option<usize>,
 }
 
@@ -98,23 +208,18 @@ impl ScgiTargets {
             pool: vk::DescriptorPool::null(),
             extent: vk::Extent2D::default(),
             full_extent: vk::Extent2D::default(),
-            l0: Vec::new(),
-            l1: Vec::new(),
-            guide: None,
+            bundles: Vec::new(),
+            guides: Vec::new(),
             irradiance: Vec::new(),
-            l0_views: Vec::new(),
-            l1_views: Vec::new(),
-            guide_view: vk::ImageView::null(),
             irradiance_views: Vec::new(),
-            set_main: [vk::DescriptorSet::null(); MAX_FRAMES_IN_FLIGHT],
-            set_reverse: [vk::DescriptorSet::null(); MAX_FRAMES_IN_FLIGHT],
+            sets: [[[vk::DescriptorSet::null(); ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
             sample_layout: vk::DescriptorSetLayout::null(),
             sample_pool: vk::DescriptorPool::null(),
             sample_sets: [vk::DescriptorSet::null(); MAX_FRAMES_IN_FLIGHT],
             transition_pool: vk::CommandPool::null(),
             last_written_slot: None,
         };
-        let target_set_count = (2 * MAX_FRAMES_IN_FLIGHT) as u32;
+        let target_set_count = (MAX_FRAMES_IN_FLIGHT * PARITIES * ROUTE_COUNT) as u32;
         this.layout = SCGI_TARGET_SET_DESC.create(device)?;
         let pool_sizes = SCGI_TARGET_SET_DESC.pool_sizes_vec(target_set_count);
         this.pool = unsafe {
@@ -126,16 +231,21 @@ impl ScgiTargets {
             )?
         };
         let layouts = vec![this.layout; target_set_count as usize];
-        let sets = unsafe {
+        let allocated = unsafe {
             device.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()
                     .descriptor_pool(this.pool)
                     .set_layouts(&layouts),
             )?
         };
+        let mut cursor = 0;
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            this.set_main[slot] = sets[slot * 2];
-            this.set_reverse[slot] = sets[slot * 2 + 1];
+            for parity in 0..PARITIES {
+                for route in 0..ROUTE_COUNT {
+                    this.sets[slot][parity][route] = allocated[cursor];
+                    cursor += 1;
+                }
+            }
         }
         let sample_count = MAX_FRAMES_IN_FLIGHT as u32;
         this.sample_layout = SCGI_SAMPLE_SET_DESC.create(device)?;
@@ -160,9 +270,9 @@ impl ScgiTargets {
         Ok(this)
     }
 
-    /// 尺寸变化时重建目标图并重写各帧槽描述符集；同尺寸空操作。
+    /// 尺寸变化时重建目标图并重写全部静态路由集；同尺寸空操作。
     pub fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        if target_extents_match(self.extent, self.full_extent, extent) && !self.l0.is_empty() {
+        if target_extents_match(self.extent, self.full_extent, extent) && !self.bundles.is_empty() {
             return Ok(());
         }
         let device = &ctx.device;
@@ -173,61 +283,61 @@ impl ScgiTargets {
             self.drop_transition_pool();
         }
         self.drop_targets();
-        for _ in 0..SCGI_BUFFERS {
-            self.l0.push(create_target(ctx, low, SCGI_L0_FORMAT)?);
-            self.l1.push(create_target(ctx, low, SCGI_L1_FORMAT)?);
+        for _ in 0..BUNDLE_COUNT {
+            self.bundles.push(LowBundle::create(ctx, low)?);
         }
-        let guide = create_target(ctx, low, SCGI_GUIDE_FORMAT)?;
-        let guide_view = create_view(device, guide.image, SCGI_GUIDE_FORMAT)?;
-        self.guide = Some(guide);
-        self.guide_view = guide_view;
+        for _ in 0..PARITIES {
+            self.guides.push(GuideBundle::create(ctx, low)?);
+        }
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            self.irradiance
-                .push(create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?);
+            let img = create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?;
+            let view = create_view(device, img.image, SCGI_IRRADIANCE_FORMAT)?;
+            self.irradiance.push(img);
+            self.irradiance_views.push(view);
         }
-        for img in &self.l0 {
-            self.l0_views
-                .push(create_view(device, img.image, SCGI_L0_FORMAT)?);
-        }
-        for img in &self.l1 {
-            self.l1_views
-                .push(create_view(device, img.image, SCGI_L1_FORMAT)?);
-        }
-        for img in &self.irradiance {
-            self.irradiance_views
-                .push(create_view(device, img.image, SCGI_IRRADIANCE_FORMAT)?);
-        }
+        let general = vk::ImageLayout::GENERAL;
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
             let irr_view = self.irradiance_views[slot];
-            for (set, forward) in [(self.set_main[slot], true), (self.set_reverse[slot], false)] {
-                let (a0, a1, b0, b1) = if forward {
-                    (
-                        self.l0_views[0],
-                        self.l1_views[0],
-                        self.l0_views[1],
-                        self.l1_views[1],
-                    )
-                } else {
-                    (
-                        self.l0_views[1],
-                        self.l1_views[1],
-                        self.l0_views[0],
-                        self.l1_views[0],
-                    )
-                };
-                let mut writer = DescriptorWriter::new(&SCGI_TARGET_SET_DESC, set);
-                writer
-                    .image(0, a0, vk::ImageLayout::GENERAL)
-                    .image(1, a1, vk::ImageLayout::GENERAL)
-                    .image(2, b0, vk::ImageLayout::GENERAL)
-                    .image(3, b1, vk::ImageLayout::GENERAL)
-                    .image(4, irr_view, vk::ImageLayout::GENERAL)
-                    .image(5, self.guide_view, vk::ImageLayout::GENERAL);
-                writer.submit(device)?;
+            for parity in 0..PARITIES {
+                let curr = parity;
+                let prev = 1 - parity;
+                let routes: [(usize, usize); ROUTE_COUNT] = [
+                    (BUNDLE_TMP1, BUNDLE_TMP0),
+                    (BUNDLE_TMP0, curr),
+                    (curr, BUNDLE_TMP1),
+                    (BUNDLE_TMP0, BUNDLE_TMP1),
+                ];
+                let hist = &self.bundles[prev];
+                let g_curr = &self.guides[curr];
+                let g_prev = &self.guides[prev];
+                for (r_idx, (in_idx, out_idx)) in routes.into_iter().enumerate() {
+                    let inp = &self.bundles[in_idx];
+                    let out = &self.bundles[out_idx];
+                    let mut w =
+                        DescriptorWriter::new(&SCGI_TARGET_SET_DESC, self.sets[slot][parity][r_idx]);
+                    w.image(0, inp.l0_view, general)
+                        .image(1, inp.l1x_view, general)
+                        .image(2, inp.l1y_view, general)
+                        .image(3, inp.l1z_view, general)
+                        .image(4, out.l0_view, general)
+                        .image(5, out.l1x_view, general)
+                        .image(6, out.l1y_view, general)
+                        .image(7, out.l1z_view, general)
+                        .image(8, hist.l0_view, general)
+                        .image(9, hist.l1x_view, general)
+                        .image(10, hist.l1y_view, general)
+                        .image(11, hist.l1z_view, general)
+                        .image(12, g_curr.pos_view, general)
+                        .image(13, g_curr.norm_view, general)
+                        .image(14, g_prev.pos_view, general)
+                        .image(15, g_prev.norm_view, general)
+                        .image(16, irr_view, general);
+                    w.submit(device)?;
+                }
             }
             let mut sample_writer =
                 DescriptorWriter::new(&SCGI_SAMPLE_SET_DESC, self.sample_sets[slot]);
-            sample_writer.image(0, irr_view, vk::ImageLayout::GENERAL);
+            sample_writer.image(0, irr_view, general);
             sample_writer.submit(device)?;
         }
         self.transition_all(ctx)?;
@@ -242,13 +352,9 @@ impl ScgiTargets {
     }
 
     #[must_use]
-    pub fn set(&self, slot: usize) -> DescSet {
-        DescSet::new(&SCGI_TARGET_SET_DESC, self.set_main[slot])
-    }
-
-    #[must_use]
-    pub fn set_reverse(&self, slot: usize) -> DescSet {
-        DescSet::new(&SCGI_TARGET_SET_DESC, self.set_reverse[slot])
+    pub fn route_set(&self, slot: usize, frame_index: u32, route: ScgiRoute) -> DescSet {
+        let parity = (frame_index & 1) as usize;
+        DescSet::new(&SCGI_TARGET_SET_DESC, self.sets[slot][parity][route as usize])
     }
 
     #[must_use]
@@ -256,8 +362,6 @@ impl ScgiTargets {
         SetLayout::new(&SCGI_SAMPLE_SET_DESC, self.sample_layout)
     }
 
-    /// 合成 pass 与调试视图消费的全分辨率辐照度采样集：
-    /// 正常帧读本槽 `slot`；静态冻结帧读最近一次有效写入的槽位 `last_written_slot`。
     #[must_use]
     pub fn sample_set(&self, slot: usize, frozen: bool) -> DescSet {
         let idx = if frozen {
@@ -281,12 +385,10 @@ impl ScgiTargets {
         self.last_written_slot.is_some()
     }
 
-    /// 提交成功后记录本帧写入的槽位。
     pub fn mark_written(&mut self, slot: usize) {
         self.last_written_slot = Some(slot);
     }
 
-    /// GI 关闭或表重建后重置历史标志，防止首帧沿用过时辐照度图进入冻结。
     pub fn reset_history(&mut self) {
         self.last_written_slot = None;
     }
@@ -303,15 +405,15 @@ impl ScgiTargets {
 
     #[must_use]
     pub fn low_l0_image(&self, index: usize) -> vk::Image {
-        self.l0[index].image
+        self.bundles[index % PARITIES].l0.image
     }
 
     #[must_use]
-    pub fn low_l1_image(&self, index: usize) -> vk::Image {
-        self.l1[index].image
+    pub fn low_l1_images(&self, index: usize) -> [vk::Image; 3] {
+        let b = &self.bundles[index % PARITIES];
+        [b.l1x.image, b.l1y.image, b.l1z.image]
     }
 
-    /// 读回最近有效槽的 `scgi_irradiance`（RGBA16F，读完迁回 GENERAL）。
     pub fn readback_irradiance(&self, ctx: &Context) -> Result<Vec<u8>> {
         readback_irradiance_image(
             ctx,
@@ -322,10 +424,12 @@ impl ScgiTargets {
     }
 
     fn transition_all(&mut self, ctx: &Context) -> Result<()> {
-        let mut images: Vec<vk::Image> = self.l0.iter().map(|i| i.image).collect();
-        images.extend(self.l1.iter().map(|i| i.image));
-        if let Some(guide) = &self.guide {
-            images.push(guide.image);
+        let mut images = Vec::new();
+        for b in &self.bundles {
+            b.push_images(&mut images);
+        }
+        for g in &self.guides {
+            g.push_images(&mut images);
         }
         images.extend(self.irradiance.iter().map(|i| i.image));
         if images.is_empty() {
@@ -407,21 +511,17 @@ impl ScgiTargets {
     }
 
     fn drop_targets(&mut self) {
-        for view in self
-            .l0_views
-            .drain(..)
-            .chain(self.l1_views.drain(..))
-            .chain(self.irradiance_views.drain(..))
-        {
+        for b in &self.bundles {
+            b.destroy_views(&self.device);
+        }
+        for g in &self.guides {
+            g.destroy_views(&self.device);
+        }
+        for view in self.irradiance_views.drain(..) {
             unsafe { self.device.destroy_image_view(view, None) };
         }
-        if self.guide_view != vk::ImageView::null() {
-            unsafe { self.device.destroy_image_view(self.guide_view, None) };
-            self.guide_view = vk::ImageView::null();
-        }
-        self.l0.clear();
-        self.l1.clear();
-        self.guide = None;
+        self.bundles.clear();
+        self.guides.clear();
         self.irradiance.clear();
         self.extent = vk::Extent2D::default();
         self.full_extent = vk::Extent2D::default();

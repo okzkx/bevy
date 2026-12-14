@@ -26,19 +26,19 @@ fn low_extent_and_resize_extents_match() {
     let low = low_extent(a);
     assert!(target_extents_match(low, a, a));
     assert!(!target_extents_match(low, a, b));
-    assert_eq!(SCGI_L0_BYTES, 8);
-    assert_eq!(SCGI_L1_BYTES, 4);
     assert_eq!(SCGI_IRRADIANCE_BYTES, 8);
 }
 
 #[test]
-fn l1_compression_and_filtering_contracts_hold() {
+fn full_color_l1_and_filtering_contracts_hold() {
     let shader = include_str!("../../../../../shaders/common/gi_compression.wgsl");
-    assert!(shader.contains("ratio * L1_ENCODE_SCALE + 0.5"));
-    assert!(shader.contains("(encoded - 0.5) / L1_ENCODE_SCALE"));
+    assert!(shader.contains("fn l1_encode_rgb("));
+    assert!(shader.contains("fn l1_decode_rgb("));
+    assert!(shader.contains("ratio * L1_ENCODE_SCALE + vec3f(0.5)"));
+    assert!(shader.contains("(encoded - vec3f(0.5)) / L1_ENCODE_SCALE"));
     for s in FILTER_SHADERS {
-        assert!(s.contains("l1_decode_axis(sample_l1.x, sample_l0.xyz) * weight"));
-        assert!(s.contains("* clamp(sample_l0.w, 0.0, 1.0)"));
+        assert!(s.contains("@compute @workgroup_size(8, 8)"));
+        assert!(s.contains("l1_decode_rgb(sample_l1x, sample_l0.xyz) * weight"));
         assert!(s.contains("valid_weight_sum / attempted_weight"));
     }
 }

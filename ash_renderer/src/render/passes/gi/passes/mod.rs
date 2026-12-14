@@ -14,7 +14,8 @@ pub use emissive::{GI_EMISSIVE_PLAN_PUSH_SIZE, GI_LIGHT_SAMPLING_PUSH_SIZE};
 pub use frame_draw::GiFrameDraw;
 pub use scheduler::{GiEmissiveIncrement, GiFrameState, GiPrepareContext};
 pub use screen_chain::{
-    GI_DENOISE_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
+    GI_DENOISE_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SCREEN_GUIDE_PUSH_SIZE,
+    GI_SCREEN_TEMPORAL_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
 };
 pub use world_filter::{GI_SPATIAL_FILTER_PUSH_SIZE, GI_TEMPORAL_FILTER_PUSH_SIZE};
 pub use world_prep::GI_ALLOC_PUSH_SIZE;
