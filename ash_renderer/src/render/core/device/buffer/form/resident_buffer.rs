@@ -13,6 +13,7 @@ use crate::common::error::Result;
 /// 运行期任意写口——宿主运行期改写常驻表只发生在 `HostSlotSwap`，且走上传批次而非本类型。
 pub struct ResidentBuffer {
     buffer: GpuBuffer,
+    #[allow(dead_code)]
     usage: ResidentUsage,
 }
 
@@ -49,6 +50,7 @@ impl ResidentBuffer {
     }
 
     /// 访问形态。
+    #[allow(dead_code)]
     #[must_use]
     pub fn usage(&self) -> ResidentUsage {
         self.usage

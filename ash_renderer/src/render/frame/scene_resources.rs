@@ -6,7 +6,7 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::GBufferTargets;
+use crate::render::passes::gbuffer::gbuffer_targets::GBufferTargets;
 
 /// ④⑤ 不透明场景链的资源与规格（draw_frame 备料，`record_frame` 消费）：场景管线与三集、
 /// 网格 buffer 与命令环、G-buffer 目标与合成管线。

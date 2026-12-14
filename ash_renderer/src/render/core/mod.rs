@@ -18,5 +18,6 @@ pub(super) mod asset;
 pub(super) mod binding;
 pub(super) mod device;
 pub(super) mod pipeline;
+pub(super) mod port_error;
 pub(super) mod record;
 pub(super) mod target;

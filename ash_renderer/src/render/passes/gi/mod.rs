@@ -1,20 +1,33 @@
-//! 表面缓存全局光照：Volume/cell 格子系统、patch 池与分配回收、光线求交估计与
-//! 空间/时域滤波、1/4 屏幕查表与全分辨率上采样、patch 调试视图。
+//! 表面缓存全局光照（SCGI）：Volume/cell 格子系统、patch 池分配回收、光线求交估计与
+//! 空间/时域滤波、1/4 屏幕查表去噪与全分辨率上采样、patch 调试视图。
 //!
-//! `GiSettings::enabled = false` = 不录任何 dispatch、不建视图，画面与关 GI 时逐位一致。
+//! - **九段位置**：④.5（G-buffer 转只读之后、④.6 SSAO 与 ⑤ 合成之前）；调试视图挂 ⑧（SMAA 前 LDR 目标上）。
+//! - **输入 / 输出**：读帧 UBO + G-buffer 采样集 + 实例表 + 阴影 + IBL + 光线求交集 + 光源分簇；
+//!   写常驻 patch 表与全分辨率 SCGI 辐照度图，供 ⑤ 合成第 6 集采样。
+//! - **关档策略**：`GiSettings::enabled == false` 时不录任何 dispatch 与调试视图，合成回 IBL 基线，画面逐位一致；
+//!   静态收敛冻结帧跳过重算并继续读取持久辐照度图。
 //!
-//! 帧内顺序（④.5 段，G-buffer 转只读之后、合成之前）：`scrolling → eviction → defrag × waves
-//! → patch_alloc → emissive_build → light_sampling → estimation → bounce_alloc →
-//! spatial_filter → temporal_filter → screen_gather → denoise × 遍 → upsample`，再加一道
-//! compute→片元屏障给 ⑧ 段视图与合成查表读。先腾空间再分配，同帧被释放的槽本帧播种即可复用。
+//! 帧内顺序：`scrolling → eviction → defrag × waves → patch_alloc → emissive_build →
+//! light_sampling → estimation → bounce_alloc → spatial_filter → temporal_filter →
+//! screen_gather → denoise × 遍 → upsample`（后接 compute→片元屏障）。
 //!
-//! 子模块：[`volume`] 格子系统 CPU 镜像；[`patch_allocation`] 播种 dispatch 与录制束；
-//! [`estimation`] 光线求交估计；[`filtering`] 空间/时域滤波；[`screen_gather`] 1/4 查表、
-//! 去噪与上采样；[`patch_view`] 调试视图（覆盖图/方片/体素线框）。
-//! 常驻表与 GI UBO 在 [`table`]。
+//! | 文件 | 职责 |
+//! |---|---|
+//! | `mod.rs` | 模块名片、设置/门控状态机、全套 GI compute/视图管线与帧录制束 |
+//! | `gi_gpu.rs` | `GiStage` / `GiGpu` 运行时自治包（初始化 / SCGI 目标懒重建 / `on_submitted`） |
+//! | `gi_port.rs` | 对外窄控制面（设置校验 / `gi_stats` / `scgi_stats` / 对账 / 探针读回） |
+//! | `table.rs` | 表面缓存常驻表与 GI UBO（ping-pong 辐照度 / 滤波表 / 光源紧凑表） |
+//! | `volume.rs` | 多级联体素格 CPU 镜像与坐标映射纯函数 |
+//! | `patch_allocation.rs` | 滚动淘汰、整理与播种 dispatch 组装 |
+//! | `estimation.rs` | 自发光构建、光源采样、光线求交估计与二次反弹预算 |
+//! | `filtering.rs` | 空间与时域滤波 dispatch 组装 |
+//! | `screen_gather.rs` | 1/4 屏幕查表、双边去噪与全分辨率上采样目标与录制束 |
+//! | `patch_view.rs` | 覆盖图 / 方片 / 体素线框调试视图 |
 
 pub mod estimation;
 pub mod filtering;
+pub mod gi_gpu;
+pub mod gi_port;
 pub mod patch_allocation;
 pub mod patch_view;
 pub mod screen_gather;
@@ -46,6 +59,12 @@ pub use self::estimation::{
     GiBounceAllocDraw, GiEmissiveBuildDraw, GiEstimationDraw, GiLightSampleDraw,
 };
 pub use self::filtering::{GiSpatialFilterDraw, GiTemporalFilterDraw};
+pub use self::gi_gpu::{GiGpu, GiStage};
+pub use self::gi_port::{
+    apply_gi_settings, read_gi_census, read_gi_estimate_probe, read_gi_stats, read_scgi_low_probe,
+    read_scgi_stats, GiCensusParams, GiEstimateProbeParams, GiSetParams, ScgiLowProbeParams,
+    ScgiStatsParams,
+};
 pub use self::patch_allocation::GiAllocDraw;
 pub use self::patch_view::GiViewDraw;
 pub use self::screen_gather::{GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw};

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::{Context, SmaaTargets, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{Context, PostGpu, MAX_FRAMES_IN_FLIGHT};
 
 use crate::remote::common::params::{internal_err, invalid_params, parse_params};
 
@@ -49,12 +49,13 @@ pub(crate) fn check_slot(slot: usize) -> Result<usize, bevy::remote::BrpError> {
 
 /// 读回 LDR 后链目标并写 PPM（`frame_dump` 与 `gi_dump` 共用同一条读回通道）。
 pub(crate) fn dump_ldr_frame(world: &mut World, path: &str, slot: usize) -> BrpResult {
-    let (Some(ctx), Some(smaa)) = (
+    let (Some(ctx), Some(post)) = (
         world.get_resource::<Context>(),
-        world.get_resource::<SmaaTargets>(),
+        world.get_resource::<PostGpu>(),
     ) else {
         return Err(invalid_params("Vulkan 资源缺席——SMAA/LDR 目标未初始化"));
     };
+    let smaa = post.smaa();
     let rgba = smaa
         .readback_ldr(ctx, slot)
         .map_err(internal_err("LDR 帧读回失败"))?;

@@ -17,7 +17,7 @@ pub(super) fn reconcile_blas_builds(data: &mut UploadData) -> Result<(), BevyErr
         ctx,
         ..
     } = data;
-    let Some(ray) = ray.as_mut() else {
+    let Some(ray) = ray.as_mut().map(|g| g.ray_mut()) else {
         return Ok(());
     };
     let (Some(vertex), Some(index)) = (pool.vertex_buffer(), pool.index_buffer()) else {

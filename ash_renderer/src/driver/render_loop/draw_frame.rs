@@ -40,8 +40,8 @@ use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
-    exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, prepare_ssao,
-    shadow_frame_draw, smaa_draws, transparent_draw, EmissiveIncrement,
+    exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, shadow_frame_draw,
+    smaa_draws, transparent_draw, EmissiveIncrement,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -57,7 +57,7 @@ pub(crate) fn draw_frame(
     mut input: FrameInput,
     _main_thread: NonSendMarker,
 ) -> Result<(), BevyError> {
-    input.gi.tables.invalidate_frame_submission();
+    input.gi.gpu.invalidate_frame_submission();
     // 已置位致命错误：上一帧可能停在"fence 已 reset 但未提交"之类的半状态，
     // 再进一帧会在 wait_for_slot 上永久阻塞，连 fatal_gate 写的 AppExit 都轮不到
     // runner 观察。退出链由 teardown_vulkan 负责。
@@ -69,6 +69,7 @@ pub(crate) fn draw_frame(
         timing,
         frame_trace,
         scene,
+        visibility,
         frustum_cull,
         indirect,
         occlusion,
@@ -86,10 +87,7 @@ pub(crate) fn draw_frame(
         ray_tracing_local,
         gi,
         gi_local,
-        ssao_targets,
         ssao,
-        ssao_local,
-        reflection_targets,
         reflection,
     } = &mut input;
 
@@ -101,12 +99,12 @@ pub(crate) fn draw_frame(
     gate.rebuild_if_pending(gpu.swapchain.pending_rebuild(), || {
         rebuild_size_dependent(
             gpu,
-            &mut occlusion.hiz,
+            visibility,
             post,
             cluster,
             ray_tracing,
-            ssao_targets,
-            reflection_targets,
+            &mut ssao.gpu,
+            &mut reflection.gpu,
         )
     })?;
 
@@ -197,7 +195,7 @@ pub(crate) fn draw_frame(
     let gate_config = *gi_local.gate_config.get_or_insert_with(gi_gate_config);
     let gate_signals = GiStaticSignals {
         scene_clean: ledger_quiescent && !parity_pending,
-        light_writes_total: cluster.clusters.light_dirty_writes_total(),
+        light_writes_total: cluster.gpu.clusters().light_dirty_writes_total(),
         env_key: GiEnvKey::new(light.dir_to_light, light.light_color, light.ambient_color),
         env_bake: !ibl_plan.is_empty(),
         // 设置指纹（11.8.5）：本帧 `GiSettings` 逐字段位模式。面板直改与 BRP `gi_set`
@@ -207,7 +205,7 @@ pub(crate) fn draw_frame(
     let camera_static = view.view_proj == gi_local.prev_view_proj && gi_local.was_enabled;
     // 先取值再借 `gate`：`step_gi_gate` 要可变借 `gi_local.gate`，同时再读同结构的
     // 其它字段会被借用检查拒绝（这两个值在调用前后都不变）。
-    let history_ready = gi_local.was_enabled && gi.scgi.initialized();
+    let history_ready = gi_local.was_enabled && gi.gpu.scgi_initialized();
     let frame_index = gi_local.frame_index;
     let gate = step_gi_gate(
         &mut gi_local.gate,
@@ -218,12 +216,12 @@ pub(crate) fn draw_frame(
         gi.settings.view > 0 || gi.settings.voxel_wire,
         frame_index,
     );
-    gi.tables.publish_gate(gate);
-    let gbuffer_sampled_set = post.gbuffer.targets.sampled_set(slot);
+    gi.gpu.publish_gate(gate);
+    let gbuffer_sampled_set = post.gbuffer.sampled_set(slot);
     let ldr_target = (
-        post.smaa.ldr_view(slot),
-        post.smaa.ldr_image(slot),
-        post.smaa.ldr_extent(),
+        post.gpu.smaa().ldr_view(slot),
+        post.gpu.smaa().ldr_image(slot),
+        post.gpu.smaa().ldr_extent(),
     );
     // estimation 的六集之一：光线求交集（复用光线求交的 per-slot 集；光线求交关时没有集）。
     // 描述符集没写过的帧不绑（emerald 场景头几帧网格池/TLAS 未就绪，`ensure_bindings`
@@ -233,61 +231,50 @@ pub(crate) fn draw_frame(
         .settings
         .as_ref()
         .filter(|s| s.enabled)
-        .and_then(|_| {
-            ray_tracing
-                .targets
-                .as_ref()
-                .filter(|targets| targets.bindings_ready())
-                .map(|targets| targets.set(slot))
-        });
+        .and_then(|_| ray_tracing.gpu.as_ref()?.ready_set(slot));
     // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）
     let indirect_count = assembly.slots.len() as u32;
     // 1/4 屏幕目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
-    gi.scgi
-        .ensure(&gpu.ctx, extent)
+    gi.gpu
+        .ensure_scgi(&gpu.ctx, extent)
         .or_fatal("SCGI 1/4 目标重建失败，渲染链无法继续")?;
-    // AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
-    ssao_targets
-        .ensure(&gpu.ctx, extent)
+    // SSAO 自治备料：确保目标尺寸、推进 IGN 帧号、产出录制束 + 自报追踪 + 合成第 7 集。
+    let (ssao_prepared, ssao_set) = ssao
+        .gpu
+        .prepare(
+            &gpu.ctx,
+            extent,
+            &ssao.settings,
+            slot,
+            gpu.frame_uniform_table.frame_set(slot),
+            gbuffer_sampled_set,
+        )
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    // SSAO 录段（关档 = None，零命令零屏障）；帧号只扰动 IGN 旋转，不做时域累积。
-    let ssao_draw = prepare_ssao(
-        ssao_targets,
-        &ssao.settings,
-        &ssao.pipelines,
-        slot,
-        ssao_local.frame_index,
-        gpu.frame_uniform_table.frame_set(slot),
-        gbuffer_sampled_set,
-    );
-    ssao_local.frame_index = ssao_local.frame_index.wrapping_add(1);
-    // 合成第 7 集恒绑——开到本槽全分辨率 AO，关绑 1×1 白图（乘 1.0 恒等）。
-    let ssao_set = if ssao.settings.enabled {
-        ssao_targets.sample_set(slot)
-    } else {
-        ssao_targets.dummy_sample_set()
-    };
+    let ssao_outcome = ssao_prepared.outcome;
+    let ssao_draw = ssao_prepared.draw;
     // HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
-    reflection_targets
+    reflection
+        .gpu
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
     // 反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
     let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
-    let reflection_draw = prepare_reflection(
-        reflection_targets,
+    let reflection_prepared = prepare_reflection(
+        reflection,
         view.view_proj,
         camera_pose,
-        reflection,
         render_mode,
         slot,
         extent,
-        post.gbuffer.targets.hdr_image(slot),
-        post.gbuffer.targets.hdr_view(slot),
+        post.gbuffer.hdr_image(slot),
+        post.gbuffer.hdr_view(slot),
         gpu.frame_uniform_table.frame_set(slot),
         gbuffer_sampled_set,
         scene.ibl_env.frame_set(),
     );
-    let gi_draw = prepare_gi(
+    let reflection_outcome = reflection_prepared.outcome;
+    let reflection_draw = reflection_prepared.draw;
+    let gi_prepared = prepare_gi(
         gi,
         gi_local,
         &gate,
@@ -299,17 +286,19 @@ pub(crate) fn draw_frame(
         scene.ibl_env.frame_set(),
         ldr_target,
         scene.instance_table.frame_set(slot),
-        shadow.targets.frame_set(slot),
+        shadow.gpu.frame_set(slot),
         gpu.tables.descriptor_set(),
         gi_ray_set,
         indirect_count,
-        &cluster.clusters,
+        cluster.gpu.clusters(),
         EmissiveIncrement {
             slots: &emissive_changed_slots,
             model_only,
             lod_pending,
         },
     )?;
+    let gi_outcome = gi_prepared.outcome;
+    let gi_draw = gi_prepared.draw;
     // 消费开关以本帧实际的全分辨率生产者为准：GI / estimation / 求交器停机或无实例时
     // 不录上采样，合成必须回 IBL，不能读取上一帧或 resize 后尚未写过的目标。
     // 唯一的例外是静态收敛冻结帧：本帧没录，但上一全量帧写下的辐照度图仍然有效
@@ -366,29 +355,43 @@ pub(crate) fn draw_frame(
 
     // 视锥剔除：GPU 一个 dispatch 兼产两份标记——主视图 marks + 四级阴影视锥
     // shadow_marks；主视图标记受主开关控制（关 = 恒写全可见），阴影标记不受影响。
-    let (frustum_cull_draw, visible_among_live) = create_frustum_cull_draw(
+    let (frustum_cull_prepared, visible_among_live) = create_frustum_cull_draw(
         &pass_frame,
+        visibility,
         frustum_cull,
         shadow.settings.enabled,
         instances,
         &mut logs.cull_first_dispatch,
     )?;
+    let frustum_cull_outcome = frustum_cull_prepared.outcome;
+    let frustum_cull_draw = frustum_cull_prepared.draw;
 
     // 遮挡剔除：读两帧前的 Hi-Z 金字塔做遮挡测试；相机跳变/金字塔未就绪等判据
     // 任一命中则跳过 dispatch（b3 保持视锥结果、b6 host 填全可见）。跳变判定推入
     // 本帧机位、对照两帧前——金字塔拍摄时的机位。
     let camera_jumped = occlusion_gate.push(view.camera.map(|c| (c.pos, c.rot)));
-    let occl_dispatch = create_occlusion_draw(
+    let occl_prepared = create_occlusion_draw(
         &pass_frame,
+        visibility,
         occlusion,
         frustum_cull.settings.enabled,
         camera_jumped,
         instances,
         &mut logs.occlusion_first_dispatch,
     )?;
+    let occlusion_outcome = occl_prepared.outcome;
+    let occl_dispatch = occl_prepared.draw;
 
     // LOD 选档：开关决定 dispatch 或 host 档位环填最细档（选档每帧现算，无 fallback）。
-    let lod_dispatch = create_lod_draw(&pass_frame, lod, instances, &mut logs.lod_first_dispatch)?;
+    let lod_prepared = create_lod_draw(
+        &pass_frame,
+        visibility,
+        lod,
+        instances,
+        &mut logs.lod_first_dispatch,
+    )?;
+    let lod_outcome = lod_prepared.outcome;
+    let lod_dispatch = lod_prepared.draw;
     // 缺口快照：读本槽缺口标记环（视锥剔除关闭帧 = host 全可见口径）。
     sample_gaps(
         &pass_frame,
@@ -398,7 +401,8 @@ pub(crate) fn draw_frame(
     )?;
 
     // indirect 命令组装：在场行数 = GPU 命令条数；空场 = None（场景绘制整段跳过）。
-    let indirect_dispatch = create_indirect_draw(
+    let indirect_prepared = create_indirect_draw(
+        visibility,
         indirect,
         indirect_count,
         visible_among_live,
@@ -406,10 +410,12 @@ pub(crate) fn draw_frame(
         pending_rows,
         &mut logs.indirect_first_submit,
     )?;
+    let indirect_outcome = indirect_prepared.outcome;
+    let indirect_dispatch = indirect_prepared.draw;
 
     // —— 求交器：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
     // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
-    let ray_tracing_draw = prepare_ray_tracing(
+    let (ray_tracing_draw, rt_tlas_outcome, rt_debug_outcome) = prepare_ray_tracing(
         ray_tracing,
         ray_tracing_local,
         &gpu.ctx,
@@ -442,10 +448,12 @@ pub(crate) fn draw_frame(
     // 本帧呈现目标与 render_finished 同号（按 image 分配），录制提交与 present 共用
     let target = gpu.swapchain.target(index);
     let instances = &scene.instance_table;
-    let transparent_frame = transparent_draw(transparent, slot, indirect_count)?;
+    let transparent_prepared = transparent_draw(transparent, slot, indirect_count)?;
+    let transparent_outcome = transparent_prepared.outcome;
+    let transparent_frame = transparent_prepared.draw;
     // shadow：命令组装（读 shadow 标记 + LOD 档位环，逐在场行 × 每 cascade，无遮挡参与、
     // LOD 再粗一档）与 depth pass 同门；空场/关闭整段跳过，set 与深度图屏障恒录。
-    let shadow_frame = shadow_frame_draw(
+    let (shadow_frame, shadow_outcome) = shadow_frame_draw(
         shadow,
         instances,
         &scene.pool,
@@ -453,33 +461,40 @@ pub(crate) fn draw_frame(
         slot,
         indirect_count,
     )?;
-    let (smaa_edge_blend, smaa_nb) = smaa_draws(post, slot);
+    let cluster_prepared = create_cluster_build_draw(cluster, indirect_count);
+    let cluster_outcome = cluster_prepared.outcome;
+    let cluster_build = cluster_prepared.draw;
+    let (smaa_edge_blend, smaa_nb, smaa_outcome) = smaa_draws(post, slot);
     // 自动曝光只在正常渲染模式下测光；调试显示模式的 HDR 是可视化直出，不参与适应，
     // 但 tonemap 仍会读 set3，所以必须显式写回中性倍数 1（否则沿用该槽上次 Lambert
     // 帧的倍数，把 albedo/metallic 这类 0–1 的可视化结果再乘一遍）。
-    let exposure = (render_mode == RenderMode::Lambert).then(|| exposure_draw(post, slot));
-    // 调试显示模式的 HDR 是可视化直出（albedo/metallic 这类 0–1 值），不该被曝光倍数
-    // 再乘一遍；但它仍要过 tonemap，所以绑一张恒为 1 的中性状态集，而不是读帧槽状态
-    // （读帧槽会把上一次 Lambert 的倍数带过来）。调色模式下曝光不跑，也不需要清历史。
+    let exposure_prepared = exposure_draw(post, render_mode, slot);
+    let exposure_outcome = exposure_prepared.outcome;
+    let exposure = exposure_prepared.draw;
     let exposure_state_set = if exposure.is_some() {
-        post.exposure.state_set(slot)
+        post.gpu.exposure().state_set(slot)
     } else {
-        post.exposure.neutral_state_set()
+        post.gpu.exposure().neutral_state_set()
     };
+    let bloom_prepared = bloom_draw(post, slot);
+    let bloom_outcome = bloom_prepared.outcome;
+    let bloom = bloom_prepared.draw;
 
     // 颜色校验采样：开关开且 tonemap 链启用才录一条 dispatch。必须在这里取
     // 可变借（`begin_frame` 要清零/写 bins 头），晚于下面 `res` 对 gbuffer 的不可变借。
     let grading_ev = post.grading_scope_ev();
-    let color_scope = color_scope_draw(
+    let color_scope_prepared = color_scope_draw(
         post,
         slot,
         render_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
         grading_ev,
     )?;
+    let color_scope_outcome = color_scope_prepared.outcome;
+    let color_scope = color_scope_prepared.draw;
 
     // —— ④⑤ 场景资源与规格（feature 各束的共用底座，②⑤⑧ 复绑）
     let res = SceneResources {
-        pipeline: post.gbuffer.pipeline.rec(),
+        pipeline: post.gbuffer.pipeline_rec(),
         bindless_set: gpu.tables.descriptor_set(),
         frame_set: gpu.frame_uniform_table.frame_set(slot),
         instance_set: instances.frame_set(slot),
@@ -489,31 +504,18 @@ pub(crate) fn draw_frame(
         indirect_count,
         indirect_buffer: instances.indirect_buffer(slot),
         // SceneResources 借 GBufferTargets 引用（record_frame 消费附件视图与采样集）
-        gbuffer: &post.gbuffer.targets,
-        composite: post.composite.rec(),
+        gbuffer: post.gbuffer.targets(),
+        composite: cluster.gpu.composite_rec(),
     };
     // 合成 pass 第 6 集恒绑 SCGI 辐照度（SCGI 关时着色器不读它）
-    let scgi_set = gi.scgi.sample_set();
+    let scgi_set = gi.gpu.scgi_sample_set();
     let has_gi = gi_draw.is_some();
     let has_estimation = gi_draw
         .as_ref()
         .is_some_and(|draw| draw.estimation.is_some());
     let has_scgi = gi_draw.as_ref().is_some_and(|draw| draw.upsample.is_some());
     let submitted_normal_source = gi.settings.normal_source;
-    // 追踪快照：录制束马上被 feature 消费，先把"本帧录没录"记成布尔，等提交后统一落状态。
     let trace_ibl_bake = !ibl_plan.is_empty();
-    let trace_cull = frustum_cull_draw.is_some();
-    let trace_occlusion = occl_dispatch.is_some();
-    let trace_lod = lod_dispatch.is_some();
-    let trace_indirect = indirect_dispatch.is_some();
-    let trace_shadow = shadow_frame.passes.is_some();
-    let trace_transparent = transparent_frame.is_some();
-    let trace_ray_tracing = ray_tracing_draw.is_some();
-    let trace_gi = gi_draw.is_some();
-    let trace_ssao = ssao_draw.is_some();
-    let trace_reflection = reflection_draw.is_some();
-    let trace_exposure = exposure.is_some();
-    let trace_color_scope = color_scope.is_some();
     let mut feature = RenderFeatures {
         // —— ① 帧首
         timer: timing.timer.enabled.then_some(&*timing.timer),
@@ -521,14 +523,14 @@ pub(crate) fn draw_frame(
         frustum_cull: frustum_cull_draw,
         hiz: HizFrameDraw {
             occlusion: occl_dispatch,
-            pyramid: &occlusion.hiz,
+            pyramid: visibility.hiz(),
         },
         lod: lod_dispatch,
         indirect: indirect_dispatch,
         shadow: shadow_frame,
         cluster: ClusterFrameDraw {
-            build: create_cluster_build_draw(cluster, indirect_count),
-            set: cluster.clusters.frame_set(slot),
+            build: cluster_build,
+            set: cluster.gpu.clusters().frame_set(slot),
         },
         transparent: transparent_frame,
         scgi_set,
@@ -552,12 +554,12 @@ pub(crate) fn draw_frame(
         reflection: reflection_draw,
         // —— ⑦⑧ 后链 + UI
         post: PostChainDraw {
-            tonemap: post.tonemap.rec(),
-            bloom_params_set: post.bloom.params_set(slot),
+            tonemap: post.gpu.tonemap_rec(),
+            bloom_params_set: post.gpu.bloom().params_set(slot),
             exposure_state_set,
-            grading_set: post.grading.set(slot),
+            grading_set: post.gpu.grading().set(slot),
             exposure,
-            bloom: bloom_draw(post, slot),
+            bloom,
             smaa_edge_blend,
             smaa_nb,
             color_scope,
@@ -572,8 +574,8 @@ pub(crate) fn draw_frame(
         upload_wait: UploadWait::snapshot(&gpu.uploader),
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
-    // queueSubmit 成功后发布本次实际生产者和 push 参数；失败/让路保持资格为空。
-    gi.tables.mark_frame_submitted(
+    // queueSubmit 成功后发布本次实际生产者、push 参数与 SCGI 写完标志；失败/让路保持资格为空。
+    gi.gpu.on_submitted(
         slot,
         has_gi,
         submitted_normal_source,
@@ -581,17 +583,10 @@ pub(crate) fn draw_frame(
         has_scgi,
         extent,
     );
-    if has_scgi {
-        gi.scgi.mark_written();
-    }
     // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
-    if feature.ssao.is_some() {
-        ssao_targets.mark_written(slot);
-    }
+    ssao.gpu.on_submitted(slot, feature.ssao.is_some());
     // 反射图同样只在提交成功后发布"本槽已写完"，ssr_stats 据此判读回新鲜度。
-    if feature.reflection.is_some() {
-        reflection_targets.mark_written(slot);
-    }
+    reflection.gpu.on_submitted(slot, feature.reflection.is_some());
     watch.record_done();
 
     // —— present：OUT_OF_DATE 已在 present_digest 内标过时（下个帧首重建）；真失败
@@ -604,343 +599,41 @@ pub(crate) fn draw_frame(
     // —— 帧样本入账：只进计量。让路帧（最小化/acquire 过时）不经过此处。
     watch.push(&mut timing.perf, indirect_count, visible_among_live);
 
-    // —— 管线链追踪：只读展示本帧每段的录制状态与已打点 GPU 毫秒，
-    // 状态全部取自本帧既有门控，不反向参与任何控制。
-    let rt = ray_tracing.settings.as_ref().map(|settings| **settings);
+    // —— 管线链追踪：结构段恒记 Recorded，全部功能与子行按各 feature 自报结果落账。
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
-    if scene.ibl_settings.enabled {
-        frame_trace.mark(SegmentId::Ibl, TraceState::Recorded);
-        if !trace_ibl_bake {
-            frame_trace.mark_reason(
-                SegmentId::Ibl,
-                TraceState::Recorded,
-                "本帧仅应用（无待烘焙）",
-            );
-        }
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Ibl,
-            TraceState::Disabled,
-            "IblSettings.enabled=false",
-        );
-    }
-    match rt {
-        None => frame_trace.mark_reason(
-            SegmentId::RayTracingTlas,
-            TraceState::NotReady,
-            "设备不支持或未初始化",
-        ),
-        Some(settings) if !settings.enabled => frame_trace.mark_reason(
-            SegmentId::RayTracingTlas,
-            TraceState::Disabled,
-            "RayTracingSettings.enabled=false",
-        ),
-        Some(_) if ray_tracing.ray.is_none() => frame_trace.mark_reason(
-            SegmentId::RayTracingTlas,
-            TraceState::NotReady,
-            "求交器资源未就绪",
-        ),
-        Some(_) if trace_ray_tracing => {
-            frame_trace.mark(SegmentId::RayTracingTlas, TraceState::Recorded);
-        }
-        Some(_) => {
-            frame_trace.mark_reason(SegmentId::RayTracingTlas, TraceState::AutoSkipped, "空场")
-        }
-    }
-    match rt {
-        Some(settings) if settings.enabled && settings.debug => {
-            if trace_ray_tracing {
-                frame_trace.mark(SegmentId::RayTracingDebug, TraceState::Recorded);
-            } else {
-                frame_trace.mark_reason(
-                    SegmentId::RayTracingDebug,
-                    TraceState::AutoSkipped,
-                    "空场",
-                );
-            }
-        }
-        Some(settings) if settings.enabled => frame_trace.mark_reason(
-            SegmentId::RayTracingDebug,
-            TraceState::Disabled,
-            "RayTracingSettings.debug=false",
-        ),
-        _ => frame_trace.mark_reason(
-            SegmentId::RayTracingDebug,
-            TraceState::Disabled,
-            "光线求交关",
-        ),
-    }
-    if !frustum_cull.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::FrustumCull,
-            TraceState::Disabled,
-            "CullSettings.enabled=false（host 填全可见）",
-        );
-    } else if trace_cull {
-        frame_trace.mark(SegmentId::FrustumCull, TraceState::Recorded);
-    } else if pass_frame.bound == 0 {
-        frame_trace.mark_reason(
-            SegmentId::FrustumCull,
-            TraceState::AutoSkipped,
-            "空场（0 个对象）",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::FrustumCull,
-            TraceState::Unknown,
-            "宿主未生成本帧剔除 dispatch",
-        );
-    }
-    if !occlusion.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::Disabled,
-            "OcclusionSettings.enabled=false",
-        );
-    } else if trace_occlusion {
-        frame_trace.mark(SegmentId::HiZOcclusion, TraceState::Recorded);
-    } else if !frustum_cull.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::AutoSkipped,
-            "视锥剔除关（CullOff）",
-        );
-    } else if pass_frame.bound == 0 {
-        frame_trace.mark_reason(SegmentId::HiZOcclusion, TraceState::AutoSkipped, "空场");
-    } else if camera_jumped {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::AutoSkipped,
-            "相机跳变 / 历史不足",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::AutoSkipped,
-            "Hi-Z 金字塔预热",
-        );
-    }
-    if !lod.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Lod,
-            TraceState::Disabled,
-            "LodSettings.enabled=false（host 填最细档）",
-        );
-    } else if trace_lod {
-        frame_trace.mark(SegmentId::Lod, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(SegmentId::Lod, TraceState::AutoSkipped, "空场（0 个对象）");
-    }
-    if trace_indirect {
-        frame_trace.mark(SegmentId::Indirect, TraceState::Recorded);
-    } else if indirect_count == 0 {
-        frame_trace.mark_reason(
-            SegmentId::Indirect,
-            TraceState::AutoSkipped,
-            "空场（0 个对象）",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Indirect,
-            TraceState::Unknown,
-            "宿主未生成本帧命令",
-        );
-    }
-    if !shadow.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::ShadowCommands,
-            TraceState::Disabled,
-            "ShadowSettings.enabled=false",
-        );
-    } else if trace_shadow {
-        frame_trace.mark(SegmentId::ShadowCommands, TraceState::Recorded);
-    } else if indirect_count == 0 {
-        frame_trace.mark_reason(SegmentId::ShadowCommands, TraceState::AutoSkipped, "空场");
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::ShadowCommands,
-            TraceState::Unknown,
-            "宿主未生成本帧阴影命令",
-        );
-    }
-    if indirect_count == 0 {
-        frame_trace.mark_reason(SegmentId::ClusterBuild, TraceState::AutoSkipped, "空场");
-    } else {
-        frame_trace.mark(SegmentId::ClusterBuild, TraceState::Recorded);
-    }
-    if trace_transparent {
-        frame_trace.mark(SegmentId::TransparentCollect, TraceState::Recorded);
-    } else if indirect_count == 0 {
-        frame_trace.mark_reason(
-            SegmentId::TransparentCollect,
-            TraceState::AutoSkipped,
-            "空场",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::TransparentCollect,
-            TraceState::AutoSkipped,
-            "无透明行",
-        );
-    }
+    frame_trace.apply(
+        SegmentId::Ibl,
+        scene.ibl_settings.trace_outcome(trace_ibl_bake),
+    );
+    frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
+    frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
+    frame_trace.apply(SegmentId::FrustumCull, frustum_cull_outcome);
+    frame_trace.apply(SegmentId::HiZOcclusion, occlusion_outcome);
+    frame_trace.apply(SegmentId::Lod, lod_outcome);
+    frame_trace.apply(SegmentId::Indirect, indirect_outcome);
+    frame_trace.apply(SegmentId::ShadowCommands, shadow_outcome);
+    frame_trace.apply(SegmentId::ClusterBuild, cluster_outcome);
+    frame_trace.apply(SegmentId::TransparentCollect, transparent_outcome);
     frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
-    if !shadow.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::ShadowDepth,
-            TraceState::Disabled,
-            "ShadowSettings.enabled=false",
-        );
-    } else if trace_shadow {
-        frame_trace.mark(SegmentId::ShadowDepth, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(SegmentId::ShadowDepth, TraceState::AutoSkipped, "空场");
-    }
+    frame_trace.apply(SegmentId::ShadowDepth, shadow_outcome);
     frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
-    if !gi.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Scgi,
-            TraceState::Disabled,
-            "GiSettings.enabled=false",
-        );
-    } else if trace_gi {
-        frame_trace.mark(SegmentId::Scgi, TraceState::Recorded);
-    } else if view.camera.is_none() {
-        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "无相机");
-    } else if gate.frozen {
-        // 11.8 静态收敛冻结：本帧整条 GI 链**有意**不录，合成继续消费上一全量帧的
-        // 全分辨率辐照度。这是一条健康的常规路径，不能落到下面的 `Unknown`——
-        // 面板上的"?"会让人误以为门控出了故障。
-        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "静态收敛冻结");
-    } else {
-        frame_trace.mark_reason(SegmentId::Scgi, TraceState::Unknown, "GI 内部门控未明");
-    }
-    if !ssao.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Ssao,
-            TraceState::Disabled,
-            "SsaoSettings.enabled=false",
-        );
-    } else if trace_ssao {
-        frame_trace.mark(SegmentId::Ssao, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Ssao,
-            TraceState::AutoSkipped,
-            "目标未就绪（尺寸为零）",
-        );
-    }
+    frame_trace.apply(SegmentId::Scgi, gi_outcome);
+    frame_trace.apply(SegmentId::Ssao, ssao_outcome);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
-    if !reflection.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Ssr,
-            TraceState::Disabled,
-            "ReflectionSettings.enabled=false",
-        );
-    } else if trace_reflection {
-        frame_trace.mark(SegmentId::Ssr, TraceState::Recorded);
-    } else if render_mode != RenderMode::Lambert {
-        frame_trace.mark_reason(
-            SegmentId::Ssr,
-            TraceState::AutoSkipped,
-            "仅 Lambert 模式录制",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Ssr,
-            TraceState::AutoSkipped,
-            "调试视图或尺寸为零",
-        );
-    }
-    if trace_transparent {
-        frame_trace.mark(SegmentId::TransparentForward, TraceState::Recorded);
-    } else if indirect_count == 0 {
-        frame_trace.mark_reason(
-            SegmentId::TransparentForward,
-            TraceState::AutoSkipped,
-            "空场",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::TransparentForward,
-            TraceState::AutoSkipped,
-            "无透明行",
-        );
-    }
+    frame_trace.apply(SegmentId::Ssr, reflection_outcome);
+    frame_trace.apply(SegmentId::TransparentForward, transparent_outcome);
     frame_trace.mark(SegmentId::HiZReduce, TraceState::Recorded);
-    if post.bloom_settings.enabled {
-        frame_trace.mark(SegmentId::Bloom, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Bloom,
-            TraceState::Disabled,
-            "BloomSettings.enabled=false",
-        );
-    }
+    frame_trace.apply(SegmentId::Bloom, bloom_outcome);
     frame_trace.mark(SegmentId::PostProcess, TraceState::Recorded);
     frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
-    if !scene.sky.enabled {
-        frame_trace.mark_reason(
-            SegmentId::SubSky,
-            TraceState::Disabled,
-            "SkySettings.enabled=false",
-        );
-    } else if !scene.ibl_settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::SubSky,
-            TraceState::AutoSkipped,
-            "IBL 关（背景回清屏色）",
-        );
-    } else {
-        frame_trace.mark(SegmentId::SubSky, TraceState::Recorded);
-    }
-    if render_mode != RenderMode::Lambert {
-        frame_trace.mark_reason(
-            SegmentId::SubExposure,
-            TraceState::AutoSkipped,
-            "仅 Lambert 模式测光",
-        );
-    } else if trace_exposure {
-        frame_trace.mark(SegmentId::SubExposure, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::SubExposure,
-            TraceState::Unknown,
-            "宿主未生成本帧曝光",
-        );
-    }
-    if !post.color_scope_settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::SubColorScope,
-            TraceState::Disabled,
-            "ColorScopeSettings.enabled=false",
-        );
-    } else if trace_color_scope {
-        frame_trace.mark(SegmentId::SubColorScope, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::SubColorScope,
-            TraceState::AutoSkipped,
-            "需 Lambert 且 tonemap 开",
-        );
-    }
-    if post.bloom_settings.tonemap {
-        frame_trace.mark(SegmentId::SubTonemap, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::SubTonemap,
-            TraceState::Disabled,
-            "tonemap 关（线性钳位）",
-        );
-    }
-    if post.smaa_settings.enabled {
-        frame_trace.mark(SegmentId::SubSmaa, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::SubSmaa,
-            TraceState::Disabled,
-            "SmaaSettings.enabled=false",
-        );
-    }
+    frame_trace.apply(
+        SegmentId::SubSky,
+        scene.sky.trace_outcome(scene.ibl_settings.enabled),
+    );
+    frame_trace.apply(SegmentId::SubExposure, exposure_outcome);
+    frame_trace.apply(SegmentId::SubColorScope, color_scope_outcome);
+    frame_trace.apply(SegmentId::SubTonemap, post.tonemap_outcome());
+    frame_trace.apply(SegmentId::SubSmaa, smaa_outcome);
     // 毫秒只填有独立 timestamp 的段；其余行在面板上显示"并入父段"。
     if timing.timer.enabled
         && let Some(sample) = timing.perf.latest()
@@ -959,7 +652,7 @@ pub(crate) fn draw_frame(
         frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
     }
 
-    occlusion.hiz.note_reduced();
+    visibility.on_submitted();
     gpu.frames.advance();
     match present_failure {
         Some(e) => Err(fatal("present 失败，渲染链无法继续", e)),
@@ -988,16 +681,19 @@ mod tests {
     fn scgi_initialization_is_published_only_after_successful_submission() {
         let source = include_str!("draw_frame.rs");
         let submit = source.find("gpu.frames.record_frame(&target").unwrap();
-        let published = source.find("gi.scgi.mark_written();").unwrap();
+        let published = source.find("gi.gpu.on_submitted(").unwrap();
         assert!(published > submit);
         assert!(!include_str!("prepare/gi.rs").contains("mark_written()"));
+        assert!(
+            include_str!("../../render/passes/gi/gi_gpu.rs").contains("self.scgi.mark_written();")
+        );
     }
 
     #[test]
     fn failed_attempts_clear_provenance_and_probes_use_submitted_passes() {
         let source = include_str!("draw_frame.rs");
         let clear = source
-            .find("input.gi.tables.invalidate_frame_submission();")
+            .find("input.gi.gpu.invalidate_frame_submission();")
             .unwrap();
         assert!(
             clear
@@ -1006,10 +702,10 @@ mod tests {
                     .unwrap()
         );
         assert!(
-            source.find("mark_frame_submitted(").unwrap()
+            source.find("gi.gpu.on_submitted(").unwrap()
                 > source.find("gpu.frames.record_frame(&target").unwrap()
         );
-        let probe = include_str!("../../remote/features/gi.rs");
+        let probe = include_str!("../../render/passes/gi/gi_port.rs");
         assert!(probe.contains("pixel_input(world, slot, pixel, submitted.normal_source)"));
         assert!(probe.contains("!submitted.has_estimation"));
         assert!(!probe.contains("pixel_input(world, slot, pixel, settings.normal_source)"));
@@ -1031,19 +727,11 @@ mod tests {
 
     #[test]
     fn frozen_frames_are_traced_as_auto_skipped_not_unknown() {
-        // 冻结帧整链不录 ⇒ `trace_gi` 为假，会落到 SCGI 的 trace 分支。若没有专门的
-        // `gate.frozen` 分支，面板会把这条健康的常规路径显示成 "?"/"未知"，看起来像
-        // 门控故障。这里锁住三件事：冻结分支存在、在 `Unknown` 兜底之前、且带原因文本。
-        let source = include_str!("draw_frame.rs");
-        let frozen_at = source
-            .find("} else if gate.frozen {")
-            .expect("冻结帧需要专门的 trace 分支");
-        let unknown_at = source
-            .find("TraceState::Unknown, \"GI 内部门控未明\"")
-            .expect("Unknown 兜底分支应保留");
-        assert!(frozen_at < unknown_at, "冻结分支必须在 Unknown 兜底之前");
-        let branch = &source[frozen_at..unknown_at];
-        assert!(branch.contains("TraceState::AutoSkipped"));
-        assert!(branch.contains("静态收敛冻结"));
+        // 冻结帧整链不录，由 `prepare_gi` 直接自报 `Prepared::skipped("静态收敛冻结")`，
+        // `draw_frame` 经 `frame_trace.apply(SegmentId::Scgi, gi_outcome)` 落为 AutoSkipped。
+        let prep = include_str!("prepare/gi.rs");
+        assert!(prep.contains("if gate.frozen {\n        return Ok(Prepared::skipped(\"静态收敛冻结\"));"));
+        let draw = include_str!("draw_frame.rs");
+        assert!(draw.contains("frame_trace.apply(SegmentId::Scgi, gi_outcome);"));
     }
 }

@@ -10,7 +10,7 @@ use crate::common::error_syntax::ResultTierExt;
 use crate::driver::drawlist::{write_blas_address_rows, write_blas_addresses_all};
 use crate::render::{
     ray_debug_draw, tlas_build_draw, Context, FramePool, InstanceTable, MeshPool,
-    RayTracingFrameDraw, MAX_FRAMES_IN_FLIGHT,
+    RayTracingFrameDraw, SegmentOutcome, MAX_FRAMES_IN_FLIGHT,
 };
 use crate::scene::{InstanceLedger, LodGroups};
 
@@ -44,22 +44,30 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
     slot: usize,
     instance_count: u32,
     extent: vk::Extent2D,
-) -> Result<Option<RayTracingFrameDraw<'a>>, BevyError> {
+) -> Result<(Option<RayTracingFrameDraw<'a>>, SegmentOutcome, SegmentOutcome), BevyError> {
     let Some(settings) = ray_tracing.settings.as_ref().map(|s| **s) else {
-        return Ok(None);
+        return Ok((
+            None,
+            SegmentOutcome::NotReady("设备不支持或未初始化"),
+            SegmentOutcome::Disabled("光线求交关"),
+        ));
     };
     if !settings.enabled {
-        return Ok(None);
+        return Ok((
+            None,
+            SegmentOutcome::Disabled("RayTracingSettings.enabled=false"),
+            SegmentOutcome::Disabled("光线求交关"),
+        ));
     }
-    let Some(pipelines) = ray_tracing.pipelines.as_ref() else {
-        return Ok(None);
+    let debug_off = if settings.debug {
+        SegmentOutcome::AutoSkipped("空场")
+    } else {
+        SegmentOutcome::Disabled("RayTracingSettings.debug=false")
     };
-    let Some(ray) = ray_tracing.ray.as_deref_mut() else {
-        return Ok(None);
+    let Some(gpu) = ray_tracing.gpu.as_deref_mut() else {
+        return Ok((None, SegmentOutcome::NotReady("求交器资源未就绪"), debug_off));
     };
-    let Some(targets) = ray_tracing.targets.as_deref_mut() else {
-        return Ok(None);
-    };
+    let (ray, targets, pipelines) = gpu.prepare_parts_mut();
     // 容量不足时这里会等全部在飞帧（低频：只在在场高水位增长时）
     ray.ensure_tlas_capacity(ctx, instance_count, &mut || frames.wait_all_inflight())
         .or_fatal("TLAS 容量保证失败，渲染链无法继续")?;
@@ -84,20 +92,20 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
         slot,
     )?;
     if !ready {
-        return Ok(None);
+        return Ok((None, SegmentOutcome::AutoSkipped("空场"), debug_off));
     }
     targets
         .clear_stats(slot)
         .or_fatal("光线求交统计缓冲清零失败，渲染链无法继续")?;
     targets.note_instances(instance_count);
     let Some(instance_buffer) = instance_table.tlas_instance_buffer(slot) else {
-        return Ok(None);
+        return Ok((None, SegmentOutcome::AutoSkipped("空场"), debug_off));
     };
     let instance_address = ctx.buffer_address(instance_buffer);
     // BLAS 构建输入用本帧池基址（扩容迁移后地址会变，排建时的旧地址不可用）
     let (Some(vertex_base), Some(index_base)) = (pool.vertex_address(), pool.index_address())
     else {
-        return Ok(None);
+        return Ok((None, SegmentOutcome::AutoSkipped("空场"), debug_off));
     };
     let tlas_build = tlas_build_draw(pipelines.tlas_build(), instance_count, instance_address);
     // 空场景（0 实例）不录 TLAS 构建，也绝不能打射线：TLAS 从未构建时 ray query 读它是
@@ -111,10 +119,19 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
             settings.view,
         )
     });
-    Ok(Some(RayTracingFrameDraw::new(
-        ray,
-        (vertex_base, index_base),
-        tlas_build,
-        debug,
-    )))
+    let debug_outcome = if settings.debug {
+        SegmentOutcome::Recorded
+    } else {
+        SegmentOutcome::Disabled("RayTracingSettings.debug=false")
+    };
+    Ok((
+        Some(RayTracingFrameDraw::new(
+            ray,
+            (vertex_base, index_base),
+            tlas_build,
+            debug,
+        )),
+        SegmentOutcome::Recorded,
+        debug_outcome,
+    ))
 }

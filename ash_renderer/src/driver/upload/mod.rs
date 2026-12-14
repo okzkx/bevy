@@ -33,7 +33,7 @@ use crate::{
     driver::assets::BcnCache,
     render::{
         AtlasGpu, BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable, MeshPool,
-        RayScene, Uploader, OBJECT_RECORD_SIZE,
+        RayTracingGpu, Uploader, OBJECT_RECORD_SIZE,
     },
     scene::{
         AssetInvalidations, AssetReadiness, AssetRetirements, InstanceLedger, LodDemand, LodGroups,
@@ -135,7 +135,7 @@ struct UploadData<'w> {
     tables: ResMut<'w, BindlessTextureTable>,
     uploader: ResMut<'w, Uploader>,
     /// 求交器（光线求交支持时存在）：BLAS 排建/排销毁/停尸房排空。
-    ray: Option<ResMut<'w, RayScene>>,
+    ray: Option<ResMut<'w, RayTracingGpu>>,
 }
 
 /// 账本脏行 → 去重(mesh 直读 + 贴图经材质五槽)→ 转换/建图 → 容量保证 → 合批提交 →

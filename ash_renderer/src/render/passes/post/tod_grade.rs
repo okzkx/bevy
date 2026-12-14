@@ -197,17 +197,6 @@ impl TodGradeState {
     }
 }
 
-/// 注册：`PostChainPlugin` 之外单独成插件便于 BRP 面板独立启停。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct TodGradePlugin;
-
-impl bevy::prelude::Plugin for TodGradePlugin {
-    fn build(&self, app: &mut bevy::prelude::App) {
-        app.init_resource::<TodGradeSettings>()
-            .init_resource::<TodGradeState>();
-    }
-}
-
 /// resource 包装：`TodGradeSettings` 直接作为 Resource 注册（BRP 可直接读写）。
 #[cfg(test)]
 mod tests {

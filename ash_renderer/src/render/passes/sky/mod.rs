@@ -1,12 +1,21 @@
-//! 物理天空：大气参数资源（[`SkySettings`]），散射积分本体在
-//! `shaders/common/sky.wgsl`。本模块不持有 GPU 资源——合成 pass 的背景分支每帧
-//! 从帧 UBO 取参求值，环境 cubemap 捕获复用同一份参数。
+//! 物理天空：大气散射参数真源（[`SkySettings`]），散射积分在 `shaders/common/sky.wgsl`。
 //!
-//! 默认值照 Unity HDRP Physically Based Sky 的 Earth 默认（见字段注释），
-//! 单位一律 SI（米、1/米、弧度）。参数是每帧常量，走帧 UBO 的成熟纪律；
-//! 宿主侧唯一真源是本资源，天空面板与 BRP `sky_set` 写同一份。
+//! - **九段位置**：无独立 GPU pass；参数随帧 UBO 送入 ② IBL 天空捕获与 ⑤ 合成背景分支。
+//! - **输入 / 输出**：面板与 BRP `sky_set` 共写 [`SkySettings`]，经 `FrameUniformTable` 写入每帧 UBO。
+//! - **关档策略**：`SkySettings::enabled == false` 时背景原样回清屏色、跳过 IBL 捕获（与无天空基线逐位一致）。
+//!
+//! | 文件 | 职责 |
+//! |---|---|
+//! | `mod.rs` | 模块名片、`SkySettings` 物理参数默认真源与自报追踪 |
+//! | `sky_port.rs` | 对外窄控制面（参数校验 / 常量天空自检开关 / `sky_stats`） |
+
+pub mod sky_port;
+
+pub use self::sky_port::{apply_sky_settings, apply_sky_uniform, read_sky_stats};
 
 use bevy::prelude::Resource;
+
+use crate::render::stats::frame_trace::SegmentOutcome;
 
 /// 物理天空参数。海平面约定为世界 `y = 0`，相机海拔取自 `camera_pos.y`。
 #[derive(Resource)]
@@ -48,6 +57,20 @@ pub struct SkySettings {
     pub uniform_enabled: bool,
     /// 常量天空辐亮度（线性、pre-exposure 域）。`E(n) = π·L` 是 SH-L2 的解析锚点。
     pub uniform_radiance: [f32; 3],
+}
+
+impl SkySettings {
+    /// 自报本帧天空子行追踪结论。
+    #[must_use]
+    pub fn trace_outcome(&self, ibl_enabled: bool) -> SegmentOutcome {
+        if !self.enabled {
+            SegmentOutcome::Disabled("SkySettings.enabled=false")
+        } else if !ibl_enabled {
+            SegmentOutcome::AutoSkipped("IBL 关（背景回清屏色）")
+        } else {
+            SegmentOutcome::Recorded
+        }
+    }
 }
 
 impl Default for SkySettings {

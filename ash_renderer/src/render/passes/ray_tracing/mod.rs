@@ -1,36 +1,39 @@
-//! 光线求交描述符集与调试图：独立 compute 的求交调试视图。调试图不接任何绘制 pass
-//! ——含 `RayQueryKHR` 的 shader 在非 光线求交设备上建不了管线，塞进后链会破坏"光线求交关时
-//! 画面与基线逐位一致"的降级路径。
+//! 光线求交（RayQuery）：BLAS/TLAS 构建、求交描述符集与独立调试视图。
 //!
-//! 本模块持有：
-//! - [`RayTracingTargets`]：按帧槽各一张 RGBA16F 调试图 + 统计缓冲（原子计数）+ 光线求交描述符集；
-//!   随 swapchain 尺寸重建，TLAS/网格池句柄变化时重写描述符（`ensure_bindings`）。
-//! - [`RayTracingPipelines`]：`tlas_build`（实例数组组装）与 `ray_debug`（主射线）两条 compute 管线。
-//! - [`RayTracingFrameDraw`]：② 段录制束（BLAS 待建命令 + TLAS 构建 + 调试图 dispatch）。
+//! - **九段位置**：② 前置计算（BLAS 待建命令 + TLAS 实例数组组装 + 可选主射线调试图）；
+//!   描述符集同时向 ④.5 GI `estimation` 供数。
+//! - **输入 / 输出**：读实例表 + 网格顶点/索引池；维护 TLAS 与每槽 `RAY_TRACING_SET_DESC`（b0 TLAS /
+//!   b1 顶点池 / b2 索引池 / b3 RGBA16F 调试图 / b4 原子统计）。
+//! - **关档策略**：设备不支持时 `RayTracingGpu` 缺席；`RayTracingSettings::enabled == false` 或未就绪时
+//!   整段跳过（`None`），画面与无光线求交基线逐位一致；`debug == false` 时仅构建 TLAS 不派发调试图。
 //!
-//! 光线求交描述符集布局：b0 TLAS / b1 顶点池 storage / b2 索引池 storage / b3 调试图 /
-//! b4 统计（u32×2：射线数、命中数）。
-//!
-//! | 文件 | 内容 |
+//! | 文件 | 职责 |
 //! |---|---|
-//! | `mod.rs` | 模块出口与重新导出 |
-//! | `ray_tracing_pipelines.rs` | 描述符集、两条 compute 管线与 push 尺寸 |
-//! | `ray_tracing_targets.rs` | 调试图、统计缓冲与描述符集（resize 级） |
+//! | `mod.rs` | 模块名片与门面重出口 |
+//! | `ray_tracing_gpu.rs` | `RayTracingStage` / `RayTracingGpu` 运行时自治包（收拢 `RayScene` + 目标 + 管线） |
+//! | `ray_tracing_port.rs` | 对外窄控制面（设置校验 / `stats` / `census` / `dump`） |
+//! | `ray_tracing_pipelines.rs` | 描述符集、`tlas_build` 与 `ray_debug` 两条 compute 管线 |
+//! | `ray_tracing_targets.rs` | 调试图、统计缓冲与按帧槽描述符集（resize 级） |
 //! | `ray_tracing_frame_draw.rs` | ② 段录制束与两个 dispatch 组装函数 |
-//! | `ray_tracing_readback.rs` | 调试图回读（BRP `ray_tracing_dump`） |
+//! | `ray_tracing_readback.rs` | 调试图回读助手 |
 
 mod ray_tracing_frame_draw;
+mod ray_tracing_gpu;
 mod ray_tracing_pipelines;
+mod ray_tracing_port;
 mod ray_tracing_readback;
 mod ray_tracing_targets;
 
 pub use self::ray_tracing_frame_draw::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
-pub use self::ray_tracing_pipelines::RayTracingPipelines;
+pub use self::ray_tracing_gpu::{RayTracingGpu, RayTracingStage};
 pub(crate) use self::ray_tracing_pipelines::{
     RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
 };
+pub use self::ray_tracing_port::{
+    apply_ray_tracing_settings, read_ray_tracing_census, read_ray_tracing_dump,
+    read_ray_tracing_stats, RayTracingCensusParams, RayTracingDumpParams, RayTracingSetParams,
+};
 pub use self::ray_tracing_readback::readback_debug_image;
-pub use self::ray_tracing_targets::RayTracingTargets;
 
 #[cfg(test)]
 mod tests {

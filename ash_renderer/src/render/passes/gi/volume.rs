@@ -173,11 +173,6 @@ pub fn cell_bucket(cell: u32) -> u32 {
     cell % BUCKETS_PER_CELL
 }
 
-/// 心跳/帧号回绕距离（16 位模）。
-pub fn heartbeat_age(frame_index: u32, heartbeat: u32) -> u32 {
-    (frame_index.wrapping_sub(heartbeat)) & 0xFFFF
-}
-
 /// 方向 → 桶号（复用 octahedral 的 4×4 映射，不另写）。
 pub fn direction_bucket(normal: [f32; 3]) -> u32 {
     octahedral::direction_to_bucket(normal, BUCKET_RESOLUTION)

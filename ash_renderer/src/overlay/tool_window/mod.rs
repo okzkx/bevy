@@ -34,9 +34,9 @@ use bevy::{ecs::system::SystemParam, light::DirectionalLight, prelude::*};
 use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
-    FrameTrace, GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings,
-    MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger,
+    Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace,
+    GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool,
+    MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger, PostGpu,
     RayTracingSettings, ReflectionSettings, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
     SsaoSettings, TodGradeState,
 };
@@ -446,7 +446,7 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     /// 颜色校验：开关/曝光/热力图
     color_scope_settings: ResMut<'w, ColorScopeSettings>,
     color_scope_reader: ResMut<'w, ColorScopeReader>,
-    color_scope_targets: Option<Res<'w, ColorScopeTargets>>,
+    post_gpu: Option<Res<'w, PostGpu>>,
     /// 曝光（自动眼适应；颜色页直写）
     exposure_settings: ResMut<'w, ExposureSettings>,
     /// 颜色页跨帧纹理
@@ -693,7 +693,7 @@ impl ToolWindowParams<'_, '_> {
                 ColorPage {
                     settings: &mut self.color_scope_settings,
                     reader: &mut self.color_scope_reader,
-                    targets: self.color_scope_targets.as_deref(),
+                    targets: self.post_gpu.as_deref().map(PostGpu::color_scope),
                     vulkan: self.vulkan.as_deref(),
                     bloom: &mut self.bloom_settings,
                     exposure: &mut self.exposure_settings,

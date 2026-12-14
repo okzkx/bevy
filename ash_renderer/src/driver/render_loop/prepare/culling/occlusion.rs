@@ -4,18 +4,16 @@ use bevy::prelude::*;
 
 use crate::common::error_syntax::{OnceLog, ResultTierExt};
 use crate::render::{
-    HizPyramid, InstanceTable, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback,
-    OcclusionPass, OcclusionSettings, MARK_SIZE,
+    InstanceTable, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionSettings,
+    Prepared, SegmentOutcome, VisibilityGpu, MARK_SIZE,
 };
 
 use crate::driver::render_loop::frame_input::PassFrame;
 use crate::driver::ring::{count_marked, fill_u32, read_ring};
 
-/// Hi-Z 遮挡：测试管线 + 金字塔（归约链录制句柄 + warmup 走账）+ 开关 + 诊断账面。
+/// Hi-Z 遮挡：开关 + 诊断账面；管线与金字塔归 [`VisibilityGpu`]。
 #[derive(SystemParam)]
 pub(crate) struct OcclusionInput<'w> {
-    pub(crate) pass: Res<'w, OcclusionPass>,
-    pub(crate) hiz: ResMut<'w, HizPyramid>,
     pub(crate) settings: Res<'w, OcclusionSettings>,
     pub(crate) diag: ResMut<'w, OcclusionDiagnostics>,
 }
@@ -76,23 +74,25 @@ impl OcclusionVerdict {
     }
 }
 
-/// 准备本帧遮挡剔除录制输入：判据任一命中 → 本帧跳过 dispatch——b3 保持视锥结果、
+/// 准备本帧遮挡剔除录制输入与自报追踪：判据任一命中 → 本帧跳过 dispatch——b3 保持视锥结果、
 /// b6 host 填全可见（读数 = 遮挡剔除量 0）。诊断读数 b6 = 本帧槽两帧前 compute 输出或
 /// host 填充。
 pub(crate) fn create_occlusion_draw(
     pf: &PassFrame,
+    visibility: &VisibilityGpu,
     occlusion: &mut OcclusionInput,
     cull_enabled: bool,
     camera_jumped: bool,
     instances: &mut InstanceTable,
     first: &mut OnceLog,
-) -> Result<Option<OcclusionDraw>, BevyError> {
+) -> Result<Prepared<OcclusionDraw>, BevyError> {
     let bound = pf.bound;
+    let hiz = visibility.hiz();
     let verdict = OcclusionVerdict::judge(
         occlusion.settings.enabled,
         cull_enabled,
         bound,
-        occlusion.hiz.ready(),
+        hiz.ready(),
         camera_jumped,
     );
     let (dispatch, fallback) = match verdict {
@@ -101,13 +101,13 @@ pub(crate) fn create_occlusion_draw(
                 "Hi-Z 遮挡测试 dispatch 首跑（复用视锥 compute 链）：bound {bound}，\
                  组 {}，金字塔 {} 级（80B push：view_proj+screen+bound；b3=视锥∧遮挡，b6 遮挡独立标记）",
                 bound.div_ceil(64),
-                occlusion.hiz.levels(),
+                hiz.levels(),
             ));
-            let draw = occlusion.pass.draw(
+            let draw = visibility.occlusion().draw(
                 &pf.view_proj,
                 pf.screen,
                 bound,
-                occlusion.hiz.occlusion_set(pf.slot),
+                hiz.occlusion_set(pf.slot),
             );
             (Some(draw), None)
         }
@@ -136,7 +136,23 @@ pub(crate) fn create_occlusion_draw(
     diag.marks_frame = pf.slot;
     diag.rows_compared = pf.live.len();
     diag.occlusion_visible_count = visible;
-    Ok(dispatch)
+    let outcome = if !occlusion.settings.enabled {
+        SegmentOutcome::Disabled("OcclusionSettings.enabled=false")
+    } else if dispatch.is_some() {
+        SegmentOutcome::Recorded
+    } else if !cull_enabled {
+        SegmentOutcome::AutoSkipped("视锥剔除关（CullOff）")
+    } else if bound == 0 {
+        SegmentOutcome::AutoSkipped("空场")
+    } else if camera_jumped {
+        SegmentOutcome::AutoSkipped("相机跳变 / 历史不足")
+    } else {
+        SegmentOutcome::AutoSkipped("Hi-Z 金字塔预热")
+    };
+    Ok(Prepared {
+        draw: dispatch,
+        outcome,
+    })
 }
 
 #[cfg(test)]

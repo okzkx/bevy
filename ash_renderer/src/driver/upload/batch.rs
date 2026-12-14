@@ -206,7 +206,7 @@ pub(super) fn upload_batch(
             );
             // 换内容：旧 BLAS 排销毁（地址随整表重写失效），新 BLAS 下一轮 flush 重扫排建
             if let Some(ray) = ray.as_mut() {
-                ray.retire_blas(id);
+                ray.ray_mut().retire_blas(id);
             }
             replaced_meshes += 1;
         } else {

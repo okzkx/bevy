@@ -12,6 +12,16 @@ use bevy::{
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::render::PortError;
+
+/// 将功能控制面错误转换为 BRP 协议错误，保持既有错误码与消息格式。
+pub(crate) fn port_err(err: PortError) -> BrpError {
+    match err {
+        PortError::InvalidParams(msg) => invalid_params(msg),
+        PortError::Internal(msg) => BrpError::internal(msg),
+    }
+}
+
 /// 参数缺失/不合法的统一错误（JSON-RPC 标准段 -32602）。
 pub(crate) fn invalid_params(message: impl Into<String>) -> BrpError {
     BrpError {

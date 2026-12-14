@@ -6,7 +6,7 @@ use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, HizPyramid, ReflectionTargets, SsaoTargets, MAX_FRAMES_IN_FLIGHT},
+    render::{Context, ReflectionGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT},
 };
 
 use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
@@ -68,12 +68,12 @@ impl ResizeGate {
 /// 其余失败致命退出。
 pub(super) fn rebuild_size_dependent(
     gpu: &mut FrameGpuInput,
-    hiz: &mut HizPyramid,
+    visibility: &mut VisibilityGpu,
     post: &mut PostInput,
     cluster: &mut ClusterInput,
     ray_tracing: &mut RayTracingInput<'_>,
-    ssao_targets: &mut SsaoTargets,
-    reflection_targets: &mut ReflectionTargets,
+    ssao: &mut SsaoGpu,
+    reflection: &mut ReflectionGpu,
 ) -> Result<(), BevyError> {
     let ctx: &Context = &gpu.ctx;
     gpu.swapchain
@@ -81,42 +81,36 @@ pub(super) fn rebuild_size_dependent(
         .or_warn("resize 后重建失败，下帧重试")?;
     let extent = gpu.swapchain.extent;
     // 求交调试图随尺寸重建（光线求交关/未建时无资源，空操作）
-    if let Some(targets) = ray_tracing.targets.as_mut() {
-        targets
-            .rebuild(ctx, extent)
+    if let Some(rt_gpu) = ray_tracing.gpu.as_mut() {
+        rt_gpu
+            .resize(ctx, extent)
             .or_fatal("光线求交调试图重建失败，渲染链无法继续")?;
     }
     gpu.frames
         .rebuild_depth(ctx, extent)
         .or_fatal("深度附件重建失败，渲染链无法继续")?;
     // Hi-Z 金字塔随深度附件同批重建（warmup 重置，遮挡测试让路到金字塔重新就绪）
-    hiz.rebuild(ctx, extent, &per_slot(|s| gpu.frames.depth_image(s)))
+    visibility
+        .resize(ctx, extent, &per_slot(|s| gpu.frames.depth_image(s)))
         .or_fatal("Hi-Z 金字塔重建失败，渲染链无法继续")?;
-    post.bloom
-        .rebuild(ctx, extent)
-        .or_fatal("Bloom 链重建失败，渲染链无法继续")?;
+    post.gpu
+        .resize(ctx, extent)
+        .or_fatal("后处理链（Bloom/SMAA）重建失败，渲染链无法继续")?;
     // 依赖上面已重建的深度视图（G-buffer 采样集 b3）
     post.gbuffer
-        .targets
-        .rebuild(ctx, extent, &per_slot(|s| gpu.frames.depth_view(s)))
+        .resize(ctx, extent, &per_slot(|s| gpu.frames.depth_view(s)))
         .or_fatal("G-buffer 附件重建失败，渲染链无法继续")?;
     // 光源常驻表（b1）与尺寸无关不重建，由 cluster 表内部随新描述符集重新绑定
     cluster
-        .clusters
-        .rebuild(ctx, extent)
+        .gpu
+        .resize(ctx, extent)
         .or_fatal("光源分簇 cluster 表重建失败，渲染链无法继续")?;
-    // tonemap/edge/blend 的 renderArea 与附件尺寸必须同帧对齐
-    post.smaa
-        .rebuild(ctx, extent)
-        .or_fatal("SMAA 三目标重建失败，渲染链无法继续")?;
     // AO 目标（半/全分辨率图随尺寸换，1×1 dummy 不变）
-    ssao_targets
-        .ensure(ctx, extent)
+    ssao.resize(ctx, extent)
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    // 反射目标（HDR 拷贝换尺寸、半分辨率反射图重算一半尺寸）
-    let reflection_scale = reflection_targets.scale();
-    reflection_targets
-        .ensure(ctx, extent, reflection_scale)
+    // 反射目标（按当前 scale 幂等重建）
+    reflection
+        .resize(ctx, extent)
         .or_fatal("反射目标重建失败，渲染链无法继续")
 }
 

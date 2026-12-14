@@ -2,6 +2,7 @@
 //! （`scene_resources`）、整帧录制编排（`record_frame`），以及影响整帧的设置（帧率同步、着色调试
 //! 模式）。在 `passes` 之上，把各 pass 串成一帧。
 
+pub(super) mod feature_settings;
 pub(super) mod frame_pool;
 pub(super) mod frame_sync_settings;
 pub(super) mod record_frame;

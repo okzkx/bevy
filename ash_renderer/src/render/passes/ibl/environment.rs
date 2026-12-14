@@ -32,9 +32,10 @@ use crate::render::core::device::buffer::{
 };
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
+use crate::render::core::device::one_shot_readback::OneShotReadback;
 use crate::render::passes::sky::SkySettings;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UBO_SIZE;
-use crate::render::{Context, FrameUniformTable, OneShotReadback, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{Context, FrameUniformTable, MAX_FRAMES_IN_FLIGHT};
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;

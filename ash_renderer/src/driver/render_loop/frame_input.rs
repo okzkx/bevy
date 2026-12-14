@@ -7,14 +7,13 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 use super::prepare::{
     ClusterInput, FrustumCullInput, GiFrameLocal, GiInput, IndirectInput, LodInput, OcclusionGate,
     OcclusionInput, OverlayInput, PostInput, RayTracingFrameLocal, ReflectionInput, ShadowInput,
-    SsaoFrameLocal, SsaoInput, TransparentInput,
+    SsaoInput, TransparentInput,
 };
 use crate::{
     driver::{diagnostics::FrameLogs, resize::ResizeGate, view::SceneInput},
     render::{
         BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GpuTimer,
-        PerfLedger, RayScene, RayTracingPipelines, RayTracingSettings, RayTracingTargets,
-        ReflectionTargets, SsaoTargets, Swapchain, Uploader,
+        PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader, VisibilityGpu,
     },
     scene::GapSnapshot,
 };
@@ -39,17 +38,13 @@ pub(super) struct FrameTimingInput<'w> {
     pub(crate) perf: ResMut<'w, PerfLedger>,
 }
 
-/// 求交器取用束：资源只在 光线求交支持且初始化链插入时存在，其余情况按 None 跳过整段。
+/// 求交器取用束：设置 + 可选自治 GPU 包（设备不支持时 `gpu` 缺席）。
 #[derive(SystemParam)]
 pub(in crate::driver) struct RayTracingInput<'w> {
-    /// 求交器宿主入口（BLAS 注册表 + 每帧 TLAS）。
-    pub(crate) ray: Option<ResMut<'w, RayScene>>,
-    /// 光线求交总开关（BRP ray_tracing_set 写；init 恒插入）。
+    /// 光线求交总开关（BRP ray_tracing_set 写；由统一设置入口注册）。
     pub(crate) settings: Option<Res<'w, RayTracingSettings>>,
-    /// 调试图 + 统计 + 光线求交描述符集（resize 级）。
-    pub(crate) targets: Option<ResMut<'w, RayTracingTargets>>,
-    /// 两条光线求交 compute 管线。
-    pub(crate) pipelines: Option<Res<'w, RayTracingPipelines>>,
+    /// 求交器自治 GPU 运行时包（含 RayScene + RayTracingTargets + RayTracingPipelines）。
+    pub(crate) gpu: Option<ResMut<'w, RayTracingGpu>>,
 }
 
 /// draw_frame 的参数束：按特性分子束，系统签名只剩本束 + 主线程标记。
@@ -60,6 +55,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
     pub(in crate::driver::render_loop) frame_trace: ResMut<'w, FrameTrace>,
     pub(in crate::driver::render_loop) scene: SceneInput<'w, 's>,
+    /// 可见性链自治 GPU 包（视锥/遮挡/LOD/indirect 管线 + Hi-Z 金字塔）。
+    pub(in crate::driver::render_loop) visibility: ResMut<'w, VisibilityGpu>,
     pub(in crate::driver::render_loop) frustum_cull: FrustumCullInput<'w>,
     pub(in crate::driver::render_loop) indirect: IndirectInput<'w>,
     pub(in crate::driver::render_loop) occlusion: OcclusionInput<'w>,
@@ -81,15 +78,9 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 表面缓存：设置 + 常驻表 + 六条管线。
     pub(in crate::driver::render_loop) gi: GiInput<'w>,
     pub(in crate::driver::render_loop) gi_local: Local<'s, GiFrameLocal>,
-    /// 环境光遮蔽：半/全分辨率 AO 目标与关档 dummy（resize 级）。
-    pub(in crate::driver::render_loop) ssao_targets: ResMut<'w, SsaoTargets>,
-    /// 环境光遮蔽：设置 + 两条 compute 管线。
+    /// 环境光遮蔽：设置 + 自治 GPU 运行时包（含目标/管线/帧号）。
     pub(in crate::driver::render_loop) ssao: SsaoInput<'w>,
-    /// SSAO 的帧号（IGN 旋转的扰动源，不做时域累积）。
-    pub(in crate::driver::render_loop) ssao_local: Local<'s, SsaoFrameLocal>,
-    /// 屏幕空间反射：HDR 拷贝与半分辨率反射图（resize 级）。
-    pub(in crate::driver::render_loop) reflection_targets: ResMut<'w, ReflectionTargets>,
-    /// 屏幕空间反射：设置 + 三条管线。
+    /// 屏幕空间反射：设置 + 自治 GPU 运行时包（含目标与三条管线）。
     pub(in crate::driver::render_loop) reflection: ReflectionInput<'w>,
 }
 
