@@ -82,7 +82,7 @@ pub use frame::scene_resources::SceneResources;
 pub use stats::egui_pass_timing::EguiPassTiming;
 pub use stats::frame_trace::{FrameTrace, Prepared, SegmentId, SegmentOutcome, TraceState};
 pub(crate) use stats::monitor_history::MonitorHistory;
-pub use stats::perf_ledger::{FrameSample, GpuTimer, PerfLedger};
+pub use stats::perf_ledger::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger};
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----

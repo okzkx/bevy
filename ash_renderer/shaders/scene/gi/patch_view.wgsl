@@ -36,7 +36,7 @@
 @group(3) @binding(0) var scgi_irradiance: texture_2d<f32>;
 @group(2) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(2) @binding(7) var<storage, read> ring: array<u32, 12>;
-@group(2) @binding(8) var<storage, read> counters: array<u32, 16>;
+@group(2) @binding(8) var<storage, read> counters: array<u32, 24>;
 @group(2) @binding(9) var<uniform> gi: GiUniforms;
 
 struct PushView {

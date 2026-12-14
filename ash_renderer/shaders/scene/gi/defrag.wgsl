@@ -29,7 +29,7 @@ const DEFRAG_THREADS: u32 = 256u;
 @group(0) @binding(5) var<storage, read_write> patch_statistics: array<PatchStatistics>;
 @group(0) @binding(6) var<storage, read_write> patch_cell: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
-@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 // 9.7.3 时域滤波的两张表**按槽位**存历史：搬 patch 时必须一起搬，否则新槽位上留着
 // 另一条 patch 的历史，指数滑动平均每帧都混进别人的值（实测会把屏幕侧能量压到 0.42 倍，

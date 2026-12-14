@@ -24,7 +24,7 @@
 @group(0) @binding(5) var<storage, read_write> patch_statistics: array<PatchStatistics>;
 @group(0) @binding(6) var<storage, read_write> patch_cell: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
-@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(13) var<storage, read> bounce_requests: array<BounceRequest>;
 @group(0) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;

@@ -221,6 +221,8 @@ impl GiPage<'_> {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut gi.estimation, "辐照度估计（光线求交采样）");
                     ui.checkbox(&mut gi.scgi, "合成阶段注入 SCGI（关 = 退回纯 IBL 对比）");
+                    ui.checkbox(&mut gi.force_update, "强制每帧更新（性能测试）")
+                        .on_hover_text("开 = 不因场景/相机静止而跳过：每帧都跑全量 world-side + 屏幕链。\n用于量真实每帧开销（冻结会稀释 gi_ms）。等价 BRP gi_set {\"force_update\":true}。");
                     ui.checkbox(&mut gi.multi_bounce, "多跳反弹（命中点读缓存）");
                     ui.checkbox(&mut gi.bounce_alloc, "多跳另行申请 bounce patch");
                 });

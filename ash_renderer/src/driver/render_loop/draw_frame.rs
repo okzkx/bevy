@@ -201,6 +201,7 @@ pub(crate) fn draw_frame(
         // 设置指纹（11.8.5）：本帧 `GiSettings` 逐字段位模式。面板直改与 BRP `gi_set`
         // 两条路径都会落到同一个资源上，比对指纹即可覆盖，无需在写方法里埋计数器。
         settings_key: GiSettingsKey::new(&gi.settings),
+        force_update: gi.settings.force_update,
     };
     let camera_static = view.view_proj == gi_local.prev_view_proj && gi_local.was_enabled;
     // 先取值再借 `gate`：`step_gi_gate` 要可变借 `gi_local.gate`，同时再读同结构的

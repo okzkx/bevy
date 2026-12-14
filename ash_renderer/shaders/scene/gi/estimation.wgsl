@@ -43,7 +43,7 @@ enable wgpu_binding_array;
 @group(1) @binding(4) var<storage, read_write> patch_irradiance1: array<PatchIrradiance>;
 @group(1) @binding(5) var<storage, read_write> patch_statistics: array<PatchStatistics>;
 @group(1) @binding(6) var<storage, read> patch_cell: array<u32>;
-@group(1) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(1) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(1) @binding(9) var<uniform> gi: GiUniforms;
 @group(1) @binding(10) var<storage, read> gi_lights: array<LightRecord>;
 @group(1) @binding(11) var<storage, read> light_samples: array<LightSample>;

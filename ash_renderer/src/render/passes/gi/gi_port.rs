@@ -20,6 +20,7 @@ use crate::render::passes::gi::table::{
     COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES, COUNTER_EST_BOUNCE_HITS,
     COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES,
     COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED, COUNTER_SEED_ACCEPT,
+    COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED, COUNTER_STAT_VARIANCE_Q10,
     COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES, GI_COUNTER_WORDS,
     GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, PATCH_GEOMETRY_SIZE,
     PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE, RING_ACTIVE, RING_CONFIGS, RING_CONFIG_WORDS,
@@ -114,6 +115,9 @@ pub struct GiSetParams {
     /// 是否真正申请 bounce patch（与 `multi_bounce` 读多跳解耦）。
     #[serde(default)]
     bounce_alloc: Option<bool>,
+    /// 强制每帧更新（性能测试开关）。
+    #[serde(default)]
+    force_update: Option<bool>,
     /// 体素格子线框视图开关。
     #[serde(default)]
     voxel_wire: Option<bool>,
@@ -160,6 +164,7 @@ fn settings_json(s: &GiSettings) -> Value {
         "quality": s.quality.name(),
         "patch_seeding": s.patch_seeding,
         "bounce_alloc": s.bounce_alloc,
+        "force_update": s.force_update,
         "temporal_filter": s.temporal_filter,
         "temporal_smoothing": s.temporal_smoothing,
         "voxel_wire": s.voxel_wire,
@@ -363,6 +368,9 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
     if let Some(bounce_alloc) = p.bounce_alloc {
         settings.bounce_alloc = bounce_alloc;
     }
+    if let Some(force_update) = p.force_update {
+        settings.force_update = force_update;
+    }
     if let Some(voxel_wire) = p.voxel_wire {
         settings.voxel_wire = voxel_wire;
     }
@@ -419,11 +427,12 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
     let ring_count = ring[RING_CONFIGS + flip * 4 + 1];
     let active = ring[RING_ACTIVE];
     let watermark = ring[RING_WATERMARK];
-    let gi_ms = world
+    let gi_timings = world
         .get_resource_mut::<GpuTimer>()
-        .map_or(Ok(None), |mut timer| timer.fetch_gi(slot))
+        .map_or(Ok(None), |mut timer| timer.fetch_gi_breakdown(slot))
         .map_err(internal_err("GPU 表面缓存段计时取回失败"))?
-        .unwrap_or(0.0);
+        .unwrap_or_default();
+    let gi_ms = gi_timings.total_ms;
     // 光源侧清单读数：GET 本帧条数与有效条数（估计关的帧两者都是 0）
     let (light_count, light_sample_total, light_sample_valid) = {
         let mut gi_gpu = res_mut::<GiGpu>(world)?;
@@ -448,55 +457,45 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         }
         (light_count, sample_total, valid)
     };
-    // 预算与收敛读数：有效样本档/稀释步长从 UBO 读，收敛占比与平均方差抽 64 条 patch
-    let (samples_effective, stride, budget_active, converged_ratio, variance_mean, patch_gate) = {
+    // 预算与收敛读数：有效样本档/稀释步长从 UBO 读，收敛占比与平均方差取 GPU 全池原子统计。
+    let (
+        samples_effective,
+        stride,
+        budget_active,
+        active_checked,
+        converged_patches,
+        converged_ratio,
+        variance_mean,
+        patch_gate,
+    ) = {
         let mut gi_gpu = res_mut::<GiGpu>(world)?;
         let tables = gi_gpu.tables_mut();
         let ubo = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let samples_effective = u32_at(&ubo, 256)?;
         let stride = u32_at(&ubo, 296)?;
         let budget_active = u32_at(&ubo, 300)?;
-        // 11.8.7 第 2 项：本帧 estimation 是否只重估脏盒邻域（x）+ 脏盒条数（z）。
         let gate_on = u32_at(&ubo, 304)? != 0;
         let dirty_boxes = u32_at(&ubo, 312)?;
-        let update_max = u32_at(&ubo, 252)?;
-        let mut converged = 0u32;
-        let mut variance_sum = 0.0f64;
-        let mut checked = 0u32;
-        for i in 0..64u32 {
-            let mut statistics = [0u8; PATCH_STATISTICS_SIZE as usize];
-            tables
-                .patch_statistics()
-                .read(u64::from(i) * PATCH_STATISTICS_SIZE, &mut statistics)
-                .map_err(internal_err("patch 统计读失败"))?;
-            let update_count = u32_at(&statistics, 40)?;
-            if update_count == 0 {
-                continue;
-            }
-            checked += 1;
-            if update_count >= update_max {
-                converged += 1;
-            }
-            // 方差取 rgb 三通道均值
-            let v =
-                (f32_at(&statistics, 16)? + f32_at(&statistics, 20)? + f32_at(&statistics, 24)?)
-                    / 3.0;
-            variance_sum += f64::from(v);
-        }
-        let converged_ratio = if checked == 0 {
+        let active_checked = counters[COUNTER_STAT_ACTIVE];
+        let converged_patches = counters[COUNTER_STAT_CONVERGED];
+        let estimated_patches = counters[COUNTER_STAT_ESTIMATED];
+        let variance_q10 = counters[COUNTER_STAT_VARIANCE_Q10];
+        let converged_ratio = if active_checked == 0 {
             0.0
         } else {
-            f64::from(converged) / f64::from(checked)
+            f64::from(converged_patches) / f64::from(active_checked)
         };
-        let variance_mean = if checked == 0 {
+        let variance_mean = if estimated_patches == 0 {
             0.0
         } else {
-            variance_sum / f64::from(checked)
+            f64::from(variance_q10) / (1024.0 * f64::from(estimated_patches))
         };
         (
             samples_effective,
             stride,
             budget_active,
+            active_checked,
+            converged_patches,
             converged_ratio,
             variance_mean,
             (gate_on, dirty_boxes),
@@ -538,6 +537,8 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "samples_effective": samples_effective,
             "stride": stride,
             "budget_active": budget_active,
+            "active_checked": active_checked,
+            "converged_patches": converged_patches,
             "converged_ratio": converged_ratio,
             "variance_mean": variance_mean,
             "patches": counters[COUNTER_EST_PATCHES],
@@ -568,6 +569,7 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         // 档位与两个解耦开关的当前值（readback 用）
         "quality": settings.quality.name(),
         "bounce_alloc": settings.bounce_alloc,
+        "force_update": settings.force_update,
         "patches": active,
         "cells": config.cell_count(),
         "cell_occupancy": f64::from(active) / cell_count as f64,
@@ -578,6 +580,14 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "total_bytes": memory.total(),
         },
         "gi_ms": gi_ms,
+        "timings_ms": {
+            "total": gi_timings.total_ms,
+            "world_prep": gi_timings.world_prep_ms,
+            "estimate": gi_timings.estimate_ms,
+            "world_filter": gi_timings.world_filter_ms,
+            "screen": gi_timings.screen_ms,
+            "tlas": gi_timings.tlas_ms,
+        },
         // 静态收敛门控只读镜像（11.8）：有没有真的在跳、跳了多少帧、是哪一路信号没成立。
         // 判定线⑧的对账口——`enabled=false`（GI 总开关关）与 `frozen=true`（本段门控跳过）
         // 是两件事，不能混为一谈。

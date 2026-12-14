@@ -53,6 +53,7 @@ use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
+use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 use crate::render::Context;
 
 pub use self::estimation::{
@@ -224,7 +225,7 @@ impl GiEnvKey {
 /// 9 `emissive_intensity` / 10 `light_samples` / 11 `spatial_filter` /
 /// 12 `spatial_radius` / 13 `temporal_filter` / 14 `temporal_smoothing` /
 /// 15 `lookup_samples` / 16 `denoise_passes` / 17 `upsample_bilinear` / 18 `scgi` /
-/// 19 `patch_seeding` / 20 `defrag_waves`。
+/// 19 `patch_seeding` / 20 `defrag_waves` / 21 `force_update`。
 ///
 /// **不纳入**（各有自己的处理路径，登记进来反而会误判）：
 /// `enabled`（走 `was_enabled` 的关/开分支）、`view` / `form` / `voxel_wire*`
@@ -237,7 +238,7 @@ pub struct GiSettingsKey {
 }
 
 /// [`GiSettingsKey`] 登记的字段数（改字段集必须同步改这个数，`new` 里有 debug 断言）。
-pub const SETTINGS_KEY_SLOTS: usize = 21;
+pub const SETTINGS_KEY_SLOTS: usize = 22;
 
 impl GiSettingsKey {
     #[must_use]
@@ -269,6 +270,7 @@ impl GiSettingsKey {
         put(u32::from(settings.scgi));
         put(u32::from(settings.patch_seeding));
         put(settings.defrag_waves);
+        put(u32::from(settings.force_update));
         debug_assert_eq!(next, SETTINGS_KEY_SLOTS, "设置指纹字段数与登记不符");
         Self { bits }
     }
@@ -286,8 +288,10 @@ pub struct GiStaticSignals {
     /// 本帧有待烘焙的环境光照（天空/太阳/海拔变化 ⇒ `IblBakePlan` 非空）。
     /// 环境光照正在变，间接光本帧就会变，必须解冻。
     pub env_bake: bool,
-    /// 本帧 GI 设置指纹（第五路信号，11.8.5）。
+    /// 本帧 GI 设置指纹。
     pub settings_key: GiSettingsKey,
+    /// 强制每帧更新：开 = 按"永远脏"处理，跳过冻结与只相机动档，固定走 [`GiGateTier::Full`]。
+    pub force_update: bool,
 }
 
 /// 门控的三档（11.8.6）：按脏源粒度决定本帧录哪一段。
@@ -400,9 +404,11 @@ pub fn step_gi_gate(
     // 设置指纹：面板直改 `&mut GiSettings`（不 `gi_set`）也覆盖——比对指纹本身而不是
     // 在写方法里加计数器，否则工具面板那条路径会漏掉（11.8.5 §3）。
     let settings_static = state.prev_settings == Some(signals.settings_key);
+    let camera_static = camera_static && !signals.force_update;
     // world 侧四路：任一失效都意味着 world-side 缓存（辐照度/自发光/光照）不再可信。
-    // 相机**不在**这四路里——这是 11.8.6 的全部要害。
-    let world_static = env_static && light_static && scene_clean && settings_static;
+    // 强制更新开启时按永远脏处理，确保不冻结、不锁存 world_settled。
+    let world_static =
+        env_static && light_static && scene_clean && settings_static && !signals.force_update;
     if camera_static && world_static {
         state.static_frames = state.static_frames.saturating_add(1);
     } else {
@@ -708,9 +714,12 @@ pub struct GiSettings {
     pub quality: GiQuality,
     /// 新 patch 是否用上一帧 1/4 屏幕辐照度做种子（关 = 只吃 IBL 基线）。
     pub patch_seeding: bool,
-    /// 是否真正申请 bounce patch（关 = 命中点只读已有 patch，Unity Medium 档语义）。
+    /// 是否真正申请 bounce patch（关 = 命中点只读已有 patch）。
     /// 与 `multi_bounce`（读多跳）正交：读多跳可以开、申请可以关。
     pub bounce_alloc: bool,
+    /// 强制每帧更新（性能测试开关）：开 = 门控跳过冻结与只相机动档，每帧跑全量 world-side + 屏幕链。
+    /// 默认关；进 [`GiSettingsKey`] 指纹，切到开立即解冻重跑。
+    pub force_update: bool,
     /// Volume/池规格（只在关态改；改后重建表）。
     pub config: SurfaceCacheConfig,
     /// 体素格子线框视图开关：开 = 在 LDR 上叠画 SCGI 体素网格线段（与 `view` 覆盖图/方片正交，
@@ -753,6 +762,7 @@ impl Default for GiSettings {
             quality: GiQuality::Medium,
             patch_seeding: true,
             bounce_alloc: false,
+            force_update: false,
             config: SurfaceCacheConfig::default(),
             voxel_wire: false,
             voxel_wire_finest_only: false,
@@ -1361,7 +1371,7 @@ impl GiFrameDraw {
     /// 更要紧的是 `eviction` 带推进中的 `frame_index` 跑会把 `heartbeat_age` 推过
     /// `EVICT_AGE`，而本档不跑 `estimation`/`bounce_alloc` 就没人刷心跳——那会把整场
     /// patch 批量回收掉（审计 Trap C）。
-    pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
+    pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, mark: &FrameMark<'_>) {
         if self.world_side {
             self.record_meta_passes(device, cb);
         }
@@ -1372,7 +1382,7 @@ impl GiFrameDraw {
             // 只相机动：alloc 写完 cell↔patch 后，屏幕链直接接手。
             unsafe { Handoff::ComputeReadWrite.barrier().record(device, cb) };
         }
-        self.record_estimation_chain(device, cb);
+        self.record_estimation_chain(device, cb, mark);
         // 缓存表 compute 写 → ⑧ 段片元读（视图）与合成片元查表
         unsafe { Handoff::ComputeFragmentRead.barrier().record(device, cb) };
     }
@@ -1409,8 +1419,13 @@ impl GiFrameDraw {
         }
     }
 
-    /// 自发光表重建 → 清单 → estimation → bounce → 滤波 → 屏幕链。
-    fn record_estimation_chain(&self, device: &Device, cb: vk::CommandBuffer) {
+    /// 自发光表重建 → 清单 → estimation → bounce → 滤波 → 屏幕链（附子段 timestamp 打点）。
+    fn record_estimation_chain(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        mark: &FrameMark<'_>,
+    ) {
         // 自发光表重建 → 清单 → estimation（后两者都读前者的产出）
         if let Some(emissive_build) = &self.emissive_build {
             emissive_build.record(device, cb);
@@ -1418,6 +1433,7 @@ impl GiFrameDraw {
         if let Some(light_sampling) = &self.light_sampling {
             light_sampling.record(device, cb);
         }
+        mark.mark(TimestampPoint::GiWorldPrep);
         // 播种之后、段末屏障之前——estimation 读本帧刚刷新/分配的 patch 几何
         if let Some(estimation) = &self.estimation {
             estimation.record(device, cb);
@@ -1426,6 +1442,7 @@ impl GiFrameDraw {
         if let Some(bounce_alloc) = &self.bounce_alloc {
             bounce_alloc.record(device, cb);
         }
+        mark.mark(TimestampPoint::GiEstimate);
         // 空间滤波读本帧 estimation 的输出，写独立的 filtered 表（不原地改）
         if let Some(spatial_filter) = &self.spatial_filter {
             spatial_filter.record(device, cb);
@@ -1434,6 +1451,7 @@ impl GiFrameDraw {
         if let Some(temporal_filter) = &self.temporal_filter {
             temporal_filter.record(device, cb);
         }
+        mark.mark(TimestampPoint::GiWorldFilter);
         // 1/4 屏幕查表读 B，写两张 1/4 目标（P0 组）
         if let Some(screen_gather) = &self.screen_gather {
             screen_gather.record(device, cb);
@@ -1465,6 +1483,7 @@ mod gate_tests {
             ),
             env_bake: false,
             settings_key: GiSettingsKey::new(&still_settings()),
+            force_update: false,
         }
     }
 
@@ -2050,7 +2069,7 @@ mod gate_tests {
         tiny.emissive_intensity = f32::from_bits(base.emissive_intensity.to_bits() + 1);
         assert_ne!(GiSettingsKey::new(&base), GiSettingsKey::new(&tiny));
         // 每个登记字段单独改都必须被识别（漏登记 = 重新引入缺口）。
-        let cases: [(&str, GiSettings); 21] = [
+        let cases: [(&str, GiSettings); 22] = [
             (
                 "estimation",
                 GiSettings {
@@ -2198,6 +2217,13 @@ mod gate_tests {
                     ..base
                 },
             ),
+            (
+                "force_update",
+                GiSettings {
+                    force_update: !base.force_update,
+                    ..base
+                },
+            ),
         ];
         for (label, changed) in cases {
             assert_ne!(
@@ -2280,5 +2306,52 @@ mod gate_tests {
         );
         assert!(snap.settings_static);
         assert_eq!(snap.static_frames, 1);
+    }
+
+    #[test]
+    fn force_update_always_full() {
+        let mut state = GiGateState::default();
+        let mut forced_settings = still_settings();
+        forced_settings.force_update = true;
+        let forced = GiStaticSignals {
+            force_update: true,
+            settings_key: GiSettingsKey::new(&forced_settings),
+            ..still_signals()
+        };
+        for i in 0..(STATIC_FRAMES_TO_FREEZE * 3) {
+            let snap = step_gi_gate(
+                &mut state,
+                GiGateConfig::default(),
+                forced,
+                true,
+                true,
+                false,
+                i,
+            );
+            assert_eq!(snap.tier, GiGateTier::Full);
+            assert!(!snap.frozen);
+            assert!(!snap.world_settled);
+            assert_eq!(snap.static_frames, 0);
+            assert_eq!(snap.skipped_total, 0);
+        }
+        // 关闭强制更新后，从 0 重新数满阈值恢复冻结。
+        let normal = still_signals();
+        let mut froze = false;
+        for i in 0..(STATIC_FRAMES_TO_FREEZE * 3) {
+            let snap = step_gi_gate(
+                &mut state,
+                GiGateConfig::default(),
+                normal,
+                true,
+                true,
+                false,
+                1000 + i,
+            );
+            if snap.frozen {
+                froze = true;
+                break;
+            }
+        }
+        assert!(froze, "关闭 force_update 后应在 3×32 帧内恢复冻结");
     }
 }

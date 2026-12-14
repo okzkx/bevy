@@ -133,7 +133,7 @@ pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096;
 /// 一条 bounce 分配请求的字节数：cell / 命中点位置 / 命中点法线。
 pub const GI_BOUNCE_REQUEST_SIZE: u64 = 48;
 
-pub const GI_COUNTER_WORDS: usize = 16;
+pub const GI_COUNTER_WORDS: usize = 24;
 pub const GI_COUNTERS_SIZE: u64 = GI_COUNTER_WORDS as u64 * 4;
 
 /// 固定容量的 ring、每帧槽参数/计数/光源/自发光/请求表；滤波表已归 patch 分类。
@@ -179,8 +179,15 @@ pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
 /// 多跳自查询落空（该 cell 无 patch）的次数——桶错位率的读数代理。
 pub const COUNTER_EST_BOUNCE_MISSES: usize = 15;
 /// 本帧新 patch 里"用上一帧屏幕辐照度播种成功"的条数（接受率 = 它 / [`COUNTER_ALLOC`]）。
-/// 16 个槽里只有 7 号还空着（12/13 已被 patch 数与样本数占用）。
 pub const COUNTER_SEED_ACCEPT: usize = 7;
+/// 全池有效存活 patch 数（由 `eviction.wgsl` workgroup 聚合统计）。
+pub const COUNTER_STAT_ACTIVE: usize = 16;
+/// 全池有效存活且 `update_count >= update_max` 的已收敛 patch 数。
+pub const COUNTER_STAT_CONVERGED: usize = 17;
+/// 全池有效存活且 `update_count > 0` 的已估计 patch 数（平均方差分母）。
+pub const COUNTER_STAT_ESTIMATED: usize = 18;
+/// 全池已估计 patch 三通道平均方差量化和（×1024，Q10 定点）。
+pub const COUNTER_STAT_VARIANCE_Q10: usize = 19;
 
 /// 每帧 GI UBO 的宿主侧数据（`draw_frame` 组装，[`pack_surface_cache_uniforms`] 打包）。
 pub struct SurfaceCacheUniformsData {
@@ -856,19 +863,32 @@ impl SurfaceCacheTable {
             .write(0, &[0u8; GI_COUNTERS_SIZE as usize])
     }
 
-    /// 清计数缓冲，但保留 `counters[14]`（自发光三角形总数，11.8.7）。
+    /// 清计数缓冲，按需保留自发光总数（14）与全池活跃收敛统计（16..20）。
     ///
-    /// 增量帧不重扫整表，`emissive_build` 不会重新累加这个数；必须让它沿用同槽上一次
-    /// 全量帧留下的总数，否则 `estimation.wgsl` 读到 0，自发光采样整段消失（灯还亮着，
-    /// 但不再照亮任何物体——这种"少了一条光"的画面很难一眼看出是计数被清）。
-    pub fn clear_counters_keep_emissive(&mut self, frame: usize) -> Result<()> {
+    /// - 增量帧不重扫整表，`emissive_build` 不会重写 `counters[14]`，保留它避免自发光采样清零；
+    /// - 只相机动帧不跑 `eviction`，保留 `counters[16..20]` 让诊断继续反映世界缓存真实收敛度。
+    pub fn clear_counters_preserve(
+        &mut self,
+        frame: usize,
+        keep_emissive: bool,
+        keep_stats: bool,
+    ) -> Result<()> {
+        if !keep_emissive && !keep_stats {
+            return self.clear_counters(frame);
+        }
         let mut current = [0u8; GI_COUNTERS_SIZE as usize];
         let buffer = self.counters.slot_mut(frame);
         buffer.read(0, &mut current)?;
         let mut zeros = [0u8; GI_COUNTERS_SIZE as usize];
-        zeros[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4].copy_from_slice(
-            &current[GI_EMISSIVE_COUNTER_WORD * 4..GI_EMISSIVE_COUNTER_WORD * 4 + 4],
-        );
+        if keep_emissive {
+            let off = GI_EMISSIVE_COUNTER_WORD * 4;
+            zeros[off..off + 4].copy_from_slice(&current[off..off + 4]);
+        }
+        if keep_stats {
+            let start = COUNTER_STAT_ACTIVE * 4;
+            let end = (COUNTER_STAT_VARIANCE_Q10 + 1) * 4;
+            zeros[start..end].copy_from_slice(&current[start..end]);
+        }
         self.counters.slot_mut(frame).write(0, &zeros)
     }
 
@@ -1025,10 +1045,9 @@ mod tests {
         };
         assert_eq!(memory.cell_bytes, 16_777_216);
         assert_eq!(memory.patch_bytes, 22_282_240);
-        // 11.8.7：GI UBO 304→320B，两槽共 +32B（`patch_dirty` 表不进 misc 口径，
-        // 与未计入的 `emissive_spans` 同属诊断读数的已知低估）。
-        assert_eq!(memory.misc_bytes, 4_653_872);
-        assert_eq!(memory.total(), 43_713_328);
+        // 计数缓冲 24 字（两槽共 +64B），UBO 320B。
+        assert_eq!(memory.misc_bytes, 4_653_936);
+        assert_eq!(memory.total(), 43_713_392);
     }
 
     /// UBO 打包偏移与字段值逐项对账（跨端布局的宿主侧锚点）。

@@ -37,7 +37,7 @@ enable wgpu_binding_array;
 // #import instance
 // #import raytracing
 
-@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(17) var<storage, read_write> patch_dirty: array<vec4f>;
 @group(0) @binding(12) var<storage, read_write> emissive_triangles: array<EmissiveTriangle>;

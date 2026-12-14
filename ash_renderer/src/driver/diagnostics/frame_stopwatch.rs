@@ -6,7 +6,7 @@ use std::time::Instant;
 use bevy::ecs::error::BevyError;
 
 use crate::common::error_syntax::ResultTierExt;
-use crate::render::{FrameSample, GpuTimer, PerfLedger};
+use crate::render::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger};
 
 /// 帧秒表（`frame_body` 的局部）：CPU 六段计时 + GPU 九段读数，帧末一次入账。
 ///
@@ -31,8 +31,8 @@ pub(in crate::driver) struct FrameStopwatch {
     gpu_sections: [f32; 11],
     /// 光线求交两段毫秒（T1→T9 TLAS、T9→T10 调试图；光线求交关/未录恒 0）。
     gpu_rt_sections: [f32; 2],
-    /// 表面缓存段毫秒（G-buffer→SurfaceCache；GI 关/未录恒 0）。
-    gpu_gi_ms: f32,
+    /// 表面缓存总计与五段子计时（毫秒；GI 关/冻结恒 0）。
+    gpu_gi: GiGpuTimings,
 }
 
 impl FrameStopwatch {
@@ -53,7 +53,7 @@ impl FrameStopwatch {
             present_ms: 0.0,
             gpu_sections: [0.0; 11],
             gpu_rt_sections: [0.0; 2],
-            gpu_gi_ms: 0.0,
+            gpu_gi: GiGpuTimings::default(),
         }
     }
 
@@ -72,10 +72,10 @@ impl FrameStopwatch {
             .fetch_ray_tracing(slot)
             .or_fatal("GPU 光线求交段计时取回失败，渲染链无法继续")?
             .unwrap_or([0.0; 2]);
-        self.gpu_gi_ms = timer
-            .fetch_gi(slot)
+        self.gpu_gi = timer
+            .fetch_gi_breakdown(slot)
             .or_fatal("GPU 表面缓存段计时取回失败，渲染链无法继续")?
-            .unwrap_or(0.0);
+            .unwrap_or_default();
         Ok(())
     }
 
@@ -158,7 +158,12 @@ impl FrameStopwatch {
             gpu_ibl_capture_ms: self.gpu_sections[8],
             gpu_ray_tracing_tlas_ms: self.gpu_rt_sections[0],
             gpu_ray_tracing_rays_ms: self.gpu_rt_sections[1],
-            gpu_gi_ms: self.gpu_gi_ms,
+            gpu_gi_ms: self.gpu_gi.total_ms,
+            gpu_gi_world_prep_ms: self.gpu_gi.world_prep_ms,
+            gpu_gi_estimate_ms: self.gpu_gi.estimate_ms,
+            gpu_gi_world_filter_ms: self.gpu_gi.world_filter_ms,
+            gpu_gi_screen_ms: self.gpu_gi.screen_ms,
+            gpu_gi_tlas_ms: self.gpu_gi.tlas_ms,
             gpu_ssao_ms: self.gpu_sections[9],
             gpu_ssr_ms: self.gpu_sections[10],
             gpu_total_ms: self.gpu_sections[7], // [6] = 尾段，不入账

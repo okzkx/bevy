@@ -156,17 +156,17 @@ impl DirectLightPage<'_> {
         ui.separator();
         ui.label("预设（只读常量/关键帧，点一下走同一写回）");
         ui.horizontal_wrapped(|ui| {
+            let (outdoor_elev, outdoor_az, outdoor_lx) = OUTDOOR_SUN;
             if ui
                 .button(format!(
-                    "户外大场景 {:.0}°/{:.0}°/{:.0} lx",
-                    OUTDOOR_SUN.0, OUTDOOR_SUN.1, OUTDOOR_SUN.2
+                    "户外大场景 仰角{outdoor_elev:.0}°/方位{outdoor_az:.0}°/{outdoor_lx:.0} lx"
                 ))
                 .on_hover_text("`OUTDOOR_SUN`：广场实测口径，见 camera.rs")
                 .clicked()
             {
-                azimuth_deg = OUTDOOR_SUN.0.rem_euclid(360.0);
-                elevation_deg = clamp_elevation(OUTDOOR_SUN.1.to_radians()).to_degrees();
-                illuminance = OUTDOOR_SUN.2;
+                azimuth_deg = outdoor_az.rem_euclid(360.0);
+                elevation_deg = clamp_elevation(outdoor_elev.to_radians()).to_degrees();
+                illuminance = outdoor_lx;
                 dirty = true;
             }
             if ui

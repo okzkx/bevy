@@ -24,7 +24,7 @@
 @group(0) @binding(2) var<storage, read> patch_geometry: array<PatchGeometry>;
 @group(0) @binding(6) var<storage, read_write> patch_cell: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
-@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 
 // 槽身份自校验：patch 记录的位置/法线必须仍然对得上它注册的 (级联, 存储槽, 方向桶)。

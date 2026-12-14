@@ -36,7 +36,7 @@
 @group(3) @binding(5) var<storage, read_write> patch_statistics: array<PatchStatistics>;
 @group(3) @binding(6) var<storage, read_write> patch_cell: array<u32>;
 @group(3) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
-@group(3) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(3) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(3) @binding(9) var<uniform> gi: GiUniforms;
 @group(3) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
 // 10.8.1 种子来源：上一帧 1/4 屏幕辐照度（只读，`read` 访问与 denoise.wgsl 同款）。

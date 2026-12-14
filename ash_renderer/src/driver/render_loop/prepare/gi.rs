@@ -315,15 +315,9 @@ pub(crate) fn prepare_gi(
     tables
         .write_uniforms(slot, &data)
         .or_fatal("GI UBO 写入失败，渲染链无法继续")?;
-    if emissive_changed.is_empty() {
-        tables
-            .clear_counters(slot)
-            .or_fatal("GI 计数缓冲清零失败，渲染链无法继续")?;
-    } else {
-        tables
-            .clear_counters_keep_emissive(slot)
-            .or_fatal("GI 计数缓冲清零失败，渲染链无法继续")?;
-    }
+    tables
+        .clear_counters_preserve(slot, !world_side || !emissive_changed.is_empty(), !world_side)
+        .or_fatal("GI 计数缓冲清零失败，渲染链无法继续")?;
 
     local.prev_view_proj = view.view_proj;
     local.prev_offsets = offsets;
