@@ -46,9 +46,9 @@ struct PushTemporalFilter {
 }
 var<immediate> push: PushTemporalFilter;
 
-// 上一帧权重的下限/上限（Unity 同值）。
-const TEMPORAL_WEIGHT_MIN: f32 = 0.9;
-const TEMPORAL_WEIGHT_MAX: f32 = 0.95;
+// 可选轻度后平滑权重上下限（默认关闭本 pass，由 estimation 单层亮度方差引导主导收敛）。
+const TEMPORAL_WEIGHT_MIN: f32 = 0.0;
+const TEMPORAL_WEIGHT_MAX: f32 = 0.50;
 
 fn load_source(slot: u32) -> PatchIrradiance {
     if (push.read_raw != 0u) {

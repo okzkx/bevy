@@ -4,16 +4,14 @@ use super::settings::GiSettings;
 
 /// 淘汰年龄门限（帧）：心跳超过它就回收（60 fps 下 4 秒）。
 pub const EVICT_AGE: u32 = 240;
-/// 时域更新目标次数：`update_count` 累加到它就封顶。
-pub const UPDATE_MAX: u32 = 32;
+/// 时域更新目标次数：`update_count` 累加到它就封顶（15～30 帧收敛窗口）。
+pub const UPDATE_MAX: u32 = 24;
 /// 进入冻结前需要连续满足全静止信号的帧数。
-pub const STATIC_FRAMES_TO_FREEZE: u32 = 32;
+pub const STATIC_FRAMES_TO_FREEZE: u32 = 24;
+/// 进入冻结前要求的真实活跃 patch 收敛比例下限。
+pub const FREEZE_CONVERGED_THRESHOLD: f32 = 0.95;
 /// 冻结后强制全量刷新的默认间隔（帧）：0 = 收敛后完全不跑。
 pub const FROZEN_REFRESH_DEFAULT: u32 = 0;
-/// 相机停稳多久才开始 world-side 补估。
-pub const CATCH_UP_FRAMES: u32 = 8;
-
-const _: () = assert!(CATCH_UP_FRAMES < STATIC_FRAMES_TO_FREEZE);
 
 /// 静态收敛门控的运行期配置（环境变量控制，只作验证与回退开关）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +118,7 @@ pub struct GiSettingsKey {
 }
 
 /// [`GiSettingsKey`] 登记的字段数。
-pub const SETTINGS_KEY_SLOTS: usize = 23;
+pub const SETTINGS_KEY_SLOTS: usize = 24;
 
 impl GiSettingsKey {
     #[must_use]
@@ -154,12 +152,13 @@ impl GiSettingsKey {
         put(settings.defrag_waves);
         put(u32::from(settings.force_update));
         put(u32::from(settings.mask_alpha_test));
+        put(settings.rotation_stride);
         debug_assert_eq!(next, SETTINGS_KEY_SLOTS, "设置指纹字段数与登记不符");
         Self { bits }
     }
 }
 
-/// 门控 CPU 信号汇总输入。
+/// 门控 CPU + 异步收敛信号汇总输入。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GiStaticSignals {
     pub scene_clean: bool,
@@ -169,17 +168,20 @@ pub struct GiStaticSignals {
     pub settings_key: GiSettingsKey,
     /// 强制每帧更新：开 = 按"永远脏"处理，固定走 [`GiGateTier::Full`]。
     pub force_update: bool,
+    /// 上一完成帧的活跃 patch 数（0 表示空场或刚启用）。
+    pub active_patches: u32,
+    /// 上一完成帧的真实活跃收敛比例（`converged / active`，`[0.0, 1.0]`）。
+    pub converged_ratio: f32,
 }
 
-/// 门控档位：按脏源决定本帧录哪一段。
+/// 门控档位：废弃脆性 `ScreenOnly` 冻估计模式，动态过程恒走 `Full`（优先级主动相位轮转），
+/// 全静态且真实收敛达标后安全切入 `Frozen`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GiGateTier {
-    /// 全量：world-side 与屏幕链都录。
+    /// 主动轮转全链：新槽与剧变槽当帧必估，稳态槽按 `1/N` 平稳轮转。
     #[default]
     Full,
-    /// 只相机动：复用 world-side，仅录 `alloc` + 屏幕链。
-    ScreenOnly,
-    /// 全静：整链跳过，合成端读最后有效帧槽的持久辐照度图。
+    /// 全静态真收敛安全冻结：整链跳过，合成端读最后有效帧槽的持久辐照度图。
     Frozen,
 }
 
@@ -243,7 +245,9 @@ pub fn step_gi_gate(
     } else {
         state.static_frames = 0;
     }
-    let converged = state.static_frames >= STATIC_FRAMES_TO_FREEZE;
+    let world_converged = signals.active_patches == 0
+        || signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD;
+    let converged = state.static_frames >= STATIC_FRAMES_TO_FREEZE && world_converged;
     if world_static {
         if converged {
             state.world_settled = true;
@@ -252,14 +256,9 @@ pub fn step_gi_gate(
         state.world_settled = false;
     }
     let refresh_due = refresh_interval != 0 && state.frames_since_full >= refresh_interval;
-    let world_reuse_ok =
-        config.enabled && state.world_settled && history_ready && !debug_view && !refresh_due;
-    let catch_up_due = state.static_frames >= CATCH_UP_FRAMES;
-    let tier = if !world_reuse_ok {
-        GiGateTier::Full
-    } else if !camera_static || !catch_up_due {
-        GiGateTier::ScreenOnly
-    } else if converged {
+    let can_freeze =
+        config.enabled && converged && history_ready && !debug_view && !refresh_due;
+    let tier = if can_freeze {
         GiGateTier::Frozen
     } else {
         GiGateTier::Full

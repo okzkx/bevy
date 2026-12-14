@@ -66,6 +66,11 @@ const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 const BOUNCE_MAX_ALLOC_CASCADE: u32 = 2u;
+// 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
+// 稳态收敛槽按 1/stride 跨帧均匀轮转。
+const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
+const GI_DRIFT_BOOST_FRAMES: u32 = 8u;
+const GI_CALM_HYSTERESIS: f32 = 0.975;
 
 var<workgroup> wg_rays: atomic<u32>;
 var<workgroup> wg_hits: atomic<u32>;
@@ -338,25 +343,50 @@ fn emissive_area_sample(
     return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
-// 方差引导的时域混合：冷启动精确累积平均，稳态按短期漂移在长/短滞后之间平滑插值。
+fn gi_luma(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+struct TemporalBlendResult {
+    blended: GiRgbl1,
+    drift_weight: f32,
+};
+
+// 单层亮度标量方差引导混合：
+// - 样本累积期（old < update_max）采用精确均值；
+// - 稳态期以“旧方差 z-score + 短期均值相对变化”双判据识别真实光照剧变，避免单步阶跃
+//   反过来撑大方差掩盖漂移；静稳态锁定 0.94 防噪，剧变态即时下探至 fast_hysteresis；
+// - RGB 三通道共享同一标量权重，彻底消除逐通道步调错位造成的偏色。
 fn filter_temporally_variance_guided(
     short_hysteresis: f32,
     new_sample_count: u32,
     old_sample_count: u32,
-    short_variance: vec3f,
+    old_variance: vec3f,
     short_mean: vec3f,
     new_estimate: GiRgbl1,
     old_estimate: GiRgbl1,
     update_max: u32,
-) -> GiRgbl1 {
-    let std_dev = sqrt(max(short_variance, vec3f(0.0)));
-    let drift = abs(short_mean - old_estimate.l0) / max(std_dev, vec3f(1e-9));
-    let drift_weight = smoothstep(vec3f(0.0), vec3f(1.0), drift * 0.25);
-    var update_weight = mix(vec3f(0.995), vec3f(short_hysteresis), drift_weight);
-    if (old_sample_count != update_max) {
-        update_weight = vec3f(f32(old_sample_count) / f32(old_sample_count + new_sample_count));
+) -> TemporalBlendResult {
+    let luma_old = gi_luma(old_estimate.l0);
+    let luma_short = gi_luma(short_mean);
+    let luma_var = max(gi_luma(max(old_variance, vec3f(0.0))), 0.0);
+    let old_std_dev = sqrt(luma_var);
+    let scale = max(old_std_dev, max(luma_old * 0.08, 1e-4));
+    let z_drift = abs(luma_short - luma_old) / scale;
+    let rel_change = abs(luma_short - luma_old) / max(max(luma_old, luma_short), 1e-3);
+    let drift_weight = max(
+        smoothstep(1.8, 3.8, z_drift),
+        smoothstep(0.35, 0.70, rel_change),
+    );
+    let fast_hysteresis = clamp(short_hysteresis - 0.30, 0.30, 0.60);
+    var update_weight = mix(GI_CALM_HYSTERESIS, fast_hysteresis, drift_weight);
+    if (old_sample_count < update_max) {
+        update_weight = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
     }
-    return gi_rgbl1_lerp(new_estimate, old_estimate, update_weight);
+    return TemporalBlendResult(
+        gi_rgbl1_lerp(new_estimate, old_estimate, vec3f(update_weight)),
+        drift_weight,
+    );
 }
 
 fn is_near_dirty_box(p: vec3f) -> bool {
@@ -390,12 +420,9 @@ fn estimate_patch(gid_x: u32) {
     } else {
         patch_irradiance0[patch_idx] = patch_irradiance1[patch_idx];
     }
-    let stride = max(gi.estimation_l.z, 1u);
-    if (stride > 1u) {
-        if (low_bias_hash_32(cell) % stride != gi.frame.x % stride) {
-            return;
-        }
-    }
+    let stats = patch_statistics[patch_idx];
+    let rank = stats.state & 0xFFu;
+    var old_count = stats.update_count;
     let geometry = patch_geometry[patch_idx];
     let position = geometry.position.xyz;
     let normal_raw = geometry.normal.xyz;
@@ -404,13 +431,18 @@ fn estimate_patch(gid_x: u32) {
         return;
     }
     let normal = normal_raw / len_normal;
-    let stats = patch_statistics[patch_idx];
-    let rank = stats.state & 0xFFu;
-    var old_count = stats.update_count;
     if (gi.scene_gate.x != 0u && rank == 0u) {
         if (is_near_dirty_box(position)) {
             old_count = 0u;
         } else if (old_count >= gi.scene_gate.y) {
+            return;
+        }
+    }
+    // 优先级主动相位轮转：新分配与高漂移助推槽每帧必估；稳态收敛槽按 1/stride 均匀跨帧轮转。
+    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || stats.request > 0u;
+    let stride = max(gi.estimation_l.z, 1u);
+    if (!is_priority && stride > 1u) {
+        if (low_bias_hash_32(cell) % stride != gi.frame.x % stride) {
             return;
         }
     }
@@ -526,6 +558,7 @@ fn estimate_patch(gid_x: u32) {
     old_estimate.l1z = previous.l1z.xyz;
 
     let short_hysteresis = gi.estimation_f.x;
+    let short_cap = min(short_hysteresis * 0.6, 0.50);
     let update_max = gi.frame.w;
     let new_estimate_update_count = max(sample_count / samples, 1u);
     let new_count = min(old_count + new_estimate_update_count, update_max);
@@ -535,22 +568,28 @@ fn estimate_patch(gid_x: u32) {
     if (old_count != 0u) {
         short_weight = min(
             f32(old_count) / f32(old_count + new_estimate_update_count),
-            short_hysteresis,
+            short_cap,
         );
     }
     let new_l0_short = mix(estimate.l0, old_mean, vec3f(short_weight));
-    let variance_sample = (estimate.l0 - new_l0_short) * (estimate.l0 - old_mean);
-    let new_variance = mix(variance_sample, old_variance, vec3f(short_hysteresis));
 
-    let blended = filter_temporally_variance_guided(
+    let blend_res = filter_temporally_variance_guided(
         short_hysteresis,
         new_estimate_update_count,
         old_count,
-        new_variance,
+        old_variance,
         new_l0_short,
         estimate,
         old_estimate,
         update_max,
+    );
+    let blended = blend_res.blended;
+    // 光照阶跃期间不把瞬态阶跃差值灌进稳态方差，避免压制后续帧的漂移检测。
+    let variance_sample = (estimate.l0 - new_l0_short) * (estimate.l0 - old_mean);
+    let new_variance = select(
+        mix(variance_sample, old_variance, vec3f(short_cap)),
+        old_variance * 0.5,
+        blend_res.drift_weight > 0.65,
     );
 
     var out: PatchIrradiance;
@@ -564,9 +603,14 @@ fn estimate_patch(gid_x: u32) {
         patch_irradiance0[patch_idx] = out;
     }
 
-    // 只写归属于估计的三个字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳。
+    var next_request = select(0u, stats.request - 1u, stats.request > 0u);
+    if (blend_res.drift_weight > 0.50) {
+        next_request = GI_DRIFT_BOOST_FRAMES;
+    }
+    // 只写归属于估计的字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳。
     patch_statistics[patch_idx].mean = vec4f(new_l0_short, 0.0);
     patch_statistics[patch_idx].variance = vec4f(new_variance, 0.0);
+    patch_statistics[patch_idx].request = next_request;
     patch_statistics[patch_idx].update_count = new_count;
 }
 

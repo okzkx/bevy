@@ -19,6 +19,8 @@ fn still_signals() -> GiStaticSignals {
         env_bake: false,
         settings_key: GiSettingsKey::new(&still_settings()),
         force_update: false,
+        active_patches: 1000,
+        converged_ratio: 0.99,
     }
 }
 
@@ -202,10 +204,11 @@ fn disabled_config_and_refresh_interval_behave_correctly() {
 }
 
 #[test]
-fn screen_only_and_catch_up_transitions() {
+fn camera_motion_stays_active_full_and_low_convergence_blocks_freeze() {
     let mut s = GiGateState::default();
     converge(&mut s);
-    let snap = step_gi_gate(
+    // 相机一动立刻回到主动轮转 Full（不再进入脆性 ScreenOnly 冻估计）
+    let moving = step_gi_gate(
         &mut s,
         GiGateConfig::default(),
         still_signals(),
@@ -214,29 +217,22 @@ fn screen_only_and_catch_up_transitions() {
         false,
         100,
     );
-    assert_eq!(snap.tier, GiGateTier::ScreenOnly);
-    for i in 1..CATCH_UP_FRAMES {
-        let snap = step_gi_gate(
-            &mut s,
-            GiGateConfig::default(),
-            still_signals(),
-            true,
-            true,
-            false,
-            100 + i,
-        );
-        assert_eq!(snap.tier, GiGateTier::ScreenOnly);
+    assert_eq!(moving.tier, GiGateTier::Full);
+    assert!(!moving.frozen);
+
+    // 全静止帧数达标但真实活跃收敛比不足阈值时，禁止过早冻结
+    let mut low_conv = GiGateState::default();
+    let mut sig = still_signals();
+    sig.converged_ratio = 0.60;
+    for i in 0..=(STATIC_FRAMES_TO_FREEZE + 10) {
+        let snap = step_gi_gate(&mut low_conv, GiGateConfig::default(), sig, true, true, false, i);
+        assert_eq!(snap.tier, GiGateTier::Full);
+        assert!(!snap.frozen);
     }
-    let snap = step_gi_gate(
-        &mut s,
-        GiGateConfig::default(),
-        still_signals(),
-        true,
-        true,
-        false,
-        200,
-    );
-    assert_eq!(snap.tier, GiGateTier::Full);
+    sig.converged_ratio = FREEZE_CONVERGED_THRESHOLD;
+    let ready = step_gi_gate(&mut low_conv, GiGateConfig::default(), sig, true, true, false, 200);
+    assert_eq!(ready.tier, GiGateTier::Frozen);
+    assert!(ready.frozen);
 }
 
 #[test]
@@ -267,6 +263,7 @@ fn settings_key_is_bit_exact_and_excludes_debug_fields() {
         ("defrag_waves", GiSettings { defrag_waves: base.defrag_waves + 1, ..base }),
         ("force_update", GiSettings { force_update: !base.force_update, ..base }),
         ("mask_alpha_test", GiSettings { mask_alpha_test: !base.mask_alpha_test, ..base }),
+        ("rotation_stride", GiSettings { rotation_stride: base.rotation_stride + 1, ..base }),
     ];
     for (label, changed) in cases {
         assert_ne!(GiSettingsKey::new(&base), GiSettingsKey::new(&changed), "{label}");

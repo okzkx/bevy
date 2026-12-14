@@ -13,6 +13,7 @@ pub struct QualityPreset {
     pub denoise_passes: u32,
     pub spatial_radius: f32,
     pub defrag_waves: u32,
+    pub rotation_stride: u32,
     pub bounce_alloc: bool,
     pub mask_alpha_test: bool,
 }
@@ -41,20 +42,22 @@ impl GiQuality {
             short_hysteresis: 0.90,
             lookup_samples: 2,
             denoise_passes: 1,
-            spatial_radius: 2.0,
+            spatial_radius: 1.0,
             defrag_waves: 2,
+            rotation_stride: 4,
             bounce_alloc: false,
             mask_alpha_test: false,
         };
         let medium = QualityPreset {
             samples: 2,
-            warmup: 4,
+            warmup: 2,
             budget: 262_144,
             short_hysteresis: 0.85,
             lookup_samples: 3,
             denoise_passes: 2,
-            spatial_radius: 3.0,
+            spatial_radius: 1.25,
             defrag_waves: 2,
+            rotation_stride: 3,
             bounce_alloc: true,
             mask_alpha_test: true,
         };
@@ -65,20 +68,22 @@ impl GiQuality {
             short_hysteresis: 0.75,
             lookup_samples: 8,
             denoise_passes: 3,
-            spatial_radius: 3.0,
+            spatial_radius: 1.5,
             defrag_waves: 4,
+            rotation_stride: 2,
             bounce_alloc: true,
             mask_alpha_test: true,
         };
         let ultra = QualityPreset {
             samples: 8,
-            warmup: 8,
+            warmup: 4,
             budget: 1_048_576,
             short_hysteresis: 0.65,
             lookup_samples: 16,
             denoise_passes: 4,
-            spatial_radius: 3.0,
+            spatial_radius: 1.5,
             defrag_waves: 8,
+            rotation_stride: 1,
             bounce_alloc: true,
             mask_alpha_test: true,
         };
@@ -105,6 +110,7 @@ impl GiQuality {
         settings.denoise_passes = p.denoise_passes;
         settings.spatial_radius = p.spatial_radius;
         settings.defrag_waves = p.defrag_waves;
+        settings.rotation_stride = p.rotation_stride;
         settings.bounce_alloc = p.bounce_alloc;
         settings.mask_alpha_test = p.mask_alpha_test;
         settings.quality = self;
@@ -122,6 +128,7 @@ impl GiQuality {
                 && p.denoise_passes == settings.denoise_passes
                 && (p.spatial_radius - settings.spatial_radius).abs() < 1e-6
                 && p.defrag_waves == settings.defrag_waves
+                && p.rotation_stride == settings.rotation_stride
                 && p.bounce_alloc == settings.bounce_alloc
                 && p.mask_alpha_test == settings.mask_alpha_test
         };

@@ -65,6 +65,8 @@ pub struct GiSetParams {
     #[serde(default)]
     temporal_smoothing: Option<f32>,
     #[serde(default)]
+    rotation_stride: Option<u32>,
+    #[serde(default)]
     quality: Option<String>,
     #[serde(default)]
     patch_seeding: Option<bool>,
@@ -123,6 +125,7 @@ pub(super) fn settings_json(s: &GiSettings) -> Value {
         "auto_volume": s.auto_volume,
         "temporal_filter": s.temporal_filter,
         "temporal_smoothing": s.temporal_smoothing,
+        "rotation_stride": s.rotation_stride,
         "voxel_wire": s.voxel_wire,
         "voxel_wire_finest_only": s.voxel_wire_finest_only,
         "voxel_wire_shrink": s.voxel_wire_shrink,
@@ -193,6 +196,11 @@ fn validate_params(p: &GiSetParams) -> Result<(), PortError> {
         .is_some_and(|v| !r.temporal_smoothing.contains(&v))
     {
         return Err(invalid_params("temporal_smoothing 越界（0..=1）"));
+    }
+    if p.rotation_stride
+        .is_some_and(|v| !r.rotation_stride.contains(&v))
+    {
+        return Err(invalid_params("rotation_stride 越界（1..=8）"));
     }
     if p.lookup_samples
         .is_some_and(|v| !r.lookup_samples.contains(&v))
@@ -326,6 +334,9 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
     }
     if let Some(v) = p.temporal_smoothing {
         settings.temporal_smoothing = v;
+    }
+    if let Some(v) = p.rotation_stride {
+        settings.rotation_stride = v;
     }
     if let Some(v) = p.lookup_samples {
         settings.lookup_samples = v;

@@ -10,13 +10,13 @@ use crate::render::core::device::context::Context;
 use crate::render::passes::gi::config::volume::{cascade_offsets, MAX_CASCADES};
 use crate::render::passes::gi::config::{
     emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
-    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier, GiSettings, GiSettingsKey,
+    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiSettings, GiSettingsKey,
     GiStaticSignals, EVICT_AGE, UPDATE_MAX,
 };
 use crate::render::passes::gi::resources::{
-    GiPipelines, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
-    GI_BOUNCE_REQUEST_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE,
-    RING_CONFIGS, RING_FLIP,
+    GiPipelines, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData, COUNTER_ALLOC,
+    COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_BOUNCE_REQUEST_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use crate::render::passes::lighting::cluster::LightClusterTable;
 use crate::render::resident::tables::light_record::LightRecord;
@@ -172,6 +172,17 @@ pub(crate) fn prepare_gi_frame(
         });
     };
 
+    // 从上一完成帧槽异步收割的 ring/counters 快照读真实水位与收敛比（零阻塞）。
+    let ring_words = tables.cached_ring();
+    let counter_words = tables.cached_counters();
+    let active_patches = ring_words[RING_ACTIVE];
+    let active_checked = counter_words[COUNTER_STAT_ACTIVE];
+    let converged_ratio = if active_checked == 0 {
+        0.0
+    } else {
+        counter_words[COUNTER_STAT_CONVERGED] as f32 / active_checked as f32
+    };
+
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
     let signals = GiStaticSignals {
         scene_clean: req.scene_clean,
@@ -180,6 +191,8 @@ pub(crate) fn prepare_gi_frame(
         env_bake: req.env_bake,
         settings_key: GiSettingsKey::new(settings),
         force_update: settings.force_update,
+        active_patches,
+        converged_ratio,
     };
     let camera_static = req.view_proj == state.prev_view_proj && state.was_enabled;
     let history_ready = state.was_enabled && scgi.initialized();
@@ -211,31 +224,22 @@ pub(crate) fn prepare_gi_frame(
     let offsets_changed =
         !state.was_enabled || offsets[..cascades] != state.prev_offsets[..cascades];
     let history_contiguous = state.was_enabled;
-    let screen_only = gate.tier == GiGateTier::ScreenOnly && !offsets_changed;
-    let world_side = !screen_only;
+    let world_side = true;
 
-    let light_records: Vec<LightRecord> = if world_side {
-        req.lights
-            .active_light_slots()
-            .into_iter()
-            .filter_map(|s| req.lights.light_record(s))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let light_records: Vec<LightRecord> = req
+        .lights
+        .active_light_slots()
+        .into_iter()
+        .filter_map(|s| req.lights.light_record(s))
+        .collect();
     let light_count = light_records.len() as u32;
-    if world_side {
-        tables.write_gi_lights(slot, &light_records)?;
-    }
+    tables.write_gi_lights(slot, &light_records)?;
     let light_sample_count = if light_count == 0 {
         0
     } else {
         settings.light_samples.min(GI_LIGHT_SAMPLE_CAPACITY)
     };
 
-    // 从上一完成帧槽异步收割的 ring 快照读水位（零阻塞、零主机可见大表读取）。
-    let ring_words = tables.cached_ring();
-    let active_patches = ring_words[RING_ACTIVE];
     let ring_flip = ring_words[RING_FLIP] as usize;
     let ring_count = ring_words[RING_CONFIGS + ring_flip * 4 + 1];
     let ring_scan = ring_words[RING_CONFIGS + ring_flip * 4 + 2];
@@ -244,8 +248,15 @@ pub(crate) fn prepare_gi_frame(
         && (holes * 100 >= ring_count * DEFRAG_HOLE_PERCENT
             || ring_count * 2 >= config.capacity.max(1));
     let defrag_needed = ring_holey || ring_scan > 0;
-    let budget_plan =
-        plan_estimation_budget(active_patches, settings.samples.max(1), settings.budget);
+    let recent_allocs = counter_words[COUNTER_ALLOC];
+    let budget_plan = plan_estimation_budget(
+        active_patches,
+        recent_allocs,
+        settings.samples.max(1),
+        settings.warmup.max(1),
+        settings.rotation_stride.max(1),
+        settings.budget,
+    );
 
     // 事件驱动自发光表失效：仅当场景脏或实例数变化时重算，静态漫游零重建开销。
     if !req.scene_clean || req.instance_count != state.last_emissive_instances {
@@ -291,7 +302,7 @@ pub(crate) fn prepare_gi_frame(
         bounce_enabled: u32::from(settings.estimation && settings.multi_bounce),
         update_max: UPDATE_MAX,
         samples: budget_plan.samples,
-        warmup: settings.warmup.max(1),
+        warmup: budget_plan.warmup,
         multi_bounce: u32::from(settings.estimation && settings.multi_bounce),
         light_samples: settings.light_samples,
         short_hysteresis: settings.short_hysteresis,
@@ -433,7 +444,7 @@ pub(crate) fn prepare_gi_frame(
     } else {
         None
     };
-    let screen_chain = settings.scgi && (screen_only || estimation.is_some());
+    let screen_chain = settings.scgi && estimation.is_some();
     // 零拷贝滤波旁路：关闭空间或时域滤波时直接跳过对应 dispatch，screen_gather 直连上游结果表。
     let run_spatial = world_side && screen_chain && settings.spatial_filter;
     let run_temporal = world_side && screen_chain && settings.temporal_filter && history_contiguous;

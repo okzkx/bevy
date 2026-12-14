@@ -147,7 +147,9 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "bounce_hits": counters[COUNTER_EST_BOUNCE_HITS],
             "bounce_misses": counters[COUNTER_EST_BOUNCE_MISSES],
             "samples_effective": samples_effective,
+            "warmup_effective": ubo_data.warmup,
             "stride": stride,
+            "rotation_denominator": stride,
             "budget_active": budget_active,
             "active_checked": active_checked,
             "converged_patches": converged_patches,
@@ -202,7 +204,6 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "frozen": gate.frozen,
             "tier": match gate.tier {
                 GiGateTier::Full => "full",
-                GiGateTier::ScreenOnly => "screen_only",
                 GiGateTier::Frozen => "frozen",
             },
             "world_settled": gate.world_settled,
