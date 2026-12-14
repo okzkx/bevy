@@ -1,19 +1,19 @@
 # 12.3 SCGI 全量优化（任务面板）
 
-> 2026-12-10 原以「SCGI 执行速度优化」立案（原 10.14 → 11.14 → 12.3）；**2026-12-14 改题为「SCGI 全量优化」**（⬜ 已立案，纯文档，未开工）。
+> 2026-12-10 原以「SCGI 执行速度优化」立案（原 10.14 → 11.14 → 12.3）；**2026-12-14 改题为「SCGI 全量优化」**（🚧 施工中，分支 `goal/12.3`，起点 `main@888bf3b22`）。
 > 施工依据：[施工计划：SCGI 全量优化](施工计划：SCGI全量优化.md) ｜ 诊断底座：[全量诊断报告：SCGI 六大症状根因与逐文件审计](全量诊断报告：SCGI六大症状根因与逐文件审计.md)。
 > 本目录记录“实际做了什么”；计划文档只流转状态，不回写实现细节。
 
 **一句话说明**：本段保留“世界空间级联表面缓存 + 硬件光线查询多跳”的大方向，将现役 SCGI 的显存放置、跨帧同步、GPU-driven 调度、自发光/光源管线、级联与方向桶格子、辐射估计、时空滤波、屏幕消费链、合成融合及 Rust 模块骨架拆分为 12.3.0～12.3.8 九个阶段全量重写，系统解决 Emerald Square 场景下 ~10 ms 耗时、GPU 满载、推拉旋转闪烁、收敛缓慢、画面发闷泛灰与代码臃肿六大顽疾，为 12.4 全仓整理与后续大世界渲染奠定高速稳定的实时全局光底座；本段不主张离线烘焙、光追镜面反射/重写 SSR、全管线 TAA/Motion Vectors、半透明 GI、体积雾与骨骼蒙皮 BVH，也不改动 Bevy 上游 crate、不加新依赖、不破坏既有 GI BRP 方法名契约。
 
-**状态：⬜ 已立案（2026-12-14 改题全量重写，未开工）**——D1～D8 待用户拍板；开工前先完成 12.3.0 release 双场景基线取证。
+**状态：🚧 施工中（分支 `goal/12.3`，起点 `main@888bf3b22`）**——D1～D8 已全部按施工计划 §6 推荐方案拍板定案，当前开工 `12.3.0` 基线取证。
 
 ## 任务与施工记录
 
 | 任务 | 内容 | 状态 / 记录 |
 |---|---|---|
-| 12.3.0 | 基线取证、强制每帧更新开关与 5 段 GI GPU 计时（修正真实 `converged_ratio` + 定位 `gi_gather_test` 7/12 回归 + Emerald/Sponza release 基线表与连拍） | ⬜ 已立案（可复用[12.3.0 原型记录](记录-12.3.0强制更新开关原型.md)） |
-| 12.3.1 | 代码骨架重构与显存/同步底座重造（`passes/gi/` 拆为 `config`/`resources`/`passes`/`port` 四层、单文件 < 600 行；~47.7 MiB GI SSBO 迁至 `DEVICE_LOCAL`；修复 F33 双缓冲 + WAW/`BLAS→TLAS`/`Frozen` resize 同步漏洞） | ⬜ 已立案 |
+| 12.3.0 | 基线取证、强制每帧更新开关与 5 段 GI GPU 计时（修正真实 `converged_ratio` + 定位 `gi_gather_test` 7/12 回归 + Emerald/Sponza release 基线表与连拍） | ✅ 完成（[12.3.0 基线报告](12.3.0-基线报告.md)；Emerald Medium 8.063 ms / `prep` 6.367 ms / `scr` 1.324 ms，Sponza 2.180 ms，五段误差 0.0000 ms，0 VUID） |
+| 12.3.1 | 代码骨架重构与显存/同步底座重造（`passes/gi/` 拆为 `config`/`resources`/`passes`/`port` 四层、单文件 < 600 行；~47.7 MiB GI SSBO 迁至 `DEVICE_LOCAL`；修复 F33 双缓冲 + WAW/`BLAS→TLAS`/`Frozen` resize 同步漏洞） | 🚧 施工中 |
 | 12.3.2 | GPU-Driven 活跃表、TLAS 减负与自发光/光源管线重写（活跃列表 + `vkCmdDispatchIndirect` 消空转与僵尸槽；事件驱动+三角形并行+剔黑三角重写 `emissive_build` [D4/C25]；静止跳过 TLAS `BUILD` + `PREFER_FAST_TRACE` + 剔 `BLEND` + `MASK` 植被透光 [B8]；接入场景点光/聚光 [B4/B7]） | ⬜ 已立案 |
 | 12.3.3 | 格子系统、级联覆盖与分配生命周期重写（八面体 `arbitraryRotation` [C11] + 法线/体素偏置防 Z-fighting；户外自适应 256–512 m 覆盖 + 向上级联回退与边界过渡；稳定 `patch_geometry` 与 `cell_id` RNG 种子；`history_seed` 反遮挡校验与低初始计数） | ⬜ 已立案 |
 | 12.3.4 | 辐射估计核心重写（`estimation` v2：天空 miss 改采 `env_cube` 替 16 步大气 raymarch；方向光 1-hit 硬件阴影射线 [B5]；预曝光域 + firefly 钳位消 FP16 溢出；余弦加权半球 + 直接命中自发光与 MIS [C6/B1/B2] + `(1-metallic)`/cofactor/mip；默认开启有预算 `bounce_alloc` + `atomicMax` 心跳） | ⬜ 已立案 |
@@ -24,7 +24,7 @@
 
 ## 前置闸门
 
-- **先拍板 D1～D8**：详见[施工计划 §6](施工计划：SCGI全量优化.md#6-待用户拍板事项d1d8开工前确认)，重点确认重构彻底度（D1）、废弃 `ScreenOnly`（D2）、全彩 L1 格式（D3）、户外 Volume 自适应（D4）与 `MASK` 植被透光策略（D5）。
+- **D1～D8 已拍板定案（2026-12-14 全部采纳推荐方案）**：D1 SCGI v2 彻底重写；D2 废弃 11.8 `ScreenOnly` 改为优先级主动相位轮转 + 全静真收敛安全冻结；D3 全彩 L1 用 3×`RGBA8_UNORM`；D4 户外大场景按包围盒对角线自动适配 256–512 m 覆盖；D5 `MASK` 植被 RT alpha test 在 Medium+ 默认开启、Low 可开关回退；D6 合成端间接高光遮蔽默认开启带开关与强度调节；D7 保持 7 个 BRP 方法名与核心字段向后兼容、废弃旧门控子字段平滑演进并新增 5 段计时与新活跃统计；D8 打包 9.10 P1 B1/B2/B4/B5/B6/B7/B8/D4，B9 视 12.3.0 CPU 实测决定。
 - **先量后改（12.3.0）**：在动手重构任何算法前，先落地 `force_update` 开关与 5 段 GI GPU timestamp，在 release 构建下固化 Emerald Square 与 Sponza 的基线耗时、GPU 占用与截图。
 
 ## 判定线（草案，10 条）
