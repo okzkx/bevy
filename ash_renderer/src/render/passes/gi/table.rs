@@ -28,7 +28,7 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::{
-    BufferHandle, BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
+    BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
 };
 use crate::render::passes::gi::volume::{SurfaceCacheConfig, MAX_CASCADES};
 use crate::render::passes::gi::GiGateSnapshot;
@@ -882,12 +882,6 @@ impl SurfaceCacheTable {
         &mut self.ring
     }
 
-    /// 第 `frame` 帧槽 GI UBO 句柄（BRP 对账）。
-    #[must_use]
-    pub fn ubo_handle(&self, frame: usize) -> BufferHandle {
-        self.ubos.raw(frame)
-    }
-
     /// 第 `frame` 帧槽 GI UBO（BRP 读回解析体积参数与偏移）。
     pub fn ubo(&mut self, frame: usize) -> &mut GpuBuffer {
         self.ubos.slot_mut(frame)
@@ -933,11 +927,6 @@ impl SurfaceCacheTable {
         &mut self.filtered_irradiance1
     }
 
-    /// 第 `slot` 帧槽的光源紧凑表。
-    pub fn gi_lights(&mut self, slot: usize) -> &mut GpuBuffer {
-        self.gi_lights.slot_mut(slot)
-    }
-
     /// 把活灯记录按紧凑顺序写进本帧槽（多余槽位写 0 = 死灯）。
     ///
     /// # Errors
@@ -961,31 +950,6 @@ impl SurfaceCacheTable {
     /// 第 `slot` 帧槽的光源侧采样清单（诊断读数用）。
     pub fn light_samples(&mut self, slot: usize) -> &mut GpuBuffer {
         self.light_samples.slot_mut(slot)
-    }
-
-    /// 第 `slot` 帧槽的自发光三角形表（诊断读数用）。
-    /// 自发光对象区间表（11.8.7 增量表；与自发光三角形表同槽配对）。
-    #[must_use]
-    pub fn emissive_spans(&self, slot: usize) -> &GpuBuffer {
-        self.emissive_spans.slot(slot)
-    }
-
-    /// 脏物体包围球（11.8.7 第 2 项）：增量帧由 emissive_build 写、estimation 读，
-    /// 也供 BRP `gi_stats` 读出本次判定的输入。
-    #[must_use]
-    pub fn patch_dirty(&self, slot: usize) -> &GpuBuffer {
-        self.patch_dirty.slot(slot)
-    }
-
-    /// 自发光三角形表（可写：全量重建/增量覆盖都写它）。
-    #[must_use]
-    pub fn emissive_triangles(&mut self, slot: usize) -> &mut GpuBuffer {
-        self.emissive_triangles.slot_mut(slot)
-    }
-
-    /// 第 `slot` 帧槽的 bounce 分配请求表（诊断读数用）。
-    pub fn bounce_requests(&mut self, slot: usize) -> &mut GpuBuffer {
-        self.bounce_requests.slot_mut(slot)
     }
 }
 

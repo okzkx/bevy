@@ -30,8 +30,8 @@ pub use self::ssao_port::{
     apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoDumpData, SsaoStatsSnapshot,
 };
 pub use self::ssao_settings::{
-    SsaoSettings, SsaoSettingsPatch, SSAO_BIAS_RANGE, SSAO_INTENSITY_RANGE, SSAO_RADIUS_MAX,
-    SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
+    SsaoSettings, SsaoSettingsPatch, SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE,
+    SSAO_UI_RADIUS_RANGE,
 };
 
 pub(crate) use self::ssao_pipelines::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};

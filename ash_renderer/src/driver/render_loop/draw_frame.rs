@@ -599,25 +599,12 @@ pub(crate) fn draw_frame(
     // —— 帧样本入账：只进计量。让路帧（最小化/acquire 过时）不经过此处。
     watch.push(&mut timing.perf, indirect_count, visible_among_live);
 
-    // —— 管线链追踪：只读展示本帧每段的录制状态与已打点 GPU 毫秒，
-    // 状态全部取自本帧既有门控，不反向参与任何控制。
+    // —— 管线链追踪：结构段恒记 Recorded，全部功能与子行按各 feature 自报结果落账。
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
-    if scene.ibl_settings.enabled {
-        frame_trace.mark(SegmentId::Ibl, TraceState::Recorded);
-        if !trace_ibl_bake {
-            frame_trace.mark_reason(
-                SegmentId::Ibl,
-                TraceState::Recorded,
-                "本帧仅应用（无待烘焙）",
-            );
-        }
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Ibl,
-            TraceState::Disabled,
-            "IblSettings.enabled=false",
-        );
-    }
+    frame_trace.apply(
+        SegmentId::Ibl,
+        scene.ibl_settings.trace_outcome(trace_ibl_bake),
+    );
     frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
     frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
     frame_trace.apply(SegmentId::FrustumCull, frustum_cull_outcome);
@@ -639,32 +626,13 @@ pub(crate) fn draw_frame(
     frame_trace.apply(SegmentId::Bloom, bloom_outcome);
     frame_trace.mark(SegmentId::PostProcess, TraceState::Recorded);
     frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
-    if !scene.sky.enabled {
-        frame_trace.mark_reason(
-            SegmentId::SubSky,
-            TraceState::Disabled,
-            "SkySettings.enabled=false",
-        );
-    } else if !scene.ibl_settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::SubSky,
-            TraceState::AutoSkipped,
-            "IBL 关（背景回清屏色）",
-        );
-    } else {
-        frame_trace.mark(SegmentId::SubSky, TraceState::Recorded);
-    }
+    frame_trace.apply(
+        SegmentId::SubSky,
+        scene.sky.trace_outcome(scene.ibl_settings.enabled),
+    );
     frame_trace.apply(SegmentId::SubExposure, exposure_outcome);
     frame_trace.apply(SegmentId::SubColorScope, color_scope_outcome);
-    if post.bloom_settings.tonemap {
-        frame_trace.mark(SegmentId::SubTonemap, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::SubTonemap,
-            TraceState::Disabled,
-            "tonemap 关（线性钳位）",
-        );
-    }
+    frame_trace.apply(SegmentId::SubTonemap, post.tonemap_outcome());
     frame_trace.apply(SegmentId::SubSmaa, smaa_outcome);
     // 毫秒只填有独立 timestamp 的段；其余行在面板上显示"并入父段"。
     if timing.timer.enabled

@@ -559,6 +559,7 @@ pub const PRESETS: &[GradingPreset] = &[
 ];
 
 /// 按名字取预设。
+#[cfg(test)]
 #[must_use]
 pub fn find_preset(name: &str) -> Option<&'static GradingPreset> {
     PRESETS.iter().find(|p| p.name == name)

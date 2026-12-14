@@ -1,14 +1,16 @@
-//! 环境光照（IBL）：物理天空 → 环境 cubemap → SH-L2 漫反射 + GGX 预滤波高光。
+//! 环境光照（IBL）：物理天空 → 环境 cubemap → SH-L2 / GlobalProbe 漫反射 + GGX 预滤波高光。
 //!
-//! 本模块持有**设置**（[`IblSettings`]）、GPU 资源族（[`IblEnvironment`]）与帧内的
-//! 录制束（[`IblFrameDraw`]）。着色器求值在 `shaders/common/ibl.wgsl`，捕获/投影/
-//! 预滤波在 `shaders/scene/ibl/`。
+//! - **九段位置**：② 前置烘焙（仅脏帧录捕获/投影/预滤波；DFG LUT 仅首次生成）；⑤ 合成与 ⑤.5 透明前向恒绑采样集。
+//! - **输入 / 输出**：读帧 UBO（含天空参数与太阳方向）；写进程级环境 cubemap、SH-L2 系数、GlobalProbe 16 桶与 DFG LUT。
+//! - **关档策略**：`IblSettings::enabled == false` 时不录烘焙链（零 dispatch），合成与透明回到
+//!   `albedo · ambient_color`，与无 IBL 基线逐位一致；描述符集仍恒绑合法占位。
 //!
-//! 两层语义：IBL 是新的环境基线，不透明与透明都接；SCGI
-//! 只替换"不透明、Volume 内"的漫反射项，高光与透明层永远是 IBL。
-//!
-//! `enabled = false` 时不录任何捕获/投影 pass，不 dispatch（零成本），合成与透明
-//! 回到 `albedo · ambient_color`，逐位一致——这是回归硬线。
+//! | 文件 | 职责 |
+//! |---|---|
+//! | `mod.rs` | 模块名片、`IblSettings`、自报追踪与帧录制束 |
+//! | `environment.rs` | `IblEnvironment` 进程级 GPU 资源族、烘焙计划与录制链 |
+//! | `ibl_port.rs` | 对外窄控制面（设置校验 / `ibl_stats` / `ibl_census` 回读） |
+//! | `octahedral.rs` | 八面体 4×4 方向桶编码纯函数（与 GI 共享） |
 
 mod environment;
 pub mod ibl_port;
@@ -19,6 +21,7 @@ pub use self::ibl_port::{apply_ibl_settings, read_ibl_census, read_ibl_stats, Ib
 use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
+use crate::render::stats::frame_trace::SegmentOutcome;
 
 pub use environment::half_to_f32;
 pub use environment::{
@@ -48,6 +51,20 @@ pub struct IblSettings {
     pub intensity: f32,
     /// 漫反射编码（帧 UBO `ibl_mode`）：[`IBL_MODE_SH_L2`] 或 [`IBL_MODE_PROBE16`]。
     pub mode: u32,
+}
+
+impl IblSettings {
+    /// 自报本帧 IBL 追踪结论（开关关 → Disabled；开且无待烘焙 → RecordedNote）。
+    #[must_use]
+    pub fn trace_outcome(&self, has_bake: bool) -> SegmentOutcome {
+        if !self.enabled {
+            SegmentOutcome::Disabled("IblSettings.enabled=false")
+        } else if has_bake {
+            SegmentOutcome::Recorded
+        } else {
+            SegmentOutcome::RecordedNote("本帧仅应用（无待烘焙）")
+        }
+    }
 }
 
 impl Default for IblSettings {

@@ -26,6 +26,7 @@ pub enum ResidentUsage {
 impl ResidentUsage {
     /// 运行期是否由宿主写。只有 [`Self::HostSlotSwap`] 是；其余由 GPU 写，宿主只写初值、
     /// 只做回读。
+    #[allow(dead_code)]
     #[must_use]
     pub fn is_host_written(self) -> bool {
         matches!(self, Self::HostSlotSwap)

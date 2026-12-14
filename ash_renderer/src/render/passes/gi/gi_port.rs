@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use serde_json::{json, Value};
 
 use crate::render::core::device::context::Context;
+use crate::render::core::device::one_shot_readback::readback_image_region;
 use crate::render::core::port_error::{
     port_f16_at as f16_at, port_f32_at as f32_at, port_internal as internal_err,
     port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut,
@@ -25,12 +26,16 @@ use crate::render::passes::gi::table::{
     RING_FLIP, RING_WATERMARK,
 };
 use crate::render::passes::gi::volume::{
-    cell_bucket as gi_cell_bucket, cell_cascade as gi_cell_cascade,
+    cell_bucket as gi_cell_bucket, cell_cascade as gi_cell_cascade, cell_index as gi_cell_index,
     cell_storage as gi_cell_storage, direction_bucket as gi_direction_bucket,
-    storage_to_volume as gi_storage_to_volume, volume_world_center as gi_volume_world_center,
-    voxel_size as gi_voxel_size, SurfaceCacheConfig, INVALID_PATCH,
+    flat_normal as gi_flat_normal, resolve_cascade as gi_resolve_cascade,
+    storage_to_volume as gi_storage_to_volume, volume_position as gi_volume_position,
+    volume_to_storage as gi_volume_to_storage, volume_world_center as gi_volume_world_center,
+    voxel_size as gi_voxel_size, world_from_depth as gi_world_from_depth, SurfaceCacheConfig,
+    INVALID_PATCH,
 };
-use crate::render::passes::gi::{GiGateTier, GiQuality, GiSettings};
+use crate::render::passes::gi::{GiGateTier, GiQuality, GiSettings, STATIC_FRAMES_TO_FREEZE};
+use crate::render::passes::ibl::half_to_f32;
 use crate::render::stats::perf_ledger::GpuTimer;
 
 fn invalid_params(msg: impl Into<String>) -> PortError {
@@ -596,7 +601,7 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "debug_view": gate.debug_view,
             "env_bake": gate.env_bake,
             "static_frames": gate.static_frames,
-            "static_frames_to_freeze": crate::render::STATIC_FRAMES_TO_FREEZE,
+            "static_frames_to_freeze": STATIC_FRAMES_TO_FREEZE,
             "frames_since_full": gate.frames_since_full,
             "last_full_frame": gate.last_full_frame,
             "skipped_total": gate.skipped_total,
@@ -678,7 +683,7 @@ pub fn read_scgi_stats(p: ScgiStatsParams, world: &mut World) -> Result<Value, P
                 continue;
             }
             let channel = |i: usize| {
-                crate::render::half_to_f32(u16::from_le_bytes([
+                half_to_f32(u16::from_le_bytes([
                     bytes[base + i * 2],
                     bytes[base + i * 2 + 1],
                 ]))
@@ -785,7 +790,7 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
         height: 1,
     };
     let read = |image: ash::vk::Image, bytes_per_texel: u64| {
-        crate::render::readback_image_region(
+        readback_image_region(
             ctx,
             image,
             ash::vk::ImageAspectFlags::COLOR,
@@ -991,10 +996,7 @@ fn pixel_input(
     pixel: [u32; 2],
     normal_source: u32,
 ) -> Result<PixelInput, PortError> {
-    use crate::render::{
-        gi_flat_normal, gi_world_from_depth, readback_image_region, FrameUniformTable, GBufferGpu,
-        PostGpu, FRAME_UBO_SIZE,
-    };
+    use crate::render::{FrameUniformTable, GBufferGpu, PostGpu, FRAME_UBO_SIZE};
     use ash::vk;
 
     let frame = {
@@ -1258,7 +1260,7 @@ pub fn read_gi_estimate_probe(mut p: GiEstimateProbeParams, world: &mut World) -
             "gi_frame_index": u32_at(&ubo, 240)?,
             "center": center.to_array(), "voxel_min": config.voxel_min,
             "res": config.res, "cascades": config.cascades});
-        let Some(cascade) = crate::render::gi_resolve_cascade(
+        let Some(cascade) = gi_resolve_cascade(
             center,
             position,
             config.voxel_min,
@@ -1276,9 +1278,9 @@ pub fn read_gi_estimate_probe(mut p: GiEstimateProbeParams, world: &mut World) -
             u32_at(&ubo, base + 8)? as i32,
         );
         let voxel = gi_voxel_size(config.voxel_min, cascade);
-        let pv = crate::render::gi_volume_position(position, voxel, offset, config.res as i32);
-        let storage = crate::render::gi_volume_to_storage(pv, offset, config.res as i32);
-        let cell = crate::render::gi_cell_index(
+        let pv = gi_volume_position(position, voxel, offset, config.res as i32);
+        let storage = gi_volume_to_storage(pv, offset, config.res as i32);
+        let cell = gi_cell_index(
             cascade,
             storage,
             gi_direction_bucket(normal.normalize().to_array()),

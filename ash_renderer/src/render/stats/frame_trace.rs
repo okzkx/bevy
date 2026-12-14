@@ -184,6 +184,8 @@ impl TraceState {
 pub enum SegmentOutcome {
     /// 本帧已生成录制束，将在录制阶段执行。
     Recorded,
+    /// 本帧已录制并附带简短状态说明（如 IBL 仅应用无重烘）。
+    RecordedNote(&'static str),
     /// 设置开关关闭。
     Disabled(&'static str),
     /// 宿主按本帧条件自动跳过（空场 / 非 Lambert / 冻结等）。
@@ -309,6 +311,9 @@ impl FrameTrace {
     pub fn apply(&mut self, id: SegmentId, outcome: SegmentOutcome) {
         match outcome {
             SegmentOutcome::Recorded => self.mark(id, TraceState::Recorded),
+            SegmentOutcome::RecordedNote(note) => {
+                self.mark_reason(id, TraceState::Recorded, note);
+            }
             SegmentOutcome::Disabled(reason) => self.mark_reason(id, TraceState::Disabled, reason),
             SegmentOutcome::AutoSkipped(reason) => {
                 self.mark_reason(id, TraceState::AutoSkipped, reason);

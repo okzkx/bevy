@@ -1,24 +1,21 @@
-//! 屏幕空间反射：合成后的 HDR 上做世界空间光线步进，为光滑金属/湿地面
-//! 补当帧场景内反射；命中失败回退 IBL。
+//! 屏幕空间反射（SSR）：合成后 HDR 上的世界空间光线步进，命中失败回退 IBL。
 //!
-//! 段内四件事，顺序即数据流：
-//! 1. 拷贝（`reflection_copy_pipeline`）：合成写完的 HDR → `hdr_copy`（全屏 pass，只采样 b2）。
-//! 2. 步进（`reflection_ssr_pass`）：半分辨率 compute，读 `hdr_copy`/深度/法线/材质，写半分辨率
-//!    反射图（rgb = 命中色，a = 权重 w）。
-//! 3. 合成（`reflection_composite_pipeline`）：全分辨率 pass，`HDR = hdr_copy + w·(命中色 − 原本的
-//!    IBL 高光)`；w = 0 时是加 0 的 IEEE 恒等。
-//! 4. 目标（`targets`）：半分辨率反射图（storage 写 + sampled 读）与每槽 `hdr_copy`。
+//! - **九段位置**：④.7（⑤ 合成写完 HDR 之后、⑤.5 透明层之前），按 `HDR 拷贝 → 步进 compute → 全分辨率合成` 三步执行。
+//! - **输入 / 输出**：读合成后 HDR + G-buffer 采样集 + 帧 UBO + IBL 集；写半分辨率反射图（rgb = 命中色，a = 权重 w）
+//!   并增量回写 HDR（`HDR = hdr_copy + w·(hit − ibl_spec)`）。
+//! - **关档策略**：`ReflectionSettings::enabled == false` 或非 Lambert 调试模式时三段全跳过（`None`），
+//!   零拷贝零屏障，画面与无 SSR 逐字节一致。
 //!
-//! 关档（[`ReflectionSettings::enabled`] 为 `false`）时三段全跳过（`None`），既不拷贝也不
-//! 开销一次全屏 pass；因此本段没有 dummy 采样集，合成管线也不进主合成 pass 的集序。
-//!
-//! | 文件 | 内容 |
+//! | 文件 | 职责 |
 //! |---|---|
-//! | `mod.rs` | 设置与模块出口 |
-//! | `reflection_targets.rs` | 反射图与 `hdr_copy`、描述符集、resize 重建 |
+//! | `mod.rs` | 模块名片、`ReflectionSettings` 与门面重出口 |
+//! | `reflection_gpu.rs` | `ReflectionStage` / `ReflectionGpu` 运行时自治包（初始化 / resize / `on_submitted`） |
+//! | `reflection_port.rs` | 对外窄控制面（设置校验 / 1/16 抽样回读统计） |
+//! | `reflection_targets.rs` | 反射图、`hdr_copy`、描述符集与按比例重建 |
 //! | `reflection_copy_pipeline.rs` | HDR 拷贝全屏管线 |
-//! | `reflection_ssr_pass.rs` | 步进 compute 管线与录制束 |
-//! | `reflection_composite_pipeline.rs` | 反射合成全屏管线 |
+//! | `reflection_ssr_pass.rs` | 半分辨率世界空间光线步进 compute 管线与录制束 |
+//! | `reflection_composite_pipeline.rs` | 全分辨率反射合成全屏管线 |
+//! | `reflection_frame_draw.rs` | 一帧三步反射录制束 |
 
 use bevy::prelude::Resource;
 

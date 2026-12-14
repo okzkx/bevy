@@ -35,8 +35,10 @@ pub const SCGI_L1_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// 每张中间目标的双缓冲份数（A = 查表写、B = 去噪写；轮换）。
 pub const SCGI_BUFFERS: usize = 2;
 /// `scgi_l0` 每像素字节数（RGBA16F）。
+#[cfg(test)]
 pub const SCGI_L0_BYTES: u64 = 8;
 /// `scgi_l1` 每像素字节数（RGBA8）。
+#[cfg(test)]
 pub const SCGI_L1_BYTES: u64 = 4;
 /// 目标图总数（两格式 × 双缓冲 + 全分辨率一张）：`ensure` 里一次性迁到 GENERAL 的那批。
 pub const SCGI_IMAGES: usize = SCGI_BUFFERS * 2 + 1;
@@ -473,15 +475,6 @@ impl ScgiTargets {
     /// 1/4 尺寸（0×0 = 还没有目标）。
     pub fn low_extent(&self) -> vk::Extent2D {
         self.extent
-    }
-
-    /// 本段目标的显存总量（字节）：1/4 两张各双缓冲 + 全分辨率一张。
-    #[must_use]
-    pub fn memory_bytes(&self) -> u64 {
-        let low_pixels = u64::from(self.extent.width) * u64::from(self.extent.height);
-        let full_pixels = u64::from(self.full_extent.width) * u64::from(self.full_extent.height);
-        let per_pixel = SCGI_L0_BYTES + SCGI_L1_BYTES;
-        per_pixel * low_pixels * SCGI_BUFFERS as u64 + SCGI_IRRADIANCE_BYTES * full_pixels
     }
 
     /// 是否已经写过至少一帧（调试视图用）。

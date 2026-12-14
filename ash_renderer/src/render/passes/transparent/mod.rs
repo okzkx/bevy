@@ -1,16 +1,17 @@
-//! 透明层：挑出、排序、组装透明物体的绘制命令，再前向画进 HDR 目标。光源读
-//! [`crate::render::passes::lighting::cluster`] 的光源分簇集。挑选和排序都在 GPU 上做，CPU 只给在场行数。
+//! 透明层：GPU 侧收集、按深度键排序并组装透明物体间接命令，前向绘制叠加进 HDR 目标。
 //!
-//! 每帧顺序：collect 挑出 alpha<1 的行并算深度键 → sort 按深度键排序 →
-//! gather 生成间接绘制命令 → 一次 indirect 绘制。
-//! 透明绘制把不透明 pass 的深度图重新挂成深度附件，只测不写。坑：挂成附件的
-//! 深度图不能同时采样，shader 要读深度就得另拷一份。
+//! - **九段位置**：② `collect → sort → gather`（计算透明命令）；⑤.5 前向绘制（⑤ 合成与 ④.7 SSR 之后、⑥ Hi-Z 归约之前）。
+//! - **输入 / 输出**：读实例表 + 网格池 + 光源分簇集 + 阴影集 + IBL 集 + 不透明深度附件（只测不写）；
+//!   alpha 混合输出到 HDR 目标。
+//! - **关档策略**：空场或当前帧无透明行时跳过收集/排序与前向录制，零屏障开销。
 //!
-//! | 文件 | 内容 |
+//! | 文件 | 职责 |
 //! |---|---|
-//! | `transparent_targets` | 每帧槽的索引列表、深度键、命令环、计数与描述符集 |
-//! | `transparent_passes` | collect/sort/gather 三条 compute 管线、帧录制输入与录制函数 |
-//! | `transparent_pipeline` | 前向绘制的图形管线 |
+//! | `mod.rs` | 模块名片与门面重出口 |
+//! | `transparent_gpu.rs` | `TransparentStage` / `TransparentGpu` 运行时自治包（初始化 / 清零 / 备料 / 排序快照） |
+//! | `transparent_targets.rs` | 每帧槽透明索引列表、深度键、命令环、计数与描述符集 |
+//! | `transparent_passes.rs` | `collect` / `sort` / `gather` 三条 compute 管线与帧录制束 |
+//! | `transparent_pipeline.rs` | 前向混合绘制图形管线 |
 
 pub mod transparent_gpu;
 mod transparent_passes;

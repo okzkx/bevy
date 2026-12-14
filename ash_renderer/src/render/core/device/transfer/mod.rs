@@ -6,6 +6,6 @@ mod image_upload;
 mod uploader;
 
 pub(crate) use batch::Ticket;
-pub use batch::{CopyRegion, ImageRelease, Release, StagingCopy, StagingImageCopy, UploadBatch};
+pub use batch::{CopyRegion, StagingCopy, StagingImageCopy, UploadBatch};
 pub(crate) use block_compression::{block_bytes, is_block_compressed, level_bytes};
 pub use uploader::Uploader;

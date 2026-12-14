@@ -114,6 +114,15 @@ impl PostInput<'_> {
             0.0
         }
     }
+
+    /// 自报 tonemap 子行追踪结论。
+    pub(in crate::driver) fn tonemap_outcome(&self) -> SegmentOutcome {
+        if self.bloom_settings.tonemap {
+            SegmentOutcome::Recorded
+        } else {
+            SegmentOutcome::Disabled("tonemap 关（线性钳位）")
+        }
+    }
 }
 
 /// 自动曝光帧录制输入与自报追踪：仅 Lambert 模式测光，调试模式跳过并改绑中性倍数 1。
