@@ -5,13 +5,13 @@
 
 **一句话说明**：本段把 `ash_renderer` 各渲染 feature 从“横向切碎在 `driver`/`render`/`overlay`/`remote` 九处中央胶水、协议层穿透底层 GPU ABI”收口为“每个 feature 自持运行时自治包（`<Feature>Gpu` + 统一设置注册 + 幂等 `resize`）、自报帧追踪（`Prepared<D>` 消除 `draw_frame.rs` 310 行猜原因链）、暴露唯一控制面（设置校验/快照/取证）与统一阅读名片”，为后续 12.3 SCGI 优化与 12.4 全仓收口提供低耦合、单跳可读的功能边界；本段零行为变化、不改 91 个 BRP 方法名/参数键/JSON 契约、不改 WGSL/绑定/UBO 布局与九段静态 Vulkan 录制序、不引入动态 `Box<dyn RenderFeature>` 黑盒或通用 RenderGraph。
 
-**状态：⬜ 已立案（2026-12-14 口径修订，未开工）**——D1～D6 待用户拍板；已按 11.4 收官后的最新目录完成源码核实。
+**状态：🚧 施工中（2026-12-14，分支 `goal/12.1`；D1～D6 按推荐默认值落定）**——12.1.1 已完成，进入 12.1.2。
 
 ## 任务与施工记录
 
 | 任务 | 内容 | 记录 |
 |---|---|---|
-| 12.1.1 | 全量盘点与基线冻结（只读）：13 个 `passes` 资源分组、16 个 `remote/features` 模块与 91 方法 JSON 基线、`driver` 77 处 `frame_trace` 归属、`overlay`/BRP 参数差异表、`render/mod.rs` 86 条重出口清单 | 待施工 |
+| 12.1.1 | 全量盘点与基线冻结（只读）：13 个 `passes` 资源分组、16 个 `remote/features` 模块与 91 方法 JSON 基线、`driver` 77 处 `frame_trace` 归属、`overlay`/BRP 参数差异表、`render/mod.rs` 86 条重出口清单 | ✅ [12.1.1-基线与依赖面盘点](12.1.1-基线与依赖面盘点.md) |
 | 12.1.2 | 骨架 + `ssao` 端到端试点：`Prepared<D>` + 统一 Settings 注册入口 + `SsaoGpu` + `ssao_settings.rs`/`ssao_port.rs`；验证四刀全链路、UI/BRP 范围闭合与 `draw_frame` 瘦身 | 待施工 |
 | 12.1.3 | `gi` 深度试点：`GiGpu` + `gi_port.rs` 收走约 50 个 `render` 内部符号与读回解码，统一 `on_submitted` 与 `Prepared<GiFrameDraw>`，7 个 GI BRP 方法 JSON 逐字不变 | 待施工 |
 | 12.1.4 | 批量迁移：批次 A（`ssr`/`ray_tracing`/`ibl`/`sky`/`shadow`）→ 批次 B（`post` 链/`cluster`/`transparent`）→ 批次 C（`visibility` 链/`gap`/`residency`/`draw_stats`），每批独立核销 | 待施工 |
