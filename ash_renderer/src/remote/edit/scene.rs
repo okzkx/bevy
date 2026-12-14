@@ -12,8 +12,9 @@ use ash_macros::system;
 
 use crate::scene::{
     apply_camera_command, apply_sun_rotation, apply_transform_edit, clamp_elevation,
-    CameraCommandError, CameraOrbitCommand, EntityRow, SceneTreeIndex, SunOrbit, TransformEdit,
-    TransformEditError, TREE_MAX_DEPTH,
+    read_camera_orbit, CameraCommandError, CameraControlMode, CameraInputArbiter,
+    CameraMotionSettings, CameraOrbit, CameraOrbitCommand, EntityRow, SceneTreeIndex, SunOrbit,
+    TransformEdit, TransformEditError, TREE_MAX_DEPTH,
 };
 
 use crate::remote::common::params::{invalid_params, parse_params, parse_params_or_default};
@@ -131,12 +132,48 @@ struct SetCameraParams {
     radius: Option<f32>,
     #[serde(default)]
     zoom: Option<f32>,
+    /// 强制覆写：设为 true 时无视本地键鼠优先权冷却窗；默认 false（遵循键鼠 > Remote）。
+    #[serde(default)]
+    force: bool,
+}
+
+fn camera_error_to_brp(e: CameraCommandError) -> BrpError {
+    BrpError::component_error(match e {
+        CameraCommandError::NoCamera => "World 里没有带 CameraOrbit 的相机",
+        CameraCommandError::AmbiguousCamera => "World 里带 CameraOrbit 的相机不止一台,机位目标不明确",
+    })
+}
+
+fn orbit_json(orbit: &CameraOrbit) -> Value {
+    json!({
+        "target": [orbit.target.x, orbit.target.y, orbit.target.z],
+        "yaw_deg": orbit.yaw.to_degrees(),
+        "pitch_deg": orbit.pitch.to_degrees(),
+        "radius": orbit.radius,
+    })
+}
+
+fn camera_settings_json(s: &CameraMotionSettings) -> Value {
+    json!({
+        "mode": s.mode.as_str(),
+        "roam_speed": s.roam_speed,
+        "inspect_speed_factor": s.inspect_speed_factor,
+        "inspect_min_speed": s.inspect_min_speed,
+        "inspect_max_speed": s.inspect_max_speed,
+        "boost_multiplier": s.boost_multiplier,
+        "slow_multiplier": s.slow_multiplier,
+        "look_sensitivity": s.look_sensitivity,
+        "zoom_step": s.zoom_step,
+        "roam_wheel_step": s.roam_wheel_step,
+        "max_dt": s.max_dt,
+        "smoothing": s.smoothing,
+        "local_hold_secs": s.local_hold_secs,
+    })
 }
 
 /// `ash_renderer/set_camera`：相机给值（轨道控制的 CLI 输入源，独占
-/// &mut World 直调 [`apply_camera_command`]）。环绕（yaw/pitch）与推拉
-///（radius/zoom）绝对值或系数覆盖，限位与鼠标输入共用；成功返回命令后的
-/// 轨道参数读回值。
+/// &mut World 直调 [`apply_camera_command`]）。默认遵守“键鼠优先于 Remote”仲裁：
+/// 本地键鼠活跃期间跳过覆写并回显当前轨道及 `blocked_by`；显式 `force: true` 可强制覆写。
 #[system]
 pub(crate) fn set_camera(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: SetCameraParams = parse_params(params, "params 缺失：需要至少一项给值")?;
@@ -150,6 +187,16 @@ pub(crate) fn set_camera(In(params): In<Option<Value>>, world: &mut World) -> Br
             "至少一项给值（target / yaw_deg / pitch_deg / radius / zoom）",
         ));
     }
+    let local_active = world
+        .get_resource::<CameraInputArbiter>()
+        .is_some_and(CameraInputArbiter::is_local_active);
+    if local_active && !p.force {
+        let orbit = read_camera_orbit(world).map_err(camera_error_to_brp)?;
+        return Ok(json!({
+            "orbit": orbit_json(&orbit),
+            "blocked_by": "local_input",
+        }));
+    }
     let cmd = CameraOrbitCommand {
         target: p.target.map(Vec3::from_array),
         yaw_deg: p.yaw_deg,
@@ -157,21 +204,129 @@ pub(crate) fn set_camera(In(params): In<Option<Value>>, world: &mut World) -> Br
         radius: p.radius,
         zoom: p.zoom,
     };
-    let orbit = apply_camera_command(world, cmd).map_err(|e| {
-        BrpError::component_error(match e {
-            CameraCommandError::NoCamera => "World 里没有带 CameraOrbit 的相机",
-            CameraCommandError::AmbiguousCamera => {
-                "World 里带 CameraOrbit 的相机不止一台,机位目标不明确"
-            }
-        })
-    })?;
+    let orbit = apply_camera_command(world, cmd).map_err(camera_error_to_brp)?;
+    if let Some(mut arbiter) = world.get_resource_mut::<CameraInputArbiter>() {
+        arbiter.note_remote_command();
+    }
     Ok(json!({
-        "orbit": {
-            "target": [orbit.target.x, orbit.target.y, orbit.target.z],
-            "yaw_deg": orbit.yaw.to_degrees(),
-            "pitch_deg": orbit.pitch.to_degrees(),
-            "radius": orbit.radius,
-        },
+        "orbit": orbit_json(&orbit),
+    }))
+}
+
+/// `ash_renderer/camera_get`：只读相机状态快照（轨道参数、当前模式、运动设置、
+/// 活跃输入源、冷却余量与拖拽状态），与 `sun_get` 对称。
+#[system]
+pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let orbit = read_camera_orbit(world).map_err(camera_error_to_brp)?;
+    let settings = world
+        .get_resource::<CameraMotionSettings>()
+        .copied()
+        .unwrap_or_default();
+    let arbiter = world
+        .get_resource::<CameraInputArbiter>()
+        .cloned()
+        .unwrap_or_default();
+    Ok(json!({
+        "orbit": orbit_json(&orbit),
+        "mode": settings.mode.as_str(),
+        "settings": camera_settings_json(&settings),
+        "active_source": arbiter.active_source.as_str(),
+        "local_active": arbiter.is_local_active(),
+        "local_hold_remaining": arbiter.local_hold_remaining,
+        "local_dragging": arbiter.local_dragging,
+        "dragging": arbiter.dragging_kind.map(|k| k.as_str()),
+    }))
+}
+
+/// `ash_renderer/camera_motion_set` 的请求参数（逐项可选，写回走统一范围夹紧）。
+#[derive(serde::Deserialize, Default)]
+struct CameraMotionSetParams {
+    mode: Option<String>,
+    roam_speed: Option<f32>,
+    inspect_speed_factor: Option<f32>,
+    boost_multiplier: Option<f32>,
+    slow_multiplier: Option<f32>,
+    look_sensitivity: Option<f32>,
+    zoom_step: Option<f32>,
+    roam_wheel_step: Option<f32>,
+    max_dt: Option<f32>,
+    smoothing: Option<f32>,
+    local_hold_secs: Option<f32>,
+    #[serde(default)]
+    reset: bool,
+}
+
+/// `ash_renderer/camera_motion_set`：修改相机消费端模式与运动参数，复用
+/// [`CameraMotionSettings`] 唯一参数真源与范围夹紧。
+#[system]
+pub(crate) fn camera_motion_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let p: CameraMotionSetParams = parse_params_or_default(params)?;
+    let mode = match p.mode.as_deref() {
+        Some(raw) => Some(
+            CameraControlMode::parse(raw)
+                .ok_or_else(|| invalid_params("mode 仅支持 inspect / roam"))?,
+        ),
+        None => None,
+    };
+    let numerics = [
+        p.roam_speed,
+        p.inspect_speed_factor,
+        p.boost_multiplier,
+        p.slow_multiplier,
+        p.look_sensitivity,
+        p.zoom_step,
+        p.roam_wheel_step,
+        p.max_dt,
+        p.smoothing,
+        p.local_hold_secs,
+    ];
+    if numerics.into_iter().flatten().any(|v| !v.is_finite()) {
+        return Err(invalid_params("相机运动参数必须是有限数值"));
+    }
+    let mut settings = world
+        .get_resource_mut::<CameraMotionSettings>()
+        .ok_or_else(|| BrpError::internal("CameraMotionSettings 资源缺席"))?;
+    if p.reset {
+        *settings = CameraMotionSettings::default();
+    }
+    if let Some(m) = mode {
+        settings.mode = m;
+    }
+    if let Some(v) = p.roam_speed {
+        settings.roam_speed = v;
+    }
+    if let Some(v) = p.inspect_speed_factor {
+        settings.inspect_speed_factor = v;
+    }
+    if let Some(v) = p.boost_multiplier {
+        settings.boost_multiplier = v;
+    }
+    if let Some(v) = p.slow_multiplier {
+        settings.slow_multiplier = v;
+    }
+    if let Some(v) = p.look_sensitivity {
+        settings.look_sensitivity = v;
+    }
+    if let Some(v) = p.zoom_step {
+        settings.zoom_step = v;
+    }
+    if let Some(v) = p.roam_wheel_step {
+        settings.roam_wheel_step = v;
+    }
+    if let Some(v) = p.max_dt {
+        settings.max_dt = v;
+    }
+    if let Some(v) = p.smoothing {
+        settings.smoothing = v;
+    }
+    if let Some(v) = p.local_hold_secs {
+        settings.local_hold_secs = v;
+    }
+    settings.clamp_all();
+    let snapshot = *settings;
+    Ok(json!({
+        "mode": snapshot.mode.as_str(),
+        "settings": camera_settings_json(&snapshot),
     }))
 }
 

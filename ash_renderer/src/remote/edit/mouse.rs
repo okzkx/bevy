@@ -19,7 +19,8 @@
 use bevy::{
     input::{
         mouse::{
-            AccumulatedMouseScroll, MouseButton, MouseButtonInput, MouseScrollUnit, MouseWheel,
+            AccumulatedMouseScroll, MouseButton, MouseButtonInput, MouseScrollPixelsPerLine,
+            MouseScrollUnit, MouseWheel,
         },
         touch::TouchPhase,
         ButtonInput, ButtonState,
@@ -33,6 +34,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};
+use crate::scene::RemoteMouseFeed;
 
 use ash_macros::system;
 
@@ -95,6 +97,9 @@ pub(crate) fn mouse_move(In(params): In<Option<Value>>, world: &mut World) -> Br
         window,
         physical_position,
     }));
+    if let Some(mut feed) = world.get_resource_mut::<RemoteMouseFeed>() {
+        feed.record_move(physical_position);
+    }
     Ok(json!({
         "window": window.to_string(),
         "position": [p.x, p.y],
@@ -149,6 +154,9 @@ pub(crate) fn mouse_button(In(params): In<Option<Value>>, world: &mut World) -> 
                 state,
             }));
         }
+        if let Some(mut feed) = world.get_resource_mut::<RemoteMouseFeed>() {
+            feed.release_all();
+        }
         return Ok(json!({
             "window": window.to_string(),
             "action": "release",
@@ -169,6 +177,9 @@ pub(crate) fn mouse_button(In(params): In<Option<Value>>, world: &mut World) -> 
             state,
         },
     ));
+    if let Some(mut feed) = world.get_resource_mut::<RemoteMouseFeed>() {
+        feed.record_button(button, state == ButtonState::Pressed);
+    }
     Ok(json!({
         "window": window.to_string(),
         "button": name,
@@ -204,6 +215,23 @@ pub(crate) fn mouse_wheel(In(params): In<Option<Value>>, world: &mut World) -> B
         window,
         phase: TouchPhase::Moved,
     }));
+    let lines_for_feed = match unit {
+        MouseScrollUnit::Line => y,
+        MouseScrollUnit::Pixel => world
+            .get_resource::<MouseScrollPixelsPerLine>()
+            .map_or(y / 20.0, |ratio| {
+                AccumulatedMouseScroll {
+                    unit,
+                    delta: Vec2::new(0.0, y),
+                }
+                .to_lines(ratio)
+                .delta
+                .y
+            }),
+    };
+    if let Some(mut feed) = world.get_resource_mut::<RemoteMouseFeed>() {
+        feed.record_scroll_lines(lines_for_feed);
+    }
     Ok(json!({ "window": window.to_string(), "unit": unit_name, "y": y }))
 }
 

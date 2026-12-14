@@ -46,8 +46,14 @@ pub use mechanism::{
 };
 
 // mechanism/interaction
-pub(crate) use mechanism::{apply_camera_command, CameraCommandError, CameraOrbitCommand};
+pub(crate) use mechanism::{
+    apply_camera_command, read_camera_orbit, CameraCommandError, CameraOrbitCommand,
+};
 pub use mechanism::{
     apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
-    AshLightControlPlugin, PointerCapture, PointerCaptureSet, SunOrbit,
+    AshLightControlPlugin, CameraControlMode, CameraDragKind, CameraInputArbiter,
+    CameraInputSource, CameraMotionSettings, CameraOrbit, PointerCapture, PointerCaptureSet,
+    RemoteMouseFeed, SunOrbit, BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE,
+    LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE,
+    ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
 };
