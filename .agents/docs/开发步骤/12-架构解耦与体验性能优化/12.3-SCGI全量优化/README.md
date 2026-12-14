@@ -6,7 +6,7 @@
 
 **一句话说明**：本段保留“世界空间级联表面缓存 + 硬件光线查询多跳”的大方向，将现役 SCGI 的显存放置、跨帧同步、GPU-driven 调度、自发光/光源管线、级联与方向桶格子、辐射估计、时空滤波、屏幕消费链、合成融合及 Rust 模块骨架拆分为 12.3.0～12.3.8 九个阶段全量重写，系统解决 Emerald Square 场景下 ~10 ms 耗时、GPU 满载、推拉旋转闪烁、收敛缓慢、画面发闷泛灰与代码臃肿六大顽疾，为 12.4 全仓整理与后续大世界渲染奠定高速稳定的实时全局光底座；本段不主张离线烘焙、光追镜面反射/重写 SSR、全管线 TAA/Motion Vectors、半透明 GI、体积雾与骨骼蒙皮 BVH，也不改动 Bevy 上游 crate、不加新依赖、不破坏既有 GI BRP 方法名契约。
 
-**状态：🚧 施工中（分支 `goal/12.3`，起点 `main@888bf3b22`）**——D1～D8 已全部拍板，`12.3.0`～`12.3.2` 已完成，当前推进 `12.3.3`。
+**状态：🚧 施工中（分支 `goal/12.3`，起点 `main@888bf3b22`）**——D1～D8 已全部拍板，`12.3.0`～`12.3.3` 已完成，当前推进 `12.3.4`。
 
 ## 任务与施工记录
 
@@ -15,8 +15,8 @@
 | 12.3.0 | 基线取证、强制每帧更新开关与 5 段 GI GPU 计时（修正真实 `converged_ratio` + 定位 `gi_gather_test` 7/12 回归 + Emerald/Sponza release 基线表与连拍） | ✅ 完成（[12.3.0 基线报告](12.3.0-基线报告.md)；Emerald Medium 8.063 ms / `prep` 6.367 ms / `scr` 1.324 ms，Sponza 2.180 ms，五段误差 0.0000 ms，0 VUID） |
 | 12.3.1 | 代码骨架重构与显存/同步底座重造（`passes/gi/` 拆为 `config`/`resources`/`passes`/`port` 四层、单文件 < 600 行；~47.7 MiB GI SSBO 迁至 `DEVICE_LOCAL`；修复 F33 双缓冲 + WAW/`BLAS→TLAS`/`Frozen` resize 同步漏洞） | ✅ 完成（[12.3.1 施工记录](12.3.1-骨架重构与显存同步底座.md)；29 文件全 `<600` 行、`render/mod.rs` GI 出口 55+→9、净迁 VRAM +45.6 MiB、Sponza Ultra 8.26→3.02 ms / `flt` 提速 29.5×、0 VUID） |
 | 12.3.2 | GPU-Driven 活跃表、TLAS 减负与自发光/光源管线重写（活跃列表 + `vkCmdDispatchIndirect` 消空转与僵尸槽；事件驱动+三角形并行+剔黑三角重写 `emissive_build` [D4/C25]；静止跳过 TLAS `BUILD` + `PREFER_FAST_TRACE` + 剔 `BLEND` + `MASK` 植被透光 [B8]；接入场景点光/聚光 [B4/B7]） | ✅ 完成（[12.3.2 施工记录](12.3.2-活跃表与自发光TLAS重写.md)；Emerald Medium 8.06→**1.527 ms** `-81.1%`、`prep` 5.79→0.045 ms `-99.2%`、`tlas` 0.22→0.000 ms、顺手根治 `RAY_VERTEX_STRIDE_F32=8→9` 错位，`gi_estimation_test` 13/13 PASS，0 VUID） |
-| 12.3.3 | 格子系统、级联覆盖与分配生命周期重写（八面体 `arbitraryRotation` [C11] + 法线/体素偏置防 Z-fighting；户外自适应 256–512 m 覆盖 + 向上级联回退与边界过渡；稳定 `patch_geometry` 与 `cell_id` RNG 种子；`history_seed` 反遮挡校验与低初始计数） | 🚧 施工中 |
-| 12.3.4 | 辐射估计核心重写（`estimation` v2：天空 miss 改采 `env_cube` 替 16 步大气 raymarch；方向光 1-hit 硬件阴影射线 [B5]；预曝光域 + firefly 钳位消 FP16 溢出；余弦加权半球 + 直接命中自发光与 MIS [C6/B1/B2] + `(1-metallic)`/cofactor/mip；默认开启有预算 `bounce_alloc` + `atomicMax` 心跳） | ⬜ 已立案 |
+| 12.3.3 | 格子系统、级联覆盖与分配生命周期重写（八面体 `arbitraryRotation` [C11] + 法线/体素偏置防 Z-fighting；户外自适应 256–512 m 覆盖 + 向上级联回退与边界过渡；稳定 `patch_geometry` 与 `cell_id` RNG 种子；`history_seed` 反遮挡校验与低初始计数） | ✅ 完成（[12.3.3 施工记录](12.3.3-格子级联与生命周期重写.md)；六轴抗 ±3° 微扰零翻桶、Emerald 自动扩 6 级 512 m 且覆盖率升至 **0.999**、Sponza High/Ultra 消重复槽 -11%、1/4 `scgi_guide` 反遮挡种子落地，219 单测全绿，0 VUID） |
+| 12.3.4 | 辐射估计核心重写（`estimation` v2：天空 miss 改采 `env_cube` 替 16 步大气 raymarch；方向光 1-hit 硬件阴影射线 [B5]；预曝光域 + firefly 钳位消 FP16 溢出；余弦加权半球 + 直接命中自发光与 MIS [C6/B1/B2] + `(1-metallic)`/cofactor/mip；默认开启有预算 `bounce_alloc` + `atomicMax` 心跳） | 🚧 施工中 |
 | 12.3.5 | 世界侧滤波、时域收敛与主动预算调度重构（合并双层慢 EMA 为单层亮度方差引导快速收敛 [10.8 ②/F34]；几何感知 `spatial_filter` 消跨墙漏光；warmup 纳预算 + 优先级主动相位轮转取代脆性 `ScreenOnly` + 无跳变安全冻结） | ⬜ 已立案 |
 | 12.3.6 | 屏幕消费链重写（1/4 分辨率 Guide Pass + 全链 2D `8×8` workgroup；全彩 RGB L1 恢复 [C13]；`screen_gather` v2 删 16× 体积外盲扫 + 切平面蓝噪声抖动；1/4 屏幕时域重投影+3×3 方差钳位 [10.8 ⑥]；双边去噪/上采样最近有效邻居兜底消亮蓝光晕） | ⬜ 已立案 |
 | 12.3.7 | 合成端真实感融合与默认画质档位重标定（SCGI 推导间接高光遮蔽消阴影泛灰 + 理顺 `micro_ao` + `gi_intensity` [C21] + 体积外缘平滑淡出；重标定 Low/Medium/High/Ultra 四档画像；egui 与 BRP 控制面同源收口） | ⬜ 已立案 |
