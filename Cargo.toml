@@ -5909,3 +5909,15 @@ opt-level = 3
 # BC7 逐块搜索同样在 debug 下慢到不可用，dev 构建一并开优化
 [profile.dev.package.texture-compressor]
 opt-level = 3
+
+# dev 构建调试符号分级瘦身：Bevy 与默认目标仅保留行号表（panic 栈回溯与性能剖析
+# 仍精确到文件与行号），外部第三方依赖关闭调试符号，大幅缩小 target/debug 与
+# Windows PDB 体积并缩短链接耗时；ash_renderer 自身保留完整调试符号方便按需断点排查
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.ash_renderer]
+debug = 2
