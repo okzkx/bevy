@@ -106,10 +106,7 @@ pub use frame::frame_pool::{Frame, FramePool, UploadWait};
 pub use frame::render_features::RenderFeatures;
 pub use frame::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
-pub use passes::gbuffer::gbuffer_pipeline::GBufferPipeline;
-pub use passes::gbuffer::gbuffer_targets::{
-    GBufferTargets, ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT,
-};
+pub use passes::gbuffer::{GBufferGpu, GBufferStage};
 pub use passes::gi::estimation::{
     bounce_alloc_groups, emissive_build_groups, emissive_build_groups_for, estimation_groups,
     light_sampling_groups, pack_emissive_build_push, pack_light_sampling_push,
@@ -173,44 +170,42 @@ pub use passes::ibl::{
     IBL_MODE_SH_L2,
 };
 pub use passes::lighting::cluster::{
-    cluster_reference, pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, ClusterFrameDraw,
-    ClusterGrid, LightClusterTable,
+    pack_cluster_uniforms, ClusterBuildDraw, ClusterFrameDraw, ClusterGrid, LightClusterTable,
 };
-pub use passes::lighting::composite_pipeline::CompositePipeline;
+pub use passes::lighting::{
+    read_cluster_census, read_light_stats, remove_light_port, spawn_light_port, update_light_port,
+    LightParams, LightUpdateParams, LightingGpu, LightingStage,
+};
 pub use passes::overlay::atlas_gpu::AtlasGpu;
 pub use passes::overlay::overlay_pipeline::{OverlayPipeline, UiDraw, UiDrawCall, UiPaint};
 pub(crate) use passes::overlay::ui_vertex_ring::UiVertex;
 pub use passes::overlay::ui_vertex_ring::UiVertexRing;
 pub use passes::post::bloom::{
-    pack_bloom_params, BloomFrameDraw, BloomParamsData, BloomPipelines, BloomSettings,
-    BloomTargets, TonemapCurve,
+    pack_bloom_params, BloomFrameDraw, BloomParamsData, BloomSettings, TonemapCurve,
 };
 pub use passes::post::color_grading::{
     build_params as build_color_grading_params, estimate_cbcr, find_preset as find_grading_preset,
     mood_gate, pack_color_grading_params, resolve_effective, smooth_gain, target_wb_gain,
     AutoWbState, AutoWhiteBalanceSettings, ColorGradingParamsData, ColorGradingSettings,
-    ColorGradingTargets, EffectiveGrading, GradingPreset, PRESETS as GRADING_PRESETS,
+    EffectiveGrading, GradingPreset, PRESETS as GRADING_PRESETS,
 };
 pub use passes::post::color_scope::{
-    ColorScopeBindings, ColorScopeCounts, ColorScopeDomain, ColorScopeDraw, ColorScopePipelines,
-    ColorScopeRatios, ColorScopeReader, ColorScopeSettings, ColorScopeSnapshot, ColorScopeTargets,
-    COLOR_SCOPE_AXIS_MIN_EV, COLOR_SCOPE_AXIS_SPAN_EV, COLOR_SCOPE_BINS_BYTES,
-    COLOR_SCOPE_BINS_U32, COLOR_SCOPE_CBCR_EDGE, COLOR_SCOPE_DOMAIN_U32, COLOR_SCOPE_HEADER_FRAME,
-    COLOR_SCOPE_HEADER_HEIGHT, COLOR_SCOPE_HEADER_U32, COLOR_SCOPE_HEADER_WIDTH, COLOR_SCOPE_MAGIC,
+    ColorScopeBindings, ColorScopeCounts, ColorScopeDomain, ColorScopeDraw, ColorScopeRatios,
+    ColorScopeReader, ColorScopeSettings, ColorScopeSnapshot, ColorScopeTargets,
+    COLOR_SCOPE_AXIS_MIN_EV, COLOR_SCOPE_AXIS_SPAN_EV, COLOR_SCOPE_BINS_U32, COLOR_SCOPE_CBCR_EDGE,
     COLOR_SCOPE_STRIDE,
 };
 pub use passes::post::exposure::{
-    pack_exposure_params, ExposureDraw, ExposureMode, ExposureParamsData, ExposurePipelines,
-    ExposureSettings, ExposureTargets, EXPOSURE_TILES_X, EXPOSURE_TILES_Y,
+    ExposureDraw, ExposureMode, ExposureParamsData, ExposureSettings,
 };
 pub use passes::post::post_chain::PostChainDraw;
-pub use passes::post::present_tonemap_pipeline::PresentTonemapPipeline;
-pub use passes::post::smaa::LDR_FORMAT;
-pub use passes::post::smaa::{
-    SmaaEdgeBlendDraw, SmaaNbDraw, SmaaPipelines, SmaaSettings, SmaaTargets,
-};
+pub use passes::post::smaa::{SmaaEdgeBlendDraw, SmaaNbDraw, SmaaSettings};
 pub use passes::post::tod_grade::{
     TodGradeOutput, TodGradePlugin, TodGradeSettings, TodGradeState, TodKeyframe, DEFAULT_KEYFRAMES,
+};
+pub use passes::post::{
+    apply_color_scope_settings, read_color_scope_snapshot, read_exposure_state,
+    ColorScopeGetParams, ColorScopeSetParams, PostGpu, PostStage,
 };
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,
@@ -241,7 +236,7 @@ pub use passes::ssao::{
     SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
 };
 pub use passes::transparent::{
-    TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets,
-    TRANSPARENT_CAPACITY,
+    read_transparent_sort_snapshot, TransparentFrame, TransparentGpu, TransparentSortSnapshot,
+    TransparentStage,
 };
 pub use resident::tables::light_record::{LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT};

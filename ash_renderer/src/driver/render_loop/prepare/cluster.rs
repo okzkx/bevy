@@ -1,24 +1,19 @@
-//! 光源分簇的帧侧单元：取用束（ClusterInput）、cluster 均匀数据与光源常驻表的
-//! 帧槽写入、cluster_build 录制输入准备。Cluster 光照本体在
-//! [`crate::render::passes::lighting::cluster`]。
-
-use bevy::{ecs::system::SystemParam, prelude::*};
+//! 光源分簇的帧侧单元：取用束（`ClusterInput`）与帧槽 UBO / 光源脏行写入。
 
 use ash::vk;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, LightClusterTable},
+    render::{pack_cluster_uniforms, ClusterBuildDraw, LightingGpu, Prepared},
 };
 
 use crate::driver::view::FrameView;
 
-/// 光源分簇：cluster 资源与 cluster_build 管线（光源常驻表是 `clusters` 的私有字段）。
-/// 合成与透明前向共用。
+/// 光源分簇与延迟光照合成取用束（自治 `LightingGpu` 单资源）。
 #[derive(SystemParam)]
 pub(in crate::driver) struct ClusterInput<'w> {
-    pub(in crate::driver) clusters: ResMut<'w, LightClusterTable>,
-    pub(in crate::driver) build_pass: Res<'w, ClusterBuildPass>,
+    pub(in crate::driver) gpu: ResMut<'w, LightingGpu>,
 }
 
 impl ClusterInput<'_> {
@@ -29,28 +24,29 @@ impl ClusterInput<'_> {
         view: &FrameView,
         extent: vk::Extent2D,
     ) -> Result<(), BevyError> {
+        let clusters = self.gpu.clusters_mut();
         let cluster_uniform = pack_cluster_uniforms(
             &view.view_proj,
             &view.inv_view_proj,
             extent,
-            self.clusters.grid(),
-            self.clusters.light_count(),
+            clusters.grid(),
+            clusters.light_count(),
         );
-        self.clusters
+        clusters
             .uniform(slot)
             .write(0, &cluster_uniform)
             .or_fatal("cluster 均匀数据写失败，渲染链无法继续")?;
         // 只写脏行；一行要在两个帧槽都写过才算清
-        self.clusters
+        clusters
             .write_light_dirty(slot)
             .or_fatal("光源常驻表脏行写失败，渲染链无法继续")
     }
 }
 
-/// cluster_build 录制输入：在场行 > 0 才建光源列表（合成与透明前向共用）。
+/// cluster_build 录制输入与自报追踪。
 pub(in crate::driver) fn create_cluster_build_draw(
     cluster: &ClusterInput,
     count: u32,
-) -> Option<ClusterBuildDraw> {
-    (count > 0).then(|| cluster.build_pass.draw(cluster.clusters.grid()))
+) -> Prepared<ClusterBuildDraw> {
+    cluster.gpu.prepare_cluster_build(count)
 }

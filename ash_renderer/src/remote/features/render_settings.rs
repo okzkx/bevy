@@ -11,12 +11,12 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::render::{
-    BloomSettings, ExposureMode, ExposureSettings, ExposureTargets, FramePool, RenderMode,
-    SmaaSettings, TonemapCurve,
+    read_exposure_state, BloomSettings, ExposureMode, ExposureSettings, RenderMode, SmaaSettings,
+    TonemapCurve,
 };
 
 use crate::remote::common::params::{
-    internal_err, invalid_params, parse_enabled, parse_params, res, res_mut,
+    invalid_params, parse_enabled, parse_params, port_err, res, res_mut,
 };
 
 /// `ash_renderer/bloom_set`：Bloom/tonemap 开关、曲线、增益与校色强度。
@@ -188,10 +188,7 @@ fn finite_scalar(name: &str, v: &Value, allow_zero: bool) -> Result<f32, BrpErro
 /// 资源缺失或状态缓冲读失败（设备已丢）。
 #[system]
 pub(crate) fn exposure_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let slot = res::<FramePool>(world)?.current_index();
-    let state = res_mut::<ExposureTargets>(world)?
-        .read_state(slot)
-        .map_err(internal_err("曝光状态读失败"))?;
+    let state = read_exposure_state(world).map_err(port_err)?;
     let settings = res::<ExposureSettings>(world)?;
     Ok(exposure_json(settings, Some(state)))
 }

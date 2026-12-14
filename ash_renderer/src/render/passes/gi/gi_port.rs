@@ -992,8 +992,8 @@ fn pixel_input(
     normal_source: u32,
 ) -> Result<PixelInput, PortError> {
     use crate::render::{
-        gi_flat_normal, gi_world_from_depth, readback_image_region, FrameUniformTable,
-        GBufferTargets, SmaaTargets, FRAME_UBO_SIZE,
+        gi_flat_normal, gi_world_from_depth, readback_image_region, FrameUniformTable, GBufferGpu,
+        PostGpu, FRAME_UBO_SIZE,
     };
     use ash::vk;
 
@@ -1006,9 +1006,9 @@ fn pixel_input(
         )?
     };
     let ctx = res::<Context>(world)?;
-    let gbuffer = res::<GBufferTargets>(world)?;
+    let gbuffer = res::<GBufferGpu>(world)?.targets();
     let scgi = res::<GiGpu>(world)?.scgi();
-    let extent = res::<SmaaTargets>(world)?.ldr_extent();
+    let extent = res::<PostGpu>(world)?.smaa().ldr_extent();
     if pixel[0] >= extent.width || pixel[1] >= extent.height {
         return Err(invalid_params("pixel 越出全分辨率目标"));
     }
@@ -1218,7 +1218,7 @@ pub fn read_gi_estimate_probe(mut p: GiEstimateProbeParams, world: &mut World) -
                 "submission": submission}),
             );
         }
-        let extent = res::<crate::render::SmaaTargets>(world)?.ldr_extent();
+        let extent = res::<crate::render::PostGpu>(world)?.smaa().ldr_extent();
         if submitted.extent != [extent.width, extent.height] {
             return Ok(
                 json!({"enabled": true, "alive": false, "reason": "frame_extent_changed",

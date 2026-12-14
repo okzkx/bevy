@@ -92,23 +92,18 @@ pub(super) fn rebuild_size_dependent(
     // Hi-Z 金字塔随深度附件同批重建（warmup 重置，遮挡测试让路到金字塔重新就绪）
     hiz.rebuild(ctx, extent, &per_slot(|s| gpu.frames.depth_image(s)))
         .or_fatal("Hi-Z 金字塔重建失败，渲染链无法继续")?;
-    post.bloom
-        .rebuild(ctx, extent)
-        .or_fatal("Bloom 链重建失败，渲染链无法继续")?;
+    post.gpu
+        .resize(ctx, extent)
+        .or_fatal("后处理链（Bloom/SMAA）重建失败，渲染链无法继续")?;
     // 依赖上面已重建的深度视图（G-buffer 采样集 b3）
     post.gbuffer
-        .targets
-        .rebuild(ctx, extent, &per_slot(|s| gpu.frames.depth_view(s)))
+        .resize(ctx, extent, &per_slot(|s| gpu.frames.depth_view(s)))
         .or_fatal("G-buffer 附件重建失败，渲染链无法继续")?;
     // 光源常驻表（b1）与尺寸无关不重建，由 cluster 表内部随新描述符集重新绑定
     cluster
-        .clusters
-        .rebuild(ctx, extent)
+        .gpu
+        .resize(ctx, extent)
         .or_fatal("光源分簇 cluster 表重建失败，渲染链无法继续")?;
-    // tonemap/edge/blend 的 renderArea 与附件尺寸必须同帧对齐
-    post.smaa
-        .rebuild(ctx, extent)
-        .or_fatal("SMAA 三目标重建失败，渲染链无法继续")?;
     // AO 目标（半/全分辨率图随尺寸换，1×1 dummy 不变）
     ssao.resize(ctx, extent)
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;

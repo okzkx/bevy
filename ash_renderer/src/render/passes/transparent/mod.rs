@@ -12,15 +12,17 @@
 //! | `transparent_passes` | collect/sort/gather 三条 compute 管线、帧录制输入与录制函数 |
 //! | `transparent_pipeline` | 前向绘制的图形管线 |
 
+pub mod transparent_gpu;
 mod transparent_passes;
 mod transparent_pipeline;
 mod transparent_targets;
 
-pub use transparent_passes::{TransparentFrame, TransparentPasses};
+pub use transparent_gpu::{
+    read_transparent_sort_snapshot, TransparentGpu, TransparentSortSnapshot, TransparentStage,
+};
+pub use transparent_passes::TransparentFrame;
 pub(crate) use transparent_passes::{
     TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_GATHER_PIPELINE, TRANSPARENT_SORT_PIPELINE,
 };
-pub use transparent_pipeline::TransparentPipeline;
 pub(crate) use transparent_pipeline::TRANSPARENT_FORWARD_PIPELINE;
 pub(crate) use transparent_targets::TRANSPARENT_SET_DESC;
-pub use transparent_targets::{TransparentTargets, TRANSPARENT_CAPACITY};

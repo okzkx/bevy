@@ -16,15 +16,12 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        AtlasGpu, BindlessTextureTable, BloomPipelines, BloomTargets, ClusterBuildPass,
-        ColorGradingTargets, ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context,
-        CullPass, ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable,
-        GBufferPipeline, GBufferTargets, GiGpu, GiStage, GpuTimer, HizPyramid, IblEnvironment,
-        ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass, MeshPool,
-        OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayTracingGpu, RayTracingSettings,
-        RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu, ShadowStage,
-        SmaaPipelines, SmaaTargets, SsaoGpu, SsaoStage, Swapchain, TransparentPasses,
-        TransparentPipeline, TransparentTargets, UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT,
+        AtlasGpu, BindlessTextureTable, Context, CullPass, FramePool, FrameUniformTable,
+        GBufferGpu, GBufferStage, GiGpu, GiStage, GpuTimer, HizPyramid, IblEnvironment, ImageCache,
+        IndirectPass, InstanceTable, LightingGpu, LightingStage, LodPass, MeshPool, OcclusionPass,
+        OverlayPipeline, PostGpu, PostStage, RayTracingGpu, RayTracingSettings, RayTracingStage,
+        ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu, ShadowStage, SsaoGpu, SsaoStage,
+        Swapchain, TransparentGpu, TransparentStage, UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT,
         TABLE_CAPACITY,
     },
 };
@@ -125,23 +122,16 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // 光线求交资源族：不支持时 None（整段跳过）
     let ray_tracing_stage = RayTracingStage::try_new(&ctx, swapchain.extent)?;
 
-    // ---- 渲染目标：各渲染效果自己的资源族，向后续管线出借采样/数据布局 ----
+    // ---- 渲染目标：各渲染效果阶段 A 建目标并交出描述符集布局 ----
     let depth_views: Vec<vk::ImageView> = (0..MAX_FRAMES_IN_FLIGHT)
         .map(|s| frame_pool.depth_view(s))
         .collect();
-    let gbuffer_targets = GBufferTargets::new(&ctx, swapchain.extent, &depth_views)?;
-    let light_cluster_table = LightClusterTable::new(&ctx, swapchain.extent)?;
-    let transparent_targets = TransparentTargets::new(&ctx)?;
+    let gbuffer_stage = GBufferStage::new(&ctx, swapchain.extent, &depth_views)?;
+    let lighting_stage = LightingStage::new(&ctx, swapchain.extent)?;
+    let transparent_stage = TransparentStage::new(&ctx)?;
     let shadow_stage = ShadowStage::new(&ctx)?;
-    let bloom_targets = BloomTargets::new(&ctx, swapchain.extent)?;
-    // 自动曝光（独立显示段模块）：目标与 tonemap 的 set3 无关尺寸，只随帧槽
-    let exposure_targets = ExposureTargets::new(&ctx)?;
-    // 颜色校验：bins 定长（与分辨率无关），描述符集等帧侧真实视图再写
-    let color_scope_targets = ColorScopeTargets::new(&ctx)?;
-    // 显示域校色：参数 UBO 环与描述符集（只随帧槽，不随尺寸）
-    let color_grading_targets = ColorGradingTargets::new(&ctx)?;
-    // 会提交上传（构造内当场等完）：两张查找表贴图
-    let smaa_targets = SmaaTargets::new(&ctx, &mut uploader, swapchain.extent)?;
+    // 后处理链阶段 A（含 SMAA 查找表上传，构造内当场等完）
+    let post_stage = PostStage::new(&ctx, &mut uploader, swapchain.extent)?;
     let depth_images: Vec<vk::Image> = (0..MAX_FRAMES_IN_FLIGHT)
         .map(|s| frame_pool.depth_image(s))
         .collect();
@@ -150,42 +140,25 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // 帧 UBO 表之后建
     let ibl_environment = IblEnvironment::new(&ctx, &frame_uniform_table)?;
 
-    // ---- 管线：无状态，只借 GPU 表与渲染目标提供的描述符布局。各布局先登记进
-    // SetLayouts，各管线按自己的布局配方取用并与 shader ABI 对账。声明的附件格式必须和实际
-    // 渲染用的附件完全一致，否则验证层报 VUID-08914 ----
-    // SSAO：半/全分辨率 AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）。
-    // 启动就建一次：合成 pass 每帧都要绑全分辨率 AO（关档绑 dummy，但布局必须合法）
+    // ---- 管线：各布局登记进 SetLayouts 后由各功能阶段 B 装配自治 GPU 包 ----
     let ssao_stage = SsaoStage::new(&ctx, swapchain.extent)?;
-    // SSR：阶段 A 建反射目标（默认半分辨率 scale = 2）
     let reflection_stage = ReflectionStage::new(&ctx, swapchain.extent)?;
     let set_layouts = {
         let mut list = vec![
             bindless_texture_table.set_layout(),
             frame_uniform_table.set_layout(),
             instance_table.set_layout(),
-            gbuffer_targets.sampled_layout(),
-            light_cluster_table.set_layout(),
-            transparent_targets.set_layout(),
+            gbuffer_stage.sampled_layout(),
+            lighting_stage.set_layout(),
+            transparent_stage.set_layout(),
             shadow_stage.set_layout(),
-            bloom_targets.tex_layout(),
-            bloom_targets.up_layout(),
-            exposure_targets.layouts()[0],
-            exposure_targets.layouts()[1],
-            color_scope_targets.layout(),
-            color_grading_targets.layout(),
-            smaa_targets.layout_a(),
-            smaa_targets.layout_b(),
             hiz_pyramid.occlusion_layout(),
             ibl_environment.set_layout(),
-            gi_stage.layouts()[0],
-            gi_stage.layouts()[1],
-            gi_stage.layouts()[2],
-            ssao_stage.layouts()[0],
-            ssao_stage.layouts()[1],
-            reflection_stage.layouts()[0],
-            reflection_stage.layouts()[1],
-            reflection_stage.layouts()[2],
         ];
+        list.extend_from_slice(&post_stage.layouts());
+        list.extend_from_slice(&gi_stage.layouts());
+        list.extend_from_slice(&ssao_stage.layouts());
+        list.extend_from_slice(&reflection_stage.layouts());
         // 光线求交集布局只在光线求交支持时存在
         if let Some(stage) = &ray_tracing_stage {
             list.push(stage.set_layout());
@@ -193,34 +166,21 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         SetLayouts::new(list)?
     };
     set_layouts.name_all(&ctx);
-    // 图形管线（PipelineHandle）：swapchain 输出格式已由 Swapchain::new 固定为常量
-    let gbuffer_pipeline = GBufferPipeline::new(&ctx, &set_layouts)?;
+    // 阶段 B：各功能接入 SetLayouts 完成自治 GPU 包
+    let gbuffer_gpu = gbuffer_stage.finish(&ctx, &set_layouts)?;
     let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts)?;
-    let transparent_pipeline = TransparentPipeline::new(&ctx, &set_layouts)?;
-    // overlay 不用深度，但深度格式仍在配方里声明
+    let transparent_gpu = transparent_stage.finish(&ctx, &set_layouts)?;
     let overlay_pipeline = OverlayPipeline::new(&ctx, &set_layouts)?;
-    // 全屏管线（FullscreenPipeline）
-    let composite_pipeline = CompositePipeline::new(&ctx, &set_layouts)?;
+    let lighting_gpu = lighting_stage.finish(&ctx, &set_layouts)?;
     let ssao_gpu = ssao_stage.finish(&ctx, &set_layouts)?;
     let reflection_gpu = reflection_stage.finish(&ctx, &set_layouts)?;
-    let bloom_pipelines = BloomPipelines::new(&ctx, &set_layouts)?;
-    let smaa_pipelines = SmaaPipelines::new(&ctx, &set_layouts)?;
-    // 自动曝光的测光/适应两条 compute（要在 tonemap 之前录，布局已登记）
-    let exposure_pipelines = ExposurePipelines::new(&ctx, &set_layouts)?;
-    // 颜色校验采样：一条 compute，只写 bins 不改画面
-    let color_scope_pipelines = ColorScopePipelines::new(&ctx, &set_layouts)?;
-    // tonemap 输出存线性值，最后写屏幕时由 SRGB 视图做唯一一次 sRGB 编码
-    let present_tonemap_pipeline = PresentTonemapPipeline::new(&ctx, &set_layouts)?;
-    // Compute 管线（ComputePipeline）
+    let post_gpu = post_stage.finish(&ctx, &set_layouts)?;
+    // 可见性链 compute 管线
     let cull_pass = CullPass::new(&ctx, &set_layouts)?;
     let indirect_pass = IndirectPass::new(&ctx, &set_layouts)?;
     let occlusion_pass = OcclusionPass::new(&ctx, &set_layouts)?;
     let lod_pass = LodPass::new(&ctx, &set_layouts)?;
-    let cluster_build_pass = ClusterBuildPass::new(&ctx, &set_layouts)?;
-    let transparent_passes = TransparentPasses::new(&ctx, &set_layouts)?;
-    // 表面缓存自治包（含管线、常驻表、SCGI 目标与布局）；estimation 含 RayQueryKHR，只在光线求交支持时建
     let gi_gpu = gi_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
-    // 光线求交自治包：只在设备支持时创建
     let ray_tracing = ray_tracing_stage
         .map(|stage| stage.finish(&ctx, &set_layouts))
         .transpose()?;
@@ -238,34 +198,20 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             image_cache,
             bindless_texture_table,
             instance_table,
-            gbuffer_targets,
-            light_cluster_table,
-            transparent_targets,
-            bloom_targets,
-            exposure_targets,
-            color_scope_targets,
-            color_grading_targets,
-            smaa_targets,
             hiz_pyramid,
             ibl_environment,
-            gbuffer_pipeline,
+            gbuffer_gpu,
             shadow_gpu,
-            transparent_pipeline,
+            transparent_gpu,
             overlay_pipeline,
-            composite_pipeline,
+            lighting_gpu,
             ssao_gpu,
             reflection_gpu,
-            bloom_pipelines,
-            exposure_pipelines,
-            color_scope_pipelines,
-            smaa_pipelines,
-            present_tonemap_pipeline,
+            post_gpu,
             cull_pass,
             indirect_pass,
             occlusion_pass,
             lod_pass,
-            cluster_build_pass,
-            transparent_passes,
             gi_gpu,
         },
         ray_tracing,
@@ -323,31 +269,17 @@ init_chain! {
     OcclusionPass => occlusion_pass,
     HizPyramid => hiz_pyramid,
     IblEnvironment => ibl_environment,
-    CompositePipeline => composite_pipeline,
+    LightingGpu => lighting_gpu,
     SsaoGpu => ssao_gpu,
     ReflectionGpu => reflection_gpu,
-    PresentTonemapPipeline => present_tonemap_pipeline,
-    BloomPipelines => bloom_pipelines,
-    BloomTargets => bloom_targets,
-    ExposurePipelines => exposure_pipelines,
-    ExposureTargets => exposure_targets,
-    ColorScopePipelines => color_scope_pipelines,
-    ColorScopeTargets => color_scope_targets,
-    ColorGradingTargets => color_grading_targets,
-    SmaaPipelines => smaa_pipelines,
-    SmaaTargets => smaa_targets,
-    TransparentPipeline => transparent_pipeline,
-    TransparentPasses => transparent_passes,
-    ClusterBuildPass => cluster_build_pass,
-    TransparentTargets => transparent_targets,
-    LightClusterTable => light_cluster_table,
+    PostGpu => post_gpu,
+    TransparentGpu => transparent_gpu,
     GiGpu => gi_gpu,
-    GBufferTargets => gbuffer_targets,
+    GBufferGpu => gbuffer_gpu,
     FramePool => frame_pool,
     UiVertexRing => ui_vertex_ring,
     Swapchain => swapchain,
     OverlayPipeline => overlay_pipeline,
-    GBufferPipeline => gbuffer_pipeline,
     CullPass => cull_pass,
     IndirectPass => indirect_pass,
     LodPass => lod_pass,

@@ -34,8 +34,8 @@ use bevy::{
 
 use crate::common::error_syntax::OnceLog;
 use crate::render::{
-    register_feature_settings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    ColorScopeTargets, Context,
+    register_feature_settings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context,
+    PostGpu,
 };
 use crate::scene::DrawListVerify;
 use ash_macros::system;
@@ -122,14 +122,15 @@ fn refresh_auto_wb_snapshot(
     mut reader: ResMut<ColorScopeReader>,
     settings: Res<ColorGradingSettings>,
     scope: Res<ColorScopeSettings>,
-    targets: Res<ColorScopeTargets>,
+    post_gpu: Res<PostGpu>,
     ctx: Res<Context>,
     mut warned_readback: Local<OnceLog>,
 ) {
     if !(settings.enabled && settings.auto_wb.enabled && scope.enabled) {
         return;
     }
-    match reader.refresh(&ctx, &targets, targets.last_slot(), false) {
+    let targets = post_gpu.color_scope();
+    match reader.refresh(&ctx, targets, targets.last_slot(), false) {
         Ok(_) => {}
         Err(err) => warned_readback.log(|| warn!("自动白平衡测光回读失败：{err}")),
     }

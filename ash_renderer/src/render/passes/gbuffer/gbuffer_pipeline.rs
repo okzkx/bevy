@@ -24,6 +24,8 @@ use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SE
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 
+use super::gbuffer_targets::{ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT};
+
 pub(crate) static GBUFFER_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gbuffer_write",
     shader: &shader_abi::GBUFFER_WRITE,
@@ -35,10 +37,10 @@ pub(crate) static GBUFFER_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     ],
     push: None,
     color_formats: &[
-        crate::render::ALBEDO_FORMAT,
-        crate::render::NORMAL_FORMAT,
-        crate::render::MATPARAM_FORMAT,
-        crate::render::EMISSIVE_FORMAT,
+        ALBEDO_FORMAT,
+        NORMAL_FORMAT,
+        MATPARAM_FORMAT,
+        EMISSIVE_FORMAT,
     ],
     depth_format: Some(crate::render::core::target::depth::DEPTH_FORMAT),
 };
