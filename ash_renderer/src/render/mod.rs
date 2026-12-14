@@ -151,36 +151,9 @@ pub use passes::ray_tracing::{
     read_ray_tracing_stats, tlas_build_draw, RayTracingCensusParams, RayTracingDumpParams,
     RayTracingFrameDraw, RayTracingGpu, RayTracingSetParams, RayTracingStage,
 };
-pub use passes::gi::estimation::{
-    bounce_alloc_groups, emissive_build_groups, emissive_build_groups_for, estimation_groups,
-    light_sampling_groups, pack_emissive_build_push, pack_light_sampling_push,
-    plan_estimation_budget, GiBounceAllocDraw, GiEmissiveBuildDraw, GiEstimationDraw,
-    GiLightSampleDraw, GI_EMISSIVE_CHANGED_CAPACITY,
-};
-pub use passes::gi::filtering::{
-    pack_spatial_filter_push, pack_temporal_filter_push, spatial_filter_groups,
-    GiSpatialFilterDraw, GiTemporalFilterDraw,
-};
-pub use passes::gi::patch_allocation::{
-    alloc_grid, eviction_groups, pack_alloc_push, scrolling_groups, GiAllocDraw,
-};
-pub use passes::gi::patch_view::{pack_view_push, pack_voxel_wire_push, GiViewDraw};
-pub use passes::gi::screen_gather::{
-    pack_denoise_push, pack_screen_gather_push, pack_upsample_push, upsample_groups,
-    GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw, DENOISE_STEPS,
-};
-pub use passes::gi::table::{
-    SurfaceCacheUniformsData, GI_BOUNCE_REQUEST_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY,
-    GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_CONFIG_WORDS, RING_FLIP,
-};
-pub use passes::gi::volume::{cascade_offsets as gi_cascade_offsets, MAX_CASCADES};
 pub use passes::gi::{
-    apply_gi_settings, emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled,
-    read_gi_census, read_gi_estimate_probe, read_gi_stats, read_scgi_low_probe, read_scgi_stats,
-    step_gi_gate, GiCensusParams, GiEnvKey, GiEstimateProbeParams, GiFrameDraw, GiGateConfig,
-    GiGateSnapshot, GiGateState, GiGateTier, GiGpu, GiQuality, GiSetParams, GiSettings,
-    GiSettingsKey, GiStage, GiStaticSignals, ScgiLowProbeParams, ScgiStatsParams, EVICT_AGE,
-    UPDATE_MAX,
+    gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality, GiSettings,
+    GiStage, GI_PARAM_RANGES,
 };
 
 // ---- passes::post / overlay ----

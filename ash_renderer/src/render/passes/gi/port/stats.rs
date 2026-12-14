@@ -1,0 +1,416 @@
+//! GI 控制面指标读数：`gi_stats`（零竞态异步缓存快照 + 类型化 UBO 解码）、
+//! `scgi_stats`（全分辨率辐照度稀疏统计）与 `scgi_low_probe`（1/4 屏目标单块探针）。
+
+use bevy::prelude::*;
+use serde_json::{json, Value};
+
+use crate::render::core::device::context::Context;
+use crate::render::core::device::one_shot_readback::{readback_buffer_range, readback_image_region};
+use crate::render::core::port_error::{
+    port_f16_at as f16_at, port_internal as internal_err, port_read_buffer as read_buffer,
+    port_res as res, port_res_mut as res_mut, port_u32_at as u32_at, PortError,
+};
+use crate::render::frame::frame_pool::FramePool;
+use crate::render::passes::gi::config::{GiGateTier, GiSettings, STATIC_FRAMES_TO_FREEZE};
+use crate::render::passes::gi::gi_gpu::GiGpu;
+use crate::render::passes::gi::resources::{
+    unpack_surface_cache_uniforms, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
+    COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
+    COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,
+    COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED,
+    COUNTER_STAT_ESTIMATED, COUNTER_STAT_VARIANCE_Q10, COUNTER_VIEW_COVERED,
+    COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES, GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
+    GI_UBO_SIZE, RING_ACTIVE, RING_CONFIGS, RING_FLIP, RING_WATERMARK,
+};
+use crate::render::passes::ibl::half_to_f32;
+use crate::render::stats::perf_ledger::GpuTimer;
+
+use super::commands::settings_json;
+
+fn invalid_params(msg: impl Into<String>) -> PortError {
+    PortError::invalid_params(msg)
+}
+
+/// `ash_renderer/gi_stats`：读异步收割的池水位/计数器、类型化 UBO、光源采样有效数与五段 GPU 耗时。
+///
+/// # Errors
+/// 读回失败或 GPU 计时取回失败。
+pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
+    let settings = world
+        .get_resource::<GiSettings>()
+        .map_or_else(GiSettings::default, |s| *s);
+    let slot = res::<FramePool>(world)?.current_index();
+    let (ring, counters, memory, config, gate, emissive_build, ubo_data, light_samples_handle) = {
+        let mut gi_gpu = res_mut::<GiGpu>(world)?;
+        let tables = gi_gpu.tables_mut();
+        let ubo_bytes = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
+        let ubo_data = unpack_surface_cache_uniforms(&ubo_bytes)
+            .ok_or_else(|| internal_err("GI UBO 长度不足")("GI UBO 解码失败"))?;
+        (
+            tables.cached_ring(),
+            tables.cached_counters(),
+            tables.memory(),
+            tables.config(),
+            tables.gate(),
+            tables.emissive_build_stat(),
+            ubo_data,
+            tables.light_samples_handle(slot),
+        )
+    };
+    let flip = ring[RING_FLIP] as usize;
+    let ring_start = ring[RING_CONFIGS + flip * 4];
+    let ring_count = ring[RING_CONFIGS + flip * 4 + 1];
+    let active = ring[RING_ACTIVE];
+    let watermark = ring[RING_WATERMARK];
+    let gi_timings = world
+        .get_resource_mut::<GpuTimer>()
+        .map_or(Ok(None), |mut timer| timer.fetch_gi_breakdown(slot))
+        .map_err(internal_err("GPU 表面缓存段计时取回失败"))?
+        .unwrap_or_default();
+    let gi_ms = gi_timings.total_ms;
+
+    let light_count = ubo_data.light_count;
+    let light_sample_total = ubo_data.light_sample_count;
+    let mut light_sample_valid = 0u32;
+    if light_sample_total > 0 {
+        let count = light_sample_total.min(GI_LIGHT_SAMPLE_CAPACITY) as usize;
+        let mut bytes = vec![0u8; count * GI_LIGHT_SAMPLE_SIZE as usize];
+        let ctx = res::<Context>(world)?;
+        readback_buffer_range(ctx, light_samples_handle, 0, &mut bytes)
+            .map_err(internal_err("光源侧清单读失败"))?;
+        for i in 0..count {
+            let base = i * GI_LIGHT_SAMPLE_SIZE as usize + 52;
+            if u32_at(&bytes, base)? == 1 {
+                light_sample_valid += 1;
+            }
+        }
+    }
+
+    let samples_effective = ubo_data.samples;
+    let stride = ubo_data.estimation_stride;
+    let budget_active = ubo_data.estimation_active;
+    let gate_on = ubo_data.scene_gate[0] != 0;
+    let dirty_boxes = ubo_data.scene_gate[2];
+    let active_checked = counters[COUNTER_STAT_ACTIVE];
+    let converged_patches = counters[COUNTER_STAT_CONVERGED];
+    let estimated_patches = counters[COUNTER_STAT_ESTIMATED];
+    let variance_q10 = counters[COUNTER_STAT_VARIANCE_Q10];
+    let converged_ratio = if active_checked == 0 {
+        0.0
+    } else {
+        f64::from(converged_patches) / f64::from(active_checked)
+    };
+    let variance_mean = if estimated_patches == 0 {
+        0.0
+    } else {
+        f64::from(variance_q10) / (1024.0 * f64::from(estimated_patches))
+    };
+    let cell_count = config.cell_count().max(1);
+    Ok(json!({
+        "enabled": settings.enabled,
+        "supported": true,
+        "settings": settings_json(&settings),
+        "slot": slot,
+        "pool": {
+            "active": active,
+            "watermark": watermark,
+            "capacity": config.capacity,
+            "ring_start": ring_start,
+            "ring_count": ring_count,
+            "flip": ring[RING_FLIP],
+        },
+        "counters": {
+            "alloc": counters[COUNTER_ALLOC],
+            "failed": counters[COUNTER_FAILED],
+            "freed": counters[COUNTER_FREED],
+            "defrag_moved": counters[COUNTER_DEFRAG_MOVED],
+            "view_holes": counters[COUNTER_VIEW_HOLES],
+            "view_deviation": counters[COUNTER_VIEW_DEVIATION],
+            "view_covered": counters[COUNTER_VIEW_COVERED],
+        },
+        "estimation": {
+            "rays": counters[COUNTER_EST_RAYS],
+            "hits": counters[COUNTER_EST_HITS],
+            "bounce_requests": counters[COUNTER_EST_BOUNCE_REQUESTS],
+            "bounce_hits": counters[COUNTER_EST_BOUNCE_HITS],
+            "bounce_misses": counters[COUNTER_EST_BOUNCE_MISSES],
+            "samples_effective": samples_effective,
+            "stride": stride,
+            "budget_active": budget_active,
+            "active_checked": active_checked,
+            "converged_patches": converged_patches,
+            "converged_ratio": converged_ratio,
+            "variance_mean": variance_mean,
+            "patches": counters[COUNTER_EST_PATCHES],
+            "samples": counters[COUNTER_EST_SAMPLES],
+            "patch_incremental": gate_on,
+            "dirty_boxes": dirty_boxes,
+        },
+        "emissive_triangles": counters[COUNTER_EMISSIVE_TRIANGLES],
+        "light_samples": {
+            "lights": light_count,
+            "count": light_sample_total,
+            "valid": light_sample_valid,
+        },
+        "seed": {
+            "accept": counters[COUNTER_SEED_ACCEPT],
+            "attempts": counters[COUNTER_ALLOC],
+            "accept_rate": if counters[COUNTER_ALLOC] == 0 {
+                0.0
+            } else {
+                f64::from(counters[COUNTER_SEED_ACCEPT]) / f64::from(counters[COUNTER_ALLOC])
+            },
+            "patch_seeding": settings.patch_seeding,
+        },
+        "quality": settings.quality.name(),
+        "bounce_alloc": settings.bounce_alloc,
+        "force_update": settings.force_update,
+        "patches": active,
+        "cells": config.cell_count(),
+        "cell_occupancy": f64::from(active) / cell_count as f64,
+        "memory": {
+            "cell_bytes": memory.cell_bytes,
+            "patch_bytes": memory.patch_bytes,
+            "misc_bytes": memory.misc_bytes,
+            "total_bytes": memory.total(),
+        },
+        "gi_ms": gi_ms,
+        "timings_ms": {
+            "total": gi_timings.total_ms,
+            "world_prep": gi_timings.world_prep_ms,
+            "estimate": gi_timings.estimate_ms,
+            "world_filter": gi_timings.world_filter_ms,
+            "screen": gi_timings.screen_ms,
+            "tlas": gi_timings.tlas_ms,
+        },
+        "gate": {
+            "frozen": gate.frozen,
+            "tier": match gate.tier {
+                GiGateTier::Full => "full",
+                GiGateTier::ScreenOnly => "screen_only",
+                GiGateTier::Frozen => "frozen",
+            },
+            "world_settled": gate.world_settled,
+            "converged": gate.converged,
+            "camera_static": gate.camera_static,
+            "env_static": gate.env_static,
+            "light_static": gate.light_static,
+            "scene_clean": gate.scene_clean,
+            "settings_static": gate.settings_static,
+            "history_ready": gate.history_ready,
+            "debug_view": gate.debug_view,
+            "env_bake": gate.env_bake,
+            "static_frames": gate.static_frames,
+            "static_frames_to_freeze": STATIC_FRAMES_TO_FREEZE,
+            "frames_since_full": gate.frames_since_full,
+            "last_full_frame": gate.last_full_frame,
+            "skipped_total": gate.skipped_total,
+            "refresh_interval": gate.refresh_interval,
+        },
+        "emissive_build": {
+            "incremental": emissive_build.incremental,
+            "changed": emissive_build.changed,
+            "full_frames": emissive_build.full_frames,
+            "incremental_frames": emissive_build.incremental_frames,
+        },
+    }))
+}
+
+/// `scgi_stats` 参数：stride 缺省 8；roi = [x, y, width, height]，缺省全图。
+#[derive(serde::Deserialize, Default)]
+pub struct ScgiStatsParams {
+    #[serde(default)]
+    stride: Option<u32>,
+    #[serde(default)]
+    roi: Option<[u32; 4]>,
+}
+
+/// `ash_renderer/scgi_stats`：读回全分辨率辐照度，报覆盖率与 L0 量级。
+///
+/// # Errors
+/// GI 关、目标未建或读回失败。
+pub fn read_scgi_stats(p: ScgiStatsParams, world: &mut World) -> Result<Value, PortError> {
+    let stride = p.stride.unwrap_or(8).clamp(1, 64);
+    let settings = world
+        .get_resource::<GiSettings>()
+        .map_or_else(GiSettings::default, |s| *s);
+    if !settings.enabled {
+        return Ok(json!({ "enabled": false }));
+    }
+    let Some(ctx) = world.get_resource::<Context>() else {
+        return Err(internal_err("Context 缺席——初始化链未插入")(
+            "scgi_stats 需要 Context",
+        ));
+    };
+    let Some(gi_gpu) = world.get_resource::<GiGpu>() else {
+        return Err(invalid_params("SCGI 目标资源缺席——初始化链未插入"));
+    };
+    let scgi = gi_gpu.scgi();
+    let extent = scgi.full_extent();
+    if extent.width == 0 || extent.height == 0 {
+        return Err(invalid_params("SCGI 目标还没建（尺寸 0）"));
+    }
+    let bytes = scgi
+        .readback_irradiance(ctx)
+        .map_err(internal_err("SCGI 辐照度读回失败"))?;
+    let width = extent.width as usize;
+    let [x, y, w, h] = p.roi.unwrap_or([0, 0, extent.width, extent.height]);
+    if w == 0 || h == 0 || x >= extent.width || y >= extent.height {
+        return Err(invalid_params(
+            "roi 必须是图内非空矩形 [x, y, width, height]",
+        ));
+    }
+    let end_x = x.saturating_add(w).min(extent.width) as usize;
+    let end_y = y.saturating_add(h).min(extent.height) as usize;
+    let mut covered = 0u64;
+    let mut sampled = 0u64;
+    let mut sum_l0 = [0.0f64; 3];
+    let mut sum_covered_l0 = [0.0f64; 3];
+    let mut max_l0 = 0.0f32;
+    let mut max_alpha = 0.0f32;
+    let mut sum_alpha = 0.0f64;
+    let mut non_finite = 0u64;
+    let mut negative = 0u64;
+    let step = stride as usize;
+    for py in (y as usize..end_y).step_by(step) {
+        for px in (x as usize..end_x).step_by(step) {
+            let base = (py * width + px) * 8;
+            if base + 8 > bytes.len() {
+                continue;
+            }
+            let channel = |i: usize| {
+                half_to_f32(u16::from_le_bytes([
+                    bytes[base + i * 2],
+                    bytes[base + i * 2 + 1],
+                ]))
+            };
+            let rgb = [channel(0), channel(1), channel(2)];
+            let alpha = channel(3);
+            if !alpha.is_finite() || rgb.iter().any(|v| !v.is_finite()) {
+                non_finite += 1;
+                continue;
+            }
+            if rgb.iter().any(|v| *v < 0.0) {
+                negative += 1;
+            }
+            sampled += 1;
+            sum_alpha += f64::from(alpha);
+            max_alpha = max_alpha.max(alpha);
+            for (c, v) in rgb.iter().enumerate() {
+                sum_l0[c] += f64::from(*v);
+            }
+            if alpha > 0.001 {
+                covered += 1;
+                for (c, v) in rgb.iter().enumerate() {
+                    sum_covered_l0[c] += f64::from(*v);
+                }
+                max_l0 = max_l0.max(rgb[0].max(rgb[1]).max(rgb[2]));
+            }
+        }
+    }
+    if sampled == 0 {
+        return Err(internal_err("SCGI 辐照度读回为空")(
+            "scgi_stats 采样数为 0",
+        ));
+    }
+    let n = sampled as f64;
+    let covered_f = covered.max(1) as f64;
+    Ok(json!({
+        "enabled": true,
+        "extent": { "width": extent.width, "height": extent.height },
+        "stride": stride,
+        "sampled": sampled,
+        "roi": [x, y, end_x as u32 - x, end_y as u32 - y],
+        "non_finite": non_finite,
+        "negative": negative,
+        "coverage": covered as f64 / n,
+        "alpha": { "mean": sum_alpha / n, "max": max_alpha },
+        "l0_all_mean": [sum_l0[0] / n, sum_l0[1] / n, sum_l0[2] / n],
+        "l0_covered_mean": [
+            sum_covered_l0[0] / covered_f,
+            sum_covered_l0[1] / covered_f,
+            sum_covered_l0[2] / covered_f,
+        ],
+        "l0_covered_max": max_l0,
+        "scgi": settings.scgi,
+        "ibl_intensity_note": "l0_* 是物理单位辐照度；常量天空 L=1 时理论值应 ≈ π",
+    }))
+}
+
+/// `scgi_low_probe` 参数：全分辨率像素坐标（读它所属的 1/4 块）。
+#[derive(serde::Deserialize, Default)]
+pub struct ScgiLowProbeParams {
+    #[serde(default)]
+    pixel: Option<[u32; 2]>,
+}
+
+/// `ash_renderer/scgi_low_probe`：读回某像素所属 1/4 块的 L0/L1 原始内容（双缓冲各一份）。
+///
+/// # Errors
+/// GI 关、目标未建或读回失败。
+pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<Value, PortError> {
+    let pixel = p
+        .pixel
+        .ok_or_else(|| invalid_params("scgi_low_probe 需要 pixel = [x, y]"))?;
+    let Some(ctx) = world.get_resource::<Context>() else {
+        return Err(internal_err("Context 缺席——初始化链未插入")(
+            "scgi_low_probe 需要 Context",
+        ));
+    };
+    let Some(gi_gpu) = world.get_resource::<GiGpu>() else {
+        return Err(invalid_params("SCGI 目标资源缺席——初始化链未插入"));
+    };
+    let scgi = gi_gpu.scgi();
+    let low = scgi.low_extent();
+    let full = scgi.full_extent();
+    if low.width == 0 || low.height == 0 {
+        return Err(invalid_params("SCGI 目标还没建（尺寸 0）"));
+    }
+    if pixel[0] >= full.width || pixel[1] >= full.height {
+        return Err(invalid_params("pixel 超出全分辨率画面"));
+    }
+    let block = ash::vk::Offset2D {
+        x: (pixel[0] / 4).min(low.width - 1) as i32,
+        y: (pixel[1] / 4).min(low.height - 1) as i32,
+    };
+    let one = ash::vk::Extent2D {
+        width: 1,
+        height: 1,
+    };
+    let read = |image: ash::vk::Image, bytes_per_texel: u64| {
+        readback_image_region(
+            ctx,
+            image,
+            ash::vk::ImageAspectFlags::COLOR,
+            ash::vk::ImageLayout::GENERAL,
+            block,
+            one,
+            bytes_per_texel,
+        )
+        .map_err(internal_err("1/4 目标读回失败"))
+    };
+    let mut buffers = Vec::with_capacity(2);
+    for index in 0..2 {
+        let l0_raw = read(scgi.low_l0_image(index), 8)?;
+        let l1_raw = read(scgi.low_l1_image(index), 4)?;
+        let mut rgba = [0.0f32; 4];
+        for (i, slot) in rgba.iter_mut().enumerate() {
+            *slot = f16_at(&l0_raw, i * 2)?;
+        }
+        buffers.push(json!({
+            "l0": [rgba[0], rgba[1], rgba[2]],
+            "coverage": rgba[3],
+            "l1": [l1_raw[0], l1_raw[1], l1_raw[2], l1_raw[3]],
+        }));
+    }
+    Ok(json!({
+        "pixel": pixel,
+        "block": [block.x, block.y],
+        "low_extent": { "width": low.width, "height": low.height },
+        "parity": res::<GiGpu>(world)?
+            .tables()
+            .submitted_gi_frame()
+            .map(|f| f.frame_index & 1),
+        "buffers": buffers,
+    }))
+}

@@ -10,11 +10,16 @@ use super::barrier::{ImageBarrier, MemoryBarrierDesc};
 use super::buffer::BufferHandle;
 use super::context::Context;
 
-/// 把一段 buffer 拷进一次性 staging 并回读到 `out`（拷 `out.len()` 字节）。
+/// 把一段 buffer 拷进一次性 staging 并回读到 `out`（从 `offset` 字节起拷 `out.len()` 字节）。
 ///
 /// # Errors
 /// staging 创建/提交/等待失败（设备丢失等）。
-pub(crate) fn readback_buffer(ctx: &Context, src: BufferHandle, out: &mut [u8]) -> Result<()> {
+pub(crate) fn readback_buffer_range(
+    ctx: &Context,
+    src: BufferHandle,
+    offset: u64,
+    out: &mut [u8],
+) -> Result<()> {
     // 零长度是合法的诊断输入（对象槽高水位/在场列表为空）：0 字节 buffer 与 0 字节
     // 拷贝都违反规范（VUID-VkBufferCreateInfo-size-00912 / VkBufferCopy-size-01988），直接当成功。
     if out.is_empty() {
@@ -33,7 +38,10 @@ pub(crate) fn readback_buffer(ctx: &Context, src: BufferHandle, out: &mut [u8]) 
             dst_access: vk::AccessFlags::TRANSFER_READ,
         }
         .record(device, readback.cb);
-        let region = vk::BufferCopy::default().size(byte_size);
+        let region = vk::BufferCopy::default()
+            .src_offset(offset)
+            .dst_offset(0)
+            .size(byte_size);
         device.cmd_copy_buffer(
             readback.cb,
             src.raw(),
@@ -42,6 +50,90 @@ pub(crate) fn readback_buffer(ctx: &Context, src: BufferHandle, out: &mut [u8]) 
         );
         readback.finish_and_read(ctx, out)
     }
+}
+
+/// 把一段 buffer 从偏移 0 拷进一次性 staging 并回读到 `out`（拷 `out.len()` 字节）。
+///
+/// # Errors
+/// staging 创建/提交/等待失败（设备丢失等）。
+pub(crate) fn readback_buffer(ctx: &Context, src: BufferHandle, out: &mut [u8]) -> Result<()> {
+    readback_buffer_range(ctx, src, 0, out)
+}
+
+/// 一次性 GPU `vkCmdFillBuffer` 初始化一批设备侧 buffer（每个按 4B 常量填满整块），
+/// 尾部补 `TRANSFER_WRITE → COMPUTE/VERTEX/FRAGMENT (SHADER_READ | SHADER_WRITE)` 屏障并等 fence。
+///
+/// 用于 `DEVICE_LOCAL` 常驻表建表期清零/填哨兵，避免在 CPU 分配数十 MiB 临时 staging。
+///
+/// # Errors
+/// 命令池/命令缓冲/fence 创建或提交等待失败。
+pub(crate) fn fill_device_buffers(ctx: &Context, fills: &[(vk::Buffer, u32)]) -> Result<()> {
+    if fills.is_empty() {
+        return Ok(());
+    }
+    let device = &ctx.device;
+    struct OneShotCmd<'a> {
+        device: &'a Device,
+        pool: vk::CommandPool,
+        fence: vk::Fence,
+    }
+    impl Drop for OneShotCmd<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                if self.fence != vk::Fence::null() {
+                    self.device.destroy_fence(self.fence, None);
+                }
+                if self.pool != vk::CommandPool::null() {
+                    self.device.destroy_command_pool(self.pool, None);
+                }
+            }
+        }
+    }
+    let mut guard = OneShotCmd {
+        device,
+        pool: vk::CommandPool::null(),
+        fence: vk::Fence::null(),
+    };
+    unsafe {
+        guard.pool = device.create_command_pool(
+            &vk::CommandPoolCreateInfo::default()
+                .flags(vk::CommandPoolCreateFlags::TRANSIENT)
+                .queue_family_index(ctx.queue_family_index),
+            None,
+        )?;
+        let cb = device.allocate_command_buffers(
+            &vk::CommandBufferAllocateInfo::default()
+                .command_pool(guard.pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1),
+        )?[0];
+        guard.fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+        device.begin_command_buffer(
+            cb,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )?;
+        for &(buffer, value) in fills {
+            device.cmd_fill_buffer(cb, buffer, 0, vk::WHOLE_SIZE, value);
+        }
+        MemoryBarrierDesc {
+            src_stage: vk::PipelineStageFlags::TRANSFER,
+            src_access: vk::AccessFlags::TRANSFER_WRITE,
+            dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER
+                | vk::PipelineStageFlags::VERTEX_SHADER
+                | vk::PipelineStageFlags::FRAGMENT_SHADER,
+            dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+        }
+        .record(device, cb);
+        device.end_command_buffer(cb)?;
+        device.queue_submit(
+            ctx.queue,
+            &[vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cb))],
+            guard.fence,
+        )?;
+        device.wait_for_fences(std::slice::from_ref(&guard.fence), true, u64::MAX)?;
+    }
+    Ok(())
 }
 
 /// 回读未压缩 2D 图像的 mip0/layer0 区域，提交结束前恢复原布局。

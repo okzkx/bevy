@@ -191,11 +191,13 @@ impl TlasFrame {
             instance_count <= slot_state.capacity,
             "TLAS 容量保证未先执行（实例数超容量）"
         );
-        // compute 写实例数组 → 构建命令读（经 BDA），两处都是 GPU 侧访问
+        // 同帧新建 BLAS（AS 构建写）与 compute 写实例数组 → TLAS 构建读，均需在本道屏障收口
         unsafe {
             MemoryBarrierDesc {
-                src_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-                src_access: vk::AccessFlags::SHADER_WRITE,
+                src_stage: vk::PipelineStageFlags::COMPUTE_SHADER
+                    | vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
+                src_access: vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::ACCELERATION_STRUCTURE_WRITE_KHR,
                 dst_stage: vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
                 dst_access: vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
                     | vk::AccessFlags::SHADER_READ,

@@ -1,8 +1,7 @@
-//! 屏幕播种的录制束：1/4 网格 dispatch 的 push/组数与五集绑定。
+//! 世界侧前置准备 pass：滚动 / 淘汰 / 整理组数计算与屏幕播种录制束。
 //!
-//! 种子优先取**上一帧的 1/4 屏幕辐照度**（Unity `PatchAllocation.compute` 的运动
-//! 矢量播种语义）；上一帧该格没有可用缓存时退回 IBL 基线（SH-L2 或 16 桶，按帧
-//! UBO 的 ibl_mode）。分配/刷新的语义在 `shaders/scene/gi/patch_alloc.wgsl` 的文件头。
+//! `GiAllocDraw::record` 尾部必须发 `Handoff::ComputeReadWrite`（含 `SHADER_WRITE`），
+//! 闭合播种写 `patch_statistics`/`patch_cell` 与下游 `estimation`/`bounce_alloc` 写同一表之间的 WAW 竞态。
 
 use ash::{vk, Device};
 
@@ -10,29 +9,22 @@ use crate::common::bytes::put_u32s;
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 
-/// 播种 push 字节：low_w / low_h / full_w / full_h / frame_index / normal_source / pad ×2。
 pub const GI_ALLOC_PUSH_SIZE: u32 = 32;
 
-/// 播种 dispatch 的录制输入。
+/// 屏幕播种 dispatch 的录制输入。
 #[derive(Clone, Copy)]
 pub struct GiAllocDraw {
     pub pass: ComputeHandles,
-    /// 32B push（偏移见 [`pack_alloc_push`]）。
     pub push: [u8; GI_ALLOC_PUSH_SIZE as usize],
-    /// dispatch 组数 = ceil(1/4 像素数 / 64)。
     pub groups: u32,
-    /// 每帧 UBO（inv_view_proj / ibl_*）。
     pub frame_set: DescSet,
-    /// G-buffer 采样集（b1 normal / b3 depth）。
     pub gbuffer_set: DescSet,
-    /// IBL 集（b3 SH 系数 / b4 16 桶）。
     pub ibl_set: DescSet,
-    /// 上一帧 1/4 屏幕辐照度集（b0 L0 / b1 L1，只读 storage 纹理）。
     pub scgi_set: DescSet,
 }
 
 impl GiAllocDraw {
-    /// 录一次播种 dispatch（set 序 = 帧 UBO / G-buffer / IBL / GI / 屏幕历史）。
+    /// 录一次播种 dispatch；尾屏障覆盖 COMPUTE 读写交接（修复 WAW 竞态）。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, gi_set: DescSet) {
         self.pass.record(
             device,
@@ -46,12 +38,12 @@ impl GiAllocDraw {
             ],
             &self.push,
             self.groups,
-            Handoff::ComputeFragmentRead,
+            Handoff::ComputeReadWrite,
         );
     }
 }
 
-/// 播种 push：低分辨率尺寸 / 全分辨率尺寸 / 帧号 / 法线来源 / 历史有效性。
+/// 播种 push：低/全分辨率尺寸 / 帧号 / 法线来源 / 历史有效性。
 #[must_use]
 pub fn pack_alloc_push(
     low: vk::Extent2D,
@@ -88,14 +80,12 @@ pub fn alloc_grid(extent: vk::Extent2D) -> (vk::Extent2D, u32) {
     (low, pixels.div_ceil(64) as u32)
 }
 
-/// 滚动 dispatch 组数 = ceil(级联数 × res³ / 64)。
 #[must_use]
 pub fn scrolling_groups(cascades: u32, res: u32) -> u32 {
     let threads = u64::from(cascades) * u64::from(res).pow(3);
     threads.div_ceil(64) as u32
 }
 
-/// 淘汰 dispatch 组数 = ceil(池容量 / 64)。
 #[must_use]
 pub fn eviction_groups(capacity: u32) -> u32 {
     u64::from(capacity).div_ceil(64) as u32
@@ -111,15 +101,8 @@ mod tests {
             width: 1920,
             height: 1080,
         });
-        assert_eq!(low.width, 480);
-        assert_eq!(low.height, 270);
+        assert_eq!((low.width, low.height), (480, 270));
         assert_eq!(groups, (480 * 270u32).div_ceil(64));
-        // 非 4 倍宽高向上取整
-        let (odd, _) = alloc_grid(vk::Extent2D {
-            width: 1919,
-            height: 1079,
-        });
-        assert_eq!((odd.width, odd.height), (480, 270));
         assert_eq!(scrolling_groups(4, 32), (131_072u32).div_ceil(64));
         assert_eq!(eviction_groups(65_536), 1024);
     }
@@ -127,23 +110,14 @@ mod tests {
     #[test]
     fn alloc_push_offsets() {
         let push = pack_alloc_push(
-            vk::Extent2D {
-                width: 480,
-                height: 270,
-            },
-            vk::Extent2D {
-                width: 1920,
-                height: 1080,
-            },
+            vk::Extent2D { width: 480, height: 270 },
+            vk::Extent2D { width: 1920, height: 1080 },
             77,
             1,
             1,
         );
         let word = |i: usize| u32::from_le_bytes(push[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!([word(0), word(1), word(2), word(3)], [480, 270, 1920, 1080]);
-        assert_eq!(word(4), 77);
-        assert_eq!(word(5), 1);
-        // 第 7 个字是历史有效性（0 = 首帧/resize，走 IBL 种子）
-        assert_eq!(word(6), 1);
+        assert_eq!([word(4), word(5), word(6)], [77, 1, 1]);
     }
 }

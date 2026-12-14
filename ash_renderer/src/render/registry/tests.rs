@@ -13,7 +13,7 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::table::Table;
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::gi::table::SurfaceCacheTable;
+use crate::render::passes::gi::resources::SurfaceCacheTable;
 use crate::render::passes::lighting::cluster::LightClusterTable;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;

@@ -1,19 +1,18 @@
 //! 表面缓存 GI 运行时自治包：收拢 `GiPipelines` + `SurfaceCacheTable` + `ScgiTargets` +
-//! `GiSetLayout`，统一两阶段初始化、1/4 屏幕目标 resize、帧首 provenance 清理与提交后发布。
+//! `GiSetLayout`，统一两阶段初始化、帧槽统计收割、统一帧准备与提交后发布。
 
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
-use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
-use super::screen_gather::ScgiTargets;
-use super::table::{GiSetLayout, SurfaceCacheTable};
-use super::volume::SurfaceCacheConfig;
-use super::{GiGateSnapshot, GiPipelines};
+use super::config::SurfaceCacheConfig;
+use super::passes::scheduler::{prepare_gi_frame, GiPrepareContext, GiPreparedFrame};
+use super::resources::{GiPipelines, GiSetLayout, ScgiTargets, SurfaceCacheTable};
 
-/// GI 初始化阶段 A 产物：建好 layout、常驻表与 1/4 屏幕目标，交出 3 个 set 布局。
+/// GI 初始化阶段 A 产物：建好 layout、常驻表与双缓冲 SCGI 目标，交出 3 个 set 布局。
 pub struct GiStage {
     set_layout: GiSetLayout,
     tables: SurfaceCacheTable,
@@ -63,7 +62,7 @@ impl GiStage {
 
 /// 表面缓存 GI 自治 GPU 运行时资源。
 ///
-/// 字段声明顺序即 `Drop` 顺序：先拆管线，再拆表与 1/4 屏幕目标，最后拆 `GiSetLayout`。
+/// 字段声明顺序即 `Drop` 顺序：先拆管线，再拆表与 SCGI 目标，最后拆 `GiSetLayout`。
 #[derive(Resource)]
 pub struct GiGpu {
     pipelines: GiPipelines,
@@ -78,29 +77,17 @@ impl GiGpu {
         self.tables.invalidate_frame_submission();
     }
 
-    /// 确保 1/4 屏幕目标与当前 swapchain 尺寸对齐（幂等）。
-    pub fn ensure_scgi(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.scgi.ensure(ctx, extent)
+    /// 本帧槽 fence 等完后调用：收割上一轮 GPU 拷回的 144B `ring + counters` 异步统计快照。
+    pub fn on_slot_ready(&mut self, slot: usize) -> Result<()> {
+        self.tables.harvest_slot_stats(slot)
     }
 
-    /// 合成 pass 第 6 集（全分辨率 SCGI 辐照度采样集，恒绑）。
-    #[must_use]
-    pub fn scgi_sample_set(&self) -> DescSet {
-        self.scgi.sample_set()
+    /// 统一帧准备：尺寸对齐 → 门控推进 → UBO/光源写入 → 录制束与合成采样集组装。
+    pub fn prepare(&mut self, req: GiPrepareContext<'_>) -> Result<GiPreparedFrame> {
+        prepare_gi_frame(&mut self.tables, &self.pipelines, &mut self.scgi, req)
     }
 
-    /// SCGI 全分辨率辐照度图是否已被至少一次全量帧写过（冻结帧历史有效判据）。
-    #[must_use]
-    pub fn scgi_initialized(&self) -> bool {
-        self.scgi.initialized()
-    }
-
-    /// 发布本帧门控快照（供 `gi_stats` 只读展示）。
-    pub fn publish_gate(&mut self, gate: GiGateSnapshot) {
-        self.tables.publish_gate(gate);
-    }
-
-    /// `queue_submit` 成功后发布本帧实际生产者与全分辨率辐照度写完标志。
+    /// `queue_submit` 成功后发布本帧实际生产者与全分辨率辐照度槽位写完标志。
     pub fn on_submitted(
         &mut self,
         slot: usize,
@@ -119,15 +106,8 @@ impl GiGpu {
             extent,
         );
         if has_scgi {
-            self.scgi.mark_written();
+            self.scgi.mark_written(slot);
         }
-    }
-
-    /// 帧备料期内部拆字段借用（只对 crate 内帧编排可见）。
-    pub(crate) fn prepare_parts_mut(
-        &mut self,
-    ) -> (&mut SurfaceCacheTable, &GiPipelines, &mut ScgiTargets) {
-        (&mut self.tables, &self.pipelines, &mut self.scgi)
     }
 
     /// 控制面关态按新规格重建常驻表（复用同一 `GiSetLayout`，管线无需重建）。

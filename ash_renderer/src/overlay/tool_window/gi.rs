@@ -12,8 +12,8 @@
 //! 控件就地写 [`IblSettings`] 与 [`GiSettings`]；BRP `ibl_set` / `gi_set` 写同一份资源。
 
 use crate::render::{
-    FrameTrace, GiQuality, GiSettings, IblSettings, SegmentId, TraceState, IBL_MODE_PROBE16,
-    IBL_MODE_SH_L2,
+    FrameTrace, GiQuality, GiSettings, IblSettings, SegmentId, TraceState, GI_PARAM_RANGES,
+    IBL_MODE_PROBE16, IBL_MODE_SH_L2,
 };
 
 /// 视图号 → 名称（与 `gi_cell.wgsl` 的 `view_color` 编号一致）。
@@ -34,6 +34,7 @@ const VIEWS: &[(u32, &str)] = &[
     (13, "rank 分布（0 屏幕播种 / 1 bounce）"),
     (14, "屏幕辐照度（SCGI 求值 × 曝光）"),
     (15, "覆盖率 a（0 = IBL 兜底 / 1 = SCGI 接管）"),
+    (16, "cell 分类（有效命中 / 缓存空洞 / 超出 Volume）"),
 ];
 
 /// 形态名（0 覆盖图 / 1 覆盖图+方片 / 2 只方片）。
@@ -224,11 +225,16 @@ impl GiPage<'_> {
                     ui.checkbox(&mut gi.force_update, "强制每帧更新（性能测试）")
                         .on_hover_text("开 = 不因场景/相机静止而跳过：每帧都跑全量 world-side + 屏幕链。\n用于量真实每帧开销（冻结会稀释 gi_ms）。等价 BRP gi_set {\"force_update\":true}。");
                     ui.checkbox(&mut gi.multi_bounce, "多跳反弹（命中点读缓存）");
-                    ui.checkbox(&mut gi.bounce_alloc, "多跳另行申请 bounce patch");
+                    if ui
+                        .checkbox(&mut gi.bounce_alloc, "多跳另行申请 bounce patch")
+                        .changed()
+                    {
+                        gi.sync_quality_tag();
+                    }
                 });
                 ui.separator();
 
-                ui.strong("画质档位（10.8，Unity SurfaceCacheGI 的四档语义）");
+                ui.strong("画质档位");
                 ui.horizontal_wrapped(|ui| {
                     for quality in [
                         GiQuality::Low,
@@ -250,50 +256,68 @@ impl GiPage<'_> {
                 );
                 ui.checkbox(
                     &mut gi.patch_seeding,
-                    "新 patch 用上一帧屏幕辐照度做种子（半收敛 16 帧）",
+                    "新 patch 用上一帧屏幕辐照度做种子",
                 );
                 ui.separator();
 
+                let r = &GI_PARAM_RANGES;
+                let mut preset_field_changed = false;
                 ui.strong("光线预算与采样");
                 ui.horizontal_wrapped(|ui| {
                     ui.label("每 patch 样本档：");
-                    for tier in [1u32, 2, 4, 8] {
-                        ui.selectable_value(&mut gi.samples, tier, format!("{tier}"));
+                    for tier in r.sample_tiers {
+                        if ui
+                            .selectable_value(&mut gi.samples, tier, format!("{tier}"))
+                            .changed()
+                        {
+                            preset_field_changed = true;
+                        }
                     }
                     ui.separator();
                     ui.label("新 patch 预热倍率：");
-                    for tier in [1u32, 2, 4, 8] {
-                        ui.selectable_value(&mut gi.warmup, tier, format!("{tier}×"));
+                    for tier in r.warmup_tiers {
+                        if ui
+                            .selectable_value(&mut gi.warmup, tier, format!("{tier}×"))
+                            .changed()
+                        {
+                            preset_field_changed = true;
+                        }
                     }
                 });
 
                 let mut budget_wan = gi.budget as f32 / 10_000.0;
                 if ui
                     .add(
-                        egui::Slider::new(&mut budget_wan, 0.1..=200.0)
+                        egui::Slider::new(&mut budget_wan, r.budget_ui_wan.clone())
                             .text("射线预算（万条/帧，超预算自动降档）")
                             .fixed_decimals(1),
                     )
                     .changed()
                 {
-                    gi.budget = (budget_wan * 10_000.0).round().max(1.0) as u32;
+                    gi.budget = (budget_wan * 10_000.0).round().max(r.budget_min as f32) as u32;
+                    preset_field_changed = true;
                 }
 
                 ui.add(
-                    egui::Slider::new(&mut gi.emissive_intensity, 0.0..=8.0)
+                    egui::Slider::new(&mut gi.emissive_intensity, r.emissive_intensity_ui.clone())
                         .text("自发光间接光强度倍数")
                         .fixed_decimals(2),
                 );
                 ui.add(
-                    egui::Slider::new(&mut gi.light_samples, 0..=256)
+                    egui::Slider::new(&mut gi.light_samples, r.light_samples_ui.clone())
                         .text("光源侧重要采样清单条数")
                         .fixed_decimals(0),
                 );
-                ui.add(
-                    egui::Slider::new(&mut gi.short_hysteresis, 0.5..=0.99)
-                        .text("短时滞后权重（越小越跟手）")
-                        .fixed_decimals(2),
-                );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut gi.short_hysteresis, r.short_hysteresis.clone())
+                            .text("短时滞后权重（越小越跟手）")
+                            .fixed_decimals(2),
+                    )
+                    .changed()
+                {
+                    preset_field_changed = true;
+                }
                 ui.separator();
 
                 ui.strong("空间与时域滤波（屏幕空间解析链）");
@@ -302,28 +326,46 @@ impl GiPage<'_> {
                     ui.checkbox(&mut gi.temporal_filter, "时域后滤波");
                     ui.checkbox(&mut gi.upsample_bilinear, "上采样退回纯双线性（A/B）");
                 });
+                if ui
+                    .add(
+                        egui::Slider::new(&mut gi.spatial_radius, r.spatial_radius.clone())
+                            .text("空间滤波半径（体素倍数）")
+                            .fixed_decimals(2),
+                    )
+                    .changed()
+                {
+                    preset_field_changed = true;
+                }
                 ui.add(
-                    egui::Slider::new(&mut gi.spatial_radius, 0.0..=8.0)
-                        .text("空间滤波半径（体素倍数）")
-                        .fixed_decimals(2),
-                );
-                ui.add(
-                    egui::Slider::new(&mut gi.temporal_smoothing, 0.0..=1.0)
+                    egui::Slider::new(&mut gi.temporal_smoothing, r.temporal_smoothing.clone())
                         .text("时域平滑度")
                         .fixed_decimals(2),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::Slider::new(&mut gi.lookup_samples, 1..=16)
-                            .text("1/4 查表样本数（10.8.4 起上限 16）")
-                            .fixed_decimals(0),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut gi.denoise_passes, 0..=4)
-                            .text("3×3 去噪遍数")
-                            .fixed_decimals(0),
-                    );
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut gi.lookup_samples, r.lookup_samples.clone())
+                                .text("1/4 查表样本数")
+                                .fixed_decimals(0),
+                        )
+                        .changed()
+                    {
+                        preset_field_changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut gi.denoise_passes, r.denoise_passes.clone())
+                                .text("3×3 去噪遍数")
+                                .fixed_decimals(0),
+                        )
+                        .changed()
+                    {
+                        preset_field_changed = true;
+                    }
                 });
+                if preset_field_changed {
+                    gi.sync_quality_tag();
+                }
             });
         });
     }
@@ -375,8 +417,11 @@ impl GiPage<'_> {
                         "只画最细级（看单个体素粗细）",
                     );
                     ui.add(
-                        egui::Slider::new(&mut gi.voxel_wire_shrink, 0.0..=0.5)
-                            .text("收缩比例（0 = 满格 / 0.5 = 收到体素中心）"),
+                        egui::Slider::new(
+                            &mut gi.voxel_wire_shrink,
+                            GI_PARAM_RANGES.voxel_wire_shrink.clone(),
+                        )
+                        .text("收缩比例（0 = 满格 / 0.5 = 收到体素中心）"),
                     );
                 });
 
@@ -387,11 +432,19 @@ impl GiPage<'_> {
                     ui.selectable_value(&mut gi.normal_source, 1, "G-buffer 着色法线（A/B）");
                 });
                 ui.checkbox(&mut gi.seed, "屏幕播种（关 = 冻结新分配，只回收）");
-                ui.add(
-                    egui::Slider::new(&mut gi.defrag_waves, 0..=16)
+                if ui
+                    .add(
+                        egui::Slider::new(
+                            &mut gi.defrag_waves,
+                            GI_PARAM_RANGES.defrag_waves.clone(),
+                        )
                         .text("每帧整理波数（每波 512 条）")
                         .fixed_decimals(0),
-                );
+                    )
+                    .changed()
+                {
+                    gi.sync_quality_tag();
+                }
                 ui.separator();
 
                 let config = gi.config;

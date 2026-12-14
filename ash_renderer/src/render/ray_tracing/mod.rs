@@ -300,11 +300,11 @@ mod tests {
 
     #[test]
     fn gi_restart_cannot_reuse_frozen_counter_history() {
-        let source = include_str!("../../driver/render_loop/prepare/gi.rs");
+        let source = include_str!("../passes/gi/passes/scheduler.rs");
         let capture = source
-            .find("let history_contiguous = local.was_enabled;")
+            .find("let history_contiguous = state.was_enabled;")
             .unwrap();
-        let enable = source.find("local.was_enabled = true;").unwrap();
+        let enable = source.find("state.was_enabled = true;").unwrap();
         assert!(capture < enable);
         assert!(source.contains("settings.temporal_filter && history_contiguous"));
         for (requested, previous_gi, consecutive_stamp, expected) in [
