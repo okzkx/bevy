@@ -8,6 +8,6 @@ use crate::render::{GiGpu, GiSettings};
 /// GI 取用束：设置 + 自治 GPU 运行时包。
 #[derive(SystemParam)]
 pub(in crate::driver) struct GiInput<'w> {
-    pub(in crate::driver) settings: Res<'w, GiSettings>,
+    pub(in crate::driver) settings: ResMut<'w, GiSettings>,
     pub(in crate::driver) gpu: ResMut<'w, GiGpu>,
 }

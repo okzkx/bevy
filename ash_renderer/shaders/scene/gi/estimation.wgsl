@@ -95,28 +95,18 @@ fn environment_radiance(dir: vec3f) -> vec3f {
 // ——光滑曲面上两者不同源，这里会有桶错位（9.5 §0.5 的已知例外），错位率用
 // `counters[8]`（命中）/`counters[15]`（落空）两个读数估。
 fn cache_evaluate(p: vec3f, n: vec3f, write_second: bool, can_allocate: bool) -> vec3f {
-    // 定位链走 common/gi_lookup.wgsl 的只读版（9.7.1 抽出）：这里只叠自己的两个副作用
-    // ——落空计数与 bounce 请求；算术与 9.6 逐位一致，别在本函数里另写一份取整。
-    let key = lookup_cell_key(
-        p,
-        n,
-        gi.target_pos.xyz,
-        gi.volume.x,
-        u32(gi.volume.y),
-        u32(gi.volume.z),
-        gi.cascade_offsets,
-    );
-    if (key.cascade == INVALID_PATCH) {
+    let res = u32(gi.volume.y);
+    let cascades = u32(gi.volume.z);
+    let c0 = resolve_cascade(gi.target_pos.xyz, p, gi.volume.x, res, cascades);
+    if (c0 == INVALID_PATCH) {
         return vec3f(0.0);
     }
-    let cell = key.cell;
-    // 名字不用 patch：WGSL 把 patch 列为保留关键字
-    let patch_index = cell_patch[cell];
+    let key0 = lookup_cell_key_at_cascade(p, n, c0, gi.volume.x, res, gi.cascade_offsets);
+    let cell = key0.cell;
+    var patch_index = cell_patch[cell];
     if (patch_index == INVALID_PATCH) {
-        atomicAdd(&counters[GI_COUNTER_BOUNCE_MISSES], 1u);
         if (can_allocate) {
             let request_slot = atomicAdd(&counters[GI_COUNTER_BOUNCE_REQUESTS], 1u);
-            // 超限截断：计数照加（读数能看出超了多少），不越界写
             if (request_slot < GI_BOUNCE_REQUEST_CAPACITY) {
                 var request: BounceRequest;
                 request.cell = vec4u(cell, 0u, 0u, 0u);
@@ -125,24 +115,30 @@ fn cache_evaluate(p: vec3f, n: vec3f, write_second: bool, can_allocate: bool) ->
                 bounce_requests[request_slot] = request;
             }
         }
-        return vec3f(0.0);
+        // 细级联未建槽时向上回退查更粗级联已有估计，提升多跳命中率并平滑级联过渡。
+        for (var c = c0 + 1u; c < cascades; c = c + 1u) {
+            let k = lookup_cell_key_at_cascade(p, n, c, gi.volume.x, res, gi.cascade_offsets);
+            let candidate = cell_patch[k.cell];
+            if (candidate != INVALID_PATCH && patch_statistics[candidate].update_count >= 1u) {
+                patch_index = candidate;
+                break;
+            }
+        }
+        if (patch_index == INVALID_PATCH) {
+            atomicAdd(&counters[GI_COUNTER_BOUNCE_MISSES], 1u);
+            return vec3f(0.0);
+        }
     }
     atomicAdd(&counters[GI_COUNTER_BOUNCE_HITS], 1u);
-    // 10.7 R1（闭环 9.10 P1-B3）：被多跳查到的 bounce patch 刷新心跳，否则屏幕外的
-    // rank 1 patch 每 EVICT_AGE 帧被集体回收、能量从 0 重新爬。只刷 rank 1：rank 0 的
-    // 降级语义由 patch_alloc 的屏幕可见性维护。整结构写回的竞争只会丢一次刷新，无害。
     if ((patch_statistics[patch_index].state & 0xFFu) == 1u) {
         patch_statistics[patch_index].heartbeat = gi.frame.x & 0xFFFFu;
     }
-    // 读另一份 = 读上一帧（写 A 读 B，写 B 读 A）
     var previous: PatchIrradiance;
     if (write_second) {
         previous = patch_irradiance0[patch_index];
     } else {
         previous = patch_irradiance1[patch_index];
     }
-    // 求值也走公共片段（同一式：l0 + l1·n），免得屏幕侧另写一份
-    // 低阶 SH 负瓣不能当作负能量再次传递；有符号系数仅在求值前保留。
     return max(lookup_eval(previous, n), vec3f(0.0));
 }
 
@@ -378,7 +374,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // 摊到后续帧——用哈希而不是池下标的取模，避免按池顺序成块跳档（那会看出条带）。
     let stride = max(gi.estimation_l.z, 1u);
     if (stride > 1u) {
-        if (low_bias_hash_32(patch_idx) % stride != gi.frame.x % stride) {
+        if (low_bias_hash_32(cell) % stride != gi.frame.x % stride) {
             return;
         }
     }
@@ -424,7 +420,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         sample_offset = (gi.frame.x + 1u) * samples;
     }
 
-    var rng = gi_r2_init(low_bias_hash_32(patch_idx), sample_offset);
+    // QMC 种子绑定稳定世界空间 cell_id，defrag 搬移槽位后序列绝不跳变。
+    let cell_seed = low_bias_hash_32(cell);
+    var rng = gi_r2_init(cell_seed, sample_offset);
     let origin = position + normal * (gi.volume.x * RAY_ORIGIN_OFFSET_RELATIVE
         + RAY_ORIGIN_OFFSET_ABSOLUTE);
     let light_dir = frame.dir_to_light.xyz;
@@ -474,7 +472,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let light_sample_count = gi.estimation_l.y;
     if (light_sample_count > 0u && gi.estimation_l.x > 0u) {
         // 单独一条序列（Unity 也是重新 Init 同一个 seed/offset），避免与半球样本相关
-        var light_rng = gi_r2_init(low_bias_hash_32(patch_idx) ^ 0x517CC1B7u, sample_offset);
+        var light_rng = gi_r2_init(cell_seed ^ 0x517CC1B7u, sample_offset);
         var punctual = gi_rgbl1_zero();
         for (var i = 0u; i < sample_count; i = i + 1u) {
             let u = gi_r2_sample2(light_rng, 0u);
@@ -493,7 +491,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let emissive_count = min(dispatch_args[12], GI_EMISSIVE_CAPACITY);
     let emissive_intensity = gi.estimation_f.y;
     if (emissive_count > 0u && emissive_intensity > 0.0) {
-        var emissive_rng = gi_r2_init(low_bias_hash_32(patch_idx) ^ 0x2545F491u, sample_offset);
+        var emissive_rng = gi_r2_init(cell_seed ^ 0x2545F491u, sample_offset);
         var emissive_acc = gi_rgbl1_zero();
         for (var i = 0u; i < sample_count; i = i + 1u) {
             let primary = gi_r2_sample2(emissive_rng, 0u);

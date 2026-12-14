@@ -1,9 +1,24 @@
-// 八面体球↔方映射与 4×4 方向桶索引。GlobalProbe（9.3）的投影与着色求值共用；
-// 9.5 起 cell/patch 的 16 桶直接 import 同一份，不要复制改改变量名。
+// 八面体球↔方映射与 4×4 方向桶索引。GlobalProbe 与表面缓存 16 桶共用同一份映射。
 //
-// 与 Unity `Common.hlsl:161-182` / `GlobalProbe.hlsl` 同式；分量序统一 x/y/z
-//（Unity 的 `RGBL1` 是 y/z/x，别照抄）。本片段自带 clamp，不依赖 `brdf.wgsl` 的
-// `saturate`——被不引 brdf 的 entry 导入时也能单独编译。
+// 方向落桶前施加固定正交旋转矩阵（`oct_rotate`，det = +1，R^T R = I），让 6 个世界
+// 轴对齐法线（±X / ±Y / ±Z）全部远离 4×4 八面体网格缝线与角点（最小安全边距 > 0.076，
+// 约 14°），彻底消除建筑正交墙面与地面在微扰下跨桶翻跳；反查桶心时乘转置逆矩阵还原。
+
+fn oct_rotate(n: vec3f) -> vec3f {
+    return vec3f(
+        0.21965857 * n.x + 0.9524962 * n.y - 0.21095283 * n.z,
+        -0.94151413 * n.x + 0.26361377 * n.y + 0.20990218 * n.z,
+        0.2555411 * n.x + 0.15250825 * n.y + 0.9546937 * n.z,
+    );
+}
+
+fn oct_unrotate(n: vec3f) -> vec3f {
+    return vec3f(
+        0.21965857 * n.x - 0.94151413 * n.y + 0.2555411 * n.z,
+        0.9524962 * n.x + 0.26361377 * n.y + 0.15250825 * n.z,
+        -0.21095283 * n.x + 0.20990218 * n.y + 0.9546937 * n.z,
+    );
+}
 
 fn oct_wrap(v: vec2f) -> vec2f {
     return (1.0 - abs(v.yx)) * select(vec2f(-1.0), vec2f(1.0), v >= vec2f(0.0));
@@ -26,16 +41,15 @@ fn octahedral_square_to_sphere(f: vec2f) -> vec3f {
     return normalize(n);
 }
 
-// 方向 → 桶索引（行主序 y*res + x）。与 Unity 同式：方图坐标先乘 res、截断，
-// 再钳 res−1；乘 res−1 会把桶边界压歪，方向与桶不再互逆。
+// 方向 → 桶索引（先施加正交偏转，再按行主序 y*res + x 落桶）。
 fn direction_to_bucket_index(n: vec3f, res: u32) -> u32 {
-    let square = octahedral_sphere_to_square(n);
+    let square = octahedral_sphere_to_square(oct_rotate(n));
     let p = min(vec2u(square * f32(res)), vec2u(res - 1u));
     return p.y * res + p.x;
 }
 
-// 桶索引 → 桶中心方向（(x+0.5, y+0.5)/res 反投影）。
+// 桶索引 → 桶中心方向（反投影后乘逆旋转回到世界空间）。
 fn bucket_index_to_direction(index: u32, res: u32) -> vec3f {
     let p = vec2f(f32(index % res), f32(index / res));
-    return octahedral_square_to_sphere((p + vec2f(0.5)) / f32(res));
+    return normalize(oct_unrotate(octahedral_square_to_sphere((p + vec2f(0.5)) / f32(res))));
 }

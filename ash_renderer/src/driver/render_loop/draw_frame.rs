@@ -238,6 +238,21 @@ pub(crate) fn draw_frame(
     );
     let reflection_outcome = reflection_prepared.outcome;
     let reflection_draw = reflection_prepared.draw;
+    let scene_diag = scene_aabb.map_or(0.0, |(mn, mx)| (mx - mn).length());
+    let gi_scene_clean = ledger_quiescent && !parity_pending;
+    if gi
+        .gpu
+        .maybe_adapt_volume(
+            &gpu.ctx,
+            &mut gi.settings,
+            scene_diag,
+            indirect_count,
+            gi_scene_clean,
+        )
+        .or_fatal("GI 自适应 Volume 表重建失败")?
+    {
+        gi_local.on_table_rebuilt();
+    }
     // 表面缓存 GI 自治备料：尺寸对齐 → 门控推进 → UBO/光源写入 → 录制束 + 本帧双缓冲辐照度采样集。
     let gi_prepared = gi
         .gpu
@@ -249,7 +264,7 @@ pub(crate) fn draw_frame(
             state: gi_local,
             camera_pos: view.camera.map(|c| c.pos),
             view_proj: view.view_proj,
-            scene_clean: ledger_quiescent && !parity_pending,
+            scene_clean: gi_scene_clean,
             env_bake: !ibl_plan.is_empty(),
             dir_to_light: light.dir_to_light,
             light_color: light.light_color,

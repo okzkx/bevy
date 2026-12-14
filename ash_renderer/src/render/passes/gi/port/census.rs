@@ -12,7 +12,7 @@ use crate::render::core::port_error::{
 };
 use crate::render::passes::gi::config::volume::{
     cell_bucket, cell_cascade, cell_storage, direction_bucket, storage_to_volume,
-    volume_world_center, voxel_size, INVALID_PATCH, MAX_CASCADES,
+    volume_world_center, voxel_size, voxel_warp_position, INVALID_PATCH, MAX_CASCADES,
 };
 use crate::render::passes::gi::config::GiSettings;
 use crate::render::passes::gi::gi_gpu::GiGpu;
@@ -190,7 +190,8 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
             res_value as i32,
         );
         let pos = Vec3::from_array(geo.position);
-        let distance = (pos - center).length();
+        let warped = voxel_warp_position(pos, Vec3::from_array(geo.normal), voxel);
+        let distance = (warped - center).length();
         let within = distance <= voxel;
         if within {
             in_voxel += 1;

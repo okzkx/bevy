@@ -2,13 +2,15 @@
 //! `GiSetLayout`，统一两阶段初始化、帧槽统计收割、统一帧准备与提交后发布。
 
 use ash::vk;
+use bevy::log::info;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
-use super::config::SurfaceCacheConfig;
+use super::config::volume::auto_config_for_diagonal;
+use super::config::{GiSettings, SurfaceCacheConfig};
 use super::passes::scheduler::{prepare_gi_frame, GiPrepareContext, GiPreparedFrame};
 use super::resources::{GiPipelines, GiSetLayout, ScgiTargets, SurfaceCacheTable};
 
@@ -80,6 +82,42 @@ impl GiGpu {
     /// 本帧槽 fence 等完后调用：收割上一轮 GPU 拷回的 144B `ring + counters` 异步统计快照。
     pub fn on_slot_ready(&mut self, slot: usize) -> Result<()> {
         self.tables.harvest_slot_stats(slot)
+    }
+
+    /// 户外大场景自适应 Volume 覆盖：场景稳定就绪后按世界包围盒对角线扩展级联（Sponza 保持 4 级 128 m，
+    /// Emerald Square 等大型街区自动扩展到 5～6 级 256～512 m）。返回 `true` 表示重建了常驻表。
+    pub fn maybe_adapt_volume(
+        &mut self,
+        ctx: &Context,
+        settings: &mut GiSettings,
+        scene_diag: f32,
+        instance_count: u32,
+        scene_clean: bool,
+    ) -> Result<bool> {
+        if !settings.enabled
+            || !settings.auto_volume
+            || instance_count == 0
+            || !scene_clean
+            || !(scene_diag.is_finite() && scene_diag > 1.0)
+        {
+            return Ok(false);
+        }
+        let desired = auto_config_for_diagonal(settings.config, scene_diag);
+        if desired.cascades == self.tables.config().cascades {
+            return Ok(false);
+        }
+        unsafe { ctx.device.device_wait_idle()? };
+        self.rebuild_table(ctx, desired)?;
+        self.scgi.reset_history();
+        settings.config = desired;
+        info!(
+            "GI 户外自适应 Volume：场景对角线 {:.1} m → {} 级联（覆盖 {:.0} m，最细体素 {:.2} m）",
+            scene_diag,
+            desired.cascades,
+            desired.size(),
+            desired.voxel_min,
+        );
+        Ok(true)
     }
 
     /// 统一帧准备：尺寸对齐 → 门控推进 → UBO/光源写入 → 录制束与合成采样集组装。

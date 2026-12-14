@@ -434,7 +434,7 @@ mod tests {
         assert!(source.contains("var acc_l0 = reference.l0;"));
         assert!(source.contains("var weight_sum = 1.0;"));
         assert!(!source.contains("var weight_sum = 0.0;"));
-        assert!(source.contains("let coverage = select(0.0, 1.0, reference.usable);"));
+        assert!(source.contains("let coverage = select(0.0, edge_fade, reference.usable);"));
         // 未估计过的参考不能注入（退回 IBL），否则会用播种值冒充辐照度。
         assert!(!source.contains("let coverage = 1.0;"));
     }

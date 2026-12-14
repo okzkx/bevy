@@ -75,6 +75,8 @@ pub struct GiSetParams {
     #[serde(default)]
     mask_alpha_test: Option<bool>,
     #[serde(default)]
+    auto_volume: Option<bool>,
+    #[serde(default)]
     voxel_wire: Option<bool>,
     #[serde(default)]
     voxel_wire_finest_only: Option<bool>,
@@ -118,6 +120,7 @@ pub(super) fn settings_json(s: &GiSettings) -> Value {
         "bounce_alloc": s.bounce_alloc,
         "force_update": s.force_update,
         "mask_alpha_test": s.mask_alpha_test,
+        "auto_volume": s.auto_volume,
         "temporal_filter": s.temporal_filter,
         "temporal_smoothing": s.temporal_smoothing,
         "voxel_wire": s.voxel_wire,
@@ -261,6 +264,9 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
             })?;
             let mut settings = res_mut::<GiSettings>(world)?;
             settings.config = config;
+            if p.size.is_some() || p.cascades.is_some() {
+                settings.auto_volume = false;
+            }
         }
     }
     let mut settings = res_mut::<GiSettings>(world)?;
@@ -344,6 +350,9 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
     }
     if let Some(v) = p.mask_alpha_test {
         settings.mask_alpha_test = v;
+    }
+    if let Some(v) = p.auto_volume {
+        settings.auto_volume = v;
     }
     if let Some(v) = p.voxel_wire {
         settings.voxel_wire = v;

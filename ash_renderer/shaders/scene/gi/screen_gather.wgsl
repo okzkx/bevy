@@ -37,6 +37,7 @@
 @group(2) @binding(3) var depth_tex: texture_2d<f32>;
 @group(3) @binding(0) var scgi_l0_out: texture_storage_2d<rgba16float, write>;
 @group(3) @binding(1) var scgi_l1_out: texture_storage_2d<rgba8unorm, write>;
+@group(3) @binding(5) var scgi_guide_out: texture_storage_2d<rgba16float, write>;
 
 // push 布局与 `src/render/passes/gi/screen_gather.rs` 的 `pack_screen_gather_push` 一一对应。
 struct PushScreenGather {
@@ -66,6 +67,7 @@ struct GatherSample {
     // 采样相位整块翻转，合成端于是在遮挡后的 SCGI 与未遮挡的 IBL 之间来回跳。
     usable: bool,
     surface_valid: bool,
+    depth: f32,
     position: vec3f,
     normal: vec3f,
     l0: vec3f,
@@ -74,12 +76,13 @@ struct GatherSample {
     l1z: vec3f,
 }
 
-// 单点查表：反投影 → 法线 → 定位 → 读 patch。查不到就返回 valid = false。
-fn gather_one(pixel: vec2u, n_source: u32) -> GatherSample {
+// 单点查表：反投影 → 法线（断层回退着色法线）→ 边界抖动级联 + 向上粗级联回退 → 读 patch。
+fn gather_one(pixel: vec2u, n_source: u32, dither: f32) -> GatherSample {
     var out: GatherSample;
     out.valid = false;
     out.usable = false;
     out.surface_valid = false;
+    out.depth = 0.0;
     out.position = vec3f(0.0);
     out.normal = vec3f(0.0);
     out.l0 = vec3f(0.0);
@@ -93,7 +96,7 @@ fn gather_one(pixel: vec2u, n_source: u32) -> GatherSample {
         return out;
     }
     let full = vec2f(f32(push.full_w), f32(push.full_h));
-    // +0.5 不能省：直接拿整数坐标当 uv 会偏半像素（9.5 播种同款钉子）
+    // +0.5 不能省：直接拿整数坐标当 uv 会偏半像素
     let uv = (vec2f(f32(pixel.x), f32(pixel.y)) + vec2f(0.5)) / full;
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
     let texel = vec2f(1.0) / full;
@@ -118,35 +121,48 @@ fn gather_one(pixel: vec2u, n_source: u32) -> GatherSample {
             frame.inv_view_proj,
             frame.camera_pos.xyz,
         );
+        if (dot(n, n) < 1e-8) {
+            n = textureLoad(normal_tex, coord, 0).xyz;
+        }
     }
     if (dot(n, n) < 1e-8) {
         return out;
     }
     n = scgi_face_normal(n, p, frame.camera_pos.xyz);
     out.surface_valid = true;
+    out.depth = depth;
     out.position = p;
     out.normal = scgi_stable_guide_normal(
         depth_tex, coord, vec2u(push.full_w, push.full_h), p, depth,
         n, frame.inv_view_proj, frame.camera_pos.xyz,
     );
 
-    let key = lookup_cell_key(
-        p,
-        n,
-        gi.target_pos.xyz,
-        gi.volume.x,
-        u32(gi.volume.y),
-        u32(gi.volume.z),
-        gi.cascade_offsets,
-    );
-    if (key.cascade == INVALID_PATCH) {
+    let res = u32(gi.volume.y);
+    let cascades = u32(gi.volume.z);
+    let c0 = resolve_cascade_dithered(gi.target_pos.xyz, p, gi.volume.x, res, cascades, dither);
+    if (c0 == INVALID_PATCH) {
         return out;
     }
-    let patch_slot = cell_patch[key.cell];
+    // 向上级联回退：细级联刚进入尚未估好时无缝读取更粗级联已收敛缓存，绝不闪回刺眼 IBL。
+    var patch_slot = INVALID_PATCH;
+    var found_usable = false;
+    for (var c = c0; c < cascades; c = c + 1u) {
+        let key = lookup_cell_key_at_cascade(p, n, c, gi.volume.x, res, gi.cascade_offsets);
+        let candidate = cell_patch[key.cell];
+        if (candidate != INVALID_PATCH) {
+            if (patch_statistics[candidate].update_count >= 1u) {
+                patch_slot = candidate;
+                found_usable = true;
+                break;
+            }
+            if (patch_slot == INVALID_PATCH) {
+                patch_slot = candidate;
+            }
+        }
+    }
     if (patch_slot == INVALID_PATCH) {
         return out;
     }
-    let statistics = patch_statistics[patch_slot];
     var irr: PatchIrradiance;
     if (push.irradiance_source == 1u) {
         irr = filtered_irradiance0[patch_slot];
@@ -158,7 +174,7 @@ fn gather_one(pixel: vec2u, n_source: u32) -> GatherSample {
         irr = filtered_irradiance1[patch_slot];
     }
     out.valid = true;
-    out.usable = statistics.update_count >= 1u;
+    out.usable = found_usable;
     out.l0 = irr.l0.xyz;
     out.l1x = irr.l1x.xyz;
     out.l1y = irr.l1y.xyz;
@@ -175,16 +191,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let offsets = gather_sample_offsets(push.frame_index);
     let sample_count = clamp(push.samples, 1u, GATHER_SAMPLE_COUNT);
     let last_pixel = vec2u(push.full_w - 1u, push.full_h - 1u);
+    let dither = gi_ign(vec2f(low), push.frame_index);
     var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);
     var guide_offset = guide_pixel - low * 4u;
-    var reference = gather_one(guide_pixel, push.normal_source);
+    var reference = gather_one(guide_pixel, push.normal_source, dither);
     // 参考几何真正取到的全分辨率像素：颜色累加时据此去重（见下方循环）。
     var reference_pixel = guide_pixel;
     // 几何身份不随采样抖动；中心无效时按固定次序选一个真实表面。
     if (!reference.surface_valid) {
         for (var phase = 0u; phase < 16u; phase = phase + 1u) {
             let pixel = min(low_to_full(low, vec2u(phase % 4u, phase / 4u)), last_pixel);
-            let candidate = gather_one(pixel, push.normal_source);
+            let candidate = gather_one(pixel, push.normal_source, dither);
             if (candidate.surface_valid) {
                 reference = candidate;
                 guide_offset = pixel - low * 4u;
@@ -193,13 +210,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             }
         }
     }
-    // 覆盖率只看确定性参考几何：中心表面有缓存条目就算覆盖。跟着抖动样本走会让覆盖率
-    // 随采样相位在 0.005 与 1.0 之间翻（样本落到无 patch 的格子时），合成端于是在遮挡后的
-    // SCGI 与未遮挡的 IBL 之间来回跳——暗区就是用户看到的持续闪烁。
     if (reference.surface_valid && !reference.usable) {
         for (var phase = 0u; phase < 16u; phase = phase + 1u) {
             let pixel = min(low_to_full(low, vec2u(phase % 4u, phase / 4u)), last_pixel);
-            let candidate = gather_one(pixel, push.normal_source);
+            let candidate = gather_one(pixel, push.normal_source, dither);
             if (candidate.surface_valid && candidate.usable) {
                 reference = candidate;
                 guide_offset = pixel - low * 4u;
@@ -213,6 +227,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let coord = vec2i(low);
         textureStore(scgi_l0_out, coord, vec4f(0.0));
         textureStore(scgi_l1_out, coord, vec4f(0.5, 0.5, 0.5, guide_phase));
+        textureStore(scgi_guide_out, coord, vec4f(0.0));
         return;
     }
 
@@ -249,7 +264,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
         // 首样本跟随播种相位（权重 0.01，只作弱引导，不主导颜色）。
         let base_weight = select(1.0, SEED_SAMPLE_WEIGHT, i == 0u);
-        let sample = gather_one(pixel, push.normal_source);
+        let sample = gather_one(pixel, push.normal_source, dither);
         if (!sample.surface_valid) {
             continue;
         }
@@ -275,7 +290,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // 覆盖率只由参考几何的缓存状态决定（0 或 1），不跟抖动样本走：那会随采样相位在
     // 0.005 与 1.0 之间跳，合成端于是在遮挡后的 SCGI 与未遮挡的 IBL 之间来回闪。
     // 参考还没估计过（刚分配、update_count = 0）时给 0，让合成端退回 IBL，而不是注入黑洞。
-    let coverage = select(0.0, 1.0, reference.usable);
+    let edge_fade = outer_volume_fade(
+        gi.target_pos.xyz,
+        reference.position,
+        gi.volume.x,
+        u32(gi.volume.y),
+        u32(gi.volume.z),
+    );
+    let coverage = select(0.0, edge_fade, reference.usable);
     if (weight_sum > 0.0) {
         out_l0 = acc_l0 / weight_sum;
         ratio_x = l1_encode_axis(acc_l1x / weight_sum, out_l0);
@@ -286,4 +308,5 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let coord = vec2i(i32(low.x), i32(low.y));
     textureStore(scgi_l0_out, coord, vec4f(out_l0, coverage));
     textureStore(scgi_l1_out, coord, vec4f(ratio_x, ratio_y, ratio_z, guide_phase));
+    textureStore(scgi_guide_out, coord, vec4f(reference.normal, reference.depth));
 }

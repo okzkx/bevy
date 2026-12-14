@@ -44,7 +44,8 @@ fn patch_identity_holds(
     if (!is_inside_cascade(gi.target_pos.xyz, position, voxel, res)) {
         return false;
     }
-    let volume_pos = volume_position(position, voxel, offset, i32(res));
+    let p_warped = voxel_warp_position(position, geometry.normal.xyz, voxel);
+    let volume_pos = volume_position(p_warped, voxel, offset, i32(res));
     if (any(volume_to_storage(volume_pos, offset, i32(res)) != storage)) {
         return false;
     }

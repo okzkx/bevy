@@ -109,6 +109,8 @@ pub struct GiSettings {
     pub mask_alpha_test: bool,
     /// 强制每帧更新（性能测试开关）：开 = 跳过门控冻结与只相机动档，每帧跑全量 world-side + 屏幕链。
     pub force_update: bool,
+    /// 按场景世界包围盒对角线自动扩展户外级联覆盖（128 m → 256/512 m）；手动改 `size`/`cascades` 后关闭。
+    pub auto_volume: bool,
     /// Volume/池规格（只在关态改；改后重建表）。
     pub config: SurfaceCacheConfig,
     /// 体素格子线框视图开关（与 `view` 正交）。
@@ -149,6 +151,7 @@ impl Default for GiSettings {
             bounce_alloc: false,
             mask_alpha_test: true,
             force_update: false,
+            auto_volume: true,
             config: SurfaceCacheConfig::default(),
             voxel_wire: false,
             voxel_wire_finest_only: false,

@@ -58,6 +58,18 @@ pub struct GiFrameState {
     pub(crate) last_irradiance_source: u32,
 }
 
+impl GiFrameState {
+    /// 表面缓存表按新级联规格重建后调用，确保下帧重新初始化自发光表与门控。
+    pub fn on_table_rebuilt(&mut self) {
+        self.was_enabled = false;
+        self.emissive_built = false;
+        self.last_irradiance_source = 0;
+        self.gate.world_settled = false;
+        self.gate.static_frames = 0;
+        self.gate.frozen = false;
+    }
+}
+
 /// 自发光表增量重建输入：本帧模型脏实体对应的对象表槽。
 #[derive(Clone, Copy)]
 pub struct GiEmissiveIncrement<'a> {

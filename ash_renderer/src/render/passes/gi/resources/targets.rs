@@ -1,8 +1,11 @@
-//! 1/4 屏幕目标（`scgi_l0` / `scgi_l1`）与**帧槽双缓冲**全分辨率辐照度目标（`scgi_irradiance`）。
+//! 1/4 屏幕目标（`scgi_l0` / `scgi_l1` + 几何引导 `scgi_guide`）与**帧槽双缓冲**全分辨率辐照度目标（`scgi_irradiance`）。
 //!
 //! 全分辨率 `scgi_irradiance` 按 `MAX_FRAMES_IN_FLIGHT = 2` 双缓冲隔离：帧槽 N 的上采样写
 //! `irradiance[N]`，合成 pass 在同帧槽读 `irradiance[N]`，与在飞帧 N−1 绝不边写边读；
 //! 静态冻结帧通过 `last_written_slot` 读取最后一次有效写入的槽位。
+
+#[path = "targets_io.rs"]
+mod targets_io;
 
 use ash::{vk, Device};
 
@@ -11,13 +14,15 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
-use crate::render::core::device::buffer::create_bound_image_memory;
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+
+use self::targets_io::{create_target, create_view, readback_irradiance_image, ScgiImage};
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
 pub const SCGI_L0_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_L1_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+pub const SCGI_GUIDE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_BUFFERS: usize = 2;
 #[cfg(test)]
 pub const SCGI_L0_BYTES: u64 = 8;
@@ -25,12 +30,13 @@ pub const SCGI_L0_BYTES: u64 = 8;
 pub const SCGI_L1_BYTES: u64 = 4;
 pub const SCGI_IRRADIANCE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_IRRADIANCE_BYTES: u64 = 8;
-/// 目标图总数：1/4 双缓冲 ×2 + 全分辨率双帧槽。
-pub const SCGI_IMAGES: usize = SCGI_BUFFERS * 2 + MAX_FRAMES_IN_FLIGHT;
+/// 目标图总数：1/4 双缓冲 ×2 + 1/4 几何引导图 + 全分辨率双帧槽。
+pub const SCGI_IMAGES: usize = SCGI_BUFFERS * 2 + 1 + MAX_FRAMES_IN_FLIGHT;
 
-const _: () = assert!(SCGI_IMAGES == 6);
+const _: () = assert!(SCGI_IMAGES == 7);
 
-/// 目标集：b0/b1 = 组 A（l0/l1），b2/b3 = 组 B（l0/l1），b4 = 本帧槽全分辨率辐照度。
+/// 目标集：b0/b1 = 组 A（l0/l1），b2/b3 = 组 B（l0/l1），b4 = 本帧槽全分辨率辐照度，
+/// b5 = 1/4 几何引导图（`normal.xyz + depth.w`，供下帧反遮挡种子与时域校验）。
 pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "scgi_targets",
     &[
@@ -39,6 +45,7 @@ pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(2, DescKind::StorageImage, CS),
         BindingDesc::new(3, DescKind::StorageImage, CS),
         BindingDesc::new(4, DescKind::StorageImage, CS),
+        BindingDesc::new(5, DescKind::StorageImage, CS),
     ],
 );
 
@@ -52,22 +59,7 @@ pub(crate) static SCGI_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     )],
 );
 
-struct ScgiImage {
-    device: Device,
-    image: vk::Image,
-    memory: vk::DeviceMemory,
-}
-
-impl Drop for ScgiImage {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_image(self.image, None);
-            self.device.free_memory(self.memory, None);
-        }
-    }
-}
-
-/// 1/4 屏幕中间目标（双缓冲）+ 帧槽双缓冲全分辨率辐照度目标 + 常驻描述符集。
+/// 1/4 屏幕中间目标（双缓冲 + 几何引导）+ 帧槽双缓冲全分辨率辐照度目标 + 常驻描述符集。
 #[derive(bevy::prelude::Resource)]
 pub struct ScgiTargets {
     device: Device,
@@ -77,10 +69,12 @@ pub struct ScgiTargets {
     full_extent: vk::Extent2D,
     l0: Vec<ScgiImage>,
     l1: Vec<ScgiImage>,
+    guide: Option<ScgiImage>,
     /// 全分辨率辐照度（按 `MAX_FRAMES_IN_FLIGHT` 双缓冲隔离）。
     irradiance: Vec<ScgiImage>,
     l0_views: Vec<vk::ImageView>,
     l1_views: Vec<vk::ImageView>,
+    guide_view: vk::ImageView,
     irradiance_views: Vec<vk::ImageView>,
     /// 主方向目标集（每帧槽一份，b4 绑对应槽的 `irradiance`）。
     set_main: [vk::DescriptorSet; MAX_FRAMES_IN_FLIGHT],
@@ -106,9 +100,11 @@ impl ScgiTargets {
             full_extent: vk::Extent2D::default(),
             l0: Vec::new(),
             l1: Vec::new(),
+            guide: None,
             irradiance: Vec::new(),
             l0_views: Vec::new(),
             l1_views: Vec::new(),
+            guide_view: vk::ImageView::null(),
             irradiance_views: Vec::new(),
             set_main: [vk::DescriptorSet::null(); MAX_FRAMES_IN_FLIGHT],
             set_reverse: [vk::DescriptorSet::null(); MAX_FRAMES_IN_FLIGHT],
@@ -181,6 +177,10 @@ impl ScgiTargets {
             self.l0.push(create_target(ctx, low, SCGI_L0_FORMAT)?);
             self.l1.push(create_target(ctx, low, SCGI_L1_FORMAT)?);
         }
+        let guide = create_target(ctx, low, SCGI_GUIDE_FORMAT)?;
+        let guide_view = create_view(device, guide.image, SCGI_GUIDE_FORMAT)?;
+        self.guide = Some(guide);
+        self.guide_view = guide_view;
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
             self.irradiance
                 .push(create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?);
@@ -221,7 +221,8 @@ impl ScgiTargets {
                     .image(1, a1, vk::ImageLayout::GENERAL)
                     .image(2, b0, vk::ImageLayout::GENERAL)
                     .image(3, b1, vk::ImageLayout::GENERAL)
-                    .image(4, irr_view, vk::ImageLayout::GENERAL);
+                    .image(4, irr_view, vk::ImageLayout::GENERAL)
+                    .image(5, self.guide_view, vk::ImageLayout::GENERAL);
                 writer.submit(device)?;
             }
             let mut sample_writer =
@@ -285,7 +286,7 @@ impl ScgiTargets {
         self.last_written_slot = Some(slot);
     }
 
-    /// GI 关闭后重置历史标志，防止重开首帧沿用过时辐照度图进入冻结。
+    /// GI 关闭或表重建后重置历史标志，防止首帧沿用过时辐照度图进入冻结。
     pub fn reset_history(&mut self) {
         self.last_written_slot = None;
     }
@@ -312,80 +313,20 @@ impl ScgiTargets {
 
     /// 读回最近有效槽的 `scgi_irradiance`（RGBA16F，读完迁回 GENERAL）。
     pub fn readback_irradiance(&self, ctx: &Context) -> Result<Vec<u8>> {
-        use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
-        use crate::render::core::device::one_shot_readback::OneShotReadback;
-
-        let extent = self.full_extent;
-        let byte_size = u64::from(extent.width) * u64::from(extent.height) * SCGI_IRRADIANCE_BYTES;
-        let mut out = vec![0u8; byte_size as usize];
-        let device = &ctx.device;
-        let image = self.irradiance_image();
-        unsafe {
-            let readback = OneShotReadback::begin(ctx, byte_size)?;
-            MemoryBarrierDesc {
-                src_stage: vk::PipelineStageFlags::ALL_COMMANDS,
-                src_access: vk::AccessFlags::MEMORY_WRITE,
-                dst_stage: vk::PipelineStageFlags::TRANSFER,
-                dst_access: vk::AccessFlags::TRANSFER_READ,
-            }
-            .record(device, readback.cb);
-            ImageBarrier::transition(
-                image,
-                vk::ImageAspectFlags::COLOR,
-                (
-                    vk::ImageLayout::GENERAL,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                ),
-                (
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::TRANSFER,
-                ),
-                (
-                    vk::AccessFlags::SHADER_WRITE,
-                    vk::AccessFlags::TRANSFER_READ,
-                ),
-            )
-            .record(device, readback.cb);
-            let region = vk::BufferImageCopy::default()
-                .image_subresource(
-                    vk::ImageSubresourceLayers::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .level_count_fix(),
-                )
-                .image_extent(vk::Extent3D {
-                    width: extent.width,
-                    height: extent.height,
-                    depth: 1,
-                });
-            device.cmd_copy_image_to_buffer(
-                readback.cb,
-                image,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                readback.staging,
-                std::slice::from_ref(&region),
-            );
-            ImageBarrier::transition(
-                image,
-                vk::ImageAspectFlags::COLOR,
-                (
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    vk::ImageLayout::GENERAL,
-                ),
-                (
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::ALL_COMMANDS,
-                ),
-                (vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::SHADER_READ),
-            )
-            .record(device, readback.cb);
-            readback.finish_and_read(ctx, &mut out)?;
-        }
-        Ok(out)
+        readback_irradiance_image(
+            ctx,
+            self.irradiance_image(),
+            self.full_extent,
+            SCGI_IRRADIANCE_BYTES,
+        )
     }
 
     fn transition_all(&mut self, ctx: &Context) -> Result<()> {
         let mut images: Vec<vk::Image> = self.l0.iter().map(|i| i.image).collect();
         images.extend(self.l1.iter().map(|i| i.image));
+        if let Some(guide) = &self.guide {
+            images.push(guide.image);
+        }
         images.extend(self.irradiance.iter().map(|i| i.image));
         if images.is_empty() {
             return Ok(());
@@ -474,22 +415,17 @@ impl ScgiTargets {
         {
             unsafe { self.device.destroy_image_view(view, None) };
         }
+        if self.guide_view != vk::ImageView::null() {
+            unsafe { self.device.destroy_image_view(self.guide_view, None) };
+            self.guide_view = vk::ImageView::null();
+        }
         self.l0.clear();
         self.l1.clear();
+        self.guide = None;
         self.irradiance.clear();
         self.extent = vk::Extent2D::default();
         self.full_extent = vk::Extent2D::default();
         self.last_written_slot = None;
-    }
-}
-
-trait SubresourceExt {
-    fn level_count_fix(self) -> Self;
-}
-
-impl SubresourceExt for vk::ImageSubresourceLayers {
-    fn level_count_fix(self) -> Self {
-        self.mip_level(0).base_array_layer(0).layer_count(1)
     }
 }
 
@@ -532,58 +468,6 @@ pub fn low_extent(extent: vk::Extent2D) -> vk::Extent2D {
         width: extent.width.max(1).div_ceil(4),
         height: extent.height.max(1).div_ceil(4),
     }
-}
-
-fn create_target(ctx: &Context, extent: vk::Extent2D, format: vk::Format) -> Result<ScgiImage> {
-    let device = &ctx.device;
-    let image = unsafe {
-        device.create_image(
-            &vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .format(format)
-                .extent(vk::Extent3D {
-                    width: extent.width.max(1),
-                    height: extent.height.max(1),
-                    depth: 1,
-                })
-                .mip_levels(1)
-                .array_layers(1)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(
-                    vk::ImageUsageFlags::STORAGE
-                        | vk::ImageUsageFlags::SAMPLED
-                        | vk::ImageUsageFlags::TRANSFER_SRC,
-                )
-                .sharing_mode(vk::SharingMode::EXCLUSIVE)
-                .initial_layout(vk::ImageLayout::UNDEFINED),
-            None,
-        )
-    }?;
-    let bound = create_bound_image_memory(device, ctx.memory_contract(), image)
-        .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
-    Ok(ScgiImage {
-        device: device.clone(),
-        image,
-        memory: bound.memory,
-    })
-}
-
-fn create_view(device: &Device, image: vk::Image, format: vk::Format) -> Result<vk::ImageView> {
-    let range = vk::ImageSubresourceRange::default()
-        .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .level_count(1)
-        .layer_count(1);
-    Ok(unsafe {
-        device.create_image_view(
-            &vk::ImageViewCreateInfo::default()
-                .image(image)
-                .view_type(vk::ImageViewType::TYPE_2D)
-                .format(format)
-                .subresource_range(range),
-            None,
-        )
-    }?)
 }
 
 #[cfg(test)]

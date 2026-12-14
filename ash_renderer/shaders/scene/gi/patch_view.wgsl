@@ -91,6 +91,9 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
             p, uv, texel, depth, d_left, d_right, d_down, d_up,
             frame.inv_view_proj, frame.camera_pos.xyz,
         );
+        if (dot(n, n) < 1e-8) {
+            n = textureLoad(normal_tex, pixel, 0).xyz;
+        }
     }
     if (dot(n, n) < 1e-8) {
         return hit;
@@ -108,7 +111,8 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
     }
     let voxel = voxel_size(gi.volume.x, cascade);
     let offset = gi.cascade_offsets[cascade].xyz;
-    let pv = volume_position(p, voxel, offset, i32(res));
+    let p_warped = voxel_warp_position(p, hit.normal, voxel);
+    let pv = volume_position(p_warped, voxel, offset, i32(res));
     let storage = volume_to_storage(pv, offset, i32(res));
     let bucket = direction_to_bucket_index(hit.normal, BUCKET_RESOLUTION);
     hit.cascade = cascade;

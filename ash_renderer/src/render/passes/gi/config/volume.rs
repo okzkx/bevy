@@ -17,6 +17,12 @@ pub const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 pub const MAX_CASCADES: usize = 8;
 /// 空 patch 哨兵（cell→patch 与 patch→cell 双向同值）。
 pub const INVALID_PATCH: u32 = u32::MAX;
+/// 深度边相对阈值（与 `shaders/common/gi_cell.wgsl::DEPTH_EDGE_RELATIVE` 严格一致）。
+pub const DEPTH_EDGE_RELATIVE: f32 = 0.015;
+/// 法线体素微偏置比例（与 `shaders/common/gi_cell.wgsl::VOXEL_WARP_SCALE` 严格一致）。
+pub const VOXEL_WARP_SCALE: f32 = 0.1;
+/// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
+pub const SCROLL_VOXEL_STEP: i32 = 2;
 
 /// Volume 规格：最细级体素边长、各级 res、级联数、patch 池容量。
 /// `Size`（最粗级立方外沿）只从 [`Self::size`] 派生一处，不在别处再写常量。
@@ -100,10 +106,41 @@ pub fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     voxel_min * (1u64 << cascade.min(63)) as f32
 }
 
-/// 球判据：位置落在该级内 = 到 Volume 中心距离 < `voxel·(res/2 − 0.5)`。
+/// 按场景世界包围盒对角线自适应选择级联覆盖（保留 `voxel_min` 近场精度）：
+/// - `<= 120 m`（如 Sponza）：4 级（128 m）
+/// - `120..=260 m`：5 级（256 m）
+/// - `> 260 m`（如 Emerald Square 等大型户外街区）：6 级（512 m）
+#[must_use]
+pub fn auto_config_for_diagonal(base: SurfaceCacheConfig, scene_diag: f32) -> SurfaceCacheConfig {
+    let cascades = if scene_diag > 260.0 {
+        6
+    } else if scene_diag > 120.0 {
+        5
+    } else {
+        4
+    };
+    SurfaceCacheConfig {
+        cascades: cascades.min(MAX_CASCADES as u32),
+        ..base
+    }
+}
+
+/// 级联球判据半径：配合 2-体素对齐滚动步长与法线微偏置，留足 1.5 体素余量。
+#[must_use]
+pub fn cascade_radius(voxel: f32, res: u32) -> f32 {
+    voxel * (res as f32 * 0.5 - 1.5).max(0.5)
+}
+
+/// 球判据：位置落在该级内 = 到 Volume 中心距离 < [`cascade_radius`]。
 pub fn is_inside_cascade(center: Vec3, p: Vec3, voxel: f32, res: u32) -> bool {
-    let radius = voxel * (res as f32 * 0.5 - 0.5);
+    let radius = cascade_radius(voxel, res);
     (p - center).length_squared() < radius * radius
+}
+
+/// 表面法线微偏置：与 `gi_cell.wgsl::voxel_warp_position` 同式。
+#[must_use]
+pub fn voxel_warp_position(p: Vec3, n: Vec3, voxel: f32) -> Vec3 {
+    p + n * (voxel * VOXEL_WARP_SCALE)
 }
 
 /// 从最细级起找第一个满足球判据的级联；都不满足返回 None。
@@ -194,7 +231,7 @@ pub(crate) fn flat_normal(
     camera_pos: Vec3,
 ) -> Vec3 {
     let [d0, left, right, down, up] = depth;
-    let ok = |d: f32| d > 0.0 && (d - d0).abs() <= 0.05 * d0;
+    let ok = |d: f32| d > 0.0 && (d - d0).abs() <= DEPTH_EDGE_RELATIVE * d0;
     let world = |uv: Vec2, d: f32| world_from_depth(uv, d, inv_view_proj);
     let p = world(uv, d0);
     let dx = Vec2::new(texel.x, 0.0);
@@ -257,294 +294,21 @@ pub fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
     [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
 }
 
-/// 各级整数体素偏移：`offset_i = floor(focus / v_i + 0.5)`（按整个体素对齐；
-/// 相机在体素内部游移不改变偏移，跨过体素边界才变 1）。
+/// 各级整数体素偏移：按 2 个体素步长对齐（`floor(focus / (2v) + 0.5) * 2`），
+/// 降低相机小幅游移引发的高频全池滚动，同时保持世界对齐环形瓦片不变式。
 pub fn cascade_offsets(focus: Vec3, config: &SurfaceCacheConfig) -> [IVec3; MAX_CASCADES] {
     let mut out = [IVec3::ZERO; MAX_CASCADES];
+    let step_f = SCROLL_VOXEL_STEP as f32;
     for (i, slot) in out.iter_mut().enumerate() {
         if i as u32 >= config.cascades {
             break;
         }
-        let voxel = voxel_size(config.voxel_min, i as u32);
-        *slot = (focus / voxel + Vec3::splat(0.5)).floor().as_ivec3();
+        let step_world = voxel_size(config.voxel_min, i as u32) * step_f;
+        *slot = (focus / step_world + Vec3::splat(0.5)).floor().as_ivec3() * SCROLL_VOXEL_STEP;
     }
     out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CONFIG: SurfaceCacheConfig = SurfaceCacheConfig::default();
-
-    #[test]
-    fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
-        let p = world_from_depth(Vec2::new(0.25, 0.75), 0.4, Mat4::IDENTITY);
-        assert!((p - Vec3::new(-0.5, -0.5, 0.4)).length() < 1e-6);
-        let n = flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            [0.4; 5],
-            Mat4::IDENTITY,
-            Vec3::Z,
-        );
-        assert!((n - Vec3::Z).length() < 1e-6);
-        let n = flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            [0.4; 5],
-            Mat4::IDENTITY,
-            -Vec3::Z,
-        );
-        assert!((n + Vec3::Z).length() < 1e-6);
-    }
-
-    #[test]
-    fn depth_stencil_rejects_interior_edges_but_preserves_viewport_boundary() {
-        let depth = [0.4, 0.0, 0.4, 0.4, 0.4];
-        assert_eq!(
-            flat_normal(
-                Vec2::splat(0.5),
-                Vec2::splat(0.05),
-                depth,
-                Mat4::IDENTITY,
-                Vec3::Z
-            ),
-            Vec3::ZERO
-        );
-        let edge = flat_normal(
-            Vec2::new(0.025, 0.5),
-            Vec2::splat(0.05),
-            depth,
-            Mat4::IDENTITY,
-            Vec3::Z,
-        );
-        assert!((edge - Vec3::Z).length() < 1e-6);
-        let jump = [0.4, 0.6, 0.4, 0.4, 0.4];
-        assert_eq!(
-            flat_normal(
-                Vec2::splat(0.5),
-                Vec2::splat(0.05),
-                jump,
-                Mat4::IDENTITY,
-                Vec3::Z
-            ),
-            Vec3::ZERO
-        );
-        let collapsed = Mat4::from_scale(Vec3::new(0.0, 1.0, 1.0));
-        assert_eq!(
-            flat_normal(
-                Vec2::splat(0.5),
-                Vec2::splat(0.05),
-                [0.4; 5],
-                collapsed,
-                Vec3::Z
-            ),
-            Vec3::ZERO
-        );
-    }
-
-    /// 正模：负输入的存储槽必须落在 [0, res)。
-    #[test]
-    fn pos_mod_is_positive_for_negative_inputs() {
-        assert_eq!(pos_mod(-1, 32), 31);
-        assert_eq!(pos_mod(-33, 32), 31);
-        assert_eq!(pos_mod(0, 32), 0);
-        assert_eq!(pos_mod(31, 32), 31);
-        assert_eq!(pos_mod(32, 32), 0);
-        for a in -100..100 {
-            let r = pos_mod(a, 32);
-            assert!((0..32).contains(&r), "pos_mod({a}) = {r}");
-        }
-    }
-
-    /// 规格派生：Size 与 voxel_min 互逆；cell 总数 = 2^21（起步档 210 万）。
-    #[test]
-    fn config_size_and_cell_count() {
-        assert!((CONFIG.size() - 128.0).abs() < 1e-6);
-        let derived = SurfaceCacheConfig::from_size(128.0, 32, 4, 65_536);
-        assert!((derived.voxel_min - 0.5).abs() < 1e-6);
-        assert_eq!(CONFIG.cell_count(), 2_097_152);
-        assert!(CONFIG.problems().is_empty());
-        assert!(!SurfaceCacheConfig {
-            capacity: 65_535,
-            ..CONFIG
-        }
-        .problems()
-        .is_empty());
-    }
-
-    /// 讲解里的具体样本：相机 (10.3,1.7,−4.2)、样本 (10.6,1.7,−4.0)、法线朝上 →
-    /// pv (16,16,16)、storage (5,19,8)、桶 14、cell 91,790。
-    #[test]
-    fn walkthrough_sample_matches_doc() {
-        let focus = Vec3::new(10.3, 1.7, -4.2);
-        let p = Vec3::new(10.6, 1.7, -4.0);
-        let offsets = cascade_offsets(focus, &CONFIG);
-        assert_eq!(offsets[0], IVec3::new(21, 3, -8));
-        let cascade = resolve_cascade(focus, p, CONFIG.voxel_min, CONFIG.res, CONFIG.cascades)
-            .expect("样本在第一级球内");
-        assert_eq!(cascade, 0);
-        let voxel = voxel_size(CONFIG.voxel_min, cascade);
-        let pv = volume_position(p, voxel, offsets[0], CONFIG.res as i32);
-        assert_eq!(pv, IVec3::new(16, 16, 16));
-        let storage = volume_to_storage(pv, offsets[0], CONFIG.res as i32);
-        assert_eq!(storage, IVec3::new(5, 19, 8));
-        let bucket = direction_bucket([0.0, 1.0, 0.0]);
-        assert_eq!(bucket, 14);
-        assert_eq!(cell_index(cascade, storage, bucket, CONFIG.res), 91_790);
-    }
-
-    /// 存储槽与世界位置无关：同一世界体素在相机移动后落到同一槽。
-    #[test]
-    fn storage_is_world_aligned() {
-        let res = CONFIG.res as i32;
-        let p = Vec3::new(3.2, 1.6, -7.9);
-        let mut seen = None;
-        for shift in [
-            Vec3::ZERO,
-            Vec3::new(0.4, 0.0, 0.0),
-            Vec3::new(-0.45, 0.3, 0.2),
-        ] {
-            let focus = Vec3::new(1.0, 1.0, 1.0) + shift;
-            let offsets = cascade_offsets(focus, &CONFIG);
-            let voxel = voxel_size(CONFIG.voxel_min, 0);
-            let pv = volume_position(p, voxel, offsets[0], res);
-            let storage = volume_to_storage(pv, offsets[0], res);
-            if let Some(prev) = seen {
-                assert_eq!(storage, prev, "同一世界体素的存储槽随相机变了");
-            }
-            seen = Some(storage);
-        }
-    }
-
-    /// cell 线性化往返：任意 (级联, 存储槽, 桶) 解回自身。
-    #[test]
-    fn cell_index_round_trips() {
-        let res = CONFIG.res;
-        for cascade in 0..CONFIG.cascades {
-            for storage in [
-                IVec3::new(0, 0, 0),
-                IVec3::new(31, 31, 31),
-                IVec3::new(5, 19, 8),
-                IVec3::new(31, 0, 17),
-            ] {
-                for bucket in 0..BUCKETS_PER_CELL {
-                    let cell = cell_index(cascade, storage, bucket, res);
-                    assert_eq!(cell_cascade(cell, res), cascade);
-                    assert_eq!(cell_storage(cell, res), storage);
-                    assert_eq!(cell_bucket(cell), bucket);
-                }
-            }
-        }
-        assert!(cell_index(CONFIG.cascades, IVec3::ZERO, 0, res) >= CONFIG.cell_count() as u32);
-    }
-
-    /// 桶中心方向 ← octahedral 镜像 → 桶号：16 桶互逆（播种与查询同一来源的前提）。
-    #[test]
-    fn bucket_centers_round_trip() {
-        for bucket in 0..BUCKETS_PER_CELL {
-            let dir = octahedral::bucket_to_direction(bucket, BUCKET_RESOLUTION);
-            assert_eq!(
-                direction_bucket(dir),
-                bucket,
-                "桶 {bucket} 中心 {dir:?} 落回了别的桶"
-            );
-        }
-    }
-
-    /// 级联偏移只随体素边界变：0.4 m 步进不倒退、每步变化不超过 1 个体素。
-    #[test]
-    fn cascade_offsets_quantize_and_move_by_at_most_one() {
-        let mut prev = cascade_offsets(Vec3::ZERO, &CONFIG);
-        let mut focus = Vec3::ZERO;
-        for _ in 0..32 {
-            focus.x += 0.4;
-            let now = cascade_offsets(focus, &CONFIG);
-            for i in 0..CONFIG.cascades as usize {
-                let delta = now[i] - prev[i];
-                assert!(
-                    delta.x.abs() <= 1 && delta.y.abs() <= 1 && delta.z.abs() <= 1,
-                    "级 {i} 的偏移一步跳了 {delta:?}"
-                );
-                assert!(delta.x >= 0, "正向移动时偏移倒退: {delta:?}");
-            }
-            prev = now;
-        }
-    }
-
-    /// 球判据与体积坐标互证：级内样本的 pv 必在 [0, res)。
-    #[test]
-    #[allow(clippy::disallowed_methods)] // 测试夹具需要三角函数，非渲染热路径
-    fn inside_samples_map_inside_volume() {
-        let center = Vec3::new(4.0, 2.0, -3.0);
-        let offsets = cascade_offsets(center, &CONFIG);
-        let res = CONFIG.res as i32;
-        for i in 0..64 {
-            let angle = i as f32 * 0.7;
-            let radius = CONFIG.voxel_min * (res as f32 * 0.5 - 1.0);
-            let p = center + Vec3::new(radius * angle.cos(), 0.3, radius * angle.sin());
-            let cascade = resolve_cascade(center, p, CONFIG.voxel_min, CONFIG.res, CONFIG.cascades);
-            assert!(cascade.is_some());
-            let voxel = voxel_size(CONFIG.voxel_min, cascade.unwrap());
-            let pv = volume_position(p, voxel, offsets[cascade.unwrap() as usize], res);
-            assert!(
-                (0..res).contains(&pv.x) && (0..res).contains(&pv.y) && (0..res).contains(&pv.z)
-            );
-        }
-    }
-
-    /// 1/4 网格口径——16 帧内子像素走遍 4×4 整块且不重复（双射）。
-    ///
-    /// 这条钉的正是 gather 与播种"必须同格"的前提：若 7 与 16 不互质（如改成 8），
-    /// 子像素会在两点间来回，gather 有一半的块查到本帧根本没播种的位置。
-    #[test]
-    fn seed_subsample_walks_whole_block_once() {
-        let mut seen = std::collections::BTreeSet::new();
-        for frame in 0..16u32 {
-            let (sx, sy) = seed_subsample(frame);
-            assert!(
-                sx < 4 && sy < 4,
-                "frame={frame} sub=({sx},{sy}) 越出 4×4 块"
-            );
-            seen.insert((sx, sy));
-        }
-        assert_eq!(seen.len(), 16, "16 帧应覆盖整块 16 个子像素");
-        // 周期性：第 16 帧回到第 0 帧
-        assert_eq!(seed_subsample(16), seed_subsample(0));
-        assert_eq!(seed_subsample(17), seed_subsample(1));
-    }
-
-    /// `low_to_full` 与播种的 `full = low*4 + sub%4 / sub/4` 逐点同式。
-    ///
-    /// 这里把播种侧公式独立重写一遍（不调用 `low_to_full`），两种写法给出同一坐标才算同源。
-    #[test]
-    fn low_to_full_matches_seeding_formula() {
-        for frame in [0u32, 1, 3, 7, 15, 31, 1234] {
-            let sub_index = (frame.wrapping_mul(7)) % 16;
-            for low in [(0u32, 0u32), (1, 2), (479, 269), (10_000, 3)] {
-                let expected = (low.0 * 4 + sub_index % 4, low.1 * 4 + sub_index / 4);
-                let actual = low_to_full(low, seed_subsample(frame));
-                assert_eq!(actual, expected, "frame={frame} low={low:?}");
-            }
-        }
-    }
-
-    /// 三个 gather 样本点都在同一 4×4 块内，第一个是播种点、第二个是对角。
-    #[test]
-    fn gather_samples_stay_inside_block() {
-        for frame in 0..20u32 {
-            let (sx, sy) = seed_subsample(frame);
-            let points = gather_sample_offsets(frame);
-            assert_eq!(points[0], (sx, sy), "第一个样本必须与播种同格");
-            assert_eq!(points[1], (3 - sx, 3 - sy), "第二个样本是对角");
-            assert_eq!(points[2], (1, 1), "块心固定 (1,1)");
-            for (px, py) in points {
-                assert!(
-                    px < 4 && py < 4,
-                    "frame={frame} 样本 ({px},{py}) 越出 4×4 块"
-                );
-            }
-        }
-    }
-}
+#[path = "volume_tests.rs"]
+mod tests;

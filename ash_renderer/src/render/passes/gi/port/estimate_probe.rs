@@ -15,7 +15,7 @@ use crate::render::core::port_error::{
 use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::{
     cell_index, direction_bucket, flat_normal, resolve_cascade, volume_position, volume_to_storage,
-    voxel_size, world_from_depth, INVALID_PATCH,
+    voxel_size, voxel_warp_position, world_from_depth, INVALID_PATCH,
 };
 use crate::render::passes::gi::config::GiSettings;
 use crate::render::passes::gi::gi_gpu::GiGpu;
@@ -342,7 +342,7 @@ pub fn read_gi_estimate_probe(
             "center": center.to_array(), "voxel_min": config.voxel_min,
             "res": config.res, "cascades": config.cascades,
         });
-        let Some(cascade) = resolve_cascade(
+        let Some(c0) = resolve_cascade(
             center,
             position,
             config.voxel_min,
@@ -354,23 +354,32 @@ pub fn read_gi_estimate_probe(
                 "lookup": lookup, "input": input
             }));
         };
-        let offset = ubo_data.cascade_offsets[cascade as usize];
-        let voxel = voxel_size(config.voxel_min, cascade);
-        let pv = volume_position(position, voxel, offset, config.res as i32);
-        let storage = volume_to_storage(pv, offset, config.res as i32);
-        let cell = cell_index(
-            cascade,
-            storage,
-            direction_bucket(normal.normalize().to_array()),
-            config.res,
-        );
-        let patch = read_device_u32(ctx, cell_patch_h, cell, "cell→patch 读失败")?;
-        if patch == INVALID_PATCH {
+        let n_unit = normal.normalize();
+        let bucket = direction_bucket(n_unit.to_array());
+        let mut found = None;
+        let mut first_cell = 0u32;
+        for cascade in c0..config.cascades {
+            let offset = ubo_data.cascade_offsets[cascade as usize];
+            let voxel = voxel_size(config.voxel_min, cascade);
+            let warped = voxel_warp_position(position, n_unit, voxel);
+            let pv = volume_position(warped, voxel, offset, config.res as i32);
+            let storage = volume_to_storage(pv, offset, config.res as i32);
+            let cell = cell_index(cascade, storage, bucket, config.res);
+            if cascade == c0 {
+                first_cell = cell;
+            }
+            let candidate = read_device_u32(ctx, cell_patch_h, cell, "cell→patch 读失败")?;
+            if candidate != INVALID_PATCH {
+                found = Some(candidate);
+                break;
+            }
+        }
+        let Some(patch) = found else {
             return Ok(json!({
-                "enabled": true, "alive": false, "cell": cell, "reason": "cache_miss",
+                "enabled": true, "alive": false, "cell": first_cell, "reason": "cache_miss",
                 "lookup": lookup, "input": input
             }));
-        }
+        };
         patch
     } else if p.normal.is_some() {
         return Err(invalid_params("normal 查表需要 position"));
