@@ -156,23 +156,31 @@ pub(crate) static IBL_DFG_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 /// b1 = 采样器（cube 与 LUT 共用）、b2 = DFG LUT、b3 = SH 系数（9×vec4）、
 /// b4 = GlobalProbe 16 桶（16×4 vec4 = 1KB）。
 ///
-/// b3/b4 的可见阶段含 COMPUTE：播种（patch_alloc）把 SH/桶系数当种子基线读进
-/// 新 patch；b0..b2 仍只有片元，compute 端不声明它们。
+/// b0/b1 与 b3/b4 的可见阶段含 COMPUTE：estimation 天空未命中直接采环境 cubemap，
+/// 播种（patch_alloc）读 SH/桶系数当种子基线；b2 仍仅片元可见。
 pub(crate) static IBL_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "ibl",
     &[
-        BindingDesc::new(0, DescKind::SampledImage, FS),
-        BindingDesc::new(1, DescKind::Sampler, FS),
+        BindingDesc::new(
+            0,
+            DescKind::SampledImage,
+            crate::render::core::binding::set_layout::stages(&[FS, CS]),
+        ),
+        BindingDesc::new(
+            1,
+            DescKind::Sampler,
+            crate::render::core::binding::set_layout::stages(&[FS, CS]),
+        ),
         BindingDesc::new(2, DescKind::SampledImage, FS),
         BindingDesc::new(
             3,
             DescKind::StorageBuffer,
-            crate::render::core::binding::set_layout::stages(&[FS, vk::ShaderStageFlags::COMPUTE]),
+            crate::render::core::binding::set_layout::stages(&[FS, CS]),
         ),
         BindingDesc::new(
             4,
             DescKind::StorageBuffer,
-            crate::render::core::binding::set_layout::stages(&[FS, vk::ShaderStageFlags::COMPUTE]),
+            crate::render::core::binding::set_layout::stages(&[FS, CS]),
         ),
     ],
 );

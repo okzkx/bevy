@@ -15,7 +15,7 @@ use crate::render::core::port_error::{
 use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::{
     cell_index, direction_bucket, flat_normal, resolve_cascade, volume_position, volume_to_storage,
-    voxel_size, voxel_warp_position, world_from_depth, INVALID_PATCH,
+    voxel_size, voxel_warp_position, world_from_depth, GI_INV_PRE_EXPOSURE, INVALID_PATCH,
 };
 use crate::render::passes::gi::config::GiSettings;
 use crate::render::passes::gi::gi_gpu::GiGpu;
@@ -181,7 +181,16 @@ fn pixel_input(
         },
         "hdr": rgba_half(&hdr)?, "hdr_color_space": "linear_srgb_hdr_target",
         "screen_current": screen_current,
-        "screen_irradiance": irradiance.as_ref().map(|bytes| rgba_half(bytes)).transpose()?,
+        "screen_irradiance": irradiance
+            .as_ref()
+            .map(|bytes| {
+                let mut v = rgba_half(bytes)?;
+                for c in &mut v[..3] {
+                    *c *= GI_INV_PRE_EXPOSURE;
+                }
+                Ok::<[f32; 4], PortError>(v)
+            })
+            .transpose()?,
         "frame_mode": u32_at(&frame, 112)?,
     });
     if depths[0] <= 0.0 {

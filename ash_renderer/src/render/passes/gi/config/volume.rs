@@ -23,6 +23,9 @@ pub const DEPTH_EDGE_RELATIVE: f32 = 0.015;
 pub const VOXEL_WARP_SCALE: f32 = 0.1;
 /// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
 pub const SCROLL_VOXEL_STEP: i32 = 2;
+/// 屏幕 RGBA16F 目标预曝光缩放与反缩放（与 `gi_cell.wgsl::GI_PRE_EXPOSURE` 严格一致）。
+pub const GI_PRE_EXPOSURE: f32 = 0.01;
+pub const GI_INV_PRE_EXPOSURE: f32 = 1.0 / GI_PRE_EXPOSURE;
 
 /// Volume 规格：最细级体素边长、各级 res、级联数、patch 池容量。
 /// `Size`（最粗级立方外沿）只从 [`Self::size`] 派生一处，不在别处再写常量。

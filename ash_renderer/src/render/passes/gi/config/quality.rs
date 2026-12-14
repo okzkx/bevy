@@ -55,7 +55,7 @@ impl GiQuality {
             denoise_passes: 2,
             spatial_radius: 3.0,
             defrag_waves: 2,
-            bounce_alloc: false,
+            bounce_alloc: true,
             mask_alpha_test: true,
         };
         let high = QualityPreset {

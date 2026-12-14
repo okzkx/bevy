@@ -274,7 +274,6 @@ pub(crate) fn draw_frame(
             ibl_set: scene.ibl_env.frame_set(),
             ldr: ldr_target,
             instance_set: scene.instance_table.frame_set(slot),
-            shadow_set: shadow.gpu.frame_set(slot),
             texture_set: gpu.tables.descriptor_set(),
             ray_set: gi_ray_set,
             instance_count: indirect_count,

@@ -130,6 +130,9 @@ fn depth_edge_relative_and_auto_volume_match_contracts() {
     let wgsl = include_str!("../../../../../shaders/common/gi_cell.wgsl");
     assert!(wgsl.contains("const DEPTH_EDGE_RELATIVE: f32 = 0.015;"));
     assert!(wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
+    assert!(wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));
+    assert!(wgsl.contains("const GI_INV_PRE_EXPOSURE: f32 = 100.0;"));
+    assert!((GI_PRE_EXPOSURE * GI_INV_PRE_EXPOSURE - 1.0).abs() < 1e-6);
     assert_eq!(auto_config_for_diagonal(CONFIG, 45.0).cascades, 4);
     assert_eq!(auto_config_for_diagonal(CONFIG, 180.0).cascades, 5);
     assert_eq!(auto_config_for_diagonal(CONFIG, 380.0).cascades, 6);

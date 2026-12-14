@@ -24,7 +24,7 @@ fn trace_scene_masked(
         if (cand.kind == RAY_INTERSECTION_TRIANGLE) {
             let geo = hit_geometry(cand.instance_custom_data, cand.primitive_index, cand.barycentrics);
             let mat = materials[geo.material_index];
-            var alpha = mat.base_color.a;
+            var alpha = mat.base_color.a * geo.color.a;
             if (mat.tex_base_color != NO_TEXTURE) {
                 alpha = alpha * textureSampleLevel(
                     textures[mat.tex_base_color],

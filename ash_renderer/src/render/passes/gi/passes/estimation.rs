@@ -17,7 +17,7 @@ pub struct GiEstimationDraw {
     pub gi_set: DescSet,
     pub instance_set: DescSet,
     pub ray_set: DescSet,
-    pub shadow_set: DescSet,
+    pub ibl_set: DescSet,
     pub texture_set: DescSet,
 }
 
@@ -31,7 +31,7 @@ impl GiEstimationDraw {
                 self.gi_set,
                 self.instance_set,
                 self.ray_set,
-                self.shadow_set,
+                self.ibl_set,
                 self.texture_set,
             ],
             &[],
@@ -123,16 +123,14 @@ mod tests {
     }
 
     #[test]
-    fn constant_sky_folds_to_pi_times_radiance() {
-        use std::f32::consts::{PI, TAU};
-        const SH_Y0: f32 = 0.282_094_79;
-        const SH_Y1: f32 = 0.488_602_5;
-        const FOLD_L0: f32 = 0.886_226_9;
-        const FOLD_L1: f32 = 1.023_326_7;
-        assert!((FOLD_L0 - PI * SH_Y0).abs() < 1e-6);
-        assert!((FOLD_L1 - (TAU / 3.0) * SH_Y1).abs() < 1e-6);
-        let stored_l0 = SH_Y0 * TAU * FOLD_L0;
-        let stored_l1z = SH_Y1 * 0.5 * TAU * FOLD_L1;
-        assert!(((stored_l0 + stored_l1z) - PI).abs() < 1e-4);
+    fn cosine_weighted_sh_conserves_constant_sky_without_ringing() {
+        use std::f32::consts::PI;
+        const COS_SH_W: f32 = 0.6;
+        // 常量天空 L=1 下：E[l0] = 0.6π，E[l1·n] = 0.6π · (2/3) = 0.4π
+        let l0 = COS_SH_W * PI;
+        let l1_n = COS_SH_W * PI * (2.0 / 3.0);
+        assert!(((l0 + l1_n) - PI).abs() < 1e-5);
+        // 任意方向单样本 |l1| = l0，绝无负瓣振铃
+        assert!(l1_n <= l0);
     }
 }

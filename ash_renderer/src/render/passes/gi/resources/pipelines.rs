@@ -20,7 +20,6 @@ use crate::render::passes::gi::passes::{
 use crate::render::passes::ibl::IBL_SET_DESC;
 use crate::render::passes::post::smaa::LDR_FORMAT;
 use crate::render::passes::ray_tracing::RAY_TRACING_SET_DESC;
-use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
@@ -116,7 +115,7 @@ pub(crate) static ESTIMATION_PIPELINE: PipelineDesc = compute_desc(
         &GI_SET_DESC,
         &INSTANCE_SET_DESC,
         &RAY_TRACING_SET_DESC,
-        &SHADOW_SET_DESC,
+        &IBL_SET_DESC,
         &BINDLESS_TEXTURE_SET_DESC,
     ],
     0,

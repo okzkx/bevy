@@ -306,7 +306,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     let coord = vec2i(i32(low.x), i32(low.y));
-    textureStore(scgi_l0_out, coord, vec4f(out_l0, coverage));
+    textureStore(scgi_l0_out, coord, vec4f(out_l0 * GI_PRE_EXPOSURE, coverage));
     textureStore(scgi_l1_out, coord, vec4f(ratio_x, ratio_y, ratio_z, guide_phase));
     textureStore(scgi_guide_out, coord, vec4f(reference.normal, reference.depth));
 }

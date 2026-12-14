@@ -20,6 +20,10 @@ const MAX_CASCADES: u32 = 8u;
 const DEPTH_EDGE_RELATIVE: f32 = 0.015;
 // 体素微偏置比例：沿表面法线推出 0.1 个体素边长，消除整数坐标建筑墙/地面的体素 Z-fighting。
 const VOXEL_WARP_SCALE: f32 = 0.1;
+// 屏幕 RGBA16F 目标的稳态预曝光缩放（0.01 = 1/100）：将 [0.006 lx .. 6,550,000 lx] 全部压入
+// FP16 正规数区，100,000 lx 户外直光零 Inf/NaN 且 L=1 常量天空保持全 10-bit 尾数精度。
+const GI_PRE_EXPOSURE: f32 = 0.01;
+const GI_INV_PRE_EXPOSURE: f32 = 100.0;
 // 判定线用的位置偏离阈值（体素倍数，离面垂直距离）：视图 7 以此为绿/黄/红分界。
 const PATCH_DEVIATION_GREEN: f32 = 0.1;
 const PATCH_DEVIATION_RED: f32 = 0.5;

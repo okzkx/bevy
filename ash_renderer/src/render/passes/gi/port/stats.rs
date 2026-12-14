@@ -11,6 +11,7 @@ use crate::render::core::port_error::{
     port_res as res, port_res_mut as res_mut, port_u32_at as u32_at, PortError,
 };
 use crate::render::frame::frame_pool::FramePool;
+use crate::render::passes::gi::config::volume::GI_INV_PRE_EXPOSURE;
 use crate::render::passes::gi::config::{GiGateTier, GiSettings, STATIC_FRAMES_TO_FREEZE};
 use crate::render::passes::gi::gi_gpu::GiGpu;
 use crate::render::passes::gi::resources::{
@@ -298,7 +299,11 @@ pub fn read_scgi_stats(p: ScgiStatsParams, world: &mut World) -> Result<Value, P
                     bytes[base + i * 2 + 1],
                 ]))
             };
-            let rgb = [channel(0), channel(1), channel(2)];
+            let rgb = [
+                channel(0) * GI_INV_PRE_EXPOSURE,
+                channel(1) * GI_INV_PRE_EXPOSURE,
+                channel(2) * GI_INV_PRE_EXPOSURE,
+            ];
             let alpha = channel(3);
             if !alpha.is_finite() || rgb.iter().any(|v| !v.is_finite()) {
                 non_finite += 1;
@@ -412,7 +417,11 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
             *slot = f16_at(&l0_raw, i * 2)?;
         }
         buffers.push(json!({
-            "l0": [rgba[0], rgba[1], rgba[2]],
+            "l0": [
+                rgba[0] * GI_INV_PRE_EXPOSURE,
+                rgba[1] * GI_INV_PRE_EXPOSURE,
+                rgba[2] * GI_INV_PRE_EXPOSURE,
+            ],
             "coverage": rgba[3],
             "l1": [l1_raw[0], l1_raw[1], l1_raw[2], l1_raw[3]],
         }));

@@ -148,7 +148,7 @@ impl Default for GiSettings {
             scgi: true,
             quality: GiQuality::Medium,
             patch_seeding: true,
-            bounce_alloc: false,
+            bounce_alloc: true,
             mask_alpha_test: true,
             force_update: false,
             auto_volume: true,

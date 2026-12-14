@@ -187,9 +187,8 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
     if (push.view == 14u || push.view == 15u) {
         let irr = textureLoad(scgi_irradiance, pixel, 0);
         if (push.view == 14u) {
-            // 0.25 的色阶系数：常量天空 L=1 时 E ≈ π，乘 EXPOSURE 后 0.25 仍在线性可读区间
-            // 10.7 R4：曝光后加 4× 增益并 Reinhard，室内 E≈300 也能读出层次。
-            let c = irr.rgb * EXPOSURE * 4.0;
+            // 还原预曝光域辐照度后再乘 EXPOSURE 并 Reinhard 显示。
+            let c = irr.rgb * GI_INV_PRE_EXPOSURE * EXPOSURE * 4.0;
             return vec4f(c / (vec3f(1.0) + c), 1.0);
         }
         return vec4f(vec3f(clamp(irr.a, 0.0, 1.0)), 1.0);

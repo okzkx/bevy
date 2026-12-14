@@ -90,7 +90,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let geo = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
     let world_pos = (hit.object_to_world * vec4f(geo.position, 1.0)).xyz;
-    var world_normal = (hit.object_to_world * vec4f(geo.normal, 0.0)).xyz;
+    let cof = ray_cofactor_matrix(hit.object_to_world);
+    var world_normal = cof * geo.normal;
     let len_n = length(world_normal);
     if (len_n <= 0.0) {
         light_samples[idx] = record;
@@ -101,7 +102,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         world_normal = -world_normal;
     }
     let material = materials[geo.material_index];
-    var albedo = material.base_color.rgb;
+    var albedo = material.base_color.rgb * geo.color.rgb;
     if (material.tex_base_color != NO_TEXTURE) {
         albedo = albedo * textureSampleLevel(
             textures[material.tex_base_color],
@@ -110,6 +111,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             1.0,
         ).rgb;
     }
+    var metallic = material.metallic;
+    if (material.tex_metallic_roughness != NO_TEXTURE) {
+        metallic = metallic * textureSampleLevel(
+            textures[material.tex_metallic_roughness],
+            samplers[material.sampler_index],
+            geo.uv,
+            1.0,
+        ).b;
+    }
+    albedo = albedo * (1.0 - clamp(metallic, 0.0, 1.0));
 
     record.hit_pos = vec4f(world_pos, hit.t);
     record.hit_normal = vec4f(world_normal, solid_angle * f32(light_count));

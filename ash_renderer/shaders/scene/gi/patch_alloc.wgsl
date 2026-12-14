@@ -148,7 +148,7 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
     if (!(hist.a > 0.0)) {
         return out;
     }
-    let l0 = hist.rgb;
+    let l0 = hist.rgb * GI_INV_PRE_EXPOSURE;
     // NaN / Inf 与量级兜底：坏值会把 patch 的时域均值拖成垃圾，宁可退回 IBL 种子。
     if (any(l0 != l0) || any(abs(l0) > vec3f(1e7))) {
         return out;
