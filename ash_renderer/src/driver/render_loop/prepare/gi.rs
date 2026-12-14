@@ -20,11 +20,11 @@ use crate::render::{
     pack_spatial_filter_push, pack_temporal_filter_push, pack_upsample_push, pack_view_push,
     pack_voxel_wire_push, plan_estimation_budget, scrolling_groups, spatial_filter_groups,
     upsample_groups, DescSet, GiAllocDraw, GiBounceAllocDraw, GiDenoiseDraw, GiEmissiveBuildDraw,
-    GiEstimationDraw, GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier,
-    GiLightSampleDraw, GiPipelines, GiScreenGatherDraw, GiSettings, GiSpatialFilterDraw,
-    GiTemporalFilterDraw, GiUpsampleDraw, GiViewDraw, LightClusterTable, LightRecord, ScgiTargets,
-    SurfaceCacheTable, SurfaceCacheUniformsData, DENOISE_STEPS, EVICT_AGE,
-    GI_BOUNCE_REQUEST_CAPACITY, GI_EMISSIVE_CHANGED_CAPACITY, MAX_CASCADES, UPDATE_MAX,
+    GiEstimationDraw, GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier, GiGpu,
+    GiLightSampleDraw, GiScreenGatherDraw, GiSettings, GiSpatialFilterDraw, GiTemporalFilterDraw,
+    GiUpsampleDraw, GiViewDraw, LightClusterTable, LightRecord, Prepared, SurfaceCacheUniformsData,
+    DENOISE_STEPS, EVICT_AGE, GI_BOUNCE_REQUEST_CAPACITY, GI_EMISSIVE_CHANGED_CAPACITY,
+    MAX_CASCADES, UPDATE_MAX,
 };
 
 /// draw_frame 的 GI 段跨帧状态。
@@ -100,14 +100,11 @@ impl EmissiveIncrement<'_> {
     }
 }
 
-/// draw_frame 的表面缓存取用束。
+/// draw_frame 的表面缓存取用束（设置 + 自治 GPU 运行时包）。
 #[derive(SystemParam)]
 pub(crate) struct GiInput<'w> {
     pub(crate) settings: Res<'w, GiSettings>,
-    pub(crate) tables: ResMut<'w, SurfaceCacheTable>,
-    pub(crate) pipelines: Res<'w, GiPipelines>,
-    /// 1/4 屏幕目标（随 swapchain 尺寸懒重建）。
-    pub(crate) scgi: ResMut<'w, ScgiTargets>,
+    pub(crate) gpu: ResMut<'w, GiGpu>,
 }
 
 /// 空间滤波的抖动样本数（Unity `SpatialFiltering` 同款默认 4）。
@@ -138,16 +135,16 @@ pub(crate) fn prepare_gi(
     instance_count: u32,
     lights: &LightClusterTable,
     emissive_increment: EmissiveIncrement<'_>,
-) -> Result<Option<GiFrameDraw>, BevyError> {
+) -> Result<Prepared<GiFrameDraw>, BevyError> {
     let settings = &*gi.settings;
     if !settings.enabled {
         local.was_enabled = false;
-        return Ok(None);
+        return Ok(Prepared::disabled("GiSettings.enabled=false"));
     }
     // 无相机 = 没有播种源也没有焦点：不录（空场景判定线）
     let Some(camera) = view.camera else {
         local.was_enabled = false;
-        return Ok(None);
+        return Ok(Prepared::skipped("无相机"));
     };
     // —— 静态收敛冻结帧（11.8）：整条 GI 链本帧不录，合成端继续读上一全量帧的
     // 「全分辨率辐照度」（单缓冲持久图，布局恒 GENERAL，见 `ScgiTargets` 建表注释）。
@@ -163,9 +160,10 @@ pub(crate) fn prepare_gi(
     // 冻结期间 GL 链外的每帧工作（光源紧凑表、预算、指标读回）也不做：
     // 冻结帧不消费它们，恢复帧会按当时的 ring 状态重算一次。
     if gate.frozen {
-        return Ok(None);
+        return Ok(Prepared::skipped("静态收敛冻结"));
     }
-    let config = gi.tables.config();
+    let (tables, pipelines, scgi) = gi.gpu.prepare_parts_mut();
+    let config = tables.config();
     let center = camera.pos;
     let offsets = gi_cascade_offsets(center, &config);
     let cascades = config.cascades as usize;
@@ -201,7 +199,7 @@ pub(crate) fn prepare_gi(
     };
     let light_count = light_records.len() as u32;
     if world_side {
-        gi.tables
+        tables
             .write_gi_lights(slot, &light_records)
             .or_fatal("光源紧凑表写入失败，渲染链无法继续")?;
     }
@@ -216,7 +214,7 @@ pub(crate) fn prepare_gi(
 
     // 预算：活跃 patch 数取 ring 水位（上一帧的计数，一次 48B 主机读，误差一帧）
     let mut ring_words = [0u8; crate::render::RING_CONFIG_WORDS * 4];
-    gi.tables
+    tables
         .ring()
         .read(0, &mut ring_words)
         .or_fatal("GI ring 配置读失败，渲染链无法继续")?;
@@ -314,15 +312,15 @@ pub(crate) fn prepare_gi(
             0,
         ],
     };
-    gi.tables
+    tables
         .write_uniforms(slot, &data)
         .or_fatal("GI UBO 写入失败，渲染链无法继续")?;
     if emissive_changed.is_empty() {
-        gi.tables
+        tables
             .clear_counters(slot)
             .or_fatal("GI 计数缓冲清零失败，渲染链无法继续")?;
     } else {
-        gi.tables
+        tables
             .clear_counters_keep_emissive(slot)
             .or_fatal("GI 计数缓冲清零失败，渲染链无法继续")?;
     }
@@ -332,8 +330,8 @@ pub(crate) fn prepare_gi(
     local.frame_index = frame_index.wrapping_add(1);
     local.was_enabled = true;
 
-    let pipelines = &*gi.pipelines;
-    let gi_set = gi.tables.set(slot);
+    let _ = pipelines;
+    let gi_set = tables.set(slot);
     // 没有洞就一波都不录：整理只在"真的需要压紧"时才跑
     let waves = if ring_holey {
         settings.defrag_waves.min(16)
@@ -345,12 +343,12 @@ pub(crate) fn prepare_gi(
     // 见下方 upsample 的 `target_set`），这里必须选同一张，否则种的是上一帧的中间结果。
     let history_reverse = settings.denoise_passes % 2 == 1;
     let history_set = if history_reverse {
-        gi.scgi.set_reverse()
+        scgi.set_reverse()
     } else {
-        gi.scgi.set()
+        scgi.set()
     };
     // 首帧/尺寸重建后目标未写过，`initialized` 为假 → 全部走 IBL 种子。
-    let history_valid = u32::from(settings.scgi && gi.scgi.initialized());
+    let history_valid = u32::from(settings.scgi && scgi.initialized());
     let alloc = settings.seed.then(|| {
         let (low, groups) = alloc_grid(extent);
         GiAllocDraw {
@@ -374,7 +372,7 @@ pub(crate) fn prepare_gi(
     let emissive_build = if world_side && settings.estimation && instance_count > 0 {
         match (ray_set, pipelines.emissive_build()) {
             (Some(ray_set), Some(pass)) => {
-                gi.tables.note_emissive_build(emissive_changed.len() as u32);
+                tables.note_emissive_build(emissive_changed.len() as u32);
                 Some(GiEmissiveBuildDraw {
                     pass,
                     push: pack_emissive_build_push(object_capacity, emissive_changed),
@@ -488,7 +486,7 @@ pub(crate) fn prepare_gi(
     // 还没建（首帧前）——此时不录，下帧补上。只相机动档没有本帧的时域滤波，仍要跑
     // （这正是本档的目的），所以条件里带上 `screen_only`。
     let screen_gather = if screen_only || temporal_filter.is_some() {
-        let low = gi.scgi.low_extent();
+        let low = scgi.low_extent();
         if low.width == 0 || low.height == 0 {
             None
         } else {
@@ -505,7 +503,7 @@ pub(crate) fn prepare_gi(
                 frame_set,
                 gi_set,
                 gbuffer_set,
-                target_set: gi.scgi.set(),
+                target_set: scgi.set(),
             })
         }
     } else {
@@ -514,7 +512,7 @@ pub(crate) fn prepare_gi(
     // 去噪与上采样：跟着查表走。去噪每遍换一次描述符集（P0→P1、P1→P0 交替），
     // 遍数 0 时上采样直接读 P0。
     let denoise = screen_gather.as_ref().map_or_else(Vec::new, |_| {
-        let low = gi.scgi.low_extent();
+        let low = scgi.low_extent();
         (0..settings.denoise_passes)
             .map(|k| GiDenoiseDraw {
                 pass: pipelines.denoise(),
@@ -527,20 +525,20 @@ pub(crate) fn prepare_gi(
                 frame_set,
                 gbuffer_set,
                 target_set: if k % 2 == 0 {
-                    gi.scgi.set()
+                    scgi.set()
                 } else {
-                    gi.scgi.set_reverse()
+                    scgi.set_reverse()
                 },
             })
             .collect()
     });
     let upsample = screen_gather.as_ref().map(|_| {
-        let low = gi.scgi.low_extent();
+        let low = scgi.low_extent();
         // 去噪遍数为奇数时最终结果在 P1（反方向集），偶数时在 P0（主方向集）
         let target_set = if settings.denoise_passes % 2 == 1 {
-            gi.scgi.set_reverse()
+            scgi.set_reverse()
         } else {
-            gi.scgi.set()
+            scgi.set()
         };
         GiUpsampleDraw {
             pass: pipelines.upsample(),
@@ -572,13 +570,13 @@ pub(crate) fn prepare_gi(
         gbuffer_set,
         gi_set,
         // 视图 14/15 读 SCGI 全分辨率辐照度
-        scgi_set: gi.scgi.sample_set(),
+        scgi_set: scgi.sample_set(),
         capacity: config.capacity,
         ldr_view: ldr.0,
         ldr_image: ldr.1,
         extent: ldr.2,
     });
-    Ok(Some(GiFrameDraw {
+    Ok(Prepared::recorded(GiFrameDraw {
         world_side,
         scrolling: offsets_changed.then(|| pipelines.scrolling()),
         scrolling_groups: scrolling_groups(config.cascades, config.res),

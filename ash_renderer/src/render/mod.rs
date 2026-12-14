@@ -160,10 +160,12 @@ pub(crate) use passes::gi::volume::{
     flat_normal as gi_flat_normal, world_from_depth as gi_world_from_depth,
 };
 pub use passes::gi::{
-    emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
-    GiEnvKey, GiFrameDraw, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier, GiPipelines,
-    GiQuality, GiSettings, GiSettingsKey, GiStaticSignals, QualityPreset, SurfaceCacheConfig,
-    EVICT_AGE, SETTINGS_KEY_SLOTS, STATIC_FRAMES_TO_FREEZE, UPDATE_MAX,
+    apply_gi_settings, emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled,
+    read_gi_census, read_gi_estimate_probe, read_gi_stats, read_scgi_low_probe, read_scgi_stats,
+    step_gi_gate, GiCensusParams, GiEnvKey, GiEstimateProbeParams, GiFrameDraw, GiGateConfig,
+    GiGateSnapshot, GiGateState, GiGateTier, GiGpu, GiQuality, GiSetParams, GiSettings,
+    GiSettingsKey, GiStage, GiStaticSignals, QualityPreset, ScgiLowProbeParams, ScgiStatsParams,
+    SurfaceCacheConfig, EVICT_AGE, SETTINGS_KEY_SLOTS, STATIC_FRAMES_TO_FREEZE, UPDATE_MAX,
 };
 pub(crate) use passes::ibl::octahedral::{
     bucket_to_direction, direction_to_bucket, eval_probe_bucket,

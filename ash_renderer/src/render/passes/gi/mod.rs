@@ -8,13 +8,17 @@
 //! spatial_filter → temporal_filter → screen_gather → denoise × 遍 → upsample`，再加一道
 //! compute→片元屏障给 ⑧ 段视图与合成查表读。先腾空间再分配，同帧被释放的槽本帧播种即可复用。
 //!
-//! 子模块：[`volume`] 格子系统 CPU 镜像；[`patch_allocation`] 播种 dispatch 与录制束；
-//! [`estimation`] 光线求交估计；[`filtering`] 空间/时域滤波；[`screen_gather`] 1/4 查表、
-//! 去噪与上采样；[`patch_view`] 调试视图（覆盖图/方片/体素线框）。
-//! 常驻表与 GI UBO 在 [`table`]。
+//! 子模块：
+//! - [`gi_gpu`]：`GiStage` / `GiGpu` 运行时自治包（初始化 / resize / on_submitted）
+//! - [`gi_port`]：对外窄控制面（设置应用 / 统计 / 对账 / 探针读回）
+//! - [`volume`] 格子系统 CPU 镜像；[`patch_allocation`] 播种 dispatch 与录制束；
+//! - [`estimation`] 光线求交估计；[`filtering`] 空间/时域滤波；[`screen_gather`] 1/4 查表、
+//!   去噪与上采样；[`patch_view`] 调试视图（覆盖图/方片/体素线框）；[`table`] 常驻表与 GI UBO。
 
 pub mod estimation;
 pub mod filtering;
+pub mod gi_gpu;
+pub mod gi_port;
 pub mod patch_allocation;
 pub mod patch_view;
 pub mod screen_gather;
@@ -46,6 +50,12 @@ pub use self::estimation::{
     GiBounceAllocDraw, GiEmissiveBuildDraw, GiEstimationDraw, GiLightSampleDraw,
 };
 pub use self::filtering::{GiSpatialFilterDraw, GiTemporalFilterDraw};
+pub use self::gi_gpu::{GiGpu, GiStage};
+pub use self::gi_port::{
+    apply_gi_settings, read_gi_census, read_gi_estimate_probe, read_gi_stats, read_scgi_low_probe,
+    read_scgi_stats, GiCensusParams, GiEstimateProbeParams, GiSetParams, ScgiLowProbeParams,
+    ScgiStatsParams,
+};
 pub use self::patch_allocation::GiAllocDraw;
 pub use self::patch_view::GiViewDraw;
 pub use self::screen_gather::{GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw};

@@ -57,7 +57,7 @@ pub(crate) fn draw_frame(
     mut input: FrameInput,
     _main_thread: NonSendMarker,
 ) -> Result<(), BevyError> {
-    input.gi.tables.invalidate_frame_submission();
+    input.gi.gpu.invalidate_frame_submission();
     // 已置位致命错误：上一帧可能停在"fence 已 reset 但未提交"之类的半状态，
     // 再进一帧会在 wait_for_slot 上永久阻塞，连 fatal_gate 写的 AppExit 都轮不到
     // runner 观察。退出链由 teardown_vulkan 负责。
@@ -205,7 +205,7 @@ pub(crate) fn draw_frame(
     let camera_static = view.view_proj == gi_local.prev_view_proj && gi_local.was_enabled;
     // 先取值再借 `gate`：`step_gi_gate` 要可变借 `gi_local.gate`，同时再读同结构的
     // 其它字段会被借用检查拒绝（这两个值在调用前后都不变）。
-    let history_ready = gi_local.was_enabled && gi.scgi.initialized();
+    let history_ready = gi_local.was_enabled && gi.gpu.scgi_initialized();
     let frame_index = gi_local.frame_index;
     let gate = step_gi_gate(
         &mut gi_local.gate,
@@ -216,7 +216,7 @@ pub(crate) fn draw_frame(
         gi.settings.view > 0 || gi.settings.voxel_wire,
         frame_index,
     );
-    gi.tables.publish_gate(gate);
+    gi.gpu.publish_gate(gate);
     let gbuffer_sampled_set = post.gbuffer.targets.sampled_set(slot);
     let ldr_target = (
         post.smaa.ldr_view(slot),
@@ -241,8 +241,8 @@ pub(crate) fn draw_frame(
     // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）
     let indirect_count = assembly.slots.len() as u32;
     // 1/4 屏幕目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
-    gi.scgi
-        .ensure(&gpu.ctx, extent)
+    gi.gpu
+        .ensure_scgi(&gpu.ctx, extent)
         .or_fatal("SCGI 1/4 目标重建失败，渲染链无法继续")?;
     // SSAO 自治备料：确保目标尺寸、推进 IGN 帧号、产出录制束 + 自报追踪 + 合成第 7 集。
     let (ssao_prepared, ssao_set) = ssao
@@ -278,7 +278,7 @@ pub(crate) fn draw_frame(
         gbuffer_sampled_set,
         scene.ibl_env.frame_set(),
     );
-    let gi_draw = prepare_gi(
+    let gi_prepared = prepare_gi(
         gi,
         gi_local,
         &gate,
@@ -301,6 +301,8 @@ pub(crate) fn draw_frame(
             lod_pending,
         },
     )?;
+    let gi_outcome = gi_prepared.outcome;
+    let gi_draw = gi_prepared.draw;
     // 消费开关以本帧实际的全分辨率生产者为准：GI / estimation / 求交器停机或无实例时
     // 不录上采样，合成必须回 IBL，不能读取上一帧或 resize 后尚未写过的目标。
     // 唯一的例外是静态收敛冻结帧：本帧没录，但上一全量帧写下的辐照度图仍然有效
@@ -484,7 +486,7 @@ pub(crate) fn draw_frame(
         composite: post.composite.rec(),
     };
     // 合成 pass 第 6 集恒绑 SCGI 辐照度（SCGI 关时着色器不读它）
-    let scgi_set = gi.scgi.sample_set();
+    let scgi_set = gi.gpu.scgi_sample_set();
     let has_gi = gi_draw.is_some();
     let has_estimation = gi_draw
         .as_ref()
@@ -500,7 +502,6 @@ pub(crate) fn draw_frame(
     let trace_shadow = shadow_frame.passes.is_some();
     let trace_transparent = transparent_frame.is_some();
     let trace_ray_tracing = ray_tracing_draw.is_some();
-    let trace_gi = gi_draw.is_some();
     let trace_reflection = reflection_draw.is_some();
     let trace_exposure = exposure.is_some();
     let trace_color_scope = color_scope.is_some();
@@ -562,8 +563,8 @@ pub(crate) fn draw_frame(
         upload_wait: UploadWait::snapshot(&gpu.uploader),
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
-    // queueSubmit 成功后发布本次实际生产者和 push 参数；失败/让路保持资格为空。
-    gi.tables.mark_frame_submitted(
+    // queueSubmit 成功后发布本次实际生产者、push 参数与 SCGI 写完标志；失败/让路保持资格为空。
+    gi.gpu.on_submitted(
         slot,
         has_gi,
         submitted_normal_source,
@@ -571,9 +572,6 @@ pub(crate) fn draw_frame(
         has_scgi,
         extent,
     );
-    if has_scgi {
-        gi.scgi.mark_written();
-    }
     // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
     ssao.gpu.on_submitted(slot, feature.ssao.is_some());
     // 反射图同样只在提交成功后发布"本槽已写完"，ssr_stats 据此判读回新鲜度。
@@ -784,24 +782,7 @@ pub(crate) fn draw_frame(
         frame_trace.mark_reason(SegmentId::ShadowDepth, TraceState::AutoSkipped, "空场");
     }
     frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
-    if !gi.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Scgi,
-            TraceState::Disabled,
-            "GiSettings.enabled=false",
-        );
-    } else if trace_gi {
-        frame_trace.mark(SegmentId::Scgi, TraceState::Recorded);
-    } else if view.camera.is_none() {
-        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "无相机");
-    } else if gate.frozen {
-        // 11.8 静态收敛冻结：本帧整条 GI 链**有意**不录，合成继续消费上一全量帧的
-        // 全分辨率辐照度。这是一条健康的常规路径，不能落到下面的 `Unknown`——
-        // 面板上的"?"会让人误以为门控出了故障。
-        frame_trace.mark_reason(SegmentId::Scgi, TraceState::AutoSkipped, "静态收敛冻结");
-    } else {
-        frame_trace.mark_reason(SegmentId::Scgi, TraceState::Unknown, "GI 内部门控未明");
-    }
+    frame_trace.apply(SegmentId::Scgi, gi_outcome);
     frame_trace.apply(SegmentId::Ssao, ssao_outcome);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
     if !reflection.settings.enabled {
@@ -962,16 +943,19 @@ mod tests {
     fn scgi_initialization_is_published_only_after_successful_submission() {
         let source = include_str!("draw_frame.rs");
         let submit = source.find("gpu.frames.record_frame(&target").unwrap();
-        let published = source.find("gi.scgi.mark_written();").unwrap();
+        let published = source.find("gi.gpu.on_submitted(").unwrap();
         assert!(published > submit);
         assert!(!include_str!("prepare/gi.rs").contains("mark_written()"));
+        assert!(
+            include_str!("../../render/passes/gi/gi_gpu.rs").contains("self.scgi.mark_written();")
+        );
     }
 
     #[test]
     fn failed_attempts_clear_provenance_and_probes_use_submitted_passes() {
         let source = include_str!("draw_frame.rs");
         let clear = source
-            .find("input.gi.tables.invalidate_frame_submission();")
+            .find("input.gi.gpu.invalidate_frame_submission();")
             .unwrap();
         assert!(
             clear
@@ -980,10 +964,10 @@ mod tests {
                     .unwrap()
         );
         assert!(
-            source.find("mark_frame_submitted(").unwrap()
+            source.find("gi.gpu.on_submitted(").unwrap()
                 > source.find("gpu.frames.record_frame(&target").unwrap()
         );
-        let probe = include_str!("../../remote/features/gi.rs");
+        let probe = include_str!("../../render/passes/gi/gi_port.rs");
         assert!(probe.contains("pixel_input(world, slot, pixel, submitted.normal_source)"));
         assert!(probe.contains("!submitted.has_estimation"));
         assert!(!probe.contains("pixel_input(world, slot, pixel, settings.normal_source)"));
@@ -1005,19 +989,11 @@ mod tests {
 
     #[test]
     fn frozen_frames_are_traced_as_auto_skipped_not_unknown() {
-        // 冻结帧整链不录 ⇒ `trace_gi` 为假，会落到 SCGI 的 trace 分支。若没有专门的
-        // `gate.frozen` 分支，面板会把这条健康的常规路径显示成 "?"/"未知"，看起来像
-        // 门控故障。这里锁住三件事：冻结分支存在、在 `Unknown` 兜底之前、且带原因文本。
-        let source = include_str!("draw_frame.rs");
-        let frozen_at = source
-            .find("} else if gate.frozen {")
-            .expect("冻结帧需要专门的 trace 分支");
-        let unknown_at = source
-            .find("TraceState::Unknown, \"GI 内部门控未明\"")
-            .expect("Unknown 兜底分支应保留");
-        assert!(frozen_at < unknown_at, "冻结分支必须在 Unknown 兜底之前");
-        let branch = &source[frozen_at..unknown_at];
-        assert!(branch.contains("TraceState::AutoSkipped"));
-        assert!(branch.contains("静态收敛冻结"));
+        // 冻结帧整链不录，由 `prepare_gi` 直接自报 `Prepared::skipped("静态收敛冻结")`，
+        // `draw_frame` 经 `frame_trace.apply(SegmentId::Scgi, gi_outcome)` 落为 AutoSkipped。
+        let prep = include_str!("prepare/gi.rs");
+        assert!(prep.contains("if gate.frozen {\n        return Ok(Prepared::skipped(\"静态收敛冻结\"));"));
+        let draw = include_str!("draw_frame.rs");
+        assert!(draw.contains("frame_trace.apply(SegmentId::Scgi, gi_outcome);"));
     }
 }

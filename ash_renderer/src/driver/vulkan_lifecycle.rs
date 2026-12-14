@@ -19,13 +19,12 @@ use crate::{
         AtlasGpu, BindlessTextureTable, BloomPipelines, BloomTargets, ClusterBuildPass,
         ColorGradingTargets, ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context,
         CullPass, ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable,
-        GBufferPipeline, GBufferTargets, GiPipelines, GiSetLayout, GpuTimer, HizPyramid,
-        IblEnvironment, ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass,
-        MeshPool, OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene,
-        RayTracingPipelines, RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline,
-        ReflectionCopyPipeline, ReflectionTargets, ScgiTargets, SetLayouts, ShadowBuildPass,
-        ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoGpu, SsaoStage,
-        SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain, TransparentPasses,
+        GBufferPipeline, GBufferTargets, GiGpu, GiStage, GpuTimer, HizPyramid, IblEnvironment,
+        ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass, MeshPool,
+        OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene, RayTracingPipelines,
+        RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline, ReflectionCopyPipeline,
+        ReflectionTargets, SetLayouts, ShadowBuildPass, ShadowPipeline, ShadowTargets,
+        SmaaPipelines, SmaaTargets, SsaoGpu, SsaoStage, SsrPipelines, Swapchain, TransparentPasses,
         TransparentPipeline, TransparentTargets, UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT,
         TABLE_CAPACITY,
     },
@@ -132,11 +131,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         &ctx.sharing_families(),
         ray_tracing_enabled,
     )?;
-    // 表面缓存：布局先建（管线引用它，表重建不换）；表进程级、关态也建
-    //（BRP 读数与运行期开局不需重建，显存 ≈30 MiB）
-    let gi_set_layout = GiSetLayout::new(&ctx)?;
-    let surface_cache_table =
-        SurfaceCacheTable::new(&ctx, SurfaceCacheConfig::default(), gi_set_layout.raw())?;
+    // 表面缓存：阶段 A 建布局、默认规格常驻表与初始尺寸的 SCGI 1/4 目标
+    let gi_stage = GiStage::new(&ctx, swapchain.extent)?;
     // 光线求交资源族：不支持时 None（视图中一切 光线求交资源缺席，帧路径整段跳过）
     let ray_scene = RayScene::new(&ctx)?;
     let ray_tracing_targets = match &ray_scene {
@@ -172,11 +168,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // ---- 管线：无状态，只借 GPU 表与渲染目标提供的描述符布局。各布局先登记进
     // SetLayouts，各管线按自己的布局配方取用并与 shader ABI 对账。声明的附件格式必须和实际
     // 渲染用的附件完全一致，否则验证层报 VUID-08914 ----
-    // 1/4 屏幕目标：它的描述符布局在这里建（与 GiSetLayout 同形，管线按它取用），
-    // 目标图在首次 `ensure` 时按 swapchain 尺寸建
-    let mut scgi_targets = ScgiTargets::new(&ctx)?;
-    // 启动就按初始尺寸建一次：合成 pass 每帧都绑这张采样图（SCGI 关时也不读，但布局必须合法）
-    scgi_targets.ensure(&ctx, swapchain.extent)?;
     // SSAO：半/全分辨率 AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）。
     // 启动就建一次：合成 pass 每帧都要绑全分辨率 AO（关档绑 dummy，但布局必须合法）
     let ssao_stage = SsaoStage::new(&ctx, swapchain.extent)?;
@@ -204,9 +195,9 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             smaa_targets.layout_b(),
             hiz_pyramid.occlusion_layout(),
             ibl_environment.set_layout(),
-            gi_set_layout.set_layout(),
-            scgi_targets.set_layout(),
-            scgi_targets.sample_layout(),
+            gi_stage.layouts()[0],
+            gi_stage.layouts()[1],
+            gi_stage.layouts()[2],
             ssao_stage.layouts()[0],
             ssao_stage.layouts()[1],
             reflection_targets.march_layout(),
@@ -249,9 +240,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let lod_pass = LodPass::new(&ctx, &set_layouts)?;
     let cluster_build_pass = ClusterBuildPass::new(&ctx, &set_layouts)?;
     let transparent_passes = TransparentPasses::new(&ctx, &set_layouts)?;
-    // 表面缓存七条管线（回收三件 + 播种 + 估计 + 调试视图两形态）；estimation 含
-    // RayQueryKHR，只在光线求交支持的机器上建
-    let gi_pipelines = GiPipelines::new(&ctx, &set_layouts, ray_scene.is_some())?;
+    // 表面缓存自治包（含管线、常驻表、SCGI 目标与布局）；estimation 含 RayQueryKHR，只在光线求交支持时建
+    let gi_gpu = gi_stage.finish(&ctx, &set_layouts, ray_scene.is_some())?;
     // 光线求交管线：只在设备支持时创建（光线求交集布局已登记）
     let ray_tracing_pipelines = ray_scene
         .as_ref()
@@ -312,10 +302,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             lod_pass,
             cluster_build_pass,
             transparent_passes,
-            gi_pipelines,
-            surface_cache_table,
-            gi_set_layout,
-            scgi_targets,
+            gi_gpu,
             reflection_targets,
         },
         ray_tracing,
@@ -396,10 +383,7 @@ init_chain! {
     ClusterBuildPass => cluster_build_pass,
     TransparentTargets => transparent_targets,
     LightClusterTable => light_cluster_table,
-    GiPipelines => gi_pipelines,
-    SurfaceCacheTable => surface_cache_table,
-    GiSetLayout => gi_set_layout,
-    ScgiTargets => scgi_targets,
+    GiGpu => gi_gpu,
     ReflectionTargets => reflection_targets,
     GBufferTargets => gbuffer_targets,
     FramePool => frame_pool,
