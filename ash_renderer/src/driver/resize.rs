@@ -6,7 +6,7 @@ use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, HizPyramid, ReflectionTargets, SsaoTargets, MAX_FRAMES_IN_FLIGHT},
+    render::{Context, HizPyramid, ReflectionTargets, SsaoGpu, MAX_FRAMES_IN_FLIGHT},
 };
 
 use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
@@ -72,7 +72,7 @@ pub(super) fn rebuild_size_dependent(
     post: &mut PostInput,
     cluster: &mut ClusterInput,
     ray_tracing: &mut RayTracingInput<'_>,
-    ssao_targets: &mut SsaoTargets,
+    ssao: &mut SsaoGpu,
     reflection_targets: &mut ReflectionTargets,
 ) -> Result<(), BevyError> {
     let ctx: &Context = &gpu.ctx;
@@ -110,8 +110,7 @@ pub(super) fn rebuild_size_dependent(
         .rebuild(ctx, extent)
         .or_fatal("SMAA 三目标重建失败，渲染链无法继续")?;
     // AO 目标（半/全分辨率图随尺寸换，1×1 dummy 不变）
-    ssao_targets
-        .ensure(ctx, extent)
+    ssao.resize(ctx, extent)
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
     // 反射目标（HDR 拷贝换尺寸、半分辨率反射图重算一半尺寸）
     let reflection_scale = reflection_targets.scale();

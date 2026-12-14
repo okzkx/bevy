@@ -179,6 +179,75 @@ impl TraceState {
     }
 }
 
+/// 一个功能段在备料阶段自报的追踪结论：取代帧循环末尾集中猜测跳过原因。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentOutcome {
+    /// 本帧已生成录制束，将在录制阶段执行。
+    Recorded,
+    /// 设置开关关闭。
+    Disabled(&'static str),
+    /// 宿主按本帧条件自动跳过（空场 / 非 Lambert / 冻结等）。
+    AutoSkipped(&'static str),
+    /// 能力或资源尚未就绪。
+    NotReady(&'static str),
+    /// 无法证实是否录制。
+    Unknown(&'static str),
+}
+
+/// 功能备料的统一返回：录制束（`None` = 本帧不录）与本段自报追踪结论同源产出。
+#[derive(Debug)]
+pub struct Prepared<D> {
+    pub draw: Option<D>,
+    pub outcome: SegmentOutcome,
+}
+
+impl<D> Prepared<D> {
+    #[must_use]
+    pub fn recorded(draw: D) -> Self {
+        Self {
+            draw: Some(draw),
+            outcome: SegmentOutcome::Recorded,
+        }
+    }
+
+    #[must_use]
+    pub fn disabled(reason: &'static str) -> Self {
+        Self {
+            draw: None,
+            outcome: SegmentOutcome::Disabled(reason),
+        }
+    }
+
+    #[must_use]
+    pub fn skipped(reason: &'static str) -> Self {
+        Self {
+            draw: None,
+            outcome: SegmentOutcome::AutoSkipped(reason),
+        }
+    }
+
+    #[must_use]
+    pub fn not_ready(reason: &'static str) -> Self {
+        Self {
+            draw: None,
+            outcome: SegmentOutcome::NotReady(reason),
+        }
+    }
+
+    #[must_use]
+    pub fn unknown(reason: &'static str) -> Self {
+        Self {
+            draw: None,
+            outcome: SegmentOutcome::Unknown(reason),
+        }
+    }
+
+    #[must_use]
+    pub fn is_recorded(&self) -> bool {
+        self.draw.is_some()
+    }
+}
+
 /// 一行的状态 + 跳过原因 + 已打点 GPU 毫秒。
 #[derive(Clone, Copy, Debug)]
 pub struct SegmentStatus {
@@ -234,6 +303,19 @@ impl FrameTrace {
         let slot = &mut self.statuses[id.index()];
         slot.state = state;
         slot.reason = Some(reason);
+    }
+
+    /// 按功能备料自报的 [`SegmentOutcome`] 落账。
+    pub fn apply(&mut self, id: SegmentId, outcome: SegmentOutcome) {
+        match outcome {
+            SegmentOutcome::Recorded => self.mark(id, TraceState::Recorded),
+            SegmentOutcome::Disabled(reason) => self.mark_reason(id, TraceState::Disabled, reason),
+            SegmentOutcome::AutoSkipped(reason) => {
+                self.mark_reason(id, TraceState::AutoSkipped, reason);
+            }
+            SegmentOutcome::NotReady(reason) => self.mark_reason(id, TraceState::NotReady, reason),
+            SegmentOutcome::Unknown(reason) => self.mark_reason(id, TraceState::Unknown, reason),
+        }
     }
 
     /// 落本段独立 GPU 毫秒（只有打了 timestamp 的段才有）。
@@ -299,5 +381,26 @@ mod tests {
             trace.mark(id, TraceState::Recorded);
         }
         assert_eq!(trace.recorded_count(), 3);
+    }
+
+    #[test]
+    fn apply_maps_every_outcome_variant() {
+        let mut trace = FrameTrace::default();
+        trace.begin_frame();
+        trace.apply(SegmentId::Ssao, SegmentOutcome::Recorded);
+        trace.apply(SegmentId::Ssr, SegmentOutcome::Disabled("off"));
+        trace.apply(SegmentId::Scgi, SegmentOutcome::AutoSkipped("frozen"));
+        trace.apply(SegmentId::RayTracingTlas, SegmentOutcome::NotReady("no rt"));
+        trace.apply(SegmentId::Indirect, SegmentOutcome::Unknown("missing"));
+        assert_eq!(trace.status(SegmentId::Ssao).state, TraceState::Recorded);
+        assert_eq!(trace.status(SegmentId::Ssao).reason, None);
+        assert_eq!(trace.status(SegmentId::Ssr).state, TraceState::Disabled);
+        assert_eq!(trace.status(SegmentId::Ssr).reason, Some("off"));
+        assert_eq!(trace.status(SegmentId::Scgi).state, TraceState::AutoSkipped);
+        assert_eq!(
+            trace.status(SegmentId::RayTracingTlas).state,
+            TraceState::NotReady
+        );
+        assert_eq!(trace.status(SegmentId::Indirect).state, TraceState::Unknown);
     }
 }

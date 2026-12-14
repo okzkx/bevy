@@ -40,8 +40,8 @@ use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
-    exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, prepare_ssao,
-    shadow_frame_draw, smaa_draws, transparent_draw, EmissiveIncrement,
+    exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, shadow_frame_draw,
+    smaa_draws, transparent_draw, EmissiveIncrement,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -86,9 +86,7 @@ pub(crate) fn draw_frame(
         ray_tracing_local,
         gi,
         gi_local,
-        ssao_targets,
         ssao,
-        ssao_local,
         reflection_targets,
         reflection,
     } = &mut input;
@@ -105,7 +103,7 @@ pub(crate) fn draw_frame(
             post,
             cluster,
             ray_tracing,
-            ssao_targets,
+            &mut ssao.gpu,
             reflection_targets,
         )
     })?;
@@ -246,27 +244,20 @@ pub(crate) fn draw_frame(
     gi.scgi
         .ensure(&gpu.ctx, extent)
         .or_fatal("SCGI 1/4 目标重建失败，渲染链无法继续")?;
-    // AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
-    ssao_targets
-        .ensure(&gpu.ctx, extent)
+    // SSAO 自治备料：确保目标尺寸、推进 IGN 帧号、产出录制束 + 自报追踪 + 合成第 7 集。
+    let (ssao_prepared, ssao_set) = ssao
+        .gpu
+        .prepare(
+            &gpu.ctx,
+            extent,
+            &ssao.settings,
+            slot,
+            gpu.frame_uniform_table.frame_set(slot),
+            gbuffer_sampled_set,
+        )
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    // SSAO 录段（关档 = None，零命令零屏障）；帧号只扰动 IGN 旋转，不做时域累积。
-    let ssao_draw = prepare_ssao(
-        ssao_targets,
-        &ssao.settings,
-        &ssao.pipelines,
-        slot,
-        ssao_local.frame_index,
-        gpu.frame_uniform_table.frame_set(slot),
-        gbuffer_sampled_set,
-    );
-    ssao_local.frame_index = ssao_local.frame_index.wrapping_add(1);
-    // 合成第 7 集恒绑——开到本槽全分辨率 AO，关绑 1×1 白图（乘 1.0 恒等）。
-    let ssao_set = if ssao.settings.enabled {
-        ssao_targets.sample_set(slot)
-    } else {
-        ssao_targets.dummy_sample_set()
-    };
+    let ssao_outcome = ssao_prepared.outcome;
+    let ssao_draw = ssao_prepared.draw;
     // HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
     reflection_targets
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
@@ -510,7 +501,6 @@ pub(crate) fn draw_frame(
     let trace_transparent = transparent_frame.is_some();
     let trace_ray_tracing = ray_tracing_draw.is_some();
     let trace_gi = gi_draw.is_some();
-    let trace_ssao = ssao_draw.is_some();
     let trace_reflection = reflection_draw.is_some();
     let trace_exposure = exposure.is_some();
     let trace_color_scope = color_scope.is_some();
@@ -585,9 +575,7 @@ pub(crate) fn draw_frame(
         gi.scgi.mark_written();
     }
     // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
-    if feature.ssao.is_some() {
-        ssao_targets.mark_written(slot);
-    }
+    ssao.gpu.on_submitted(slot, feature.ssao.is_some());
     // 反射图同样只在提交成功后发布"本槽已写完"，ssr_stats 据此判读回新鲜度。
     if feature.reflection.is_some() {
         reflection_targets.mark_written(slot);
@@ -814,21 +802,7 @@ pub(crate) fn draw_frame(
     } else {
         frame_trace.mark_reason(SegmentId::Scgi, TraceState::Unknown, "GI 内部门控未明");
     }
-    if !ssao.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Ssao,
-            TraceState::Disabled,
-            "SsaoSettings.enabled=false",
-        );
-    } else if trace_ssao {
-        frame_trace.mark(SegmentId::Ssao, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Ssao,
-            TraceState::AutoSkipped,
-            "目标未就绪（尺寸为零）",
-        );
-    }
+    frame_trace.apply(SegmentId::Ssao, ssao_outcome);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
     if !reflection.settings.enabled {
         frame_trace.mark_reason(

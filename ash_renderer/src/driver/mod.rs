@@ -34,11 +34,8 @@ use bevy::{
 
 use crate::common::error_syntax::OnceLog;
 use crate::render::{
-    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    ColorScopeTargets, Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings,
-    FrameTrace, IblSettings, IndirectStats, LodDiagnostics, LodSettings, OcclusionDiagnostics,
-    OcclusionSettings, PerfLedger, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
-    TodGradeState,
+    register_feature_settings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
+    ColorScopeTargets, Context,
 };
 use crate::scene::DrawListVerify;
 use ash_macros::system;
@@ -77,43 +74,12 @@ impl Plugin for AshDriverPlugin {
         // finish() 完成——禁渲染后无人做，贴图 load 会永远卡在 Loading。
         // NONE 只表示不解压缩纹理格式（basis/ktx2），png/jpeg 照常；贴图解码不依赖 GPU。
         app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
-            .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
-            // 各 GPU 特性的开关与诊断账面 + 帧样本账：纯 ECS 侧状态，overlay
-            // 缺席时 BRP 仍可用
-            .init_resource::<CullSettings>()
-            .init_resource::<CullDiagnostics>()
-            .init_resource::<IndirectStats>()
-            .init_resource::<OcclusionSettings>()
-            .init_resource::<OcclusionDiagnostics>()
-            .init_resource::<LodSettings>()
-            .init_resource::<LodDiagnostics>()
-            .init_resource::<ShadowSettings>()
-            // Bloom 开关与参数：BRP bloom_set 直达
-            .init_resource::<BloomSettings>()
-            // 自动曝光（独立显示段模块）：BRP exposure_set 直达
-            .init_resource::<ExposureSettings>()
-            // 颜色校验：默认关，egui「颜色」页与 BRP color_scope_set 写同一份
-            .init_resource::<ColorScopeSettings>()
-            .init_resource::<ColorScopeReader>()
-            // 显示域校色（11.9）：总开关默认关 + TOD 关键帧（嵌在设置里）+ 自动白平衡
-            .init_resource::<ColorGradingSettings>()
-            .init_resource::<AutoWbState>()
-            .init_resource::<TodGradeState>()
-            // SMAA 开关：BRP smaa_set 直达
-            .init_resource::<SmaaSettings>()
-            // 程序化天空参数：天空面板与 BRP sky_set 写同一份
-            .init_resource::<SkySettings>()
-            // 环境光照设置（默认关）：BRP ibl_set 写
-            .init_resource::<IblSettings>()
-            .init_resource::<PerfLedger>()
-            // 管线逐段追踪：draw_frame 每帧覆盖写，overlay 管线总览只读；不参与控制
-            .init_resource::<FrameTrace>()
+            .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE));
+        // 全部渲染功能的纯数据设置与只读诊断账面统一归口注册（overlay 缺席时 BRP 仍可用）
+        register_feature_settings(app);
+        app
             // DrawList 组装对照账面（BRP 开关对照模式）
             .init_resource::<DrawListVerify>()
-            // 着色模式：初值 = env ASH_RENDER_MODE；overlay 缺席时帧循环与 BRP 照常读写
-            .insert_resource(RenderMode::from_env())
-            // 帧率同步设置：开关默认 true（首次运行自动同步）+ 刷新率读数
-            .init_resource::<FrameSyncSettings>()
             // update 节流：MAILBOX 没有 vsync 背压，默认 Continuous 会空转烧 CPU；
             // Reactive(1/60) 让空闲时 update 按主屏刷新率封顶，事件（拖拽/输入）仍即时驱动。
             // 之后由 apply_frame_sync 每帧维护，这里只是显示器信息就绪前的初值。

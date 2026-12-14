@@ -7,14 +7,14 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 use super::prepare::{
     ClusterInput, FrustumCullInput, GiFrameLocal, GiInput, IndirectInput, LodInput, OcclusionGate,
     OcclusionInput, OverlayInput, PostInput, RayTracingFrameLocal, ReflectionInput, ShadowInput,
-    SsaoFrameLocal, SsaoInput, TransparentInput,
+    SsaoInput, TransparentInput,
 };
 use crate::{
     driver::{diagnostics::FrameLogs, resize::ResizeGate, view::SceneInput},
     render::{
         BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GpuTimer,
         PerfLedger, RayScene, RayTracingPipelines, RayTracingSettings, RayTracingTargets,
-        ReflectionTargets, SsaoTargets, Swapchain, Uploader,
+        ReflectionTargets, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
@@ -81,12 +81,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 表面缓存：设置 + 常驻表 + 六条管线。
     pub(in crate::driver::render_loop) gi: GiInput<'w>,
     pub(in crate::driver::render_loop) gi_local: Local<'s, GiFrameLocal>,
-    /// 环境光遮蔽：半/全分辨率 AO 目标与关档 dummy（resize 级）。
-    pub(in crate::driver::render_loop) ssao_targets: ResMut<'w, SsaoTargets>,
-    /// 环境光遮蔽：设置 + 两条 compute 管线。
+    /// 环境光遮蔽：设置 + 自治 GPU 运行时包（含目标/管线/帧号）。
     pub(in crate::driver::render_loop) ssao: SsaoInput<'w>,
-    /// SSAO 的帧号（IGN 旋转的扰动源，不做时域累积）。
-    pub(in crate::driver::render_loop) ssao_local: Local<'s, SsaoFrameLocal>,
     /// 屏幕空间反射：HDR 拷贝与半分辨率反射图（resize 级）。
     pub(in crate::driver::render_loop) reflection_targets: ResMut<'w, ReflectionTargets>,
     /// 屏幕空间反射：设置 + 三条管线。

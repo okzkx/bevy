@@ -33,6 +33,7 @@ mod stats;
 pub use self::core::binding::set_layout::{SetLayout, SetLayouts};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub use self::core::device::ray_tracing_support::{RayTracingCaps, RayTracingSupport};
+pub use self::core::port_error::PortError;
 pub use self::core::target::color::HDR_FORMAT;
 pub use self::ray_tracing::{BlasRegistry, RayScene, RaySceneStats, RayTracingSettings, TlasFrame};
 pub use passes::visibility::cull::{
@@ -56,6 +57,7 @@ pub(crate) use core::device::transfer::{block_bytes, level_bytes, Ticket};
 pub use core::device::transfer::{
     CopyRegion, ImageRelease, Release, StagingCopy, StagingImageCopy, UploadBatch, Uploader,
 };
+pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_sync_settings::FrameSyncSettings;
 pub use passes::visibility::indirect::{IndirectDraw, IndirectPass, IndirectStats};
 pub use passes::visibility::lod::{
@@ -87,7 +89,7 @@ pub use resident::tables::instance_table::{
     OBJECT_TABLE_CAPACITY, TLAS_INSTANCE_SIZE,
 };
 pub use stats::egui_pass_timing::EguiPassTiming;
-pub use stats::frame_trace::{FrameTrace, SegmentId, TraceState};
+pub use stats::frame_trace::{FrameTrace, Prepared, SegmentId, SegmentOutcome, TraceState};
 pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf_ledger::{FrameSample, GpuTimer, PerfLedger};
 // 不导出 LIGHT_TYPE_SPOT：聚光灯还没实现，导出了也没人用
@@ -233,8 +235,12 @@ pub use passes::shadow::shadow_map::{
     ShadowPipeline, ShadowTargets, ShadowWriteDraw, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET,
 };
 pub use passes::sky::SkySettings;
-pub use passes::ssao::ssao_targets::{SsaoTargets, SSAO_FORMAT};
-pub use passes::ssao::{SsaoFrameDraw, SsaoPipelines, SsaoSettings};
+pub use passes::ssao::{
+    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoDumpData, SsaoFrameDraw, SsaoGpu,
+    SsaoSettings, SsaoSettingsPatch, SsaoStage, SsaoStatsSnapshot, SSAO_BIAS_RANGE,
+    SSAO_INTENSITY_RANGE, SSAO_RADIUS_MAX, SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE,
+    SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
+};
 pub use passes::transparent::{
     TransparentFrame, TransparentPasses, TransparentPipeline, TransparentTargets,
     TRANSPARENT_CAPACITY,

@@ -3,7 +3,7 @@ use ash::{vk, Device};
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 
-use super::SsaoPipelines;
+use super::ssao_pipelines::SsaoPipelines;
 
 /// 一帧的 SSAO 录制束：两段 dispatch 的句柄、三个描述符集与两段 push。
 ///

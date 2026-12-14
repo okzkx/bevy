@@ -19,15 +19,15 @@ use crate::{
         AtlasGpu, BindlessTextureTable, BloomPipelines, BloomTargets, ClusterBuildPass,
         ColorGradingTargets, ColorScopePipelines, ColorScopeTargets, CompositePipeline, Context,
         CullPass, ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable,
-        GBufferPipeline, GBufferTargets, GiPipelines, GiSetLayout, GiSettings, GpuTimer,
-        HizPyramid, IblEnvironment, ImageCache, IndirectPass, InstanceTable, LightClusterTable,
-        LodPass, MeshPool, OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene,
+        GBufferPipeline, GBufferTargets, GiPipelines, GiSetLayout, GpuTimer, HizPyramid,
+        IblEnvironment, ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass,
+        MeshPool, OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene,
         RayTracingPipelines, RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline,
-        ReflectionCopyPipeline, ReflectionSettings, ReflectionTargets, ScgiTargets, SetLayouts,
-        ShadowBuildPass, ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoPipelines,
-        SsaoSettings, SsaoTargets, SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain,
-        TransparentPasses, TransparentPipeline, TransparentTargets, UiVertexRing, Uploader,
-        MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        ReflectionCopyPipeline, ReflectionTargets, ScgiTargets, SetLayouts, ShadowBuildPass,
+        ShadowPipeline, ShadowTargets, SmaaPipelines, SmaaTargets, SsaoGpu, SsaoStage,
+        SsrPipelines, SurfaceCacheConfig, SurfaceCacheTable, Swapchain, TransparentPasses,
+        TransparentPipeline, TransparentTargets, UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT,
+        TABLE_CAPACITY,
     },
 };
 
@@ -47,7 +47,14 @@ pub(super) fn init_vulkan(
     let VulkanBundle { chain, ray_tracing } = bundle;
     let mut names = chain.insert_all(&mut commands);
     // 光线求交资源族只在设备支持时存在（RayScene::new 返回 None）：不支持就没有这三个资源，
-    // draw_frame 的 RayTracingInput 全缺席、整段跳过。
+    // draw_frame 的 RayTracingInput 全缺席、整段跳过；设置已由 register_feature_settings
+    // 占位，这里按探测结果同步 enabled 初值。
+    let rt_available = ray_tracing.is_some();
+    commands.insert_resource(RayTracingSettings {
+        enabled: rt_available,
+        view: 0,
+        debug: false,
+    });
     if let Some(extras) = ray_tracing {
         commands.insert_resource(extras.ray);
         commands.insert_resource(extras.targets);
@@ -172,8 +179,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     scgi_targets.ensure(&ctx, swapchain.extent)?;
     // SSAO：半/全分辨率 AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）。
     // 启动就建一次：合成 pass 每帧都要绑全分辨率 AO（关档绑 dummy，但布局必须合法）
-    let mut ssao_targets = SsaoTargets::new(&ctx)?;
-    ssao_targets.ensure(&ctx, swapchain.extent)?;
+    let ssao_stage = SsaoStage::new(&ctx, swapchain.extent)?;
     // SSR：本帧槽的 HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与池只建一次）。
     // 启动就建一次：三段都按尺寸取视图，关档时目标不参与录制但描述符集必须存在
     let mut reflection_targets = ReflectionTargets::new(&ctx)?;
@@ -201,8 +207,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             gi_set_layout.set_layout(),
             scgi_targets.set_layout(),
             scgi_targets.sample_layout(),
-            ssao_targets.storage_layout(),
-            ssao_targets.sample_layout(),
+            ssao_stage.layouts()[0],
+            ssao_stage.layouts()[1],
             reflection_targets.march_layout(),
             reflection_targets.resolve_layout(),
             reflection_targets.sample_layout(),
@@ -222,7 +228,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let overlay_pipeline = OverlayPipeline::new(&ctx, &set_layouts)?;
     // 全屏管线（FullscreenPipeline）
     let composite_pipeline = CompositePipeline::new(&ctx, &set_layouts)?;
-    let ssao_pipelines = SsaoPipelines::new(&ctx, &set_layouts)?;
+    let ssao_gpu = ssao_stage.finish(&ctx, &set_layouts)?;
     // SSR：拷贝（全屏）、步进（compute）、反射合成（全屏）三条
     let reflection_copy_pipeline = ReflectionCopyPipeline::new(&ctx, &set_layouts)?;
     let ssr_pipelines = SsrPipelines::new(&ctx, &set_layouts)?;
@@ -290,7 +296,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             transparent_pipeline,
             overlay_pipeline,
             composite_pipeline,
-            ssao_pipelines,
+            ssao_gpu,
             reflection_copy_pipeline,
             ssr_pipelines,
             reflection_composite_pipeline,
@@ -310,18 +316,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             surface_cache_table,
             gi_set_layout,
             scgi_targets,
-            ssao_targets,
             reflection_targets,
-            // 表面缓存总开关恒插入（BRP gi_set/gi_stats 在关态也要回读数）
-            gi_settings: GiSettings::default(),
-            ssao_settings: SsaoSettings::default(),
-            reflection_settings: ReflectionSettings::default(),
-            // 光线求交总开关恒插入（BRP ray_tracing_set/ray_tracing_stats 在 光线求交关时也要回读数）
-            ray_tracing_settings: RayTracingSettings {
-                enabled: ray_tracing.is_some(),
-                view: 0,
-                debug: false,
-            },
         },
         ray_tracing,
     })
@@ -382,7 +377,7 @@ init_chain! {
     HizPyramid => hiz_pyramid,
     IblEnvironment => ibl_environment,
     CompositePipeline => composite_pipeline,
-    SsaoPipelines => ssao_pipelines,
+    SsaoGpu => ssao_gpu,
     ReflectionCopyPipeline => reflection_copy_pipeline,
     SsrPipelines => ssr_pipelines,
     ReflectionCompositePipeline => reflection_composite_pipeline,
@@ -405,11 +400,7 @@ init_chain! {
     SurfaceCacheTable => surface_cache_table,
     GiSetLayout => gi_set_layout,
     ScgiTargets => scgi_targets,
-    SsaoTargets => ssao_targets,
     ReflectionTargets => reflection_targets,
-    GiSettings => gi_settings,
-    SsaoSettings => ssao_settings,
-    ReflectionSettings => reflection_settings,
     GBufferTargets => gbuffer_targets,
     FramePool => frame_pool,
     UiVertexRing => ui_vertex_ring,
@@ -423,7 +414,6 @@ init_chain! {
     ShadowPipeline => shadow_pipeline,
     ShadowTargets => shadow_targets,
     InstanceTable => instance_table,
-    RayTracingSettings => ray_tracing_settings,
     Uploader => uploader,
     MeshPool => mesh_pool,
     FrameUniformTable => frame_uniform_table,

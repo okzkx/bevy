@@ -29,5 +29,5 @@ pub(in crate::driver) use self::post::{
 pub(in crate::driver) use self::ray_tracing::{prepare_ray_tracing, RayTracingFrameLocal};
 pub(in crate::driver) use self::reflection::{prepare_reflection, ReflectionInput};
 pub(in crate::driver) use self::shadow::{shadow_frame_draw, ShadowInput};
-pub(in crate::driver) use self::ssao::{prepare_ssao, SsaoFrameLocal, SsaoInput};
+pub(in crate::driver) use self::ssao::SsaoInput;
 pub(in crate::driver) use self::transparent::{transparent_draw, TransparentInput};
