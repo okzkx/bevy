@@ -1,7 +1,7 @@
-// 物理天空（单次散射）：沿视线积分大气散射，返回辐亮度（线性、pre-exposure 域）。
-// 口径照 Unity HDRP Physically Based Sky：三介质（瑞利/米氏/臭氧）+ Chapman 解析
-// 透射率 + 受光的地面反照率。本实现不做多次散射（无 LUT），太阳背侧的暗部与
-// 暮光会比参考实现偏暗——见《9.1.6 物理天空》施工记录。
+// 物理天空（单次散射 + 零 LUT 解析多次散射）：沿视线积分大气散射，返回辐亮度
+// （线性、pre-exposure 域）。口径照 Unity HDRP Physically Based Sky：三介质
+// （瑞利/米氏/臭氧）+ Chapman 解析透射率 + 受光地面（直射 + 天空半球漫射）+
+// 空中透视与低海拔地平线平滑过渡带（避免低空几何切线 1px 硬切）。
 //
 // 不声明绑定：导入方须声明全局 `frame: FrameUniforms`（参数全在帧 UBO）。
 // include_sun：可见天空传 true；9.2 环境 cubemap 捕获传 false——只排除太阳圆盘，
@@ -11,6 +11,8 @@
 
 // 主视线积分步数（HDRP 的 SkyView LUT 也用 16 步）。逐步成本见施工记录。
 const SKY_STEPS: u32 = 16u;
+// 高空地面射线的空中透视步数（低空近距 < 5 km 走 1 步解析积分，省去无谓步进）
+const SKY_GROUND_STEPS_FAR: u32 = 4u;
 // 臭氧光学深度的沿线样本数（HDRP 的 2 样本近似）
 const SKY_OZONE_SAMPLES: u32 = 2u;
 
@@ -105,7 +107,7 @@ fn sky_ozone_optical_depth(r: f32, cos_theta: f32, dist_along_ray: f32) -> f32 {
         // 起点在臭氧层下方：从下层交点入射，到外层出射
         t_entry = t_inner.y;
         t_exit2 = t_outer.y;
-        t_entry2 = (t_exit2 - t_entry) * 0.5;
+        t_entry2 = (t_exit2 + t_entry) * 0.5;
         t_exit = t_entry2;
     } else {
         // 起点在层内或层上：先到下层（打中）或外层出射
@@ -117,7 +119,7 @@ fn sky_ozone_optical_depth(r: f32, cos_theta: f32, dist_along_ray: f32) -> f32 {
             t_exit2 = t_outer.y;
         } else {
             t_exit2 = t_exit;
-            t_entry2 = (t_exit2 - t_entry) * 0.5;
+            t_entry2 = (t_exit2 + t_entry) * 0.5;
             t_exit = t_entry2;
         }
     }
@@ -174,6 +176,59 @@ fn sky_optical_depth(r: f32, cos_theta: f32, above_horizon: bool) -> vec3f {
         + ozone * frame.sky_ozone.rgb;
 }
 
+struct SkyScatter {
+    radiance: vec3f,
+    transmittance: vec3f,
+}
+
+// 沿射线 [0, t_end] 积分大气散射（单次散射 + 零 LUT 各向同性多次散射近似）。
+// steps：天空用 SKY_STEPS(16)；近地地面空中透视用 1 步解析，高空地面用 4 步。
+fn sky_integrate_atmosphere(
+    planet_r: f32,
+    r0: f32,
+    dir: vec3f,
+    sun_dir: vec3f,
+    t_end: f32,
+    steps: u32,
+    ms_irrad: vec3f,
+) -> SkyScatter {
+    let up = vec3f(0.0, 1.0, 0.0);
+    var radiance = vec3f(0.0);
+    var transmittance = vec3f(1.0);
+    let cos_phase = dot(dir, sun_dir);
+    let p_rayleigh = sky_rayleigh_phase(cos_phase);
+    let p_mie = sky_mie_phase(frame.sky_mie.z, cos_phase);
+    let inv_4pi = 1.0 / (4.0 * PI);
+    let inv_steps = 1.0 / f32(steps);
+    for (var s = 0u; s < steps; s = s + 1u) {
+        // 二次分布采样：近端密、远端疏（HDRP 的 GetSample 同式）
+        let f0 = f32(s) * inv_steps;
+        let f1 = f32(s + 1u) * inv_steps;
+        let t0 = f0 * f0 * t_end;
+        let t1 = f1 * f1 * t_end;
+        let t = (t0 + t1) * 0.5;
+        let dt = t1 - t0;
+
+        let p = up * r0 + dir * t;
+        let r = max(length(p), planet_r);
+        let height = max(r - planet_r, 0.0);
+        let n = p / r;
+        let medium = sky_sample_medium(height);
+        let seg_t = exp(-medium.extinction * dt);
+        let cos_sun = dot(n, sun_dir);
+        let t_sun = exp(-sky_optical_depth(r, cos_sun, true));
+        let phase = p_rayleigh * medium.rayleigh + p_mie * medium.mie;
+        // 多次散射近似：各向同性散射，抬亮高光学厚度地平线与背光暗部，暮光平滑收暗
+        let ms_vis = smoothstep(-0.18, 0.25, cos_sun);
+        let ms_term = ms_irrad * ms_vis * (medium.rayleigh + medium.mie) * inv_4pi;
+        let source = frame.light_color.rgb * (t_sun * phase + ms_term);
+        let sigma = max(medium.extinction, vec3f(1e-12));
+        radiance += transmittance * (source - source * seg_t) / sigma;
+        transmittance *= seg_t;
+    }
+    return SkyScatter(radiance, transmittance);
+}
+
 fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
     // 常量天空（9.2.0 自检开关）：可见天空与捕获同时变成常量 L，于是 E(n)=πL 是解析
     // 真值。不受 sky_intensity 影响——自检锚点必须是精确的 L；生产路径 w=0 走下面。
@@ -206,55 +261,83 @@ fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
     }
 
     let sun_dir = safe_light_dir(frame.dir_to_light.xyz);
+    // 高空参考太阳透射率（每像素仅 1 次 Chapman），驱动多次散射与天空照地近似
+    let h_r = max(frame.sky_rayleigh.w, 1.0);
+    let cos_ms = clamp(sun_dir.y * 0.5 + 0.5, 0.08, 1.0);
+    let t_sun_ms = exp(-sky_optical_depth(planet_r + h_r, cos_ms, true));
+    let ms_irrad = vec3f(0.55, 0.68, 0.86) * t_sun_ms;
+
     var radiance = vec3f(0.0);
+    var transmittance = vec3f(1.0);
 
     if (hit_ground) {
-        // 地平线以下：行星表面，Lambert 反射太阳（不含天空照地的二次项）
+        // 地平线以下：受光行星地面（太阳直射 + 天空半球漫射）+ 沿线空中透视
         let p = up * r0 + dir * t_end;
         let n = normalize(p);
         let cos_sun = dot(n, sun_dir);
+        var direct = vec3f(0.0);
         if (cos_sun > 0.0) {
-            let t_sun = exp(-sky_optical_depth(planet_r, cos_sun, true));
-            radiance = frame.light_color.rgb * frame.sky_ground.rgb
-                * (cos_sun / PI) * t_sun;
+            let t_sun_g = exp(-sky_optical_depth(planet_r, cos_sun, true));
+            direct = t_sun_g * cos_sun;
+        }
+        let sky_hemi_vis = smoothstep(-0.18, 0.25, cos_sun);
+        let sky_hemi = vec3f(0.14, 0.18, 0.25) * t_sun_ms * sky_hemi_vis;
+        let ground_rad = frame.light_color.rgb * (direct + sky_hemi)
+            * (frame.sky_ground.rgb / PI);
+
+        // 按海拔统一地面空中透视步数（全帧一致，避免 warp 分歧与步数跳变线）
+        let ground_steps = select(1u, SKY_GROUND_STEPS_FAR, altitude > 100.0);
+        let atmo_g = sky_integrate_atmosphere(
+            planet_r, r0, dir, sun_dir, t_end, ground_steps, ms_irrad,
+        );
+        radiance = atmo_g.radiance + atmo_g.transmittance * ground_rad;
+        transmittance = atmo_g.transmittance;
+
+        // 低海拔地平线平滑过渡带：1 m 海拔时几何切线仅 3.57 km，纯物理空中透视不足以
+        // 抹平地平线 1px 硬切。仅在紧贴地平线下方 ~2° 细带内与地平线天空色平滑融合，
+        // 并随海拔升高指数收窄（高空完全交回真实长距离物理空中透视）。
+        let cos_h = -sqrt(saturate(k_ground));
+        let horizon_band = 0.035 * exp(-altitude / 1500.0);
+        let delta = cos_h - cos_chi;
+        if (horizon_band > 1e-4 && delta < horizon_band) {
+            let h_y = min(cos_h + 1e-4, 0.9999);
+            let horiz_len = length(dir.xz);
+            let h_xz = sqrt(max(1.0 - h_y * h_y, 0.0)) / max(horiz_len, 1e-6);
+            let dir_h = select(
+                vec3f(1.0, 0.0, 0.0),
+                vec3f(dir.x * h_xz, h_y, dir.z * h_xz),
+                horiz_len > 1e-6,
+            );
+            let t_atmos_h = sky_intersect_k(dir_h.y, r0, k_atmos);
+            if (t_atmos_h.y > 0.0) {
+                let hor = sky_integrate_atmosphere(
+                    planet_r, r0, dir_h, sun_dir, t_atmos_h.y, SKY_STEPS, ms_irrad,
+                );
+                let blend_t = saturate(delta / horizon_band);
+                // 弯向地平线侧的 C1 曲线，抵消 HDR→ACES/sRGB 亮部压缩，视觉渐变均匀
+                let u = 1.0 - (1.0 - blend_t) * (1.0 - blend_t);
+                let w = smoothstep(0.0, 1.0, u);
+                radiance = mix(hor.radiance, radiance, w);
+            }
         }
     } else {
-        // 视线在大气内：单次散射积分（段内按均匀介质解析积分）
-        var transmittance = vec3f(1.0);
-        let cos_phase = dot(dir, sun_dir);
-        for (var s = 0u; s < SKY_STEPS; s = s + 1u) {
-            // 二次分布采样：近端密、远端疏（HDRP 的 GetSample 同式）
-            let f0 = f32(s) / f32(SKY_STEPS);
-            let f1 = f32(s + 1u) / f32(SKY_STEPS);
-            let t0 = f0 * f0 * t_end;
-            let t1 = f1 * f1 * t_end;
-            let t = (t0 + t1) * 0.5;
-            let dt = t1 - t0;
-
-            let p = up * r0 + dir * t;
-            let r = max(length(p), planet_r);
-            let height = max(r - planet_r, 0.0);
-            let n = p / r;
-            let medium = sky_sample_medium(height);
-            let seg_t = exp(-medium.extinction * dt);
-            let cos_sun = dot(n, sun_dir);
-            let t_sun = exp(-sky_optical_depth(r, cos_sun, true));
-            let phase = sky_rayleigh_phase(cos_phase) * medium.rayleigh
-                + sky_mie_phase(frame.sky_mie.z, cos_phase) * medium.mie;
-            let source = frame.light_color.rgb * t_sun * phase;
-            let sigma = max(medium.extinction, vec3f(1e-12));
-            radiance += transmittance * (source - source * seg_t) / sigma;
-            transmittance *= seg_t;
-        }
+        let sky = sky_integrate_atmosphere(
+            planet_r, r0, dir, sun_dir, t_end, SKY_STEPS, ms_irrad,
+        );
+        radiance = sky.radiance;
+        transmittance = sky.transmittance;
     }
 
-    if (include_sun) {
-        // 太阳圆盘：解析项，不进散射积分。按角度软化边缘（低分辨率下硬边会闪）
+    if (include_sun && !hit_ground) {
+        // 太阳圆盘：仅地平线以上可见，乘大气透射率（日落自然泛橙红并随光程衰减）
         let cos_theta = clamp(dot(dir, sun_dir), -1.0, 1.0);
         let theta = acos(cos_theta);
         let radius = max(frame.sky_sun.y, 1e-4);
         let disc = 1.0 - smoothstep(radius * 0.8, radius, theta);
-        radiance += frame.light_color.rgb * (frame.sky_sun.x * disc);
+        if (disc > 0.0) {
+            radiance += frame.light_color.rgb * max(transmittance, vec3f(0.0))
+                * (frame.sky_sun.x * disc);
+        }
     }
     return radiance * frame.sky_intensity;
 }

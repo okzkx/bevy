@@ -77,8 +77,8 @@ impl Default for SkySettings {
     fn default() -> Self {
         // HDRP Earth 默认：瑞利 5.8/13.5/33.1e-6 @680/550/440nm、标高 8000；
         // 米氏 10e-6、标高 1200、g 0.8；臭氧 0.65/1.88/0.08e-6，20–40 km。
-        // 两处偏离 HDRP 默认：intensity 见字段注释；地面反照率取中性灰（HDRP 的
-        // 0.12/0.10/0.09 是地球土色，在本工程的灰色场景里像一条褐色带）。
+        // 两处偏离 HDRP 默认：intensity 见字段注释；地面反照率取偏暗中性暖灰（与 HDRP
+        // 0.12/0.10/0.09 及 Unity Skybox/Procedural 默认明度同级，避免地面反压过地平线天空）。
         Self {
             enabled: true,
             intensity: 2.0,
@@ -92,7 +92,7 @@ impl Default for SkySettings {
             ozone_absorption: [0.65e-6, 1.88e-6, 0.08e-6],
             ozone_center: 30_000.0,
             ozone_width: 20_000.0,
-            ground_albedo: [0.25, 0.25, 0.25],
+            ground_albedo: [0.11, 0.105, 0.10],
             sun_gain: 1.5,
             sun_radius: 0.01,
             uniform_enabled: false,
