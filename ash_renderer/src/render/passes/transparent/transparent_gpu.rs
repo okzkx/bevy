@@ -94,7 +94,7 @@ pub struct TransparentSortSnapshot {
 }
 
 /// 读取槽 0 透明行计数（供 `cluster_census` 使用）。
-pub(crate) fn read_transparent_row_count(world: &mut bevy::prelude::World) -> Result<u32, PortError> {
+pub fn read_transparent_row_count(world: &mut bevy::prelude::World) -> Result<u32, PortError> {
     let mut gpu = port_res_mut::<TransparentGpu>(world)?;
     let bytes = port_read_buffer(gpu.targets_mut().count(0), 4, "透明行计数读失败")?;
     port_u32_at(&bytes, 0)

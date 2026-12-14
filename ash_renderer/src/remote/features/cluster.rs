@@ -14,8 +14,8 @@ use crate::remote::common::{
 };
 use crate::render::{
     conservative_world_aabb, material_is_transparent, read_cluster_census, read_light_stats,
-    read_transparent_sort_snapshot, remove_light_port, spawn_light_port, update_light_port,
-    LightParams, LightUpdateParams, MeshPool,
+    read_transparent_row_count, read_transparent_sort_snapshot, remove_light_port,
+    spawn_light_port, update_light_port, LightParams, LightUpdateParams, MeshPool,
 };
 use crate::scene::InstanceLedger;
 
@@ -49,7 +49,8 @@ pub(crate) fn light_stats(In(_params): In<Option<Value>>, world: &mut World) -> 
 #[system]
 pub(crate) fn cluster_census(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let view_proj = brp_view_proj(world, "CPU 参照无法提取视锥")?;
-    read_cluster_census(view_proj, world).map_err(port_err)
+    let transparent_rows = read_transparent_row_count(world).map_err(port_err)?;
+    read_cluster_census(view_proj, transparent_rows, world).map_err(port_err)
 }
 
 #[system]

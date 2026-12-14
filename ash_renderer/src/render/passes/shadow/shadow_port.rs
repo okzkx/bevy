@@ -9,12 +9,23 @@ use crate::render::core::port_error::{
     port_f32_at as f32_at, port_read_buffer as read_buffer, port_res as res,
     port_res_mut as res_mut, port_u32_at as u32_at, PortError,
 };
-use crate::render::passes::visibility::cull::aabb_visible;
 use crate::render::resident::tables::instance_table::{InstanceTable, OBJECT_TABLE_CAPACITY};
 
 use super::shadow_cascades::{ShadowSettings, SHADOW_CASCADES, SHADOW_UBO_SIZE};
 use super::shadow_gpu::ShadowGpu;
 use super::shadow_map::SHADOW_COUNTS_SIZE;
+
+/// AABB 与六平面视锥的保守可见判定（与 `cull.wgsl` 逐位同语义，避免反向依赖 `visibility`）。
+fn aabb_in_frustum(planes: &[Vec4; 6], min: Vec3, max: Vec3) -> bool {
+    !planes.iter().any(|&plane| {
+        let p = Vec3::new(
+            if plane.x >= 0.0 { max.x } else { min.x },
+            if plane.y >= 0.0 { max.y } else { min.y },
+            if plane.z >= 0.0 { max.z } else { min.z },
+        );
+        plane.truncate().dot(p) + plane.w < 0.0
+    })
+}
 
 // shadow UBO 字节偏移：与 `ShadowUniformsLayout` 同模块内维护，不再外泄给协议层。
 const UBO_PLANES: usize = 256;
@@ -125,7 +136,8 @@ pub fn read_shadow_stats(
         for (slot, (wmin, wmax)) in boxes {
             for c in 0..SHADOW_CASCADES {
                 let gpu_vis = u32_at(&gpu_marks, *slot as usize * 16 + c * 4)? == 1;
-                let cpu_vis = aabb_visible(&planes_per_cascade[c], (*wmin).into(), (*wmax).into());
+                let cpu_vis =
+                    aabb_in_frustum(&planes_per_cascade[c], (*wmin).into(), (*wmax).into());
                 gpu_visible[c] += u32::from(gpu_vis);
                 cpu_visible[c] += u32::from(cpu_vis);
                 mismatches[c] += u32::from(gpu_vis != cpu_vis);

@@ -122,8 +122,8 @@ pub use passes::lighting::{
     LightParams, LightUpdateParams, LightingGpu, LightingStage,
 };
 pub use passes::transparent::{
-    read_transparent_sort_snapshot, TransparentFrame, TransparentGpu, TransparentSortSnapshot,
-    TransparentStage,
+    read_transparent_row_count, read_transparent_sort_snapshot, TransparentFrame, TransparentGpu,
+    TransparentSortSnapshot, TransparentStage,
 };
 
 // ---- passes::sky / ibl ----

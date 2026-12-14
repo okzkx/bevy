@@ -10,7 +10,6 @@ use crate::render::core::port_error::{
 };
 use crate::render::passes::lighting::cluster::{cluster_reference, ClusterGrid};
 use crate::render::passes::lighting::lighting_gpu::LightingGpu;
-use crate::render::passes::transparent::transparent_gpu::read_transparent_row_count;
 use crate::render::resident::tables::light_record::{
     LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT,
 };
@@ -170,7 +169,11 @@ pub fn read_light_stats(world: &World) -> Result<Value, PortError> {
 ///
 /// # Errors
 /// 相机缺席 / 计数读失败。
-pub fn read_cluster_census(view_proj: Mat4, world: &mut World) -> Result<Value, PortError> {
+pub fn read_cluster_census(
+    view_proj: Mat4,
+    transparent_rows: u32,
+    world: &mut World,
+) -> Result<Value, PortError> {
     // 渲染目标 extent：cluster 网格与对照共用，随 swapchain 重建
     // 光源读数走转发方法：一次只读借用取 extent / light_count / 记录镜像
     let (extent, light_count, lights) = {
@@ -182,7 +185,6 @@ pub fn read_cluster_census(view_proj: Mat4, world: &mut World) -> Result<Value, 
             .collect::<Vec<LightRecord>>();
         (table.extent(), light_count, lights)
     };
-    let _ = view_proj;
     let inv_view_proj = view_proj.inverse();
     let (grid, gpu_counts): (ClusterGrid, Vec<u32>) = {
         let mut lighting = res_mut::<LightingGpu>(world)?;
@@ -194,7 +196,6 @@ pub fn read_cluster_census(view_proj: Mat4, world: &mut World) -> Result<Value, 
             words(&read_buffer(clusters.counts(0), len, "cluster 计数读失败")?),
         )
     };
-    let transparent_rows = read_transparent_row_count(world)?;
     let ref_lists = cluster_reference(view_proj, inv_view_proj, extent, grid, &lights);
     let mut mismatch = Vec::new();
     let mut mismatch_count = 0usize;

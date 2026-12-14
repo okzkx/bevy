@@ -19,7 +19,8 @@ mod transparent_pipeline;
 mod transparent_targets;
 
 pub use transparent_gpu::{
-    read_transparent_sort_snapshot, TransparentGpu, TransparentSortSnapshot, TransparentStage,
+    read_transparent_row_count, read_transparent_sort_snapshot, TransparentGpu,
+    TransparentSortSnapshot, TransparentStage,
 };
 pub use transparent_passes::TransparentFrame;
 pub(crate) use transparent_passes::{
