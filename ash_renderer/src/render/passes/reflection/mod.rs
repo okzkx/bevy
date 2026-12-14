@@ -25,8 +25,15 @@ use bevy::prelude::Resource;
 pub mod reflection_composite_pipeline;
 pub mod reflection_copy_pipeline;
 pub mod reflection_frame_draw;
+pub mod reflection_gpu;
+pub mod reflection_port;
 pub mod reflection_ssr_pass;
 pub mod reflection_targets;
+
+pub use self::reflection_gpu::{ReflectionGpu, ReflectionStage};
+pub use self::reflection_port::{
+    apply_ssr_settings, read_ssr_stats, SsrSetParams, SsrStatsParams,
+};
 
 /// 屏幕空间反射设置（BRP `ssr_set` 与 overlay 面板共用同一份）。
 #[derive(Resource)]

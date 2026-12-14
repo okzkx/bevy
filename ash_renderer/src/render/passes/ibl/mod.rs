@@ -11,7 +11,10 @@
 //! 回到 `albedo · ambient_color`，逐位一致——这是回归硬线。
 
 mod environment;
+pub mod ibl_port;
 pub(crate) mod octahedral;
+
+pub use self::ibl_port::{apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams};
 
 use ash::{vk, Device};
 
@@ -19,9 +22,9 @@ use crate::render::core::binding::set_layout::DescSet;
 
 pub use environment::half_to_f32;
 pub use environment::{
-    IblBakeInput, IblBakePlan, IblEnvironment, IBL_CUBE_MIPS, IBL_CUBE_SIZE, IBL_MAX_MIP,
-    IBL_PROBE_BUCKETS, IBL_PROBE_BUFFER_SIZE, IBL_PROBE_RESOLUTION, IBL_SH_BUFFER_SIZE,
-    IBL_STATS_BUFFER_SIZE, IBL_STATS_FLOATS,
+    IblBakeInput, IblBakePlan, IblEnvironment, IBL_CUBE_MIPS, IBL_PROBE_BUCKETS,
+    IBL_PROBE_BUFFER_SIZE, IBL_PROBE_RESOLUTION, IBL_SH_BUFFER_SIZE, IBL_STATS_BUFFER_SIZE,
+    IBL_STATS_FLOATS,
 };
 pub(crate) use environment::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC,

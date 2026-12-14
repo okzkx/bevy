@@ -20,17 +20,22 @@
 //! | `ray_tracing_readback.rs` | 调试图回读（BRP `ray_tracing_dump`） |
 
 mod ray_tracing_frame_draw;
+mod ray_tracing_gpu;
 mod ray_tracing_pipelines;
+mod ray_tracing_port;
 mod ray_tracing_readback;
 mod ray_tracing_targets;
 
 pub use self::ray_tracing_frame_draw::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
-pub use self::ray_tracing_pipelines::RayTracingPipelines;
+pub use self::ray_tracing_gpu::{RayTracingGpu, RayTracingStage};
 pub(crate) use self::ray_tracing_pipelines::{
     RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
 };
+pub use self::ray_tracing_port::{
+    apply_ray_tracing_settings, read_ray_tracing_census, read_ray_tracing_dump,
+    read_ray_tracing_stats, RayTracingCensusParams, RayTracingDumpParams, RayTracingSetParams,
+};
 pub use self::ray_tracing_readback::readback_debug_image;
-pub use self::ray_tracing_targets::RayTracingTargets;
 
 #[cfg(test)]
 mod tests {

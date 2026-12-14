@@ -21,10 +21,9 @@ use crate::{
         CullPass, ExposurePipelines, ExposureTargets, FramePool, FrameUniformTable,
         GBufferPipeline, GBufferTargets, GiGpu, GiStage, GpuTimer, HizPyramid, IblEnvironment,
         ImageCache, IndirectPass, InstanceTable, LightClusterTable, LodPass, MeshPool,
-        OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayScene, RayTracingPipelines,
-        RayTracingSettings, RayTracingTargets, ReflectionCompositePipeline, ReflectionCopyPipeline,
-        ReflectionTargets, SetLayouts, ShadowBuildPass, ShadowPipeline, ShadowTargets,
-        SmaaPipelines, SmaaTargets, SsaoGpu, SsaoStage, SsrPipelines, Swapchain, TransparentPasses,
+        OcclusionPass, OverlayPipeline, PresentTonemapPipeline, RayTracingGpu, RayTracingSettings,
+        RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu, ShadowStage,
+        SmaaPipelines, SmaaTargets, SsaoGpu, SsaoStage, Swapchain, TransparentPasses,
         TransparentPipeline, TransparentTargets, UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT,
         TABLE_CAPACITY,
     },
@@ -54,11 +53,9 @@ pub(super) fn init_vulkan(
         view: 0,
         debug: false,
     });
-    if let Some(extras) = ray_tracing {
-        commands.insert_resource(extras.ray);
-        commands.insert_resource(extras.targets);
-        commands.insert_resource(extras.pipelines);
-        names.extend(["RayScene", "RayTracingTargets", "RayTracingPipelines"]);
+    if let Some(rt_gpu) = ray_tracing {
+        commands.insert_resource(rt_gpu);
+        names.push("RayTracingGpu");
     }
     info!(
         "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
@@ -67,18 +64,10 @@ pub(super) fn init_vulkan(
     Ok(())
 }
 
-/// 初始化链的产物：必选项进 [`InitChain`]（按表拆除），光线求交资源族可选。
+/// 初始化链的产物：必选项进 [`InitChain`]（按表拆除），光线求交自治包可选。
 struct VulkanBundle {
     chain: InitChain,
-    ray_tracing: Option<RayTracingExtras>,
-}
-
-/// 光线求交资源族三件（设备支持才建）：求交器、调试图/统计/光线求交集、两条 compute 管线。
-/// 拆除顺序 pipelines → targets → ray（后者被前者引用）。
-struct RayTracingExtras {
-    ray: RayScene,
-    targets: RayTracingTargets,
-    pipelines: RayTracingPipelines,
+    ray_tracing: Option<RayTracingGpu>,
 }
 
 /// 创建链按构造依赖分段：设备根 → 帧级执行件 → 常驻数据 → 渲染目标 → 管线。
@@ -133,12 +122,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     )?;
     // 表面缓存：阶段 A 建布局、默认规格常驻表与初始尺寸的 SCGI 1/4 目标
     let gi_stage = GiStage::new(&ctx, swapchain.extent)?;
-    // 光线求交资源族：不支持时 None（视图中一切 光线求交资源缺席，帧路径整段跳过）
-    let ray_scene = RayScene::new(&ctx)?;
-    let ray_tracing_targets = match &ray_scene {
-        Some(_) => Some(RayTracingTargets::new(&ctx, swapchain.extent)?),
-        None => None,
-    };
+    // 光线求交资源族：不支持时 None（整段跳过）
+    let ray_tracing_stage = RayTracingStage::try_new(&ctx, swapchain.extent)?;
 
     // ---- 渲染目标：各渲染效果自己的资源族，向后续管线出借采样/数据布局 ----
     let depth_views: Vec<vk::ImageView> = (0..MAX_FRAMES_IN_FLIGHT)
@@ -147,7 +132,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let gbuffer_targets = GBufferTargets::new(&ctx, swapchain.extent, &depth_views)?;
     let light_cluster_table = LightClusterTable::new(&ctx, swapchain.extent)?;
     let transparent_targets = TransparentTargets::new(&ctx)?;
-    let shadow_targets = ShadowTargets::new(&ctx)?;
+    let shadow_stage = ShadowStage::new(&ctx)?;
     let bloom_targets = BloomTargets::new(&ctx, swapchain.extent)?;
     // 自动曝光（独立显示段模块）：目标与 tonemap 的 set3 无关尺寸，只随帧槽
     let exposure_targets = ExposureTargets::new(&ctx)?;
@@ -171,11 +156,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // SSAO：半/全分辨率 AO 目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）。
     // 启动就建一次：合成 pass 每帧都要绑全分辨率 AO（关档绑 dummy，但布局必须合法）
     let ssao_stage = SsaoStage::new(&ctx, swapchain.extent)?;
-    // SSR：本帧槽的 HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与池只建一次）。
-    // 启动就建一次：三段都按尺寸取视图，关档时目标不参与录制但描述符集必须存在
-    let mut reflection_targets = ReflectionTargets::new(&ctx)?;
-    // 启动按默认半分辨率建；若设置被改成全分辨率，下一帧 `ensure` 会按新 scale 重建。
-    reflection_targets.ensure(&ctx, swapchain.extent, 2)?;
+    // SSR：阶段 A 建反射目标（默认半分辨率 scale = 2）
+    let reflection_stage = ReflectionStage::new(&ctx, swapchain.extent)?;
     let set_layouts = {
         let mut list = vec![
             bindless_texture_table.set_layout(),
@@ -184,7 +166,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             gbuffer_targets.sampled_layout(),
             light_cluster_table.set_layout(),
             transparent_targets.set_layout(),
-            shadow_targets.set_layout(),
+            shadow_stage.set_layout(),
             bloom_targets.tex_layout(),
             bloom_targets.up_layout(),
             exposure_targets.layouts()[0],
@@ -200,30 +182,27 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             gi_stage.layouts()[2],
             ssao_stage.layouts()[0],
             ssao_stage.layouts()[1],
-            reflection_targets.march_layout(),
-            reflection_targets.resolve_layout(),
-            reflection_targets.sample_layout(),
+            reflection_stage.layouts()[0],
+            reflection_stage.layouts()[1],
+            reflection_stage.layouts()[2],
         ];
-        // 光线求交集布局只在 光线求交支持时存在（光线求交关没有可登记的句柄）
-        if let Some(targets) = &ray_tracing_targets {
-            list.push(targets.set_layout());
+        // 光线求交集布局只在光线求交支持时存在
+        if let Some(stage) = &ray_tracing_stage {
+            list.push(stage.set_layout());
         }
         SetLayouts::new(list)?
     };
     set_layouts.name_all(&ctx);
     // 图形管线（PipelineHandle）：swapchain 输出格式已由 Swapchain::new 固定为常量
     let gbuffer_pipeline = GBufferPipeline::new(&ctx, &set_layouts)?;
-    let shadow_pipeline = ShadowPipeline::new(&ctx, &set_layouts)?;
+    let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts)?;
     let transparent_pipeline = TransparentPipeline::new(&ctx, &set_layouts)?;
     // overlay 不用深度，但深度格式仍在配方里声明
     let overlay_pipeline = OverlayPipeline::new(&ctx, &set_layouts)?;
     // 全屏管线（FullscreenPipeline）
     let composite_pipeline = CompositePipeline::new(&ctx, &set_layouts)?;
     let ssao_gpu = ssao_stage.finish(&ctx, &set_layouts)?;
-    // SSR：拷贝（全屏）、步进（compute）、反射合成（全屏）三条
-    let reflection_copy_pipeline = ReflectionCopyPipeline::new(&ctx, &set_layouts)?;
-    let ssr_pipelines = SsrPipelines::new(&ctx, &set_layouts)?;
-    let reflection_composite_pipeline = ReflectionCompositePipeline::new(&ctx, &set_layouts)?;
+    let reflection_gpu = reflection_stage.finish(&ctx, &set_layouts)?;
     let bloom_pipelines = BloomPipelines::new(&ctx, &set_layouts)?;
     let smaa_pipelines = SmaaPipelines::new(&ctx, &set_layouts)?;
     // 自动曝光的测光/适应两条 compute（要在 tonemap 之前录，布局已登记）
@@ -235,27 +214,16 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // Compute 管线（ComputePipeline）
     let cull_pass = CullPass::new(&ctx, &set_layouts)?;
     let indirect_pass = IndirectPass::new(&ctx, &set_layouts)?;
-    let shadow_build_pass = ShadowBuildPass::new(&ctx, &set_layouts)?;
     let occlusion_pass = OcclusionPass::new(&ctx, &set_layouts)?;
     let lod_pass = LodPass::new(&ctx, &set_layouts)?;
     let cluster_build_pass = ClusterBuildPass::new(&ctx, &set_layouts)?;
     let transparent_passes = TransparentPasses::new(&ctx, &set_layouts)?;
     // 表面缓存自治包（含管线、常驻表、SCGI 目标与布局）；estimation 含 RayQueryKHR，只在光线求交支持时建
-    let gi_gpu = gi_stage.finish(&ctx, &set_layouts, ray_scene.is_some())?;
-    // 光线求交管线：只在设备支持时创建（光线求交集布局已登记）
-    let ray_tracing_pipelines = ray_scene
-        .as_ref()
-        .map(|_| RayTracingPipelines::new(&ctx, &set_layouts))
+    let gi_gpu = gi_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
+    // 光线求交自治包：只在设备支持时创建
+    let ray_tracing = ray_tracing_stage
+        .map(|stage| stage.finish(&ctx, &set_layouts))
         .transpose()?;
-    // 光线求交三件成组：要么全有（ray 在某一方面非空），要么全无
-    let ray_tracing = ray_scene
-        .zip(ray_tracing_targets)
-        .zip(ray_tracing_pipelines)
-        .map(|((ray, targets), pipelines)| RayTracingExtras {
-            ray,
-            targets,
-            pipelines,
-        });
 
     Ok(VulkanBundle {
         chain: InitChain {
@@ -273,7 +241,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             gbuffer_targets,
             light_cluster_table,
             transparent_targets,
-            shadow_targets,
             bloom_targets,
             exposure_targets,
             color_scope_targets,
@@ -282,14 +249,12 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             hiz_pyramid,
             ibl_environment,
             gbuffer_pipeline,
-            shadow_pipeline,
+            shadow_gpu,
             transparent_pipeline,
             overlay_pipeline,
             composite_pipeline,
             ssao_gpu,
-            reflection_copy_pipeline,
-            ssr_pipelines,
-            reflection_composite_pipeline,
+            reflection_gpu,
             bloom_pipelines,
             exposure_pipelines,
             color_scope_pipelines,
@@ -297,13 +262,11 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             present_tonemap_pipeline,
             cull_pass,
             indirect_pass,
-            shadow_build_pass,
             occlusion_pass,
             lod_pass,
             cluster_build_pass,
             transparent_passes,
             gi_gpu,
-            reflection_targets,
         },
         ray_tracing,
     })
@@ -322,11 +285,8 @@ pub(super) fn teardown_vulkan(world: &mut World) {
             Err(e) => warn!("退出排空失败（设备丢失？），继续按反序拆除: {e}"),
         }
     }
-    // 光线求交三件不在 InitChain 表里（设备不支持时不存在）：按依赖反序显式拆除，
-    // 且必须早于 Context（三者都持 Context 的 Device 句柄）。
-    world.remove_resource::<RayTracingPipelines>();
-    world.remove_resource::<RayTracingTargets>();
-    world.remove_resource::<RayScene>();
+    // 光线求交自治包（字段序保 pipelines → targets → ray，早于 Context 拆除）。
+    world.remove_resource::<RayTracingGpu>();
     // 初始化失败时资源从未插入，这里的移除都是空操作
     InitChain::remove_all(world);
     if had_vulkan {
@@ -365,9 +325,7 @@ init_chain! {
     IblEnvironment => ibl_environment,
     CompositePipeline => composite_pipeline,
     SsaoGpu => ssao_gpu,
-    ReflectionCopyPipeline => reflection_copy_pipeline,
-    SsrPipelines => ssr_pipelines,
-    ReflectionCompositePipeline => reflection_composite_pipeline,
+    ReflectionGpu => reflection_gpu,
     PresentTonemapPipeline => present_tonemap_pipeline,
     BloomPipelines => bloom_pipelines,
     BloomTargets => bloom_targets,
@@ -384,7 +342,6 @@ init_chain! {
     TransparentTargets => transparent_targets,
     LightClusterTable => light_cluster_table,
     GiGpu => gi_gpu,
-    ReflectionTargets => reflection_targets,
     GBufferTargets => gbuffer_targets,
     FramePool => frame_pool,
     UiVertexRing => ui_vertex_ring,
@@ -394,9 +351,7 @@ init_chain! {
     CullPass => cull_pass,
     IndirectPass => indirect_pass,
     LodPass => lod_pass,
-    ShadowBuildPass => shadow_build_pass,
-    ShadowPipeline => shadow_pipeline,
-    ShadowTargets => shadow_targets,
+    ShadowGpu => shadow_gpu,
     InstanceTable => instance_table,
     Uploader => uploader,
     MeshPool => mesh_pool,

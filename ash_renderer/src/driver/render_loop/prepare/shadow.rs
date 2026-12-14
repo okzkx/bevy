@@ -8,21 +8,18 @@ use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
         cascade_matrices, frustum_planes, pack_shadow_uniforms, DescSet, InstanceTable, MeshPool,
-        ShadowBuildPass, ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowPasses,
-        ShadowPipeline, ShadowSettings, ShadowTargets, ShadowUniformsData, ShadowWriteDraw,
-        SHADOW_CASCADES, SHADOW_MAP_SIZE,
+        SegmentOutcome, ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowGpu,
+        ShadowPasses, ShadowSettings, ShadowUniformsData, ShadowWriteDraw, SHADOW_CASCADES,
+        SHADOW_MAP_SIZE,
     },
 };
 
 use crate::driver::view::{FrameLight, FrameView};
 
-/// 级联阴影：资源族（级联 UBO/标记/命令环 + 深度图 + 描述符）+ depth-only 绘制
-/// 管线 + 命令组装 compute + 开关。
+/// 级联阴影：自治 GPU 包 + 开关。
 #[derive(SystemParam)]
 pub(in crate::driver) struct ShadowInput<'w> {
-    pub(in crate::driver) targets: ResMut<'w, ShadowTargets>,
-    pub(in crate::driver) pipeline: Res<'w, ShadowPipeline>,
-    pub(in crate::driver) build_pass: Res<'w, ShadowBuildPass>,
+    pub(in crate::driver) gpu: ResMut<'w, ShadowGpu>,
     pub(in crate::driver) settings: Res<'w, ShadowSettings>,
 }
 
@@ -67,15 +64,15 @@ impl ShadowInput<'_> {
             texel_world: fit.texel_world,
             inv_span: fit.inv_span,
         };
-        self.targets
+        self.gpu
+            .targets_mut()
             .ubo(slot)
             .write(0, &pack_shadow_uniforms(&uniform))
             .or_fatal("shadow UBO 写失败，渲染链无法继续")
     }
 }
 
-/// 一帧 shadow 录制束：在场行 > 0 且开关开才录命令组装 + 四级联绘制（同门）；关 =
-/// composite 侧 shader 旁路 shadow 采样，但 set 与深度图仍恒绑恒录屏障。
+/// 一帧 shadow 录制束 + 自报追踪（命令组装段与深度 pass 同门）。
 pub(in crate::driver) fn shadow_frame_draw(
     shadow: &ShadowInput,
     instances: &InstanceTable,
@@ -83,41 +80,49 @@ pub(in crate::driver) fn shadow_frame_draw(
     bindless_set: DescSet,
     slot: usize,
     count: u32,
-) -> Result<ShadowFrameDraw, BevyError> {
-    let targets = &shadow.targets;
-    let passes = if shadow.settings.enabled && count > 0 {
-        Some(ShadowPasses {
-            build: shadow.build_pass.draw(
-                count,
-                targets.compact(),
-                targets.counts(slot),
-                targets.counts_readback(slot),
-            ),
-            write: ShadowWriteDraw {
-                pipeline: shadow.pipeline.rec(),
-                mask_pipeline: shadow.pipeline.mask_rec(),
-                instance_set: instances.frame_set(slot),
-                bindless_set,
-                views: std::array::from_fn(|c| targets.map_view(c)),
-                commands: std::array::from_fn(|c| targets.command(slot, c)),
-                mask_commands: std::array::from_fn(|c| targets.mask_command(slot, c)),
-                command_count: count,
-                counts: targets.counts(slot),
-                compact: targets.compact(),
-                vertex_buffer: pool
-                    .vertex_buffer()
-                    .ok_or_fatal("shadow 输入在场行非空但顶点池缺席——状态矛盾")?,
-                index_buffer: pool
-                    .index_buffer()
-                    .ok_or_fatal("shadow 输入在场行非空但索引池缺席——状态矛盾")?,
-            },
-        })
+) -> Result<(ShadowFrameDraw, SegmentOutcome), BevyError> {
+    let (targets, pipeline, build_pass) = shadow.gpu.prepare_parts();
+    let (passes, outcome) = if !shadow.settings.enabled {
+        (None, SegmentOutcome::Disabled("ShadowSettings.enabled=false"))
+    } else if count == 0 {
+        (None, SegmentOutcome::AutoSkipped("空场"))
     } else {
-        None
+        (
+            Some(ShadowPasses {
+                build: build_pass.draw(
+                    count,
+                    targets.compact(),
+                    targets.counts(slot),
+                    targets.counts_readback(slot),
+                ),
+                write: ShadowWriteDraw {
+                    pipeline: pipeline.rec(),
+                    mask_pipeline: pipeline.mask_rec(),
+                    instance_set: instances.frame_set(slot),
+                    bindless_set,
+                    views: std::array::from_fn(|c| targets.map_view(c)),
+                    commands: std::array::from_fn(|c| targets.command(slot, c)),
+                    mask_commands: std::array::from_fn(|c| targets.mask_command(slot, c)),
+                    command_count: count,
+                    counts: targets.counts(slot),
+                    compact: targets.compact(),
+                    vertex_buffer: pool
+                        .vertex_buffer()
+                        .ok_or_fatal("shadow 输入在场行非空但顶点池缺席——状态矛盾")?,
+                    index_buffer: pool
+                        .index_buffer()
+                        .ok_or_fatal("shadow 输入在场行非空但索引池缺席——状态矛盾")?,
+                },
+            }),
+            SegmentOutcome::Recorded,
+        )
     };
-    Ok(ShadowFrameDraw {
-        passes,
-        set: targets.frame_set(slot),
-        images: std::array::from_fn(|c| targets.map_image(c)),
-    })
+    Ok((
+        ShadowFrameDraw {
+            passes,
+            set: targets.frame_set(slot),
+            images: std::array::from_fn(|c| targets.map_image(c)),
+        },
+        outcome,
+    ))
 }

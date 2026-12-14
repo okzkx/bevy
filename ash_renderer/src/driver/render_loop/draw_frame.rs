@@ -87,7 +87,6 @@ pub(crate) fn draw_frame(
         gi,
         gi_local,
         ssao,
-        reflection_targets,
         reflection,
     } = &mut input;
 
@@ -104,7 +103,7 @@ pub(crate) fn draw_frame(
             cluster,
             ray_tracing,
             &mut ssao.gpu,
-            reflection_targets,
+            &mut reflection.gpu,
         )
     })?;
 
@@ -231,13 +230,7 @@ pub(crate) fn draw_frame(
         .settings
         .as_ref()
         .filter(|s| s.enabled)
-        .and_then(|_| {
-            ray_tracing
-                .targets
-                .as_ref()
-                .filter(|targets| targets.bindings_ready())
-                .map(|targets| targets.set(slot))
-        });
+        .and_then(|_| ray_tracing.gpu.as_ref()?.ready_set(slot));
     // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）
     let indirect_count = assembly.slots.len() as u32;
     // 1/4 屏幕目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
@@ -259,16 +252,16 @@ pub(crate) fn draw_frame(
     let ssao_outcome = ssao_prepared.outcome;
     let ssao_draw = ssao_prepared.draw;
     // HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
-    reflection_targets
+    reflection
+        .gpu
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
     // 反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
     let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
-    let reflection_draw = prepare_reflection(
-        reflection_targets,
+    let reflection_prepared = prepare_reflection(
+        reflection,
         view.view_proj,
         camera_pose,
-        reflection,
         render_mode,
         slot,
         extent,
@@ -278,6 +271,8 @@ pub(crate) fn draw_frame(
         gbuffer_sampled_set,
         scene.ibl_env.frame_set(),
     );
+    let reflection_outcome = reflection_prepared.outcome;
+    let reflection_draw = reflection_prepared.draw;
     let gi_prepared = prepare_gi(
         gi,
         gi_local,
@@ -290,7 +285,7 @@ pub(crate) fn draw_frame(
         scene.ibl_env.frame_set(),
         ldr_target,
         scene.instance_table.frame_set(slot),
-        shadow.targets.frame_set(slot),
+        shadow.gpu.frame_set(slot),
         gpu.tables.descriptor_set(),
         gi_ray_set,
         indirect_count,
@@ -402,7 +397,7 @@ pub(crate) fn draw_frame(
 
     // —— 求交器：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
     // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
-    let ray_tracing_draw = prepare_ray_tracing(
+    let (ray_tracing_draw, rt_tlas_outcome, rt_debug_outcome) = prepare_ray_tracing(
         ray_tracing,
         ray_tracing_local,
         &gpu.ctx,
@@ -438,7 +433,7 @@ pub(crate) fn draw_frame(
     let transparent_frame = transparent_draw(transparent, slot, indirect_count)?;
     // shadow：命令组装（读 shadow 标记 + LOD 档位环，逐在场行 × 每 cascade，无遮挡参与、
     // LOD 再粗一档）与 depth pass 同门；空场/关闭整段跳过，set 与深度图屏障恒录。
-    let shadow_frame = shadow_frame_draw(
+    let (shadow_frame, shadow_outcome) = shadow_frame_draw(
         shadow,
         instances,
         &scene.pool,
@@ -499,10 +494,7 @@ pub(crate) fn draw_frame(
     let trace_occlusion = occl_dispatch.is_some();
     let trace_lod = lod_dispatch.is_some();
     let trace_indirect = indirect_dispatch.is_some();
-    let trace_shadow = shadow_frame.passes.is_some();
     let trace_transparent = transparent_frame.is_some();
-    let trace_ray_tracing = ray_tracing_draw.is_some();
-    let trace_reflection = reflection_draw.is_some();
     let trace_exposure = exposure.is_some();
     let trace_color_scope = color_scope.is_some();
     let mut feature = RenderFeatures {
@@ -575,9 +567,7 @@ pub(crate) fn draw_frame(
     // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
     ssao.gpu.on_submitted(slot, feature.ssao.is_some());
     // 反射图同样只在提交成功后发布"本槽已写完"，ssr_stats 据此判读回新鲜度。
-    if feature.reflection.is_some() {
-        reflection_targets.mark_written(slot);
-    }
+    reflection.gpu.on_submitted(slot, feature.reflection.is_some());
     watch.record_done();
 
     // —— present：OUT_OF_DATE 已在 present_digest 内标过时（下个帧首重建）；真失败
@@ -592,7 +582,6 @@ pub(crate) fn draw_frame(
 
     // —— 管线链追踪：只读展示本帧每段的录制状态与已打点 GPU 毫秒，
     // 状态全部取自本帧既有门控，不反向参与任何控制。
-    let rt = ray_tracing.settings.as_ref().map(|settings| **settings);
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
     if scene.ibl_settings.enabled {
         frame_trace.mark(SegmentId::Ibl, TraceState::Recorded);
@@ -610,52 +599,8 @@ pub(crate) fn draw_frame(
             "IblSettings.enabled=false",
         );
     }
-    match rt {
-        None => frame_trace.mark_reason(
-            SegmentId::RayTracingTlas,
-            TraceState::NotReady,
-            "设备不支持或未初始化",
-        ),
-        Some(settings) if !settings.enabled => frame_trace.mark_reason(
-            SegmentId::RayTracingTlas,
-            TraceState::Disabled,
-            "RayTracingSettings.enabled=false",
-        ),
-        Some(_) if ray_tracing.ray.is_none() => frame_trace.mark_reason(
-            SegmentId::RayTracingTlas,
-            TraceState::NotReady,
-            "求交器资源未就绪",
-        ),
-        Some(_) if trace_ray_tracing => {
-            frame_trace.mark(SegmentId::RayTracingTlas, TraceState::Recorded);
-        }
-        Some(_) => {
-            frame_trace.mark_reason(SegmentId::RayTracingTlas, TraceState::AutoSkipped, "空场")
-        }
-    }
-    match rt {
-        Some(settings) if settings.enabled && settings.debug => {
-            if trace_ray_tracing {
-                frame_trace.mark(SegmentId::RayTracingDebug, TraceState::Recorded);
-            } else {
-                frame_trace.mark_reason(
-                    SegmentId::RayTracingDebug,
-                    TraceState::AutoSkipped,
-                    "空场",
-                );
-            }
-        }
-        Some(settings) if settings.enabled => frame_trace.mark_reason(
-            SegmentId::RayTracingDebug,
-            TraceState::Disabled,
-            "RayTracingSettings.debug=false",
-        ),
-        _ => frame_trace.mark_reason(
-            SegmentId::RayTracingDebug,
-            TraceState::Disabled,
-            "光线求交关",
-        ),
-    }
+    frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
+    frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
     if !frustum_cull.settings.enabled {
         frame_trace.mark_reason(
             SegmentId::FrustumCull,
@@ -732,23 +677,7 @@ pub(crate) fn draw_frame(
             "宿主未生成本帧命令",
         );
     }
-    if !shadow.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::ShadowCommands,
-            TraceState::Disabled,
-            "ShadowSettings.enabled=false",
-        );
-    } else if trace_shadow {
-        frame_trace.mark(SegmentId::ShadowCommands, TraceState::Recorded);
-    } else if indirect_count == 0 {
-        frame_trace.mark_reason(SegmentId::ShadowCommands, TraceState::AutoSkipped, "空场");
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::ShadowCommands,
-            TraceState::Unknown,
-            "宿主未生成本帧阴影命令",
-        );
-    }
+    frame_trace.apply(SegmentId::ShadowCommands, shadow_outcome);
     if indirect_count == 0 {
         frame_trace.mark_reason(SegmentId::ClusterBuild, TraceState::AutoSkipped, "空场");
     } else {
@@ -770,42 +699,12 @@ pub(crate) fn draw_frame(
         );
     }
     frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
-    if !shadow.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::ShadowDepth,
-            TraceState::Disabled,
-            "ShadowSettings.enabled=false",
-        );
-    } else if trace_shadow {
-        frame_trace.mark(SegmentId::ShadowDepth, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(SegmentId::ShadowDepth, TraceState::AutoSkipped, "空场");
-    }
+    frame_trace.apply(SegmentId::ShadowDepth, shadow_outcome);
     frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
     frame_trace.apply(SegmentId::Scgi, gi_outcome);
     frame_trace.apply(SegmentId::Ssao, ssao_outcome);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
-    if !reflection.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Ssr,
-            TraceState::Disabled,
-            "ReflectionSettings.enabled=false",
-        );
-    } else if trace_reflection {
-        frame_trace.mark(SegmentId::Ssr, TraceState::Recorded);
-    } else if render_mode != RenderMode::Lambert {
-        frame_trace.mark_reason(
-            SegmentId::Ssr,
-            TraceState::AutoSkipped,
-            "仅 Lambert 模式录制",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Ssr,
-            TraceState::AutoSkipped,
-            "调试视图或尺寸为零",
-        );
-    }
+    frame_trace.apply(SegmentId::Ssr, reflection_outcome);
     if trace_transparent {
         frame_trace.mark(SegmentId::TransparentForward, TraceState::Recorded);
     } else if indirect_count == 0 {

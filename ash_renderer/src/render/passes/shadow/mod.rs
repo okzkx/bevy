@@ -4,4 +4,12 @@
 pub(crate) mod shadow_build;
 pub(crate) mod shadow_cascades;
 pub(crate) mod shadow_frame;
+pub mod shadow_gpu;
 pub(crate) mod shadow_map;
+pub mod shadow_port;
+
+pub use self::shadow_gpu::{ShadowGpu, ShadowStage};
+pub use self::shadow_port::{
+    apply_shadow_compact, apply_shadow_enabled, read_shadow_stats, ShadowCascadeStats,
+    ShadowSlotStats, ShadowStatsSnapshot,
+};

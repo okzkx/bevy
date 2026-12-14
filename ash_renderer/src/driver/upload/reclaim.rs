@@ -40,7 +40,7 @@ pub(super) fn drain_graveyards(data: &mut UploadData) -> Result<(usize, Vec<u32>
         .or_fatal("对象表待回收队列排空失败(帧侧等待),上传链无法继续")?;
     // BLAS 停尸房同一等待点：旧 AS/scratch 在飞帧用完才拆
     if let Some(ray) = ray.as_mut() {
-        ray.drain(&mut wait_draws)
+        ray.ray_mut().drain(&mut wait_draws)
             .or_fatal("BLAS 停尸房排空失败(帧侧等待),上传链无法继续")?;
     }
     Ok((drained_slots, cleared_object_slots))
@@ -70,7 +70,7 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
         }
         // BLAS 跟着资产退场：进停尸房（下轮 drain 等帧侧用完再拆），地址表整表重写
         if let Some(ray) = ray.as_mut() {
-            ray.retire_blas(id);
+            ray.ray_mut().retire_blas(id);
         }
         invalidations.consume_mesh(id);
         // 驻留出账后,以该身份为锚的行可能翻暂缓(基准锚直引 + 保底档锚经组反查)

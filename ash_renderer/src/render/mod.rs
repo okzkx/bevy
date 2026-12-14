@@ -167,15 +167,10 @@ pub use passes::gi::{
     GiSettingsKey, GiStage, GiStaticSignals, QualityPreset, ScgiLowProbeParams, ScgiStatsParams,
     SurfaceCacheConfig, EVICT_AGE, SETTINGS_KEY_SLOTS, STATIC_FRAMES_TO_FREEZE, UPDATE_MAX,
 };
-pub(crate) use passes::ibl::octahedral::{
-    bucket_to_direction, direction_to_bucket, eval_probe_bucket,
-};
-pub use passes::ibl::IBL_MODE_PROBE16;
-pub use passes::ibl::IBL_MODE_SH_L2;
 pub use passes::ibl::{
-    half_to_f32, IblBakeDraw, IblBakeInput, IblBakePlan, IblEnvironment, IblFrameDraw, IblSettings,
-    IBL_CUBE_MIPS, IBL_CUBE_SIZE, IBL_MAX_MIP, IBL_PROBE_BUCKETS, IBL_PROBE_BUFFER_SIZE,
-    IBL_PROBE_RESOLUTION, IBL_SH_BUFFER_SIZE, IBL_STATS_BUFFER_SIZE, IBL_STATS_FLOATS,
+    apply_ibl_settings, half_to_f32, read_ibl_census, read_ibl_stats, IblBakeDraw, IblBakeInput,
+    IblBakePlan, IblCensusParams, IblEnvironment, IblFrameDraw, IblSettings, IBL_MODE_PROBE16,
+    IBL_MODE_SH_L2,
 };
 pub use passes::lighting::cluster::{
     cluster_reference, pack_cluster_uniforms, ClusterBuildDraw, ClusterBuildPass, ClusterFrameDraw,
@@ -218,25 +213,27 @@ pub use passes::post::tod_grade::{
     TodGradeOutput, TodGradePlugin, TodGradeSettings, TodGradeState, TodKeyframe, DEFAULT_KEYFRAMES,
 };
 pub use passes::ray_tracing::{
-    ray_debug_draw, readback_debug_image, tlas_build_draw, RayTracingFrameDraw,
-    RayTracingPipelines, RayTracingTargets,
+    apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,
+    read_ray_tracing_stats, tlas_build_draw, RayTracingCensusParams, RayTracingDumpParams,
+    RayTracingFrameDraw, RayTracingGpu, RayTracingSetParams, RayTracingStage,
 };
-pub use passes::reflection::reflection_composite_pipeline::ReflectionCompositePipeline;
-pub use passes::reflection::reflection_copy_pipeline::ReflectionCopyPipeline;
 pub use passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
-pub use passes::reflection::reflection_ssr_pass::{SsrFrameDraw, SsrPipelines};
-pub use passes::reflection::reflection_targets::{ReflectionTargets, REFLECTION_FORMAT};
-pub use passes::reflection::ReflectionSettings;
-pub use passes::shadow::shadow_build::ShadowBuildPass;
+pub use passes::reflection::reflection_ssr_pass::SsrFrameDraw;
+pub use passes::reflection::{
+    apply_ssr_settings, read_ssr_stats, ReflectionGpu, ReflectionSettings, ReflectionStage,
+    SsrSetParams, SsrStatsParams,
+};
 pub use passes::shadow::shadow_cascades::{
     cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
-    ShadowUniformsData, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
+    ShadowUniformsData, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE,
 };
 pub use passes::shadow::shadow_frame::{ShadowFrameDraw, ShadowPasses};
-pub use passes::shadow::shadow_map::{
-    ShadowPipeline, ShadowTargets, ShadowWriteDraw, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET,
+pub use passes::shadow::shadow_map::ShadowWriteDraw;
+pub use passes::shadow::{
+    apply_shadow_compact, apply_shadow_enabled, read_shadow_stats, ShadowCascadeStats, ShadowGpu,
+    ShadowSlotStats, ShadowStage, ShadowStatsSnapshot,
 };
-pub use passes::sky::SkySettings;
+pub use passes::sky::{apply_sky_settings, apply_sky_uniform, read_sky_stats, SkySettings};
 pub use passes::ssao::{
     apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoDumpData, SsaoFrameDraw, SsaoGpu,
     SsaoSettings, SsaoSettingsPatch, SsaoStage, SsaoStatsSnapshot, SSAO_BIAS_RANGE,

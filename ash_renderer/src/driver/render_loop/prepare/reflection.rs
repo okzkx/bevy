@@ -13,29 +13,26 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::render::{
-    DescSet, ReflectionCompositePipeline, ReflectionCopyPipeline, ReflectionFrameDraw,
-    ReflectionSettings, ReflectionTargets, RenderMode, SsrFrameDraw, SsrPipelines,
+    DescSet, Prepared, ReflectionFrameDraw, ReflectionGpu, ReflectionSettings, RenderMode,
+    SsrFrameDraw,
 };
 
 /// 步进 push 的字节数（与 `shaders/scene/reflection/ssr.wgsl` 的 `PushSsr` 同形）。
 const PUSH_BYTES: usize = 128;
 
-/// 反射取用束：设置 + 三条管线（都恒插入，开关只决定录不录）。
+/// 反射取用束：设置 + 自治 GPU 运行时包。
 #[derive(SystemParam)]
 pub(in crate::driver) struct ReflectionInput<'w> {
     pub(in crate::driver) settings: Res<'w, ReflectionSettings>,
-    pub(in crate::driver) copy: Res<'w, ReflectionCopyPipeline>,
-    pub(in crate::driver) pipelines: Res<'w, SsrPipelines>,
-    pub(in crate::driver) composite: Res<'w, ReflectionCompositePipeline>,
+    pub(in crate::driver) gpu: ResMut<'w, ReflectionGpu>,
 }
 
-/// 组装本帧反射录制束；关档 / 调试视图 / 尺寸为零返回 `None`。
+/// 组装本帧反射录制束；关档 / 调试视图 / 尺寸为零自报追踪结论并返回 `None`。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::driver) fn prepare_reflection(
-    targets: &mut ReflectionTargets,
+    input: &mut ReflectionInput,
     view_proj: bevy::math::Mat4,
     camera: Option<(bevy::math::Vec3, bevy::math::Quat)>,
-    input: &ReflectionInput,
     mode: RenderMode,
     slot: usize,
     extent: vk::Extent2D,
@@ -44,17 +41,18 @@ pub(in crate::driver) fn prepare_reflection(
     frame_set: DescSet,
     gbuffer_set: DescSet,
     ibl_set: DescSet,
-) -> Option<ReflectionFrameDraw> {
+) -> Prepared<ReflectionFrameDraw> {
     if !input.settings.enabled {
-        return None;
+        return Prepared::disabled("ReflectionSettings.enabled=false");
     }
     // 调试视图（mode 1–12）不叠反射：这些 view 逐字节等于关反射时的读数
     if mode != RenderMode::Lambert {
-        return None;
+        return Prepared::skipped("仅 Lambert 模式录制");
     }
+    let (targets, copy_pipe, ssr_pipes, composite_pipe) = input.gpu.prepare_parts_mut();
     let half = targets.half_extent();
     if extent.width == 0 || extent.height == 0 || half.width == 0 || half.height == 0 {
-        return None;
+        return Prepared::skipped("调试视图或尺寸为零");
     }
     let copy = targets.copy_target(slot);
     let (parity, prev_view_proj, frame_no) = targets.history_frame(slot);
@@ -78,7 +76,7 @@ pub(in crate::driver) fn prepare_reflection(
     // `f32::exp` 被 clippy.toml 的 disallowed-methods 拦下（libm 确定性），统一走 bevy_math::ops。
     let motion_scale = bevy::math::ops::exp(-(motion_eff / 0.4));
     let march = SsrFrameDraw::new(
-        &input.pipelines,
+        ssr_pipes,
         frame_set,
         gbuffer_set,
         targets.march_set(slot),
@@ -102,8 +100,8 @@ pub(in crate::driver) fn prepare_reflection(
         copy.image(),
         copy.view(),
         extent,
-        input.copy.rec(),
-        input.composite.rec(),
+        copy_pipe.rec(),
+        composite_pipe.rec(),
         gbuffer_set,
         [
             frame_set,
@@ -115,7 +113,7 @@ pub(in crate::driver) fn prepare_reflection(
     // 本帧录完才推进时域状态：历史读源是「上一帧写的」，写目标是另一张。
     targets.advance_history(slot, view_proj);
     targets.set_prev_pose(slot, camera);
-    Some(draw)
+    Prepared::recorded(draw)
 }
 
 /// 打包 `PushSsr`：4×u32 尺寸、u32 步数、u32 填充、5×f32 参数、u32 填充 = 48 B。

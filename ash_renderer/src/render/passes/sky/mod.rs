@@ -6,6 +6,10 @@
 //! 单位一律 SI（米、1/米、弧度）。参数是每帧常量，走帧 UBO 的成熟纪律；
 //! 宿主侧唯一真源是本资源，天空面板与 BRP `sky_set` 写同一份。
 
+pub mod sky_port;
+
+pub use self::sky_port::{apply_sky_settings, apply_sky_uniform, read_sky_stats};
+
 use bevy::prelude::Resource;
 
 /// 物理天空参数。海平面约定为世界 `y = 0`，相机海拔取自 `camera_pos.y`。

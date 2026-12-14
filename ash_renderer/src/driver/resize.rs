@@ -6,7 +6,7 @@ use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, HizPyramid, ReflectionTargets, SsaoGpu, MAX_FRAMES_IN_FLIGHT},
+    render::{Context, HizPyramid, ReflectionGpu, SsaoGpu, MAX_FRAMES_IN_FLIGHT},
 };
 
 use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
@@ -73,7 +73,7 @@ pub(super) fn rebuild_size_dependent(
     cluster: &mut ClusterInput,
     ray_tracing: &mut RayTracingInput<'_>,
     ssao: &mut SsaoGpu,
-    reflection_targets: &mut ReflectionTargets,
+    reflection: &mut ReflectionGpu,
 ) -> Result<(), BevyError> {
     let ctx: &Context = &gpu.ctx;
     gpu.swapchain
@@ -81,9 +81,9 @@ pub(super) fn rebuild_size_dependent(
         .or_warn("resize 后重建失败，下帧重试")?;
     let extent = gpu.swapchain.extent;
     // 求交调试图随尺寸重建（光线求交关/未建时无资源，空操作）
-    if let Some(targets) = ray_tracing.targets.as_mut() {
-        targets
-            .rebuild(ctx, extent)
+    if let Some(rt_gpu) = ray_tracing.gpu.as_mut() {
+        rt_gpu
+            .resize(ctx, extent)
             .or_fatal("光线求交调试图重建失败，渲染链无法继续")?;
     }
     gpu.frames
@@ -112,10 +112,9 @@ pub(super) fn rebuild_size_dependent(
     // AO 目标（半/全分辨率图随尺寸换，1×1 dummy 不变）
     ssao.resize(ctx, extent)
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    // 反射目标（HDR 拷贝换尺寸、半分辨率反射图重算一半尺寸）
-    let reflection_scale = reflection_targets.scale();
-    reflection_targets
-        .ensure(ctx, extent, reflection_scale)
+    // 反射目标（按当前 scale 幂等重建）
+    reflection
+        .resize(ctx, extent)
         .or_fatal("反射目标重建失败，渲染链无法继续")
 }
 
