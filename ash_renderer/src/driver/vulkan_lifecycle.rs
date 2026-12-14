@@ -16,13 +16,12 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        AtlasGpu, BindlessTextureTable, Context, CullPass, FramePool, FrameUniformTable,
-        GBufferGpu, GBufferStage, GiGpu, GiStage, GpuTimer, HizPyramid, IblEnvironment, ImageCache,
-        IndirectPass, InstanceTable, LightingGpu, LightingStage, LodPass, MeshPool, OcclusionPass,
-        OverlayPipeline, PostGpu, PostStage, RayTracingGpu, RayTracingSettings, RayTracingStage,
-        ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu, ShadowStage, SsaoGpu, SsaoStage,
-        Swapchain, TransparentGpu, TransparentStage, UiVertexRing, Uploader, MAX_FRAMES_IN_FLIGHT,
-        TABLE_CAPACITY,
+        AtlasGpu, BindlessTextureTable, Context, FramePool, FrameUniformTable, GBufferGpu,
+        GBufferStage, GiGpu, GiStage, GpuTimer, IblEnvironment, ImageCache, InstanceTable,
+        LightingGpu, LightingStage, MeshPool, OverlayPipeline, PostGpu, PostStage, RayTracingGpu,
+        RayTracingSettings, RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu,
+        ShadowStage, SsaoGpu, SsaoStage, Swapchain, TransparentGpu, TransparentStage, UiVertexRing,
+        Uploader, VisibilityGpu, VisibilityStage, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -135,7 +134,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let depth_images: Vec<vk::Image> = (0..MAX_FRAMES_IN_FLIGHT)
         .map(|s| frame_pool.depth_image(s))
         .collect();
-    let hiz_pyramid = HizPyramid::new(&ctx, swapchain.extent, &depth_images)?;
+    let visibility_stage = VisibilityStage::new(&ctx, swapchain.extent, &depth_images)?;
     // 环境光照资源族（进程级，不随 swapchain 重建）：捕获 set 直接绑帧 UBO，所以要在
     // 帧 UBO 表之后建
     let ibl_environment = IblEnvironment::new(&ctx, &frame_uniform_table)?;
@@ -152,7 +151,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             lighting_stage.set_layout(),
             transparent_stage.set_layout(),
             shadow_stage.set_layout(),
-            hiz_pyramid.occlusion_layout(),
+            visibility_stage.occlusion_layout(),
             ibl_environment.set_layout(),
         ];
         list.extend_from_slice(&post_stage.layouts());
@@ -175,11 +174,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let ssao_gpu = ssao_stage.finish(&ctx, &set_layouts)?;
     let reflection_gpu = reflection_stage.finish(&ctx, &set_layouts)?;
     let post_gpu = post_stage.finish(&ctx, &set_layouts)?;
-    // 可见性链 compute 管线
-    let cull_pass = CullPass::new(&ctx, &set_layouts)?;
-    let indirect_pass = IndirectPass::new(&ctx, &set_layouts)?;
-    let occlusion_pass = OcclusionPass::new(&ctx, &set_layouts)?;
-    let lod_pass = LodPass::new(&ctx, &set_layouts)?;
+    let visibility_gpu = visibility_stage.finish(&ctx, &set_layouts)?;
     let gi_gpu = gi_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
     let ray_tracing = ray_tracing_stage
         .map(|stage| stage.finish(&ctx, &set_layouts))
@@ -198,7 +193,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             image_cache,
             bindless_texture_table,
             instance_table,
-            hiz_pyramid,
+            visibility_gpu,
             ibl_environment,
             gbuffer_gpu,
             shadow_gpu,
@@ -208,10 +203,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             ssao_gpu,
             reflection_gpu,
             post_gpu,
-            cull_pass,
-            indirect_pass,
-            occlusion_pass,
-            lod_pass,
             gi_gpu,
         },
         ray_tracing,
@@ -266,8 +257,7 @@ macro_rules! init_chain {
 
 // 拆除顺序规则：谁用了别人的东西（layout、视图等），谁就先拆；Context 最后拆。
 init_chain! {
-    OcclusionPass => occlusion_pass,
-    HizPyramid => hiz_pyramid,
+    VisibilityGpu => visibility_gpu,
     IblEnvironment => ibl_environment,
     LightingGpu => lighting_gpu,
     SsaoGpu => ssao_gpu,
@@ -280,9 +270,6 @@ init_chain! {
     UiVertexRing => ui_vertex_ring,
     Swapchain => swapchain,
     OverlayPipeline => overlay_pipeline,
-    CullPass => cull_pass,
-    IndirectPass => indirect_pass,
-    LodPass => lod_pass,
     ShadowGpu => shadow_gpu,
     InstanceTable => instance_table,
     Uploader => uploader,

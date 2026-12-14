@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::MAX_LOD_LEVELS;
+use crate::render::decode_lod_gap_bits;
 use crate::scene::{GapMode, GapSnapshot, InstanceLedger, ResidencySettings, ResidencyStats};
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};
@@ -55,9 +55,7 @@ pub(crate) fn gap_census(In(_params): In<Option<Value>>, world: &mut World) -> B
         .enumerate()
         .filter(|(_, bits)| **bits != 0)
         .map(|(slot, bits)| {
-            let levels: Vec<u32> = (0..MAX_LOD_LEVELS)
-                .filter(|level| bits >> level & 1 == 1)
-                .collect();
+            let levels = decode_lod_gap_bits(*bits);
             let row = row_slots.contains(&(slot as u32));
             json!({ "slot": slot, "bits": bits, "levels": levels, "row": row })
         })

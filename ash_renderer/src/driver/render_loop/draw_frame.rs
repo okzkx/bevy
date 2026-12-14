@@ -69,6 +69,7 @@ pub(crate) fn draw_frame(
         timing,
         frame_trace,
         scene,
+        visibility,
         frustum_cull,
         indirect,
         occlusion,
@@ -98,7 +99,7 @@ pub(crate) fn draw_frame(
     gate.rebuild_if_pending(gpu.swapchain.pending_rebuild(), || {
         rebuild_size_dependent(
             gpu,
-            &mut occlusion.hiz,
+            visibility,
             post,
             cluster,
             ray_tracing,
@@ -354,29 +355,43 @@ pub(crate) fn draw_frame(
 
     // 视锥剔除：GPU 一个 dispatch 兼产两份标记——主视图 marks + 四级阴影视锥
     // shadow_marks；主视图标记受主开关控制（关 = 恒写全可见），阴影标记不受影响。
-    let (frustum_cull_draw, visible_among_live) = create_frustum_cull_draw(
+    let (frustum_cull_prepared, visible_among_live) = create_frustum_cull_draw(
         &pass_frame,
+        visibility,
         frustum_cull,
         shadow.settings.enabled,
         instances,
         &mut logs.cull_first_dispatch,
     )?;
+    let frustum_cull_outcome = frustum_cull_prepared.outcome;
+    let frustum_cull_draw = frustum_cull_prepared.draw;
 
     // 遮挡剔除：读两帧前的 Hi-Z 金字塔做遮挡测试；相机跳变/金字塔未就绪等判据
     // 任一命中则跳过 dispatch（b3 保持视锥结果、b6 host 填全可见）。跳变判定推入
     // 本帧机位、对照两帧前——金字塔拍摄时的机位。
     let camera_jumped = occlusion_gate.push(view.camera.map(|c| (c.pos, c.rot)));
-    let occl_dispatch = create_occlusion_draw(
+    let occl_prepared = create_occlusion_draw(
         &pass_frame,
+        visibility,
         occlusion,
         frustum_cull.settings.enabled,
         camera_jumped,
         instances,
         &mut logs.occlusion_first_dispatch,
     )?;
+    let occlusion_outcome = occl_prepared.outcome;
+    let occl_dispatch = occl_prepared.draw;
 
     // LOD 选档：开关决定 dispatch 或 host 档位环填最细档（选档每帧现算，无 fallback）。
-    let lod_dispatch = create_lod_draw(&pass_frame, lod, instances, &mut logs.lod_first_dispatch)?;
+    let lod_prepared = create_lod_draw(
+        &pass_frame,
+        visibility,
+        lod,
+        instances,
+        &mut logs.lod_first_dispatch,
+    )?;
+    let lod_outcome = lod_prepared.outcome;
+    let lod_dispatch = lod_prepared.draw;
     // 缺口快照：读本槽缺口标记环（视锥剔除关闭帧 = host 全可见口径）。
     sample_gaps(
         &pass_frame,
@@ -386,7 +401,8 @@ pub(crate) fn draw_frame(
     )?;
 
     // indirect 命令组装：在场行数 = GPU 命令条数；空场 = None（场景绘制整段跳过）。
-    let indirect_dispatch = create_indirect_draw(
+    let indirect_prepared = create_indirect_draw(
+        visibility,
         indirect,
         indirect_count,
         visible_among_live,
@@ -394,6 +410,8 @@ pub(crate) fn draw_frame(
         pending_rows,
         &mut logs.indirect_first_submit,
     )?;
+    let indirect_outcome = indirect_prepared.outcome;
+    let indirect_dispatch = indirect_prepared.draw;
 
     // —— 求交器：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
     // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
@@ -497,12 +515,7 @@ pub(crate) fn draw_frame(
         .is_some_and(|draw| draw.estimation.is_some());
     let has_scgi = gi_draw.as_ref().is_some_and(|draw| draw.upsample.is_some());
     let submitted_normal_source = gi.settings.normal_source;
-    // 追踪快照：录制束马上被 feature 消费，先把尚未迁到 Prepared 的段记成布尔，提交后统一落状态。
     let trace_ibl_bake = !ibl_plan.is_empty();
-    let trace_cull = frustum_cull_draw.is_some();
-    let trace_occlusion = occl_dispatch.is_some();
-    let trace_lod = lod_dispatch.is_some();
-    let trace_indirect = indirect_dispatch.is_some();
     let mut feature = RenderFeatures {
         // —— ① 帧首
         timer: timing.timer.enabled.then_some(&*timing.timer),
@@ -510,7 +523,7 @@ pub(crate) fn draw_frame(
         frustum_cull: frustum_cull_draw,
         hiz: HizFrameDraw {
             occlusion: occl_dispatch,
-            pyramid: &occlusion.hiz,
+            pyramid: visibility.hiz(),
         },
         lod: lod_dispatch,
         indirect: indirect_dispatch,
@@ -607,82 +620,10 @@ pub(crate) fn draw_frame(
     }
     frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
     frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
-    if !frustum_cull.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::FrustumCull,
-            TraceState::Disabled,
-            "CullSettings.enabled=false（host 填全可见）",
-        );
-    } else if trace_cull {
-        frame_trace.mark(SegmentId::FrustumCull, TraceState::Recorded);
-    } else if pass_frame.bound == 0 {
-        frame_trace.mark_reason(
-            SegmentId::FrustumCull,
-            TraceState::AutoSkipped,
-            "空场（0 个对象）",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::FrustumCull,
-            TraceState::Unknown,
-            "宿主未生成本帧剔除 dispatch",
-        );
-    }
-    if !occlusion.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::Disabled,
-            "OcclusionSettings.enabled=false",
-        );
-    } else if trace_occlusion {
-        frame_trace.mark(SegmentId::HiZOcclusion, TraceState::Recorded);
-    } else if !frustum_cull.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::AutoSkipped,
-            "视锥剔除关（CullOff）",
-        );
-    } else if pass_frame.bound == 0 {
-        frame_trace.mark_reason(SegmentId::HiZOcclusion, TraceState::AutoSkipped, "空场");
-    } else if camera_jumped {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::AutoSkipped,
-            "相机跳变 / 历史不足",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::HiZOcclusion,
-            TraceState::AutoSkipped,
-            "Hi-Z 金字塔预热",
-        );
-    }
-    if !lod.settings.enabled {
-        frame_trace.mark_reason(
-            SegmentId::Lod,
-            TraceState::Disabled,
-            "LodSettings.enabled=false（host 填最细档）",
-        );
-    } else if trace_lod {
-        frame_trace.mark(SegmentId::Lod, TraceState::Recorded);
-    } else {
-        frame_trace.mark_reason(SegmentId::Lod, TraceState::AutoSkipped, "空场（0 个对象）");
-    }
-    if trace_indirect {
-        frame_trace.mark(SegmentId::Indirect, TraceState::Recorded);
-    } else if indirect_count == 0 {
-        frame_trace.mark_reason(
-            SegmentId::Indirect,
-            TraceState::AutoSkipped,
-            "空场（0 个对象）",
-        );
-    } else {
-        frame_trace.mark_reason(
-            SegmentId::Indirect,
-            TraceState::Unknown,
-            "宿主未生成本帧命令",
-        );
-    }
+    frame_trace.apply(SegmentId::FrustumCull, frustum_cull_outcome);
+    frame_trace.apply(SegmentId::HiZOcclusion, occlusion_outcome);
+    frame_trace.apply(SegmentId::Lod, lod_outcome);
+    frame_trace.apply(SegmentId::Indirect, indirect_outcome);
     frame_trace.apply(SegmentId::ShadowCommands, shadow_outcome);
     frame_trace.apply(SegmentId::ClusterBuild, cluster_outcome);
     frame_trace.apply(SegmentId::TransparentCollect, transparent_outcome);
@@ -743,7 +684,7 @@ pub(crate) fn draw_frame(
         frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
     }
 
-    occlusion.hiz.note_reduced();
+    visibility.on_submitted();
     gpu.frames.advance();
     match present_failure {
         Some(e) => Err(fatal("present 失败，渲染链无法继续", e)),

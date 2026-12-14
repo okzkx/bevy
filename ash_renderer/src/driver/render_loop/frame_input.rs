@@ -13,7 +13,7 @@ use crate::{
     driver::{diagnostics::FrameLogs, resize::ResizeGate, view::SceneInput},
     render::{
         BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GpuTimer,
-        PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
+        PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader, VisibilityGpu,
     },
     scene::GapSnapshot,
 };
@@ -55,6 +55,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
     pub(in crate::driver::render_loop) frame_trace: ResMut<'w, FrameTrace>,
     pub(in crate::driver::render_loop) scene: SceneInput<'w, 's>,
+    /// 可见性链自治 GPU 包（视锥/遮挡/LOD/indirect 管线 + Hi-Z 金字塔）。
+    pub(in crate::driver::render_loop) visibility: ResMut<'w, VisibilityGpu>,
     pub(in crate::driver::render_loop) frustum_cull: FrustumCullInput<'w>,
     pub(in crate::driver::render_loop) indirect: IndirectInput<'w>,
     pub(in crate::driver::render_loop) occlusion: OcclusionInput<'w>,

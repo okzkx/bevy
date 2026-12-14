@@ -70,6 +70,7 @@ const HIZ_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
 /// reverse-Z tile 归约取 MIN。**方向钉死**：本仓深度 reverse-Z（近=1、远=0），值越小
 /// = 越远；tile 的保守遮挡上界 = tile 内最远的已缓冲表面 = 值最小者。正向 Z 的同类
 /// 归约取 MAX，方向相反。
+#[cfg(test)]
 #[must_use]
 pub fn reduce_tile_reverse_z(a: f32, b: f32, c: f32, d: f32) -> f32 {
     a.min(b).min(c).min(d)

@@ -37,12 +37,15 @@ pub use self::core::port_error::PortError;
 pub use self::core::target::color::HDR_FORMAT;
 pub use self::ray_tracing::{BlasRegistry, RayScene, RaySceneStats, RayTracingSettings, TlasFrame};
 pub use passes::visibility::cull::{
-    aabb_visible, frustum_planes, CullDiagnostics, CullDraw, CullPass, CullSettings,
+    aabb_visible, frustum_planes, CullDiagnostics, CullDraw, CullSettings,
 };
-pub use passes::visibility::hiz::{
-    occluded_reverse_z, occlusion_mip_level, reduce_tile_reverse_z, HizCensus, HizPyramid,
-};
+pub use passes::visibility::hiz::HizCensus;
 pub use passes::visibility::hiz_frame::HizFrameDraw;
+pub use passes::visibility::{
+    apply_lod_params, decode_lod_gap_bits, probe_occlusion_entries, read_cull_and_occlusion_marks,
+    read_hiz_census, read_lod_census, CullMarksSnapshot, LodCensusInput, LodCensusRow,
+    LodCensusSnapshot, OcclusionProbeInput, OcclusionProbeOutput, VisibilityGpu, VisibilityStage,
+};
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 // 诊断回读助手：BRP 读数方法族（remote/）与 render 内部共用，crate 级重出口。
 pub(crate) use self::core::device::one_shot_readback::{
@@ -59,13 +62,10 @@ pub use core::device::transfer::{
 };
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_sync_settings::FrameSyncSettings;
-pub use passes::visibility::indirect::{IndirectDraw, IndirectPass, IndirectStats};
-pub use passes::visibility::lod::{
-    lod_hysteresis_level, lod_raw_level, LodDiagnostics, LodDraw, LodPass, LodSettings,
-};
+pub use passes::visibility::indirect::{IndirectDraw, IndirectStats};
+pub use passes::visibility::lod::{lod_raw_level, LodDiagnostics, LodDraw, LodSettings};
 pub use passes::visibility::occlusion::{
-    aabb_screen_rect, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionPass,
-    OcclusionSettings,
+    aabb_screen_rect, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionSettings,
 };
 pub use resident::assets::gpu_image::{GpuImage, ImageCache};
 pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};

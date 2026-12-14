@@ -6,7 +6,7 @@ use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, HizPyramid, ReflectionGpu, SsaoGpu, MAX_FRAMES_IN_FLIGHT},
+    render::{Context, ReflectionGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT},
 };
 
 use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
@@ -68,7 +68,7 @@ impl ResizeGate {
 /// 其余失败致命退出。
 pub(super) fn rebuild_size_dependent(
     gpu: &mut FrameGpuInput,
-    hiz: &mut HizPyramid,
+    visibility: &mut VisibilityGpu,
     post: &mut PostInput,
     cluster: &mut ClusterInput,
     ray_tracing: &mut RayTracingInput<'_>,
@@ -90,7 +90,8 @@ pub(super) fn rebuild_size_dependent(
         .rebuild_depth(ctx, extent)
         .or_fatal("深度附件重建失败，渲染链无法继续")?;
     // Hi-Z 金字塔随深度附件同批重建（warmup 重置，遮挡测试让路到金字塔重新就绪）
-    hiz.rebuild(ctx, extent, &per_slot(|s| gpu.frames.depth_image(s)))
+    visibility
+        .resize(ctx, extent, &per_slot(|s| gpu.frames.depth_image(s)))
         .or_fatal("Hi-Z 金字塔重建失败，渲染链无法继续")?;
     post.gpu
         .resize(ctx, extent)

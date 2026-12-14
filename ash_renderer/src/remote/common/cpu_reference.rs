@@ -1,5 +1,5 @@
-//! 读数对照方法的 CPU 参照公共件：主相机矩阵与投屏矩形钳制。相机缺席或不唯一
-//! 回 COMPONENT_ERROR，不 panic。
+//! 读数对照方法的 CPU 参照公共件：主相机矩阵。相机缺席或不唯一回 COMPONENT_ERROR，
+//! 不 panic。
 
 use bevy::{
     camera::{Camera, Projection},
@@ -18,18 +18,4 @@ pub(crate) fn brp_view_proj(world: &mut World, consequence: &str) -> Result<Mat4
     let mut cameras = world.query_filtered::<(&Projection, &GlobalTransform), With<Camera>>();
     let (projection, global) = cameras.single(world).map_err(|_| no_camera(consequence))?;
     Ok(projection.get_clip_from_view() * global.affine().inverse())
-}
-
-/// 投屏矩形钳进 `[0, screen]`，与 lod_select.wgsl / occlusion.wgsl 同式（离屏
-/// 部分不渲染，完全离屏 → 零尺寸）。
-///
-/// 坑：[`crate::render::aabb_screen_rect`] 返回未钳制矩形（其他调用方依赖该
-/// 语义），CPU 参照拿它算尺寸/选 mip 前必须先过本函数，否则离屏/半离屏物体
-/// 尺寸偏大，与 GPU 判档/选层对不上。
-pub(crate) fn clamp_rect_to_screen(px_min: Vec2, px_max: Vec2, screen: [f32; 2]) -> (Vec2, Vec2) {
-    let screen = Vec2::from_array(screen);
-    (
-        px_min.clamp(Vec2::ZERO, screen),
-        px_max.clamp(Vec2::ZERO, screen),
-    )
 }
