@@ -61,6 +61,12 @@ pub struct GiSetParams {
     #[serde(default)]
     scgi: Option<bool>,
     #[serde(default)]
+    gi_intensity: Option<f32>,
+    #[serde(default)]
+    specular_occlusion: Option<bool>,
+    #[serde(default)]
+    specular_occlusion_strength: Option<f32>,
+    #[serde(default)]
     temporal_filter: Option<bool>,
     #[serde(default)]
     temporal_smoothing: Option<f32>,
@@ -117,6 +123,9 @@ pub(super) fn settings_json(s: &GiSettings) -> Value {
         "denoise_passes": s.denoise_passes,
         "upsample_bilinear": s.upsample_bilinear,
         "scgi": s.scgi,
+        "gi_intensity": s.gi_intensity,
+        "specular_occlusion": s.specular_occlusion,
+        "specular_occlusion_strength": s.specular_occlusion_strength,
         "quality": s.quality.name(),
         "patch_seeding": s.patch_seeding,
         "bounce_alloc": s.bounce_alloc,
@@ -219,6 +228,18 @@ fn validate_params(p: &GiSetParams) -> Result<(), PortError> {
         .is_some_and(|v| !r.denoise_passes.contains(&v))
     {
         return Err(invalid_params("denoise_passes 越界（0..=4）"));
+    }
+    if p.gi_intensity
+        .is_some_and(|v| !r.gi_intensity.contains(&v))
+    {
+        return Err(invalid_params("gi_intensity 越界（0.0..=4.0）"));
+    }
+    if p.specular_occlusion_strength
+        .is_some_and(|v| !r.specular_occlusion_strength.contains(&v))
+    {
+        return Err(invalid_params(
+            "specular_occlusion_strength 越界（0.0..=1.0）",
+        ));
     }
     if p.voxel_wire_shrink
         .is_some_and(|v| !r.voxel_wire_shrink.contains(&v))
@@ -349,6 +370,15 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
     }
     if let Some(v) = p.scgi {
         settings.scgi = v;
+    }
+    if let Some(v) = p.gi_intensity {
+        settings.gi_intensity = v;
+    }
+    if let Some(v) = p.specular_occlusion {
+        settings.specular_occlusion = v;
+    }
+    if let Some(v) = p.specular_occlusion_strength {
+        settings.specular_occlusion_strength = v;
     }
     if let Some(v) = p.patch_seeding {
         settings.patch_seeding = v;

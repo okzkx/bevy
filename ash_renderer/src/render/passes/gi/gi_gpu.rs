@@ -12,7 +12,28 @@ use crate::render::core::device::context::Context;
 use super::config::volume::auto_config_for_diagonal;
 use super::config::{GiSettings, SurfaceCacheConfig};
 use super::passes::scheduler::{prepare_gi_frame, GiPrepareContext, GiPreparedFrame};
-use super::resources::{GiPipelines, GiSetLayout, ScgiTargets, SurfaceCacheTable};
+use super::resources::{
+    GiPipelines, GiSetLayout, ScgiTargets, SurfaceCacheTable, COUNTER_EST_BOUNCE_HITS,
+    COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_STAT_ACTIVE,
+    COUNTER_STAT_CONVERGED, GI_EMISSIVE_CAPACITY, RING_ACTIVE,
+};
+
+/// 供 egui 面板只读展示的 GI 异步统计快照（与 BRP `gi_stats` 同源，零额外 GPU 回读）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiUiSnapshot {
+    pub active_patches: u32,
+    pub capacity: u32,
+    pub active_checked: u32,
+    pub converged_patches: u32,
+    pub est_patches: u32,
+    pub est_rays: u32,
+    pub bounce_hits: u32,
+    pub bounce_misses: u32,
+    pub emissive_triangles: u32,
+    pub emissive_capacity: u32,
+    pub emissive_overflow: bool,
+    pub gate_frozen: bool,
+}
 
 /// GI 初始化阶段 A 产物：建好 layout、常驻表与双缓冲 SCGI 目标，交出 3 个 set 布局。
 pub struct GiStage {
@@ -157,6 +178,29 @@ impl GiGpu {
         let new_table = SurfaceCacheTable::new(ctx, config, self.set_layout.raw())?;
         self.tables = new_table;
         Ok(())
+    }
+
+    /// 读取当前异步收割的池水位/收敛率/多跳命中/自发光/门控快照（供 egui 面板与 BRP 同源展示）。
+    #[must_use]
+    pub fn ui_snapshot(&self) -> GiUiSnapshot {
+        let ring = self.tables.cached_ring();
+        let counters = self.tables.cached_counters();
+        let emissive_meta = self.tables.cached_emissive_meta();
+        let emissive_raw = emissive_meta[0];
+        GiUiSnapshot {
+            active_patches: ring[RING_ACTIVE],
+            capacity: self.tables.config().capacity,
+            active_checked: counters[COUNTER_STAT_ACTIVE],
+            converged_patches: counters[COUNTER_STAT_CONVERGED],
+            est_patches: counters[COUNTER_EST_PATCHES],
+            est_rays: counters[COUNTER_EST_RAYS],
+            bounce_hits: counters[COUNTER_EST_BOUNCE_HITS],
+            bounce_misses: counters[COUNTER_EST_BOUNCE_MISSES],
+            emissive_triangles: emissive_raw.min(GI_EMISSIVE_CAPACITY),
+            emissive_capacity: GI_EMISSIVE_CAPACITY,
+            emissive_overflow: emissive_raw > GI_EMISSIVE_CAPACITY,
+            gate_frozen: self.tables.gate().frozen,
+        }
     }
 
     pub(super) fn tables(&self) -> &SurfaceCacheTable {

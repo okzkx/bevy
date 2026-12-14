@@ -289,6 +289,17 @@ pub(crate) fn draw_frame(
     let gi_draw = gi_prepared.prepared.draw;
     let scgi_set = gi_prepared.scgi_set;
     let scgi_this_frame = gi_prepared.scgi_consumer;
+    let so_strength = if gi.settings.specular_occlusion {
+        gi.settings.specular_occlusion_strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let scgi_pack = [
+        u32::from(scgi_this_frame),
+        gi.settings.gi_intensity.clamp(0.0, 4.0).to_bits(),
+        so_strength.to_bits(),
+        0,
+    ];
     gpu.frame_uniform_table.write_frame_ubo(
         slot,
         &view,
@@ -296,7 +307,7 @@ pub(crate) fn draw_frame(
         render_mode,
         &scene.sky,
         &scene.ibl_settings,
-        scgi_this_frame,
+        scgi_pack,
     )?;
     watch.rings_prepare_gi_done();
 

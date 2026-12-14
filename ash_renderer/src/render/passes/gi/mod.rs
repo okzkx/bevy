@@ -19,6 +19,6 @@ pub mod port;
 pub mod resources;
 
 pub use self::config::{GiQuality, GiSettings, GI_PARAM_RANGES};
-pub use self::gi_gpu::{GiGpu, GiStage};
+pub use self::gi_gpu::{GiGpu, GiStage, GiUiSnapshot};
 pub use self::passes::{GiEmissiveIncrement, GiFrameDraw, GiFrameState, GiPrepareContext};
 pub use self::port as gi_port;

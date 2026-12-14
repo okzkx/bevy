@@ -65,7 +65,6 @@ const HIT_RADIANCE_MAX: f32 = 60000.0;
 const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
-const BOUNCE_MAX_ALLOC_CASCADE: u32 = 2u;
 // 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
 // 稳态收敛槽按 1/stride 跨帧均匀轮转。
 const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
@@ -92,7 +91,13 @@ fn environment_radiance(dir: vec3f) -> vec3f {
 
 // 多跳自查询：细级联命中直接读上一帧辐照度；未建槽时在近/中级联提交有界 bounce 分配请求，
 // 并向上回退查更粗级联已有估计，保证室内/街区多跳命中率与能量连续性。
-fn cache_evaluate(p: vec3f, n: vec3f, write_second: bool, can_allocate: bool) -> vec3f {
+fn cache_evaluate(
+    p: vec3f,
+    n: vec3f,
+    write_second: bool,
+    can_allocate: bool,
+    next_rank: u32,
+) -> vec3f {
     let res = u32(gi.volume.y);
     let cascades = u32(gi.volume.z);
     let c0 = resolve_cascade(gi.target_pos.xyz, p, gi.volume.x, res, cascades);
@@ -103,13 +108,13 @@ fn cache_evaluate(p: vec3f, n: vec3f, write_second: bool, can_allocate: bool) ->
     let cell = key0.cell;
     var patch_index = cell_patch[cell];
     if (patch_index == INVALID_PATCH) {
-        if (can_allocate && c0 <= BOUNCE_MAX_ALLOC_CASCADE) {
+        if (can_allocate) {
             let cap = min(GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_FRAME_CAP);
             if (atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]) < cap) {
                 let request_slot = atomicAdd(&counters[GI_COUNTER_BOUNCE_REQUESTS], 1u);
                 if (request_slot < cap) {
                     var request: BounceRequest;
-                    request.cell = vec4u(cell, 0u, 0u, 0u);
+                    request.cell = vec4u(cell, next_rank, 0u, 0u);
                     request.position = vec4f(p, 1.0);
                     request.normal = vec4f(n, 0.0);
                     bounce_requests[request_slot] = request;
@@ -131,7 +136,7 @@ fn cache_evaluate(p: vec3f, n: vec3f, write_second: bool, can_allocate: bool) ->
     }
     atomicAdd(&wg_bounce_hits, 1u);
     let hb = gi.frame.x & 0xFFFFu;
-    if ((patch_statistics[patch_index].state & 0xFFu) == 1u
+    if ((patch_statistics[patch_index].state & 0xFFu) >= 1u
         && patch_statistics[patch_index].heartbeat != hb) {
         patch_statistics[patch_index].heartbeat = hb;
     }
@@ -156,6 +161,7 @@ fn hit_radiance(
     emissive_count: u32,
     write_second: bool,
     can_allocate: bool,
+    next_rank: u32,
 ) -> vec3f {
     let geo = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
     let world_pos = (hit.object_to_world * vec4f(geo.position, 1.0)).xyz;
@@ -204,7 +210,7 @@ fn hit_radiance(
     }
 
     if (gi.estimation.z != 0u) {
-        let cached = cache_evaluate(world_pos, face_normal, write_second, can_allocate);
+        let cached = cache_evaluate(world_pos, face_normal, write_second, can_allocate, next_rank);
         radiance = radiance + diffuse_albedo * (1.0 / GI_PI) * cached;
     }
 
@@ -453,7 +459,8 @@ fn estimate_patch(gid_x: u32) {
     let origin = position + normal * (gi.volume.x * RAY_ORIGIN_OFFSET_RELATIVE
         + RAY_ORIGIN_OFFSET_ABSOLUTE);
     let light_dir = safe_light_dir(frame.dir_to_light.xyz);
-    let can_allocate = gi.frame.z != 0u && gi.ring.w != 0u && rank == 0u;
+    let can_allocate = gi.frame.z != 0u && gi.ring.w != 0u && rank <= 1u;
+    let next_rank = min(rank + 1u, 2u);
     let emissive_count = min(dispatch_args[12], GI_EMISSIVE_CAPACITY);
 
     var accumulator = gi_rgbl1_zero();
@@ -473,6 +480,7 @@ fn estimate_patch(gid_x: u32) {
                 emissive_count,
                 write_second,
                 can_allocate,
+                next_rank,
             );
             gi_project_cosine_hemi(&accumulator, radiance, dir);
             local_hits = local_hits + 1u;

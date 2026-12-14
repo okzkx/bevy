@@ -12,8 +12,8 @@
 //! 控件就地写 [`IblSettings`] 与 [`GiSettings`]；BRP `ibl_set` / `gi_set` 写同一份资源。
 
 use crate::render::{
-    FrameTrace, GiQuality, GiSettings, IblSettings, SegmentId, TraceState, GI_PARAM_RANGES,
-    IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    FrameTrace, GiQuality, GiSettings, GiUiSnapshot, IblSettings, PerfLedger, SegmentId,
+    TraceState, GI_PARAM_RANGES, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
 };
 
 /// 视图号 → 名称（与 `gi_cell.wgsl` 的 `view_color` 编号一致）。
@@ -56,25 +56,37 @@ pub(in crate::overlay) struct GiPage<'a> {
     pub(in crate::overlay) ibl: &'a mut IblSettings,
     pub(in crate::overlay) gi: &'a mut GiSettings,
     pub(in crate::overlay) trace: &'a FrameTrace,
+    pub(in crate::overlay) perf: &'a PerfLedger,
+    pub(in crate::overlay) gi_snapshot: Option<GiUiSnapshot>,
 }
 
 impl GiPage<'_> {
     pub(in crate::overlay) fn show(self, ui: &mut egui::Ui) {
-        let Self { ibl, gi, trace } = self;
+        let Self {
+            ibl,
+            gi,
+            trace,
+            perf,
+            gi_snapshot,
+        } = self;
 
         // —— 1. 顶部：本帧状态条 + 全局光照方案三选一
         Self::show_status_and_scheme(ui, ibl, gi, trace);
         ui.add_space(6.0);
 
-        // —— 2. 环境光照底座（IBL）卡片
+        // —— 2. 运行期 5 段耗时与活跃池诊断条（与 BRP gi_stats 同源）
+        Self::show_runtime_telemetry(ui, gi, perf, gi_snapshot);
+        ui.add_space(6.0);
+
+        // —— 3. 环境光照底座（IBL）卡片
         Self::show_ibl_card(ui, ibl, gi);
         ui.add_space(6.0);
 
-        // —— 3. 表面缓存 GI（SCGI）卡片：核心估计参数 + 空间/时域滤波
+        // —— 4. 表面缓存 GI（SCGI）卡片：合成融合 + 核心估计参数 + 空间/时域滤波
         Self::show_scgi_card(ui, ibl, gi);
         ui.add_space(6.0);
 
-        // —— 4. 调试可视化与底层维护折叠区（默认收起，避免日常调参被 16 项调试视图淹没）
+        // —— 5. 调试可视化与底层维护折叠区（默认收起，避免日常调参被 16 项调试视图淹没）
         Self::show_debug_and_maintenance(ui, gi);
     }
 
@@ -171,6 +183,75 @@ impl GiPage<'_> {
         });
     }
 
+    fn show_runtime_telemetry(
+        ui: &mut egui::Ui,
+        gi: &GiSettings,
+        perf: &PerfLedger,
+        snapshot: Option<GiUiSnapshot>,
+    ) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong("实时诊断读数（与 BRP gi_stats 同源）");
+            if let Some(sample) = perf.latest() {
+                ui.monospace(format!(
+                    "GI GPU {:.3} ms  [prep {:.3} · est {:.3} · flt {:.3} · scr {:.3} · tlas {:.3}]",
+                    sample.gpu_gi_ms,
+                    sample.gpu_gi_world_prep_ms,
+                    sample.gpu_gi_estimate_ms,
+                    sample.gpu_gi_world_filter_ms,
+                    sample.gpu_gi_screen_ms,
+                    sample.gpu_gi_tlas_ms,
+                ));
+            } else {
+                ui.small("等待首帧 GPU 计时样本…");
+            }
+            if let Some(s) = snapshot {
+                let conv_pct = if s.active_checked > 0 {
+                    s.converged_patches as f32 / s.active_checked as f32 * 100.0
+                } else {
+                    0.0
+                };
+                let bounce_total = s.bounce_hits + s.bounce_misses;
+                let bounce_pct = if bounce_total > 0 {
+                    s.bounce_hits as f32 / bounce_total as f32 * 100.0
+                } else {
+                    0.0
+                };
+                let gate_label = if !gi.enabled {
+                    "关"
+                } else if s.gate_frozen {
+                    "静态冻结"
+                } else {
+                    "活跃轮转"
+                };
+                ui.monospace(format!(
+                    "状态 {gate_label} · 活跃槽 {}/{} · 收敛 {:.1}% · 轮转 1/{} · 本帧估 {} 槽 / {} 射线",
+                    s.active_patches,
+                    s.capacity,
+                    conv_pct,
+                    gi.rotation_stride.max(1),
+                    s.est_patches,
+                    s.est_rays,
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(format!(
+                        "多跳命中 {:.1}% ({}/{}) · 自发光三角 {}/{}",
+                        bounce_pct,
+                        s.bounce_hits,
+                        bounce_total,
+                        s.emissive_triangles,
+                        s.emissive_capacity,
+                    ));
+                    if s.emissive_overflow {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(235, 115, 95),
+                            "⚠ 自发光表已满截断",
+                        );
+                    }
+                });
+            }
+        });
+    }
+
     fn show_ibl_card(ui: &mut egui::Ui, ibl: &mut IblSettings, gi: &GiSettings) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -238,6 +319,30 @@ impl GiPage<'_> {
                     {
                         gi.sync_quality_tag();
                     }
+                    ui.checkbox(&mut gi.auto_volume, "户外自动扩展 Volume 覆盖");
+                });
+                ui.separator();
+
+                let r = &GI_PARAM_RANGES;
+                ui.strong("合成端真实感融合");
+                ui.add(
+                    egui::Slider::new(&mut gi.gi_intensity, r.gi_intensity.clone())
+                        .text("SCGI 间接漫反射强度（1.0 = E=πL 能量守恒）")
+                        .fixed_decimals(2),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut gi.specular_occlusion, "间接高光遮蔽（消背阴泛灰塑料感）")
+                        .on_hover_text("由 SCGI 与 IBL 辐照度比值推导低频环境遮蔽，并结合粗糙度与视角衰减 ibl.specular。");
+                });
+                ui.add_enabled_ui(gi.specular_occlusion, |ui| {
+                    ui.add(
+                        egui::Slider::new(
+                            &mut gi.specular_occlusion_strength,
+                            r.specular_occlusion_strength.clone(),
+                        )
+                        .text("间接高光遮蔽强度（0 = 关 / 1 = 全量）")
+                        .fixed_decimals(2),
+                    );
                 });
                 ui.separator();
 
@@ -267,7 +372,6 @@ impl GiPage<'_> {
                 );
                 ui.separator();
 
-                let r = &GI_PARAM_RANGES;
                 let mut preset_field_changed = false;
                 ui.strong("光线预算与采样");
                 ui.horizontal_wrapped(|ui| {
@@ -315,6 +419,16 @@ impl GiPage<'_> {
                         .text("光源侧重要采样清单条数")
                         .fixed_decimals(0),
                 );
+                if ui
+                    .add(
+                        egui::Slider::new(&mut gi.rotation_stride, r.rotation_stride.clone())
+                            .text("稳态主动轮转分母 1/N（1 = 全估 / 3 = 中档）")
+                            .fixed_decimals(0),
+                    )
+                    .changed()
+                {
+                    preset_field_changed = true;
+                }
                 if ui
                     .add(
                         egui::Slider::new(&mut gi.short_hysteresis, r.short_hysteresis.clone())

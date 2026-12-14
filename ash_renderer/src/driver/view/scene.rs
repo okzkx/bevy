@@ -156,7 +156,7 @@ impl FrameUniformTable {
         render_mode: RenderMode,
         sky: &SkySettings,
         ibl: &IblSettings,
-        scgi: bool,
+        scgi: [u32; 4],
     ) -> Result<(), BevyError> {
         self.ubo(slot)
             .write(
@@ -215,8 +215,8 @@ impl FrameUniformTable {
                         sky.uniform_radiance[2],
                         if sky.uniform_enabled { 1.0 } else { 0.0 },
                     ],
-                    // SCGI 注入开关（与 gi.enabled 正交：生产者开、消费者另开）
-                    scgi: [u32::from(scgi), 0, 0, 0],
+                    // SCGI 合成参数：x = 开关，y = gi_intensity bits，z = 有效高光遮蔽强度 bits，w = 保留
+                    scgi,
                 }),
             )
             .or_fatal("帧 UBO 写失败，渲染链无法继续")

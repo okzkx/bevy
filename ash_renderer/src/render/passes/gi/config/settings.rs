@@ -28,6 +28,8 @@ pub struct GiParamRanges {
     pub rotation_stride: RangeInclusive<u32>,
     pub lookup_samples: RangeInclusive<u32>,
     pub denoise_passes: RangeInclusive<u32>,
+    pub gi_intensity: RangeInclusive<f32>,
+    pub specular_occlusion_strength: RangeInclusive<f32>,
     pub voxel_wire_shrink: RangeInclusive<f32>,
 }
 
@@ -51,6 +53,8 @@ pub const GI_PARAM_RANGES: GiParamRanges = GiParamRanges {
     rotation_stride: 1..=8,
     lookup_samples: 1..=16,
     denoise_passes: 0..=4,
+    gi_intensity: 0.0..=4.0,
+    specular_occlusion_strength: 0.0..=1.0,
     voxel_wire_shrink: 0.0..=0.5,
 };
 
@@ -103,6 +107,12 @@ pub struct GiSettings {
     pub upsample_bilinear: bool,
     /// SCGI 注入开关：合成 pass 是否用 `scgi_irradiance` 替换 Volume 内不透明像素的 IBL 漫反射。
     pub scgi: bool,
+    /// SCGI 漫反射间接光强度倍数（默认 1.0 保持 E=πL 能量守恒；可艺术微调 0..=4）。
+    pub gi_intensity: f32,
+    /// 合成端间接高光遮蔽开关：开启时按 SCGI/IBL 可见度与粗糙度联合调制 `ibl.specular` 消阴影泛灰。
+    pub specular_occlusion: bool,
+    /// 间接高光遮蔽强度（0.0 = 关闭效果 / 1.0 = 全量物理遮蔽，供 A/B 对照）。
+    pub specular_occlusion_strength: f32,
     /// 画质档位（Low/Medium/High/Ultra/Custom）。
     pub quality: GiQuality,
     /// 新 patch 是否用上一帧 1/4 屏幕辐照度做种子（关 = 只吃 IBL 基线）。
@@ -147,10 +157,13 @@ impl Default for GiSettings {
             temporal_filter: false,
             temporal_smoothing: 0.25,
             rotation_stride: 3,
-            lookup_samples: 3,
+            lookup_samples: 4,
             denoise_passes: 2,
             upsample_bilinear: false,
             scgi: true,
+            gi_intensity: 1.0,
+            specular_occlusion: true,
+            specular_occlusion_strength: 1.0,
             quality: GiQuality::Medium,
             patch_seeding: true,
             bounce_alloc: true,

@@ -283,6 +283,8 @@ pub struct GpuTimer {
     recorded: [AtomicBool; crate::render::MAX_FRAMES_IN_FLIGHT],
     /// false = 队列族不支持 timestamp，GPU 计时整体停用。
     pub enabled: bool,
+    /// 最近一次完整取回的 GI 五段计时缓存：高负载下偶发 NOT_READY 时不向控制面回吐 0.0。
+    last_gi_breakdown: Option<GiGpuTimings>,
 }
 
 impl GpuTimer {
@@ -344,6 +346,7 @@ impl GpuTimer {
             timestamp_mask,
             recorded: std::array::from_fn(|_| AtomicBool::new(false)),
             enabled,
+            last_gi_breakdown: None,
         })
     }
 
@@ -444,24 +447,27 @@ impl GpuTimer {
         ]))
     }
 
-    /// 取本槽 GI 总计与五段子计时（毫秒）。停用、该槽没录过或结果未就绪返回 None。
+    /// 取本槽 GI 总计与五段子计时（毫秒）。停用或从未录制过返回 None；高负载下若本槽偶发
+    /// NOT_READY，回退至最近一次完整取回的缓存值避免读数瞬掉为 0。
     ///
     /// # Errors
     /// 取结果失败（如设备丢失）。
     pub fn fetch_gi_breakdown(&mut self, slot: usize) -> Result<Option<GiGpuTimings>> {
         let Some(raw) = self.fetch_raw(slot)? else {
-            return Ok(None);
+            return Ok(self.last_gi_breakdown);
         };
         use TimestampPoint::*;
         let seg = |a: TimestampPoint, b: TimestampPoint| self.span_ms(&raw, a, b);
-        Ok(Some(GiGpuTimings {
+        let timings = GiGpuTimings {
             total_ms: seg(GBuffer, SurfaceCache),
             world_prep_ms: seg(GBuffer, GiWorldPrep),
             estimate_ms: seg(GiWorldPrep, GiEstimate),
             world_filter_ms: seg(GiEstimate, GiWorldFilter),
             screen_ms: seg(GiWorldFilter, SurfaceCache),
             tlas_ms: seg(IblCapture, RayTracingTlas),
-        }))
+        };
+        self.last_gi_breakdown = Some(timings);
+        Ok(Some(timings))
     }
 
     /// 取本槽的表面缓存总计毫秒（GBuffer→SurfaceCache）。停用、该槽没录过或结果未就绪

@@ -153,7 +153,7 @@ pub use passes::ray_tracing::{
 };
 pub use passes::gi::{
     gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality, GiSettings,
-    GiStage, GI_PARAM_RANGES,
+    GiStage, GiUiSnapshot, GI_PARAM_RANGES,
 };
 
 // ---- passes::post / overlay ----

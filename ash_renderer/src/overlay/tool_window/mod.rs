@@ -35,7 +35,7 @@ use bevy::{ecs::system::SystemParam, light::DirectionalLight, prelude::*};
 use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace,
+    Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
     GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool,
     MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger, PostGpu,
     RayTracingSettings, ReflectionSettings, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
@@ -446,6 +446,7 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     ray_tracing_settings: Option<ResMut<'w, RayTracingSettings>>,
     /// 表面缓存：开关/视图/形态/播种/整理（draw_frame 读，BRP gi_set 同源）
     gi_settings: ResMut<'w, GiSettings>,
+    gi_gpu: Option<Res<'w, GiGpu>>,
     /// 环境光遮蔽：独立页，与 BRP ssao_set 同源
     ssao_settings: ResMut<'w, SsaoSettings>,
     /// 屏幕空间反射：独立页，与 BRP ssr_set 同源
@@ -701,6 +702,8 @@ impl ToolWindowParams<'_, '_> {
                     ibl: &mut self.ibl_settings,
                     gi: &mut self.gi_settings,
                     trace: &self.frame_trace,
+                    perf: &self.perf,
+                    gi_snapshot: self.gi_gpu.as_deref().map(GiGpu::ui_snapshot),
                 }
                 .show(body);
                 page

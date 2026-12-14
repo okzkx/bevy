@@ -98,16 +98,20 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             let n_dot = dot(normal, nb_norm);
             let delta = nb_gpos.xyz - position;
             let plane = max(abs(dot(delta, normal)), abs(dot(delta, nb_norm)));
+            let dist = length(delta);
+            var score = 0.0;
             if (n_dot > 0.25 && plane < fallback_plane_limit) {
-                let score = (n_dot * cov) / (1.0 + plane * 4.0);
-                if (score > best_score) {
-                    best_score = score;
-                    best_l0 = sample_l0.xyz;
-                    best_l1x = l1_decode_rgb(textureLoad(scgi_l1x_in, low, 0).xyz, sample_l0.xyz);
-                    best_l1y = l1_decode_rgb(textureLoad(scgi_l1y_in, low, 0).xyz, sample_l0.xyz);
-                    best_l1z = l1_decode_rgb(textureLoad(scgi_l1z_in, low, 0).xyz, sample_l0.xyz);
-                    best_cov = cov;
-                }
+                score = (1.0 + n_dot) * cov / (1.0 + plane * 4.0);
+            } else if (dist < max(cam_dist * 0.35, 1.5)) {
+                score = (0.05 + max(n_dot, 0.0) * 0.25) * cov / (1.0 + dist * 2.0);
+            }
+            if (score > best_score) {
+                best_score = score;
+                best_l0 = sample_l0.xyz;
+                best_l1x = l1_decode_rgb(textureLoad(scgi_l1x_in, low, 0).xyz, sample_l0.xyz);
+                best_l1y = l1_decode_rgb(textureLoad(scgi_l1y_in, low, 0).xyz, sample_l0.xyz);
+                best_l1z = l1_decode_rgb(textureLoad(scgi_l1z_in, low, 0).xyz, sample_l0.xyz);
+                best_cov = cov;
             }
         }
 

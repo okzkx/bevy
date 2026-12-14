@@ -53,7 +53,7 @@ impl GiQuality {
             warmup: 2,
             budget: 262_144,
             short_hysteresis: 0.85,
-            lookup_samples: 3,
+            lookup_samples: 4,
             denoise_passes: 2,
             spatial_radius: 1.25,
             defrag_waves: 2,
