@@ -26,6 +26,8 @@ pub(crate) enum Handoff {
     VertexComputeRead,
     /// 后续 compute 读写。
     ComputeReadWrite,
+    /// 后续 compute 读写或 indirect dispatch 读参数缓冲。
+    ComputeIndirectReadWrite,
     /// 后续 compute 读。
     ComputeRead,
     /// 后续 compute 读或透明 FS 读。
@@ -56,6 +58,10 @@ impl Handoff {
             ),
             Self::VertexComputeRead => (S::VERTEX_SHADER | S::COMPUTE_SHADER, A::SHADER_READ),
             Self::ComputeReadWrite => (S::COMPUTE_SHADER, A::SHADER_READ | A::SHADER_WRITE),
+            Self::ComputeIndirectReadWrite => (
+                S::COMPUTE_SHADER | S::DRAW_INDIRECT,
+                A::SHADER_READ | A::SHADER_WRITE | A::INDIRECT_COMMAND_READ,
+            ),
             Self::ComputeRead => (S::COMPUTE_SHADER, A::SHADER_READ),
             Self::ComputeFragmentRead => (S::COMPUTE_SHADER | S::FRAGMENT_SHADER, A::SHADER_READ),
             Self::IndirectCommandRead => (S::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ),
@@ -137,5 +143,40 @@ impl ComputeHandles {
     ) {
         self.bind(device, cb, sets);
         self.dispatch_grid(device, cb, push, groups, handoff);
+    }
+
+    /// push（可空）→ `vkCmdDispatchIndirect` → 交接屏障。
+    pub(crate) fn dispatch_indirect(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        push: &[u8],
+        indirect_buf: vk::Buffer,
+        offset: u64,
+        handoff: Handoff,
+    ) {
+        unsafe {
+            if !push.is_empty() {
+                device.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
+            }
+            device.cmd_dispatch_indirect(cb, indirect_buf, offset);
+            handoff.barrier().record(device, cb);
+        }
+    }
+
+    /// GPU-driven Indirect Dispatch 的完整录制：[`Self::bind`] + [`Self::dispatch_indirect`]。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_indirect(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        sets: &[DescSet],
+        push: &[u8],
+        indirect_buf: vk::Buffer,
+        offset: u64,
+        handoff: Handoff,
+    ) {
+        self.bind(device, cb, sets);
+        self.dispatch_indirect(device, cb, push, indirect_buf, offset, handoff);
     }
 }

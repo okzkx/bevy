@@ -19,32 +19,23 @@ use crate::render::passes::gi::resources::{
     RING_CONFIGS, RING_FLIP,
 };
 use crate::render::passes::lighting::cluster::LightClusterTable;
-use crate::render::resident::tables::instance_table::OBJECT_TABLE_CAPACITY;
 use crate::render::resident::tables::light_record::LightRecord;
 use crate::render::stats::frame_trace::Prepared;
 
-use super::debug_view::{pack_view_push, pack_voxel_wire_push, GiViewDraw};
+use super::debug_view::build_view_draw;
 use super::emissive::{
-    emissive_build_groups, emissive_build_groups_for, light_sampling_groups,
-    pack_emissive_build_push, pack_light_sampling_push, GiEmissiveBuildDraw, GiLightSampleDraw,
-    GI_EMISSIVE_CHANGED_CAPACITY,
+    emissive_plan_groups, light_sampling_groups, pack_emissive_plan_push, pack_light_sampling_push,
+    GiEmissiveBuildDraw, GiEmissivePlanDraw, GiLightSampleDraw, GI_EMISSIVE_CHANGED_CAPACITY,
 };
 use super::estimation::{
-    bounce_alloc_groups, estimation_groups, plan_estimation_budget, GiBounceAllocDraw,
-    GiEstimationDraw,
+    bounce_alloc_groups, plan_estimation_budget, GiBounceAllocDraw, GiEstimationDraw,
 };
 use super::frame_draw::GiFrameDraw;
-use super::screen_chain::{
-    pack_denoise_push, pack_screen_gather_push, pack_upsample_push, upsample_groups,
-    GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw, DENOISE_STEPS,
-};
+use super::screen_chain::build_screen_chain;
 use super::world_filter::{
-    pack_spatial_filter_push, pack_temporal_filter_push, spatial_filter_groups,
-    GiSpatialFilterDraw, GiTemporalFilterDraw,
+    pack_spatial_filter_push, pack_temporal_filter_push, GiSpatialFilterDraw, GiTemporalFilterDraw,
 };
-use super::world_prep::{
-    alloc_grid, eviction_groups, pack_alloc_push, scrolling_groups, GiAllocDraw,
-};
+use super::world_prep::{alloc_grid, pack_alloc_push, scrolling_groups, GiAllocDraw};
 
 /// 空间滤波的切平面样本数。
 const SPATIAL_FILTER_TAPS: u32 = 4;
@@ -62,6 +53,9 @@ pub struct GiFrameState {
     pub(crate) gate_config: Option<GiGateConfig>,
     pub(crate) emissive_incremental: Option<bool>,
     pub(crate) patch_incremental: Option<bool>,
+    pub(crate) emissive_built: bool,
+    pub(crate) last_emissive_instances: u32,
+    pub(crate) last_irradiance_source: u32,
 }
 
 /// 自发光表增量重建输入：本帧模型脏实体对应的对象表槽。
@@ -233,13 +227,19 @@ pub(crate) fn prepare_gi_frame(
     let active_patches = ring_words[RING_ACTIVE];
     let ring_flip = ring_words[RING_FLIP] as usize;
     let ring_count = ring_words[RING_CONFIGS + ring_flip * 4 + 1];
+    let ring_scan = ring_words[RING_CONFIGS + ring_flip * 4 + 2];
     let holes = ring_count.saturating_sub(active_patches);
     let ring_holey = ring_count > 0
         && (holes * 100 >= ring_count * DEFRAG_HOLE_PERCENT
             || ring_count * 2 >= config.capacity.max(1));
+    let defrag_needed = ring_holey || ring_scan > 0;
     let budget_plan =
         plan_estimation_budget(active_patches, settings.samples.max(1), settings.budget);
 
+    // 事件驱动自发光表失效：仅当场景脏或实例数变化时重算，静态漫游零重建开销。
+    if !req.scene_clean || req.instance_count != state.last_emissive_instances {
+        state.emissive_built = false;
+    }
     let emissive_incremental_allowed = *state
         .emissive_incremental
         .get_or_insert_with(emissive_incremental_enabled);
@@ -248,11 +248,18 @@ pub(crate) fn prepare_gi_frame(
     } else {
         &[]
     };
+    let can_rebuild_emissive = world_side
+        && settings.estimation
+        && req.instance_count > 0
+        && !state.emissive_built
+        && req.ray_set.is_some()
+        && pipelines.emissive_plan().is_some()
+        && pipelines.emissive_build().is_some();
     let patch_gate_allowed = *state
         .patch_incremental
         .get_or_insert_with(patch_incremental_enabled);
     let patch_gate_on = patch_gate_allowed
-        && settings.estimation
+        && can_rebuild_emissive
         && !emissive_changed.is_empty()
         && emissive_changed.len() <= GI_PATCH_DIRTY_CAPACITY as usize;
 
@@ -302,7 +309,8 @@ pub(crate) fn prepare_gi_frame(
 
     let gi_set = tables.set(slot);
     let (ring_buf, counters_buf, stats_readback_buf) = tables.stats_copy_handles(slot);
-    let waves = if ring_holey {
+    let dispatch_args_buf = tables.dispatch_args_buf();
+    let waves = if defrag_needed {
         settings.defrag_waves.min(16)
     } else {
         0
@@ -332,28 +340,43 @@ pub(crate) fn prepare_gi_frame(
             scgi_set: history_set,
         }
     });
-    let emissive_build = if world_side && settings.estimation && req.instance_count > 0 {
-        match (req.ray_set, pipelines.emissive_build()) {
-            (Some(ray_set), Some(pass)) => {
-                tables.note_emissive_build(emissive_changed.len() as u32);
-                Some(GiEmissiveBuildDraw {
-                    pass,
-                    push: pack_emissive_build_push(OBJECT_TABLE_CAPACITY, emissive_changed),
-                    groups: if emissive_changed.is_empty() {
-                        emissive_build_groups(OBJECT_TABLE_CAPACITY)
-                    } else {
-                        emissive_build_groups_for(emissive_changed.len())
-                    },
-                    gi_set,
-                    instance_set: req.instance_set,
-                    ray_set,
-                    texture_set: req.texture_set,
-                })
-            }
-            _ => None,
-        }
+    let mut reset_emissive_meta = false;
+    let (emissive_plan, emissive_build) = if can_rebuild_emissive {
+        let (Some(ray_set), Some(plan_pass), Some(build_pass)) = (
+            req.ray_set,
+            pipelines.emissive_plan(),
+            pipelines.emissive_build(),
+        ) else {
+            unreachable!()
+        };
+        tables.note_emissive_build(emissive_changed.len() as u32);
+        state.emissive_built = true;
+        state.last_emissive_instances = req.instance_count;
+        reset_emissive_meta = true;
+        (
+            Some(GiEmissivePlanDraw {
+                pass: plan_pass,
+                push: pack_emissive_plan_push(req.instance_count, emissive_changed),
+                groups: emissive_plan_groups(req.instance_count),
+                gi_set,
+                instance_set: req.instance_set,
+            }),
+            Some(GiEmissiveBuildDraw {
+                pass: build_pass,
+                dispatch_args_buf,
+                gi_set,
+                instance_set: req.instance_set,
+                ray_set,
+                texture_set: req.texture_set,
+            }),
+        )
     } else {
-        None
+        if world_side && req.instance_count == 0 && (state.last_emissive_instances > 0 || !state.emissive_built) {
+            reset_emissive_meta = true;
+            state.emissive_built = true;
+            state.last_emissive_instances = 0;
+        }
+        (None, None)
     };
     let light_sampling =
         if world_side && settings.estimation && req.instance_count > 0 && light_sample_count > 0 {
@@ -386,7 +409,7 @@ pub(crate) fn prepare_gi_frame(
         match (req.ray_set, pipelines.estimation()) {
             (Some(ray_set), Some(pass)) => Some(GiEstimationDraw {
                 pass,
-                groups: estimation_groups(config.capacity),
+                dispatch_args_buf,
                 frame_set: req.frame_set,
                 gi_set,
                 instance_set: req.instance_set,
@@ -400,121 +423,87 @@ pub(crate) fn prepare_gi_frame(
         None
     };
     let screen_chain = settings.scgi && (screen_only || estimation.is_some());
-    let spatial_filter = (world_side && screen_chain).then(|| GiSpatialFilterDraw {
+    // 零拷贝滤波旁路：关闭空间或时域滤波时直接跳过对应 dispatch，screen_gather 直连上游结果表。
+    let run_spatial = world_side && screen_chain && settings.spatial_filter;
+    let run_temporal = world_side && screen_chain && settings.temporal_filter && history_contiguous;
+    let spatial_filter = run_spatial.then(|| GiSpatialFilterDraw {
         pass: pipelines.spatial_filter(),
         push: pack_spatial_filter_push(
-            settings.spatial_filter,
+            true,
             SPATIAL_FILTER_TAPS,
             frame_index,
             config.capacity,
             settings.spatial_radius,
         ),
-        groups: spatial_filter_groups(config.capacity),
+        dispatch_args_buf,
         frame_set: req.frame_set,
         gi_set,
     });
-    let temporal_filter = spatial_filter.as_ref().map(|_| GiTemporalFilterDraw {
+    let temporal_filter = run_temporal.then(|| GiTemporalFilterDraw {
         pass: pipelines.temporal_filter(),
         push: pack_temporal_filter_push(
-            settings.temporal_filter && history_contiguous,
+            true,
             config.capacity,
             frame_index,
+            !run_spatial,
             settings.temporal_smoothing,
         ),
-        groups: spatial_filter_groups(config.capacity),
+        dispatch_args_buf,
         frame_set: req.frame_set,
         gi_set,
     });
-    let screen_gather = if screen_only || temporal_filter.is_some() {
-        let low = scgi.low_extent();
-        if low.width == 0 || low.height == 0 {
-            None
+    let irradiance_source = if world_side && screen_chain {
+        let src = if run_temporal {
+            0
+        } else if run_spatial {
+            1
         } else {
-            Some(GiScreenGatherDraw {
-                pass: pipelines.screen_gather(),
-                push: pack_screen_gather_push(
-                    low,
-                    extent,
-                    frame_index,
-                    settings.normal_source,
-                    settings.lookup_samples,
-                ),
-                groups: alloc_grid(extent).1,
-                frame_set: req.frame_set,
-                gi_set,
-                gbuffer_set: req.gbuffer_set,
-                target_set: scgi.set(slot),
-            })
-        }
-    } else {
-        None
-    };
-    let denoise = screen_gather.as_ref().map_or_else(Vec::new, |_| {
-        let low = scgi.low_extent();
-        (0..settings.denoise_passes)
-            .map(|k| GiDenoiseDraw {
-                pass: pipelines.denoise(),
-                push: pack_denoise_push(low, extent, DENOISE_STEPS[k as usize % DENOISE_STEPS.len()]),
-                groups: alloc_grid(extent).1,
-                frame_set: req.frame_set,
-                gbuffer_set: req.gbuffer_set,
-                target_set: if k % 2 == 0 { scgi.set(slot) } else { scgi.set_reverse(slot) },
-            })
-            .collect()
-    });
-    let upsample = screen_gather.as_ref().map(|_| {
-        let low = scgi.low_extent();
-        let target_set = if settings.denoise_passes % 2 == 1 {
-            scgi.set_reverse(slot)
-        } else {
-            scgi.set(slot)
+            2 + (frame_index & 1)
         };
-        GiUpsampleDraw {
-            pass: pipelines.upsample(),
-            push: pack_upsample_push(low, extent, u32::from(settings.upsample_bilinear)),
-            groups: upsample_groups(extent),
-            frame_set: req.frame_set,
-            gbuffer_set: req.gbuffer_set,
-            target_set,
-        }
-    });
-    let scgi_set = scgi.sample_set(slot, false);
-    let cover = settings.cover_enabled().then(|| pipelines.cover());
-    let marker = settings.markers_enabled().then(|| pipelines.marker());
-    let wire = settings.voxel_wire_enabled().then(|| pipelines.wire());
-    let wire_edges = config.cascades * config.res * config.res * config.res * 3;
-    let wire_options = u32::from(settings.voxel_wire_finest_only) << 1;
-    let view_draw = (cover.is_some() || marker.is_some() || wire.is_some()).then(|| GiViewDraw {
-        cover,
-        marker,
-        wire,
-        wire_push: pack_voxel_wire_push(
-            settings.view,
-            wire_options,
+        state.last_irradiance_source = src;
+        src
+    } else {
+        state.last_irradiance_source
+    };
+    let (screen_gather, denoise, upsample) = if screen_chain {
+        build_screen_chain(
+            settings,
+            pipelines,
+            scgi,
+            slot,
             extent,
-            settings.voxel_wire_shrink,
-        ),
-        wire_edges,
-        push: pack_view_push(settings.view, settings.normal_source, extent),
-        frame_set: req.frame_set,
-        gbuffer_set: req.gbuffer_set,
+            frame_index,
+            irradiance_source,
+            alloc_grid(extent).1,
+            req.frame_set,
+            gi_set,
+            req.gbuffer_set,
+        )
+    } else {
+        (None, Vec::new(), None)
+    };
+    let scgi_set = scgi.sample_set(slot, false);
+    let view_draw = build_view_draw(
+        settings,
+        &config,
+        pipelines,
+        extent,
+        req.frame_set,
+        req.gbuffer_set,
         gi_set,
         scgi_set,
-        capacity: config.capacity,
-        ldr_view: req.ldr.0,
-        ldr_image: req.ldr.1,
-        extent: req.ldr.2,
-    });
+        req.ldr,
+    );
     let has_upsample = upsample.is_some();
     let draw = GiFrameDraw {
         world_side,
         scrolling: offsets_changed.then(|| pipelines.scrolling()),
         scrolling_groups: scrolling_groups(config.cascades, config.res),
         eviction: pipelines.eviction(),
-        eviction_groups: eviction_groups(config.capacity),
         defrag: pipelines.defrag(),
         defrag_waves: waves,
         alloc,
+        emissive_plan,
         emissive_build,
         light_sampling,
         estimation,
@@ -528,8 +517,9 @@ pub(crate) fn prepare_gi_frame(
         view: view_draw,
         ring_buf,
         counters_buf,
+        dispatch_args_buf,
         stats_readback_buf,
-        keep_emissive_counter: !world_side || !emissive_changed.is_empty(),
+        reset_emissive_meta,
         keep_stats_counters: !world_side,
     };
     Ok(GiPreparedFrame {
@@ -546,6 +536,8 @@ fn reset_inactive_state(
     tables: &mut SurfaceCacheTable,
 ) {
     state.was_enabled = false;
+    state.emissive_built = false;
+    state.last_irradiance_source = 0;
     state.gate.world_settled = false;
     state.gate.static_frames = 0;
     state.gate.frozen = false;

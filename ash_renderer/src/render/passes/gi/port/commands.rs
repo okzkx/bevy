@@ -73,6 +73,8 @@ pub struct GiSetParams {
     #[serde(default)]
     force_update: Option<bool>,
     #[serde(default)]
+    mask_alpha_test: Option<bool>,
+    #[serde(default)]
     voxel_wire: Option<bool>,
     #[serde(default)]
     voxel_wire_finest_only: Option<bool>,
@@ -115,6 +117,7 @@ pub(super) fn settings_json(s: &GiSettings) -> Value {
         "patch_seeding": s.patch_seeding,
         "bounce_alloc": s.bounce_alloc,
         "force_update": s.force_update,
+        "mask_alpha_test": s.mask_alpha_test,
         "temporal_filter": s.temporal_filter,
         "temporal_smoothing": s.temporal_smoothing,
         "voxel_wire": s.voxel_wire,
@@ -338,6 +341,9 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
     }
     if let Some(v) = p.force_update {
         settings.force_update = v;
+    }
+    if let Some(v) = p.mask_alpha_test {
+        settings.mask_alpha_test = v;
     }
     if let Some(v) = p.voxel_wire {
         settings.voxel_wire = v;

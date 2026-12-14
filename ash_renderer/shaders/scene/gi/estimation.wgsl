@@ -32,6 +32,7 @@ enable wgpu_binding_array;
 // #import cluster
 // #import instance
 // #import raytracing
+// #import raytracing_alpha
 // #import sky
 // #import shadow_ubo
 // #import shadow
@@ -52,6 +53,8 @@ enable wgpu_binding_array;
 // 11.8.7 第 2 项：脏物体包围球（xyz = 世界中心，w = 半径 + 补边），由 emissive_build 的
 // 增量帧写下。条数由 `gi.scene_gate.z` 给出；`scene_gate.x == 0` 时整张表不读。
 @group(1) @binding(17) var<storage, read> patch_dirty: array<vec4f>;
+@group(1) @binding(18) var<storage, read> active_patches: array<u32>;
+@group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 @group(2) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(2) @binding(2) var<storage, read> materials: array<MaterialRecord>;
 @group(3) @binding(0) var scene_tlas: acceleration_structure;
@@ -215,10 +218,9 @@ fn punctual_bounce_radiance(sample_index: u32, position: vec3f, normal: vec3f, o
     let distance_squared = dot(to_hit, to_hit);
     let reconnection_distance = sqrt(max(distance_squared, 1e-8));
     let direction = to_hit / reconnection_distance;
-    // 重连接射线：打近一点（留 2cm 余量）只判遮挡，不要求命中同一三角形
+    // 重连接射线：打近一点（留 2cm 余量）只判遮挡，带 MASK 透明裁切与 FIRST_HIT 提前终止
     atomicAdd(&counters[9], 1u);
-    let occluder = trace_scene(origin, direction, 0.0, reconnection_distance - 0.02, RAY_MASK);
-    if (occluder.hit) {
+    if (trace_occluded_masked(origin, direction, 0.0, max(reconnection_distance - 0.02, 0.0), RAY_MASK)) {
         return vec3f(0.0);
     }
     let light = gi_lights[record.info.x];
@@ -234,7 +236,8 @@ fn punctual_bounce_radiance(sample_index: u32, position: vec3f, normal: vec3f, o
         return vec3f(0.0);
     }
     let falloff = 1.0 / max(light.pos_radius.w * light.pos_radius.w, 1e-8);
-    let window = getSquareFalloffAttenuation(light_distance_squared, falloff);
+    let window = getSquareFalloffAttenuation(light_distance_squared, falloff)
+        * light_spot_attenuation(light, light_direction);
     if (window <= 0.0) {
         return vec3f(0.0);
     }
@@ -265,8 +268,11 @@ struct EmissiveSample {
     direction: vec3f,
 };
 
+const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
+const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
+
 fn emissive_area_sample(triangle_index: u32, u_primary: vec2f, u_secondary: vec2f,
-    origin: vec3f) -> EmissiveSample {
+    origin: vec3f, patch_normal: vec3f) -> EmissiveSample {
     let record = emissive_triangles[triangle_index];
     // 均匀重心采样：r1 = sqrt(1-ξ1) 的常规参数化（两分量之和 ≤ 1）
     let r1 = sqrt(max(0.0, 1.0 - u_primary.y));
@@ -280,10 +286,8 @@ fn emissive_area_sample(triangle_index: u32, u_primary: vec2f, u_secondary: vec2
     }
     let distance = sqrt(distance_squared);
     let direction = to_point / distance;
-    // 阴影射线：打近 2cm 留余量，命中即被挡
-    atomicAdd(&counters[9], 1u);
-    let occluder = trace_scene(origin, direction, 0.0, distance - 0.02, RAY_MASK);
-    if (occluder.hit) {
+    // 接收面背面预剔除：在发射阴影射线前直接剪掉负半球采样，省 50% 射线并杜绝穿墙漏光。
+    if (dot(patch_normal, direction) <= 0.0 || distance <= 0.02) {
         return EmissiveSample(vec3f(0.0), vec3f(0.0));
     }
     let triangle_normal = cross(record.e1.xyz, record.e2.xyz);
@@ -291,12 +295,17 @@ fn emissive_area_sample(triangle_index: u32, u_primary: vec2f, u_secondary: vec2
     if (!(normal_length > 0.0)) {
         return EmissiveSample(vec3f(0.0), vec3f(0.0));
     }
-    // 双面自发光：取 |cos|，两面的贡献都算
+    // 双面自发光：取 |cos|，先判定再发射阴影射线。
     let cos_triangle = abs(dot(triangle_normal / normal_length, direction));
-    if (!(cos_triangle > 0.0)) {
+    if (!(cos_triangle > 1e-4)) {
         return EmissiveSample(vec3f(0.0), vec3f(0.0));
     }
-    return EmissiveSample(record.emissive.rgb * (cos_triangle / distance_squared), direction);
+    atomicAdd(&counters[9], 1u);
+    if (trace_occluded_masked(origin, direction, 0.0, distance - 0.02, RAY_MASK)) {
+        return EmissiveSample(vec3f(0.0), vec3f(0.0));
+    }
+    let denom = max(distance_squared, EMISSIVE_MIN_DIST_SQ);
+    return EmissiveSample(record.emissive.rgb * (cos_triangle / denom), direction);
 }
 
 // 方差引导的滞后（Unity `FilterTemporallyVarianceGuided`）：
@@ -343,13 +352,18 @@ fn is_near_dirty_box(p: vec3f) -> bool {
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
-    let patch_idx = gid.x;
     let capacity = u32(gi.volume.w);
+    let active_count = min(dispatch_args[3], capacity);
+    if (gid.x >= active_count) {
+        return;
+    }
+    let patch_idx = active_patches[gid.x];
     if (patch_idx >= capacity) {
         return;
     }
-    // 活跃判据：patch→cell 反向指针为 INVALID = 空槽（与 ring 水位无关，整理留下洞也准）
-    if (patch_cell[patch_idx] == INVALID_PATCH) {
+    // 强不变式校验：patch→cell 与 cell→patch 互指一致才参与估计，杜绝僵尸槽双算。
+    let cell = patch_cell[patch_idx];
+    if (cell == INVALID_PATCH || cell_patch[cell] != patch_idx) {
         return;
     }
     let write_second = (gi.frame.x & 1u) == 1u;
@@ -431,7 +445,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let u = gi_r2_sample2(rng, 0u);
         let dir = uniform_hemisphere_sample(u, normal);
         gi_r2_next(&rng);
-        let hit = trace_scene(origin, dir, 0.0, RAY_TMAX, RAY_MASK);
+        let hit = trace_scene_masked(origin, dir, 0.0, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
         if (hit.hit) {
             let radiance = hit_radiance(hit, dir, light_dir, write_second, can_allocate);
             gi_project_accumulate(&accumulator, radiance, dir);
@@ -475,8 +489,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         gi_rgbl1_add_scaled(&total, punctual, 1.0 / f32(sample_count));
     }
 
-    // 第三路（自发光面积采样）：条数取 counters[14]（超容量时夹到容量）。
-    let emissive_count = min(atomicLoad(&counters[14]), GI_EMISSIVE_CAPACITY);
+    // 第三路（自发光面积采样）：条数取持久 dispatch_args[12]（静态帧免重建也能准确读取）。
+    let emissive_count = min(dispatch_args[12], GI_EMISSIVE_CAPACITY);
     let emissive_intensity = gi.estimation_f.y;
     if (emissive_count > 0u && emissive_intensity > 0.0) {
         var emissive_rng = gi_r2_init(low_bias_hash_32(patch_idx) ^ 0x2545F491u, sample_offset);
@@ -487,14 +501,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             gi_r2_next(&emissive_rng);
             let pick = min(u32(primary.x * f32(emissive_count)), emissive_count - 1u);
             let record = emissive_triangles[pick];
-            let sample = emissive_area_sample(pick, primary, secondary, origin);
+            let sample = emissive_area_sample(pick, primary, secondary, origin, normal);
             if (all(sample.radiance == vec3f(0.0))) {
                 continue;
             }
-            // 1/pdf = N · area（面积测度），再乘自发光强度与全局倍数
+            // 1/pdf = N · area（面积测度），按保色萤火虫上限软裁切，消除大场景 N 放大导致的体素色斑。
             let weight = f32(emissive_count) * record.p0.w * emissive_intensity;
+            var contrib = sample.radiance * weight;
+            let peak = max(contrib.r, max(contrib.g, contrib.b));
+            if (peak > EMISSIVE_NEE_MAX_CONTRIB) {
+                contrib = contrib * (EMISSIVE_NEE_MAX_CONTRIB / peak);
+            }
             // L1 投影轴用采样方向，不是顶点 p0 的方向（见 emissive_area_sample 头注）。
-            gi_project_accumulate(&emissive_acc, sample.radiance * weight, sample.direction);
+            gi_project_accumulate(&emissive_acc, contrib, sample.direction);
         }
         gi_rgbl1_add_scaled(&total, emissive_acc, 1.0 / f32(sample_count));
     }

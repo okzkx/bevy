@@ -145,7 +145,7 @@ pub use passes::reflection::{
     apply_ssr_settings, read_ssr_stats, ReflectionGpu, ReflectionSettings, ReflectionStage,
     SsrSetParams, SsrStatsParams,
 };
-pub use self::ray_tracing::{RayScene, RayTracingSettings};
+pub use self::ray_tracing::{RayScene, RayTracingSettings, TlasBuildMode};
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,
     read_ray_tracing_stats, tlas_build_draw, RayTracingCensusParams, RayTracingDumpParams,

@@ -8,11 +8,11 @@ use crate::render::core::record::compute::{ComputeHandles, Handoff};
 /// 每条样本最坏要打几条射线：半球 1 + 重连接 0/1 + 自发光阴影 0/1。
 pub const RAYS_PER_SAMPLE_WORST: u32 = 3;
 
-/// estimation 的录制输入。
+/// estimation 的录制输入（GPU-driven Indirect Dispatch，读 `dispatch_args[0..3]`）。
 #[derive(Clone, Copy)]
 pub struct GiEstimationDraw {
     pub pass: ComputeHandles,
-    pub groups: u32,
+    pub dispatch_args_buf: vk::Buffer,
     pub frame_set: DescSet,
     pub gi_set: DescSet,
     pub instance_set: DescSet,
@@ -23,7 +23,7 @@ pub struct GiEstimationDraw {
 
 impl GiEstimationDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record(
+        self.pass.record_indirect(
             device,
             cb,
             &[
@@ -35,7 +35,8 @@ impl GiEstimationDraw {
                 self.texture_set,
             ],
             &[],
-            self.groups,
+            self.dispatch_args_buf,
+            0,
             Handoff::ComputeReadWrite,
         );
     }
@@ -57,14 +58,9 @@ impl GiBounceAllocDraw {
             &[self.gi_set],
             &[],
             self.groups,
-            Handoff::ComputeReadWrite,
+            Handoff::ComputeIndirectReadWrite,
         );
     }
-}
-
-#[must_use]
-pub fn estimation_groups(capacity: u32) -> u32 {
-    u64::from(capacity).div_ceil(64) as u32
 }
 
 #[must_use]

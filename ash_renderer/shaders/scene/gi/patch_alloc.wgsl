@@ -38,7 +38,10 @@
 @group(3) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
 @group(3) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(3) @binding(9) var<uniform> gi: GiUniforms;
+@group(3) @binding(14) var<storage, read_write> filtered_irradiance0: array<PatchIrradiance>;
 @group(3) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
+@group(3) @binding(18) var<storage, read_write> active_patches: array<u32>;
+@group(3) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
 // 10.8.1 种子来源：上一帧 1/4 屏幕辐照度（只读，`read` 访问与 denoise.wgsl 同款）。
 @group(4) @binding(0) var scgi_l0_hist: texture_storage_2d<rgba16float, read>;
 @group(4) @binding(1) var scgi_l1_hist: texture_storage_2d<rgba8unorm, read>;
@@ -271,7 +274,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     patch_geometry[slot].normal = vec4f(n, 0.0);
     patch_irradiance0[slot] = irradiance;
     patch_irradiance1[slot] = irradiance;
-    // b15 跟着 patch 身份复用，首次估计不能继承此槽上一条 patch 的历史。
+    // b14/b15 跟着 patch 身份复用，首次估计不能继承此槽上一条 patch 的历史。
+    filtered_irradiance0[slot] = irradiance;
     filtered_irradiance1[slot] = irradiance;
     filtered_irradiance1[slot].l0.w = 0.0;
     patch_statistics[slot].mean = vec4f(irradiance.l0.xyz, 0.0);
@@ -283,6 +287,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     patch_statistics[slot].heartbeat = heartbeat;
     patch_cell[slot] = cell;
     cell_patch[cell] = slot;
+    // 将新分配槽并入本帧紧凑活跃表，并抬高下帧 eviction indirect 组数。
+    let active_idx = atomicAdd(&dispatch_args[3], 1u);
+    if (active_idx < capacity) {
+        active_patches[active_idx] = slot;
+        atomicMax(&dispatch_args[0], (active_idx + 64u) / 64u);
+    }
+    let flip = atomicLoad(&ring[0]);
+    let rc = atomicLoad(&ring[4u + flip * 4u + 1u]);
+    atomicMax(&dispatch_args[4], (rc + 63u) / 64u);
     atomicAdd(&counters[0], 1u);
     let active_count = atomicAdd(&ring[1], 1u) + 1u;
     atomicMax(&ring[2], active_count);

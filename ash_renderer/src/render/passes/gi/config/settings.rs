@@ -105,6 +105,8 @@ pub struct GiSettings {
     pub patch_seeding: bool,
     /// 是否真正申请 bounce patch（与 `multi_bounce` 读多跳正交）。
     pub bounce_alloc: bool,
+    /// 是否对 `ALPHA_MODE_MASK`（树冠/栅栏）在光线求交阶段执行 candidate alpha test。
+    pub mask_alpha_test: bool,
     /// 强制每帧更新（性能测试开关）：开 = 跳过门控冻结与只相机动档，每帧跑全量 world-side + 屏幕链。
     pub force_update: bool,
     /// Volume/池规格（只在关态改；改后重建表）。
@@ -145,6 +147,7 @@ impl Default for GiSettings {
             quality: GiQuality::Medium,
             patch_seeding: true,
             bounce_alloc: false,
+            mask_alpha_test: true,
             force_update: false,
             config: SurfaceCacheConfig::default(),
             voxel_wire: false,

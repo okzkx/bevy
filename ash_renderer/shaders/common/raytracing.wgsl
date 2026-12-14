@@ -3,14 +3,14 @@
 // enable 不能进片段），并声明本片段引用的全局名（名字即契约）：
 //   scene_tlas: acceleration_structure —— 本帧槽 TLAS
 //   objects: array<ObjectRecord>       —— 对象表（记录定义在 common/instance.wgsl）
-//   vertices: array<f32>               —— 顶点池（32B 交错 = 8×f32/顶点）
+//   vertices: array<f32>               —— 顶点池（36B 交错 = 9×f32/顶点：pos3+norm3+uv2+color1）
 //   indices: array<u32>                —— 索引池
 //
 // 命中只回"三角形编号"：顶点属性一律回池取（BLAS 不是几何副本）。对象记录的
-// first_index 是索引池下标、vertex_base 是 32B 单位，与宿主 MeshSlot 同语义。
+// first_index 是索引池下标、vertex_base 是 36B 单位，与宿主 MeshSlot 同语义。
 
-// 顶点步长的 f32 数（宿主 VERTEX_STRIDE = 32B，位置 3 + 法线 3 + UV 2）。
-const RAY_VERTEX_STRIDE_F32: u32 = 8u;
+// 顶点步长的 f32 数（宿主 VERTEX_STRIDE = 36B，位置 3 + 法线 3 + UV 2 + 顶点色 1）。
+const RAY_VERTEX_STRIDE_F32: u32 = 9u;
 
 // 一条射线的命中结果。未命中时 hit = false，其余字段无意义。
 struct SceneHit {

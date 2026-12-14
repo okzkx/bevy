@@ -57,8 +57,8 @@ pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// TLAS 组装的 push 字节：count（u32）。
-pub const TLAS_BUILD_PUSH_SIZE: u32 = 4;
+/// TLAS 组装的 push 字节：count（u32）+ mask_alpha_test（u32）。
+pub const TLAS_BUILD_PUSH_SIZE: u32 = 8;
 /// 调试图的 push 字节：width / height / view / pad。
 pub const RAY_DEBUG_PUSH_SIZE: u32 = 16;
 
@@ -75,7 +75,7 @@ impl RayTracingPipelines {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         let tlas_build = ComputePipeline::new(ctx, &TLAS_BUILD_PIPELINE, layouts)?;
         let ray_debug = ComputePipeline::new(ctx, &RAY_DEBUG_PIPELINE, layouts)?;
-        info!("光线求交管线就绪: tlas_build（set2 + 4B push）+ ray_debug（set0/set1/set2 + 16B push）");
+        info!("光线求交管线就绪: tlas_build（set2 + 8B push）+ ray_debug（set0/set1/set2 + 16B push）");
         Ok(Self {
             tlas_build,
             ray_debug,

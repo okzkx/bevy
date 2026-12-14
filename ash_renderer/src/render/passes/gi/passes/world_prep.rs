@@ -24,7 +24,7 @@ pub struct GiAllocDraw {
 }
 
 impl GiAllocDraw {
-    /// 录一次播种 dispatch；尾屏障覆盖 COMPUTE 读写交接（修复 WAW 竞态）。
+    /// 录一次播种 dispatch；尾屏障覆盖 COMPUTE 读写与后续 Indirect Dispatch 交接。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, gi_set: DescSet) {
         self.pass.record(
             device,
@@ -38,7 +38,7 @@ impl GiAllocDraw {
             ],
             &self.push,
             self.groups,
-            Handoff::ComputeReadWrite,
+            Handoff::ComputeIndirectReadWrite,
         );
     }
 }
@@ -86,11 +86,6 @@ pub fn scrolling_groups(cascades: u32, res: u32) -> u32 {
     threads.div_ceil(64) as u32
 }
 
-#[must_use]
-pub fn eviction_groups(capacity: u32) -> u32 {
-    u64::from(capacity).div_ceil(64) as u32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,7 +99,6 @@ mod tests {
         assert_eq!((low.width, low.height), (480, 270));
         assert_eq!(groups, (480 * 270u32).div_ceil(64));
         assert_eq!(scrolling_groups(4, 32), (131_072u32).div_ceil(64));
-        assert_eq!(eviction_groups(65_536), 1024);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::render::core::record::compute::ComputeHandles;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::passes::{
-    GI_ALLOC_PUSH_SIZE, GI_DENOISE_PUSH_SIZE, GI_EMISSIVE_BUILD_PUSH_SIZE,
+    GI_ALLOC_PUSH_SIZE, GI_DENOISE_PUSH_SIZE, GI_EMISSIVE_PLAN_PUSH_SIZE,
     GI_LIGHT_SAMPLING_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SPATIAL_FILTER_PUSH_SIZE,
     GI_TEMPORAL_FILTER_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
 };
@@ -77,6 +77,13 @@ pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = compute_desc(
     GI_ALLOC_PUSH_SIZE,
 );
 
+pub(crate) static EMISSIVE_PLAN_PIPELINE: PipelineDesc = compute_desc(
+    "gi_emissive_plan",
+    &shader_abi::EMISSIVE_PLAN,
+    &[&GI_SET_DESC, &INSTANCE_SET_DESC],
+    GI_EMISSIVE_PLAN_PUSH_SIZE,
+);
+
 pub(crate) static EMISSIVE_BUILD_PIPELINE: PipelineDesc = compute_desc(
     "gi_emissive_build",
     &shader_abi::EMISSIVE_BUILD,
@@ -86,7 +93,7 @@ pub(crate) static EMISSIVE_BUILD_PIPELINE: PipelineDesc = compute_desc(
         &RAY_TRACING_SET_DESC,
         &BINDLESS_TEXTURE_SET_DESC,
     ],
-    GI_EMISSIVE_BUILD_PUSH_SIZE,
+    0,
 );
 
 pub(crate) static LIGHT_SAMPLING_PIPELINE: PipelineDesc = compute_desc(
@@ -300,7 +307,7 @@ impl VoxelWirePipeline {
     }
 }
 
-/// 表面缓存十六条管线（光线求交四条按硬件门控建）。
+/// 表面缓存十七条管线（光线求交五条按硬件门控建）。
 #[derive(bevy::prelude::Resource)]
 pub struct GiPipelines {
     scrolling: ComputePipeline,
@@ -309,6 +316,7 @@ pub struct GiPipelines {
     alloc: ComputePipeline,
     estimation: Option<ComputePipeline>,
     light_sampling: Option<ComputePipeline>,
+    emissive_plan: Option<ComputePipeline>,
     emissive_build: Option<ComputePipeline>,
     bounce_alloc: Option<ComputePipeline>,
     spatial_filter: ComputePipeline,
@@ -335,6 +343,7 @@ impl GiPipelines {
             alloc: ComputePipeline::new(ctx, &PATCH_ALLOC_PIPELINE, layouts)?,
             estimation: rt(&ESTIMATION_PIPELINE)?,
             light_sampling: rt(&LIGHT_SAMPLING_PIPELINE)?,
+            emissive_plan: rt(&EMISSIVE_PLAN_PIPELINE)?,
             emissive_build: rt(&EMISSIVE_BUILD_PIPELINE)?,
             bounce_alloc: rt(&BOUNCE_ALLOC_PIPELINE)?,
             spatial_filter: ComputePipeline::new(ctx, &SPATIAL_FILTER_PIPELINE, layouts)?,
@@ -371,6 +380,10 @@ impl GiPipelines {
     #[must_use]
     pub fn light_sampling(&self) -> Option<ComputeHandles> {
         self.light_sampling.as_ref().map(ComputePipeline::handles)
+    }
+    #[must_use]
+    pub fn emissive_plan(&self) -> Option<ComputeHandles> {
+        self.emissive_plan.as_ref().map(ComputePipeline::handles)
     }
     #[must_use]
     pub fn emissive_build(&self) -> Option<ComputeHandles> {

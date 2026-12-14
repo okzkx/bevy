@@ -10,7 +10,7 @@ pub mod world_filter;
 pub mod world_prep;
 
 pub use debug_view::{GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE};
-pub use emissive::{GI_EMISSIVE_BUILD_PUSH_SIZE, GI_LIGHT_SAMPLING_PUSH_SIZE};
+pub use emissive::{GI_EMISSIVE_PLAN_PUSH_SIZE, GI_LIGHT_SAMPLING_PUSH_SIZE};
 pub use frame_draw::GiFrameDraw;
 pub use scheduler::{GiEmissiveIncrement, GiFrameState, GiPrepareContext};
 pub use screen_chain::{

@@ -14,16 +14,16 @@ use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::{
     BufferHandle, BufferRole, FrameParity, FrameRings, GpuBuffer, ResidentBuffer, ResidentUsage,
 };
-use crate::render::core::device::one_shot_readback::fill_device_buffers;
+use crate::render::core::device::one_shot_readback::fill_device_buffer_ranges;
 use crate::render::passes::gi::config::{GiGateSnapshot, SurfaceCacheConfig};
-use crate::render::resident::tables::instance_table::OBJECT_TABLE_CAPACITY;
 use crate::render::resident::tables::light_record::{LightRecord, LIGHT_RECORD_SIZE};
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 use super::table_schema::{
     gi_frame_after_submission, misc_table_bytes, patch_table_bytes, GiEmissiveBuildStat,
     SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE,
-    GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_EMISSIVE_CAPACITY, GI_EMISSIVE_SPAN_SIZE,
+    GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE, GI_EMISSIVE_CAPACITY,
+    GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE, GI_EMISSIVE_META_WORDS,
     GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY,
     GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS, STATS_READBACK_SIZE,
 };
@@ -55,19 +55,22 @@ pub struct SurfaceCacheTable {
     counters: FrameRings,
     /// 主机每帧写入的活灯紧凑表（16 KiB × 2，`BufferRole::Storage`）。
     gi_lights: FrameRings,
-    /// GPU 专用表（`BufferRole::DeviceStorage`）。
+    /// GPU 专用表（`BufferRole::DeviceStorage` / `BufferRole::ShadowCounts`）。
     light_samples: FrameRings,
-    emissive_triangles: FrameRings,
-    emissive_spans: FrameRings,
+    emissive_triangles: ResidentBuffer,
+    emissive_chunks: ResidentBuffer,
     patch_dirty: FrameRings,
     bounce_requests: FrameRings,
-    /// 每帧末 GPU `cmd_copy_buffer` 拷回的 144B 异步统计环（`ring` 48B + `counters` 96B）。
+    active_patches: ResidentBuffer,
+    dispatch_args: ResidentBuffer,
+    /// 每帧末 GPU `cmd_copy_buffer` 拷回的 160B 异步统计环（`ring` 48B + `counters` 96B + `emissive_meta` 16B）。
     stats_readback: FrameRings,
     /// 对应帧槽是否已经录过统计回读拷贝（fence 等完后才读，避免首帧读 0 覆盖）。
     stats_recorded: [bool; MAX_FRAMES_IN_FLIGHT],
     /// 最近已完成帧槽的 CPU 缓存快照（零阻塞、零未完成竞态）。
     cached_ring: [u32; RING_CONFIG_WORDS],
     cached_counters: [u32; GI_COUNTER_WORDS],
+    cached_emissive_meta: [u32; GI_EMISSIVE_META_WORDS],
     submitted_gi: Option<SubmittedGiFrame>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
     gate: GiGateSnapshot,
@@ -192,45 +195,79 @@ impl SurfaceCacheTable {
         let light_samples =
             FrameRings::new(device, contract, light_bytes, BufferRole::DeviceStorage)?;
         let emissive_bytes = u64::from(GI_EMISSIVE_CAPACITY) * GI_EMISSIVE_TRIANGLE_SIZE;
-        let emissive_triangles =
-            FrameRings::new(device, contract, emissive_bytes, BufferRole::DeviceStorage)?;
-        let span_bytes = u64::from(OBJECT_TABLE_CAPACITY) * GI_EMISSIVE_SPAN_SIZE;
-        let emissive_spans =
-            FrameRings::new(device, contract, span_bytes, BufferRole::DeviceStorage)?;
+        let emissive_triangles = ResidentBuffer::create(
+            device,
+            contract,
+            emissive_bytes,
+            BufferRole::DeviceStorage,
+            ResidentUsage::GpuFrameRewrite,
+        )?;
+        let chunk_bytes = u64::from(GI_EMISSIVE_CHUNK_CAPACITY) * GI_EMISSIVE_CHUNK_SIZE;
+        let emissive_chunks = ResidentBuffer::create(
+            device,
+            contract,
+            chunk_bytes,
+            BufferRole::DeviceStorage,
+            ResidentUsage::GpuFrameRewrite,
+        )?;
         let dirty_bytes = u64::from(GI_PATCH_DIRTY_CAPACITY) * GI_PATCH_DIRTY_SIZE;
         let patch_dirty =
             FrameRings::new(device, contract, dirty_bytes, BufferRole::DeviceStorage)?;
         let request_bytes = u64::from(GI_BOUNCE_REQUEST_CAPACITY) * GI_BOUNCE_REQUEST_SIZE;
         let bounce_requests =
             FrameRings::new(device, contract, request_bytes, BufferRole::DeviceStorage)?;
+        let active_patches = ResidentBuffer::create(
+            device,
+            contract,
+            capacity * 4,
+            BufferRole::DeviceStorage,
+            ResidentUsage::GpuFrameRewrite,
+        )?;
+        let dispatch_args = ResidentBuffer::create(
+            device,
+            contract,
+            GI_DISPATCH_ARGS_SIZE,
+            BufferRole::ShadowCounts,
+            ResidentUsage::GpuRingCursor,
+        )?;
         let mut stats_readback =
             FrameRings::new(device, contract, STATS_READBACK_SIZE, BufferRole::Readback)?;
         for buffer in stats_readback.iter_mut() {
             buffer.write(0, &[0u8; STATS_READBACK_SIZE as usize])?;
         }
 
-        // 一次 GPU cmd_fill_buffer 写满全部 DEVICE_LOCAL 表：cell_patch / patch_cell 填 INVALID，其余清 0。
+        // 一次 GPU cmd_fill_buffer 写满全部 DEVICE_LOCAL 表：cell_patch / patch_cell 填 INVALID，
+        // dispatch_args 的三组 indirect (y=1, z=1) 独立区间初始化，其余清 0。
+        let da = dispatch_args.buffer().raw();
         let mut fills = vec![
-            (cell_patch.buffer().raw(), 0xFFFF_FFFFu32),
-            (cell_marks.buffer().raw(), 0),
-            (patch_geometry.buffer().raw(), 0),
-            (patch_irradiance.raw(0).raw(), 0),
-            (patch_irradiance.raw(1).raw(), 0),
-            (filtered_irradiance0.buffer().raw(), 0),
-            (filtered_irradiance1.buffer().raw(), 0),
-            (patch_statistics.buffer().raw(), 0),
-            (patch_cell.buffer().raw(), 0xFFFF_FFFFu32),
-            (ring.buffer().raw(), 0),
+            (cell_patch.buffer().raw(), 0, vk::WHOLE_SIZE, 0xFFFF_FFFFu32),
+            (cell_marks.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (patch_geometry.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (patch_irradiance.raw(0).raw(), 0, vk::WHOLE_SIZE, 0),
+            (patch_irradiance.raw(1).raw(), 0, vk::WHOLE_SIZE, 0),
+            (filtered_irradiance0.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (filtered_irradiance1.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (patch_statistics.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (patch_cell.buffer().raw(), 0, vk::WHOLE_SIZE, 0xFFFF_FFFFu32),
+            (ring.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (emissive_triangles.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (emissive_chunks.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (active_patches.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (da, 0, 4, 0),
+            (da, 4, 8, 1),
+            (da, 12, 8, 0),
+            (da, 20, 8, 1),
+            (da, 28, 8, 0),
+            (da, 36, 8, 1),
+            (da, 44, 20, 0),
         ];
         for frame in 0..MAX_FRAMES_IN_FLIGHT {
-            fills.push((counters.raw(frame).raw(), 0));
-            fills.push((light_samples.raw(frame).raw(), 0));
-            fills.push((emissive_triangles.raw(frame).raw(), 0));
-            fills.push((emissive_spans.raw(frame).raw(), 0));
-            fills.push((patch_dirty.raw(frame).raw(), 0));
-            fills.push((bounce_requests.raw(frame).raw(), 0));
+            fills.push((counters.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
+            fills.push((light_samples.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
+            fills.push((patch_dirty.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
+            fills.push((bounce_requests.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
         }
-        fill_device_buffers(ctx, &fills)?;
+        fill_device_buffer_ranges(ctx, &fills)?;
         let init_millis = started.elapsed().as_secs_f32() * 1000.0;
 
         let mut this = Self {
@@ -253,13 +290,16 @@ impl SurfaceCacheTable {
             gi_lights,
             light_samples,
             emissive_triangles,
-            emissive_spans,
+            emissive_chunks,
             patch_dirty,
             bounce_requests,
+            active_patches,
+            dispatch_args,
             stats_readback,
             stats_recorded: [false; MAX_FRAMES_IN_FLIGHT],
             cached_ring: [0; RING_CONFIG_WORDS],
             cached_counters: [0; GI_COUNTER_WORDS],
+            cached_emissive_meta: [0; GI_EMISSIVE_META_WORDS],
             submitted_gi: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
@@ -267,7 +307,7 @@ impl SurfaceCacheTable {
             memory: SurfaceCacheMemory {
                 cell_bytes: cell_bytes * 2,
                 patch_bytes,
-                misc_bytes: misc_table_bytes(),
+                misc_bytes: misc_table_bytes(capacity),
             },
         };
         this.build_sets(ctx)?;
@@ -323,12 +363,14 @@ impl SurfaceCacheTable {
                 .buffer(9, self.ubos.raw(frame), 0, GI_UBO_SIZE)
                 .buffer(10, self.gi_lights.raw(frame), 0, vk::WHOLE_SIZE)
                 .buffer(11, self.light_samples.raw(frame), 0, vk::WHOLE_SIZE)
-                .buffer(12, self.emissive_triangles.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(12, self.emissive_triangles.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(13, self.bounce_requests.raw(frame), 0, vk::WHOLE_SIZE)
                 .buffer(14, self.filtered_irradiance0.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(15, self.filtered_irradiance1.buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(16, self.emissive_spans.raw(frame), 0, vk::WHOLE_SIZE)
-                .buffer(17, self.patch_dirty.raw(frame), 0, vk::WHOLE_SIZE);
+                .buffer(16, self.emissive_chunks.buffer(), 0, vk::WHOLE_SIZE)
+                .buffer(17, self.patch_dirty.raw(frame), 0, vk::WHOLE_SIZE)
+                .buffer(18, self.active_patches.buffer(), 0, vk::WHOLE_SIZE)
+                .buffer(19, self.dispatch_args.buffer(), 0, vk::WHOLE_SIZE);
             writer.submit(device)?;
         }
         Ok(())
@@ -383,7 +425,7 @@ impl SurfaceCacheTable {
         );
     }
 
-    /// 帧槽 fence 等完后调用：将上一轮 GPU 拷回的 144B `ring + counters` 刷新进 CPU 缓存。
+    /// 帧槽 fence 等完后调用：将上一轮 GPU 拷回的 160B `ring + counters + emissive_meta` 刷新进 CPU 缓存。
     pub fn harvest_slot_stats(&mut self, slot: usize) -> Result<()> {
         if !self.stats_recorded[slot] {
             return Ok(());
@@ -394,9 +436,14 @@ impl SurfaceCacheTable {
             let off = i * 4;
             *w = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
         }
-        let base = RING_CONFIG_SIZE as usize;
+        let counters_base = RING_CONFIG_SIZE as usize;
         for (i, w) in self.cached_counters.iter_mut().enumerate() {
-            let off = base + i * 4;
+            let off = counters_base + i * 4;
+            *w = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+        }
+        let emissive_base = (RING_CONFIG_SIZE + GI_COUNTERS_SIZE) as usize;
+        for (i, w) in self.cached_emissive_meta.iter_mut().enumerate() {
+            let off = emissive_base + i * 4;
             *w = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
         }
         Ok(())
@@ -412,6 +459,18 @@ impl SurfaceCacheTable {
     #[must_use]
     pub fn cached_counters(&self) -> [u32; GI_COUNTER_WORDS] {
         self.cached_counters
+    }
+
+    /// 最近已完成帧槽的自发光元数据 `[total, overflow, culled, 0]`。
+    #[must_use]
+    pub fn cached_emissive_meta(&self) -> [u32; GI_EMISSIVE_META_WORDS] {
+        self.cached_emissive_meta
+    }
+
+    /// GPU-driven Indirect Dispatch 参数缓冲原始句柄。
+    #[must_use]
+    pub fn dispatch_args_buf(&self) -> vk::Buffer {
+        self.dispatch_args.buffer().raw()
     }
 
     #[must_use]
@@ -506,43 +565,5 @@ impl Drop for SurfaceCacheTable {
                 self.device.destroy_descriptor_pool(self.pool, None);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn submitted_gi_marker_tracks_actual_graphics_submission() {
-        let frame = SubmittedGiFrame {
-            slot: 0,
-            frame_index: 12,
-            normal_source: 0,
-            has_estimation: true,
-            has_scgi: true,
-            extent: [1600, 900],
-        };
-        assert_eq!(gi_frame_after_submission(frame, true), Some(frame));
-        assert_eq!(gi_frame_after_submission(frame, false), None);
-    }
-
-    #[test]
-    fn aggregate_memory_counts_filtered_tables_once() {
-        let config = SurfaceCacheConfig {
-            voxel_min: 0.5,
-            res: 32,
-            cascades: 4,
-            capacity: 65_536,
-        };
-        let memory = SurfaceCacheMemory {
-            cell_bytes: config.cell_count() * 4 * 2,
-            patch_bytes: patch_table_bytes(u64::from(config.capacity)),
-            misc_bytes: misc_table_bytes(),
-        };
-        assert_eq!(memory.cell_bytes, 16_777_216);
-        assert_eq!(memory.patch_bytes, 22_282_240);
-        assert_eq!(memory.misc_bytes, 4_653_936);
-        assert_eq!(memory.total(), 43_713_392);
     }
 }

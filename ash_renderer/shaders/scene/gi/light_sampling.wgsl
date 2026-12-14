@@ -1,20 +1,7 @@
-// 9.6.2 光源侧采样清单（compute）：每线程从"灯位 → 球面均匀方向"打一条射线，命中就记下
-// 命中点位置 / 法线 / 反照率 / 距离 / 1-pdf / 灯号，供 estimation 的重连接取样。
+// 光源侧采样清单（compute）：按灯类型执行重要采样——点光均匀球面（Ω = 4π），
+// 聚光按外锥角立体角均匀采锥（Ω = 2π(1 - cos θ_outer)），支持 MASK 透明裁切。
 //
-// 为什么是清单：成本与 patch 数解耦——清单条数与 patch 数无关，全场共享（Unity 的
-// `PunctualLightSampling.compute` 同款）。清单条数由宿主给（`push.sample_count`），每条
-// 线程按 `idx % light_count` 轮流摊到各盏灯上，所以 pdf 是 `1/(4π · light_count)`，
-// 1-pdf 就写进记录的 `hit_normal.w`。
-//
-// 点光近似：`LightRecord` 只有 pos + 作用半径，没有锥角 → 按"全向点光"均匀球面采样；
-// 聚光的锥角缺口记在 9.8 的局限清单里（见段施工记录 9.6.2 与 §5 待决）。
-//
-// 接口：
-// - set0：GI 集（b9 GI UBO 取帧号；b10 光源紧凑表；b11 本清单）
-// - set1：实例表（b0 对象记录 / b2 材质环）
-// - set2：光线求交集（b0 TLAS / b1 顶点池 / b2 索引池）
-// - set3：bindless 贴图（b0 贴图 / b1 采样器，取命中点反照率）
-// - push（immediate，8B）：清单条数 + 活灯数
+// 1/pdf = Ω · light_count 写入 `hit_normal.w`，供 estimation 重连接取样。
 enable wgpu_ray_query;
 enable wgpu_binding_array;
 // #import gi_cell
@@ -23,6 +10,7 @@ enable wgpu_binding_array;
 // #import gi_light_sample
 // #import instance
 // #import raytracing
+// #import raytracing_alpha
 
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(10) var<storage, read> gi_lights: array<LightRecord>;
@@ -37,14 +25,11 @@ enable wgpu_binding_array;
 
 var<immediate> push: PushLightSampling;
 struct PushLightSampling {
-    // 本帧要采的条数（≤ 清单容量）。
     sample_count: u32,
-    // 活灯条数（光源紧凑表里 0..light_count 有效）。
     light_count: u32,
 }
 
 const RAY_MASK: u32 = 0xFFu;
-// 从灯位出发的起点抬升：灯自身不是几何体，给一个极小值只为避开数值贴面
 const LIGHT_RAY_TMIN: f32 = 0.01;
 
 @compute @workgroup_size(64)
@@ -66,22 +51,39 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let light_index = idx % light_count;
     let light = gi_lights[light_index];
-    // 死灯（半径 ≤ 0）也占一条线程，但产出无效记录
     if (light.pos_radius.w <= 0.0) {
         light_samples[idx] = record;
         return;
     }
 
-    // 序列：按"清单下标 + 帧号"打散，保证每帧换新方向而同一帧内各条互不重复
     var rng = gi_r2_init(low_bias_hash_32(idx), gi.frame.x);
     let u = gi_r2_sample2(rng, 0u);
-    let z = u.x * 2.0 - 1.0;
-    let r = sqrt(max(0.0, 1.0 - z * z));
-    let phi = GI_TWO_PI * u.y;
-    let direction = vec3f(r * cos(phi), r * sin(phi), z);
+    var direction: vec3f;
+    var solid_angle: f32;
+    if (light_record_type(light) == LIGHT_TYPE_SPOT) {
+        let dir_len = length(light.dir.xyz);
+        if (dir_len <= 1e-6) {
+            light_samples[idx] = record;
+            return;
+        }
+        let spot_dir = light.dir.xyz / dir_len;
+        let cos_outer = clamp(light.cos_outer, -1.0, 0.9999);
+        let cos_theta = mix(cos_outer, 1.0, u.x);
+        let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
+        let phi = GI_TWO_PI * u.y;
+        let basis = gi_tangent_basis(spot_dir);
+        direction = basis * vec3f(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
+        solid_angle = GI_TWO_PI * (1.0 - cos_outer);
+    } else {
+        let z = u.x * 2.0 - 1.0;
+        let r = sqrt(max(0.0, 1.0 - z * z));
+        let phi = GI_TWO_PI * u.y;
+        direction = vec3f(r * cos(phi), r * sin(phi), z);
+        solid_angle = GI_SPHERE_PDF_4PI;
+    }
 
     let origin = light.pos_radius.xyz;
-    let hit = trace_scene(origin, direction, LIGHT_RAY_TMIN, light.pos_radius.w, RAY_MASK);
+    let hit = trace_scene_masked(origin, direction, LIGHT_RAY_TMIN, light.pos_radius.w, RAY_MASK, RAY_FLAG_NONE);
     if (!hit.hit) {
         light_samples[idx] = record;
         return;
@@ -95,7 +97,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     world_normal = world_normal / len_n;
-    // 法线翻到与射线同侧（与 Unity 的 hitNormal 口径一致：后续 cos 项都按"朝向灯侧"算）
     if (dot(direction, world_normal) >= 0.0) {
         world_normal = -world_normal;
     }
@@ -106,12 +107,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             textures[material.tex_base_color],
             samplers[material.sampler_index],
             geo.uv,
-            0.0,
+            1.0,
         ).rgb;
     }
 
     record.hit_pos = vec4f(world_pos, hit.t);
-    record.hit_normal = vec4f(world_normal, GI_SPHERE_PDF_4PI * f32(light_count));
+    record.hit_normal = vec4f(world_normal, solid_angle * f32(light_count));
     record.albedo = vec4f(albedo, 0.0);
     record.info = vec4u(light_index, 1u, 0u, 0u);
     light_samples[idx] = record;

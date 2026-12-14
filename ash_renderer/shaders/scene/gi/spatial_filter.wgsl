@@ -31,6 +31,8 @@
 @group(1) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(1) @binding(9) var<uniform> gi: GiUniforms;
 @group(1) @binding(14) var<storage, read_write> filtered_irradiance0: array<PatchIrradiance>;
+@group(1) @binding(18) var<storage, read> active_patches: array<u32>;
+@group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 
 // push 布局与 `src/render/passes/gi/filtering.rs` 的 `pack_spatial_filter_push` 一一对应。
 struct PushSpatialFilter {
@@ -142,12 +144,16 @@ fn spatial_filter(slot: u32, source: PatchIrradiance) -> PatchIrradiance {
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
-    let slot = gid.x;
+    let active_count = min(dispatch_args[3], push.capacity);
+    if (gid.x >= active_count) {
+        return;
+    }
+    let slot = active_patches[gid.x];
     if (slot >= push.capacity) {
         return;
     }
-    // 活跃判据与 estimation 一致：patch→cell 反向指针为 INVALID = 空槽
-    if (patch_cell[slot] == INVALID_PATCH) {
+    let cell = patch_cell[slot];
+    if (cell == INVALID_PATCH || cell_patch[cell] != slot) {
         return;
     }
     let source = patch_irradiance_at(slot);

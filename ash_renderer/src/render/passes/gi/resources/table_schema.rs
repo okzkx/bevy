@@ -19,8 +19,8 @@ const GI_STAGES: vk::ShaderStageFlags = stages(&[
     vk::ShaderStageFlags::VERTEX,
 ]);
 
-/// GI 描述符集：b0..b17 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、
-/// 光源/自发光/bounce 请求、滤波表与增量脏球。
+/// GI 描述符集：b0..b19 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、
+/// 光源/自发光/bounce 请求、滤波表、分块计划表、增量脏球、紧凑活跃表与 Indirect 参数缓冲。
 pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "gi",
     &[
@@ -42,6 +42,8 @@ pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(15, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(16, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(17, DescKind::StorageBuffer, GI_STAGES),
+        BindingDesc::new(18, DescKind::StorageBuffer, GI_STAGES),
+        BindingDesc::new(19, DescKind::StorageBuffer, GI_STAGES),
     ],
 );
 
@@ -49,8 +51,14 @@ pub const RING_CONFIG_WORDS: usize = 12;
 pub const RING_CONFIG_SIZE: u64 = RING_CONFIG_WORDS as u64 * 4;
 pub const GI_COUNTER_WORDS: usize = 24;
 pub const GI_COUNTERS_SIZE: u64 = GI_COUNTER_WORDS as u64 * 4;
-/// 每帧末异步回读环字节数：`ring`（48B）+ `counters`（96B）= 144B。
-pub const STATS_READBACK_SIZE: u64 = RING_CONFIG_SIZE + GI_COUNTERS_SIZE;
+pub const GI_DISPATCH_ARGS_WORDS: usize = 16;
+pub const GI_DISPATCH_ARGS_SIZE: u64 = GI_DISPATCH_ARGS_WORDS as u64 * 4;
+pub const GI_EMISSIVE_META_WORDS: usize = 4;
+pub const GI_EMISSIVE_META_SIZE: u64 = GI_EMISSIVE_META_WORDS as u64 * 4;
+pub const GI_EMISSIVE_META_OFFSET: u64 = 12 * 4;
+/// 每帧末异步回读环字节数：`ring`（48B）+ `counters`（96B）+ `emissive_meta`（16B）= 160B。
+pub const STATS_READBACK_SIZE: u64 =
+    RING_CONFIG_SIZE + GI_COUNTERS_SIZE + GI_EMISSIVE_META_SIZE;
 
 pub const GI_LIGHT_CAPACITY: u32 = 256;
 const _: () = assert!(
@@ -61,9 +69,9 @@ pub const GI_LIGHT_SAMPLE_CAPACITY: u32 = 256;
 pub const GI_LIGHT_SAMPLE_SIZE: u64 = 64;
 const _: () = assert!(GI_LIGHT_SAMPLE_SIZE == LIGHT_RECORD_SIZE);
 
-pub const GI_EMISSIVE_CAPACITY: u32 = 32768;
-pub const GI_EMISSIVE_COUNTER_WORD: usize = 14;
-pub const GI_EMISSIVE_SPAN_SIZE: u64 = 16;
+pub const GI_EMISSIVE_CAPACITY: u32 = 131_072;
+pub const GI_EMISSIVE_CHUNK_CAPACITY: u32 = 131_072;
+pub const GI_EMISSIVE_CHUNK_SIZE: u64 = 16;
 pub const GI_PATCH_DIRTY_CAPACITY: u32 = 12;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
@@ -89,7 +97,6 @@ pub const COUNTER_EST_HITS: usize = 10;
 pub const COUNTER_EST_BOUNCE_REQUESTS: usize = 11;
 pub const COUNTER_EST_PATCHES: usize = 12;
 pub const COUNTER_EST_SAMPLES: usize = 13;
-pub const COUNTER_EMISSIVE_TRIANGLES: usize = 14;
 pub const COUNTER_EST_BOUNCE_MISSES: usize = 15;
 pub const COUNTER_STAT_ACTIVE: usize = 16;
 pub const COUNTER_STAT_CONVERGED: usize = 17;
@@ -100,13 +107,19 @@ pub(super) const fn patch_table_bytes(capacity: u64) -> u64 {
     capacity * (PATCH_GEOMETRY_SIZE + PATCH_IRRADIANCE_SIZE * 4 + PATCH_STATISTICS_SIZE + 4)
 }
 
-pub(super) const fn misc_table_bytes() -> u64 {
+pub(super) const fn misc_table_bytes(capacity: u64) -> u64 {
+    let persistent = RING_CONFIG_SIZE
+        + GI_DISPATCH_ARGS_SIZE
+        + capacity * 4
+        + GI_EMISSIVE_CAPACITY as u64 * GI_EMISSIVE_TRIANGLE_SIZE
+        + GI_EMISSIVE_CHUNK_CAPACITY as u64 * GI_EMISSIVE_CHUNK_SIZE;
     let per_frame = GI_COUNTERS_SIZE
         + GI_UBO_SIZE
         + GI_LIGHT_CAPACITY as u64 * GI_LIGHT_SAMPLE_SIZE * 2
-        + GI_EMISSIVE_CAPACITY as u64 * GI_EMISSIVE_TRIANGLE_SIZE
-        + GI_BOUNCE_REQUEST_CAPACITY as u64 * GI_BOUNCE_REQUEST_SIZE;
-    RING_CONFIG_SIZE + per_frame * MAX_FRAMES_IN_FLIGHT as u64
+        + GI_PATCH_DIRTY_CAPACITY as u64 * GI_PATCH_DIRTY_SIZE
+        + GI_BOUNCE_REQUEST_CAPACITY as u64 * GI_BOUNCE_REQUEST_SIZE
+        + STATS_READBACK_SIZE;
+    persistent + per_frame * MAX_FRAMES_IN_FLIGHT as u64
 }
 
 /// 最近一次实际提交的 GI 帧信息（用于探针对账）。
@@ -192,5 +205,47 @@ impl GiSetLayout {
 impl Drop for GiSetLayout {
     fn drop(&mut self) {
         unsafe { self.device.destroy_descriptor_set_layout(self.layout, None) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::passes::gi::config::SurfaceCacheConfig;
+
+    #[test]
+    fn submitted_gi_marker_tracks_actual_graphics_submission() {
+        let frame = SubmittedGiFrame {
+            slot: 0,
+            frame_index: 12,
+            normal_source: 0,
+            has_estimation: true,
+            has_scgi: true,
+            extent: [1600, 900],
+        };
+        assert_eq!(gi_frame_after_submission(frame, true), Some(frame));
+        assert_eq!(gi_frame_after_submission(frame, false), None);
+    }
+
+    #[test]
+    fn aggregate_memory_counts_filtered_tables_once() {
+        let config = SurfaceCacheConfig {
+            voxel_min: 0.5,
+            res: 32,
+            cascades: 4,
+            capacity: 65_536,
+        };
+        let memory = SurfaceCacheMemory {
+            cell_bytes: config.cell_count() * 4 * 2,
+            patch_bytes: patch_table_bytes(u64::from(config.capacity)),
+            misc_bytes: misc_table_bytes(u64::from(config.capacity)),
+        };
+        assert_eq!(memory.cell_bytes, 16_777_216);
+        assert_eq!(memory.patch_bytes, 22_282_240);
+        assert_eq!(memory.misc_bytes, misc_table_bytes(65_536));
+        assert_eq!(
+            memory.total(),
+            memory.cell_bytes + memory.patch_bytes + memory.misc_bytes
+        );
     }
 }

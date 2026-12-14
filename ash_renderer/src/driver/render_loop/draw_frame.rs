@@ -41,7 +41,7 @@ use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
     exposure_draw, prepare_ray_tracing, prepare_reflection, shadow_frame_draw, smaa_draws,
-    transparent_draw,
+    transparent_draw, TlasDirtyHint,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -391,6 +391,12 @@ pub(crate) fn draw_frame(
         &scene.pool,
         &scene.lod_groups,
         &dirty.model,
+        TlasDirtyHint {
+            scene_clean: ledger_quiescent && !parity_pending,
+            model_only,
+            lod_pending,
+            mask_alpha_test: gi.settings.mask_alpha_test,
+        },
         slot,
         indirect_count,
         extent,

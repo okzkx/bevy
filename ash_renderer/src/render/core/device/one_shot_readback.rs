@@ -60,14 +60,16 @@ pub(crate) fn readback_buffer(ctx: &Context, src: BufferHandle, out: &mut [u8]) 
     readback_buffer_range(ctx, src, 0, out)
 }
 
-/// 一次性 GPU `vkCmdFillBuffer` 初始化一批设备侧 buffer（每个按 4B 常量填满整块），
-/// 尾部补 `TRANSFER_WRITE → COMPUTE/VERTEX/FRAGMENT (SHADER_READ | SHADER_WRITE)` 屏障并等 fence。
-///
-/// 用于 `DEVICE_LOCAL` 常驻表建表期清零/填哨兵，避免在 CPU 分配数十 MiB 临时 staging。
+/// 一次性 GPU `vkCmdFillBuffer` 按范围初始化一批设备侧 buffer，尾部补
+/// `TRANSFER_WRITE → COMPUTE/VERTEX/FRAGMENT/DRAW_INDIRECT` 屏障并等 fence。
+/// 调用方须保证同一 buffer 内的区间互不重叠。
 ///
 /// # Errors
 /// 命令池/命令缓冲/fence 创建或提交等待失败。
-pub(crate) fn fill_device_buffers(ctx: &Context, fills: &[(vk::Buffer, u32)]) -> Result<()> {
+pub(crate) fn fill_device_buffer_ranges(
+    ctx: &Context,
+    fills: &[(vk::Buffer, u64, u64, u32)],
+) -> Result<()> {
     if fills.is_empty() {
         return Ok(());
     }
@@ -113,16 +115,19 @@ pub(crate) fn fill_device_buffers(ctx: &Context, fills: &[(vk::Buffer, u32)]) ->
             &vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )?;
-        for &(buffer, value) in fills {
-            device.cmd_fill_buffer(cb, buffer, 0, vk::WHOLE_SIZE, value);
+        for &(buffer, offset, size, value) in fills {
+            device.cmd_fill_buffer(cb, buffer, offset, size, value);
         }
         MemoryBarrierDesc {
             src_stage: vk::PipelineStageFlags::TRANSFER,
             src_access: vk::AccessFlags::TRANSFER_WRITE,
             dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER
                 | vk::PipelineStageFlags::VERTEX_SHADER
-                | vk::PipelineStageFlags::FRAGMENT_SHADER,
-            dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                | vk::PipelineStageFlags::FRAGMENT_SHADER
+                | vk::PipelineStageFlags::DRAW_INDIRECT,
+            dst_access: vk::AccessFlags::SHADER_READ
+                | vk::AccessFlags::SHADER_WRITE
+                | vk::AccessFlags::INDIRECT_COMMAND_READ,
         }
         .record(device, cb);
         device.end_command_buffer(cb)?;
@@ -134,6 +139,19 @@ pub(crate) fn fill_device_buffers(ctx: &Context, fills: &[(vk::Buffer, u32)]) ->
         device.wait_for_fences(std::slice::from_ref(&guard.fence), true, u64::MAX)?;
     }
     Ok(())
+}
+
+/// 一次性 GPU `vkCmdFillBuffer` 初始化一批设备侧 buffer（每个按 4B 常量填满整块）。
+///
+/// # Errors
+/// 命令池/命令缓冲/fence 创建或提交等待失败。
+#[allow(dead_code)]
+pub(crate) fn fill_device_buffers(ctx: &Context, fills: &[(vk::Buffer, u32)]) -> Result<()> {
+    let ranges: Vec<(vk::Buffer, u64, u64, u32)> = fills
+        .iter()
+        .map(|&(buf, val)| (buf, 0, vk::WHOLE_SIZE, val))
+        .collect();
+    fill_device_buffer_ranges(ctx, &ranges)
 }
 
 /// 回读未压缩 2D 图像的 mip0/layer0 区域，提交结束前恢复原布局。

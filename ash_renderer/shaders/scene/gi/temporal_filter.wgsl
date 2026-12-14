@@ -18,11 +18,16 @@
 // #import gi_cell
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(1) @binding(0) var<storage, read> cell_patch: array<u32>;
+@group(1) @binding(3) var<storage, read> patch_irradiance0: array<PatchIrradiance>;
+@group(1) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(1) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
 @group(1) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(1) @binding(9) var<uniform> gi: GiUniforms;
 @group(1) @binding(14) var<storage, read> filtered_irradiance0: array<PatchIrradiance>;
 @group(1) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
+@group(1) @binding(18) var<storage, read> active_patches: array<u32>;
+@group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 
 // push 布局与 `src/render/passes/gi/filtering.rs` 的 `pack_temporal_filter_push` 一一对应。
 struct PushTemporalFilter {
@@ -32,8 +37,8 @@ struct PushTemporalFilter {
     capacity: u32,
     // 帧号（读数与调试用，公式本身不依赖它）。
     frame_index: u32,
-    // 0 = 直取 A 的更新次数门槛之上的 patch 直取 A 例外；保留位。
-    reserved: u32,
+    // 0 = 读 b14（空间滤波输出）；1 = 空间滤波已跳过，直读 b3/b4 原始估计。
+    read_raw: u32,
     // 平滑度 [0,1]：w = lerp(0.9, 0.95, smoothing)。
     smoothing: f32,
     // 对齐填充（保持 24B）。
@@ -45,16 +50,31 @@ var<immediate> push: PushTemporalFilter;
 const TEMPORAL_WEIGHT_MIN: f32 = 0.9;
 const TEMPORAL_WEIGHT_MAX: f32 = 0.95;
 
+fn load_source(slot: u32) -> PatchIrradiance {
+    if (push.read_raw != 0u) {
+        if ((gi.frame.x & 1u) != 0u) {
+            return patch_irradiance1[slot];
+        }
+        return patch_irradiance0[slot];
+    }
+    return filtered_irradiance0[slot];
+}
+
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
-    let slot = gid.x;
+    let active_count = min(dispatch_args[3], push.capacity);
+    if (gid.x >= active_count) {
+        return;
+    }
+    let slot = active_patches[gid.x];
     if (slot >= push.capacity) {
         return;
     }
-    if (patch_cell[slot] == INVALID_PATCH) {
+    let cell = patch_cell[slot];
+    if (cell == INVALID_PATCH || cell_patch[cell] != slot) {
         return;
     }
-    let source = filtered_irradiance0[slot];
+    let source = load_source(slot);
     var out: PatchIrradiance = source;
     let statistics = patch_statistics[slot];
     // l0.w/l1x.w 分别存帧号低/高 16 位加 1，均为精确有限浮点值，不参加系数算术。

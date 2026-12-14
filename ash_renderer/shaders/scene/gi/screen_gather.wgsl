@@ -27,8 +27,11 @@
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var<storage, read> cell_patch: array<u32>;
+@group(1) @binding(3) var<storage, read> patch_irradiance0: array<PatchIrradiance>;
+@group(1) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(1) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
 @group(1) @binding(9) var<uniform> gi: GiUniforms;
+@group(1) @binding(14) var<storage, read> filtered_irradiance0: array<PatchIrradiance>;
 @group(1) @binding(15) var<storage, read> filtered_irradiance1: array<PatchIrradiance>;
 @group(2) @binding(1) var normal_tex: texture_2d<f32>;
 @group(2) @binding(3) var depth_tex: texture_2d<f32>;
@@ -46,8 +49,8 @@ struct PushScreenGather {
     normal_source: u32,
     // 每 1/4 像素的样本数（1..3；默认 3）。
     samples: u32,
-    // 保留。
-    reserved: u32,
+    // 0 = 读 b15（时域）；1 = 读 b14（空间）；2 = 读 b3（偶帧原始）；3 = 读 b4（奇帧原始）。
+    irradiance_source: u32,
 }
 var<immediate> push: PushScreenGather;
 
@@ -144,7 +147,16 @@ fn gather_one(pixel: vec2u, n_source: u32) -> GatherSample {
         return out;
     }
     let statistics = patch_statistics[patch_slot];
-    let irr = filtered_irradiance1[patch_slot];
+    var irr: PatchIrradiance;
+    if (push.irradiance_source == 1u) {
+        irr = filtered_irradiance0[patch_slot];
+    } else if (push.irradiance_source == 2u) {
+        irr = patch_irradiance0[patch_slot];
+    } else if (push.irradiance_source == 3u) {
+        irr = patch_irradiance1[patch_slot];
+    } else {
+        irr = filtered_irradiance1[patch_slot];
+    }
     out.valid = true;
     out.usable = statistics.update_count >= 1u;
     out.l0 = irr.l0.xyz;

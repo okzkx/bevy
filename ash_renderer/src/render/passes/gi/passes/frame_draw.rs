@@ -1,5 +1,6 @@
-//! ④.5 段 GI 帧录制束（[`GiFrameDraw`]）：GPU 计数清零 → 世界准备/分配/估计/滤波 →
-//! 屏幕消费链 → 144B 异步统计回读拷贝 + 末段屏障。
+//! ④.5 段 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
+//! 世界准备/分配/估计/滤波（GPU-driven Indirect Dispatch）→ 屏幕消费链 →
+//! 160B 异步统计回读拷贝 + 末段屏障。
 
 use ash::{vk, Device};
 
@@ -7,12 +8,12 @@ use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::gi::resources::{
-    GI_COUNTERS_SIZE, GI_EMISSIVE_COUNTER_WORD, RING_CONFIG_SIZE,
+    GI_COUNTERS_SIZE, GI_EMISSIVE_META_OFFSET, GI_EMISSIVE_META_SIZE, RING_CONFIG_SIZE,
 };
 use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 
 use super::debug_view::GiViewDraw;
-use super::emissive::{GiEmissiveBuildDraw, GiLightSampleDraw};
+use super::emissive::{GiEmissiveBuildDraw, GiEmissivePlanDraw, GiLightSampleDraw};
 use super::estimation::{GiBounceAllocDraw, GiEstimationDraw};
 use super::screen_chain::{GiDenoiseDraw, GiScreenGatherDraw, GiUpsampleDraw};
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
@@ -24,10 +25,10 @@ pub struct GiFrameDraw {
     pub scrolling: Option<ComputeHandles>,
     pub scrolling_groups: u32,
     pub eviction: ComputeHandles,
-    pub eviction_groups: u32,
     pub defrag: ComputeHandles,
     pub defrag_waves: u32,
     pub alloc: Option<GiAllocDraw>,
+    pub emissive_plan: Option<GiEmissivePlanDraw>,
     pub emissive_build: Option<GiEmissiveBuildDraw>,
     pub light_sampling: Option<GiLightSampleDraw>,
     pub estimation: Option<GiEstimationDraw>,
@@ -41,13 +42,14 @@ pub struct GiFrameDraw {
     pub view: Option<GiViewDraw>,
     pub(crate) ring_buf: vk::Buffer,
     pub(crate) counters_buf: vk::Buffer,
+    pub(crate) dispatch_args_buf: vk::Buffer,
     pub(crate) stats_readback_buf: vk::Buffer,
-    pub(crate) keep_emissive_counter: bool,
+    pub(crate) reset_emissive_meta: bool,
     pub(crate) keep_stats_counters: bool,
 }
 
 impl GiFrameDraw {
-    /// 录制完整 ④.5 段：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 144B 异步回读拷贝 + 屏障。
+    /// 录制完整 ④.5 段：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, mark: &FrameMark<'_>) {
         self.record_clear_counters(device, cb);
         if self.world_side {
@@ -61,51 +63,53 @@ impl GiFrameDraw {
         unsafe { Handoff::ComputeFragmentRead.barrier().record(device, cb) };
     }
 
-    /// GPU 侧 `vkCmdFillBuffer` 清零本帧槽计数器（按需保留自发光条数和全池统计段）。
+    /// 跨帧 WAR 屏障 + GPU 侧 `vkCmdFillBuffer` 清零本帧计数器与活跃/自发光 indirect 头。
     fn record_clear_counters(&self, device: &Device, cb: vk::CommandBuffer) {
-        let emissive_off = GI_EMISSIVE_COUNTER_WORD as u64 * 4;
         let stats_off = 16u64 * 4;
         unsafe {
-            match (self.keep_emissive_counter, self.keep_stats_counters) {
-                (false, false) => {
-                    device.cmd_fill_buffer(cb, self.counters_buf, 0, GI_COUNTERS_SIZE, 0);
-                }
-                (true, false) => {
-                    device.cmd_fill_buffer(cb, self.counters_buf, 0, emissive_off, 0);
-                    let tail_off = emissive_off + 4;
-                    device.cmd_fill_buffer(
-                        cb,
-                        self.counters_buf,
-                        tail_off,
-                        GI_COUNTERS_SIZE - tail_off,
-                        0,
-                    );
-                }
-                (false, true) => {
-                    device.cmd_fill_buffer(cb, self.counters_buf, 0, stats_off, 0);
-                }
-                (true, true) => {
-                    device.cmd_fill_buffer(cb, self.counters_buf, 0, emissive_off, 0);
-                    let tail_off = emissive_off + 4;
-                    device.cmd_fill_buffer(
-                        cb,
-                        self.counters_buf,
-                        tail_off,
-                        stats_off - tail_off,
-                        0,
-                    );
-                }
+            // 跨帧共享单份 dispatch_args / active_patches，清零前先闭合上一帧 compute/indirect 读写。
+            MemoryBarrierDesc {
+                src_stage: vk::PipelineStageFlags::COMPUTE_SHADER
+                    | vk::PipelineStageFlags::DRAW_INDIRECT,
+                src_access: vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::INDIRECT_COMMAND_READ,
+                dst_stage: vk::PipelineStageFlags::TRANSFER,
+                dst_access: vk::AccessFlags::TRANSFER_WRITE,
             }
+            .record(device, cb);
+
+            let clear_len = if self.keep_stats_counters {
+                stats_off
+            } else {
+                GI_COUNTERS_SIZE
+            };
+            device.cmd_fill_buffer(cb, self.counters_buf, 0, clear_len, 0);
+
+            // 每帧重置活跃表 indirect x 与 active_count（保留 y=1, z=1 与持久化 eviction x）。
+            device.cmd_fill_buffer(cb, self.dispatch_args_buf, 0, 4, 0);
+            device.cmd_fill_buffer(cb, self.dispatch_args_buf, 12, 4, 0);
+
+            // 仅在自发光表重建/清空帧重置 emissive indirect x 与 [chunk_overflow, total, overflow, culled]。
+            if self.reset_emissive_meta {
+                device.cmd_fill_buffer(cb, self.dispatch_args_buf, 32, 4, 0);
+                device.cmd_fill_buffer(cb, self.dispatch_args_buf, 44, 20, 0);
+            }
+
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::TRANSFER,
                 src_access: vk::AccessFlags::TRANSFER_WRITE,
-                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-                dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER
+                    | vk::PipelineStageFlags::DRAW_INDIRECT,
+                dst_access: vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::INDIRECT_COMMAND_READ,
             }
             .record(device, cb);
         }
     }
 
+    /// 滚动 → 整理（先压紧再构活跃表，确保 active_patches 槽位零过期）→ Indirect 淘汰 + 建活跃表。
     fn record_meta_passes(&self, device: &Device, cb: vk::CommandBuffer) {
         if let Some(scrolling) = &self.scrolling {
             scrolling.record(
@@ -117,24 +121,24 @@ impl GiFrameDraw {
                 Handoff::ComputeReadWrite,
             );
         }
-        self.eviction.record(
+        for wave in 0..self.defrag_waves {
+            let handoff = if wave + 1 == self.defrag_waves {
+                Handoff::ComputeIndirectReadWrite
+            } else {
+                Handoff::ComputeReadWrite
+            };
+            self.defrag
+                .record(device, cb, &[self.gi_set], &[], 1, handoff);
+        }
+        self.eviction.record_indirect(
             device,
             cb,
             &[self.gi_set],
             &[],
-            self.eviction_groups,
-            Handoff::ComputeReadWrite,
+            self.dispatch_args_buf,
+            16,
+            Handoff::ComputeIndirectReadWrite,
         );
-        for _ in 0..self.defrag_waves {
-            self.defrag.record(
-                device,
-                cb,
-                &[self.gi_set],
-                &[],
-                1,
-                Handoff::ComputeReadWrite,
-            );
-        }
     }
 
     fn record_estimation_chain(
@@ -143,6 +147,9 @@ impl GiFrameDraw {
         cb: vk::CommandBuffer,
         mark: &FrameMark<'_>,
     ) {
+        if let Some(emissive_plan) = &self.emissive_plan {
+            emissive_plan.record(device, cb);
+        }
         if let Some(emissive_build) = &self.emissive_build {
             emissive_build.record(device, cb);
         }
@@ -175,7 +182,7 @@ impl GiFrameDraw {
         }
     }
 
-    /// 帧末异步回读拷贝：`ring`（48B）+ `counters`（96B）→ `stats_readback`（144B），供下一轮 fence 后无阻塞收割。
+    /// 帧末异步回读拷贝：`ring`（48B）+ `counters`（96B）+ `emissive_meta`（16B）→ `stats_readback`（160B）。
     fn record_stats_readback(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe {
             MemoryBarrierDesc {
@@ -205,6 +212,16 @@ impl GiFrameDraw {
                 self.counters_buf,
                 self.stats_readback_buf,
                 std::slice::from_ref(&counters_copy),
+            );
+            let emissive_copy = vk::BufferCopy::default()
+                .src_offset(GI_EMISSIVE_META_OFFSET)
+                .dst_offset(RING_CONFIG_SIZE + GI_COUNTERS_SIZE)
+                .size(GI_EMISSIVE_META_SIZE);
+            device.cmd_copy_buffer(
+                cb,
+                self.dispatch_args_buf,
+                self.stats_readback_buf,
+                std::slice::from_ref(&emissive_copy),
             );
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::TRANSFER,

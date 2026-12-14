@@ -120,7 +120,7 @@ pub struct GiSettingsKey {
 }
 
 /// [`GiSettingsKey`] 登记的字段数。
-pub const SETTINGS_KEY_SLOTS: usize = 22;
+pub const SETTINGS_KEY_SLOTS: usize = 23;
 
 impl GiSettingsKey {
     #[must_use]
@@ -153,6 +153,7 @@ impl GiSettingsKey {
         put(u32::from(settings.patch_seeding));
         put(settings.defrag_waves);
         put(u32::from(settings.force_update));
+        put(u32::from(settings.mask_alpha_test));
         debug_assert_eq!(next, SETTINGS_KEY_SLOTS, "设置指纹字段数与登记不符");
         Self { bits }
     }

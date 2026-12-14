@@ -147,3 +147,43 @@ pub fn pack_voxel_wire_push(
     put_f32(&mut push, 16, shrink);
     push
 }
+
+/// 按当前设置与管线组装 ⑧ 段 GI 调试视图录制束（全关时返回 `None`）。
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn build_view_draw(
+    settings: &crate::render::passes::gi::config::GiSettings,
+    config: &crate::render::passes::gi::config::SurfaceCacheConfig,
+    pipelines: &crate::render::passes::gi::resources::GiPipelines,
+    extent: vk::Extent2D,
+    frame_set: DescSet,
+    gbuffer_set: DescSet,
+    gi_set: DescSet,
+    scgi_set: DescSet,
+    ldr: (vk::ImageView, vk::Image, vk::Extent2D),
+) -> Option<GiViewDraw> {
+    let cover = settings.cover_enabled().then(|| pipelines.cover());
+    let marker = settings.markers_enabled().then(|| pipelines.marker());
+    let wire = settings.voxel_wire_enabled().then(|| pipelines.wire());
+    if cover.is_none() && marker.is_none() && wire.is_none() {
+        return None;
+    }
+    let wire_edges = config.cascades * config.res * config.res * config.res * 3;
+    let wire_options = u32::from(settings.voxel_wire_finest_only) << 1;
+    Some(GiViewDraw {
+        cover,
+        marker,
+        wire,
+        wire_push: pack_voxel_wire_push(settings.view, wire_options, extent, settings.voxel_wire_shrink),
+        wire_edges,
+        push: pack_view_push(settings.view, settings.normal_source, extent),
+        frame_set,
+        gbuffer_set,
+        gi_set,
+        scgi_set,
+        capacity: config.capacity,
+        ldr_view: ldr.0,
+        ldr_image: ldr.1,
+        extent: ldr.2,
+    })
+}

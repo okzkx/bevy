@@ -231,6 +231,13 @@ impl GiPage<'_> {
                     {
                         gi.sync_quality_tag();
                     }
+                    if ui
+                        .checkbox(&mut gi.mask_alpha_test, "树冠/栅栏 MASK 透光求交")
+                        .on_hover_text("开启时 TLAS 将 MASK 材质标为非不透明并在射线求交中做 alpha test，让阳光和天光穿透树冠与铁网。")
+                        .changed()
+                    {
+                        gi.sync_quality_tag();
+                    }
                 });
                 ui.separator();
 

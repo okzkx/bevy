@@ -14,13 +14,13 @@ use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::{GiGateTier, GiSettings, STATIC_FRAMES_TO_FREEZE};
 use crate::render::passes::gi::gi_gpu::GiGpu;
 use crate::render::passes::gi::resources::{
-    unpack_surface_cache_uniforms, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EMISSIVE_TRIANGLES,
-    COUNTER_EST_BOUNCE_HITS, COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS,
-    COUNTER_EST_HITS, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED,
-    COUNTER_FREED, COUNTER_SEED_ACCEPT, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED,
-    COUNTER_STAT_ESTIMATED, COUNTER_STAT_VARIANCE_Q10, COUNTER_VIEW_COVERED,
-    COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES, GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
-    GI_UBO_SIZE, RING_ACTIVE, RING_CONFIGS, RING_FLIP, RING_WATERMARK,
+    unpack_surface_cache_uniforms, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EST_BOUNCE_HITS,
+    COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES,
+    COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED, COUNTER_SEED_ACCEPT,
+    COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
+    COUNTER_STAT_VARIANCE_Q10, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES,
+    GI_EMISSIVE_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, RING_ACTIVE,
+    RING_CONFIGS, RING_FLIP, RING_WATERMARK,
 };
 use crate::render::passes::ibl::half_to_f32;
 use crate::render::stats::perf_ledger::GpuTimer;
@@ -40,7 +40,17 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         .get_resource::<GiSettings>()
         .map_or_else(GiSettings::default, |s| *s);
     let slot = res::<FramePool>(world)?.current_index();
-    let (ring, counters, memory, config, gate, emissive_build, ubo_data, light_samples_handle) = {
+    let (
+        ring,
+        counters,
+        emissive_meta,
+        memory,
+        config,
+        gate,
+        emissive_build,
+        ubo_data,
+        light_samples_handle,
+    ) = {
         let mut gi_gpu = res_mut::<GiGpu>(world)?;
         let tables = gi_gpu.tables_mut();
         let ubo_bytes = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
@@ -49,6 +59,7 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         (
             tables.cached_ring(),
             tables.cached_counters(),
+            tables.cached_emissive_meta(),
             tables.memory(),
             tables.config(),
             tables.gate(),
@@ -146,7 +157,10 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "patch_incremental": gate_on,
             "dirty_boxes": dirty_boxes,
         },
-        "emissive_triangles": counters[COUNTER_EMISSIVE_TRIANGLES],
+        "emissive_triangles": emissive_meta[0].min(GI_EMISSIVE_CAPACITY),
+        "emissive_overflow": emissive_meta[1],
+        "emissive_culled": emissive_meta[2],
+        "mask_alpha_test": settings.mask_alpha_test,
         "light_samples": {
             "lights": light_count,
             "count": light_sample_total,

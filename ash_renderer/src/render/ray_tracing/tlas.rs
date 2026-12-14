@@ -30,7 +30,22 @@ pub struct TlasFrame {
     device: Device,
     accel: ash::khr::acceleration_structure::Device,
     slots: Vec<TlasSlot>,
+    /// 容量扩容重造后递增，触发两帧槽强制重建。
+    generation: u64,
 }
+
+/// TLAS 构建模式：全量重建或动态实例原地 refit 更新。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlasBuildMode {
+    Build,
+    Update,
+}
+
+const TLAS_BUILD_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
+    vk::BuildAccelerationStructureFlagsKHR::from_raw(
+        vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_TRACE.as_raw()
+            | vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE.as_raw(),
+    );
 
 impl TlasFrame {
     /// 建初始容量（[`INITIAL_CAPACITY`]）的 TLAS 对象，每帧槽一份。
@@ -46,6 +61,7 @@ impl TlasFrame {
             device: ctx.device.clone(),
             accel: accel.clone(),
             slots: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
+            generation: 0,
         };
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
             let slot = this.create_slot(ctx, properties, INITIAL_CAPACITY)?;
@@ -69,7 +85,7 @@ impl TlasFrame {
             .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
         let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
             .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
-            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD)
+            .flags(TLAS_BUILD_FLAGS)
             .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
             .geometries(std::slice::from_ref(&geometry));
         let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
@@ -105,15 +121,16 @@ impl TlasFrame {
         .map_err(|e| VulkanError::Init(format!("创建 TLAS 对象失败: {e}")))?;
         let scratch_align =
             u64::from(properties.min_acceleration_structure_scratch_offset_alignment).max(1);
+        let scratch_needed = sizes.build_scratch_size.max(sizes.update_scratch_size);
         let scratch = GpuBuffer::create(
             &self.device,
             ctx.memory_contract(),
-            sizes.build_scratch_size + scratch_align,
+            scratch_needed + scratch_align,
             BufferRole::AccelerationStructureScratch,
         )?;
         let base = ctx.buffer_address(scratch.buffer());
         let scratch_address = align_up(base, scratch_align) as vk::DeviceAddress;
-        if scratch_address - base + sizes.build_scratch_size > scratch.allocation_size() {
+        if scratch_address - base + scratch_needed > scratch.allocation_size() {
             unsafe { self.accel.destroy_acceleration_structure(as_, None) };
             return Err(VulkanError::Contract(
                 "TLAS scratch 对齐窗口越界（分配大小不足）".into(),
@@ -157,7 +174,13 @@ impl TlasFrame {
             drop(old.storage);
             drop(old.scratch);
         }
+        self.generation = self.generation.wrapping_add(1);
         Ok(())
+    }
+
+    #[must_use]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// 第 `slot` 帧槽的 TLAS 句柄（光线求交描述符集 b0）。
@@ -185,6 +208,7 @@ impl TlasFrame {
         slot: usize,
         instance_buffer_address: vk::DeviceAddress,
         instance_count: u32,
+        mode: TlasBuildMode,
     ) {
         let slot_state = &self.slots[slot];
         debug_assert!(
@@ -212,15 +236,22 @@ impl TlasFrame {
         let geometry = vk::AccelerationStructureGeometryKHR::default()
             .geometry_type(vk::GeometryTypeKHR::INSTANCES)
             .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
-        let build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
+        let vk_mode = match mode {
+            TlasBuildMode::Build => vk::BuildAccelerationStructureModeKHR::BUILD,
+            TlasBuildMode::Update => vk::BuildAccelerationStructureModeKHR::UPDATE,
+        };
+        let mut build_info = vk::AccelerationStructureBuildGeometryInfoKHR::default()
             .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL)
-            .flags(vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD)
-            .mode(vk::BuildAccelerationStructureModeKHR::BUILD)
+            .flags(TLAS_BUILD_FLAGS)
+            .mode(vk_mode)
             .dst_acceleration_structure(slot_state.as_)
             .geometries(std::slice::from_ref(&geometry))
             .scratch_data(vk::DeviceOrHostAddressKHR {
                 device_address: slot_state.scratch_address,
             });
+        if mode == TlasBuildMode::Update {
+            build_info = build_info.src_acceleration_structure(slot_state.as_);
+        }
         let range =
             vk::AccelerationStructureBuildRangeInfoKHR::default().primitive_count(instance_count);
         unsafe {

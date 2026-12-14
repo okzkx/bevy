@@ -23,7 +23,7 @@ use crate::render::core::device::ray_tracing_support::RayTracingSupport;
 use crate::render::resident::assets::mesh_pool::MeshSlot;
 
 pub use blas_registry::BlasRegistry;
-pub use tlas::TlasFrame;
+pub use tlas::{TlasBuildMode, TlasFrame};
 
 /// 光线求交总开关（BRP `ray_tracing_set`）：feature 门之上再一层，供 A/B 与降级验证。`false` 时
 /// 一切 光线求交命令不录、调试图不写——画面与不启用光线求交时逐位一致。
@@ -162,6 +162,16 @@ impl RayScene {
         self.blas.generation()
     }
 
+    #[must_use]
+    pub fn blas_pending_count(&self) -> usize {
+        self.blas.pending_count()
+    }
+
+    #[must_use]
+    pub fn tlas_generation(&self) -> u64 {
+        self.tlas.generation()
+    }
+
     /// 本帧 TLAS 容量保证（不够时等全部在飞帧后重建）。
     ///
     /// # Errors
@@ -189,9 +199,10 @@ impl RayScene {
         slot: usize,
         instance_buffer_address: vk::DeviceAddress,
         instance_count: u32,
+        mode: TlasBuildMode,
     ) {
         self.tlas
-            .record_build(cb, slot, instance_buffer_address, instance_count);
+            .record_build(cb, slot, instance_buffer_address, instance_count, mode);
     }
 
     /// ACCELERATION_STRUCTURE 描述符写入要走 ash 的 loader，这里借出（passes/ray_tracing 建集用）。

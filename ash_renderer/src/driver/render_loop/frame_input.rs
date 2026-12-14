@@ -64,7 +64,7 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) lod: LodInput<'w>,
     pub(in crate::driver::render_loop) shadow: ShadowInput<'w>,
     pub(in crate::driver::render_loop) post: PostInput<'w>,
-    pub(in crate::driver::render_loop) cluster: ClusterInput<'w>,
+    pub(in crate::driver::render_loop) cluster: ClusterInput<'w, 's>,
     pub(in crate::driver::render_loop) transparent: TransparentInput<'w>,
     /// GPU 缺口快照：帧起在 fence 保护内读缺口标记环的结果，驻留管理器 tick（Last，帧
     /// 提交后）与 BRP census 经此消费，不直读环。

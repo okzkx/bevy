@@ -1,11 +1,9 @@
-// 9.5 心跳淘汰（compute）：容量线程（不是活跃数——线程里先判槽是否在用）。心跳距离按
-// 模 65536 的最短距算（直接相减会在约 18 分钟处把全场同时淘汰）。
-//
-// multi-bounce 开启时，过期的 rank 0 先降到 rank 1，再给一个回收周期。
-// 陈旧槽指针（整理搬走后残留的 patch→cell）只清自己，不碰已指向新槽的 cell。
-//
-// 接口：set0 b0 cell→patch / b5 统计（心跳） / b6 patch→cell / b7 ring / b8 计数 / b9 UBO。
-// dispatch 线程 = 池容量。
+// 心跳淘汰 + 紧凑活跃表构建（GPU-driven Indirect Dispatch，仅覆盖 ring 有效区间）：
+// 1. 仅扫描 [start .. start + ring_count) 区间，消灭 65,536 满池空转；
+// 2. 强制校验 cell_patch[cell] == slot 不变式并清理任何残余僵尸指针；
+// 3. 存活 patch 经 workgroup 共享内存聚合压入 `active_patches[]`，写 `dispatch_args[0..4]`
+//    供下游 estimation / spatial_filter / temporal_filter 走 vkCmdDispatchIndirect；
+// 4. 同趟汇总全池 active / converged / estimated / variance_q10 进 `counters[16..19]`。
 // #import gi_cell
 
 @group(0) @binding(0) var<storage, read_write> cell_patch: array<u32>;
@@ -14,11 +12,14 @@
 @group(0) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
 @group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
+@group(0) @binding(18) var<storage, read_write> active_patches: array<u32>;
+@group(0) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
 
 var<workgroup> wg_active: atomic<u32>;
 var<workgroup> wg_converged: atomic<u32>;
 var<workgroup> wg_estimated: atomic<u32>;
 var<workgroup> wg_variance_q10: atomic<u32>;
+var<workgroup> wg_list_base: u32;
 
 @compute @workgroup_size(64)
 fn cs_main(
@@ -30,15 +31,23 @@ fn cs_main(
         atomicStore(&wg_converged, 0u);
         atomicStore(&wg_estimated, 0u);
         atomicStore(&wg_variance_q10, 0u);
+        wg_list_base = 0u;
     }
     workgroupBarrier();
 
-    let slot = gid.x;
+    let capacity = u32(gi.volume.w);
+    let flip = atomicLoad(&ring[0]);
+    let read_config = 4u + flip * 4u;
+    let start = atomicLoad(&ring[read_config]);
+    let count = min(atomicLoad(&ring[read_config + 1u]), capacity);
+
     var alive = false;
-    if (slot < u32(gi.volume.w)) {
+    var slot = INVALID_PATCH;
+    var local_rank = 0u;
+    if (gid.x < count && capacity > 0u) {
+        slot = (start + gid.x) % capacity;
         let cell = patch_cell[slot];
         if (cell != INVALID_PATCH) {
-            // 陈旧指针（整理把它搬走了）：只清自己，别误清 cell 现在指向的活 patch。
             if (cell_patch[cell] != slot) {
                 patch_cell[slot] = INVALID_PATCH;
             } else {
@@ -70,8 +79,8 @@ fn cs_main(
     }
 
     if (alive) {
+        local_rank = atomicAdd(&wg_active, 1u);
         let stats = patch_statistics[slot];
-        atomicAdd(&wg_active, 1u);
         if (stats.update_count >= gi.frame.w) {
             atomicAdd(&wg_converged, 1u);
         }
@@ -87,6 +96,10 @@ fn cs_main(
     if (lid.x == 0u) {
         let a = atomicLoad(&wg_active);
         if (a > 0u) {
+            let base = atomicAdd(&dispatch_args[3], a);
+            wg_list_base = base;
+            let total = min(base + a, capacity);
+            atomicMax(&dispatch_args[0], (total + 63u) / 64u);
             atomicAdd(&counters[16], a);
         }
         let c = atomicLoad(&wg_converged);
@@ -100,6 +113,14 @@ fn cs_main(
         let vq = atomicLoad(&wg_variance_q10);
         if (vq > 0u) {
             atomicAdd(&counters[19], vq);
+        }
+    }
+    workgroupBarrier();
+
+    if (alive) {
+        let dst = wg_list_base + local_rank;
+        if (dst < capacity) {
+            active_patches[dst] = slot;
         }
     }
 }

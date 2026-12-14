@@ -225,11 +225,7 @@ mod tests {
     fn dirty_ledger_two_slot_drain() {
         let mut ledger = LightLedger::new();
         let slot = ledger
-            .spawn(LightRecord {
-                pos_radius: [1.0, 2.0, 3.0, 10.0],
-                color_intensity: [1.0, 0.9, 0.8, 5.0],
-                flags: 0,
-            })
+            .spawn(LightRecord::point([1.0, 2.0, 3.0], 10.0, [1.0, 0.9, 0.8], 5.0, false))
             .unwrap();
         assert_eq!(slot, 0);
         assert_eq!(ledger.dirty.len(), 1);
@@ -252,11 +248,7 @@ mod tests {
         ledger.remove(s0).unwrap();
         tick(&mut ledger);
         let s1 = ledger
-            .spawn(LightRecord {
-                pos_radius: [0.0; 4],
-                color_intensity: [1.0, 1.0, 1.0, 1.0],
-                flags: 0,
-            })
+            .spawn(LightRecord::point([0.0; 3], 0.0, [1.0, 1.0, 1.0], 1.0, false))
             .unwrap();
         assert_eq!(s0, s1, "优先复用回收槽");
         let entry = ledger
@@ -281,11 +273,16 @@ mod tests {
     /// pack 布局抽查：64B、pos_radius/color_intensity/flags 同序、死灯全零。
     #[test]
     fn pack_layout() {
-        let r = LightRecord {
-            pos_radius: [1.0, 2.0, 3.0, 10.0],
-            color_intensity: [0.5, 0.6, 0.7, 4.0],
-            flags: 0x100,
-        };
+        let r = LightRecord::spot(
+            [1.0, 2.0, 3.0],
+            10.0,
+            [0.5, 0.6, 0.7],
+            4.0,
+            [0.0, -1.0, 0.0],
+            0.3,
+            0.6,
+            false,
+        );
         let bytes = r.pack();
         assert_eq!(bytes.len(), LIGHT_RECORD_SIZE as usize);
         let read_f32 = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().expect("4B"));
@@ -295,8 +292,9 @@ mod tests {
             u32::from_le_bytes(bytes[32..36].try_into().expect("4B")),
             0x100
         );
-        // 36..64 保持 0（WGSL 侧对齐把步长撑到 64）
-        assert_eq!(&bytes[36..], &[0u8; 28]);
+        assert!((read_f32(36) - bevy::math::ops::cos(0.3f32)).abs() < 1e-6);
+        assert!((read_f32(40) - bevy::math::ops::cos(0.6f32)).abs() < 1e-6);
+        assert_eq!(read_f32(52), -1.0);
         assert_eq!(LightRecord::DEAD.pack(), [0u8; 64]);
         assert_eq!(r.light_type(), 1, "flags bits 8..15 = type");
     }

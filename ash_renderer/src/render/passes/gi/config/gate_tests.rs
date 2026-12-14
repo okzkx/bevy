@@ -266,6 +266,7 @@ fn settings_key_is_bit_exact_and_excludes_debug_fields() {
         ("patch_seeding", GiSettings { patch_seeding: !base.patch_seeding, ..base }),
         ("defrag_waves", GiSettings { defrag_waves: base.defrag_waves + 1, ..base }),
         ("force_update", GiSettings { force_update: !base.force_update, ..base }),
+        ("mask_alpha_test", GiSettings { mask_alpha_test: !base.mask_alpha_test, ..base }),
     ];
     for (label, changed) in cases {
         assert_ne!(GiSettingsKey::new(&base), GiSettingsKey::new(&changed), "{label}");

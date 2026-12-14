@@ -28,6 +28,7 @@
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(13) var<storage, read> bounce_requests: array<BounceRequest>;
 @group(0) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
+@group(0) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
@@ -84,6 +85,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     patch_statistics[slot].heartbeat = gi.frame.x & 0xFFFFu;
     patch_cell[slot] = cell;
     cell_patch[cell] = slot;
+    let flip = atomicLoad(&ring[0]);
+    let rc = atomicLoad(&ring[4u + flip * 4u + 1u]);
+    atomicMax(&dispatch_args[4], (rc + 63u) / 64u);
     atomicAdd(&counters[0], 1u);
     let active_count = atomicAdd(&ring[1], 1u) + 1u;
     atomicMax(&ring[2], active_count);

@@ -95,6 +95,7 @@ pub fn pack_screen_gather_push(
     frame_index: u32,
     normal_source: u32,
     samples: u32,
+    irradiance_source: u32,
 ) -> [u8; GI_SCREEN_GATHER_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_SCREEN_GATHER_PUSH_SIZE as usize];
     put_u32s(
@@ -108,7 +109,7 @@ pub fn pack_screen_gather_push(
             frame_index,
             normal_source,
             samples,
-            0,
+            irradiance_source,
         ],
     );
     push
@@ -150,6 +151,76 @@ pub fn upsample_groups(extent: vk::Extent2D) -> u32 {
     pixels.div_ceil(64) as u32
 }
 
+/// 按当前设置组装屏幕消费三件套（`screen_gather` + `denoise` + `upsample`）。
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn build_screen_chain(
+    settings: &crate::render::passes::gi::config::GiSettings,
+    pipelines: &crate::render::passes::gi::resources::GiPipelines,
+    scgi: &crate::render::passes::gi::resources::ScgiTargets,
+    slot: usize,
+    extent: vk::Extent2D,
+    frame_index: u32,
+    irradiance_source: u32,
+    low_groups: u32,
+    frame_set: DescSet,
+    gi_set: DescSet,
+    gbuffer_set: DescSet,
+) -> (
+    Option<GiScreenGatherDraw>,
+    Vec<GiDenoiseDraw>,
+    Option<GiUpsampleDraw>,
+) {
+    let low = scgi.low_extent();
+    if low.width == 0 || low.height == 0 {
+        return (None, Vec::new(), None);
+    }
+    let gather = GiScreenGatherDraw {
+        pass: pipelines.screen_gather(),
+        push: pack_screen_gather_push(
+            low,
+            extent,
+            frame_index,
+            settings.normal_source,
+            settings.lookup_samples,
+            irradiance_source,
+        ),
+        groups: low_groups,
+        frame_set,
+        gi_set,
+        gbuffer_set,
+        target_set: scgi.set(slot),
+    };
+    let denoise = (0..settings.denoise_passes)
+        .map(|k| GiDenoiseDraw {
+            pass: pipelines.denoise(),
+            push: pack_denoise_push(low, extent, DENOISE_STEPS[k as usize % DENOISE_STEPS.len()]),
+            groups: low_groups,
+            frame_set,
+            gbuffer_set,
+            target_set: if k % 2 == 0 {
+                scgi.set(slot)
+            } else {
+                scgi.set_reverse(slot)
+            },
+        })
+        .collect();
+    let upsample_target = if settings.denoise_passes % 2 == 1 {
+        scgi.set_reverse(slot)
+    } else {
+        scgi.set(slot)
+    };
+    let upsample = GiUpsampleDraw {
+        pass: pipelines.upsample(),
+        push: pack_upsample_push(low, extent, u32::from(settings.upsample_bilinear)),
+        groups: upsample_groups(extent),
+        frame_set,
+        gbuffer_set,
+        target_set: upsample_target,
+    };
+    (Some(gather), denoise, Some(upsample))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +233,7 @@ mod tests {
             42,
             1,
             3,
+            2,
         );
         let words: Vec<u32> = push
             .as_chunks::<4>()
@@ -169,6 +241,6 @@ mod tests {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        assert_eq!(words, vec![480, 270, 1920, 1080, 42, 1, 3, 0]);
+        assert_eq!(words, vec![480, 270, 1920, 1080, 42, 1, 3, 2]);
     }
 }
