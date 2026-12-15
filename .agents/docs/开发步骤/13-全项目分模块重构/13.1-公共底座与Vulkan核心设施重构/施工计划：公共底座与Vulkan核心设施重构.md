@@ -1,7 +1,7 @@
 # 施工计划：公共底座与 Vulkan 核心设施重构
 
 > 所属步骤：[步骤 13：全项目分模块重构](../README.md) ｜ 段入口：[13.1 README](README.md) ｜ 总纲：[施工计划：全项目分模块重构总纲](../施工计划：全项目分模块重构总纲.md)
-> 状态：⬜ 已立案（2026-12-15，纯文档，零代码改动）
+> 状态：✅ 已收官（2026-12-15，四项任务与双场景 release 核销全过）
 
 **一句话说明**：本计划规划重构 `ash_renderer` 最底层的 `common/`（4 文件）、`render/core/`（58 文件）、5 个公共着色器与 `Cargo.toml`：先根治 `Context::new` pNext 同链违规、`Uploader::new` 半建泄漏与 `core → passes` 反向依赖三项 P0 底座缺陷，再修复 `ImageBarrier`/`Swapchain`/`OneShotReadback`/`image_upload`/`DescriptorWriter` 同步与越界隐患，同时下沉全仓 6 项高频复用的标准件（LE 读取、PPM、一次性图像初始化、36B 顶点管线、描述符池分配、栈绑定）并拆解 645 行 `context/init.rs` 与 442 行 `swapchain.rs`、清零底座死代码与失真注释，为 `13.2`～`13.11` 提供零漏洞的共享基础设施；本段不改变渲染算法，不提前重构上层功能模块。
 
