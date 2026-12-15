@@ -17,8 +17,8 @@ use crate::common::bytes::put_u32s;
 use crate::common::error_syntax::ResultTierExt;
 use crate::render::{
     material_alpha_fields, pack_lod_entry, pack_material_record, pack_model, BindlessTextureTable,
-    ImageCache, InstanceTable, MeshPool, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE,
-    MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX,
+    ImageCache, InstanceTable, MeshPool, LOD_ENTRY_SIZE, LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE,
+    MODEL_STRIDE, NO_TEXTURE_INDEX,
 };
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
@@ -134,7 +134,8 @@ pub(crate) fn write_lod_table_ring(
     lod_groups: &LodGroups,
     lod_dirty: &[Entity],
     frame: usize,
-) -> Result<(), BevyError> {
+) -> Result<Vec<u32>, BevyError> {
+    let mut clear_lod_slots = Vec::with_capacity(lod_dirty.len());
     for entity in lod_dirty {
         let Some((row, slot)) = row_with_slot(ledger, *entity) else {
             continue;
@@ -163,10 +164,7 @@ pub(crate) fn write_lod_table_ring(
             .lod_table_ring(frame)
             .write(u64::from(slot) * LOD_TABLE_STRIDE, &bytes)
             .or_fatal("LOD 表环写失败，渲染链无法继续")?;
-        table
-            .lod_level_ring(frame)
-            .write(u64::from(slot) * LOD_LEVEL_SIZE, &0u32.to_le_bytes())
-            .or_fatal("LOD 档位环清零失败，渲染链无法继续")?;
+        clear_lod_slots.push(slot);
     }
-    Ok(())
+    Ok(clear_lod_slots)
 }

@@ -10,7 +10,7 @@ use crate::render::core::device::one_shot_readback::readback_image_region;
 use crate::render::core::port_error::{
     port_f16_at as f16_at, port_f32_at as f32_at, port_internal as internal_err,
     port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut,
-    port_u32_at as u32_at, port_words as words, PortError,
+    port_words as words, PortError,
 };
 use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::{
@@ -42,9 +42,11 @@ fn pixel_input(
     pixel: [u32; 2],
     normal_source: u32,
 ) -> Result<PixelInput, PortError> {
-    use crate::render::{FrameUniformTable, GBufferGpu, PostGpu, FRAME_UBO_SIZE};
+    use crate::render::{
+        unpack_frame_uniforms, FrameUniformTable, GBufferGpu, PostGpu, FRAME_UBO_SIZE,
+    };
 
-    let frame = {
+    let frame_bytes = {
         let mut table = res_mut::<FrameUniformTable>(world)?;
         read_buffer(
             table.ubo(slot),
@@ -52,6 +54,7 @@ fn pixel_input(
             "像素对账帧 UBO 读失败",
         )?
     };
+    let frame = unpack_frame_uniforms(&frame_bytes).map_err(internal_err("帧 UBO 解包失败"))?;
     let ctx = res::<Context>(world)?;
     let gbuffer = res::<GBufferGpu>(world)?.targets();
     let scgi = res::<GiGpu>(world)?.scgi();
@@ -59,7 +62,7 @@ fn pixel_input(
     if pixel[0] >= extent.width || pixel[1] >= extent.height {
         return Err(invalid_params("pixel 越出全分辨率目标"));
     }
-    let screen_current = u32_at(&frame, 336)? != 0;
+    let screen_current = frame.scgi[0] != 0;
     if screen_current && (!scgi.initialized() || scgi.full_extent() != extent) {
         return Ok(PixelInput {
             surface: None,
@@ -130,22 +133,13 @@ fn pixel_input(
     };
     let size = Vec2::new(extent.width as f32, extent.height as f32);
     let uv = (Vec2::new(pixel[0] as f32, pixel[1] as f32) + Vec2::splat(0.5)) / size;
-    let mut inv = [0.0; 16];
-    let mut view_proj = [0.0; 16];
-    for i in 0..16 {
-        inv[i] = f32_at(&frame, 128 + i * 4)?;
-        view_proj[i] = f32_at(&frame, i * 4)?;
-    }
-    let inv = Mat4::from_cols_array(&inv);
-    let camera = Vec3::new(
-        f32_at(&frame, 192)?,
-        f32_at(&frame, 196)?,
-        f32_at(&frame, 200)?,
-    );
+    let view_proj = frame.view_proj.to_cols_array();
+    let inv = frame.inv_view_proj;
+    let camera = Vec3::new(frame.camera_pos[0], frame.camera_pos[1], frame.camera_pos[2]);
     let light = Vec3::new(
-        f32_at(&frame, 64)?,
-        f32_at(&frame, 68)?,
-        f32_at(&frame, 72)?,
+        frame.dir_to_light[0],
+        frame.dir_to_light[1],
+        frame.dir_to_light[2],
     );
     let neighbors = [
         pixel,
@@ -191,7 +185,7 @@ fn pixel_input(
                 Ok::<[f32; 4], PortError>(v)
             })
             .transpose()?,
-        "frame_mode": u32_at(&frame, 112)?,
+        "frame_mode": frame.mode,
     });
     if depths[0] <= 0.0 {
         return Ok(PixelInput {

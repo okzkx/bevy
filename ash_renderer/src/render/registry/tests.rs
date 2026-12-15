@@ -20,7 +20,7 @@ use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPEL
 use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
 use crate::render::passes::post::bloom::BLOOM_UP_SET_DESC;
 use crate::render::passes::post::present_tonemap_pipeline::PRESENT_TONEMAP_PIPELINE;
-use crate::render::passes::ray_tracing::RAY_TRACING_SET_DESC;
+use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::passes::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 use crate::render::passes::shadow::resources::{SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC};
 use crate::render::passes::transparent::TRANSPARENT_SET_DESC;
@@ -530,7 +530,7 @@ fn writer_validates_writes_against_declaration() {
     assert!(w.check().is_err());
 
     // AS 误写：往 AS 槽写 buffer / 往 UBO 槽写 AS / 传空采样器
-    let mut w = DescriptorWriter::new(&RAY_TRACING_SET_DESC, set);
+    let mut w = DescriptorWriter::new(&RAY_SCENE_SET_DESC, set);
     w.buffer(0, buf(1), 0, 64);
     let e = w.check().unwrap_err().to_string();
     assert!(e.contains("AccelerationStructure"), "{e}");
@@ -553,7 +553,7 @@ fn writer_validates_writes_against_declaration() {
     let e = w.check().unwrap_err().to_string();
     assert!(e.contains("写入了空的 buffer 句柄"), "{e}");
 
-    let mut w = DescriptorWriter::new(&RAY_TRACING_SET_DESC, set);
+    let mut w = DescriptorWriter::new(&RAY_SCENE_SET_DESC, set);
     w.acceleration_structure(0, vk::AccelerationStructureKHR::null());
     let e = w.check().unwrap_err().to_string();
     assert!(e.contains("写入了空的 acceleration_structure 句柄"), "{e}");

@@ -1,17 +1,10 @@
-//! 光源常驻存储：点光源的常驻 storage buffer，按槽位增量更新（与模型环同一套脏行做法）。
+//! 光源常驻存储：局部光源（点光 `LIGHT_TYPE_POINT` + 聚光 `LIGHT_TYPE_SPOT`）的常驻
+//! storage buffer，按槽位增量更新，脏行按帧槽位图 `u8` 逐槽独立跟踪。
 //!
-//! `LightClusterTable` 的 `b1` 缓冲与槽位/脏行账，只在本模块与表内可见（私有字段 `lights`）。
-//!
-//! - **按帧槽各一份 + fence 保护**：存储本体 HOST_VISIBLE ×`MAX_FRAMES_IN_FLIGHT`，脏行在
-//!   `wait_for_slot` 之后才写，宿主写与 GPU 读不会同时落在同一份内存上。灯没变化时零
-//!   上传；改动的行要两个帧槽都写过才出账（换帧槽后另一份还是旧内容）。
-//! - **槽号跨帧稳定**：cluster 的逐 tile 光源列表存的是槽号。回收的槽立即清零并可复用
-//!   （radius=0 即死灯，cluster 求交与着色都按 `r > 0` 跳过），不设延迟回收：旧列表在
-//!   1 帧内引用到换了内容的槽，最坏闪一下，不会读到无效数据；灯量在百以内，不值得上
-//!   实例表那套延迟回收。
-//! - **方向光不进存储**：方向光走 set1 UBO；存储只装点光（type 字段为 spot 预留）。
-//!
-//! shadow 标志位（flags bit0）本表只记录不使用，由阴影采样侧决定。
+//! - **按帧槽位图 + fence 保护**：存储本体 `HOST_VISIBLE × MAX_FRAMES_IN_FLIGHT`，脏行在
+//!   `wait_for_slot` 之后才写。每条脏行持有位图 `dirty_mask: u8`（bit `f` = 帧槽 `f` 尚未写入），
+//!   同槽连续两次 flush 不误消另一帧槽的待写位；写失败时位图原样保留（原子提交）。
+//! - **方向光不进存储**：方向光走 set1 UBO；本表承载全部局部点光与聚光灯。
 
 use bevy::log::info;
 
@@ -22,7 +15,10 @@ use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 use super::light_record::{LightRecord, LIGHT_RECORD_SIZE, LIGHT_STORE_CAPACITY};
 
-/// 光源常驻表：按帧槽各一份的 storage buffer + 槽位与脏行账。
+/// 全部在飞帧槽均待写的初始位图（`MAX_FRAMES_IN_FLIGHT = 2` → `0b11`）。
+const ALL_FRAME_SLOTS_MASK: u8 = (1u8 << MAX_FRAMES_IN_FLIGHT) - 1;
+
+/// 光源常驻表：按帧槽各一份的 storage buffer + 槽位与按槽位图脏行账。
 pub struct LightStore {
     rings: FrameRings,
     ledger: LightLedger,
@@ -38,7 +34,7 @@ impl LightStore {
         let rings = FrameRings::new(&ctx.device, contract, bytes, BufferRole::Storage)?;
         info!(
             "光源常驻存储就绪:{LIGHT_STORE_CAPACITY} 槽 ×{LIGHT_RECORD_SIZE}B ×{MAX_FRAMES_IN_FLIGHT} 帧槽\
-             (HOST_VISIBLE,脏行增量重写,fence 纪律同模型环;方向光不进存储,set1 UBO 单光现役链保留)"
+             (HOST_VISIBLE,点光+聚光,按帧槽位图增量重写)"
         );
         Ok(Self {
             rings,
@@ -46,49 +42,33 @@ impl LightStore {
         })
     }
 
-    /// 分配槽位并写记录。
-    ///
-    /// # Errors
-    /// 容量耗尽（报错，不截断）。
     pub fn spawn(&mut self, record: LightRecord) -> Result<u32> {
         self.ledger.spawn(record)
     }
 
-    /// 原位更新一盏灯（槽号不变，cluster 列表里的引用保持有效）。
-    ///
-    /// # Errors
-    /// 槽号越界或槽位为空。
     pub fn update(&mut self, slot: u32, record: LightRecord) -> Result<()> {
         self.ledger.update(slot, record)
     }
 
-    /// 回收槽位：立即归还可复用；两个帧槽里的旧内容由脏行账改写成死灯。
-    ///
-    /// # Errors
-    /// 槽号越界或槽位已空。
     pub fn remove(&mut self, slot: u32) -> Result<()> {
         self.ledger.remove(slot)
     }
 
-    /// cluster uniform 的 light_count：表遍历上界（用过的最大槽号 + 1，含空槽）。
     #[must_use]
     pub fn light_count(&self) -> u32 {
         self.ledger.slots.high_water()
     }
 
-    /// 第 `slot` 帧槽的 buffer 句柄（`LightClusterTable` 建 b1 绑定时用；只在本 crate 内可见）。
     #[must_use]
     pub(crate) fn ring_buffer(&self, slot: usize) -> BufferHandle {
         self.rings.raw(slot)
     }
 
-    /// 按槽号取 CPU 侧镜像；空槽 None。
     #[must_use]
     pub fn record(&self, slot: u32) -> Option<LightRecord> {
         self.ledger.records.get(slot as usize).copied().flatten()
     }
 
-    /// 在用的槽号列表（BRP 读数）。
     #[must_use]
     pub fn active_slots(&self) -> Vec<u32> {
         (0u32..)
@@ -98,39 +78,38 @@ impl LightStore {
             .collect()
     }
 
-    /// 待写的脏行数（灯没变化时应为 0）。
     #[must_use]
     pub fn dirty_count(&self) -> usize {
         self.ledger.dirty.len()
     }
 
-    /// 脏行累计写入次数。
     #[must_use]
     pub fn dirty_writes_total(&self) -> u64 {
         self.ledger.dirty_writes_total
     }
 
-    /// 把脏行写进第 `frame` 帧槽，须在 `wait_for_slot` 之后调用。没有脏行直接返回。
+    /// 把对第 `frame` 帧槽仍为脏的行写进对应环（须在 `wait_for_slot` 之后调用）。
     ///
     /// # Errors
-    /// buffer 写入失败。
+    /// 帧槽越界或 buffer 写入失败（失败时位图原样保留，下帧重试）。
     pub fn write_dirty(&mut self, frame: usize) -> Result<()> {
+        if frame >= MAX_FRAMES_IN_FLIGHT {
+            return Err(VulkanError::Contract(format!(
+                "LightStore::write_dirty 帧槽 {frame} 越界（MAX_FRAMES_IN_FLIGHT={MAX_FRAMES_IN_FLIGHT}）"
+            )));
+        }
         let ring = self.rings.slot_mut(frame);
         self.ledger
-            .flush_dirty(|offset, bytes| ring.write(offset, bytes))
+            .flush_dirty(frame, |offset, bytes| ring.write(offset, bytes))
             .map(|_| ())
     }
 }
 
-/// 槽位镜像 + 脏行账：纯 CPU 账面，与 GPU buffer 分开，单测直接测它。
+/// 槽位镜像 + 按帧槽位图脏行账（纯 CPU，单测直接覆盖）。
 struct LightLedger {
-    /// 槽位镜像（None = 空槽）。
     records: Vec<Option<LightRecord>>,
-    /// 回收即复用（不走延迟回收，理由见模块注释）。
     slots: SlotAllocator,
-    /// 脏行账：(槽号, 剩余要写的帧槽数)。新脏 = 在飞帧数，每写一个帧槽减一，归零出账。
-    /// 坑：这里只记次数不记"写过哪些环"，靠调用节奏保证每次 flush 落不同帧槽；
-    /// 若将来出现同一槽连续 flush（换槽提前/跳帧），要改成按环位图记账。
+    /// `(槽号, 待写帧槽位图)`：bit `f` 置位表示第 `f` 帧槽尚未落盘，全部帧槽清零后出账。
     dirty: Vec<(u32, u8)>,
     dirty_writes_total: u64,
 }
@@ -185,81 +164,130 @@ impl LightLedger {
     }
 
     fn mark_dirty(&mut self, slot: u32) {
-        let ticks = MAX_FRAMES_IN_FLIGHT as u8;
         match self.dirty.iter_mut().find(|(s, _)| *s == slot) {
-            Some((_, remaining)) => *remaining = ticks,
-            None => self.dirty.push((slot, ticks)),
+            Some((_, mask)) => *mask = ALL_FRAME_SLOTS_MASK,
+            None => self.dirty.push((slot, ALL_FRAME_SLOTS_MASK)),
         }
     }
 
-    /// 把每条脏行（空槽写死灯）交给 `write(偏移, 字节)` 写进一个帧槽，剩余次数减一、
-    /// 归零出账。返回本次写入行数。
-    fn flush_dirty(&mut self, mut write: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<usize> {
-        if self.dirty.is_empty() {
+    /// 原子刷新第 `frame` 帧槽的待写行：全部写入成功后才清除本槽对应 bit；任一条写入失败
+    /// 则保留全部位图，避免部分成功导致某槽永久失步。返回本次写入行数。
+    fn flush_dirty(
+        &mut self,
+        frame: usize,
+        mut write: impl FnMut(u64, &[u8]) -> Result<()>,
+    ) -> Result<usize> {
+        if frame >= MAX_FRAMES_IN_FLIGHT {
+            return Err(VulkanError::Contract(format!(
+                "LightLedger::flush_dirty 帧槽 {frame} 越界"
+            )));
+        }
+        let bit = 1u8 << frame;
+        let mut to_write = Vec::new();
+        for &(slot, mask) in &self.dirty {
+            if (mask & bit) != 0 {
+                let bytes = self.records[slot as usize]
+                    .unwrap_or(LightRecord::DEAD)
+                    .pack();
+                to_write.push((u64::from(slot) * LIGHT_RECORD_SIZE, bytes));
+            }
+        }
+        if to_write.is_empty() {
             return Ok(0);
         }
-        for (slot, remaining) in &mut self.dirty {
-            let bytes = self.records[*slot as usize]
-                .unwrap_or(LightRecord::DEAD)
-                .pack();
-            write(u64::from(*slot) * LIGHT_RECORD_SIZE, &bytes)?;
-            *remaining = remaining.saturating_sub(1);
-            self.dirty_writes_total += 1;
+        for (offset, bytes) in &to_write {
+            write(*offset, bytes)?;
         }
-        let written = self.dirty.len();
-        self.dirty.retain(|(_, remaining)| *remaining > 0);
-        Ok(written)
+        for (_, mask) in &mut self.dirty {
+            *mask &= !bit;
+        }
+        self.dirty.retain(|(_, mask)| *mask != 0);
+        self.dirty_writes_total += to_write.len() as u64;
+        Ok(to_write.len())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LightLedger, LightRecord, LIGHT_RECORD_SIZE};
+    use super::super::light_record::SpotLightDesc;
+    use super::{LightLedger, LightRecord, ALL_FRAME_SLOTS_MASK, LIGHT_RECORD_SIZE};
+    use crate::common::error::VulkanError;
 
-    fn tick(ledger: &mut LightLedger) -> usize {
-        ledger.flush_dirty(|_, _| Ok(())).unwrap()
+    fn tick(ledger: &mut LightLedger, frame: usize) -> usize {
+        ledger.flush_dirty(frame, |_, _| Ok(())).unwrap()
     }
 
-    /// spawn → 两个帧槽都写过后脏账清空（之后零写）；remove 让该行重新变脏。
     #[test]
-    fn dirty_ledger_two_slot_drain() {
+    fn dirty_ledger_uses_frame_bitmask_across_duplicate_and_skipped_frames() {
         let mut ledger = LightLedger::new();
         let slot = ledger
-            .spawn(LightRecord::point([1.0, 2.0, 3.0], 10.0, [1.0, 0.9, 0.8], 5.0, false))
+            .spawn(LightRecord::point(
+                [1.0, 2.0, 3.0],
+                10.0,
+                [1.0, 0.9, 0.8],
+                5.0,
+                false,
+            ))
             .unwrap();
         assert_eq!(slot, 0);
         assert_eq!(ledger.dirty.len(), 1);
-        assert_eq!(tick(&mut ledger), 1);
-        assert_eq!(ledger.dirty.len(), 1, "只写了一个帧槽,脏行还在");
-        assert_eq!(tick(&mut ledger), 1);
-        assert_eq!(ledger.dirty.len(), 0, "两个帧槽都写过后脏行清空");
-        assert_eq!(tick(&mut ledger), 0, "无变化时零写");
+        assert_eq!(tick(&mut ledger, 0), 1);
+        // 连续两次刷槽 0：第二次为 0 写，且绝不误清槽 1 的位图！
+        assert_eq!(tick(&mut ledger, 0), 0);
+        assert_eq!(ledger.dirty.len(), 1, "槽 1 尚未写入，脏行必须仍在");
+        assert_eq!(tick(&mut ledger, 1), 1);
+        assert_eq!(ledger.dirty.len(), 0, "两槽均已写入，脏行清空");
+        assert_eq!(tick(&mut ledger, 0), 0);
         assert_eq!(ledger.dirty_writes_total, 2);
+
         ledger.remove(slot).unwrap();
-        assert_eq!(ledger.dirty.len(), 1, "回收槽重新变脏(死灯要写两个帧槽)");
-        assert_eq!(ledger.slots.alloc(), Some(slot), "回收槽立即可复用");
+        assert_eq!(ledger.dirty.len(), 1);
+        assert_eq!(ledger.slots.alloc(), Some(slot));
     }
 
-    /// 复用槽重新 spawn 后，该槽剩余写次数重置回 2（换内容要再覆盖两个帧槽）。
     #[test]
-    fn reuse_slot_resets_remaining_writes() {
+    fn failed_flush_preserves_dirty_bitmask_atomically() {
+        let mut ledger = LightLedger::new();
+        let _ = ledger.spawn(LightRecord::DEAD).unwrap();
+        let _ = ledger.spawn(LightRecord::DEAD).unwrap();
+        let mut calls = 0usize;
+        let res = ledger.flush_dirty(0, |_, _| {
+            calls += 1;
+            if calls == 2 {
+                Err(VulkanError::Contract("模拟写失败".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(res.is_err());
+        // 失败后两条槽 0 的 bit 均保留，重试时可完整重写
+        assert_eq!(ledger.dirty.len(), 2);
+        assert!(ledger.dirty.iter().all(|(_, m)| *m == ALL_FRAME_SLOTS_MASK));
+        assert_eq!(tick(&mut ledger, 0), 2);
+        assert_eq!(tick(&mut ledger, 1), 2);
+        assert!(ledger.dirty.is_empty());
+    }
+
+    #[test]
+    fn reuse_slot_resets_full_frame_bitmask() {
         let mut ledger = LightLedger::new();
         let s0 = ledger.spawn(LightRecord::DEAD).unwrap();
         ledger.remove(s0).unwrap();
-        tick(&mut ledger);
+        assert_eq!(tick(&mut ledger, 0), 1);
         let s1 = ledger
-            .spawn(LightRecord::point([0.0; 3], 0.0, [1.0, 1.0, 1.0], 1.0, false))
+            .spawn(LightRecord::point(
+                [0.0; 3],
+                0.0,
+                [1.0, 1.0, 1.0],
+                1.0,
+                false,
+            ))
             .unwrap();
-        assert_eq!(s0, s1, "优先复用回收槽");
-        let entry = ledger
-            .dirty
-            .iter()
-            .find(|(s, _)| *s == s1)
-            .expect("脏行在账");
-        assert_eq!(entry.1, 2, "复用 spawn 重置剩余写");
+        assert_eq!(s0, s1);
+        let entry = ledger.dirty.iter().find(|(s, _)| *s == s1).unwrap();
+        assert_eq!(entry.1, ALL_FRAME_SLOTS_MASK);
     }
 
-    /// 空槽与越界槽的 update/remove 报错。
     #[test]
     fn update_and_remove_reject_empty_slot() {
         let mut ledger = LightLedger::new();
@@ -267,35 +295,31 @@ mod tests {
         assert!(ledger.remove(0).is_err());
         let slot = ledger.spawn(LightRecord::DEAD).unwrap();
         ledger.remove(slot).unwrap();
-        assert!(ledger.remove(slot).is_err(), "重复 remove 报错");
+        assert!(ledger.remove(slot).is_err());
     }
 
-    /// pack 布局抽查：64B、pos_radius/color_intensity/flags 同序、死灯全零。
     #[test]
     fn pack_layout() {
-        let r = LightRecord::spot(
-            [1.0, 2.0, 3.0],
-            10.0,
-            [0.5, 0.6, 0.7],
-            4.0,
-            [0.0, -1.0, 0.0],
-            0.3,
-            0.6,
-            false,
-        );
+        let r = LightRecord::spot(SpotLightDesc {
+            pos: [1.0, 2.0, 3.0],
+            radius: 10.0,
+            color: [0.5, 0.6, 0.7],
+            intensity: 4.0,
+            dir: [0.0, -1.0, 0.0],
+            inner_angle: 0.3,
+            outer_angle: 0.6,
+            shadow: false,
+        });
         let bytes = r.pack();
         assert_eq!(bytes.len(), LIGHT_RECORD_SIZE as usize);
-        let read_f32 = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().expect("4B"));
+        let read_f32 = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
         assert_eq!(read_f32(12), 10.0);
         assert_eq!(read_f32(28), 4.0);
-        assert_eq!(
-            u32::from_le_bytes(bytes[32..36].try_into().expect("4B")),
-            0x100
-        );
+        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 0x100);
         assert!((read_f32(36) - bevy::math::ops::cos(0.3f32)).abs() < 1e-6);
         assert!((read_f32(40) - bevy::math::ops::cos(0.6f32)).abs() < 1e-6);
         assert_eq!(read_f32(52), -1.0);
         assert_eq!(LightRecord::DEAD.pack(), [0u8; 64]);
-        assert_eq!(r.light_type(), 1, "flags bits 8..15 = type");
+        assert_eq!(r.light_type(), 1);
     }
 }

@@ -7,13 +7,9 @@ use bevy::math::{Mat4, Vec2};
 use bevy::prelude::World;
 
 use crate::render::core::device::context::Context;
-use crate::render::core::port_error::{
-    port_internal, port_read_buffer, port_res, port_res_mut, port_u32_at, PortError,
-};
 use crate::render::core::device::swapchain::Swapchain;
-use crate::render::resident::tables::instance_table::{
-    InstanceTable, LOD_LEVEL_SIZE, MARK_SIZE, MAX_LOD_LEVELS, OBJECT_TABLE_CAPACITY,
-};
+use crate::render::core::port_error::{port_internal, port_res, port_res_mut, PortError};
+use crate::render::resident::tables::instance_table::{InstanceTable, MAX_LOD_LEVELS};
 
 use super::cull::{CullDiagnostics, CullSettings};
 use super::hiz::{occluded_reverse_z, occlusion_mip_level, HizCensus};
@@ -22,9 +18,6 @@ use super::occlusion::{
     aabb_screen_rect, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings,
 };
 use super::visibility_gpu::VisibilityGpu;
-
-/// 标记环全容量字节数（每槽一个 `MARK_SIZE` 字）。
-const MARK_RING_BYTES: usize = OBJECT_TABLE_CAPACITY as usize * MARK_SIZE as usize;
 
 /// 投屏矩形钳进 `[0, screen]`，与 `lod_select.wgsl` / `occlusion.wgsl` 同式。
 fn clamp_rect_to_screen(px_min: Vec2, px_max: Vec2, screen: [f32; 2]) -> (Vec2, Vec2) {
@@ -58,26 +51,37 @@ pub fn read_cull_and_occlusion_marks(
         let settings = port_res::<CullSettings>(world)?;
         (diag.marks_frame, diag.bound, settings.enabled)
     };
-    let gpu_bytes = port_read_buffer(
-        port_res_mut::<InstanceTable>(world)?.mark_ring(marks_frame),
-        MARK_RING_BYTES,
-        "标记环读失败",
-    )?;
+    let occ_marks_frame = port_res::<OcclusionDiagnostics>(world)?.marks_frame;
+    let max_slot = slots.iter().copied().max().map_or(0, |s| s as usize + 1);
+    let read_count = max_slot.max(bound as usize);
+    let (gpu_marks, occ_marks) = {
+        let ctx = port_res::<Context>(world)?;
+        let tables = port_res::<InstanceTable>(world)?;
+        let marks = tables
+            .readback_marks(ctx, marks_frame, read_count)
+            .map_err(port_internal("标记环回读失败"))?;
+        let occ = tables
+            .readback_occ_marks(ctx, occ_marks_frame, read_count)
+            .map_err(port_internal("遮挡标记环回读失败"))?;
+        (marks, occ)
+    };
     let mut gpu_visible_per_slot = Vec::with_capacity(slots.len());
     for &slot in slots {
-        let vis = port_u32_at(&gpu_bytes, slot as usize * MARK_SIZE as usize)? == 1;
+        let vis = gpu_marks
+            .get(slot as usize)
+            .copied()
+            .ok_or_else(|| PortError::Internal(format!("标记环读回越界：槽 {slot}")))?
+            == 1;
         gpu_visible_per_slot.push(vis);
     }
 
-    let occ_marks_frame = port_res::<OcclusionDiagnostics>(world)?.marks_frame;
-    let occ_bytes = port_read_buffer(
-        port_res_mut::<InstanceTable>(world)?.occ_mark_ring(occ_marks_frame),
-        MARK_RING_BYTES,
-        "遮挡标记环读失败",
-    )?;
     let mut occlusion_visible = 0u32;
     for &slot in slots {
-        if port_u32_at(&occ_bytes, slot as usize * MARK_SIZE as usize)? == 1 {
+        let occ = occ_marks
+            .get(slot as usize)
+            .copied()
+            .ok_or_else(|| PortError::Internal(format!("遮挡标记环读回越界：槽 {slot}")))?;
+        if occ == 1 {
             occlusion_visible += 1;
         }
     }
@@ -307,17 +311,27 @@ pub fn read_lod_census(
         raw_rows.push((entry.slot, raw, size));
     }
 
-    let gpu_bytes = port_read_buffer(
-        port_res_mut::<InstanceTable>(world)?.lod_level_ring(marks_frame),
-        bound as usize * LOD_LEVEL_SIZE as usize,
-        "档位环读失败",
-    )?;
+    let gpu_levels = {
+        let ctx = port_res::<Context>(world)?;
+        let tables = port_res::<InstanceTable>(world)?;
+        let max_slot = raw_rows
+            .iter()
+            .map(|(s, _, _)| *s as usize + 1)
+            .max()
+            .unwrap_or(0);
+        tables
+            .readback_lod_levels(ctx, marks_frame, max_slot.max(bound as usize))
+            .map_err(port_internal("档位环回读失败"))?
+    };
 
     let mut counts = vec![0u32; MAX_LOD_LEVELS as usize];
     let mut rows = Vec::with_capacity(raw_rows.len());
     for (slot, raw, size_px) in raw_rows {
-        let gpu =
-            port_u32_at(&gpu_bytes, slot as usize * LOD_LEVEL_SIZE as usize)?.min(MAX_LOD_LEVELS - 1);
+        let gpu = gpu_levels
+            .get(slot as usize)
+            .copied()
+            .ok_or_else(|| PortError::Internal(format!("档位环读回越界：槽 {slot}")))?
+            .min(MAX_LOD_LEVELS - 1);
         counts[gpu as usize] += 1;
         let cpu = lod_hysteresis_level(raw, gpu, size_px, threshold, hysteresis, MAX_LOD_LEVELS);
         rows.push(LodCensusRow {

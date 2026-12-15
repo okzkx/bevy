@@ -87,30 +87,11 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
 
     // ---- GPU 常驻资源：先建池/缓存，再建 GPU 表；FrameUniformTable 已在帧级阶段创建 ----
     let ray_tracing_enabled = ctx.ray_tracing_support().enabled();
-    let mesh_pool = MeshPool::new(
-        &ctx.device,
-        ctx.memory_contract(),
-        &ctx.sharing_families(),
-        ray_tracing_enabled,
-    );
+    let mesh_pool = MeshPool::new(&ctx, ray_tracing_enabled);
     let image_cache = ImageCache::default();
     // 会提交上传（构造内当场等完）：0 号槽的白色兜底贴图
-    let bindless_texture_table = BindlessTextureTable::new(
-        &ctx.device,
-        &ctx.instance,
-        ctx.physical_device,
-        ctx.memory_contract(),
-        &mut uploader,
-        ctx.queue_family_index,
-        TABLE_CAPACITY,
-        ctx.max_sampler_anisotropy(),
-    )?;
-    let instance_table = InstanceTable::new(
-        &ctx.device,
-        ctx.memory_contract(),
-        &ctx.sharing_families(),
-        ray_tracing_enabled,
-    )?;
+    let bindless_texture_table = BindlessTextureTable::new(&ctx, &mut uploader, TABLE_CAPACITY)?;
+    let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
     // 表面缓存：阶段 A 建布局、默认规格常驻表与初始尺寸的 SCGI 1/4 目标
     let gi_stage = GiStage::new(&ctx, swapchain.extent)?;
     // 光线求交资源族：不支持时 None（整段跳过）
@@ -153,9 +134,9 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         list.extend_from_slice(&gi_stage.layouts());
         list.extend_from_slice(&ssao_stage.layouts());
         list.extend_from_slice(&reflection_stage.layouts());
-        // 光线求交集布局只在光线求交支持时存在
+        // 光线求交两套布局（场景常驻集 + 调试懒分配集）只在设备支持时登记
         if let Some(stage) = &ray_tracing_stage {
-            list.push(stage.set_layout());
+            list.extend_from_slice(&stage.layouts());
         }
         SetLayouts::new(list)?
     };

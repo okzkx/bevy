@@ -1,6 +1,6 @@
-//! 光源记录契约：`LightRecord`（64B）与 `LIGHT_*` 常量。Rust 侧 `pack()` 与
-//! `cluster_build` / `gbuffer_composite` / `transparent_forward` / `light_sampling` / `estimation`
-//! 共同对齐同一 64B 步长。支持点光（[`LIGHT_TYPE_POINT`]）与聚光（[`LIGHT_TYPE_SPOT`]）。
+//! 光源记录契约：`LightRecord`（64B）、`SpotLightDesc`、`offset_of!` 编译期互证与 `LIGHT_*` 常量。
+//! Rust 侧 `pack()` 与 `cluster_build` / `gbuffer_composite` / `transparent_forward` /
+//! `light_sampling` / `estimation` 共同对齐同一 64B 步长。支持点光与聚光。
 
 use crate::common::bytes::{put_f32, put_u32, put_vec4};
 
@@ -20,20 +20,52 @@ pub const LIGHT_TYPE_SPOT: u32 = 1;
 pub const LIGHT_FLAG_SHADOW: u32 = 1 << 0;
 pub const LIGHT_TYPE_SHIFT: u32 = 8;
 
+/// 聚光灯构造描述（替代 8 参裸参数，消除 `too_many_arguments`）。
+#[derive(Clone, Copy, Debug)]
+pub struct SpotLightDesc {
+    pub pos: [f32; 3],
+    pub radius: f32,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    /// 从灯指向照射目标的世界空间单位向量。
+    pub dir: [f32; 3],
+    /// 内锥半角（弧度）。
+    pub inner_angle: f32,
+    /// 外锥半角（弧度）。
+    pub outer_angle: f32,
+    pub shadow: bool,
+}
+
+#[repr(C)]
+struct LightRecordLayout {
+    pos_radius: [f32; 4],
+    color_intensity: [f32; 4],
+    flags: u32,
+    cos_inner: f32,
+    cos_outer: f32,
+    _pad0: u32,
+    dir: [f32; 4],
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(LightRecordLayout, pos_radius) == 0);
+    assert!(std::mem::offset_of!(LightRecordLayout, color_intensity) == 16);
+    assert!(std::mem::offset_of!(LightRecordLayout, flags) == 32);
+    assert!(std::mem::offset_of!(LightRecordLayout, cos_inner) == 36);
+    assert!(std::mem::offset_of!(LightRecordLayout, cos_outer) == 40);
+    assert!(std::mem::offset_of!(LightRecordLayout, _pad0) == 44);
+    assert!(std::mem::offset_of!(LightRecordLayout, dir) == 48);
+    assert!(std::mem::size_of::<LightRecordLayout>() as u64 == LIGHT_RECORD_SIZE);
+};
+
 /// 一条光源记录（`LightStore::spawn` 的入参，也是 CPU 侧参照）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightRecord {
-    /// 世界空间位置（xyz）+ 作用半径（w，米；0 = 死灯）。
     pub pos_radius: [f32; 4],
-    /// 颜色（rgb 线性）× 强度（w，candela）。
     pub color_intensity: [f32; 4],
-    /// bit0 = shadow；bits 8..15 = type（[`LIGHT_TYPE_POINT`] / [`LIGHT_TYPE_SPOT`]）。
     pub flags: u32,
-    /// 聚光内锥角余弦（点光为 0）。
     pub cos_inner: f32,
-    /// 聚光外锥角余弦（点光为 0）。
     pub cos_outer: f32,
-    /// 聚光照射方向（世界空间单位向量，从灯指向受光面；点光为 0）。
     pub dir: [f32; 4],
 }
 
@@ -62,29 +94,21 @@ impl LightRecord {
         }
     }
 
-    /// 构造聚光灯记录（`dir` 为从灯指向照射目标的单位向量，角度单位弧度）。
-    #[allow(clippy::too_many_arguments)]
+    /// 构造聚光灯记录。
     #[must_use]
-    pub fn spot(
-        pos: [f32; 3],
-        radius: f32,
-        color: [f32; 3],
-        intensity: f32,
-        dir: [f32; 3],
-        inner_angle: f32,
-        outer_angle: f32,
-        shadow: bool,
-    ) -> Self {
-        let outer = outer_angle.clamp(0.01, std::f32::consts::FRAC_PI_2 - 0.01);
-        let inner = inner_angle.clamp(0.0, outer);
+    pub fn spot(desc: SpotLightDesc) -> Self {
+        let outer = desc
+            .outer_angle
+            .clamp(0.01, std::f32::consts::FRAC_PI_2 - 0.01);
+        let inner = desc.inner_angle.clamp(0.0, outer);
         Self {
-            pos_radius: [pos[0], pos[1], pos[2], radius],
-            color_intensity: [color[0], color[1], color[2], intensity],
+            pos_radius: [desc.pos[0], desc.pos[1], desc.pos[2], desc.radius],
+            color_intensity: [desc.color[0], desc.color[1], desc.color[2], desc.intensity],
             flags: (LIGHT_TYPE_SPOT << LIGHT_TYPE_SHIFT)
-                | if shadow { LIGHT_FLAG_SHADOW } else { 0 },
+                | if desc.shadow { LIGHT_FLAG_SHADOW } else { 0 },
             cos_inner: bevy::math::ops::cos(inner),
             cos_outer: bevy::math::ops::cos(outer),
-            dir: [dir[0], dir[1], dir[2], 0.0],
+            dir: [desc.dir[0], desc.dir[1], desc.dir[2], 0.0],
         }
     }
 

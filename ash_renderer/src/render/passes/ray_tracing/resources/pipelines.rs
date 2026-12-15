@@ -1,3 +1,10 @@
+//! 光线求交描述符集声明与两条 compute 管线（`tlas_build` + `ray_debug`）。
+//!
+//! 描述符集按生命周期与分辨率相关性拆分为两套：
+//! - [`RAY_SCENE_SET_DESC`]（b0 TLAS / b1 顶点池 / b2 索引池）：分辨率无关，GI、RT 阴影与调试图共用，
+//!   窗口 resize 时完全不重建、不断链；
+//! - [`RAY_DEBUG_SET_DESC`]（b0 RGBA16F 调试图 / b1 8B 统计缓冲）：仅 `ray_debug` 使用，按需懒分配。
+
 use ash::vk;
 use bevy::log::info;
 
@@ -16,19 +23,26 @@ use crate::render::Context;
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 
-/// 光线求交描述符集：b0 TLAS / b1 顶点池 / b2 索引池（compute+片元共享）/ b3 调试图 / b4 统计。
-pub(crate) static RAY_TRACING_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "ray_tracing",
+/// 场景求交描述符集（分辨率无关）：b0 TLAS / b1 顶点池 / b2 索引池（compute + fragment 共享）。
+pub(crate) static RAY_SCENE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
+    "ray_scene",
     &[
         BindingDesc::new(0, DescKind::AccelerationStructure, stages(&[COMPUTE, FRAGMENT])),
         BindingDesc::new(1, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
         BindingDesc::new(2, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
-        BindingDesc::new(3, DescKind::StorageImage, COMPUTE),
-        BindingDesc::new(4, DescKind::StorageBuffer, COMPUTE),
     ],
 );
 
-/// TLAS 实例数组组装（set2 单集 + 4B push count）。
+/// 光追调试视图描述符集（按需懒分配）：b0 RGBA16F 调试图 / b1 8B 原子统计缓冲。
+pub(crate) static RAY_DEBUG_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
+    "ray_debug",
+    &[
+        BindingDesc::new(0, DescKind::StorageImage, COMPUTE),
+        BindingDesc::new(1, DescKind::StorageBuffer, COMPUTE),
+    ],
+);
+
+/// TLAS 实例数组组装（set0 实例表 + 8B push）。
 pub(crate) static TLAS_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
     label: "tlas_build",
     shader: &shader_abi::TLAS_BUILD,
@@ -42,7 +56,7 @@ pub(crate) static TLAS_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 调试图（set0 实例表 / set1 帧 UBO / set2 光线求交集 + 16B push）。
+/// 调试图（set0 实例表 / set1 帧 UBO / set2 场景求交集 / set3 调试目标集 + 16B push）。
 pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ray_debug",
     shader: &shader_abi::RAY_DEBUG,
@@ -50,7 +64,8 @@ pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc {
     sets: &[
         &INSTANCE_SET_DESC,
         &FRAME_UNIFORM_SET_DESC,
-        &RAY_TRACING_SET_DESC,
+        &RAY_SCENE_SET_DESC,
+        &RAY_DEBUG_SET_DESC,
     ],
     push: Some(PushRange {
         stages: COMPUTE,
@@ -66,7 +81,6 @@ pub const TLAS_BUILD_PUSH_SIZE: u32 = 8;
 pub const RAY_DEBUG_PUSH_SIZE: u32 = 16;
 
 /// 两条光线求交 compute 管线的持有者（进程级）。
-#[derive(bevy::prelude::Resource)]
 pub struct RayTracingPipelines {
     tlas_build: ComputePipeline,
     ray_debug: ComputePipeline,
@@ -78,7 +92,9 @@ impl RayTracingPipelines {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         let tlas_build = ComputePipeline::new(ctx, &TLAS_BUILD_PIPELINE, layouts)?;
         let ray_debug = ComputePipeline::new(ctx, &RAY_DEBUG_PIPELINE, layouts)?;
-        info!("光线求交管线就绪: tlas_build（set2 + 8B push）+ ray_debug（set0/set1/set2 + 16B push）");
+        info!(
+            "光线求交管线就绪: tlas_build（set0 + 8B push）+ ray_debug（set0..set3 + 16B push）"
+        );
         Ok(Self {
             tlas_build,
             ray_debug,

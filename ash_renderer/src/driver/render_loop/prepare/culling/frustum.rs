@@ -4,11 +4,11 @@ use bevy::prelude::*;
 use crate::common::error_syntax::{OnceLog, ResultTierExt};
 use crate::render::{
     frustum_planes, CullDiagnostics, CullDraw, CullSettings, InstanceTable, Prepared,
-    SegmentOutcome, VisibilityGpu, MARK_SIZE,
+    SegmentOutcome, VisibilityGpu,
 };
 
 use crate::driver::render_loop::frame_input::PassFrame;
-use crate::driver::ring::{count_marked, fill_u32, read_ring};
+use crate::driver::ring::count_marked;
 
 /// 视锥剔除：开关（egui/BRP 写，统一注册）+ 诊断账面；GPU 管线归 [`VisibilityGpu`]。
 #[derive(SystemParam)]
@@ -17,8 +17,8 @@ pub(crate) struct FrustumCullInput<'w> {
     pub(crate) diag: ResMut<'w, CullDiagnostics>,
 }
 
-/// 准备本帧视锥剔除录制输入与自报追踪：主视图开启时生成 dispatch，否则 host 填全可见。
-/// 诊断读数只进计量；返回 `(Prepared<CullDraw>, 在场行可见数)`。
+/// 准备本帧视锥剔除录制输入与自报追踪：主视图开启时生成 dispatch，否则由录制阶段 GPU 侧填全可见。
+/// 诊断读数取两帧前异步镜像（零停顿），只进计量；返回 `(Prepared<CullDraw>, 在场行可见数)`。
 pub(crate) fn create_frustum_cull_draw(
     pf: &PassFrame,
     visibility: &VisibilityGpu,
@@ -29,7 +29,7 @@ pub(crate) fn create_frustum_cull_draw(
     let bound = pf.bound;
     if bound == 0 {
         let outcome = if !frustum_cull.settings.enabled {
-            SegmentOutcome::Disabled("CullSettings.enabled=false（host 填全可见）")
+            SegmentOutcome::Disabled("CullSettings.enabled=false（GPU 填全可见）")
         } else {
             SegmentOutcome::AutoSkipped("空场（0 个对象）")
         };
@@ -48,23 +48,21 @@ pub(crate) fn create_frustum_cull_draw(
             frustum_cull.settings.enabled,
         )
     });
-    if !frustum_cull.settings.enabled {
-        fill_u32(instances.mark_ring(pf.slot), bound as usize, 1)
-            .or_fatal("剔除标记环全可见填充失败，渲染链无法继续")?;
-    }
-    let marks = read_ring(
-        instances.mark_ring(pf.slot),
-        bound as usize * MARK_SIZE as usize,
-    )
-    .or_fatal("剔除标记环读数失败，渲染链无法继续")?;
-    let visible = count_marked(&marks, pf.live);
+    let visible = if frustum_cull.settings.enabled {
+        let marks = instances
+            .read_diag_marks(pf.slot, bound)
+            .or_fatal("剔除标记环异步诊断读数失败，渲染链无法继续")?;
+        count_marked(&marks, pf.live)
+    } else {
+        pf.live.len() as u32
+    };
     frustum_cull.diag.enabled = frustum_cull.settings.enabled;
     frustum_cull.diag.bound = bound;
     frustum_cull.diag.marks_frame = pf.slot;
     frustum_cull.diag.rows_compared = pf.live.len();
     frustum_cull.diag.visible_count = visible;
     let outcome = if !frustum_cull.settings.enabled {
-        SegmentOutcome::Disabled("CullSettings.enabled=false（host 填全可见）")
+        SegmentOutcome::Disabled("CullSettings.enabled=false（GPU 填全可见）")
     } else if draw.is_some() {
         SegmentOutcome::Recorded
     } else {

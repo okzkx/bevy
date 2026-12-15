@@ -21,16 +21,17 @@ use std::collections::HashMap;
 
 use ash::{vk, Device, Instance};
 use bevy::image::ImageSamplerDescriptor;
-use bevy::log::info;
+use bevy::log::{info, warn};
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::asset::image_spec::ImageSpec;
+use crate::render::core::binding::descriptor_pool::allocate_descriptor_sets_with_pool;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::table::Table;
-use crate::render::core::device::buffer::MemoryContract;
+use crate::render::core::device::context::Context;
 use crate::render::core::device::sampler::{sampler_key, SamplerKey};
 use crate::render::core::device::slot_allocator::SlotAllocator;
 use crate::render::core::device::transfer::{StagingImageCopy, UploadBatch, Uploader};
@@ -107,75 +108,39 @@ impl BindlessTextureTable {
     /// 建表：核对限额 → 上传 fallback 白图 → 建 layout / pool / set → 发布 fallback 占槽 0。
     /// 任一步失败，已建的对象由表的 Drop 回收。
     ///
-    /// `capacity` 是槽位预算，只有测试耗尽路径时才小于 [`TABLE_CAPACITY`]；限额和 pool
-    /// 一律按布局声明的长度算。`max_anisotropy` 取设备的各向异性上限（1.0 = 不支持），
-    /// 由 [`crate::render::Context::max_sampler_anisotropy`] 给出，表内采样器都按它创建。
-    ///
     /// # Errors
     /// 预算超过布局长度、设备限额不够、Vulkan 创建失败、fallback 上传失败。
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "建表逐个传入设备/物理设备/上传器/槽位预算/各向异性上限，便于调用点自查"
-    )]
-    pub fn new(
-        device: &Device,
-        instance: &Instance,
-        physical_device: vk::PhysicalDevice,
-        contract: &MemoryContract,
-        uploader: &mut Uploader,
-        graphics_family: u32,
-        capacity: u32,
-        max_anisotropy: f32,
-    ) -> Result<Self> {
+    pub fn new(ctx: &Context, uploader: &mut Uploader, capacity: u32) -> Result<Self> {
         if capacity > TABLE_CAPACITY {
             return Err(VulkanError::Init(format!(
                 "槽位预算 {capacity} 超过 set0 布局长度 {TABLE_CAPACITY}"
             )));
         }
-        check_uab_limits(instance, physical_device)?;
-        let fallback = upload_fallback(
-            device,
-            instance,
-            physical_device,
-            contract,
-            uploader,
-            graphics_family,
-        )?;
+        check_uab_limits(&ctx.instance, ctx.physical_device)?;
+        let fallback = upload_fallback(ctx, uploader)?;
+        let layout = BINDLESS_TEXTURE_SET_DESC.create(&ctx.device)?;
+        let (pool, sets) = unsafe {
+            allocate_descriptor_sets_with_pool(
+                &ctx.device,
+                &[(&BINDLESS_TEXTURE_SET_DESC, layout, 1)],
+            )
+        }
+        .inspect_err(|_| unsafe {
+            ctx.device.destroy_descriptor_set_layout(layout, None);
+        })?;
         let mut tables = Self {
-            device: device.clone(),
-            layout: BINDLESS_TEXTURE_SET_DESC.create(device)?,
-            pool: vk::DescriptorPool::null(),
-            set: vk::DescriptorSet::null(),
+            device: ctx.device.clone(),
+            layout,
+            pool,
+            set: sets[0],
             texture_slots: SlotAllocator::new(capacity),
             sampler_slots: SlotAllocator::new(capacity),
             sampler_slot_by_key: HashMap::new(),
             samplers: HashMap::new(),
             retired_samplers: Vec::new(),
             fallback,
-            max_anisotropy,
+            max_anisotropy: ctx.max_sampler_anisotropy(),
         };
-        let pool_flags = if BINDLESS_TEXTURE_SET_DESC.needs_uab_pool() {
-            vk::DescriptorPoolCreateFlags::UPDATE_AFTER_BIND
-        } else {
-            vk::DescriptorPoolCreateFlags::empty()
-        };
-        tables.pool = unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .flags(pool_flags)
-                    .max_sets(1)
-                    .pool_sizes(&BINDLESS_TEXTURE_SET_DESC.pool_sizes_vec(1)),
-                None,
-            )
-        }?;
-        tables.set = unsafe {
-            device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(tables.pool)
-                    .set_layouts(&[tables.layout]),
-            )
-        }
-        .map_err(VulkanError::from)?[0];
         let slots = tables.publish(
             tables.fallback.view(),
             &sampler_key(&ImageSamplerDescriptor::linear()),
@@ -256,12 +221,15 @@ impl BindlessTextureTable {
     }
 
     /// 交回一次发布：贴图槽进待回收账；采样器引用减一，归零时槽和句柄一起进待回收账。
-    /// 槽要等 [`Self::drain_retired_slots`] 之后才会被复用。fallback 槽位不要交回。
+    /// 槽要等 [`Self::drain_retired_slots`] 之后才会被复用。fallback 贴图槽 0 永不回收。
     pub fn retire(&mut self, slots: SlotBinding) {
-        debug_assert_ne!(slots, Self::fallback_slots(), "fallback 槽位永不回收");
+        if slots.texture == 0 {
+            warn!("忽略回收 fallback 贴图槽 0 的非法请求（slots={slots:?}）");
+            return;
+        }
         self.texture_slots.retire(slots.texture);
         if let Some(shared) = self.samplers.get_mut(&slots.sampler) {
-            shared.users -= 1;
+            shared.users = shared.users.saturating_sub(1);
             if shared.users == 0
                 && let Some(shared) = self.samplers.remove(&slots.sampler)
             {
@@ -399,19 +367,8 @@ fn check_uab_limits(instance: &Instance, physical_device: vk::PhysicalDevice) ->
 
 /// 建 fallback 白图（UNORM 白在任何色彩空间下都是安全缺省）并当场等上传完成。
 /// 上传队列和图形队列不同族时按两族 CONCURRENT 共享，和生产贴图一致。
-fn upload_fallback(
-    device: &Device,
-    instance: &Instance,
-    physical_device: vk::PhysicalDevice,
-    contract: &MemoryContract,
-    uploader: &mut Uploader,
-    graphics_family: u32,
-) -> Result<GpuImage> {
-    let sharing: Vec<u32> = if uploader.queue_family() == graphics_family {
-        Vec::new()
-    } else {
-        vec![uploader.queue_family(), graphics_family]
-    };
+fn upload_fallback(ctx: &Context, uploader: &mut Uploader) -> Result<GpuImage> {
+    let sharing = ctx.sharing_families();
     let spec = ImageSpec {
         width: 1,
         height: 1,
@@ -419,7 +376,14 @@ fn upload_fallback(
         mip_levels: 1,
         sampler: ImageSamplerDescriptor::linear(),
     };
-    let image = GpuImage::create(device, instance, physical_device, contract, &spec, &sharing)?;
+    let image = GpuImage::create(
+        &ctx.device,
+        &ctx.instance,
+        ctx.physical_device,
+        ctx.memory_contract(),
+        &spec,
+        &sharing,
+    )?;
     let ticket = uploader
         .submit_batch(UploadBatch {
             staging: vec![255, 255, 255, 255],

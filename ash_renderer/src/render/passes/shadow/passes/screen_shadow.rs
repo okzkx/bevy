@@ -15,7 +15,7 @@ use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::ray_tracing::RAY_TRACING_SET_DESC;
+use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
@@ -47,7 +47,7 @@ pub(crate) static SCREEN_SHADOW_RT_PIPELINE: PipelineDesc = PipelineDesc {
         &SHADOW_SET_DESC,
         &INSTANCE_SET_DESC,
         &BINDLESS_TEXTURE_SET_DESC,
-        &RAY_TRACING_SET_DESC,
+        &RAY_SCENE_SET_DESC,
     ],
     push: None,
     color_formats: &[SHADOW_MASK_FORMAT],

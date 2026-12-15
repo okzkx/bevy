@@ -1,13 +1,12 @@
-//! Vulkan 渲染层，分七个目录。底下三层依赖只朝下：`core` ← `resident` ← `passes`；
-//! `frame` 在最上面把各 pass 串成一帧；`stats` 只做读数，谁都可以写它；`ray_tracing`
-//! 是求交器注册表；`registry` 是布局契约登记表。
+//! Vulkan 渲染层，分六个目录。底下三层依赖只朝下：`core` ← `resident` ← `passes`；
+//! `frame` 在最上面把各 pass 串成一帧；`stats` 只做读数，谁都可以写它；
+//! `registry` 是布局契约登记表。
 //!
 //! | 目录 | 内容 |
 //! |---|---|
 //! | `core` | `device`：context、swapchain、内存与 buffer、诊断回读、队列传输与 timeline ticket；`target`：颜色/深度附件；`binding`：set 布局声明、shader ABI 表、管线布局配方；`pipeline`：图形/compute/全屏管线骨架；`record`：绑定、屏障、dispatch、全屏 pass 的录制助手 |
 //! | `resident` | 常驻 GPU 数据：mesh 大池、贴图缓存、bindless 描述符表、每帧 UBO、实例表、光源表 |
-//! | `passes` | 渲染功能，一个功能一个自治包（`<Feature>Stage`/`<Feature>Gpu` + `*_port.rs` 控制面）：visibility、gbuffer、shadow、lighting、transparent、post、sky、ibl、ssao、reflection、gi、ray_tracing、overlay |
-//! | `ray_tracing` | 求交器注册表：BLAS/TLAS 的生命周期与地址表 |
+//! | `passes` | 渲染功能，一个功能一个自治包（`<Feature>Stage`/`<Feature>Gpu` + `port/` 控制面）：visibility、gbuffer、shadow、lighting、transparent、post、sky、ibl、ssao、reflection、gi、ray_tracing、overlay |
 //! | `frame` | 帧槽与同步、整帧录制编排、统一设置注册、帧率同步设置、着色调试模式 |
 //! | `stats` | GPU 计时、帧样本账、管线逐段追踪（`Prepared`/`SegmentOutcome`）、监控历史、egui pass 计时 |
 //! | `registry` | 布局契约登记表：全部管线/set 声明清单与契约测试 |
@@ -25,7 +24,6 @@
 mod core;
 mod frame;
 mod passes;
-mod ray_tracing;
 mod registry;
 mod resident;
 mod stats;
@@ -50,12 +48,14 @@ pub use self::core::target::color::HDR_FORMAT;
 pub use self::core::target::depth::DEPTH_FORMAT;
 
 // ---- resident：常驻资产池与表 ----
-pub use resident::assets::gpu_image::{GpuImage, ImageCache};
-pub use resident::assets::mesh_pool::{MeshPool, PoolRange};
+pub use resident::assets::gpu_image::GpuImage;
+pub use resident::assets::image_cache::ImageCache;
+pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};
 pub use resident::tables::bindless_texture_table::{BindlessTextureTable, TABLE_CAPACITY};
 pub(crate) use resident::tables::bindless_texture_table::SlotBinding;
 pub use resident::tables::frame_uniform_table::{
-    pack_frame_uniforms, FrameUniformTable, FrameUniformsData, PLACEHOLDER_DIR_TO_LIGHT,
+    pack_frame_uniforms, unpack_frame_uniforms, FrameUniformTable, FrameUniformsData,
+    PLACEHOLDER_DIR_TO_LIGHT,
 };
 pub(crate) use resident::tables::frame_uniform_table::{
     FRAME_MODE_AO, FRAME_MODE_DEPTH, FRAME_MODE_IBL_DIFFUSE, FRAME_MODE_IBL_SPECULAR,
@@ -64,13 +64,15 @@ pub(crate) use resident::tables::frame_uniform_table::{
     FRAME_MODE_UNLIT, FRAME_UBO_SIZE,
 };
 pub use resident::tables::instance_table::{
-    conservative_world_aabb, material_alpha_fields, material_is_transparent, pack_lod_entry,
-    pack_material_record, pack_model, pack_object_record, InstanceTable, BLAS_ADDRESS_SIZE,
-    GAP_MARK_SIZE, INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE,
-    MARK_SIZE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX,
-    OBJECT_RECORD_SIZE, OBJECT_TABLE_CAPACITY,
+    conservative_world_aabb, decode_indirect_command, decode_lod_entry, decode_material_record,
+    decode_model, decode_object_record, material_alpha_fields, material_is_transparent,
+    pack_lod_entry, pack_material_record, pack_model, pack_object_record, IndirectCommandData,
+    InstanceTable, LodEntryData, MaterialRecordData, ObjectRecordData, VisibilityRingOps,
+    BLAS_ADDRESS_SIZE, GAP_MARK_SIZE, INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE,
+    LOD_TABLE_STRIDE, MARK_SIZE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE,
+    NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE, OBJECT_TABLE_CAPACITY,
 };
-pub use resident::tables::light_record::LightRecord;
+pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
 
 // ---- frame / stats / registry：帧编排与只读追踪 ----
 pub use frame::feature_settings::register_feature_settings;
@@ -146,11 +148,12 @@ pub use passes::reflection::{
     apply_ssr_settings, read_ssr_stats, ReflectionGpu, ReflectionSettings, ReflectionStage,
     SsrSetParams, SsrStatsParams,
 };
-pub use self::ray_tracing::{RayScene, RayTracingSettings, TlasBuildMode};
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,
-    read_ray_tracing_stats, tlas_build_draw, RayTracingCensusParams, RayTracingDumpParams,
-    RayTracingFrameDraw, RayTracingGpu, RayTracingSetParams, RayTracingStage,
+    read_ray_tracing_stats, tlas_build_draw, RayScene, RayTracingCensusParams,
+    RayTracingCensusSnapshot, RayTracingDumpParams, RayTracingDumpResult, RayTracingFrameDraw,
+    RayTracingGpu, RayTracingPrepareInput, RayTracingSetParams, RayTracingSetResult,
+    RayTracingSettings, RayTracingStage, RayTracingStatsSnapshot, TlasBuildMode, TlasDirtyHint,
 };
 pub use passes::gi::{
     gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality, GiSettings,

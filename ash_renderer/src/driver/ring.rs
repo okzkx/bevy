@@ -3,12 +3,7 @@
 
 use crate::{common::error::VulkanError, render::GpuBuffer};
 
-/// host 侧整段填充 u32 环：`count` 个小端 `value`（开关关闭时的全可见/全最细档）。
-pub(super) fn fill_u32(ring: &mut GpuBuffer, count: usize, value: u32) -> Result<(), VulkanError> {
-    ring.write(0, &value.to_le_bytes().repeat(count))
-}
-
-/// 读 u32 环前 `len` 字节并按小端解包（标记/档位/缺口环同款）：尾部不足 4B 的
+/// 读 u32 环前 `len` 字节并按小端解包（缺口环）：尾部不足 4B 的
 /// 残字节丢弃，调用方按槽 `.get()` 取值，越界视同缺席。
 pub(super) fn read_ring(ring: &mut GpuBuffer, len: usize) -> Result<Vec<u32>, VulkanError> {
     let mut bytes = vec![0u8; len];

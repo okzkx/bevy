@@ -246,6 +246,19 @@ impl FramePool {
         Ok(())
     }
 
+    /// 等指定帧槽的上一轮提交完成（只等不重置 fence，不重置命令缓冲），供只读/BRP 回读同步。
+    ///
+    /// # Errors
+    /// fence 等待失败（如设备丢失）。
+    pub fn wait_slot_fence(&self, slot: usize) -> Result<()> {
+        let frame = &self.frames[slot];
+        unsafe {
+            self.device
+                .wait_for_fences(slice::from_ref(&frame.in_flight), true, u64::MAX)?;
+        }
+        Ok(())
+    }
+
     /// 帧首：等本槽上一轮提交完成，重置命令缓冲。
     ///
     /// 坑：这里只等不重置 fence，重置挪到 [`Self::record_frame`] 提交前一刻。若在帧首重置，

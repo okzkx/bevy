@@ -1,5 +1,5 @@
-// 射线求交公共片段（9.4 求交器）：所有 ray query 调用收在这一份片段里，换后端只换它 +
-// render/ray_tracing/ 的宿主模块。入口文件须自带 `enable wgpu_ray_query;`（#import 是文本展开，
+// 射线求交公共片段：所有 ray query 调用收在这一份片段里，换后端只换它 +
+// render/passes/ray_tracing/ 的宿主模块。入口文件须自带 `enable wgpu_ray_query;`（#import 是文本展开，
 // enable 不能进片段），并声明本片段引用的全局名（名字即契约）：
 //   scene_tlas: acceleration_structure —— 本帧槽 TLAS
 //   objects: array<ObjectRecord>       —— 对象表（记录定义在 common/instance.wgsl）
@@ -11,6 +11,8 @@
 
 // 顶点步长的 f32 数（宿主 VERTEX_STRIDE = 36B，位置 3 + 法线 3 + UV 2 + 顶点色 1）。
 const RAY_VERTEX_STRIDE_F32: u32 = 9u;
+// SpvRayFlagsOpaqueKHR：覆盖实例级 FORCE_NO_OPAQUE，供不做 candidate alpha test 的调试射线直接提交。
+const RAY_FLAG_OPAQUE: u32 = 1u;
 
 // 一条射线的命中结果。未命中时 hit = false，其余字段无意义。
 struct SceneHit {
@@ -41,15 +43,8 @@ struct HitGeometry {
     material_index: u32,
 }
 
-// 打一条射线；mask 与实例 mask 按位与（实例恒 0xFF）。
-fn trace_scene(origin: vec3f, dir: vec3f, tmin: f32, tmax: f32, mask: u32) -> SceneHit {
-    var q: ray_query;
-    // flags = 0（无强制不透明/双面覆盖；实例 flags 已关背面剔除）
-    rayQueryInitialize(&q, scene_tlas, RayDesc(0u, mask, tmin, tmax, origin, dir));
-    // 一直推进到没有候选命中（any-hit 语义在本段不用：全不透明）
-    while (rayQueryProceed(&q)) {}
-    let inter = rayQueryGetCommittedIntersection(&q);
-    rayQueryTerminate(&q);
+// 将已提交的硬件求交结果统一解包为 SceneHit（trace_scene 与 trace_scene_masked 共用）。
+fn unpack_scene_hit(inter: RayIntersection) -> SceneHit {
     var out: SceneHit;
     out.hit = inter.kind != 0u;
     out.t = inter.t;
@@ -59,6 +54,17 @@ fn trace_scene(origin: vec3f, dir: vec3f, tmin: f32, tmax: f32, mask: u32) -> Sc
     out.front_face = inter.front_face;
     out.object_to_world = inter.object_to_world;
     return out;
+}
+
+// 打一条射线（所有几何按不透明直接提交，包括带 INSTANCE_FORCE_NO_OPAQUE 的 MASK 实例，
+// 避免无 candidate 循环的调试视图里镂空树叶/帷幔隐身）；mask 与实例 mask 按位与（实例恒 0xFF）。
+fn trace_scene(origin: vec3f, dir: vec3f, tmin: f32, tmax: f32, mask: u32) -> SceneHit {
+    var q: ray_query;
+    rayQueryInitialize(&q, scene_tlas, RayDesc(RAY_FLAG_OPAQUE, mask, tmin, tmax, origin, dir));
+    while (rayQueryProceed(&q)) {}
+    let inter = rayQueryGetCommittedIntersection(&q);
+    rayQueryTerminate(&q);
+    return unpack_scene_hit(inter);
 }
 
 // 命中重建：对象记录 → 三索引 → 三顶点 → 重心插值。读对象表与两个池（storage）。
@@ -107,19 +113,8 @@ fn ray_cofactor_matrix(m: mat4x3f) -> mat3x3f {
     return mat3x3f(c0 * s, c1 * s, c2 * s);
 }
 
-// 命中点世界位置：局部插值位置经实例变换。
-fn hit_world_pos(hit: SceneHit) -> vec3f {
-    let g = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
-    return (hit.object_to_world * vec4f(g.position, 1.0)).xyz;
-}
-
-// 命中点世界法线：局部插值法线经实例变换（非均匀缩放下不精确，GI 只要方向）。
+// 命中点世界法线：使用伴随余子矩阵保真变换，避免非均匀缩放实例法线倾斜。
 fn hit_world_normal(hit: SceneHit) -> vec3f {
     let g = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
-    return (hit.object_to_world * vec4f(g.normal, 0.0)).xyz;
-}
-
-// 命中点 UV（与 G-buffer 同一套网格 UV）。
-fn hit_uv(hit: SceneHit) -> vec2f {
-    return hit_geometry(hit.instance_slot, hit.primitive, hit.bary).uv;
+    return ray_cofactor_matrix(hit.object_to_world) * g.normal;
 }

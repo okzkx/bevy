@@ -40,15 +40,7 @@ fn trace_scene_masked(
     }
     let inter = rayQueryGetCommittedIntersection(&q);
     rayQueryTerminate(&q);
-    var out: SceneHit;
-    out.hit = inter.kind != 0u;
-    out.t = inter.t;
-    out.instance_slot = inter.instance_custom_data;
-    out.primitive = inter.primitive_index;
-    out.bary = inter.barycentrics;
-    out.front_face = inter.front_face;
-    out.object_to_world = inter.object_to_world;
-    return out;
+    return unpack_scene_hit(inter);
 }
 
 fn trace_occluded_masked(origin: vec3f, dir: vec3f, tmin: f32, tmax: f32, mask: u32) -> bool {

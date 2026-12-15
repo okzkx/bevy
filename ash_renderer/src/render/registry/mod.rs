@@ -43,7 +43,7 @@ use crate::render::passes::post::smaa::{
     SMAA_NEIGHBORHOOD_PIPELINE,
 };
 use crate::render::passes::ray_tracing::{
-    RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
+    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
 use crate::render::passes::reflection::reflection_composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
 use crate::render::passes::reflection::reflection_copy_pipeline::REFLECTION_COPY_PIPELINE;
@@ -171,7 +171,8 @@ pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
     &IBL_PREFILTER_SET_DESC,
     &IBL_DFG_SET_DESC,
     &IBL_SET_DESC,
-    &RAY_TRACING_SET_DESC,
+    &RAY_SCENE_SET_DESC,
+    &RAY_DEBUG_SET_DESC,
     &GI_SET_DESC,
     // 1/4 屏幕目标（两张图各双缓冲 + 全分辨率辐照度的五个 storage image 绑定）
     &SCGI_TARGET_SET_DESC,

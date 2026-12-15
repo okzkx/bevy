@@ -13,6 +13,8 @@
 //! | `gi_gpu.rs` | `GiStage` / `GiGpu` 自治 GPU 运行时包 |
 
 pub mod config;
+#[cfg(test)]
+mod contract_tests;
 pub mod gi_gpu;
 pub mod passes;
 pub mod port;

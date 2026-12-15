@@ -5,11 +5,11 @@ use bevy::prelude::*;
 use crate::common::error_syntax::{OnceLog, ResultTierExt};
 use crate::render::{
     InstanceTable, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionSettings,
-    Prepared, SegmentOutcome, VisibilityGpu, MARK_SIZE,
+    Prepared, SegmentOutcome, VisibilityGpu,
 };
 
 use crate::driver::render_loop::frame_input::PassFrame;
-use crate::driver::ring::{count_marked, fill_u32, read_ring};
+use crate::driver::ring::count_marked;
 
 /// Hi-Z 遮挡：开关 + 诊断账面；管线与金字塔归 [`VisibilityGpu`]。
 #[derive(SystemParam)]
@@ -111,23 +111,18 @@ pub(crate) fn create_occlusion_draw(
             );
             (Some(draw), None)
         }
-        OcclusionVerdict::Skip(reason) => {
-            if bound > 0 {
-                fill_u32(instances.occ_mark_ring(pf.slot), bound as usize, 1)
-                    .or_fatal("遮挡标记环全可见填充失败，渲染链无法继续")?;
-            }
-            (None, reason)
-        }
+        OcclusionVerdict::Skip(reason) => (None, reason),
     };
-    let mut visible = 0u32;
-    if bound > 0 {
-        let marks = read_ring(
-            instances.occ_mark_ring(pf.slot),
-            bound as usize * MARK_SIZE as usize,
-        )
-        .or_fatal("遮挡标记环读数失败，渲染链无法继续")?;
-        visible = count_marked(&marks, pf.live);
-    }
+    let visible = if bound == 0 {
+        0
+    } else if dispatch.is_some() {
+        let marks = instances
+            .read_diag_occ_marks(pf.slot, bound)
+            .or_fatal("遮挡标记环异步诊断读数失败，渲染链无法继续")?;
+        count_marked(&marks, pf.live)
+    } else {
+        pf.live.len() as u32
+    };
     let diag = &mut occlusion.diag;
     diag.enabled = occlusion.settings.enabled;
     diag.dispatched = dispatch.is_some();

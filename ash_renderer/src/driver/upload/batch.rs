@@ -5,7 +5,7 @@ use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
-        block_bytes, sampler_key, ConvertedMesh, GpuImage, PoolRange, StagingCopy,
+        block_bytes, sampler_key, ConvertedMesh, GpuImage, MeshSlot, PoolRange, StagingCopy,
         StagingImageCopy, UploadBatch, OBJECT_RECORD_SIZE,
     },
 };
@@ -194,32 +194,24 @@ pub(super) fn upload_batch(
     let mut committed_meshes: Vec<AssetId<Mesh>> = Vec::with_capacity(planned.len());
     let planned_count = planned.len();
     for (id, replace, c, vertex, index) in planned {
+        let slot = MeshSlot {
+            vertex,
+            index,
+            vertex_count: c.vertex_count,
+            index_count: c.index_count,
+            local_aabb: c.local_aabb,
+            ticket,
+        };
         if replace {
-            let _old_slot = pool.replace(
-                id,
-                vertex,
-                index,
-                c.vertex_count,
-                c.index_count,
-                c.local_aabb,
-                ticket,
-            );
+            let _old_slot = pool.replace(id, slot);
             // 换内容：旧 BLAS 排销毁（地址随整表重写失效），新 BLAS 下一轮 flush 重扫排建
             if let Some(ray) = ray.as_mut() {
                 ray.ray_mut().retire_blas(id);
             }
             replaced_meshes += 1;
         } else {
-            pool.commit(
-                id,
-                vertex,
-                index,
-                c.vertex_count,
-                c.index_count,
-                c.local_aabb,
-                ticket,
-            )
-            .or_fatal("驻留登记失败,上传链无法继续")?;
+            pool.commit(id, slot)
+                .or_fatal("驻留登记失败,上传链无法继续")?;
         }
         committed_meshes.push(id);
     }
@@ -245,20 +237,42 @@ pub(super) fn upload_batch(
         .count();
     let mut sampler_slots_hit = HashSet::new();
     let mut replaced_images = 0usize;
-    for ((id, _, spec, replace, _), (gid, gpu)) in image_specs.iter().zip(gpu_images) {
-        // 两表同序构建,错位会把视图挂到错误身份上
-        (*id == gid)
-            .then_some(())
-            .ok_or_fatal(format!("贴图 {id:?} 与建图结果 {gid:?} 错位,状态矛盾"))?;
-        let slots = tables
-            .publish(gpu.view(), &sampler_key(&spec.sampler))
-            .or_fatal(format!("贴图 {id:?} 槽位发布失败,上传链无法继续"))?;
+    let mut gpu_iter = gpu_images.into_iter();
+    for (id, _, spec, replace, _) in &image_specs {
+        let Some((gid, gpu)) = gpu_iter.next() else {
+            return Err(crate::common::error_syntax::fatal(
+                format!("贴图 {id:?} 缺席建图结果，状态矛盾"),
+                crate::common::error::VulkanError::Contract("gpu_images 长度不足".into()),
+            ));
+        };
+        if *id != gid {
+            // 传输批已在飞：失败前把当前及剩余在飞贴图送入延迟回收账，防止提前销毁在用图像。
+            image_cache.defer_destroy(gpu, ticket);
+            for (_, rem) in gpu_iter {
+                image_cache.defer_destroy(rem, ticket);
+            }
+            return Err(crate::common::error_syntax::fatal(
+                format!("贴图 {id:?} 与建图结果 {gid:?} 错位,状态矛盾"),
+                crate::common::error::VulkanError::Contract("贴图发布顺序错位".into()),
+            ));
+        }
+        let slots = match tables.publish(gpu.view(), &sampler_key(&spec.sampler)) {
+            Ok(slots) => slots,
+            Err(err) => {
+                image_cache.defer_destroy(gpu, ticket);
+                for (_, rem) in gpu_iter {
+                    image_cache.defer_destroy(rem, ticket);
+                }
+                return Err(crate::common::error_syntax::fatal(
+                    format!("贴图 {id:?} 槽位发布失败,上传链无法继续"),
+                    err,
+                ));
+            }
+        };
         if *replace {
             replaced_images += 1;
         }
         sampler_slots_hit.insert(slots.sampler);
-        // 旧条目随登记退场(旧图进停尸房、旧纹理槽进待回收账):在飞 draw 经旧槽读旧图
-        // 直到排空,新 draw 经新槽读新图
         image_cache.swap_commit(*id, gpu, ticket, slots, tables);
     }
     // 成功的身份销账:失效凭据消费,pending 身份到货出账(等待帧数计入到货计量)。

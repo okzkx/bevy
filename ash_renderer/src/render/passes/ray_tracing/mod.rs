@@ -1,46 +1,52 @@
-//! 光线求交（RayQuery）：BLAS/TLAS 构建、求交描述符集与独立调试视图。
+//! 光线求交（RayQuery）：四层自治包（配置 → 资源 → 执行 → 控制面）。
 //!
-//! - **九段位置**：② 前置计算（BLAS 待建命令 + TLAS 实例数组组装 + 可选主射线调试图）；
-//!   描述符集同时向 ④.5 GI `estimation` 供数。
-//! - **输入 / 输出**：读实例表 + 网格顶点/索引池；维护 TLAS 与每槽 `RAY_TRACING_SET_DESC`（b0 TLAS /
-//!   b1 顶点池 / b2 索引池 / b3 RGBA16F 调试图 / b4 原子统计）。
-//! - **关档策略**：设备不支持时 `RayTracingGpu` 缺席；`RayTracingSettings::enabled == false` 或未就绪时
-//!   整段跳过（`None`），画面与无光线求交基线逐位一致；`debug == false` 时仅构建 TLAS 不派发调试图。
+//! - **九段位置**：② 前置计算（BLAS 待建命令 + TLAS 实例数组组装/构建 + 可选主射线调试图）；
+//!   分辨率无关的 [`RAY_SCENE_SET_DESC`] 同时向 ④.5 GI 与 ④.65 RT 屏幕阴影供数。
+//! - **描述符集分离**：
+//!   - [`RAY_SCENE_SET_DESC`]（b0 TLAS / b1 顶点池 / b2 索引池）：常驻且与窗口分辨率无关，
+//!     连续 resize 期间零重建、零断链；
+//!   - [`RAY_DEBUG_SET_DESC`]（b0 RGBA16F 调试图 / b1 8B 统计缓冲）：仅在 `debug = true` 时
+//!     懒分配，关闭时等在飞帧排空后立即归还显存（默认零显存占用）。
+//! - **关档策略**：设备不支持时 [`RayTracingGpu`] 缺席；`RayTracingSettings::enabled == false` 时
+//!   整段跳过并释放调试显存，画面与无光线求交基线逐位一致。
 //!
-//! | 文件 | 职责 |
+//! | 目录/文件 | 职责 |
 //! |---|---|
 //! | `mod.rs` | 模块名片与门面重出口 |
-//! | `ray_tracing_gpu.rs` | `RayTracingStage` / `RayTracingGpu` 运行时自治包（收拢 `RayScene` + 目标 + 管线） |
-//! | `ray_tracing_port.rs` | 对外窄控制面（设置校验 / `stats` / `census` / `dump`） |
-//! | `ray_tracing_pipelines.rs` | 描述符集、`tlas_build` 与 `ray_debug` 两条 compute 管线 |
-//! | `ray_tracing_targets.rs` | 调试图、统计缓冲与按帧槽描述符集（resize 级） |
-//! | `ray_tracing_frame_draw.rs` | ② 段录制束与两个 dispatch 组装函数 |
-//! | `ray_tracing_readback.rs` | 调试图回读助手 |
+//! | `ray_tracing_gpu.rs` | `RayTracingStage` / `RayTracingGpu` 运行时自治包（吸收跨帧 TLAS 状态机与 `prepare`） |
+//! | `config/` | `RayTracingSettings` 与调试子视图范围校验 |
+//! | `resources/` | `BlasRegistry`、`TlasFrame`、`RayScene`、`RaySceneSet`、懒分配 `RayDebugTargets` 与管线配方 |
+//! | `passes/` | ② 段录制束（BLAS/TLAS 单道收口屏障 + 四集绑定调试图） |
+//! | `port/` | 对外类型化控制面（`ray_tracing_set` / `stats` / `census` / `dump`） |
 
-mod ray_tracing_frame_draw;
-mod ray_tracing_gpu;
-mod ray_tracing_pipelines;
-mod ray_tracing_port;
-mod ray_tracing_readback;
-mod ray_tracing_targets;
+pub mod config;
+pub mod passes;
+pub mod port;
+pub mod ray_tracing_gpu;
+pub mod resources;
 
-pub use self::ray_tracing_frame_draw::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
-pub use self::ray_tracing_gpu::{RayTracingGpu, RayTracingStage};
-pub(crate) use self::ray_tracing_pipelines::{
-    RAY_DEBUG_PIPELINE, RAY_TRACING_SET_DESC, TLAS_BUILD_PIPELINE,
-};
-pub use self::ray_tracing_port::{
+pub use self::config::RayTracingSettings;
+pub use self::passes::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
+pub use self::port::{
     apply_ray_tracing_settings, read_ray_tracing_census, read_ray_tracing_dump,
-    read_ray_tracing_stats, RayTracingCensusParams, RayTracingDumpParams, RayTracingSetParams,
+    read_ray_tracing_stats, RayTracingCensusParams, RayTracingCensusSnapshot, RayTracingDumpParams,
+    RayTracingDumpResult, RayTracingSetParams, RayTracingSetResult, RayTracingStatsSnapshot,
 };
-pub use self::ray_tracing_readback::readback_debug_image;
+pub use self::ray_tracing_gpu::{
+    RayTracingGpu, RayTracingPrepareInput, RayTracingStage, TlasDirtyHint,
+};
+pub use self::resources::{RayScene, TlasBuildMode};
+pub(crate) use self::resources::{
+    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
+};
 
 #[cfg(test)]
 mod tests {
-    use super::tlas_build_draw;
-    use crate::render::core::record::compute::ComputeHandles;
-    use crate::render::ray_tracing::TlasBuildMode;
     use ash::vk;
+    use bevy::math::{Vec2, Vec3};
+
+    use super::{tlas_build_draw, TlasBuildMode};
+    use crate::render::core::record::compute::ComputeHandles;
 
     fn dummy_pass() -> ComputeHandles {
         ComputeHandles {
@@ -63,5 +69,36 @@ mod tests {
             .expect("65 实例必须录 dispatch");
         assert_eq!(sixty_five.groups, 2, "65 线程 = 2 组（64 线程/组）");
         assert_eq!(sixty_five.mode, TlasBuildMode::Update);
+    }
+
+    /// 锁定命中属性重心权重与 Vulkan 规范一致（防止顶点权重循环错位）。
+    #[test]
+    fn ray_hit_attributes_use_vulkan_vertex_weights() {
+        let source = include_str!("../../../../shaders/common/raytracing.wgsl");
+        for expression in [
+            "g.position = p0 * w + p1 * bary.x + p2 * bary.y;",
+            "g.normal = n0 * w + n1 * bary.x + n2 * bary.y;",
+            "g.uv = uv0 * w + uv1 * bary.x + uv2 * bary.y;",
+        ] {
+            assert!(
+                source.contains(expression),
+                "shader contract changed: {expression}"
+            );
+        }
+        let vertices = [
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(9.0, 2.0, 0.0),
+            Vec3::new(1.0, 8.0, 0.0),
+        ];
+        for (bary, expected) in [
+            (Vec2::ZERO, vertices[0]),
+            (Vec2::X, vertices[1]),
+            (Vec2::Y, vertices[2]),
+            (Vec2::new(0.2, 0.3), Vec3::new(2.6, 3.8, 0.0)),
+        ] {
+            let reconstructed =
+                vertices[0] * (1.0 - bary.x - bary.y) + vertices[1] * bary.x + vertices[2] * bary.y;
+            assert!((reconstructed - expected).length() < 1e-5);
+        }
     }
 }
