@@ -36,10 +36,6 @@ pub struct ComputeHandles {
 /// 内存屏障，变体只决定下游消费者（dst stage + dst access）。
 #[derive(Clone, Copy)]
 pub(crate) enum Handoff {
-    /// 图形 VS 读或后续 compute 读写（同 buffer 的后续写要 WAW 依赖）。
-    VertexComputeReadWrite,
-    /// 图形 VS 读或后续 compute 读。
-    VertexComputeRead,
     /// 后续 compute 读写。
     ComputeReadWrite,
     /// 后续 compute 读写或 indirect dispatch 读参数缓冲。
@@ -68,11 +64,6 @@ impl Handoff {
     fn dst(self) -> (vk::PipelineStageFlags, vk::AccessFlags) {
         use vk::{AccessFlags as A, PipelineStageFlags as S};
         match self {
-            Self::VertexComputeReadWrite => (
-                S::VERTEX_SHADER | S::COMPUTE_SHADER,
-                A::SHADER_READ | A::SHADER_WRITE,
-            ),
-            Self::VertexComputeRead => (S::VERTEX_SHADER | S::COMPUTE_SHADER, A::SHADER_READ),
             Self::ComputeReadWrite => (S::COMPUTE_SHADER, A::SHADER_READ | A::SHADER_WRITE),
             Self::ComputeIndirectReadWrite => (
                 S::COMPUTE_SHADER | S::DRAW_INDIRECT,

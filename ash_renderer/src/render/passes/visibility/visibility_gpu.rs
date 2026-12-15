@@ -1,5 +1,5 @@
-//! 可见性链运行时自治包：收拢 `CullPass` / `OcclusionPass` / `LodPass` /
-//! `IndirectPass` / `HizPyramid`，统一两阶段初始化、窗口 resize 与帧提交记账。
+//! 可见性链运行时自治包：收拢 `CullPass` / `OcclusionPass` / `LodPass` / `IndirectPass` /
+//! `HizReducePass` / `HizPyramid`，统一两阶段初始化、窗口 resize 与提交后状态发布。
 
 use ash::vk;
 use bevy::prelude::Resource;
@@ -7,12 +7,14 @@ use bevy::prelude::Resource;
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
+use crate::render::resident::tables::instance_table::InstanceTable;
 
-use super::cull::CullPass;
-use super::hiz::HizPyramid;
-use super::indirect::IndirectPass;
-use super::lod::LodPass;
-use super::occlusion::OcclusionPass;
+use super::config::OcclusionGate;
+use super::passes::{
+    prepare_visibility_passes, CullPass, HizReducePass, IndirectPass, LodPass, OcclusionPass,
+    VisibilityDiagnosticsMut, VisibilityOnceLogs, VisibilityPrepareInput, VisibilityPrepared,
+};
+use super::resources::HizPyramid;
 
 /// 可见性链初始化阶段 A 产物：建 Hi-Z 金字塔并交出遮挡采样集布局。
 pub struct VisibilityStage {
@@ -20,6 +22,10 @@ pub struct VisibilityStage {
 }
 
 impl VisibilityStage {
+    /// 创建 Hi-Z 金字塔及归约/遮挡描述符集布局。
+    ///
+    /// # Errors
+    /// 格式能力不足或金字塔创建失败。
     pub fn new(ctx: &Context, extent: vk::Extent2D, depth_images: &[vk::Image]) -> Result<Self> {
         Ok(Self {
             hiz: HizPyramid::new(ctx, extent, depth_images)?,
@@ -31,33 +37,71 @@ impl VisibilityStage {
         self.hiz.occlusion_layout()
     }
 
+    /// 阶段 B：接入全局 `SetLayouts` 建五条 compute 管线，产出单资源 [`VisibilityGpu`]。
+    ///
+    /// # Errors
+    /// 任一管线创建失败。
     pub fn finish(self, ctx: &Context, layouts: &SetLayouts) -> Result<VisibilityGpu> {
         let cull = CullPass::new(ctx, layouts)?;
         let occlusion = OcclusionPass::new(ctx, layouts)?;
         let lod = LodPass::new(ctx, layouts)?;
         let indirect = IndirectPass::new(ctx, layouts)?;
+        let hiz_reduce = HizReducePass::new(ctx, self.hiz.reduce_layout())?;
         Ok(VisibilityGpu {
             cull,
             occlusion,
             lod,
             indirect,
+            hiz_reduce,
             hiz: self.hiz,
+            occlusion_gate: OcclusionGate::default(),
+            logs: VisibilityOnceLogs::default(),
         })
     }
 }
 
-/// 可见性链运行时单资源（Drop 顺序：四条 compute 管线先于 Hi-Z 金字塔）。
+/// 可见性链运行时单资源（Drop 顺序：五条 compute 管线先于 Hi-Z 金字塔与描述符集布局）。
 #[derive(Resource)]
 pub struct VisibilityGpu {
     cull: CullPass,
     occlusion: OcclusionPass,
     lod: LodPass,
     indirect: IndirectPass,
+    hiz_reduce: HizReducePass,
     hiz: HizPyramid,
+    occlusion_gate: OcclusionGate,
+    logs: VisibilityOnceLogs,
 }
 
 impl VisibilityGpu {
-    /// 窗口 resize 时随深度附件同步重建 Hi-Z 金字塔（warmup 重置）。
+    /// 单帧自治备料：统一裁决视锥/遮挡/LOD/indirect 录制束与追踪结果，并按需刷新诊断账面。
+    ///
+    /// # Errors
+    /// Indirect 参数组装或按需异步诊断读回失败。
+    pub fn prepare(
+        &mut self,
+        input: &VisibilityPrepareInput<'_>,
+        instances: &mut InstanceTable,
+        diags: &mut VisibilityDiagnosticsMut<'_>,
+    ) -> Result<VisibilityPrepared> {
+        prepare_visibility_passes(
+            &self.cull,
+            &self.occlusion,
+            &self.lod,
+            &self.indirect,
+            &self.hiz,
+            &mut self.occlusion_gate,
+            &mut self.logs,
+            input,
+            instances,
+            diags,
+        )
+    }
+
+    /// 窗口 resize 时随深度附件同步重建 Hi-Z 金字塔（`initialized` 与 `warmup` 重置）。
+    ///
+    /// # Errors
+    /// 排空或金字塔重建失败。
     pub fn resize(
         &mut self,
         ctx: &Context,
@@ -67,29 +111,14 @@ impl VisibilityGpu {
         self.hiz.rebuild(ctx, extent, depth_images)
     }
 
-    /// 帧提交完成后记账本帧 Hi-Z 归约完成（推进 warmup）。
-    pub fn on_submitted(&mut self) {
-        self.hiz.note_reduced();
+    /// `queue_submit` 成功后发布本槽 Hi-Z 金字塔已初始化状态并推进 warmup。
+    pub fn on_submitted(&mut self, slot: usize) {
+        self.hiz.note_submitted(slot);
     }
 
     #[must_use]
-    pub fn cull(&self) -> &CullPass {
-        &self.cull
-    }
-
-    #[must_use]
-    pub fn occlusion(&self) -> &OcclusionPass {
-        &self.occlusion
-    }
-
-    #[must_use]
-    pub fn lod(&self) -> &LodPass {
-        &self.lod
-    }
-
-    #[must_use]
-    pub fn indirect(&self) -> &IndirectPass {
-        &self.indirect
+    pub fn hiz_reduce(&self) -> &HizReducePass {
+        &self.hiz_reduce
     }
 
     #[must_use]

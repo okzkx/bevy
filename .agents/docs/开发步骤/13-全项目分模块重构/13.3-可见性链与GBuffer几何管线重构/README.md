@@ -4,21 +4,21 @@
 
 **一句话说明**：本段重构 GPU-Driven 可见性链（`passes/visibility/` 9 文件 + `driver/prepare/{culling,lod,indirect}` 4 文件 + 4 个 `.wgsl`）与主几何 G-Buffer（`passes/gbuffer/` 4 文件 + 2 个 `.wgsl`）：将 847 行 `hiz.rs` 及剔除/遮挡/LOD/Indirect 按四层骨架重组并把 `HizPyramid.initialized` 改为 `on_submitted` 发布、消除 Hi-Z level 0 75% 死显存（依 D3）、由 `VisibilityGpu::prepare` 收回 420 行 driver 准备逻辑并修复 `OcclusionVerdict` 优先级反转 / 跳帧空读 / 关闭面板仍每帧扫 1.2 MiB / `probe_occlusion_entries` N 次全 GPU 停顿 / 3 处冗余 `VERTEX_SHADER` 屏障；同时把 `gbuffer` 采样器升进程级、复用 `13.1` 36B 管线模板、解耦 `PostInput.gbuffer` 并订正失真 `32B` 注释与日志；本段不改变视锥剔除、保守 Hi-Z 遮挡、迟滞 LOD 与 4-MRT G-Buffer 渲染算法。
 
-**当前状态：⬜ 已立案（2026-12-15，纯文档未开工）**
+**当前状态：✅ 收官（2026-12-15，四组提交已验通过并入主干；256 单测与 clippy 全绿，双场景 0 VUID/SYNC，Sponza/Emerald 显存较 13.2 再降 13.7/14.5 MiB）**
 
 ## 前置闸门
 
-- [ ] `13.1 公共底座与 Vulkan 核心设施重构` 与 `13.2 常驻资源池与光线求交基础设施重构` 已收官。
-- [ ] 已确认 [总纲 D3](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 关于 Hi-Z 半分辨率起建的拍板结论。
+- [x] `13.1 公共底座与 Vulkan 核心设施重构` 与 `13.2 常驻资源池与光线求交基础设施重构` 已收官。
+- [x] 已确认 [总纲 D3](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 关于 Hi-Z 半分辨率起建的拍板结论。
 
 ## 任务清单
 
 | 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
 |---|---|---|---|---|
-| 13.3.1 | 按四层骨架重组 `passes/visibility/` 与解剖 847 行 `hiz.rs` | `passes/visibility/`(9) + 4 `.wgsl` | 落地 `config`/`resources`/`passes`/`port` 四层、`hiz.rs` 拆出 `resources/hiz_pyramid.rs` 与 `passes/hiz_reduce.rs`、L73 测试辅助迁入 `mod tests`、替换手写 `pyramid_barrier` 为 `ImageBarrier::with_range`、`initialized` 移至 `on_submitted(slot)`、依 D3 从 `max(w/2,1)` 起建消 75% 死显存 | 待施工 |
-| 13.3.2 | `VisibilityGpu::prepare` 收回 420 行 driver 准备逻辑并修 5 项同步/性能/逻辑缺陷 | `passes/visibility/visibility_gpu.rs`、`driver/prepare/{culling,lod,indirect}`(4) | 修 `OcclusionVerdict` 与 `FrameTrace` 优先级反转、跳帧后不再在 `fill_u32` 后立读 `read_ring`、面板关闭时停止每帧 1.2 MiB CPU 扫描、收窄 3 处冗余 `VERTEX_SHADER` 屏障、清 `cull.rs` 4 处旧阴影注释/死 `main_cull`/5 处死 `Resource` | 待施工 |
-| 13.3.3 | 优化 `visibility_port`（`probe_occlusion_entries` 按 mip 缓存）与校验 `read_hiz_census` | `passes/visibility/port/` | `probe_occlusion_entries` 按 mip level 缓存单次 Hi-Z 回读避免 N 次全 GPU 停顿；配合半分辨率金字塔消除 `read_hiz_census` 读到 mip 0 垃圾数据 | 待施工 |
-| 13.3.4 | 重构轻量模块 `passes/gbuffer/` 并提供 `GBufferFrameDraw` | `passes/gbuffer/`(4) + 2 `.wgsl` | 精简目录（`resources/gbuffer_targets` + `passes/{gbuffer_pipeline,frame_draw}` + `gbuffer_gpu`）、静态 `Sampler` 升进程级且 resize 复用 `DescriptorPool`、复用 `13.1` 36B 顶点管线模板、修 `gbuffer_pipeline.rs:6,156` `32B→36B` 注释日志、暴露 `gbuffer_images(slot)` 解耦 `PostInput.gbuffer` 与 `record_frame` 3 次罗列、清 2 处死 `Resource` 与 `gbuffer_write.wgsl` 步号 | 待施工 |
+| 13.3.1 | 按四层骨架重组 `passes/visibility/`、解剖 847 行 `hiz.rs` 并优化按 mip 缓存探针 | `passes/visibility/` + `core/record/compute.rs` | 落地四层骨架、`hiz.rs` 拆分、`ImageBarrier::with_range`、`on_submitted` 发布、`OcclusionVerdict` 唯一裁决、去冗余 `VERTEX_SHADER`、`probe_occlusion_entries` 按 mip 缓存 | ✅ 完成（[`2b1bddac5`](13.3.1-四层重组与hiz解剖及探针缓存.md)） |
+| 13.3.2 | 半分辨率 Hi-Z 金字塔（D3 独立可回退提交） | `passes/visibility/` + 2 `.wgsl` | `max(w/2,1)` 起建消除 75% 死显存与 mip 0 未初始化回读，全 `[1..=4096]` mip 映射单测 + `tools/hiz_test.py` 6/6 全过 | ✅ 完成（[`22ba43a2a`](13.3.2-半分辨率HiZ金字塔.md)） |
+| 13.3.3 | `VisibilityGpu::prepare` 收回 420 行驱动备料与按需诊断门控 | `passes/visibility/` + `driver/prepare/visibility.rs` + `overlay/` + `remote/draw_stats.rs` | 420L 收敛至 61L 薄壳，面板关闭/跳帧零拷出零扫描，`draw_stats` 按需回读精确一致，5 项单测全绿 | ✅ 完成（[`9ff5ad729`](13.3.3-VisibilityGpu收回备料与按需诊断门控.md)） |
+| 13.3.4 | 重构轻量模块 `passes/gbuffer/`、静态采样器/池复用与 `GBufferFrameDraw` | `passes/gbuffer/` + `record_frame.rs` + `prepare/post.rs` + `gbuffer_write.wgsl` | 进程级静态采样器与 `reset_descriptor_pool` 复用、36B 模板与日志订正、`GBufferFrameDraw` 收拢 3 处罗列、10 次 resize 零 VUID | ✅ 完成（[`c5fe2e1c7`](13.3.4-GBuffer重构与GBufferFrameDraw及终验.md)） |
 
 ## 判定线草案摘要
 

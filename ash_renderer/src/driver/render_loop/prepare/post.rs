@@ -221,7 +221,7 @@ pub(in crate::driver) fn color_scope_draw(
         post.color_scope_settings.once = false;
     }
     let hdr_view = post.gbuffer.hdr_view(slot);
-    let blit_sampler = post.gbuffer.targets().sampler();
+    let blit_sampler = post.gbuffer.sampler();
     let ctx = &post.ctx;
     let parts = post.gpu.parts_mut();
     let extent = parts.smaa.ldr_extent();

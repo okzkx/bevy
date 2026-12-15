@@ -5,9 +5,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, FrustumCullInput, GiInput, IndirectInput, LodInput, OcclusionGate,
-    OcclusionInput, OverlayInput, PostInput, ReflectionInput, ShadowInput, SsaoInput,
-    TransparentInput,
+    ClusterInput, GiInput, OverlayInput, PostInput, ReflectionInput, ShadowInput, SsaoInput,
+    TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -18,7 +17,6 @@ use crate::{
     render::{
         BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GiFrameState,
         GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
-        VisibilityGpu,
     },
     scene::GapSnapshot,
 };
@@ -60,12 +58,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
     pub(in crate::driver::render_loop) frame_trace: ResMut<'w, FrameTrace>,
     pub(in crate::driver::render_loop) scene: SceneInput<'w, 's>,
-    /// 可见性链自治 GPU 包（视锥/遮挡/LOD/indirect 管线 + Hi-Z 金字塔）。
-    pub(in crate::driver::render_loop) visibility: ResMut<'w, VisibilityGpu>,
-    pub(in crate::driver::render_loop) frustum_cull: FrustumCullInput<'w>,
-    pub(in crate::driver::render_loop) indirect: IndirectInput<'w>,
-    pub(in crate::driver::render_loop) occlusion: OcclusionInput<'w>,
-    pub(in crate::driver::render_loop) lod: LodInput<'w>,
+    /// 可见性链取用束（自治 GPU 包 + 视锥/遮挡/LOD/indirect 设置与诊断账面）。
+    pub(in crate::driver::render_loop) visibility: VisibilityInput<'w>,
     pub(in crate::driver::render_loop) shadow: ShadowInput<'w>,
     pub(in crate::driver::render_loop) post: PostInput<'w>,
     pub(in crate::driver::render_loop) cluster: ClusterInput<'w, 's>,
@@ -78,7 +72,6 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) logs: Local<'s, FrameLogs>,
     /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
     pub(in crate::driver::render_loop) scene_aabb_cache: Local<'s, SceneAabbCache>,
-    pub(in crate::driver::render_loop) occlusion_gate: Local<'s, OcclusionGate>,
     /// 求交器：光线求交资源族 + 总开关；设备不支持时 `gpu` 缺席。
     pub(in crate::driver::render_loop) ray_tracing: RayTracingInput<'w>,
     /// 表面缓存：设置 + 自治 GPU 运行时包 + 跨帧状态。

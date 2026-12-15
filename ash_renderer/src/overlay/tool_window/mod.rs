@@ -418,7 +418,7 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     // 以下 *_settings 由 checkbox/滑杆就地写（draw_frame 读，BRP 同名方法写同一份）；
     // *_diag/*_stats 由 draw_frame 每帧刷新，只读展示
     cull_settings: ResMut<'w, CullSettings>,
-    cull_diag: Res<'w, CullDiagnostics>,
+    cull_diag: ResMut<'w, CullDiagnostics>,
     occlusion_settings: ResMut<'w, OcclusionSettings>,
     occlusion_diag: Res<'w, OcclusionDiagnostics>,
     lod_settings: ResMut<'w, LodSettings>,
@@ -550,6 +550,9 @@ impl ToolWindowParams<'_, '_> {
             self.tool_state.visible = true;
             self.tool_state.mark_dirty();
         }
+        // 按需门控可见性链的异步诊断回读：仅当工具窗口打开且停留在剔除页时才触发 GPU→CPU 拷出与扫描。
+        self.cull_diag.panel_active =
+            self.tool_state.visible && self.tool_state.page == ToolPage::Culling;
         if !self.tool_state.visible {
             // 隐藏期间不再画窗口，但仍要把"刚按 F1 收起"这类状态落盘；
             // maybe_save 自带脏位与节流，避免每帧重写 JSON。

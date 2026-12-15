@@ -24,7 +24,7 @@ use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::passes::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 use crate::render::passes::shadow::resources::{SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC};
 use crate::render::passes::transparent::TRANSPARENT_SET_DESC;
-use crate::render::passes::visibility::cull::CULL_PIPELINE;
+use crate::render::passes::visibility::CULL_PIPELINE;
 use crate::render::resident::tables::bindless_texture_table::{
     BindlessTextureTable, BINDLESS_TEXTURE_SET_DESC, TABLE_CAPACITY,
 };

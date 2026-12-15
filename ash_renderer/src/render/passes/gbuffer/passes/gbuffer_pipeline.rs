@@ -3,18 +3,15 @@
 //! - 布局配方 [`GBUFFER_WRITE_PIPELINE`]：set0 是 [`crate::render::BindlessTextureTable`] 的常驻集，
 //!   set1 是 [`crate::render::FrameUniformTable`] 的每帧集，set2 是 [`crate::render::InstanceTable`] 的实例表，不另建。没有 push：
 //!   实例槽号走 firstInstance，VS 用 `instance_index` 读。
-//! - 顶点 32B 交错（位置 12 + 法线 12 + UV 8），与 mesh_convert 同一格式。
+//! - 顶点 36B 交错（位置 12 + 法线 12 + UV 8 + 顶点色 4），复用 `13.1` 共享 36B 顶点模板。
 //! - reverse-Z：深度清 0、比较用 `GREATER`。
 //! - 坑：viewport 用正高度。Y 已在 shader 里翻过，再用负高度翻一次画面会倒过来。
 //! - 不剔除背面（有双面材质），不混合；viewport/scissor 动态设置，resize 不重建管线。
 
-use ash::{vk, Device};
+use ash::vk;
 use bevy::log::info;
 
 use crate::common::error::Result;
-
-use crate::render::Context;
-
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
@@ -26,8 +23,9 @@ use crate::render::core::record::graphics::PipelineRef;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
+use crate::render::Context;
 
-use super::gbuffer_targets::{ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT};
+use super::super::resources::{ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT};
 
 pub(crate) static GBUFFER_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gbuffer_write",
@@ -48,7 +46,6 @@ pub(crate) static GBUFFER_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: Some(crate::render::core::target::depth::DEPTH_FORMAT),
 };
 
-#[derive(bevy::prelude::Resource)]
 pub struct GBufferPipeline {
     handle: PipelineHandle,
 }
@@ -61,7 +58,7 @@ impl GBufferPipeline {
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         GBUFFER_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
+            Self::create_pipeline(ctx, layout, stages)
         })
     }
 
@@ -70,7 +67,7 @@ impl GBufferPipeline {
     /// # Safety
     /// `layout` 与 `stages` 里的 module 须为合法句柄。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
@@ -129,16 +126,16 @@ impl GBufferPipeline {
             .dynamic_state(&dynamic_info)
             .layout(layout)
             .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
+        let pipeline = create_graphics_pipeline(&ctx.device, &info)?;
         info!(
             "图形管线就绪: dynamic rendering（color {:?} / depth {:?}），\
-             顶点输入 32B 交错（pos/normal/uv @ 0/12/24），reverse-Z（clear 0 + GREATER），\
+             顶点输入 36B 交错（pos/normal/uv/color @ 0/12/24/32），reverse-Z（clear 0 + GREATER），\
              viewport 正高度直出，剔除关，push 退役（firstInstance 携带槽号），set0/set1/set2 同源绑定",
             desc.color_formats,
             desc.depth_format
         );
         Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, desc.sets),
+            handle: PipelineHandle::named(ctx, desc, layout, pipeline),
         })
     }
 

@@ -10,10 +10,12 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::{CullDiagnostics, IndirectStats};
+use crate::render::{
+    sample_cull_visible_count, Context, CullDiagnostics, IndirectStats, InstanceTable,
+};
 use crate::scene::{DrawListVerify, InstanceLedger};
 
-use crate::remote::common::params::parse_enabled;
+use crate::remote::common::params::{parse_enabled, port_err};
 
 /// 组装对照模式的计量读回（draw_stats 与 drawlist_verify_set 共用）。
 fn verify_json(verify: &DrawListVerify) -> Value {
@@ -38,12 +40,32 @@ pub(crate) fn draw_stats(
     indirect: Res<IndirectStats>,
     ledger: Res<InstanceLedger>,
     verify: Res<DrawListVerify>,
+    ctx: Option<Res<Context>>,
+    tables: Option<Res<InstanceTable>>,
 ) -> BrpResult {
     let assembly = ledger.assembly();
+    let live_slots = ledger.assembly_view().slots;
+    // 面板关闭态热路径跳过每帧回读；显式 BRP draw_stats 请求时按需读回一次 marks 环以保证口径精确。
+    let (visible_count, zero_instance_count) =
+        if cull_diag.enabled && !cull_diag.live_sampled && !live_slots.is_empty()
+            && let (Some(ctx), Some(tables)) = (ctx.as_deref(), tables.as_deref())
+        {
+            let visible = sample_cull_visible_count(
+                ctx,
+                tables,
+                cull_diag.marks_frame,
+                cull_diag.bound,
+                live_slots,
+            )
+            .map_err(port_err)?;
+            (visible, indirect.command_count.saturating_sub(visible))
+        } else {
+            (cull_diag.visible_count, indirect.zero_instance_count)
+        };
     Ok(json!({
         "draw_calls_recorded": indirect.draw_calls_recorded,
         "command_count": indirect.command_count,
-        "zero_instance_count": indirect.zero_instance_count,
+        "zero_instance_count": zero_instance_count,
         "zero_instance_note": "诊断性读数，不驱动绘制",
         "walk_rows": indirect.walk_rows,
         "pending_rows": indirect.pending_rows,
@@ -57,7 +79,7 @@ pub(crate) fn draw_stats(
         "cull": {
             "enabled": cull_diag.enabled,
             "bound": cull_diag.bound,
-            "visible_count": cull_diag.visible_count,
+            "visible_count": visible_count,
             "marks_frame": cull_diag.marks_frame,
         },
         "staleness_note": "读数 = draw_frame 上一帧快照（RemoteLast 读取，陈旧一帧）",

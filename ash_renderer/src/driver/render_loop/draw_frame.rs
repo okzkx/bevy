@@ -38,9 +38,8 @@ use crate::{
 
 use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
-    bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
-    create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
-    exposure_draw, prepare_ray_tracing, prepare_reflection, shadow_frame_draw, smaa_draws,
+    bloom_draw, color_scope_draw, create_cluster_build_draw, create_overlay_draw, exposure_draw,
+    prepare_ray_tracing, prepare_reflection, prepare_visibility, shadow_frame_draw, smaa_draws,
     transparent_draw, RayTracingFrameArgs,
 };
 use crate::driver::{
@@ -70,10 +69,6 @@ pub(crate) fn draw_frame(
         frame_trace,
         scene,
         visibility,
-        frustum_cull,
-        indirect,
-        occlusion,
-        lod,
         shadow,
         post,
         cluster,
@@ -83,7 +78,6 @@ pub(crate) fn draw_frame(
         gate,
         logs,
         scene_aabb_cache,
-        occlusion_gate,
         ray_tracing,
         gi,
         gi_local,
@@ -99,7 +93,7 @@ pub(crate) fn draw_frame(
     gate.rebuild_if_pending(gpu.swapchain.pending_rebuild(), || {
         rebuild_size_dependent(
             gpu,
-            visibility,
+            &mut visibility.gpu,
             post,
             cluster,
             ray_tracing,
@@ -365,44 +359,24 @@ pub(crate) fn draw_frame(
         live: assembly.slots,
     };
     let instances = &mut scene.instance_table;
-
-    // 视锥剔除：仅负责主视图 marks 与清零 gap_marks（阴影剔除已独立至 shadow_build）。
-    let (frustum_cull_prepared, visible_among_live) = create_frustum_cull_draw(
+    let vis_prepared = prepare_visibility(
         &pass_frame,
         visibility,
-        frustum_cull,
+        camera_pose,
+        ledger.len(),
+        pending_rows,
         instances,
-        &mut logs.cull_first_dispatch,
     )?;
-    let frustum_cull_outcome = frustum_cull_prepared.outcome;
-    let frustum_cull_draw = frustum_cull_prepared.draw;
-
-    // 遮挡剔除：读两帧前的 Hi-Z 金字塔做遮挡测试；相机跳变/金字塔未就绪等判据
-    // 任一命中则跳过 dispatch（b3 保持视锥结果、b6 host 填全可见）。跳变判定推入
-    // 本帧机位、对照两帧前——金字塔拍摄时的机位。
-    let camera_jumped = occlusion_gate.push(view.camera.map(|c| (c.pos, c.rot)));
-    let occl_prepared = create_occlusion_draw(
-        &pass_frame,
-        visibility,
-        occlusion,
-        frustum_cull.settings.enabled,
-        camera_jumped,
-        instances,
-        &mut logs.occlusion_first_dispatch,
-    )?;
-    let occlusion_outcome = occl_prepared.outcome;
-    let occl_dispatch = occl_prepared.draw;
-
-    // LOD 选档：开关决定 dispatch 或 host 档位环填最细档（选档每帧现算，无 fallback）。
-    let lod_prepared = create_lod_draw(
-        &pass_frame,
-        visibility,
-        lod,
-        instances,
-        &mut logs.lod_first_dispatch,
-    )?;
-    let lod_outcome = lod_prepared.outcome;
-    let lod_dispatch = lod_prepared.draw;
+    let frustum_cull_outcome = vis_prepared.frustum_cull.outcome;
+    let frustum_cull_draw = vis_prepared.frustum_cull.draw;
+    let occlusion_outcome = vis_prepared.occlusion.outcome;
+    let occl_dispatch = vis_prepared.occlusion.draw;
+    let lod_outcome = vis_prepared.lod.outcome;
+    let lod_dispatch = vis_prepared.lod.draw;
+    let indirect_outcome = vis_prepared.indirect.outcome;
+    let indirect_dispatch = vis_prepared.indirect.draw;
+    let visible_among_live = vis_prepared.visible_among_live;
+    let want_diag_copy = vis_prepared.want_diag_copy;
     // 缺口快照：读本槽缺口标记环（视锥剔除关闭帧 = host 全可见口径）。
     sample_gaps(
         &pass_frame,
@@ -410,19 +384,6 @@ pub(crate) fn draw_frame(
         instances,
         frustum_cull_draw.is_none(),
     )?;
-
-    // indirect 命令组装：在场行数 = GPU 命令条数；空场 = None（场景绘制整段跳过）。
-    let indirect_prepared = create_indirect_draw(
-        visibility,
-        indirect,
-        indirect_count,
-        visible_among_live,
-        ledger.len(),
-        pending_rows,
-        &mut logs.indirect_first_submit,
-    )?;
-    let indirect_outcome = indirect_prepared.outcome;
-    let indirect_dispatch = indirect_prepared.draw;
 
     // —— 求交器：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
     // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
@@ -460,11 +421,16 @@ pub(crate) fn draw_frame(
         extent,
     )?;
 
-    // 异步诊断镜像：在 ② 段 compute 完成后把 b3/b6/b8 有效前缀拷出到本槽 Readback 缓冲。
-    let diag_copy = scene
-        .instance_table
-        .prepare_diag_readback(slot, pass_frame.bound)
-        .or_fatal("准备可见性诊断回读镜像失败，渲染链无法继续")?;
+    // 按需异步诊断镜像：仅当诊断面板打开且有可见性 compute 执行时才把 b3/b6/b8 拷出；
+    // 面板关闭态零 GPU→CPU 拷出、零读回缓冲分配。
+    let diag_copy = if want_diag_copy {
+        scene
+            .instance_table
+            .prepare_diag_readback(slot, pass_frame.bound)
+            .or_fatal("准备可见性诊断回读镜像失败，渲染链无法继续")?
+    } else {
+        None
+    };
     let visibility_ring_ops = VisibilityRingOps {
         fill_marks_visible: (frustum_cull_draw.is_none() && pass_frame.bound > 0)
             .then(|| (scene.instance_table.mark_buffer(slot), pass_frame.bound)),
@@ -564,7 +530,8 @@ pub(crate) fn draw_frame(
         frustum_cull: frustum_cull_draw,
         hiz: HizFrameDraw {
             occlusion: occl_dispatch,
-            pyramid: visibility.hiz(),
+            pyramid: visibility.gpu.hiz(),
+            reduce: visibility.gpu.hiz_reduce(),
         },
         lod: lod_dispatch,
         indirect: indirect_dispatch,
@@ -621,7 +588,9 @@ pub(crate) fn draw_frame(
     if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
         rt_gpu.on_submitted(slot, has_rt_debug);
     }
-    scene.instance_table.on_diag_submitted(slot, pass_frame.bound);
+    scene
+        .instance_table
+        .on_diag_submitted(slot, if want_diag_copy { pass_frame.bound } else { 0 });
     // queueSubmit 成功后发布本次实际生产者、push 参数与 SCGI 写完标志；失败/让路保持资格为空。
     gi.gpu.on_submitted(
         slot,
@@ -701,7 +670,7 @@ pub(crate) fn draw_frame(
         frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
     }
 
-    visibility.on_submitted();
+    visibility.gpu.on_submitted(slot);
     gpu.frames.advance();
     match present_failure {
         Some(e) => Err(fatal("present 失败，渲染链无法继续", e)),

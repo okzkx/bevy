@@ -19,11 +19,6 @@ pub(in crate::driver) struct FrameLogs {
     pub(in crate::driver) lights_logged: OnceLog,
     /// 多方向光/无方向光的状态告警。
     pub(in crate::driver) warned_light_count: OnceLog,
-    /// 各 compute 段首个 dispatch 帧。
-    pub(in crate::driver) cull_first_dispatch: OnceLog,
-    pub(in crate::driver) occlusion_first_dispatch: OnceLog,
-    pub(in crate::driver) lod_first_dispatch: OnceLog,
-    pub(in crate::driver) indirect_first_submit: OnceLog,
 }
 
 impl FrameLogs {
