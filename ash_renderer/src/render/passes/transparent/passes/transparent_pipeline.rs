@@ -1,6 +1,6 @@
-//! 透明前向图形管线：alpha 混合画进 HDR 目标，深度只测不写。
+//! 透明前向图形管线：复用 `13.1` 共享 36B 4 属性顶点模板，alpha 混合画进 HDR 目标，深度只测不写。
 
-use ash::{vk, Device};
+use ash::vk;
 use bevy::log::info;
 
 use crate::common::error::Result;
@@ -39,7 +39,6 @@ pub(crate) static TRANSPARENT_FORWARD_PIPELINE: PipelineDesc = PipelineDesc {
 };
 
 /// 透明前向图形管线（配方 [`TRANSPARENT_FORWARD_PIPELINE`]）。
-#[derive(bevy::prelude::Resource)]
 pub struct TransparentPipeline {
     handle: PipelineHandle,
 }
@@ -51,17 +50,18 @@ impl TransparentPipeline {
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         TRANSPARENT_FORWARD_PIPELINE.build(ctx, layouts, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
+            Self::create_pipeline(ctx, layout, stages)
         })
     }
 
     /// # Safety
     /// `layout` 与 `stages` 里的 module 须为合法句柄。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
+        let desc = &TRANSPARENT_FORWARD_PIPELINE;
         let vertex_binding = scene_vertex_input_binding();
         let vertex_attributes = scene_vertex_input_attributes();
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -86,7 +86,6 @@ impl TransparentPipeline {
             .depth_compare_op(vk::CompareOp::GREATER)
             .min_depth_bounds(0.0)
             .max_depth_bounds(1.0);
-        // 非预乘 alpha 混合：src·α + dst·(1−α)；alpha 通道直接写 src
         let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
@@ -102,12 +101,8 @@ impl TransparentPipeline {
         let dynamic_info =
             vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
         let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(TRANSPARENT_FORWARD_PIPELINE.color_formats)
-            .depth_attachment_format(
-                TRANSPARENT_FORWARD_PIPELINE
-                    .depth_format
-                    .unwrap_or(vk::Format::UNDEFINED),
-            );
+            .color_attachment_formats(desc.color_formats)
+            .depth_attachment_format(desc.depth_format.unwrap_or(vk::Format::UNDEFINED));
         let info = vk::GraphicsPipelineCreateInfo::default()
             .stages(stages)
             .vertex_input_state(&vertex_input)
@@ -120,23 +115,17 @@ impl TransparentPipeline {
             .dynamic_state(&dynamic_info)
             .layout(layout)
             .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
+        let pipeline = create_graphics_pipeline(&ctx.device, &info)?;
         info!(
-            "透明前向管线就绪: HDR {:?}（SRC_ALPHA 混合）+ 深度 {:?}（重绑只测不写），常驻三集 + 光源分簇集",
-            TRANSPARENT_FORWARD_PIPELINE.color_formats,
-            TRANSPARENT_FORWARD_PIPELINE.depth_format
+            "透明前向管线就绪: HDR {:?}（SRC_ALPHA 混合）+ 深度 {:?}（重绑只测不写），常驻三集 + 光源分簇/IBL/阴影集",
+            desc.color_formats,
+            desc.depth_format
         );
         Ok(Self {
-            handle: PipelineHandle::new(
-                device,
-                layout,
-                pipeline,
-                TRANSPARENT_FORWARD_PIPELINE.sets,
-            ),
+            handle: PipelineHandle::named(ctx, desc, layout, pipeline),
         })
     }
 
-    /// 录制投影（帧输入束携带）。
     #[must_use]
     pub(crate) fn rec(&self) -> PipelineRef {
         self.handle.rec()

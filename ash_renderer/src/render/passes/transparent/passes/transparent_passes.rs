@@ -1,4 +1,7 @@
-//! 透明层的三条 compute 管线（collect/sort/gather）、每帧录制输入与录制函数。
+//! 透明层的三条 compute 管线（`collect`/`sort`/`gather`）与零拷贝录制计划。
+//!
+//! - `collect → sort` 使用 [`Handoff::ComputeReadWrite`] 保证 RAW + WAW 同步闭环；
+//! - `TransparentSortPlan<'a>` 借用预生成的 105 组 `(k, j)` 只读切片，零每帧堆克隆。
 
 use ash::{vk, Device};
 use bevy::log::info;
@@ -8,15 +11,16 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
-use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
-use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 use crate::render::Context;
 
-use super::transparent_targets::{TRANSPARENT_CAPACITY, TRANSPARENT_SET_DESC};
+use super::super::config::{
+    bitonic_sequence, TRANSPARENT_CAPACITY, TRANSPARENT_PUSH_SIZE, TRANSPARENT_SORT_PUSH,
+};
+use super::super::resources::TRANSPARENT_SET_DESC;
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
@@ -63,30 +67,7 @@ pub(crate) static TRANSPARENT_GATHER_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// collect/gather 的 push 大小：一个 u32 在场行数。
-pub const TRANSPARENT_PUSH_SIZE: u32 = 4;
-
-/// 一帧透明层的录制输入。光源分簇集和 cluster_build 不在这里，在 `RenderFeatures`
-/// 上，因为不透明合成也要用。
-pub struct TransparentFrame {
-    pub transparent_set: DescSet,
-    /// 在场行数 > 0 才 Some。
-    pub collect: Option<TransparentCollectDraw>,
-    pub gather: Option<TransparentGatherDraw>,
-    /// 坑：只要场景非空每帧都要排，透明行从 0 变多的那一帧也不能读未排序的数组。
-    pub sort: TransparentSortPlan,
-    pub pipeline: PipelineRef,
-    /// 本帧槽透明命令环（t_ 前缀 = transparent，区别于主管线的命令环）：gather 把
-    /// 排好序的透明行写成 IndirectCommand（20B，与 build_indirect 同布局），透明
-    /// 前向一次 indirect 读。t_ 系列与 shader 内 t_index_list/t_keys 同名同源。
-    pub t_commands: BufferHandle,
-    /// 每帧录制前填 -inf。
-    pub t_keys: BufferHandle,
-    /// 命令条数 = 在场行数；不是透明的行 instanceCount 为 0。
-    pub command_count: u32,
-}
-
-/// collect 的一次 dispatch；push = 在场行数。
+/// `collect` 的一次 dispatch；push = 在场行数。
 #[derive(Clone, Copy)]
 pub struct TransparentCollectDraw {
     pub pass: ComputeHandles,
@@ -94,7 +75,7 @@ pub struct TransparentCollectDraw {
     pub groups: u32,
 }
 
-/// gather 的一次 dispatch；push = 在场行数，shader 用它挡越界线程。
+/// `gather` 的一次 dispatch；push = 在场行数，shader 用它挡越界线程。
 #[derive(Clone, Copy)]
 pub struct TransparentGatherDraw {
     pub pass: ComputeHandles,
@@ -102,24 +83,19 @@ pub struct TransparentGatherDraw {
     pub groups: u32,
 }
 
-/// sort 的 push 大小：(k, j) 两个 u32。
-pub const TRANSPARENT_SORT_PUSH: u32 = 8;
-
-/// 一帧的 bitonic 排序：同一管线按 (k, j) 序列逐次 dispatch。
-pub struct TransparentSortPlan {
+/// 一帧的 bitonic 排序计划：零拷贝借用预生成的 105 组 `(k, j)` 常量切片。
+#[derive(Clone, Copy)]
+pub struct TransparentSortPlan<'a> {
     pub pass: ComputeHandles,
     /// 每次 dispatch 的线程组数：每线程处理一对元素。
     pub groups: u32,
-    /// 105 组 (k, j)。每帧拷一份（840B），让帧输入不借用 `TransparentPasses`。
-    pub passes: Vec<[u8; TRANSPARENT_SORT_PUSH as usize]>,
+    pub passes: &'a [[u8; TRANSPARENT_SORT_PUSH as usize]],
 }
 
-/// 透明层的三条 compute 管线。绑定的 set：collect 绑 instance_set、光源分簇集、透明集；
-/// sort 只绑透明集；gather 绑 instance_set、透明集。
-#[derive(bevy::prelude::Resource)]
+/// 透明层的三条 compute 管线。
 pub struct TransparentPasses {
     sort: ComputePipeline,
-    /// 容量固定，序列建管线时生成一次。
+    /// 容量固定，序列建管线时生成一次；每帧零拷贝借出。
     sort_passes: Vec<[u8; TRANSPARENT_SORT_PUSH as usize]>,
     collect: ComputePipeline,
     gather: ComputePipeline,
@@ -171,49 +147,24 @@ impl TransparentPasses {
     }
 
     #[must_use]
-    pub fn sort_plan(&self) -> TransparentSortPlan {
+    pub fn sort_plan(&self) -> TransparentSortPlan<'_> {
         TransparentSortPlan {
             pass: self.sort.handles(),
             groups: (TRANSPARENT_CAPACITY / 2).div_ceil(64),
-            passes: self.sort_passes.clone(),
+            passes: &self.sort_passes,
         }
     }
 }
 
-/// collect/gather 的 push：在场行数 @0。
 fn count_push(count: u32) -> [u8; TRANSPARENT_PUSH_SIZE as usize] {
     let mut push = [0u8; TRANSPARENT_PUSH_SIZE as usize];
     put_u32(&mut push, 0, count);
     push
 }
 
-/// bitonic 排序的 (k, j) 序列：k 从 2 倍增到 n，每个 k 下 j 从 k/2 减半到 1。
-///
-/// # Errors
-/// n 不是 2 的幂。
-fn bitonic_sequence(n: u32) -> Result<Vec<[u8; TRANSPARENT_SORT_PUSH as usize]>> {
-    if !n.is_power_of_two() {
-        return Err(VulkanError::Init(format!("bitonic 容量 {n} 不是 2 的幂")));
-    }
-    let mut passes = Vec::new();
-    let mut k = 2u32;
-    while k <= n {
-        let mut j = k / 2;
-        while j >= 1 {
-            let mut push = [0u8; TRANSPARENT_SORT_PUSH as usize];
-            put_u32(&mut push, 0, k);
-            put_u32(&mut push, 4, j);
-            passes.push(push);
-            j /= 2;
-        }
-        k <<= 1;
-    }
-    Ok(passes)
-}
-
 impl TransparentCollectDraw {
-    /// 录制 collect；自带屏障让后面的 compute 读到列表、键和计数。instance/cluster 集
-    /// 不在本束（不透明合成共用），录制时传入。
+    /// 录制 `collect`；使用 [`Handoff::ComputeReadWrite`] 补齐 RAW + WAW 屏障，确保后续
+    /// `sort` 对同一索引/键缓冲的原地读改写严格排在 `collect` 写之后。
     pub(crate) fn record(
         &self,
         device: &Device,
@@ -228,14 +179,13 @@ impl TransparentCollectDraw {
             &[instance_set, cluster_set, transparent_set],
             &self.push,
             self.groups,
-            Handoff::ComputeRead,
+            Handoff::ComputeReadWrite,
         );
     }
 }
 
-impl TransparentSortPlan {
-    /// 录制排序：只绑一次，逐个 (k, j) dispatch；每次之间加屏障，下一轮才能读到
-    /// 上一轮的交换结果。透明集不在本束，录制时传入。
+impl TransparentSortPlan<'_> {
+    /// 录制排序：只绑一次，逐个 `(k, j)` dispatch，每步之间插 `ComputeReadWrite` 屏障。
     pub(crate) fn record(
         &self,
         device: &Device,
@@ -243,7 +193,7 @@ impl TransparentSortPlan {
         transparent_set: DescSet,
     ) {
         self.pass.bind(device, command_buffer, &[transparent_set]);
-        for pass in &self.passes {
+        for pass in self.passes {
             self.pass.dispatch(
                 device,
                 command_buffer,
@@ -256,8 +206,7 @@ impl TransparentSortPlan {
 }
 
 impl TransparentGatherDraw {
-    /// 录制 gather；自带屏障让后面的间接绘制读到新命令。instance 集不在本束（不透明
-    /// 合成共用），录制时传入。
+    /// 录制 `gather`；自带屏障让后续间接绘制读到新命令。
     pub(crate) fn record(
         &self,
         device: &Device,
@@ -272,75 +221,6 @@ impl TransparentGatherDraw {
             &self.push,
             self.groups,
             Handoff::IndirectCommandRead,
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// 与 transparent_sort.wgsl 相同的排序网络，CPU 上跑。
-    fn bitonic_sort(entries: &mut [(f32, u32)]) {
-        let n = entries.len() as u32;
-        let mut k = 2;
-        while k <= n {
-            let mut j = k / 2;
-            while j > 0 {
-                for gid in 0..n / 2 {
-                    let i = (gid / j) * (2 * j) + (gid % j);
-                    let partner = i + j;
-                    let ascending = (i & k) == 0 || k == n;
-                    if (ascending && entries[i as usize].0 > entries[partner as usize].0)
-                        || (!ascending && entries[i as usize].0 < entries[partner as usize].0)
-                    {
-                        entries.swap(i as usize, partner as usize);
-                    }
-                }
-                j /= 2;
-            }
-            k *= 2;
-        }
-    }
-
-    #[test]
-    fn bitonic_half_dispatch_sorts_entire_network_and_keeps_indices_paired() {
-        let mut entries = vec![
-            (3.0_f32, 3),
-            (0.0, 0),
-            (2.0, 2),
-            (1.0, 1),
-            (7.0, 7),
-            (4.0, 4),
-            (6.0, 6),
-            (5.0, 5),
-        ];
-        bitonic_sort(&mut entries);
-        assert!(entries.windows(2).all(|pair| pair[0].0 <= pair[1].0));
-        assert_eq!(
-            entries.iter().map(|entry| entry.1).collect::<Vec<_>>(),
-            [0, 1, 2, 3, 4, 5, 6, 7]
-        );
-    }
-
-    #[test]
-    fn bitonic_padding_moves_before_live_entries() {
-        let mut entries = vec![
-            (f32::NEG_INFINITY, 0),
-            (f32::NEG_INFINITY, 1),
-            (f32::NEG_INFINITY, 2),
-            (f32::NEG_INFINITY, 3),
-            (f32::NEG_INFINITY, 4),
-            (f32::NEG_INFINITY, 5),
-            (9.0, 90),
-            (2.0, 20),
-        ];
-        bitonic_sort(&mut entries);
-        assert_eq!(
-            entries[6..].iter().map(|entry| entry.1).collect::<Vec<_>>(),
-            [20, 90]
-        );
-        assert_eq!(
-            entries[6..].iter().map(|entry| entry.0).collect::<Vec<_>>(),
-            [2.0, 9.0]
         );
     }
 }

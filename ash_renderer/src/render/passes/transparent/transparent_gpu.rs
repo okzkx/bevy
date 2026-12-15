@@ -1,22 +1,17 @@
 //! 透明前向层运行时自治包：收拢 `TransparentPipeline` + `TransparentPasses` +
-//! `TransparentTargets`，统一两阶段初始化、帧槽计数清零、帧备料（含自报追踪）与排序回读。
+//! `TransparentTargets`，统一两阶段初始化、零拷贝帧备料与提交后槽位状态发布。
 
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
-use crate::render::core::port_error::{
-    port_internal, port_read_buffer, port_res, port_res_mut, port_u32_at, port_words, PortError,
-};
 use crate::render::stats::frame_trace::Prepared;
 
-use super::transparent_passes::TransparentPasses;
-use super::transparent_pipeline::TransparentPipeline;
-use super::transparent_targets::{TransparentTargets, TRANSPARENT_CAPACITY};
-use super::TransparentFrame;
+use super::passes::{TransparentFrame, TransparentPasses, TransparentPipeline};
+use super::resources::TransparentTargets;
 
-/// 透明层初始化阶段 A 产物：建透明命令/键环并交出 set 布局。
+/// 透明层初始化阶段 A 产物：建透明命令/键/计数环并交出 set 布局。
 pub struct TransparentStage {
     targets: TransparentTargets,
 }
@@ -40,6 +35,7 @@ impl TransparentStage {
             pipeline,
             passes,
             targets: self.targets,
+            last_submitted: None,
         })
     }
 }
@@ -52,74 +48,43 @@ pub struct TransparentGpu {
     pipeline: TransparentPipeline,
     passes: TransparentPasses,
     targets: TransparentTargets,
+    /// 最近一次 `queue_submit` 成功的 `(帧槽, 本帧是否录制了透明链)`，供控制面安全回读。
+    last_submitted: Option<(usize, bool)>,
 }
 
 impl TransparentGpu {
-    /// 清零本帧槽透明行计数（collect pass 从 0 原子累加）。
-    pub fn clear_slot_count(&mut self, slot: usize) -> Result<()> {
-        self.targets.count(slot).write(0, &0u32.to_le_bytes())
-    }
-
     /// 备料本帧透明层录制束；空场自报 `AutoSkipped("空场")`。
-    pub fn prepare(&self, slot: usize, count: u32) -> Result<Prepared<TransparentFrame>> {
+    ///
+    /// # Errors
+    /// 在场行数超过透明行容量上限。
+    pub fn prepare(&self, slot: usize, count: u32) -> Result<Prepared<TransparentFrame<'_>>> {
         if count == 0 {
             return Ok(Prepared::skipped("空场"));
         }
         Ok(Prepared::recorded(TransparentFrame {
             transparent_set: self.targets.frame_set(slot),
-            collect: Some(self.passes.collect(count)?),
-            gather: Some(self.passes.gather(count)),
+            collect: self.passes.collect(count)?,
             sort: self.passes.sort_plan(),
+            gather: self.passes.gather(count),
             pipeline: self.pipeline.rec(),
             t_commands: self.targets.command_buffer(slot),
             t_keys: self.targets.key_buffer(slot),
+            t_count: self.targets.count_buffer(slot),
             command_count: count,
         }))
+    }
+
+    /// `queue_submit` 成功后发布本帧透明段执行结果。
+    pub fn on_submitted(&mut self, slot: usize, executed: bool) {
+        self.last_submitted = Some((slot, executed));
+    }
+
+    #[must_use]
+    pub fn last_submitted(&self) -> Option<(usize, bool)> {
+        self.last_submitted
     }
 
     pub(crate) fn targets(&self) -> &TransparentTargets {
         &self.targets
     }
-
-    pub(crate) fn targets_mut(&mut self) -> &mut TransparentTargets {
-        &mut self.targets
-    }
-}
-
-/// 透明排序回读快照（纯数据，供协议层与 `InstanceLedger` 对账）。
-pub struct TransparentSortSnapshot {
-    pub capacity: usize,
-    pub gpu_indices: Vec<u32>,
-    pub gpu_keys: Vec<f32>,
-}
-
-/// 读取槽 0 透明行计数（供 `cluster_census` 使用）。
-pub fn read_transparent_row_count(world: &mut bevy::prelude::World) -> Result<u32, PortError> {
-    let mut gpu = port_res_mut::<TransparentGpu>(world)?;
-    let bytes = port_read_buffer(gpu.targets_mut().count(0), 4, "透明行计数读失败")?;
-    port_u32_at(&bytes, 0)
-}
-
-/// 回读槽 0 GPU 排序后的透明实例索引与深度键（供 `transparent_sort_check` 使用）。
-pub fn read_transparent_sort_snapshot(
-    world: &bevy::prelude::World,
-) -> Result<TransparentSortSnapshot, PortError> {
-    let capacity = TRANSPARENT_CAPACITY as usize;
-    let mut indices_bytes = vec![0u8; capacity * 4];
-    let mut keys_bytes = vec![0u8; capacity * 4];
-    let gpu = port_res::<TransparentGpu>(world)?;
-    let ctx = port_res::<Context>(world)?;
-    gpu.targets()
-        .readback_sort(ctx, 0, &mut indices_bytes, &mut keys_bytes)
-        .map_err(port_internal("透明排序回读失败"))?;
-    let gpu_indices = port_words(&indices_bytes);
-    let gpu_keys = port_words(&keys_bytes)
-        .into_iter()
-        .map(f32::from_bits)
-        .collect();
-    Ok(TransparentSortSnapshot {
-        capacity,
-        gpu_indices,
-        gpu_keys,
-    })
 }

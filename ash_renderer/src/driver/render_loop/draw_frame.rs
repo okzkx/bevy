@@ -196,7 +196,6 @@ pub(crate) fn draw_frame(
     post.write_slot_ubos(slot)?;
     cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
-    transparent.clear_slot_count(slot)?;
 
     let gbuffer_sampled_set = post.gbuffer.sampled_set(slot);
     let ldr_target = (
@@ -585,8 +584,10 @@ pub(crate) fn draw_frame(
     let has_ssao = feature.ssao.is_some();
     let has_reflection = feature.reflection.is_some();
     let has_cluster_build = feature.cluster.build.is_some();
+    let has_transparent = feature.transparent.is_some();
     drop(feature);
     cluster.gpu.on_submitted(slot, has_cluster_build);
+    transparent.gpu.on_submitted(slot, has_transparent);
     if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
         rt_gpu.on_submitted(slot, has_rt_debug);
     }

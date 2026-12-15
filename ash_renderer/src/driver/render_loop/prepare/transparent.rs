@@ -1,4 +1,4 @@
-//! 透明层的帧侧单元：取用束（`TransparentInput`）、计数清零与录制束备料。
+//! 透明层的帧侧薄壳：取用束（`TransparentInput`）与零拷贝录制束备料。
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
@@ -13,21 +13,12 @@ pub(in crate::driver) struct TransparentInput<'w> {
     pub(in crate::driver) gpu: ResMut<'w, TransparentGpu>,
 }
 
-impl TransparentInput<'_> {
-    /// 本帧槽透明行数清零，collect 在 GPU 上从 0 原子累加。
-    pub(in crate::driver) fn clear_slot_count(&mut self, slot: usize) -> Result<(), BevyError> {
-        self.gpu
-            .clear_slot_count(slot)
-            .or_fatal("透明行计数清零失败，渲染链无法继续")
-    }
-}
-
 /// 备料本帧透明层录制束与自报追踪；在场行数超过透明行容量时报错退出。
-pub(in crate::driver) fn transparent_draw(
-    transparent: &TransparentInput,
+pub(in crate::driver) fn transparent_draw<'a>(
+    transparent: &'a TransparentInput<'_>,
     slot: usize,
     count: u32,
-) -> Result<Prepared<TransparentFrame>, BevyError> {
+) -> Result<Prepared<TransparentFrame<'a>>, BevyError> {
     transparent
         .gpu
         .prepare(slot, count)

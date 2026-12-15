@@ -4,7 +4,7 @@
 //
 // 接口：set0 = set2（对象表 b0 / 模型环 b1 / 材质环 b2 / 在场环 b4），
 // set1 = 光源分簇集（只读 b0 ClusterParams 的 view_proj），set2 = 透明命令链集
-//（b0 索引列表 / b1 键 / b3 计数——原子累加，宿主每帧清零）。push（var<immediate>，4B）：
+//（b0 索引列表 / b1 键 / b3 DEVICE_LOCAL 计数——帧首 GPU 侧 cmd_fill_buffer(0) 清零）。push（var<immediate>，4B）：
 // count = 在场行数（dispatch 上界，CPU 已知）。
 //
 // 并发语义：atomicAdd 抢透明行下标（列表顺序 = 完成序，非在场序——排序与
