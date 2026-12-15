@@ -1,12 +1,12 @@
 // cluster 光源列表构建（compute 单入口）：视锥按 32px tile × 32 深度片分 3D
 // cluster，逐 cluster 以世界空间 AABB 与点光球求交，写光源索引表（b2）+ 逐
-// cluster 计数（b3，CPU 可见，BRP cluster_census 逐 tile 对照时直读）。
+// cluster 计数（b3，DEVICE_LOCAL，BRP cluster_census 按需回读）。
 //
-// 接口（光源分簇集，布局见 src/render/passes/lighting/cluster.rs）：
+// 接口（光源分簇集，布局见 src/render/passes/lighting/resources/cluster_table.rs）：
 // - b0 ClusterParams（160B，每帧槽直写）。
 // - b1 LightRecord 数组（光源常驻表本帧槽；槽号就是 cluster 列表里存的索引）。
 // - b2 cluster 光源索引表（DEVICE_LOCAL，count + 16 索引/cluster）。
-// - b3 逐 cluster 计数（HOST_VISIBLE，本 compute 全量重写，无需清零）。
+// - b3 逐 cluster 计数（DEVICE_LOCAL，本 compute 全量重写，无需清零）。
 //
 // AABB 构造：深度片界（视深指数分片）换成 NDC z（与 CPU 参照 slice_ndc_z 同式），
 // 4 个 tile 角 × 2 个片深共 8 角点经 inv_view_proj 反投影成世界 AABB。像素→NDC 的

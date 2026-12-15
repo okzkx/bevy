@@ -4,9 +4,9 @@
 use bevy::prelude::*;
 use serde_json::{json, Value};
 
+use crate::render::core::device::context::Context;
 use crate::render::core::port_error::{
-    port_internal as internal_err, port_read_buffer as read_buffer, port_res as res,
-    port_res_mut as res_mut, port_words as words, PortError,
+    port_internal as internal_err, port_res as res, port_res_mut as res_mut, PortError,
 };
 use crate::render::passes::lighting::cluster::{cluster_reference, ClusterGrid};
 use crate::render::passes::lighting::lighting_gpu::LightingGpu;
@@ -235,14 +235,17 @@ pub fn read_cluster_census(
     };
     let inv_view_proj = view_proj.inverse();
     let (grid, gpu_counts): (ClusterGrid, Vec<u32>) = {
-        let mut lighting = res_mut::<LightingGpu>(world)?;
-        let clusters = lighting.clusters_mut();
+        let ctx = res::<Context>(world)?;
+        let lighting = res::<LightingGpu>(world)?;
+        let slot = lighting
+            .last_submitted_slot()
+            .ok_or_else(|| PortError::Internal("尚未完成任一帧 cluster_build 提交".into()))?;
+        let clusters = lighting.clusters();
         let grid = clusters.grid();
-        let len = grid.cluster_count() as usize * 4;
-        (
-            grid,
-            words(&read_buffer(clusters.counts(0), len, "cluster 计数读失败")?),
-        )
+        let counts = clusters
+            .readback_counts(ctx, slot)
+            .map_err(internal_err("cluster 计数读失败"))?;
+        (grid, counts)
     };
     let ref_lists = cluster_reference(view_proj, inv_view_proj, extent, grid, &lights);
     let mut mismatch = Vec::new();

@@ -584,7 +584,9 @@ pub(crate) fn draw_frame(
     gpu.frames.record_frame(&target, &mut feature, &res)?;
     let has_ssao = feature.ssao.is_some();
     let has_reflection = feature.reflection.is_some();
+    let has_cluster_build = feature.cluster.build.is_some();
     drop(feature);
+    cluster.gpu.on_submitted(slot, has_cluster_build);
     if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
         rt_gpu.on_submitted(slot, has_rt_debug);
     }

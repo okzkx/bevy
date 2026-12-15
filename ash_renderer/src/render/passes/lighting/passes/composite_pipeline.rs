@@ -1,4 +1,5 @@
-//! 延迟光照合成：读 G-buffer、光源分簇和阴影，把不透明物体的光照算进 HDR 目标。
+//! 延迟光照合成：读 G-buffer、光源分簇、阴影、IBL、SCGI、SSAO 与独立屏幕阴影遮罩，
+//! 把不透明物体的光照累积输出到 HDR 目标。
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
@@ -9,11 +10,12 @@ use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::resources::SCGI_SAMPLE_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
-use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::passes::shadow::resources::{SHADOW_MASK_SET_DESC, SHADOW_SET_DESC};
 use crate::render::passes::ssao::ssao_targets::SSAO_SAMPLE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;
+
+use super::super::resources::LIGHT_CLUSTER_SET_DESC;
 
 /// set 依次为帧 UBO、G-buffer 采样集、光源分簇集、阴影集、IBL 集、SCGI 辐照度、
 /// SSAO 全分辨率 AO、独立屏幕阴影遮罩。
@@ -27,11 +29,8 @@ pub(crate) static GBUFFER_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
         &LIGHT_CLUSTER_SET_DESC,
         &SHADOW_SET_DESC,
         &IBL_SET_DESC,
-        // 第 6 集 = SCGI 全分辨率辐照度（按像素 `textureLoad`，不走采样器）
         &SCGI_SAMPLE_SET_DESC,
-        // 第 7 集 = SSAO 全分辨率 AO（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
         &SSAO_SAMPLE_SET_DESC,
-        // 第 8 集 = 独立全屏阴影遮罩（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
         &SHADOW_MASK_SET_DESC,
     ],
     push: None,
@@ -39,9 +38,7 @@ pub(crate) static GBUFFER_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 合成管线（配方 [`GBUFFER_COMPOSITE_PIPELINE`]）；用到的布局归各自资源，本管线要
-/// 先于它们销毁。
-#[derive(bevy::prelude::Resource)]
+/// 合成管线（配方 [`GBUFFER_COMPOSITE_PIPELINE`]）；用到的布局归各自资源，本管线先于它们销毁。
 pub struct CompositePipeline {
     inner: FullscreenPipeline,
 }
