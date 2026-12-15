@@ -286,7 +286,7 @@ fn stats_region(rect: Option<[u32; 4]>, extent: ash::vk::Extent2D) -> (u32, u32,
 /// 抽行扫描反射图：数命中纹素（`w > HIT_W`）、样本总数与 `w` 均值。
 ///
 /// `bytes` 是 `height × row_stride` 个 `REFLECTION_TEXEL_BYTES` 字节的行主序数据；f16 的
-/// 解码走 [`half_to_f32`](crate::render::passes::ibl::half_to_f32)，与 IBL 回读同一套。
+/// 解码走 [`half_to_f32`](crate::common::bytes::half_to_f32)，与 IBL 回读同一套。
 fn reflection_histogram(bytes: &[u8]) -> (u32, u32, Option<f64>) {
     let mut hits = 0u32;
     let mut count = 0u32;
@@ -301,7 +301,7 @@ fn reflection_histogram(bytes: &[u8]) -> (u32, u32, Option<f64>) {
             continue;
         }
         let alpha = u16::from_le_bytes([texel[6], texel[7]]);
-        let w = crate::render::passes::ibl::half_to_f32(alpha);
+        let w = crate::common::bytes::half_to_f32(alpha);
         if w > HIT_W {
             hits += 1;
         }

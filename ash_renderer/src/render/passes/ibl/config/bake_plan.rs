@@ -1,4 +1,4 @@
-//! 环境光照烘焙计划、脏哈希与捕获节流账本。
+//! 环境光照烘焙计划、穷尽字段脏哈希与捕获节流账本。
 
 use std::time::Instant;
 
@@ -105,10 +105,30 @@ impl BakeState {
 }
 
 /// `sky_hash`：把影响捕获结果的输入 f32 位模式首尾相接地滚一遍 FNV-1a。
-/// 含：全部 `SkySettings` 数值字段、常量天空开关与颜色、方向光方向/颜色、
-/// 按 100 m 量化的相机海拔。不含 `sky_enabled`（可见天空的开关不改变环境项）。
+///
+/// 采用**穷尽字段解构**（禁止 `..`）：未来向 [`SkySettings`] 新增任何字段时，
+/// 编译器会强制在本函数里明确决定是否纳入哈希，杜绝静音漏算。
 pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
-    let sky = input.sky;
+    let SkySettings {
+        enabled: _, // 可见天空开关由 `input.enabled` 控制，不改变环境烘焙参数内容
+        intensity,
+        planet_radius,
+        atmosphere_height,
+        rayleigh_scattering,
+        rayleigh_scale_height,
+        mie_scattering,
+        mie_scale_height,
+        mie_anisotropy,
+        ozone_absorption,
+        ozone_center,
+        ozone_width,
+        ground_albedo,
+        sun_gain,
+        sun_radius,
+        uniform_enabled,
+        uniform_radiance,
+    } = *input.sky;
+
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |v: f32| {
         for b in v.to_bits().to_le_bytes() {
@@ -116,28 +136,28 @@ pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
-    eat(sky.intensity);
-    eat(sky.planet_radius);
-    eat(sky.atmosphere_height);
-    for c in sky.rayleigh_scattering {
+    eat(intensity);
+    eat(planet_radius);
+    eat(atmosphere_height);
+    for c in rayleigh_scattering {
         eat(c);
     }
-    eat(sky.rayleigh_scale_height);
-    eat(sky.mie_scattering);
-    eat(sky.mie_scale_height);
-    eat(sky.mie_anisotropy);
-    for c in sky.ozone_absorption {
+    eat(rayleigh_scale_height);
+    eat(mie_scattering);
+    eat(mie_scale_height);
+    eat(mie_anisotropy);
+    for c in ozone_absorption {
         eat(c);
     }
-    eat(sky.ozone_center);
-    eat(sky.ozone_width);
-    for c in sky.ground_albedo {
+    eat(ozone_center);
+    eat(ozone_width);
+    for c in ground_albedo {
         eat(c);
     }
-    eat(sky.sun_gain);
-    eat(sky.sun_radius);
-    eat(if sky.uniform_enabled { 1.0 } else { 0.0 });
-    for c in sky.uniform_radiance {
+    eat(sun_gain);
+    eat(sun_radius);
+    eat(if uniform_enabled { 1.0 } else { 0.0 });
+    for c in uniform_radiance {
         eat(c);
     }
     for c in input.dir_to_light {
@@ -149,4 +169,97 @@ pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
     // 海拔：按 100 m 量化后只吃整数部分（地面漫游的米级差永不触发重烘）
     eat((input.altitude / ALTITUDE_HASH_STEP).floor());
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_input(sky: &SkySettings) -> IblBakeInput<'_> {
+        IblBakeInput {
+            sky,
+            dir_to_light: [0.0, 1.0, 0.0, 0.0],
+            light_color: [1.0, 0.95, 0.9, 1.0],
+            altitude: 10.0,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn sky_hash_reacts_to_every_physical_field_and_quantizes_altitude() {
+        let base_sky = SkySettings::default();
+        let base = sky_hash(&sample_input(&base_sky));
+
+        // enabled 不影响烘焙内容哈希
+        let mut s = SkySettings::default();
+        s.enabled = !s.enabled;
+        assert_eq!(sky_hash(&sample_input(&s)), base);
+
+        // 同一 100 m 海拔档内不变，跨 100 m 档即变
+        let mut same_bucket = sample_input(&base_sky);
+        same_bucket.altitude = 99.5;
+        assert_eq!(sky_hash(&same_bucket), base);
+        let mut next_bucket = sample_input(&base_sky);
+        next_bucket.altitude = 100.5;
+        assert_ne!(sky_hash(&next_bucket), base);
+
+        // 逐一扰动每个物理/常量天空字段，均须改变哈希
+        let mutators: &[fn(&mut SkySettings)] = &[
+            |s| s.intensity += 0.5,
+            |s| s.planet_radius += 1000.0,
+            |s| s.atmosphere_height += 1000.0,
+            |s| s.rayleigh_scattering[0] += 1e-6,
+            |s| s.rayleigh_scale_height += 100.0,
+            |s| s.mie_scattering += 1e-6,
+            |s| s.mie_scale_height += 100.0,
+            |s| s.mie_anisotropy -= 0.1,
+            |s| s.ozone_absorption[1] += 1e-7,
+            |s| s.ozone_center += 1000.0,
+            |s| s.ozone_width += 1000.0,
+            |s| s.ground_albedo[2] += 0.05,
+            |s| s.sun_gain += 0.2,
+            |s| s.sun_radius += 0.005,
+            |s| s.uniform_enabled = true,
+            |s| s.uniform_radiance = [1.0, 2.0, 3.0],
+        ];
+        for mutate in mutators {
+            let mut changed = SkySettings::default();
+            mutate(&mut changed);
+            assert_ne!(sky_hash(&sample_input(&changed)), base);
+        }
+
+        let mut dir_changed = sample_input(&base_sky);
+        dir_changed.dir_to_light = [0.5, 0.866, 0.0, 0.0];
+        assert_ne!(sky_hash(&dir_changed), base);
+
+        let mut color_changed = sample_input(&base_sky);
+        color_changed.light_color = [1.0, 0.5, 0.2, 1.0];
+        assert_ne!(sky_hash(&color_changed), base);
+    }
+
+    #[test]
+    fn bake_state_publishes_only_on_commit() {
+        let sky = SkySettings::default();
+        let input = sample_input(&sky);
+        let mut state = BakeState::default();
+
+        let p1 = state.plan(&input);
+        assert!(p1.init && p1.capture && p1.dfg && p1.hash.is_some());
+        // 仅 plan 不得提前落账（提交失败/让路帧不留假就绪）
+        assert!(!state.initialized);
+        assert!(!state.dfg_baked);
+        assert_eq!(state.capture_count, 0);
+
+        let p2 = state.plan(&input);
+        assert_eq!(p1, p2);
+
+        state.commit(p1);
+        assert!(state.initialized);
+        assert!(state.dfg_baked);
+        assert_eq!(state.capture_count, 1);
+        assert_eq!(state.captured_hash, p1.hash);
+
+        let p3 = state.plan(&input);
+        assert!(p3.is_empty());
+    }
 }

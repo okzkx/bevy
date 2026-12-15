@@ -7,28 +7,26 @@
 //!
 //! | 模块 | 职责 |
 //! |---|---|
-//! | `config/` | `IblSettings`、`IBL_PARAM_RANGES` 与 `IblBakePlan` / `sky_hash` 烘焙规划 |
-//! | `resources/` | 描述符集布局/池（RAII）、进程级 cubemap/DFG/SH/GlobalProbe 目标与诊断回读 |
+//! | `config/` | `IblSettings`、`IBL_PARAM_RANGES` 与 `IblBakePlan` / 穷尽 `sky_hash` 烘焙规划 |
+//! | `resources/` | 描述符集布局/池（RAII）、进程级 cubemap/DFG/SH/GlobalProbe 目标与单次 6-layer 回读 |
 //! | `passes/` | 七条内部 compute 管线（非 `Option`）与 ② 段烘焙录制束 |
 //! | `ibl_gpu.rs` | 两阶段初始化（`IblStage` → `IblGpu`）、字段 Drop 序保析构与 `on_submitted` |
-//! | `ibl_port.rs` | 对外窄控制面（设置校验 / `ibl_stats` / `ibl_census` 回读） |
+//! | `port/` | 对外强类型窄控制面（原子 `ibl_set` / `ibl_stats` / `ibl_census`） |
 
 mod config;
 mod ibl_gpu;
-pub mod ibl_port;
-pub(crate) mod octahedral;
 mod passes;
+mod port;
 mod resources;
 
 pub use self::config::{
     IblBakeInput, IblParamRanges, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
 };
 pub use self::ibl_gpu::{IblGpu, IblStage};
-pub use self::ibl_port::{apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams};
 pub use self::passes::{IblBakeDraw, IblFrameDraw};
-pub use self::resources::{
-    IBL_CUBE_MIPS, IBL_PROBE_BUCKETS, IBL_PROBE_BUFFER_SIZE, IBL_PROBE_RESOLUTION,
-    IBL_SH_BUFFER_SIZE, IBL_STATS_BUFFER_SIZE, IBL_STATS_FLOATS,
+pub use self::port::{
+    apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams, IblCensusSnapshot,
+    IblSetParams, IblSettingsSnapshot,
 };
 pub(crate) use self::passes::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, PREFILTER_PIPELINE, SH_CHECK_PIPELINE,
@@ -38,4 +36,3 @@ pub(crate) use self::resources::{
     IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC, IBL_GLOBAL_PROBE_SET_DESC, IBL_PREFILTER_SET_DESC,
     IBL_SET_DESC, IBL_SH_CHECK_SET_DESC, IBL_SH_PROJECT_SET_DESC, IBL_SH_REDUCE_SET_DESC,
 };
-pub use crate::common::bytes::half_to_f32;
