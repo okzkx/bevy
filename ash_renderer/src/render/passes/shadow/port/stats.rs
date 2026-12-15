@@ -57,6 +57,12 @@ pub struct ShadowSlotStats {
 pub struct ShadowStatsSnapshot {
     pub enabled: bool,
     pub force_update: bool,
+    pub settings: ShadowSettings,
+    pub map_size: u32,
+    pub depth_format: &'static str,
+    pub depth_vram_bytes: u64,
+    pub rt_supported: bool,
+    pub rt_active: bool,
     pub bound: u32,
     pub timings_ms: ShadowGpuTimings,
     pub cache: ShadowCacheStats,
@@ -68,11 +74,11 @@ pub fn read_shadow_stats(
     world: &mut World,
     boxes: &[(u32, WorldAabb)],
 ) -> Result<ShadowStatsSnapshot, PortError> {
-    let (enabled, force_update, min_caster_texels) = {
-        let s = res::<ShadowSettings>(world)?;
-        (s.enabled, s.force_update, s.min_caster_texels)
-    };
-    let cache = res::<ShadowGpu>(world)?.cache_stats();
+    let settings = res::<ShadowSettings>(world)?.clone();
+    let (enabled, force_update, min_caster_texels) =
+        (settings.enabled, settings.force_update, settings.min_caster_texels);
+    let ui_snap = res::<ShadowGpu>(world)?.ui_snapshot();
+    let cache = ui_snap.cache;
     let timings_ms = world
         .get_resource::<PerfLedger>()
         .and_then(|p| p.latest())
@@ -171,6 +177,12 @@ pub fn read_shadow_stats(
     Ok(ShadowStatsSnapshot {
         enabled,
         force_update,
+        settings,
+        map_size: ui_snap.map_size,
+        depth_format: ui_snap.depth_format,
+        depth_vram_bytes: ui_snap.depth_vram_bytes,
+        rt_supported: ui_snap.rt_supported,
+        rt_active: ui_snap.rt_active,
         bound,
         timings_ms,
         cache,

@@ -13,5 +13,7 @@ pub use self::scheduler::{
     ShadowCacheState, ShadowCacheStats, ShadowFrameDraw, ShadowPasses, ShadowScheduleDecision,
     ShadowScheduleInput,
 };
-pub use self::screen_shadow::{ScreenShadowDraw, ScreenShadowPass};
-pub(crate) use self::screen_shadow::{SCREEN_SHADOW_PIPELINE, SHADOW_DENOISE_PIPELINE};
+pub use self::screen_shadow::{ScreenShadowDraw, ScreenShadowPass, ScreenShadowRtBindings};
+pub(crate) use self::screen_shadow::{
+    SCREEN_SHADOW_PIPELINE, SCREEN_SHADOW_RT_PIPELINE, SHADOW_DENOISE_PIPELINE,
+};

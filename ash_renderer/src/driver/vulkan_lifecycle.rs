@@ -167,7 +167,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     set_layouts.name_all(&ctx);
     // 阶段 B：各功能接入 SetLayouts 完成自治 GPU 包
     let gbuffer_gpu = gbuffer_stage.finish(&ctx, &set_layouts)?;
-    let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts)?;
+    let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
     let transparent_gpu = transparent_stage.finish(&ctx, &set_layouts)?;
     let overlay_pipeline = OverlayPipeline::new(&ctx, &set_layouts)?;
     let lighting_gpu = lighting_stage.finish(&ctx, &set_layouts)?;

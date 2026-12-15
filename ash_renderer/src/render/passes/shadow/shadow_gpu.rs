@@ -1,5 +1,5 @@
 //! 级联阴影运行时自治包：收拢 `ShadowPipeline` + `ShadowBuildPass` + `ScreenShadowPass` + `ShadowTargets`，
-//! 统一两阶段初始化与拆除顺序。
+//! 统一两阶段初始化、拆除顺序与 UI 诊断快照。
 
 use ash::vk;
 use bevy::prelude::Resource;
@@ -8,11 +8,25 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
+use super::config::SHADOW_CASCADES;
 use super::passes::{
     ScreenShadowPass, ShadowBuildPass, ShadowCacheState, ShadowCacheStats, ShadowPipeline,
     ShadowScheduleDecision, ShadowScheduleInput,
 };
 use super::resources::ShadowTargets;
+
+/// egui「阴影」页消费的只读运行时诊断快照（零 GPU 句柄，与 BRP `shadow_stats` 同源）。
+#[derive(Clone, Copy, Debug)]
+pub struct ShadowUiSnapshot {
+    pub map_size: u32,
+    pub depth_format: &'static str,
+    pub depth_vram_bytes: u64,
+    pub rt_supported: bool,
+    pub rt_active: bool,
+    pub cache: ShadowCacheStats,
+    pub splits: [f32; SHADOW_CASCADES],
+    pub texel_world: [f32; SHADOW_CASCADES],
+}
 
 /// 阴影初始化阶段 A 产物：建 5 层深度数组/UBO/命令环/屏幕遮罩并交出两份 set 布局。
 pub struct ShadowStage {
@@ -31,11 +45,16 @@ impl ShadowStage {
         [self.targets.set_layout(), self.targets.mask_set_layout()]
     }
 
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<ShadowGpu> {
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        ray_tracing_available: bool,
+    ) -> Result<ShadowGpu> {
         let depth_format = self.targets.depth_format();
         let pipeline = ShadowPipeline::new(ctx, set_layouts, depth_format)?;
         let build_pass = ShadowBuildPass::new(ctx, set_layouts)?;
-        let screen_pass = ScreenShadowPass::new(ctx, set_layouts)?;
+        let screen_pass = ScreenShadowPass::new(ctx, set_layouts, ray_tracing_available)?;
         Ok(ShadowGpu {
             pipeline,
             build_pass,
@@ -43,6 +62,9 @@ impl ShadowStage {
             targets: self.targets,
             cache: ShadowCacheState::default(),
             frame_index: 0,
+            last_splits: [0.0; SHADOW_CASCADES],
+            last_texel_world: [0.0; SHADOW_CASCADES],
+            last_rt_active: false,
         })
     }
 }
@@ -58,6 +80,9 @@ pub struct ShadowGpu {
     targets: ShadowTargets,
     cache: ShadowCacheState,
     frame_index: u32,
+    last_splits: [f32; SHADOW_CASCADES],
+    last_texel_world: [f32; SHADOW_CASCADES],
+    last_rt_active: bool,
 }
 
 impl ShadowGpu {
@@ -89,7 +114,10 @@ impl ShadowGpu {
     /// 推进阴影缓存调度状态机，返回本帧脏级联掩码与有效级联拟合。
     pub fn schedule(&mut self, input: &ShadowScheduleInput<'_>) -> ShadowScheduleDecision {
         self.frame_index = self.frame_index.wrapping_add(1);
-        self.cache.schedule(input)
+        let decision = self.cache.schedule(input);
+        self.last_splits = decision.splits;
+        self.last_texel_world = std::array::from_fn(|c| decision.effective[c].texel_world);
+        decision
     }
 
     #[must_use]
@@ -106,6 +134,37 @@ impl ShadowGpu {
     #[must_use]
     pub fn cache_stats(&self) -> ShadowCacheStats {
         self.cache.stats()
+    }
+
+    /// 当前设备是否已建成可选 RT 太阳阴影管线。
+    #[must_use]
+    pub fn rt_supported(&self) -> bool {
+        self.screen_pass.rt_eval_rec().is_some()
+    }
+
+    /// 最近一帧是否实际运行了 RT 太阳阴影后端。
+    #[must_use]
+    pub fn rt_active(&self) -> bool {
+        self.last_rt_active
+    }
+
+    pub(crate) fn set_rt_active(&mut self, active: bool) {
+        self.last_rt_active = active;
+    }
+
+    /// egui 面板与 BRP 共用的轻量化运行期快照。
+    #[must_use]
+    pub fn ui_snapshot(&self) -> ShadowUiSnapshot {
+        ShadowUiSnapshot {
+            map_size: self.targets.map_size(),
+            depth_format: self.targets.depth_format_label(),
+            depth_vram_bytes: self.targets.depth_vram_bytes(),
+            rt_supported: self.rt_supported(),
+            rt_active: self.last_rt_active,
+            cache: self.cache.stats(),
+            splits: self.last_splits,
+            texel_world: self.last_texel_world,
+        }
     }
 
     /// 帧备料期内部拆字段可变借用。

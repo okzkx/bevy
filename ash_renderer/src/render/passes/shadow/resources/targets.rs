@@ -281,6 +281,20 @@ impl ShadowTargets {
     }
 
     #[must_use]
+    pub fn depth_format_label(&self) -> &'static str {
+        match self.depth_array.format() {
+            vk::Format::D16_UNORM => "D16_UNORM",
+            vk::Format::D32_SFLOAT => "D32_SFLOAT",
+            _ => "UNKNOWN",
+        }
+    }
+
+    #[must_use]
+    pub fn depth_vram_bytes(&self) -> u64 {
+        self.depth_array.vram_bytes()
+    }
+
+    #[must_use]
     pub fn map_size(&self) -> u32 {
         self.depth_array.map_size()
     }

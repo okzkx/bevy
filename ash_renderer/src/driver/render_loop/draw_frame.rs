@@ -238,13 +238,19 @@ pub(crate) fn draw_frame(
         .gpu
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
+    let shadow_debug_active = shadow.settings.debug_mode != crate::render::ShadowDebugMode::Off;
+    let display_mode = if shadow_debug_active {
+        RenderMode::Unlit
+    } else {
+        render_mode
+    };
     // 反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
     let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
     let reflection_prepared = prepare_reflection(
         reflection,
         view.view_proj,
         camera_pose,
-        render_mode,
+        display_mode,
         slot,
         extent,
         post.gbuffer.hdr_image(slot),
@@ -473,6 +479,7 @@ pub(crate) fn draw_frame(
         gpu.frame_uniform_table.frame_set(slot),
         gbuffer_sampled_set,
         gpu.tables.descriptor_set(),
+        gi_ray_set,
         extent,
         slot,
         indirect_count,
@@ -481,10 +488,9 @@ pub(crate) fn draw_frame(
     let cluster_outcome = cluster_prepared.outcome;
     let cluster_build = cluster_prepared.draw;
     let (smaa_edge_blend, smaa_nb, smaa_outcome) = smaa_draws(post, slot);
-    // 自动曝光只在正常渲染模式下测光；调试显示模式的 HDR 是可视化直出，不参与适应，
-    // 但 tonemap 仍会读 set3，所以必须显式写回中性倍数 1（否则沿用该槽上次 Lambert
-    // 帧的倍数，把 albedo/metallic 这类 0–1 的可视化结果再乘一遍）。
-    let exposure_prepared = exposure_draw(post, render_mode, slot);
+    // 自动曝光只在正常渲染模式下测光；调试显示模式（含阴影调试视图）的 HDR 是 0–1
+    // 可视化直出，不参与适应，保持中性倍数 1 防止过曝与切回后曝光漂移。
+    let exposure_prepared = exposure_draw(post, display_mode, slot);
     let exposure_outcome = exposure_prepared.outcome;
     let exposure = exposure_prepared.draw;
     let exposure_state_set = if exposure.is_some() {
@@ -502,7 +508,7 @@ pub(crate) fn draw_frame(
     let color_scope_prepared = color_scope_draw(
         post,
         slot,
-        render_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
+        display_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
         grading_ev,
     )?;
     let color_scope_outcome = color_scope_prepared.outcome;

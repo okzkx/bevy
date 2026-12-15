@@ -8,10 +8,11 @@ use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
         cascade_matrices, pack_shadow_uniforms, Context, DescSet, InstanceTable, MeshPool,
-        ScreenShadowDraw, SegmentOutcome, ShadowBackend, ShadowBuildParams, ShadowCascadeInput,
-        ShadowCascades, ShadowFrameDraw, ShadowGpu, ShadowPasses, ShadowScheduleInput,
-        ShadowSettings, ShadowUniformsData, ShadowWriteDraw, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
-        SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
+        ScreenShadowDraw, ScreenShadowRtBindings, SegmentOutcome, ShadowBackend, ShadowBuildParams,
+        ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowGpu, ShadowPasses,
+        ShadowScheduleInput, ShadowSettings, ShadowUniformsData, ShadowWriteDraw,
+        MAX_MASK_CASCADES, SHADOW_FLAG_PCSS, SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND,
+        SHADOW_FLAG_TRANSPARENT,
     },
 };
 
@@ -164,7 +165,7 @@ impl ShadowInput<'_> {
     }
 }
 
-/// 一帧 shadow 录制束 + 自报追踪（命令组装 + 深度光栅化 + 独立 ScreenShadow 遮罩）。
+/// 一帧 shadow 录制束 + 自报追踪（命令组装 + 深度光栅化 + 独立 ScreenShadow 遮罩或可选 RT 后端）。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::driver) fn shadow_frame_draw(
     shadow: &mut ShadowInput,
@@ -174,17 +175,28 @@ pub(in crate::driver) fn shadow_frame_draw(
     frame_set: DescSet,
     gbuffer_set: DescSet,
     bindless_set: DescSet,
+    ray_set: Option<DescSet>,
     extent: vk::Extent2D,
     slot: usize,
     count: u32,
 ) -> Result<(ShadowFrameDraw, SegmentOutcome), BevyError> {
+    let want_rt = shadow.settings.enabled
+        && count > 0
+        && shadow.settings.backend == ShadowBackend::RayTraced;
+    let rt_active = want_rt && shadow.gpu.rt_supported() && ray_set.is_some();
+    shadow.gpu.set_rt_active(rt_active);
+
     let (targets, pipeline, build_pass, screen_pass) = shadow.gpu.prepare_parts_mut();
     let init_mask = targets.take_uninitialized_mask();
     let shadow_set = targets.frame_set(slot);
+    let instance_set = instances.frame_set(slot);
+
     let (passes, outcome) = if !shadow.settings.enabled {
         (None, SegmentOutcome::Disabled("ShadowSettings.enabled=false"))
     } else if count == 0 {
         (None, SegmentOutcome::AutoSkipped("空场"))
+    } else if rt_active {
+        (None, SegmentOutcome::AutoSkipped("RT 太阳阴影后端接管"))
     } else if plan.dirty_mask == 0 {
         let reason = if plan.static_skipped {
             "静态缓存跳过"
@@ -208,7 +220,7 @@ pub(in crate::driver) fn shadow_frame_draw(
                 write: ShadowWriteDraw {
                     pipeline: pipeline.rec_for(shadow.settings.backface_culling),
                     mask_pipeline: pipeline.mask_rec(),
-                    instance_set: instances.frame_set(slot),
+                    instance_set,
                     bindless_set,
                     views: targets.cascade_views(plan.c0_layer),
                     map_size: targets.map_size(),
@@ -238,8 +250,22 @@ pub(in crate::driver) fn shadow_frame_draw(
         (None, mask_targets.dummy_set())
     } else {
         let denoise = shadow.settings.denoise;
+        let rt = if rt_active {
+            screen_pass
+                .rt_eval_rec()
+                .zip(ray_set)
+                .map(|(rt_pipeline, rset)| ScreenShadowRtBindings {
+                    pipeline: rt_pipeline,
+                    instance_set,
+                    bindless_set,
+                    ray_set: rset,
+                })
+        } else {
+            None
+        };
         let draw = ScreenShadowDraw {
             eval_pipeline: screen_pass.eval_rec(),
+            rt,
             denoise_pipeline: screen_pass.denoise_rec(),
             frame_set,
             gbuffer_set,

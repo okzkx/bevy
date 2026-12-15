@@ -178,7 +178,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let msize = vec2<i32>(vec2u(textureDimensions(shadow_map_array)));
         let mpx = clamp(vec2<i32>(in.uv * vec2f(msize)), vec2<i32>(0), msize - vec2<i32>(1));
         let d = textureLoad(shadow_map_array, mpx, layer, 0);
-        return vec4f(vec3f(d), 1.0);
+        // 深度切片可视化：空白区深灰底，有效深度按 reverse-Z 映射至 0.08..0.95 便于分辨高低层次
+        let vis = select(0.02, 0.08 + 0.87 * d * d, d > 0.0);
+        return vec4f(vec3f(vis), 1.0);
     }
     let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
     let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0);
