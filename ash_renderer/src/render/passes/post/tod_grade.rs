@@ -55,14 +55,14 @@ pub const DEFAULT_KEYFRAMES: [TodKeyframe; 5] = [
         elevation_deg: 30.0,
         temperature_k: 6200.0,
         ev: 0.0,
-        contrast: 1.12,
+        contrast: 1.06,
         saturation: 1.05,
     },
     TodKeyframe {
         elevation_deg: 90.0,
         temperature_k: 7000.0,
         ev: -0.2,
-        contrast: 1.12,
+        contrast: 1.06,
         saturation: 1.0,
     },
 ];
@@ -288,6 +288,6 @@ mod tests {
         assert!((st.output.temperature_k - 6200.0).abs() < 1e-3);
         assert!(!st.output.is_neutral());
         let e = st.output.to_effective();
-        assert!((e.contrast - 1.12).abs() < 1e-4);
+        assert!((e.contrast - 1.06).abs() < 1e-4);
     }
 }
