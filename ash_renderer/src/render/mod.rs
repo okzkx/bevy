@@ -64,11 +64,13 @@ pub(crate) use resident::tables::frame_uniform_table::{
     FRAME_MODE_UNLIT, FRAME_UBO_SIZE,
 };
 pub use resident::tables::instance_table::{
-    conservative_world_aabb, material_alpha_fields, material_is_transparent, pack_lod_entry,
-    pack_material_record, pack_model, pack_object_record, InstanceTable, BLAS_ADDRESS_SIZE,
-    GAP_MARK_SIZE, INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE,
-    MARK_SIZE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX,
-    OBJECT_RECORD_SIZE, OBJECT_TABLE_CAPACITY,
+    conservative_world_aabb, decode_indirect_command, decode_lod_entry, decode_material_record,
+    decode_model, decode_object_record, material_alpha_fields, material_is_transparent,
+    pack_lod_entry, pack_material_record, pack_model, pack_object_record, IndirectCommandData,
+    InstanceTable, LodEntryData, MaterialRecordData, ObjectRecordData, VisibilityRingOps,
+    BLAS_ADDRESS_SIZE, GAP_MARK_SIZE, INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE,
+    LOD_TABLE_STRIDE, MARK_SIZE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE,
+    NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE, OBJECT_TABLE_CAPACITY,
 };
 pub use resident::tables::light_record::LightRecord;
 

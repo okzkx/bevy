@@ -17,6 +17,7 @@ use crate::render::passes::visibility::cull::CullDraw;
 use crate::render::passes::visibility::hiz_frame::HizFrameDraw;
 use crate::render::passes::visibility::indirect::IndirectDraw;
 use crate::render::passes::visibility::lod::LodDraw;
+use crate::render::resident::tables::instance_table::VisibilityRingOps;
 use crate::render::stats::perf_ledger::GpuTimer;
 
 /// 一帧渲染功能的录制输入集合（draw_frame 组装，`record_frame` 消费）：一个字段一个功能束；
@@ -28,6 +29,8 @@ pub struct RenderFeatures<'a> {
     /// timestamp。
     pub timer: Option<&'a GpuTimer>,
     // —— ② compute 前置（录制顺序即依赖序）——
+    /// `DeviceStorage` 可见性环（b3/b6/b8）的 GPU 侧默认填充、脏槽清零与异步诊断拷贝。
+    pub visibility_ring_ops: VisibilityRingOps,
     /// 视锥剔除与阴影视锥标记（两者都关闭或空场为 None）。
     pub frustum_cull: Option<CullDraw>,
     /// Hi-Z：② 遮挡测试（门控 Option）+ ⑥ 金字塔归约（每帧都录）。

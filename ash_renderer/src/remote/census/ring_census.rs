@@ -16,7 +16,7 @@ use ash_macros::system;
 use crate::render::{
     material_alpha_fields, pack_material_record, pack_model, pack_object_record, readback_buffer,
     BindlessTextureTable, Context, ImageCache, InstanceTable, MeshPool, INDIRECT_COMMAND_SIZE,
-    MARK_SIZE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
+    MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
 };
 use crate::scene::InstanceLedger;
 
@@ -220,18 +220,14 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
     };
     for frame in 0..FRAMES {
         {
-            let mut tables = res_mut::<InstanceTable>(world)?;
-            let mark_len = used_slots as usize * MARK_SIZE as usize;
-            combined_marks[frame] = words(&read_buffer(
-                tables.mark_ring(frame),
-                mark_len,
-                "标记环读失败",
-            )?);
-            occ_only_marks[frame] = words(&read_buffer(
-                tables.occ_mark_ring(frame),
-                mark_len,
-                "遮挡标记环读失败",
-            )?);
+            let ctx = res::<Context>(world)?;
+            let tables = res::<InstanceTable>(world)?;
+            combined_marks[frame] = tables
+                .readback_marks(ctx, frame, used_slots as usize)
+                .map_err(internal_err("标记环回读失败"))?;
+            occ_only_marks[frame] = tables
+                .readback_occ_marks(ctx, frame, used_slots as usize)
+                .map_err(internal_err("遮挡标记环回读失败"))?;
         }
         let count = presence_lists[frame].len();
         let mut bytes = vec![0u8; count * INDIRECT_COMMAND_SIZE as usize];

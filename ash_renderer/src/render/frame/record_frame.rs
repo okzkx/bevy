@@ -177,14 +177,23 @@ impl FramePool {
 
         if let Some(frustum_cull) = &feature.frustum_cull {
             frustum_cull.record(device, cb, res.instance_set);
+        } else {
+            feature.visibility_ring_ops.record_fill_marks(device, cb);
         }
 
         // 读视锥标记与两帧前的 Hi-Z 金字塔
-        feature.hiz.record_occlusion(device, cb, res.instance_set);
+        if feature.hiz.occlusion.is_some() {
+            feature.hiz.record_occlusion(device, cb, res.instance_set);
+        } else {
+            feature.visibility_ring_ops.record_fill_occ(device, cb);
+        }
 
+        feature.visibility_ring_ops.record_lod_prep(device, cb);
         if let Some(lod) = &feature.lod {
             lod.record(device, cb, res.instance_set);
         }
+
+        feature.visibility_ring_ops.record_diag_copy(device, cb);
 
         if let Some(indirect) = &feature.indirect {
             indirect.record(device, cb, res.instance_set);

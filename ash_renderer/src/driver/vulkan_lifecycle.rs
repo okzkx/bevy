@@ -105,12 +105,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         TABLE_CAPACITY,
         ctx.max_sampler_anisotropy(),
     )?;
-    let instance_table = InstanceTable::new(
-        &ctx.device,
-        ctx.memory_contract(),
-        &ctx.sharing_families(),
-        ray_tracing_enabled,
-    )?;
+    let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
     // 表面缓存：阶段 A 建布局、默认规格常驻表与初始尺寸的 SCGI 1/4 目标
     let gi_stage = GiStage::new(&ctx, swapchain.extent)?;
     // 光线求交资源族：不支持时 None（整段跳过）

@@ -31,7 +31,7 @@ use crate::{
     render::{
         ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeDraw,
         IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures, RenderMode, SceneResources,
-        SegmentId, TraceState, UiDraw, UploadWait,
+        SegmentId, TraceState, UiDraw, UploadWait, VisibilityRingOps,
     },
     scene::InstanceLedger,
 };
@@ -345,7 +345,7 @@ pub(crate) fn draw_frame(
         slot,
     )?;
     drawlist::write_presence_ring(&mut scene.instance_table, assembly.slots, slot)?;
-    drawlist::write_lod_table_ring(
+    let clear_lod_slots = drawlist::write_lod_table_ring(
         &mut scene.instance_table,
         ledger,
         sources.pool,
@@ -460,6 +460,23 @@ pub(crate) fn draw_frame(
         extent,
     )?;
 
+    // 异步诊断镜像：在 ② 段 compute 完成后把 b3/b6/b8 有效前缀拷出到本槽 Readback 缓冲。
+    let diag_copy = scene
+        .instance_table
+        .prepare_diag_readback(slot, pass_frame.bound)
+        .or_fatal("准备可见性诊断回读镜像失败，渲染链无法继续")?;
+    let visibility_ring_ops = VisibilityRingOps {
+        fill_marks_visible: (frustum_cull_draw.is_none() && pass_frame.bound > 0)
+            .then(|| (scene.instance_table.mark_buffer(slot), pass_frame.bound)),
+        fill_occ_visible: (occl_dispatch.is_none() && pass_frame.bound > 0)
+            .then(|| (scene.instance_table.occ_mark_buffer(slot), pass_frame.bound)),
+        clear_lod_slots,
+        lod_level_buffer: Some(scene.instance_table.lod_level_buffer(slot)),
+        fill_lod_zero: (lod_dispatch.is_none() && pass_frame.bound > 0)
+            .then(|| (scene.instance_table.lod_level_buffer(slot), pass_frame.bound)),
+        diag_copy,
+    };
+
     // —— 录制 + 提交。上传票据在 GPU 侧等待（ALL_COMMANDS），CPU 不阻塞。
     // 坑：image_available 已被置位、image 已到手，从这里起任何失败都只能致命退出，
     // 不能 warn 后继续（理由见模块文档）。
@@ -540,6 +557,7 @@ pub(crate) fn draw_frame(
         // —— ① 帧首
         timer: timing.timer.enabled.then_some(&*timing.timer),
         // —— ② compute 前置
+        visibility_ring_ops,
         frustum_cull: frustum_cull_draw,
         hiz: HizFrameDraw {
             occlusion: occl_dispatch,
@@ -594,6 +612,7 @@ pub(crate) fn draw_frame(
         upload_wait: UploadWait::snapshot(&gpu.uploader),
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
+    scene.instance_table.on_diag_submitted(slot, pass_frame.bound);
     // queueSubmit 成功后发布本次实际生产者、push 参数与 SCGI 写完标志；失败/让路保持资格为空。
     gi.gpu.on_submitted(
         slot,
