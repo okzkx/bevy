@@ -6,6 +6,7 @@ pub mod hiz_reduce;
 pub mod indirect;
 pub mod lod;
 pub mod occlusion;
+pub mod scheduler;
 
 pub use self::cull::{CullDraw, CullPass};
 pub(crate) use self::cull::CULL_PIPELINE;
@@ -18,3 +19,7 @@ pub use self::lod::{LodDraw, LodPass};
 pub(crate) use self::lod::LOD_SELECT_PIPELINE;
 pub use self::occlusion::{OcclusionDraw, OcclusionPass};
 pub(crate) use self::occlusion::OCCLUSION_PIPELINE;
+pub(crate) use self::scheduler::{prepare_visibility_passes, VisibilityOnceLogs};
+pub use self::scheduler::{
+    VisibilityDiagnosticsMut, VisibilityPrepareInput, VisibilityPrepared,
+};

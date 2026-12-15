@@ -645,9 +645,15 @@ impl InstanceTable {
         }))
     }
 
-    /// 帧提交成功后发布本槽异步诊断镜像的有效长度。
+    /// 帧提交成功后发布本槽异步诊断镜像的有效长度（未拷出时传 `0` 清除旧槽陈旧数据）。
     pub fn on_diag_submitted(&mut self, slot: usize, bound: u32) {
         self.diag_copied_bound[slot] = bound;
+    }
+
+    /// 本槽异步诊断镜像是否已包含上一轮 GPU 拷出的有效数据。
+    #[must_use]
+    pub fn has_diag_snapshot(&self, slot: usize) -> bool {
+        self.diag_copied_bound[slot] > 0 && self.diag_readback[slot].is_some()
     }
 
     /// 读取两帧前异步拷入本槽镜像的剔除标记（`wait_for_slot` 之后，零停顿）。

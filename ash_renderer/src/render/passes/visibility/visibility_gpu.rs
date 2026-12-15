@@ -7,8 +7,13 @@ use bevy::prelude::Resource;
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
+use crate::render::resident::tables::instance_table::InstanceTable;
 
-use super::passes::{CullPass, HizReducePass, IndirectPass, LodPass, OcclusionPass};
+use super::config::OcclusionGate;
+use super::passes::{
+    prepare_visibility_passes, CullPass, HizReducePass, IndirectPass, LodPass, OcclusionPass,
+    VisibilityDiagnosticsMut, VisibilityOnceLogs, VisibilityPrepareInput, VisibilityPrepared,
+};
 use super::resources::HizPyramid;
 
 /// 可见性链初始化阶段 A 产物：建 Hi-Z 金字塔并交出遮挡采样集布局。
@@ -49,6 +54,8 @@ impl VisibilityStage {
             indirect,
             hiz_reduce,
             hiz: self.hiz,
+            occlusion_gate: OcclusionGate::default(),
+            logs: VisibilityOnceLogs::default(),
         })
     }
 }
@@ -62,9 +69,35 @@ pub struct VisibilityGpu {
     indirect: IndirectPass,
     hiz_reduce: HizReducePass,
     hiz: HizPyramid,
+    occlusion_gate: OcclusionGate,
+    logs: VisibilityOnceLogs,
 }
 
 impl VisibilityGpu {
+    /// 单帧自治备料：统一裁决视锥/遮挡/LOD/indirect 录制束与追踪结果，并按需刷新诊断账面。
+    ///
+    /// # Errors
+    /// Indirect 参数组装或按需异步诊断读回失败。
+    pub fn prepare(
+        &mut self,
+        input: &VisibilityPrepareInput<'_>,
+        instances: &mut InstanceTable,
+        diags: &mut VisibilityDiagnosticsMut<'_>,
+    ) -> Result<VisibilityPrepared> {
+        prepare_visibility_passes(
+            &self.cull,
+            &self.occlusion,
+            &self.lod,
+            &self.indirect,
+            &self.hiz,
+            &mut self.occlusion_gate,
+            &mut self.logs,
+            input,
+            instances,
+            diags,
+        )
+    }
+
     /// 窗口 resize 时随深度附件同步重建 Hi-Z 金字塔（`initialized` 与 `warmup` 重置）。
     ///
     /// # Errors
@@ -81,26 +114,6 @@ impl VisibilityGpu {
     /// `queue_submit` 成功后发布本槽 Hi-Z 金字塔已初始化状态并推进 warmup。
     pub fn on_submitted(&mut self, slot: usize) {
         self.hiz.note_submitted(slot);
-    }
-
-    #[must_use]
-    pub fn cull(&self) -> &CullPass {
-        &self.cull
-    }
-
-    #[must_use]
-    pub fn occlusion(&self) -> &OcclusionPass {
-        &self.occlusion
-    }
-
-    #[must_use]
-    pub fn lod(&self) -> &LodPass {
-        &self.lod
-    }
-
-    #[must_use]
-    pub fn indirect(&self) -> &IndirectPass {
-        &self.indirect
     }
 
     #[must_use]

@@ -95,7 +95,8 @@ pub use passes::visibility::{
     CullSettings, HizCensus, HizFrameDraw, IndirectDraw, IndirectStats, LodCensusInput,
     LodCensusRow, LodCensusSnapshot, LodDiagnostics, LodDraw, LodSettings, OcclusionDiagnostics,
     OcclusionDraw, OcclusionFallback, OcclusionGate, OcclusionProbeInput, OcclusionProbeOutput,
-    OcclusionSettings, OcclusionVerdict, VisibilityGpu, VisibilityStage,
+    OcclusionSettings, OcclusionVerdict, VisibilityDiagnosticsMut, VisibilityGpu,
+    VisibilityPrepareInput, VisibilityPrepared, VisibilityStage,
 };
 
 // ---- passes::gbuffer / shadow / lighting / transparent ----
