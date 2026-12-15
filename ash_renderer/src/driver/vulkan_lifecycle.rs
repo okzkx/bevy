@@ -16,12 +16,12 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        AtlasGpu, BindlessTextureTable, Context, FramePool, FrameUniformTable, GBufferGpu,
-        GBufferStage, GiGpu, GiStage, GpuTimer, IblGpu, IblStage, ImageCache, InstanceTable,
-        LightingGpu, LightingStage, MeshPool, OverlayPipeline, PostGpu, PostStage, RayTracingGpu,
-        RayTracingSettings, RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu,
-        ShadowStage, SsaoGpu, SsaoStage, Swapchain, TransparentGpu, TransparentStage, UiVertexRing,
-        Uploader, VisibilityGpu, VisibilityStage, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        BindlessTextureTable, Context, FramePool, FrameUniformTable, GBufferGpu, GBufferStage,
+        GiGpu, GiStage, GpuTimer, IblGpu, IblStage, ImageCache, InstanceTable, LightingGpu,
+        LightingStage, MeshPool, OverlayGpu, PostGpu, PostStage, RayTracingGpu, RayTracingSettings,
+        RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu, ShadowStage,
+        SsaoGpu, SsaoStage, Swapchain, TransparentGpu, TransparentStage, Uploader, VisibilityGpu,
+        VisibilityStage, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -80,7 +80,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         1024 * 1024, // 暂存区 1MB
         2,           // 上传槽数
     )?;
-    let ui_vertex_ring = UiVertexRing::new(&ctx)?;
     let frame_uniform_table = FrameUniformTable::new(&ctx.device, ctx.memory_contract())?;
     // 设备不支持时间戳查询时自动停用，不影响渲染
     let gpu_timer = GpuTimer::new(&ctx)?;
@@ -145,7 +144,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let gbuffer_gpu = gbuffer_stage.finish(&ctx, &set_layouts)?;
     let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
     let transparent_gpu = transparent_stage.finish(&ctx, &set_layouts)?;
-    let overlay_pipeline = OverlayPipeline::new(&ctx, &set_layouts)?;
+    let overlay_gpu = OverlayGpu::new(&ctx, &set_layouts)?;
     let lighting_gpu = lighting_stage.finish(&ctx, &set_layouts)?;
     let ssao_gpu = ssao_stage.finish(&ctx, &set_layouts)?;
     let reflection_gpu = reflection_stage.finish(&ctx, &set_layouts)?;
@@ -162,7 +161,6 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             swapchain,
             frame_pool,
             uploader,
-            ui_vertex_ring,
             frame_uniform_table,
             gpu_timer,
             mesh_pool,
@@ -174,7 +172,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             gbuffer_gpu,
             shadow_gpu,
             transparent_gpu,
-            overlay_pipeline,
+            overlay_gpu,
             lighting_gpu,
             ssao_gpu,
             reflection_gpu,
@@ -243,9 +241,8 @@ init_chain! {
     GBufferGpu => gbuffer_gpu,
     IblGpu => ibl_gpu,
     FramePool => frame_pool,
-    UiVertexRing => ui_vertex_ring,
     Swapchain => swapchain,
-    OverlayPipeline => overlay_pipeline,
+    OverlayGpu => overlay_gpu,
     ShadowGpu => shadow_gpu,
     InstanceTable => instance_table,
     Uploader => uploader,
@@ -253,7 +250,6 @@ init_chain! {
     FrameUniformTable => frame_uniform_table,
     BindlessTextureTable => bindless_texture_table,
     ImageCache => image_cache,
-    AtlasGpu, // 由 overlay 插入，不归创建链
     GpuTimer => gpu_timer,
     Context => ctx,
 }

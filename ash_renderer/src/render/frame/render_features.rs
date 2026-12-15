@@ -6,7 +6,7 @@ use crate::render::core::binding::set_layout::DescSet;
 use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::ibl::IblFrameDraw;
 use crate::render::passes::lighting::cluster::ClusterFrameDraw;
-use crate::render::passes::overlay::overlay_pipeline::UiDraw;
+use crate::render::passes::overlay::UiDraw;
 use crate::render::passes::post::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
 use crate::render::passes::reflection::ReflectionFrameDraw;

@@ -532,7 +532,7 @@ pub(crate) fn draw_frame(
         post: post_draw,
         // 图集整传 → 镶嵌 → 顶点环写入后才有 UI 产物；无 UI 跳过
         ui: ui.as_ref().map(|(paint, buffers)| UiDraw {
-            overlay: overlay.pipeline.rec(),
+            overlay: overlay.gpu.pipeline_rec(),
             paint,
             buffers: *buffers,
         }),

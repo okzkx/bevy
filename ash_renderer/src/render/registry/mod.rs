@@ -28,7 +28,7 @@ use crate::render::passes::ibl::{
 };
 use crate::render::passes::lighting::cluster::{CLUSTER_BUILD_PIPELINE, LIGHT_CLUSTER_SET_DESC};
 use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
-use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
+use crate::render::passes::overlay::OVERLAY_PIPELINE;
 use crate::render::passes::post::resources::{
     BLOOM_DOWN_PIPELINE, BLOOM_PREFILTER_PIPELINE, BLOOM_TEX_SET_DESC, BLOOM_UP_PIPELINE,
     BLOOM_UP_SET_DESC, COLOR_GRADING_SET_DESC, COLOR_SCOPE_PIPELINE, COLOR_SCOPE_SET_DESC,

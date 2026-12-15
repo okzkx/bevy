@@ -16,7 +16,7 @@
 //! | [`tool_window`] | 业务："画什么"——工具窗口（左侧分组导航 + 右侧页面：着色/剔除/管线/天空/帧统计/监控/实体树） |
 //! | [`widgets`] | 业务：屏幕空间非窗口 widget（右上角坐标轴指示器，永远显示；加载弹窗） |
 //!
-//! 与下层的接口：GPU 侧 UI 账面（`AtlasGpu`/`UiVertexRing`）、着色模式、监控账
+//! 与下层的接口：GPU 侧 UI 自治包（`OverlayGpu`）、着色模式、监控账
 //! 与 pass 自计时等数据契约住 [`crate::render`]；Transform 编辑与层级树索引的
 //! 机制层、输入仲裁窄接口 `PointerCapture` 住 [`crate::scene`]——
 //! 本模块只消费/写入这些契约，不被下层与 remote 引用。

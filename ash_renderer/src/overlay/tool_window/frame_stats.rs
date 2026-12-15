@@ -4,7 +4,7 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::mib;
-use crate::render::{AtlasGpu, BindlessTextureTable, ImageCache, MeshPool, PerfLedger, Uploader};
+use crate::render::{BindlessTextureTable, ImageCache, MeshPool, OverlayGpu, PerfLedger, Uploader};
 use crate::scene::{SceneChunk, WorkloadSettings};
 
 /// 帧统计页的渲染器读数束（常驻表/上传器/图集）。
@@ -12,7 +12,7 @@ use crate::scene::{SceneChunk, WorkloadSettings};
 pub(in crate::overlay) struct RendererStats<'w> {
     tables: Res<'w, BindlessTextureTable>,
     uploader: Res<'w, Uploader>,
-    gpu: Res<'w, AtlasGpu>,
+    gpu: Res<'w, OverlayGpu>,
 }
 
 /// 逐帧 delta 抖动大，直接显示 fps 数字每帧都在跳——累计一个更新间隔的帧数

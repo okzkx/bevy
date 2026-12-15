@@ -166,7 +166,5 @@ pub use passes::post::{
     ColorScopeReader, ColorScopeSettings, ExposureSettings, PostGpu, PostPrepareInput,
     PostPrepared, PostStage, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
-pub use passes::overlay::atlas_gpu::AtlasGpu;
-pub use passes::overlay::overlay_pipeline::{OverlayPipeline, UiDraw, UiDrawCall, UiPaint};
-pub use passes::overlay::ui_vertex_ring::UiVertexRing;
-pub(crate) use passes::overlay::ui_vertex_ring::UiVertex;
+pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};
+pub(crate) use passes::overlay::UiVertex;

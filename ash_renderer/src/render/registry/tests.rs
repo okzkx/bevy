@@ -17,7 +17,7 @@ use crate::render::passes::gi::resources::SurfaceCacheTable;
 use crate::render::passes::lighting::cluster::LightClusterTable;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
 use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
-use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
+use crate::render::passes::overlay::OVERLAY_PIPELINE;
 use crate::render::passes::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELINE};
 use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::passes::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
