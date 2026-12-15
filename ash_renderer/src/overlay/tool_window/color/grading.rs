@@ -1,17 +1,12 @@
-//! 显示域校色页的控件分组（11.9）：手动调色 / TOD 两页签 + 自动白平衡。
+//! 显示域校色页的控件分组：手动调色 / TOD 两页签 + 自动白平衡。
 //!
-//! 页面骨架与父子关系在 [`super::color_scope::ColorPage`]：总开关 → 页签 → 子项；
-//! 本模块只画当前页签的控件与自动白平衡。参数只改资源，GPU 侧由下一帧
-//! `write_slot_ubos` 落盘（判定线：面板与 BRP `color_grading_*` 等价）。
+//! 参数只改资源，全部滑杆边界均取自 [`POST_PARAM_RANGES`] 唯一真源。
 
 use crate::render::post_config::GRADING_PRESETS;
-use crate::render::{AutoWbState, ColorGradingSettings, TodGradeState};
+use crate::render::{AutoWbState, ColorGradingSettings, TodGradeState, POST_PARAM_RANGES};
 
 /// 「手动调色」页签：预设 + 四项轴 + LGG。
-///
-/// TOD 页签下不再渲染这些控件，二者互斥；切回本页签即 `tod.enabled = false`。
-pub(in crate::overlay) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGradingSettings) {
-    // 预设：选中即整体写入（含开关与 TOD 语义）。
+pub(super) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGradingSettings) {
     let current = GRADING_PRESETS
         .iter()
         .find(|p| {
@@ -38,33 +33,40 @@ pub(in crate::overlay) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGra
         p.apply(settings);
     }
 
+    let ranges = &POST_PARAM_RANGES;
     ui.add(
-        egui::Slider::new(&mut settings.temperature_k, -2000.0..=2000.0)
-            .text("色温偏移 K")
-            .fixed_decimals(0),
+        egui::Slider::new(
+            &mut settings.temperature_k,
+            ranges.manual_temperature_k_ui.clone(),
+        )
+        .text("色温偏移 K")
+        .fixed_decimals(0),
     );
     ui.add(
-        egui::Slider::new(&mut settings.tint, -1.0..=1.0)
+        egui::Slider::new(&mut settings.tint, ranges.tint.clone())
             .text("绿-品红")
             .fixed_decimals(2),
     );
     ui.add(
-        egui::Slider::new(&mut settings.contrast, 0.5..=2.0)
+        egui::Slider::new(&mut settings.contrast, ranges.contrast_ui.clone())
             .text("对比")
             .fixed_decimals(2),
     );
     ui.add(
-        egui::Slider::new(&mut settings.contrast_pivot, 0.2..=0.8)
-            .text("支点")
-            .fixed_decimals(2),
+        egui::Slider::new(
+            &mut settings.contrast_pivot,
+            ranges.contrast_pivot_ui.clone(),
+        )
+        .text("支点")
+        .fixed_decimals(2),
     );
     ui.add(
-        egui::Slider::new(&mut settings.saturation, 0.0..=2.0)
+        egui::Slider::new(&mut settings.saturation, ranges.saturation_ui.clone())
             .text("饱和")
             .fixed_decimals(2),
     );
     ui.add(
-        egui::Slider::new(&mut settings.ev_offset, -4.0..=4.0)
+        egui::Slider::new(&mut settings.ev_offset, ranges.ev_offset_ui.clone())
             .text("曝光偏移 EV（线性域 2^EV）")
             .fixed_decimals(2),
     );
@@ -73,9 +75,9 @@ pub(in crate::overlay) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGra
         .default_open(false)
         .show(ui, |ui| {
             for (name, arr, range) in [
-                ("Lift", &mut settings.lift, -0.2..=0.2),
-                ("Gamma", &mut settings.gamma, 0.5..=2.5),
-                ("Gain", &mut settings.gain, 0.5..=2.5),
+                ("Lift", &mut settings.lift, ranges.lift_ui.clone()),
+                ("Gamma", &mut settings.gamma, ranges.gamma_ui.clone()),
+                ("Gain", &mut settings.gain, ranges.gain_ui.clone()),
             ] {
                 ui.label(name);
                 ui.horizontal(|ui| {
@@ -91,8 +93,8 @@ pub(in crate::overlay) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGra
         });
 }
 
-/// 「TOD 随仰角」页签：只读插值读数 + 关键帧编辑。
-pub(in crate::overlay) fn show_tod(
+/// 「TOD 随仰角」页签：只读插值读数 + 关键帧编辑（绝对开尔文 + 邻点仰角单调保护）。
+pub(super) fn show_tod(
     ui: &mut egui::Ui,
     settings: &mut ColorGradingSettings,
     tod: &TodGradeState,
@@ -106,38 +108,51 @@ pub(in crate::overlay) fn show_tod(
         tod.output.saturation
     ));
     ui.weak("本页签内色温 / EV / 对比 / 饱和由关键帧插值接管；切回「手动调色」才恢复手调。");
-    egui::CollapsingHeader::new("关键帧（仰角升序，区间外夹端点）")
+    let ranges = &POST_PARAM_RANGES;
+    egui::CollapsingHeader::new("关键帧（仰角升序，绝对色温 K，区间外夹端点）")
         .default_open(false)
         .show(ui, |ui| {
-            for (i, k) in settings.tod.keyframes.iter_mut().enumerate() {
+            let len = settings.tod.keyframes.len();
+            for i in 0..len {
+                let min_elev = if i == 0 {
+                    *ranges.tod_elevation_deg.start()
+                } else {
+                    settings.tod.keyframes[i - 1].elevation_deg
+                };
+                let max_elev = if i + 1 == len {
+                    *ranges.tod_elevation_deg.end()
+                } else {
+                    settings.tod.keyframes[i + 1].elevation_deg
+                };
+                let k = &mut settings.tod.keyframes[i];
                 ui.horizontal(|ui| {
                     ui.label(format!("{i}."));
                     ui.add(
-                        egui::Slider::new(&mut k.elevation_deg, -10.0..=90.0)
+                        egui::Slider::new(&mut k.elevation_deg, min_elev..=max_elev)
                             .text("仰角°")
                             .fixed_decimals(0),
                     );
                 });
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Slider::new(&mut k.temperature_k, -2000.0..=2000.0)
-                            .text("K")
+                        egui::Slider::new(&mut k.temperature_k, ranges.tod_temperature_k.clone())
+                            .text("绝对色温 K")
                             .fixed_decimals(0),
                     );
                     ui.add(
-                        egui::Slider::new(&mut k.ev, -4.0..=4.0)
+                        egui::Slider::new(&mut k.ev, ranges.tod_ev_ui.clone())
                             .text("EV")
                             .fixed_decimals(2),
                     );
                 });
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Slider::new(&mut k.contrast, 0.5..=2.0)
+                        egui::Slider::new(&mut k.contrast, ranges.tod_contrast_ui.clone())
                             .text("对比")
                             .fixed_decimals(2),
                     );
                     ui.add(
-                        egui::Slider::new(&mut k.saturation, 0.0..=2.0)
+                        egui::Slider::new(&mut k.saturation, ranges.tod_saturation_ui.clone())
                             .text("饱和")
                             .fixed_decimals(2),
                     );
@@ -146,9 +161,8 @@ pub(in crate::overlay) fn show_tod(
         });
 }
 
-/// 自动白平衡（挂在 ① 采样下）。父级依赖 ① 颜色校验采样与 ④ 校色总开关：
-/// `ready == false` 时复选框不可勾、参数与增益读数隐藏，`disabled_hint` 说明原因。
-pub(in crate::overlay) fn show_auto_wb(
+/// 自动白平衡（挂在 ① 采样下；守卫 `mood_gate_low_deg <= mood_gate_high_deg`）。
+pub(super) fn show_auto_wb(
     ui: &mut egui::Ui,
     settings: &mut ColorGradingSettings,
     auto_wb: &AutoWbState,
@@ -168,28 +182,59 @@ pub(in crate::overlay) fn show_auto_wb(
     }
     ui.weak("只校色度、不校亮度；增益按上一帧 CbCr 估计做时域逼近。");
     ui.weak("画面已接近中性时 CbCr 均值≈0、增益≈1，开关变化本来就很小。");
+    let ranges = &POST_PARAM_RANGES;
     egui::Grid::new("auto_wb_grid")
         .num_columns(2)
         .show(ui, |ui| {
             ui.label("强度");
-            ui.add(egui::Slider::new(&mut settings.auto_wb.strength, 0.0..=1.0).fixed_decimals(2));
+            ui.add(
+                egui::Slider::new(
+                    &mut settings.auto_wb.strength,
+                    ranges.auto_wb_strength.clone(),
+                )
+                .fixed_decimals(2),
+            );
             ui.end_row();
             ui.label("增益限幅");
-            ui.add(egui::Slider::new(&mut settings.auto_wb.limit, 0.0..=0.3).fixed_decimals(3));
+            ui.add(
+                egui::Slider::new(
+                    &mut settings.auto_wb.limit,
+                    ranges.auto_wb_limit_ui.clone(),
+                )
+                .fixed_decimals(3),
+            );
             ui.end_row();
             ui.label("时域速率 1/s");
-            ui.add(egui::Slider::new(&mut settings.auto_wb.rate, 0.05..=8.0).fixed_decimals(2));
+            ui.add(
+                egui::Slider::new(&mut settings.auto_wb.rate, ranges.auto_wb_rate_ui.clone())
+                    .fixed_decimals(2),
+            );
             ui.end_row();
             ui.label("氛围门控 低/高仰角");
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::Slider::new(&mut settings.auto_wb.mood_gate_low_deg, 0.0..=60.0)
-                        .fixed_decimals(0),
+                let low_resp = ui.add(
+                    egui::Slider::new(
+                        &mut settings.auto_wb.mood_gate_low_deg,
+                        ranges.auto_wb_mood_low_ui.clone(),
+                    )
+                    .fixed_decimals(0),
                 );
-                ui.add(
-                    egui::Slider::new(&mut settings.auto_wb.mood_gate_high_deg, 10.0..=90.0)
-                        .fixed_decimals(0),
+                let high_resp = ui.add(
+                    egui::Slider::new(
+                        &mut settings.auto_wb.mood_gate_high_deg,
+                        ranges.auto_wb_mood_high_ui.clone(),
+                    )
+                    .fixed_decimals(0),
                 );
+                if settings.auto_wb.mood_gate_low_deg > settings.auto_wb.mood_gate_high_deg {
+                    if low_resp.changed() {
+                        settings.auto_wb.mood_gate_high_deg = settings.auto_wb.mood_gate_low_deg;
+                    } else if high_resp.changed() {
+                        settings.auto_wb.mood_gate_low_deg = settings.auto_wb.mood_gate_high_deg;
+                    } else {
+                        settings.auto_wb.mood_gate_high_deg = settings.auto_wb.mood_gate_low_deg;
+                    }
+                }
             });
             ui.end_row();
         });

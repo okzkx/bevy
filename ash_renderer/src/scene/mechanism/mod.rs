@@ -18,16 +18,18 @@ mod host;
 mod interaction;
 
 pub use assets::{
-    AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin, AshResidencyPlugin,
-    AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify, GapMode, GapSnapshot,
-    InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet, ResidencySettings,
-    ResidencyStats,
+    apply_gap_mode, apply_residency_settings, collect_gap_census, collect_mesh_residency_rows,
+    collect_resident_instances, AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin,
+    AshResidencyPlugin, AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify,
+    GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet,
+    ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
 };
 pub(crate) use assets::{material_texture_handles, material_texture_slots, update_ledger};
 pub use editing::{
-    apply_transform_edit, load_image_slot, load_mesh_rebind, mutate_asset, replace_handles,
-    spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, MutateAsset, TransformEdit,
-    TransformEditError, TransformEditQueue,
+    apply_transform_edit, load_image_slot, load_mesh_rebind, load_world_scene, mutate_asset,
+    reload_asset_path, replace_handles, resolve_primitive_source, spawn_primitive_clone,
+    spawn_with_loaded_mesh, AssetOpError, MutateAsset, TransformEdit, TransformEditError,
+    TransformEditQueue,
 };
 pub(crate) use editing::{
     apply_transform_edits, euler_deg_yxz, primitive_parts, EntityRow, HandleSwapReadback,

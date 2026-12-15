@@ -72,8 +72,13 @@ const PANEL_PS: [f32; 3] = [0.50, 0.95, 0.99];
 impl PerfPanelCache {
     /// fps 快照刷新时调用（0.5s 一次），整块重算。
     pub(in crate::overlay) fn refresh(&mut self, perf: &PerfLedger) {
+        let total = perf.len();
         let take = |v: Vec<Option<f32>>| {
-            let n = v.iter().filter(|x| x.is_some()).count();
+            let n = if v.iter().any(Option::is_some) {
+                total
+            } else {
+                0
+            };
             (
                 v.first().copied().flatten().unwrap_or(0.0),
                 v.get(1).copied().flatten().unwrap_or(0.0),
@@ -186,5 +191,32 @@ impl FrameStatsPage<'_> {
             stats.gpu.graveyard_len(),
         ));
         ui.monospace(format!("票据 #{}", stats.uploader.last_issued_ticket()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PerfPanelCache;
+    use crate::render::{FrameSample, PerfLedger};
+
+    #[test]
+    fn perf_panel_cache_reports_real_ledger_sample_count() {
+        let mut ledger = PerfLedger::default();
+        let mut cache = PerfPanelCache::default();
+        cache.refresh(&ledger);
+        assert_eq!(cache.cpu.3, 0);
+
+        for i in 1..=17 {
+            ledger.push(FrameSample {
+                cpu_total_ms: i as f32,
+                gpu_total_ms: i as f32 * 0.5,
+                gpu_lighting_ms: i as f32 * 0.1,
+                ..Default::default()
+            });
+        }
+        cache.refresh(&ledger);
+        assert_eq!(cache.cpu.3, 17);
+        assert_eq!(cache.gpu_total.3, 17);
+        assert_eq!(cache.gpu_lighting.3, 17);
     }
 }

@@ -11,6 +11,7 @@
 //! 本模块只是协议薄壳。
 
 use bevy::{
+    ecs::system::SystemParam,
     pbr::StandardMaterial,
     prelude::*,
     remote::{BrpError, BrpResult},
@@ -132,32 +133,34 @@ pub(crate) fn replace_handles(In(params): In<Option<Value>>, world: &mut World) 
     }))
 }
 
+/// `increment_stats` 只读数据源束。
+#[derive(SystemParam)]
+pub(crate) struct IncrementStatsSources<'w> {
+    ledger: Res<'w, InstanceLedger>,
+    readiness: Res<'w, AssetReadiness>,
+    retirements: Res<'w, AssetRetirements>,
+    pool: Res<'w, MeshPool>,
+    image_cache: Res<'w, ImageCache>,
+    tables: Res<'w, BindlessTextureTable>,
+    instance_table: Res<'w, InstanceTable>,
+}
+
 /// `ash_renderer/increment_stats`：账本与增量计量读数（只读，验收证据通道）。
 /// 处理数/扫描数分列——"零上传"不说成"零 CPU 每对象成本"。readiness 段
 /// 报异步就绪账（pending/等待/到货/失败/取消分列）；recycle 段报卸载回收
 /// 账（事件/出账/驻留存量/停尸房/free list 分列——"存量回基线"的读数口）。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "BRP 只读读数口的参数表即数据源清单:账本/就绪/回收/池/贴图缓存/表/常驻表逐项只读,拆参数束过度设计"
-)]
 #[system]
 pub(crate) fn increment_stats(
     In(_params): In<Option<Value>>,
-    ledger: Res<InstanceLedger>,
-    readiness: Res<AssetReadiness>,
-    retirements: Res<AssetRetirements>,
-    pool: Res<MeshPool>,
-    image_cache: Res<ImageCache>,
-    tables: Res<BindlessTextureTable>,
-    instance_table: Res<InstanceTable>,
+    sources: IncrementStatsSources,
 ) -> BrpResult {
-    let s = ledger.stats;
-    let r = readiness.stats;
-    let c = retirements.stats;
-    let p = pool.recycle_ledger();
-    let ((vertex_used_peak, vertex_capacity), _) = pool.usage();
+    let s = sources.ledger.stats;
+    let r = sources.readiness.stats;
+    let c = sources.retirements.stats;
+    let p = sources.pool.recycle_ledger();
+    let ((vertex_used_peak, vertex_capacity), _) = sources.pool.usage();
     Ok(json!({
-        "rows": ledger.len(),
+        "rows": sources.ledger.len(),
         "discovery": {
             "scan_candidates": s.scan_candidates,
             "added_rows": s.added_rows,
@@ -185,14 +188,13 @@ pub(crate) fn increment_stats(
         },
         "gpu_tables": {
             "object_slots": s.object_slots,
-            "object_capacity": instance_table.capacity_objects(),
+            "object_capacity": sources.instance_table.capacity_objects(),
             "object_capacity_const": OBJECT_TABLE_CAPACITY,
-            "object_graveyard": instance_table.graveyard_count(),
-            "object_retired_total": instance_table.slots_retired_total(),
+            "object_graveyard": sources.instance_table.graveyard_count(),
+            "object_retired_total": sources.instance_table.slots_retired_total(),
             "material_slots": s.material_slots,
-            "material_capacity": instance_table.capacity_materials(),
-            // 图形 push 已退役（firstInstance 携带槽号）——场景绘制 push 字节
-            // 恒 0；字段保留供压测脚本对照
+            "material_capacity": sources.instance_table.capacity_materials(),
+            // 场景绘制经 firstInstance 携带槽号，无逐 draw push 常量；字段保留供脚本对账
             "push_bytes_per_draw": 0,
         },
         "readiness": {
@@ -213,7 +215,7 @@ pub(crate) fn increment_stats(
             "unused_events_total": c.unused_events_total,
             "resident_reclaimed_total": c.resident_reclaimed_total,
             "slots_reclaimed_total": c.slots_reclaimed_total,
-            "pool_resident_count": pool.resident_count(),
+            "pool_resident_count": sources.pool.resident_count(),
             "pool_resident_vertex_bytes": p.resident_vertex_bytes,
             "pool_resident_index_bytes": p.resident_index_bytes,
             "pool_used_peak_vertex": vertex_used_peak,
@@ -222,11 +224,11 @@ pub(crate) fn increment_stats(
             "pool_free_ranges": p.free_ranges,
             "pool_free_vertex_bytes": p.free_vertex_bytes,
             "pool_free_index_bytes": p.free_index_bytes,
-            "image_resident_count": image_cache.resident_count(),
-            "image_graveyard": image_cache.graveyard_len(),
-            "texture_slots_used": tables.used_texture_slots(),
-            "sampler_slots_used": tables.used_sampler_slots(),
-            "tables_retired_slots": tables.retired_slot_count(),
+            "image_resident_count": sources.image_cache.resident_count(),
+            "image_graveyard": sources.image_cache.graveyard_len(),
+            "texture_slots_used": sources.tables.used_texture_slots(),
+            "sampler_slots_used": sources.tables.used_sampler_slots(),
+            "tables_retired_slots": sources.tables.retired_slot_count(),
         },
     }))
 }

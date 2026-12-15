@@ -51,22 +51,30 @@ pub(in crate::driver) fn update_auto_wb(
     );
 }
 
-/// 颜色校验测光回读：`ColorScopeSettings.enabled` 为真时（含自动白平衡自动拉起测光），
-/// 按 [`ColorScopeReader`] 节流间隔在 `Last` 帧循环之后把最近一帧 bins 拷回 CPU，
-/// 供下一帧 [`update_auto_wb`] 与颜色面板只读消费。
+/// 颜色校验测光回读：`ColorScopeSettings.enabled` 为真时按 [`ColorScopeReader`] 节流间隔
+/// 在 `Last` 帧循环之后把最近一帧 bins 拷回 CPU；关闭持续采样但刚完成单帧采样（`once`）时
+/// 立即强制回读一次，供下一帧 [`update_auto_wb`] 与颜色面板只读消费（解耦 `Update` 同步阻塞）。
 #[system]
 pub(in crate::driver) fn refresh_color_scope_snapshot(
     mut reader: ResMut<ColorScopeReader>,
     scope: Res<ColorScopeSettings>,
     post_gpu: Res<PostGpu>,
     ctx: Res<Context>,
+    mut last_fetched_gpu_frame: Local<u64>,
     mut warned_readback: Local<OnceLog>,
 ) {
-    if !scope.enabled {
+    let gpu_frame = post_gpu.color_scope_frame_index();
+    let once_captured = !scope.enabled && gpu_frame != *last_fetched_gpu_frame;
+    if !scope.enabled && !once_captured {
         return;
     }
-    match post_gpu.refresh_color_scope(&ctx, &mut reader, false) {
-        Ok(_) => {}
-        Err(err) => warned_readback.log(|| warn!("颜色校验测光回读失败：{err}")),
+    let force = once_captured;
+    match post_gpu.refresh_color_scope(&ctx, &mut reader, force) {
+        Ok(true) => *last_fetched_gpu_frame = gpu_frame,
+        Ok(false) => {}
+        Err(err) => {
+            *last_fetched_gpu_frame = gpu_frame;
+            warned_readback.log(|| warn!("颜色校验测光回读失败：{err}"));
+        }
     }
 }

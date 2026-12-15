@@ -1,4 +1,4 @@
-//! 渲染管线总览页：把 `record.rs` 的九段录制顺序摊成一条链，
+//! 渲染管线总览页：把 `record_frame.rs` 的九段录制顺序摊成一条链，
 //! 每行显示本帧状态、已打点的 GPU 耗时、可写开关与详情入口。
 //!
 //! 全部 Feature 统一整合在下方的管线阶段列表中；默认展开全部阶段与子步骤。
@@ -472,14 +472,22 @@ impl PipelinePage<'_> {
                         }
                     }
                     if let Some(toggle) = spec.toggle {
-                        match self.toggle_mut(toggle) {
+                        let gi_was_off = matches!(toggle, Toggle::Gi) && !self.gi.enabled;
+                        let toggled_on = match self.toggle_mut(toggle) {
                             Some(flag) => {
-                                ui.checkbox(flag, "")
+                                let resp = ui
+                                    .checkbox(flag, "")
                                     .on_hover_text("写既有 *Settings.enabled，下一帧生效");
+                                resp.changed() && *flag
                             }
                             None => {
                                 ui.weak("未就绪");
+                                false
                             }
+                        };
+                        // 合成阶段要求 ibl_enabled != 0 才注入 SCGI，开启 GI 时联动打开 IBL 底座。
+                        if gi_was_off && toggled_on && !self.ibl.enabled {
+                            self.ibl.enabled = true;
                         }
                     } else if let Some(lock) = spec.lock {
                         ui.weak("常开").on_hover_text(lock);
@@ -497,7 +505,7 @@ impl PipelinePage<'_> {
                 }
             });
         ui.separator();
-        ui.small("顺序 = record.rs 的九段录制顺序；点击「② compute 前置」或「合成 / ⑧ 后处理」左侧 ▼/▶ 可收起/展开对应子项。");
+        ui.small("顺序 = record_frame.rs 的九段录制顺序；点击「② compute 前置」或「合成 / ⑧ 后处理」左侧 ▼/▶ 可收起/展开对应子项。");
         jump.unwrap_or(ToolPage::Pipeline)
     }
 

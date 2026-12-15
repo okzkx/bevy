@@ -1,9 +1,8 @@
-//! 直接光方向页：太阳方位角 / 仰角 / 照度滑杆 + 同帧读数 + 只读预设（11.10）。
+//! 直接光方向页：太阳方位角 / 仰角 / 照度滑杆 + 同帧读数 + 只读预设。
 //!
 //! 写回口径与中键拖拽（`light_control`）、BRP `sun_set` 完全同源：面板产出
 //! [`DirectLightEdit`]，由 pass 用 [`crate::scene::apply_sun_rotation`] 写回
-//! `SunOrbit` + `Transform`，仰角走同一 [`clamp_elevation`]。未触碰滑杆时零写路径，
-//! 行为与 11.10 前一致。
+//! `SunOrbit` + `Transform`，仰角走同一 [`clamp_elevation`]。未触碰滑杆时零写路径。
 //!
 //! 读数用**本帧编辑后的值**算（与写回同一次夹取），所以滑杆一动读数当场跟随，
 //! 不必等下一帧。
@@ -16,7 +15,7 @@ use crate::scene::{clamp_elevation, default_light_rotation, SunOrbit, OUTDOOR_SU
 
 /// 面板角（度）→ 写回目标：方位归一 `[0,360)`、仰角同一 [`clamp_elevation`] 夹取。
 ///
-/// 读数与写回共用本函数，所以滑杆一动，读数就是写回后的真值（判定线 2/4/5）。
+/// 读数与写回共用本函数，所以滑杆一动，读数就是写回后的真值。
 pub(super) fn target_orbit(azimuth_deg: f32, elevation_deg: f32) -> SunOrbit {
     SunOrbit {
         azimuth: azimuth_deg.rem_euclid(360.0).to_radians(),

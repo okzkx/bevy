@@ -28,7 +28,9 @@ use crate::common::error_syntax::{unwrap_or_return, OnceLog};
 use crate::overlay::tool_window::entity_tree::{
     add_tree_dirty_observers, collect_selected_details, maintain_entity_tree,
 };
-use crate::overlay::tool_window::{insert_tool_window_resources, ToolWindowParams};
+use crate::overlay::tool_window::{
+    entity_tree_page_active, insert_tool_window_resources, ToolWindowParams,
+};
 use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
 use crate::render::EguiPassTiming;
@@ -44,18 +46,22 @@ impl Plugin for OverlayPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, init_egui)
             .init_resource::<EguiInput>()
-            // 输入仲裁：每帧（不受 pass 节拍门控）发布，相机/日光控制排在其后读
+            // 输入仲裁：排在 run_egui_pass 之后发布本帧最新面板层序与指针占用态，相机/日光控制排在其后读
             .init_resource::<PointerCapture>()
-            .add_systems(Update, publish_pointer_capture.in_set(PointerCaptureSet));
+            .add_systems(
+                Update,
+                publish_pointer_capture
+                    .in_set(PointerCaptureSet)
+                    .after(run_egui_pass),
+            );
         add_tree_dirty_observers(app)
-            // 链式定序：树维护（脏才重建）→ 属性快照采集 → 加载判据 → egui pass
-            //（显示 + Transform 编辑排队）→ 编辑落地；落地后 PostUpdate 传播才读
-            // Transform，同帧画面跟随
+            // 链式定序：树维护与属性采集仅在实体树页可见且激活时运行（隐藏/他页零独占阻塞）
+            // → 加载判据 → egui pass（显示 + Transform 编辑排队）→ 编辑落地
             .add_systems(
                 Update,
                 (
-                    maintain_entity_tree,
-                    collect_selected_details,
+                    maintain_entity_tree.run_if(entity_tree_page_active),
+                    collect_selected_details.run_if(entity_tree_page_active),
                     load_activity_tick,
                     run_egui_pass,
                     apply_transform_edits,
@@ -116,8 +122,9 @@ fn publish_pointer_capture(
     let cursor = window.single().ok().and_then(Window::cursor_position);
     *capture = match state {
         Some(state) => PointerCapture {
-            over_ui: cursor
-                .is_some_and(|pos| pointer_over_ui(&state.ctx, egui::pos2(pos.x, pos.y))),
+            over_ui: state.ctx.egui_is_using_pointer()
+                || cursor
+                    .is_some_and(|pos| pointer_over_ui(&state.ctx, egui::pos2(pos.x, pos.y))),
             wants_keyboard: state.ctx.egui_wants_keyboard_input(),
         },
         None => PointerCapture::default(),
@@ -209,8 +216,6 @@ struct PassGate<'w, 's> {
     skipped_since_pass: Local<'s, bool>,
     /// egui 自身请求的立即重绘（动画/悬停渐变/光标闪烁）→ 下帧强制重跑
     force_next: Local<'s, bool>,
-    /// 最近一次面板 pass 画过的层（egui 按"上个 pass 画过谁"记可见性）
-    panel_layers: Local<'s, Vec<egui::LayerId>>,
 }
 
 /// Update：组 RawInput（每帧排水，桥簿记无条件）→ 触发判定 → 一次 pass
@@ -219,7 +224,7 @@ struct PassGate<'w, 's> {
 ///
 /// 单 pass 是硬约束：同一 `egui::Context` 每帧只容忍一个 pass——拆成"面板 pass +
 /// gizmo 子 pass"时，子 pass 收尾的 hit-test 会覆盖面板控件的 hover/click 判定，
-/// 面板永远点不中（灯盘子 pass 曾经为省重画拆分，见 11.10 施工记录）。
+/// 面板永远点不中。
 ///
 /// 触发集：首帧 ∨ fps 快照到期（0.5s）∨ 窗口尺寸/ppp 变化 ∨ egui 请求立即重绘 ∨
 /// 加载弹窗显示中 ∨ 切页折叠/点选/树形态变化 ∨ 相机旋转变化 ∨ 灯姿态/灯盘开关
@@ -328,13 +333,7 @@ fn run_egui_pass(
         mirror.fold(&mut textures_delta);
         frame.panel.shapes = shapes;
         frame.panel.generation += 1;
-        // 本 pass 画过的层清单（egui 按"上个 pass 画过谁"记窗口可见性，下个 pass 参考）
-        *gate.panel_layers = state
-            .ctx
-            .memory(|m| m.areas().visible_layer_ids())
-            .into_iter()
-            .collect();
-        // egui 自管的重绘请求（动画/悬停渐变/文本光标闪烁）：delay == 0 即
+        // egui 自管的重绘请求（动画/悬停渐变/光标闪烁）：delay == 0 即
         // "下帧立刻要重画"，不消费则动画在跳过帧里冻结
         *gate.force_next = viewport_output
             .get(&state.ctx.viewport_id())
@@ -350,9 +349,7 @@ fn run_egui_pass(
     let cam_show_after = ui.tools.camera_gizmo_show();
     let light_after = ui.tools.light_rotation();
     let show_after = ui.tools.light_gizmo_show();
-    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show)
-        || ui.tools.light_gizmo_changed()
-    {
+    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show) {
         *gate.force_next = true;
     }
     // 记账：pass 真跑成后才算"已绘制"（跳过帧不吃掉该重画的边沿）

@@ -4,21 +4,21 @@
 
 **一句话说明**：本段同步重构两大顶层交互出口——egui 调试界面 `overlay/`（27 文件）与 BRP 远程通道 `remote/`（35 文件）：在 `overlay/` 逐一根治全量审计抓出的 **B1～B6** 六大真实缺陷（TOD 滑杆量纲/范围错、停在 `Camera`/`DirectLight` 页触发 `light_gizmo_changed()` 每帧死循环重跑、`paint.rs` 用户贴图顺序泄漏与空帧重复扁平化、`frame_stats` 样本数恒 3、`ColorPage` 在 `Update` 阶段同步 GPU 回读阻塞、`entity_tree` 隐藏时仍独占世界且 BCn 负缓存穿透）及 `egui_input` 扩展鼠标键折叠（§3.4），拆解 788 行 `tool_window/mod.rs` 与 742 行 `entity_tree.rs`，让全部 16 工具页统一消费 `*_PARAM_RANGES`；在 `remote/` 严格保持 **93 个自定义 BRP 方法 100% 向后兼容**的前提下，修复 3 处非原子部分写与 `perf_stats` 37× 克隆/78× 排序，将 `features/{grading,render_settings}` 567 行接入 `13.7` 新控制面压至 ~85 行、下沉 `ring_census.rs` 354 行并**删除 `remote/common/readback.rs`**、消除 `frame_dump.rs` `.expect()` 并下沉滞留在 `remote/edit/` 的场景机制；本段明确排除 F22（IME/剪贴板/光标）。
 
-**当前状态：⬜ 已立案（2026-12-15，纯文档未开工）**
+**当前状态：✅ 已收官（2026-12-15，`13.10.1`～`13.10.4` 全部完成，320 tests / 0 clippy warnings / 93 BRP 全兼容 / 双场景 release 0 VUID 与读图通过）**
 
 ## 前置闸门
 
-- [ ] `13.1`～`13.9` 已收官（依赖 `OverlayGpu`、`POST_PARAM_RANGES`/`SKY_PARAM_RANGES`/`SSR_PARAM_RANGES`、全套 `port/`、`instance_records` 解码与 `common::ppm`）。
-- [ ] 已确认 [总纲 D2 / D5 / D7](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 拍板结论。
+- [x] `13.1`～`13.9` 已收官（依赖 `OverlayGpu`、`POST_PARAM_RANGES`/`SKY_PARAM_RANGES`/`SSR_PARAM_RANGES`、全套 `port/`、`instance_records` 解码与 `common::ppm`）。
+- [x] 已确认 [总纲 D2 / D5 / D7](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 拍板结论。
 
 ## 任务清单
 
 | 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
 |---|---|---|---|---|
-| 13.10.1 | 根治 `overlay/` B1～B6 六大缺陷与输入/节拍问题 | `overlay/framework/`、`overlay/pages/{color,entity_tree,frame_stats}`、`overlay/tool_window/` | 修 B1（TOD 绝对 K 滑杆 + `-90..=90` + 单调保护 + `mood_gate` `low<=high`）、B2（删 `light_gizmo_changed()` 终结 `Camera`/`DirectLight` 页每帧死循环）、B3（`paint.rs` 去重 `user_sets`、绘制后执行 `user_frees`、缓存 `UiStream` + `slot_gen` 静止零分配）、B4（`frame_stats` 样本数改为 `perf.len()` 而非恒 `3`）、B5（剥离 `ColorPage` `Update` 同步 GPU `OneShotReadback`，改由 `driver` `Last` 驱动并接通单帧抓拍显示）、B6（隐藏/非激活门控独占 `collect_selected_details` 且修 `cache.0.get(&id).cloned().flatten()` BCn 负缓存穿透）；修 `egui_input.rs` `Back=Extra1/Forward=Extra2/Other=None`（闭 §3.4）与控制字符过滤；排序 `publish_pointer_capture` 与 `run_egui_pass` + 补 `ctx.is_using_pointer()`；删死 `PassGate::panel_layers` | 待施工 |
-| 13.10.2 | 拆解 `overlay/` 超大文件、16 页全对齐 `*_PARAM_RANGES` 并收窄门面 | `tool_window/mod.rs`(788L)、`entity_tree.rs`(742L)、`color/`、`widgets/`、16 个工具页、`overlay/mod.rs` | `tool_window/mod.rs` 拆 6 子文件，`entity_tree.rs` 拆 5 子文件，`color/` 拆 3 子文件，`widgets/` 拆 2 子文件；16 页全改引用 `*_PARAM_RANGES` 唯一真源、修 `sky.rs` 缺 `custom_parser`、补全 `shading.rs` 缺失的 3 个 `RenderMode`、统一 `PostPage`/`ColorPage` tonemap 与 `PipelinePage` Gi→Ibl 开关、清 20 处过时/步号注释与 UI 步号文案（`10.1`/`10.2`）、收窄 `overlay/mod.rs` 仅 `OverlayPlugin` 为 `pub` | 待施工 |
-| 13.10.3 | 修复 `remote/` 非原子写与 `perf_stats` 性能炸弹并全面对接 `render` 新控制面 | `remote/features/{grading,render_settings,perf,monitor,cull,lod,shadow,transparent,gi_dump}`、`remote/census/ring_census.rs`、`remote/common/readback.rs` | 修 3 处非原子部分写（`color_grading_set`/`bloom_set`/`exposure_set`）+ `is_finite()`/`NaN` TOD 绕过 + `bloom_set.current.tonemap_strength`；消 `perf_stats` **37× 全快照克隆（~12.7 MB）+ 78× 排序**与 `monitor_stats:39` 全克隆（改用 `PerfLedger::percentiles` + `latest()` + `pub const CAPACITY`）；`features/{grading,render_settings}` 接 `13.7` 控制面（567L → ~85L）；`ring_census.rs`（354L → ~75L）下沉至 `render/resident/tables/ring_census_port.rs` 并**彻底删除 `remote/common/readback.rs`**；下沉 `cull`/`lod`/`shadow`/`transparent`/`gi_dump` 残余至对应 `render` port | 待施工 |
-| 13.10.4 | 收敛 `remote/edit/` 与 `scene` 边界、清 `frame_dump` `.expect()` 与断链清理 | `remote/edit/*`、`remote/scene/*`、`remote/capture/frame_dump.rs`、`remote/mod.rs` | 5 处重复 `InstanceLedger`+`MeshPool` 遍历迁至 `scene/mechanism/assets/instance_snapshot.rs`；下沉 `residency`/`gap` 至 `scene` port；`frame_dump.rs` 改用 `common::ppm` 消 `.expect()`；下沉 `edit/{scene,mouse,assets,objects,generate,shapes}` 滞留机制并统一 `AssetPath::try_parse`；修 `remote/mod.rs:43` 死链、清 6 处过时注释并分组注册 93 方法 | 待施工 |
+| 13.10.1 | [根治 `overlay/` B1～B6 六大缺陷与输入/节拍问题](13.10.1-根治overlay六大缺陷与输入节拍问题.md) | `overlay/framework/`、`overlay/tool_window/{color,entity_tree,frame_stats}`、`driver/view/grade.rs` | B1～B6 全闭环；`egui_input.rs` 关闭 §3.4 并补控制字符过滤；显式排序 `publish_pointer_capture` + `egui_is_using_pointer()`；删 `PassGate::panel_layers` | ✅（`0f5881688`） |
+| 13.10.2 | [拆解 `overlay/` 超大文件、16 页全对齐 `*_PARAM_RANGES` 并收窄门面](13.10.2-拆解overlay超大文件与16页参数真源对齐.md) | `tool_window/`(6 文件)、`entity_tree/`(5 文件)、`color/`(3 文件)、16 个工具页、`overlay/mod.rs` | 超大文件拆分；16 页全对齐唯一真源、`sky.rs` 补 `custom_parser`、`shading.rs` 覆盖 13/13 `RenderMode`、共享 tonemap 控件、清零步号注释与文案、`overlay/mod.rs` 仅 `OverlayPlugin` 为 `pub` | ✅（`b954b87c0`） |
+| 13.10.3 | [修复 `remote/` 非原子写与 `perf_stats` 性能炸弹并全面对接 `render` 新控制面](13.10.3-收口remote控制面与消除perf_stats性能炸弹.md) | `remote/features/{grading,render_settings}`、`remote/census/{perf,monitor,ring_census,frame_dump}`、`render/resident/tables/ring_census_port.rs` | 3 处非原子写与 `NaN` TOD 绕过根治、`bloom_set` 补 `tonemap_strength`；`perf_stats` 单快照单 `scratch`；`ring_census_port` 接管解码并**删除 `remote/common/readback.rs`**；`frame_dump` 接 `common::ppm` 零 `.expect()` | ✅（`278284a68`） |
+| 13.10.4 | [收敛 `remote/edit/` 与 `scene` 边界、断链清理及双场景全量验收](13.10.4-收敛remote与scene边界及双场景验收.md) | `scene/mechanism/assets/instance_snapshot.rs`、`scene/mechanism/editing/object_ops.rs`、`remote/{edit,features,mod.rs}` | 5 处 `InstanceLedger`+`MeshPool` 循环与 `residency`/`gap` 收口至 `instance_snapshot.rs`；`reload_asset`/`load_world`/`resolve_primitive_source` 下沉 `object_ops.rs`；修 `remote/mod.rs:43` 断链并分组注册 93 方法；双场景 release 0 VUID 与读图验收通过 | ✅（`447158b9e`） |
 
 ## 判定线草案摘要
 

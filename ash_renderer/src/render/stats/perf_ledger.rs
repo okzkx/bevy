@@ -112,9 +112,19 @@ impl Default for PerfLedger {
     }
 }
 
+/// 单字段窗口统计摘要（p50/p95/p99/mean/样本数；保留三位小数由调用方按需格式化）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MetricSummary {
+    pub p50: Option<f32>,
+    pub p95: Option<f32>,
+    pub p99: Option<f32>,
+    pub mean: f32,
+    pub n: usize,
+}
+
 impl PerfLedger {
     /// 环形窗口容量（帧）。
-    pub(crate) const CAPACITY: usize = 2048;
+    pub const CAPACITY: usize = 2048;
 
     pub fn new() -> Self {
         Self {
@@ -179,6 +189,51 @@ impl PerfLedger {
             })
             .collect()
     }
+
+    /// 复用调用方单个 `scratch` 缓冲，在已拍好的切片上一次排序同时求 `p50/p95/p99/mean/n`。
+    pub fn summarize_slice(
+        samples: &[FrameSample],
+        scratch: &mut Vec<f32>,
+        field: impl Fn(&FrameSample) -> f32,
+    ) -> MetricSummary {
+        scratch.clear();
+        scratch.extend(samples.iter().map(field));
+        let n = scratch.len();
+        if n == 0 {
+            return MetricSummary {
+                p50: None,
+                p95: None,
+                p99: None,
+                mean: 0.0,
+                n: 0,
+            };
+        }
+        let sum: f32 = scratch.iter().sum();
+        let mean = sum / n as f32;
+        scratch.sort_by(f32::total_cmp);
+        let pick = |p: f32| {
+            let rank = ((p * n as f32).ceil() as usize).clamp(1, n);
+            Some(scratch[rank - 1])
+        };
+        MetricSummary {
+            p50: pick(0.50),
+            p95: pick(0.95),
+            p99: pick(0.99),
+            mean,
+            n,
+        }
+    }
+
+    /// 在已拍好的切片上直接求某字段均值（保留三位小数，零额外快照克隆）。
+    #[must_use]
+    pub fn mean_slice_rounded(samples: &[FrameSample], field: impl Fn(&FrameSample) -> f32) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = samples.iter().map(field).sum();
+        let mean = sum / samples.len() as f32;
+        f64::from((mean * 1000.0).round()) / 1000.0
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +267,13 @@ mod tests {
         }
         assert_eq!(ledger.len(), PerfLedger::CAPACITY);
         assert_eq!(ledger.snapshot()[0].cpu_total_ms, 1000.0);
+
+        let snap = ledger.snapshot();
+        let mut scratch = Vec::with_capacity(snap.len());
+        let summary = PerfLedger::summarize_slice(&snap, &mut scratch, |s| s.cpu_total_ms);
+        assert_eq!(summary.n, PerfLedger::CAPACITY);
+        assert_eq!(summary.p50, ledger.percentile(0.50, |s| s.cpu_total_ms));
+        assert_eq!(summary.p95, ledger.percentile(0.95, |s| s.cpu_total_ms));
+        assert_eq!(summary.p99, ledger.percentile(0.99, |s| s.cpu_total_ms));
     }
 }

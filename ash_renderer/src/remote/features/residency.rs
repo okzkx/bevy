@@ -5,8 +5,6 @@
 //! 读数时点：residency_tick 在 Last（先于上传），handler 在 RemoteLast——读数 =
 //! 本帧 tick 之后的快照（没有 GPU 标记那种两帧滞后）。
 
-use std::collections::HashMap;
-
 use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
@@ -14,7 +12,10 @@ use ash_macros::system;
 
 use crate::{
     render::MeshPool,
-    scene::{AssetInvalidations, InstanceLedger, ResidencySettings, ResidencyStats},
+    scene::{
+        apply_residency_settings, collect_mesh_residency_rows, AssetInvalidations, InstanceLedger,
+        ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
+    },
 };
 
 use crate::remote::common::{
@@ -36,34 +37,23 @@ pub(crate) fn residency_stats(In(_params): In<Option<Value>>, world: &mut World)
         .translation();
     let stats = res::<ResidencyStats>(world)?;
     let settings = res::<ResidencySettings>(world)?;
-    let pool = res::<MeshPool>(world)?;
-    let invalidations = res::<AssetInvalidations>(world)?;
-    // 逐 mesh 身份聚合：最近引用行距离 + 引用行数，按距离升序
-    let mut seen: HashMap<AssetId<Mesh>, (f32, usize)> = HashMap::new();
-    for (_, row) in res::<InstanceLedger>(world)?.rows() {
-        let dist = (row.model.w_axis.truncate() - cam_pos).length();
-        let e = seen.entry(row.mesh.id()).or_insert((f32::INFINITY, 0));
-        e.0 = e.0.min(dist);
-        e.1 += 1;
-    }
-    let mut assets: Vec<(AssetId<Mesh>, f32, usize)> = seen
-        .into_iter()
-        .map(|(id, (dist, refs))| (id, dist, refs))
-        .collect();
-    assets.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let rows: Vec<Value> = assets
-        .into_iter()
-        .map(|(id, dist, refs)| {
-            let resident = pool.resident(id).is_some();
-            json!({
-                "mesh": id.to_string(),
-                "resident": resident,
-                "min_dist": dist,
-                "rows": refs,
-                "invalidating": invalidations.mesh_pending(id),
-            })
+    let rows: Vec<Value> = collect_mesh_residency_rows(
+        res::<InstanceLedger>(world)?,
+        res::<MeshPool>(world)?,
+        res::<AssetInvalidations>(world)?,
+        cam_pos,
+    )
+    .into_iter()
+    .map(|row| {
+        json!({
+            "mesh": row.mesh.to_string(),
+            "resident": row.resident,
+            "min_dist": row.min_dist,
+            "rows": row.rows,
+            "invalidating": row.invalidating,
         })
-        .collect();
+    })
+    .collect();
     Ok(json!({
         "enabled": stats.enabled,
         "budget_mesh_bytes": stats.budget_mesh_bytes,
@@ -126,35 +116,20 @@ struct ResidencySetParams {
 #[system]
 pub(crate) fn residency_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: ResidencySetParams = parse_params(params, "params 缺失：需要对象（各项可选）")?;
-    if let Some(radius) = p.request_radius
-        && (!radius.is_finite() || radius <= 0.0)
-    {
-        return Err(invalid_params(format!(
-            "request_radius {radius} 非法（须为有限正数）"
-        )));
-    }
     let mut settings = res_mut::<ResidencySettings>(world)?;
-    if let Some(enabled) = p.enabled {
-        settings.enabled = enabled;
-    }
-    if let Some(budget) = p.budget_mesh_bytes {
-        settings.budget_mesh_bytes = budget;
-    }
-    if let Some(radius) = p.request_radius {
-        settings.request_radius = radius;
-    }
-    if let Some(cooldown) = p.eject_cooldown_frames {
-        settings.eject_cooldown_frames = cooldown;
-    }
-    if let Some(budget) = p.budget_image_bytes {
-        settings.budget_image_bytes = budget;
-    }
-    if let Some(fine) = p.fine_grained {
-        settings.fine_grained = fine;
-    }
-    if let Some(floor) = p.floor_anchor {
-        settings.floor_anchor = floor;
-    }
+    apply_residency_settings(
+        &mut settings,
+        ResidencySettingsUpdate {
+            enabled: p.enabled,
+            budget_mesh_bytes: p.budget_mesh_bytes,
+            request_radius: p.request_radius,
+            eject_cooldown_frames: p.eject_cooldown_frames,
+            budget_image_bytes: p.budget_image_bytes,
+            fine_grained: p.fine_grained,
+            floor_anchor: p.floor_anchor,
+        },
+    )
+    .map_err(invalid_params)?;
     Ok(json!({
         "enabled": settings.enabled,
         "budget_mesh_bytes": settings.budget_mesh_bytes,

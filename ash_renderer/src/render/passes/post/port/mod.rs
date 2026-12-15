@@ -21,4 +21,4 @@ pub use self::exposure_port::{
     apply_exposure_settings, read_exposure_snapshot, read_exposure_state, ExposureSetParams,
     ExposureSetResult, ExposureSnapshot, ExposureStateReading,
 };
-pub use self::smaa_port::{apply_smaa_settings, SmaaSetResult};
+pub use self::smaa_port::{apply_smaa_settings, readback_ldr_frame, LdrFrameReadback, SmaaSetResult};

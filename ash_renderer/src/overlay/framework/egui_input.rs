@@ -114,9 +114,10 @@ impl InputBridge<'_, '_> {
             let is_cmd = modifiers.ctrl || modifiers.command || modifiers.mac_cmd;
             if ev.state == ButtonState::Pressed
                 && !is_cmd
-                && let Some(text) = ev.text.as_ref().filter(|t| !t.is_empty())
+                && let Some(raw_text) = ev.text.as_deref()
+                && let Some(clean) = filter_input_text(raw_text)
             {
-                events.push(egui::Event::Text(text.to_string()));
+                events.push(egui::Event::Text(clean));
             }
             if let Some(key) = map_key(&ev.key_code) {
                 events.push(egui::Event::Key {
@@ -141,7 +142,9 @@ impl InputBridge<'_, '_> {
             events.push(egui::Event::PointerGone);
         }
         for ev in mouse_button.read() {
-            let button = map_button(ev.button);
+            let Some(button) = map_button(ev.button) else {
+                continue;
+            };
             let pressed = ev.state == ButtonState::Pressed;
             if pressed {
                 // 按下仍要求指针在场：egui 无指针位置时按压无落点，不报。
@@ -239,14 +242,21 @@ fn modifiers_from(keys: &ButtonInput<KeyCode>) -> egui::Modifiers {
     }
 }
 
-/// bevy `MouseButton` → egui `PointerButton`。
-fn map_button(button: MouseButton) -> egui::PointerButton {
+/// 过滤键盘输入里的 ASCII/Unicode 控制字符（如 winit 在 Enter/Backspace/Esc 附带的 `\r`/`\x08`/`\x1b`）。
+fn filter_input_text(raw: &str) -> Option<String> {
+    let clean: String = raw.chars().filter(|c| !c.is_control()).collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// bevy `MouseButton` → egui `PointerButton`（`Other` 未知扩展键忽略，不折叠进 `Extra1` 避免多键记账错乱）。
+fn map_button(button: MouseButton) -> Option<egui::PointerButton> {
     match button {
-        MouseButton::Left => egui::PointerButton::Primary,
-        MouseButton::Right => egui::PointerButton::Secondary,
-        MouseButton::Middle => egui::PointerButton::Middle,
-        // 调试 UI 不接额外按键：Back/Forward/Other 静默映射到第一个扩展位
-        _ => egui::PointerButton::Extra1,
+        MouseButton::Left => Some(egui::PointerButton::Primary),
+        MouseButton::Right => Some(egui::PointerButton::Secondary),
+        MouseButton::Middle => Some(egui::PointerButton::Middle),
+        MouseButton::Back => Some(egui::PointerButton::Extra1),
+        MouseButton::Forward => Some(egui::PointerButton::Extra2),
+        MouseButton::Other(_) => None,
     }
 }
 
@@ -326,7 +336,42 @@ fn map_key(code: &KeyCode) -> Option<egui::Key> {
 
 #[cfg(test)]
 mod tests {
-    use super::{release_all_pointer_buttons, EguiInput, ALL_BUTTONS};
+    use super::{
+        filter_input_text, map_button, release_all_pointer_buttons, EguiInput, ALL_BUTTONS,
+    };
+    use bevy::input::mouse::MouseButton;
+
+    #[test]
+    fn map_button_preserves_back_forward_and_ignores_other() {
+        assert_eq!(
+            map_button(MouseButton::Left),
+            Some(egui::PointerButton::Primary)
+        );
+        assert_eq!(
+            map_button(MouseButton::Right),
+            Some(egui::PointerButton::Secondary)
+        );
+        assert_eq!(
+            map_button(MouseButton::Middle),
+            Some(egui::PointerButton::Middle)
+        );
+        assert_eq!(
+            map_button(MouseButton::Back),
+            Some(egui::PointerButton::Extra1)
+        );
+        assert_eq!(
+            map_button(MouseButton::Forward),
+            Some(egui::PointerButton::Extra2)
+        );
+        assert_eq!(map_button(MouseButton::Other(6)), None);
+    }
+
+    #[test]
+    fn filter_input_text_strips_control_chars() {
+        assert_eq!(filter_input_text("\r\n\x08\x1b\x7f"), None);
+        assert_eq!(filter_input_text("ab\nc"), Some("abc".to_owned()));
+        assert_eq!(filter_input_text("中文 123"), Some("中文 123".to_owned()));
+    }
 
     #[test]
     fn focus_loss_releases_every_reported_pointer_button() {

@@ -1,13 +1,12 @@
 //! 物理天空页：大气三介质（瑞利/米氏/臭氧）、地面反照率、太阳圆盘与亮度倍数，
-//! 控件就地写 [`SkySettings`]。`draw_frame` 每帧照资源写帧 UBO，改参下一帧生效；
-//! BRP `sky_set`/`sky_stats` 写读同一份，AI 调参与面板手动调互不冲突。
+//! 控件就地写 [`SkySettings`]，滑杆边界全取自 [`SKY_PARAM_RANGES`] 唯一真源。
 //!
-//! 显示单位：散射/吸收系数是 1e-6 /米 量级，面板按 ×1e-6 显示、写回时还原；
-//! 高度按米（臭氧层按公里）。BRP 侧一律原始 SI 单位。
+//! 显示单位：散射/吸收系数按 ×1e-6 /m 显示、写回时还原；臭氧层高度按 km 格式化并配对
+//! `custom_parser` 反向换算为米，避免手输 km 数值被误当作米写入。
 
 use std::ops::RangeInclusive;
 
-use crate::render::SkySettings;
+use crate::render::{SkySettings, SKY_PARAM_RANGES};
 
 /// 天空页的一次构建输入（控件就地写资源）。
 pub(in crate::overlay) struct SkyPage<'a> {
@@ -17,10 +16,11 @@ pub(in crate::overlay) struct SkyPage<'a> {
 impl SkyPage<'_> {
     pub(in crate::overlay) fn show(self, ui: &mut egui::Ui) {
         let Self { sky } = self;
+        let r = &SKY_PARAM_RANGES;
         ui.checkbox(&mut sky.enabled, "天空（sky_enabled）");
         ui.monospace("BRP: ash_renderer/sky_set / sky_stats");
         ui.add(
-            egui::Slider::new(&mut sky.intensity, 0.0..=10.0)
+            egui::Slider::new(&mut sky.intensity, r.intensity_ui.clone())
                 .text("亮度倍数")
                 .fixed_decimals(2),
         );
@@ -32,26 +32,29 @@ impl SkyPage<'_> {
             "R（×1e-6 /m）",
             &mut sky.rayleigh_scattering[0],
             1e6,
-            0.0..=100.0,
+            r.rayleigh_scaled_ui.clone(),
         );
         scaled_slider(
             ui,
             "G（×1e-6 /m）",
             &mut sky.rayleigh_scattering[1],
             1e6,
-            0.0..=100.0,
+            r.rayleigh_scaled_ui.clone(),
         );
         scaled_slider(
             ui,
             "B（×1e-6 /m）",
             &mut sky.rayleigh_scattering[2],
             1e6,
-            0.0..=100.0,
+            r.rayleigh_scaled_ui.clone(),
         );
         ui.add(
-            egui::Slider::new(&mut sky.rayleigh_scale_height, 500.0..=20_000.0)
-                .text("标高（m）")
-                .fixed_decimals(0),
+            egui::Slider::new(
+                &mut sky.rayleigh_scale_height,
+                r.rayleigh_scale_height_ui.clone(),
+            )
+            .text("标高（m）")
+            .fixed_decimals(0),
         );
         ui.separator();
 
@@ -61,15 +64,15 @@ impl SkyPage<'_> {
             "散射（×1e-6 /m）",
             &mut sky.mie_scattering,
             1e6,
-            0.0..=100.0,
+            r.mie_scaled_ui.clone(),
         );
         ui.add(
-            egui::Slider::new(&mut sky.mie_scale_height, 100.0..=10_000.0)
+            egui::Slider::new(&mut sky.mie_scale_height, r.mie_scale_height_ui.clone())
                 .text("标高（m）")
                 .fixed_decimals(0),
         );
         ui.add(
-            egui::Slider::new(&mut sky.mie_anisotropy, -0.9..=0.95)
+            egui::Slider::new(&mut sky.mie_anisotropy, r.mie_anisotropy_ui.clone())
                 .text("各向异性 g")
                 .fixed_decimals(2),
         );
@@ -81,37 +84,39 @@ impl SkyPage<'_> {
             "R（×1e-6 /m）",
             &mut sky.ozone_absorption[0],
             1e6,
-            0.0..=5.0,
+            r.ozone_scaled_ui.clone(),
         );
         scaled_slider(
             ui,
             "G（×1e-6 /m）",
             &mut sky.ozone_absorption[1],
             1e6,
-            0.0..=5.0,
+            r.ozone_scaled_ui.clone(),
         );
         scaled_slider(
             ui,
             "B（×1e-6 /m）",
             &mut sky.ozone_absorption[2],
             1e6,
-            0.0..=5.0,
+            r.ozone_scaled_ui.clone(),
         );
         ui.add(
-            egui::Slider::new(&mut sky.ozone_center, 0.0..=60_000.0)
+            egui::Slider::new(&mut sky.ozone_center, r.ozone_center_ui.clone())
                 .text("中心高（km）")
-                .custom_formatter(|v, _| format!("{:.1}", v / 1000.0)),
+                .custom_formatter(|v, _| format!("{:.1}", v / 1000.0))
+                .custom_parser(parse_km_to_meters),
         );
         ui.add(
-            egui::Slider::new(&mut sky.ozone_width, 1_000.0..=40_000.0)
+            egui::Slider::new(&mut sky.ozone_width, r.ozone_width_ui.clone())
                 .text("全宽（km）")
-                .custom_formatter(|v, _| format!("{:.1}", v / 1000.0)),
+                .custom_formatter(|v, _| format!("{:.1}", v / 1000.0))
+                .custom_parser(parse_km_to_meters),
         );
         ui.separator();
 
         ui.strong("行星");
         ui.add(
-            egui::Slider::new(&mut sky.atmosphere_height, 1_000.0..=120_000.0)
+            egui::Slider::new(&mut sky.atmosphere_height, r.atmosphere_height_ui.clone())
                 .text("大气壳厚（m）")
                 .fixed_decimals(0),
         );
@@ -122,11 +127,10 @@ impl SkyPage<'_> {
         ui.separator();
 
         ui.strong("太阳");
-        // 角半径存弧度，界面按角度调
         let mut deg = sky.sun_radius.to_degrees();
         if ui
             .add(
-                egui::Slider::new(&mut deg, 0.05..=5.0)
+                egui::Slider::new(&mut deg, r.sun_radius_deg_ui.clone())
                     .text("圆盘半径")
                     .suffix("°")
                     .fixed_decimals(2),
@@ -136,14 +140,19 @@ impl SkyPage<'_> {
             sky.sun_radius = deg.to_radians();
         }
         ui.add(
-            egui::Slider::new(&mut sky.sun_gain, 0.0..=10.0)
+            egui::Slider::new(&mut sky.sun_gain, r.sun_gain_ui.clone())
                 .text("圆盘增益")
                 .fixed_decimals(2),
         );
     }
 }
 
-/// 按 ×`scale` 显示、写回时还原的滑杆（散射系数 1e-6 量级，原始值没法直接调）。
+/// 将用户输入的公里字符串解析为米（与 `v / 1000.0` 格式化器严格互逆）。
+fn parse_km_to_meters(text: &str) -> Option<f64> {
+    let km = text.trim().trim_end_matches("km").trim().parse::<f64>().ok()?;
+    km.is_finite().then_some(km * 1000.0)
+}
+
 fn scaled_slider(
     ui: &mut egui::Ui,
     label: &str,
@@ -161,5 +170,17 @@ fn scaled_slider(
         .changed()
     {
         *value = shown / scale;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_km_to_meters;
+
+    #[test]
+    fn km_parser_round_trips_meters() {
+        assert_eq!(parse_km_to_meters("30.0"), Some(30_000.0));
+        assert_eq!(parse_km_to_meters(" 20.5 km "), Some(20_500.0));
+        assert_eq!(parse_km_to_meters("NaN"), None);
     }
 }

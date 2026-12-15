@@ -6,8 +6,8 @@ mod transform_edit;
 
 pub use asset_ops::{mutate_asset, MutateAsset};
 pub use object_ops::{
-    load_image_slot, load_mesh_rebind, replace_handles, spawn_primitive_clone,
-    spawn_with_loaded_mesh,
+    load_image_slot, load_mesh_rebind, load_world_scene, reload_asset_path, replace_handles,
+    resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh,
 };
 pub(crate) use object_ops::{primitive_parts, HandleSwapReadback};
 pub(crate) use scene_op_error::ObjectOpError;

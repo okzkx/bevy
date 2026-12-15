@@ -1,9 +1,8 @@
-//! 着色模式页：场景着色模式单选（光照/直出/G-buffer 单通道调试视图）。
-//! 模式本体与名称表住 [`crate::render::RenderMode`]。
+//! 着色模式页：场景着色模式单选（覆盖全部 13 种 [`RenderMode`]，含光照、几何、材质、IBL 与 SSAO）。
 
 use crate::render::RenderMode;
 
-/// 单选钮分组：(组名, 组内模式)，按显示顺序。
+/// 单选钮分组：(组名, 组内模式)，按显示顺序覆盖全部 [`RenderMode::ALL`]。
 const GROUPS: &[(&str, &[RenderMode])] = &[
     ("光照", &[RenderMode::Lambert, RenderMode::Unlit]),
     (
@@ -19,14 +18,19 @@ const GROUPS: &[(&str, &[RenderMode])] = &[
             RenderMode::Reflectance,
         ],
     ),
-    // 材质 AO（上面那档）是 G-buffer 原值，本场景无 occlusion 贴图时全白；
-    // 这一档才是屏幕空间算出来的 AO，接触带深浅在这里看。
-    ("环境光遮蔽（10.2）", &[RenderMode::Ssao]),
+    (
+        "环境光照 IBL",
+        &[
+            RenderMode::IblDiffuse,
+            RenderMode::IblSpecular,
+            RenderMode::ProbeBuckets,
+        ],
+    ),
+    ("环境光遮蔽", &[RenderMode::Ssao]),
 ];
 
 /// 着色模式页的一次构建输入。
 pub(in crate::overlay) struct ShadingPage<'a> {
-    /// 单选钮直接写它（借用自 pass 侧 ResMut，就地落资源）。
     pub(in crate::overlay) mode: &'a mut RenderMode,
 }
 
@@ -40,16 +44,39 @@ impl ShadingPage<'_> {
             ui.strong(*title);
             ui.horizontal_wrapped(|ui| {
                 for &m in *modes {
-                    // 调试页的显示名比 BRP 名称表更具体：材质 AO 与屏幕空间 AO 是两件事，
-                    // 前者是 G-buffer 原值（本场景无 occlusion 贴图时全白），后者是屏幕空间 AO 算出来的。
                     let text = match m {
                         RenderMode::AmbientOcclusion => "ao（材质）",
+                        RenderMode::IblDiffuse => "ibl_diffuse（漫反射）",
+                        RenderMode::IblSpecular => "ibl_specular（高光）",
+                        RenderMode::ProbeBuckets => "probe_buckets（16 桶）",
                         RenderMode::Ssao => "ssao（屏幕空间）",
                         _ => m.label(),
                     };
                     ui.selectable_value(mode, m, text);
                 }
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GROUPS;
+    use crate::render::RenderMode;
+
+    #[test]
+    fn shading_page_covers_all_render_modes_without_duplicates() {
+        let listed: Vec<RenderMode> = GROUPS
+            .iter()
+            .flat_map(|(_, modes)| modes.iter().copied())
+            .collect();
+        assert_eq!(listed.len(), RenderMode::ALL.len());
+        for mode in RenderMode::ALL {
+            assert_eq!(
+                listed.iter().filter(|&&m| m == mode).count(),
+                1,
+                "RenderMode::{mode:?} 在 ShadingPage 中必须恰好出现一次"
+            );
         }
     }
 }

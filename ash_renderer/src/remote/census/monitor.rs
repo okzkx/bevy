@@ -1,9 +1,7 @@
-//! 持续监控读数方法族：`monitor_stats`——fps/进程内存/系统内存/显存堆级预算 +
-//! 渲染器内部账 + 刷新率/帧率同步状态，一次读全。与 egui 监控窗口同源（读
-//! [`MonitorHistory`] 同一本账），供 tools/monitor.py 无人值守轮询采样；
-//! `frame_sync` 读写帧率同步开关。只读账面，读数不回灌绘制决策。
+//! 持续监控读数方法族：`monitor_stats` 与 `frame_sync`。
+//! `monitor_stats` 通过 [`PerfLedger::latest`] O(1) 读取最近一帧墙钟耗时，避免全窗口克隆。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::{ecs::system::SystemParam, prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
 use ash_macros::system;
@@ -14,51 +12,44 @@ use crate::render::{
 
 use crate::remote::common::params::parse_params_or_default;
 
-/// `ash_renderer/monitor_stats`：持续监控快照（只读）。fps 取监控历史最近
-/// 采样（≤0.5s 陈旧）；显存堆级读数现查（VK_EXT_memory_budget 缺席为 null）；
-/// 内部账 = MeshPool/ImageCache 进程自身口径。
-///
-/// # Errors
-/// 诊断资源缺席（系统参数校验失败，bevy_remote 回 internal）。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "BRP 只读读数口的参数表即数据源清单:监控账/池/贴图缓存/帧账/egui计时/帧率同步逐项只读,拆参数束过度设计"
-)]
+#[derive(SystemParam)]
+pub(crate) struct MonitorSources<'w> {
+    history: Res<'w, MonitorHistory>,
+    ctx: Option<Res<'w, Context>>,
+    mesh_pool: Res<'w, MeshPool>,
+    image_cache: Res<'w, ImageCache>,
+    perf: Res<'w, PerfLedger>,
+    egui_timing: Res<'w, EguiPassTiming>,
+    frame_sync: Res<'w, FrameSyncSettings>,
+}
+
+/// `ash_renderer/monitor_stats`：持续监控快照（只读）。
 #[system]
-pub(crate) fn monitor_stats(
-    In(_params): In<Option<Value>>,
-    history: Res<MonitorHistory>,
-    ctx: Option<Res<Context>>,
-    mesh_pool: Res<MeshPool>,
-    image_cache: Res<ImageCache>,
-    perf: Res<PerfLedger>,
-    egui_timing: Res<EguiPassTiming>,
-    frame_sync: Res<FrameSyncSettings>,
-) -> BrpResult {
-    let last = history.samples.back().copied();
-    let frame_wall = perf.snapshot().pop().map(|s| s.frame_wall_ms);
-    let vram = ctx
+pub(crate) fn monitor_stats(In(_params): In<Option<Value>>, src: MonitorSources) -> BrpResult {
+    let last = src.history.samples.back().copied();
+    let frame_wall = src.perf.latest().map(|s| s.frame_wall_ms);
+    let vram = src
+        .ctx
         .as_deref()
         .and_then(Context::memory_budget)
         .map(|heaps| {
-            // 设备局部堆 usage/budget 求和（监控窗口同款口径）
             heaps
                 .iter()
                 .filter(|h| h.device_local)
                 .fold((0u64, 0u64), |(u, b), h| (u + h.usage, b + h.budget))
         });
-    let ((v_used, v_cap), (i_used, i_cap)) = mesh_pool.usage();
+    let ((v_used, v_cap), (i_used, i_cap)) = src.mesh_pool.usage();
     Ok(json!({
         "fps": last.map(|s| s.fps),
         "frame_wall_ms": frame_wall,
-        "egui_pass_ms": egui_timing.last_ms,
-        "egui_pass_p50_ms": egui_timing.p50(),
-        "egui_pass_samples": egui_timing.sample_count(),
+        "egui_pass_ms": src.egui_timing.last_ms,
+        "egui_pass_p50_ms": src.egui_timing.p50(),
+        "egui_pass_samples": src.egui_timing.sample_count(),
         "ms": last.map(|s| s.ms),
         "elapsed_secs": last.map(|s| s.elapsed),
-        "history_len": history.samples.len(),
-        "refresh_millihertz": frame_sync.refresh_millihertz,
-        "frame_sync_enabled": frame_sync.enabled,
+        "history_len": src.history.samples.len(),
+        "refresh_millihertz": src.frame_sync.refresh_millihertz,
+        "frame_sync_enabled": src.frame_sync.enabled,
         "proc_working_set": last.and_then(|s| s.proc_working_set),
         "sys_total": last.and_then(|s| s.sys).map(|(t, _)| t),
         "sys_avail": last.and_then(|s| s.sys).map(|(_, a)| a),
@@ -68,25 +59,20 @@ pub(crate) fn monitor_stats(
             "mesh_vertex_capacity": v_cap,
             "mesh_index_used": i_used,
             "mesh_index_capacity": i_cap,
-            "image_resident_count": image_cache.resident_count(),
-            "image_resident_bytes": image_cache.resident_bytes(),
-            "image_graveyard": image_cache.graveyard_len(),
+            "image_resident_count": src.image_cache.resident_count(),
+            "image_resident_bytes": src.image_cache.resident_bytes(),
+            "image_graveyard": src.image_cache.graveyard_len(),
         },
     }))
 }
 
-/// `ash_renderer/frame_sync` 参数：`enabled` 可选——缺省只读。
 #[derive(serde::Deserialize, Default)]
 struct FrameSyncParams {
     #[serde(default)]
     enabled: Option<bool>,
 }
 
-/// `ash_renderer/frame_sync`：帧率同步开关读写。带 `enabled` 则写开关，缺省
-/// 只读；两种形态都返回当前 `{enabled, refresh_millihertz}` 供脚本 A/B 对账。
-///
-/// # Errors
-/// 参数不合法。
+/// `ash_renderer/frame_sync`：帧率同步开关读写。
 #[system]
 pub(crate) fn frame_sync_cmd(
     In(params): In<Option<Value>>,

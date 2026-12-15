@@ -12,7 +12,7 @@ use crate::{
         visibility_port::{apply_lod_params, read_lod_census, LodCensusInput},
         LodSettings, MeshPool,
     },
-    scene::{InstanceLedger, LodGroups},
+    scene::{collect_resident_instances, InstanceLedger, LodGroups},
 };
 
 use crate::remote::common::{
@@ -25,24 +25,18 @@ use crate::remote::common::{
 #[system]
 pub(crate) fn lod_census(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let view_proj = brp_view_proj(world, "投屏参照无法计算")?;
-    let pool = res::<MeshPool>(world)?;
+    let instances = collect_resident_instances(res::<InstanceLedger>(world)?, res::<MeshPool>(world)?);
     let lod_groups = res::<LodGroups>(world)?;
 
-    let mut meta: Vec<(Entity, u32, bool)> = Vec::new();
-    let mut inputs: Vec<LodCensusInput> = Vec::new();
-    for (entity, row) in res::<InstanceLedger>(world)?.rows() {
-        let Some(slot) = row.instance_slot else {
-            continue;
-        };
-        let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
-            continue;
-        };
-        let in_group = lod_groups.levels_of(row.mesh.id()).is_some();
-        meta.push((entity, slot, in_group));
+    let mut meta: Vec<(Entity, u32, bool)> = Vec::with_capacity(instances.len());
+    let mut inputs: Vec<LodCensusInput> = Vec::with_capacity(instances.len());
+    for inst in instances {
+        let in_group = lod_groups.levels_of(inst.mesh_id).is_some();
+        meta.push((inst.entity, inst.slot, in_group));
         inputs.push(LodCensusInput {
-            slot,
-            model: row.model,
-            local_aabb: mesh_slot.local_aabb,
+            slot: inst.slot,
+            model: inst.model,
+            local_aabb: inst.local_aabb,
         });
     }
 

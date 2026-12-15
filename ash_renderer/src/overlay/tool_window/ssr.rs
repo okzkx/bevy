@@ -1,11 +1,7 @@
 //! 屏幕空间反射页：开关、步进与命中判据、时域重投影、反射分辨率，
-//! 控件就地写 [`ReflectionSettings`]。`draw_frame` 每帧读同一份资源，改参下一帧生效；
-//! BRP `ssr_set` / `ssr_stats` 读写同一份，面板手动调与 AI 调参互不冲突。
-//!
-//! 语义提示：关档三段全跳（零命令零屏障），画面回到纯 IBL；改分辨率会重建反射
-//! 目标并清空时域历史，下一帧从本帧结果重新累积。
+//! 控件就地写 [`ReflectionSettings`]，滑杆边界全取自 [`SSR_PARAM_RANGES`] 唯一真源。
 
-use crate::render::ReflectionSettings;
+use crate::render::{ReflectionSettings, SSR_PARAM_RANGES};
 
 /// SSR 页的一次构建输入（控件就地写资源）。
 pub(in crate::overlay) struct SsrPage<'a> {
@@ -15,26 +11,27 @@ pub(in crate::overlay) struct SsrPage<'a> {
 impl SsrPage<'_> {
     pub(in crate::overlay) fn show(self, ui: &mut egui::Ui) {
         let Self { reflection } = self;
+        let r = &SSR_PARAM_RANGES;
         ui.checkbox(&mut reflection.enabled, "屏幕空间反射（ssr_enabled）");
         ui.monospace("BRP: ash_renderer/ssr_set / ssr_stats");
         ui.small("关 = 三段全跳（零命令零屏障），画面与纯 IBL 逐像素一致。");
-        ui.small("只在 Lambert 视图生效：调试视图（1–12）整段跳过。");
+        ui.small("只在 Lambert 视图生效：其余调试视图整段跳过。");
 
         ui.add_enabled_ui(reflection.enabled, |ui| {
             ui.separator();
             ui.strong("能量与门控");
             ui.add(
-                egui::Slider::new(&mut reflection.intensity, 0.0..=2.0)
+                egui::Slider::new(&mut reflection.intensity, r.intensity_ui.clone())
                     .text("强度")
                     .fixed_decimals(2),
             );
             ui.add(
-                egui::Slider::new(&mut reflection.roughness_cutoff, 0.0..=1.0)
+                egui::Slider::new(&mut reflection.roughness_cutoff, r.roughness_cutoff.clone())
                     .text("粗糙度门控")
                     .fixed_decimals(2),
             );
             ui.add(
-                egui::Slider::new(&mut reflection.edge_fade, 0.0..=0.5)
+                egui::Slider::new(&mut reflection.edge_fade, r.edge_fade_ui.clone())
                     .text("边缘淡出（屏幕比例）")
                     .fixed_decimals(2),
             );
@@ -43,17 +40,17 @@ impl SsrPage<'_> {
             ui.separator();
             ui.strong("步进");
             ui.add(
-                egui::Slider::new(&mut reflection.steps, 8..=256)
+                egui::Slider::new(&mut reflection.steps, r.steps_ui.clone())
                     .text("步进次数")
                     .fixed_decimals(0),
             );
             ui.add(
-                egui::Slider::new(&mut reflection.max_distance_m, 1.0..=50.0)
+                egui::Slider::new(&mut reflection.max_distance_m, r.max_distance_ui.clone())
                     .text("最大距离（米）")
                     .fixed_decimals(1),
             );
             ui.add(
-                egui::Slider::new(&mut reflection.thickness_m, 0.02..=1.0)
+                egui::Slider::new(&mut reflection.thickness_m, r.thickness_ui.clone())
                     .text("厚度容差（米）")
                     .fixed_decimals(2),
             );
@@ -65,7 +62,7 @@ impl SsrPage<'_> {
             ui.checkbox(&mut reflection.temporal, "时域累积（history reprojection）");
             ui.add_enabled(
                 reflection.temporal,
-                egui::Slider::new(&mut reflection.temporal_weight, 0.0..=0.995)
+                egui::Slider::new(&mut reflection.temporal_weight, r.temporal_weight.clone())
                     .text("历史权重")
                     .fixed_decimals(3),
             );
@@ -80,7 +77,7 @@ impl SsrPage<'_> {
                 ui.selectable_value(&mut reflection.scale, 4, "1/4 分辨率");
             });
             ui.small("scale = 分辨率除数；改动会重建反射目标并清空历史，下一帧重新累积。");
-            ui.small("全分辨率实测画质提升有限（管线本身无 AA），成本却涨在合成；默认半分辨率。");
+            ui.small("默认半分辨率在画质与合成开销之间平衡。");
         });
 
         ui.separator();

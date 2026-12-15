@@ -26,17 +26,19 @@ pub(crate) use content::{default_light_rotation, OUTDOOR_SUN};
 
 // mechanism/assets
 pub(crate) use mechanism::{
-    material_texture_handles, AssetInvalidations, AssetReadiness, AssetRetirements,
-    DrawListVerify, GapMode, GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups,
-    ResidencySet, ResidencySettings, ResidencyStats,
+    apply_gap_mode, apply_residency_settings, collect_gap_census, collect_mesh_residency_rows,
+    collect_resident_instances, material_texture_handles, AssetInvalidations, AssetReadiness,
+    AssetRetirements, DrawListVerify, GapSnapshot, InstanceLedger, InstanceRow, LodDemand,
+    LodGroups, ResidencySet, ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
 };
 
 // mechanism/editing
 pub(crate) use mechanism::{
-    apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind, mutate_asset,
-    replace_handles, spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, EntityRow,
-    HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeIndex, SceneTreeNode, TransformEdit,
-    TransformEditError, TransformEditQueue, TREE_MAX_DEPTH,
+    apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind,
+    load_world_scene, mutate_asset, reload_asset_path, replace_handles, resolve_primitive_source,
+    spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, EntityRow, HandleSwapReadback,
+    MutateAsset, ObjectOpError, SceneTreeIndex, SceneTreeNode, TransformEdit, TransformEditError,
+    TransformEditQueue, TREE_MAX_DEPTH,
 };
 
 // mechanism/generation
