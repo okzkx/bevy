@@ -60,13 +60,10 @@ use crate::render::passes::transparent::{
     TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_FORWARD_PIPELINE, TRANSPARENT_GATHER_PIPELINE,
     TRANSPARENT_SET_DESC, TRANSPARENT_SORT_PIPELINE,
 };
-use crate::render::passes::visibility::cull::CULL_PIPELINE;
-use crate::render::passes::visibility::hiz::{
-    HIZ_DOWNSAMPLE_PIPELINE, HIZ_OCCLUSION_SET_DESC, HIZ_REDUCE_SET_DESC,
+use crate::render::passes::visibility::{
+    BUILD_INDIRECT_PIPELINE, CULL_PIPELINE, HIZ_DOWNSAMPLE_PIPELINE, HIZ_OCCLUSION_SET_DESC,
+    HIZ_REDUCE_SET_DESC, LOD_SELECT_PIPELINE, OCCLUSION_PIPELINE,
 };
-use crate::render::passes::visibility::indirect::BUILD_INDIRECT_PIPELINE;
-use crate::render::passes::visibility::lod::LOD_SELECT_PIPELINE;
-use crate::render::passes::visibility::occlusion::OCCLUSION_PIPELINE;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;

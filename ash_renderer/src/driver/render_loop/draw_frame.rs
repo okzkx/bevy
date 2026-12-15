@@ -565,6 +565,7 @@ pub(crate) fn draw_frame(
         hiz: HizFrameDraw {
             occlusion: occl_dispatch,
             pyramid: visibility.hiz(),
+            reduce: visibility.hiz_reduce(),
         },
         lod: lod_dispatch,
         indirect: indirect_dispatch,
@@ -701,7 +702,7 @@ pub(crate) fn draw_frame(
         frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
     }
 
-    visibility.on_submitted();
+    visibility.on_submitted(slot);
     gpu.frames.advance();
     match present_failure {
         Some(e) => Err(fatal("present 失败，渲染链无法继续", e)),

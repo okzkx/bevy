@@ -13,10 +13,7 @@ use crate::render::passes::reflection::reflection_frame_draw::ReflectionFrameDra
 use crate::render::passes::shadow::passes::ShadowFrameDraw;
 use crate::render::passes::ssao::SsaoFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
-use crate::render::passes::visibility::cull::CullDraw;
-use crate::render::passes::visibility::hiz_frame::HizFrameDraw;
-use crate::render::passes::visibility::indirect::IndirectDraw;
-use crate::render::passes::visibility::lod::LodDraw;
+use crate::render::passes::visibility::{CullDraw, HizFrameDraw, IndirectDraw, LodDraw};
 use crate::render::resident::tables::instance_table::VisibilityRingOps;
 use crate::render::stats::perf_ledger::GpuTimer;
 

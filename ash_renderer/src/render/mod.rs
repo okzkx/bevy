@@ -88,20 +88,14 @@ pub use stats::perf_ledger::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger, Sh
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----
-pub use passes::visibility::cull::{
-    aabb_visible, frustum_planes, CullDiagnostics, CullDraw, CullSettings,
-};
-pub use passes::visibility::hiz::HizCensus;
-pub use passes::visibility::hiz_frame::HizFrameDraw;
-pub use passes::visibility::indirect::{IndirectDraw, IndirectStats};
-pub use passes::visibility::lod::{lod_raw_level, LodDiagnostics, LodDraw, LodSettings};
-pub use passes::visibility::occlusion::{
-    aabb_screen_rect, OcclusionDiagnostics, OcclusionDraw, OcclusionFallback, OcclusionSettings,
-};
 pub use passes::visibility::{
-    apply_lod_params, decode_lod_gap_bits, probe_occlusion_entries, read_cull_and_occlusion_marks,
-    read_hiz_census, read_lod_census, CullMarksSnapshot, LodCensusInput, LodCensusRow,
-    LodCensusSnapshot, OcclusionProbeInput, OcclusionProbeOutput, VisibilityGpu, VisibilityStage,
+    aabb_screen_rect, aabb_visible, apply_lod_params, decode_lod_gap_bits, frustum_planes,
+    lod_raw_level, probe_occlusion_entries, read_cull_and_occlusion_marks, read_hiz_census,
+    read_lod_census, sample_cull_visible_count, CullDiagnostics, CullDraw, CullMarksSnapshot,
+    CullSettings, HizCensus, HizFrameDraw, IndirectDraw, IndirectStats, LodCensusInput,
+    LodCensusRow, LodCensusSnapshot, LodDiagnostics, LodDraw, LodSettings, OcclusionDiagnostics,
+    OcclusionDraw, OcclusionFallback, OcclusionGate, OcclusionProbeInput, OcclusionProbeOutput,
+    OcclusionSettings, OcclusionVerdict, VisibilityGpu, VisibilityStage,
 };
 
 // ---- passes::gbuffer / shadow / lighting / transparent ----
