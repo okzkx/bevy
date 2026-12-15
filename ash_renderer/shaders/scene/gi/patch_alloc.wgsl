@@ -265,9 +265,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         existing = INVALID_PATCH;
     }
     if (existing != INVALID_PATCH) {
-        let old_geo = patch_geometry[existing];
-        let drift = abs(dot(old_geo.position.xyz - p, n));
-        if (drift > voxel * 0.35 || dot(old_geo.normal.xyz, n) < 0.7) {
+        // 锁定已分配槽的几何锚点（仅在法线退化时修复），避免共体素双面/窗框多线程互覆导致体素闪烁。
+        let old_norm = patch_geometry[existing].normal.xyz;
+        if (dot(old_norm, old_norm) < 1e-4) {
             patch_geometry[existing].position = vec4f(p, 1.0);
             patch_geometry[existing].normal = vec4f(n, 0.0);
         }

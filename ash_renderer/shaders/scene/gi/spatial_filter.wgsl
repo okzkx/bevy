@@ -96,7 +96,8 @@ fn spatial_filter(slot: u32, cell: u32, source: PatchIrradiance) -> PatchIrradia
     var acc_l1z = source.l1z.xyz;
     var weight_sum = 1.0;
 
-    var rng = gi_r2_init(low_bias_hash_32(cell), push.frame_index * 64u);
+    // 绑定稳定 cell_id 的确定性切平面采样核（不随 frame_index 随机换邻居，杜绝明暗边界体素 60 Hz 闪跳）。
+    var rng = gi_r2_init(low_bias_hash_32(cell), 0u);
     let taps = clamp(push.taps, 1u, 8u);
     for (var i = 0u; i < taps; i = i + 1u) {
         let jitter = gi_r2_sample2(rng, i) * 2.0 - vec2f(1.0);

@@ -68,7 +68,7 @@ const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 // 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
 // 稳态收敛槽按 1/stride 跨帧均匀轮转。
 const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
-const GI_CALM_HYSTERESIS: f32 = 0.96;
+const GI_CALM_HYSTERESIS: f32 = 0.988;
 
 var<workgroup> wg_rays: atomic<u32>;
 var<workgroup> wg_hits: atomic<u32>;
@@ -348,35 +348,23 @@ fn emissive_area_sample(
     return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
-fn gi_luma(c: vec3f) -> f32 {
-    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
-}
-
-// 单层亮度标量方差引导混合：
-// - 样本累积期（old < update_max）采用精确均值；
-// - CPU 感知到光照/场景变动（lighting_boost != 0）时立刻切换至 fast_hysteresis 实现 10～15 帧收敛；
-// - 稳态期仅依据亮度 z-score（相对该槽真实短期方差）调节滞后，低样本 MC 涨落锁定 0.96 防噪；
+// 单层亮度标量时域混合：
+// - 样本累积期（old < update_max）采用精确均值平滑爬坡；
+// - CPU 感知到光照/环境/场景变动（boost_t > 0）时立刻切换至 fast_hysteresis 实现快速收敛；
+// - 稳态期（boost_t == 0 且已过预热）锁定高滞后 GI_CALM_HYSTERESIS，彻底杜绝单帧命中
+//   100,000 lx 阳光墙面的离群火点反向击穿滞后引发 0.5m 表面方块爆闪；
 // - RGB 三通道共享同一标量权重，彻底消除逐通道步调错位造成的偏色。
 fn filter_temporally_variance_guided(
     short_hysteresis: f32,
     new_sample_count: u32,
     old_sample_count: u32,
-    old_variance: vec3f,
-    short_mean: vec3f,
     new_estimate: GiRgbl1,
     old_estimate: GiRgbl1,
     update_max: u32,
     boost_t: f32,
 ) -> GiRgbl1 {
-    let luma_old = gi_luma(old_estimate.l0);
-    let luma_short = gi_luma(short_mean);
-    let luma_var = max(gi_luma(max(old_variance, vec3f(0.0))), 0.0);
-    let old_std_dev = sqrt(luma_var);
-    let scale = max(old_std_dev, max(luma_old * 0.12, 1e-4));
-    let z_drift = abs(luma_short - luma_old) / scale;
-    let drift_weight = max(smoothstep(2.5, 5.0, z_drift), boost_t);
     let fast_hysteresis = clamp(short_hysteresis - 0.35, 0.30, 0.55);
-    var update_weight = mix(GI_CALM_HYSTERESIS, fast_hysteresis, drift_weight);
+    var update_weight = mix(GI_CALM_HYSTERESIS, fast_hysteresis, boost_t);
     if (old_sample_count < update_max) {
         let ramp = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
         update_weight = min(update_weight, ramp);
@@ -576,8 +564,6 @@ fn estimate_patch(gid_x: u32) {
         short_hysteresis,
         new_estimate_update_count,
         old_count,
-        old_variance,
-        new_l0_short,
         estimate,
         old_estimate,
         update_max,

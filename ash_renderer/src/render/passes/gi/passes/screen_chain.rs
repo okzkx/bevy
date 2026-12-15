@@ -17,7 +17,7 @@ pub const GI_DENOISE_PUSH_SIZE: u32 = 24;
 pub const GI_UPSAMPLE_PUSH_SIZE: u32 = 24;
 
 /// 1/4 屏幕 SVGF-lite 时域混合系数（新帧权重；配合 3×3 1.5σ 盒钳位，兼顾低噪与无残影）。
-pub const SCREEN_TEMPORAL_ALPHA: f32 = 0.22;
+pub const SCREEN_TEMPORAL_ALPHA: f32 = 0.10;
 /// À-Trous 去噪步长序列（1 / 2 / 4 / 4）。
 pub const DENOISE_STEPS: [u32; 4] = [1, 2, 4, 4];
 

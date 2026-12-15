@@ -184,8 +184,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let mean = m1 / n_valid;
     let sigma = sqrt(max(m2 / n_valid - mean * mean, vec3f(0.0)));
     let pad = max(mean * 0.05, vec3f(1e-4));
-    let clamp_min = max(mean - sigma * 2.5 - pad, vec3f(0.0));
-    let clamp_max = mean + sigma * 2.5 + pad;
+    let clamp_min = max(mean - sigma * 3.0 - pad, vec3f(0.0));
+    let clamp_max = mean + sigma * 3.0 + pad;
     let clamped_l0 = clamp(h_l0, clamp_min, clamp_max);
     let l1_scale = clamp(clamped_l0 / max(h_l0, vec3f(1e-5)), vec3f(0.0), vec3f(1.0));
     h_l0 = clamped_l0;
