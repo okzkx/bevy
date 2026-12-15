@@ -420,22 +420,19 @@ pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
     details.mesh_name = mesh_id.and_then(|id| asset_display_name(world, id));
     details.material_name = material_id.and_then(|id| asset_display_name(world, id));
     let keep: HashSet<AssetId<Image>> = texture_ids.iter().map(|(_, id)| *id).collect();
-    // 相位一（只读）：缓存命中的直接取，未命中的现算（本帧落账，下帧起命中）
+    // 相位一（只读）：区分未命中（None）与负缓存命中（Some(None)，如 BCn 压缩纹理），避免每帧重复解码
     let mut thumbs: HashMap<AssetId<Image>, Option<Arc<TextureThumb>>> = HashMap::new();
     {
         let cache = world.resource::<TextureThumbnails>();
         let images = world.get_resource::<Assets<Image>>();
         for &(_, id) in &texture_ids {
-            let hit = cache.0.get(&id).cloned().flatten();
-            thumbs.insert(
-                id,
-                hit.or_else(|| {
-                    images
-                        .and_then(|assets| assets.get(id))
-                        .and_then(make_thumbnail)
-                        .map(Arc::new)
-                }),
-            );
+            let thumb = resolve_cached_thumbnail(&cache.0, id, || {
+                images
+                    .and_then(|assets| assets.get(id))
+                    .and_then(make_thumbnail)
+                    .map(Arc::new)
+            });
+            thumbs.insert(id, thumb);
         }
     }
     details.textures = texture_ids
@@ -460,6 +457,18 @@ pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
         .0
         .retain(|id, _| keep.contains(id));
     world.insert_resource(details);
+}
+
+/// 缩略图缓存查表：区分未缓存（调 `decode`）与负缓存 `Some(None)`（直接返回，不重复解码）。
+fn resolve_cached_thumbnail(
+    cache: &HashMap<AssetId<Image>, Option<Arc<TextureThumb>>>,
+    id: AssetId<Image>,
+    decode: impl FnOnce() -> Option<Arc<TextureThumb>>,
+) -> Option<Arc<TextureThumb>> {
+    match cache.get(&id) {
+        Some(cached) => cached.clone(),
+        None => decode(),
+    }
 }
 
 /// 资产显示名：AssetServer 路径账里的标签（glTF 子资产如 "Mesh12/Primitive3"）
@@ -739,4 +748,28 @@ fn show_thumb(
         handle.id(),
         egui::vec2(THUMB_PT, THUMB_PT),
     )));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use bevy::asset::AssetId;
+    use bevy::prelude::Image;
+
+    use super::resolve_cached_thumbnail;
+
+    #[test]
+    fn negative_thumbnail_cache_entry_skips_redecode() {
+        let id = AssetId::<Image>::default();
+        let mut cache = HashMap::new();
+        cache.insert(id, None);
+        let mut decode_calls = 0usize;
+        let hit = resolve_cached_thumbnail(&cache, id, || {
+            decode_calls += 1;
+            None
+        });
+        assert!(hit.is_none());
+        assert_eq!(decode_calls, 0, "BCn 负缓存 Some(None) 必须命中，不得重复解码");
+    }
 }

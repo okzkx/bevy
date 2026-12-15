@@ -5,7 +5,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use ash::vk;
 
 use crate::{
-    overlay::{paint_overlay, OverlayLogState, UiDrawData},
+    overlay::{paint_overlay, OverlayLogState, PaintOverlayCtx, UiDrawData},
     render::{BindlessTextureTable, BufferHandle, Context, OverlayGpu, UiPaint, Uploader},
 };
 
@@ -34,17 +34,17 @@ pub(in crate::driver) fn create_overlay_draw(
         return Ok(None);
     };
     let ui_buffers = overlay.gpu.buffers(slot);
-    let paint = paint_overlay(
+    let paint = paint_overlay(PaintOverlayCtx {
         ctx,
-        &ui_data.egui,
-        &mut ui_data.frame,
-        &mut ui_data.mirror,
-        &mut overlay.gpu,
+        egui: &ui_data.egui,
+        frame: &mut ui_data.frame,
+        mirror: &mut ui_data.mirror,
+        gpu: &mut overlay.gpu,
         tables,
         uploader,
         slot,
-        [extent.width, extent.height],
-        &mut overlay.paint_log,
-    )?;
+        screen_px: [extent.width, extent.height],
+        log: &mut overlay.paint_log,
+    })?;
     Ok(paint.map(|p| (p, ui_buffers)))
 }

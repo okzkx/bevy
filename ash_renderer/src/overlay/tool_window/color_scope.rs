@@ -12,7 +12,7 @@ use crate::render::post_config::{
 };
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    Context, ExposureSettings, PostGpu, RenderMode, TodGradeState,
+    ExposureSettings, PostGpu, RenderMode, TodGradeState, POST_PARAM_RANGES,
 };
 
 /// 单张直方图高度（points）。
@@ -123,21 +123,19 @@ fn encode_unit(v: f32) -> f32 {
     }
 }
 
-/// 颜色校验页的一次构建输入。
+/// 颜色校验页的一次构建输入（纯只读消费 `Last` 阶段刷新好的 [`ColorScopeReader`]，不在 `Update` 做 GPU 回读）。
 pub(in crate::overlay) struct ColorPage<'a> {
     /// 采样开关（关 = 零 dispatch、零回读）。
     pub(in crate::overlay) settings: &'a mut ColorScopeSettings,
-    /// 8 Hz 回读节流器（最近快照与错误）。
-    pub(in crate::overlay) reader: &'a mut ColorScopeReader,
-    /// 后处理 GPU 包（读帧序号与节流回读 bins）。
+    /// 8 Hz 节流 / 单帧抓拍的只读快照。
+    pub(in crate::overlay) reader: &'a ColorScopeReader,
+    /// 后处理 GPU 包（仅读帧序号计算 `frame_age`）。
     pub(in crate::overlay) post_gpu: Option<&'a PostGpu>,
-    /// Vulkan 上下文（回读要用设备/队列）。
-    pub(in crate::overlay) vulkan: Option<&'a Context>,
-    /// 曲线/增益（与管线页、BRP `bloom_set` 同一份资源）。
+    /// 曲线/增益（与后处理页、BRP `bloom_set` 同一份资源）。
     pub(in crate::overlay) bloom: &'a mut BloomSettings,
-    /// 曝光（自动眼适应；BRP 未包装，面板直写资源）。
+    /// 曝光（自动眼适应；面板直写资源）。
     pub(in crate::overlay) exposure: &'a mut ExposureSettings,
-    /// 显示域校色（11.9；与「手动 / TOD」页签、自动白平衡同一份资源）。
+    /// 显示域校色（与「手动 / TOD」页签、自动白平衡同一份资源）。
     pub(in crate::overlay) grading: &'a mut ColorGradingSettings,
     /// TOD 当前插值结果（只读）。
     pub(in crate::overlay) tod: &'a TodGradeState,
@@ -157,7 +155,6 @@ impl ColorPage<'_> {
             settings,
             reader,
             post_gpu,
-            vulkan,
             bloom,
             exposure,
             mode,
@@ -241,30 +238,25 @@ impl ColorPage<'_> {
                     "读法：A→B 看曝光/泛光把分布推了多少；B 的 bin 均值应贴近测光 \
                      avg_log2+log2(scale)；C 看最终显示是否触顶、中灰落在哪。",
                 );
-                if !settings.enabled {
-                    ui.weak("开启 ① 颜色校验采样后，这里显示 A/B/C 域直方图与 CbCr 散布。");
-                } else if !chain_active {
-                    ui.weak("链未启用：采样不运行，无读数。");
-                } else {
+                if let Some(err) = reader.last_error() {
+                    ui.colored_label(ERROR_COLOR, format!("bins 回读失败：{err}"));
+                }
+                if settings.enabled {
+                    if !chain_active {
+                        ui.weak("链未启用：采样不运行，无读数。");
+                    } else {
+                        show_readings(ui, reader, post_gpu, state);
+                    }
+                } else if reader.snapshot().is_some() {
+                    ui.weak("当前展示最近一次单帧抓拍快照（持续采样关闭，零后台回读）。");
                     show_readings(ui, reader, post_gpu, state);
+                } else {
+                    ui.weak("开启 ① 颜色校验采样或点击「单帧采样」后，这里显示 A/B/C 域直方图与 CbCr 散布。");
                 }
             });
 
-        // 回读：只在开着采样时做，节流在 reader 内部
-        if settings.enabled {
-            match (vulkan, post_gpu) {
-                (Some(ctx), Some(post_gpu)) => {
-                    if let Err(err) = post_gpu.refresh_color_scope(ctx, reader, false) {
-                        ui.colored_label(ERROR_COLOR, format!("bins 回读失败：{err}"));
-                    }
-                }
-                _ => {
-                    ui.weak("Vulkan 上下文或 bins 未就绪（init 前首帧）");
-                }
-            }
-        }
-
         // ── ② 曝光（自动眼适应：读 HDR，不依赖采样；自动/手动互斥） ──
+        let ranges = &POST_PARAM_RANGES;
         ui.separator();
         ui.strong("② 曝光（自动眼适应）");
         ui.horizontal(|ui| {
@@ -279,28 +271,37 @@ impl ColorPage<'_> {
                 );
             }
             ui.add(
-                egui::Slider::new(&mut exposure.key, 0.002..=0.05)
+                egui::Slider::new(&mut exposure.key, ranges.exposure_key_ui.clone())
                     .logarithmic(true)
                     .text("目标中灰 key")
                     .fixed_decimals(4),
             );
-            ui.add(
-                egui::Slider::new(&mut exposure.min_scale, 0.05..=1.0)
+            let min_resp = ui.add(
+                egui::Slider::new(&mut exposure.min_scale, ranges.exposure_min_scale_ui.clone())
                     .text("倍数下限")
                     .fixed_decimals(2),
             );
-            ui.add(
-                egui::Slider::new(&mut exposure.max_scale, 1.0..=16.0)
+            let max_resp = ui.add(
+                egui::Slider::new(&mut exposure.max_scale, ranges.exposure_max_scale_ui.clone())
                     .text("倍数上限")
                     .fixed_decimals(2),
             );
+            if exposure.min_scale > exposure.max_scale {
+                if min_resp.changed() {
+                    exposure.max_scale = exposure.min_scale;
+                } else if max_resp.changed() {
+                    exposure.min_scale = exposure.max_scale;
+                } else {
+                    exposure.max_scale = exposure.min_scale;
+                }
+            }
             ui.add(
-                egui::Slider::new(&mut exposure.rate_brighten, 0.1..=10.0)
+                egui::Slider::new(&mut exposure.rate_brighten, ranges.exposure_rate_ui.clone())
                     .text("提亮速率 1/s")
                     .fixed_decimals(2),
             );
             ui.add(
-                egui::Slider::new(&mut exposure.rate_darken, 0.1..=10.0)
+                egui::Slider::new(&mut exposure.rate_darken, ranges.exposure_rate_ui.clone())
                     .text("压暗速率 1/s")
                     .fixed_decimals(2),
             );
@@ -321,14 +322,14 @@ impl ColorPage<'_> {
             });
             if bloom.curve == TonemapCurve::FilamentAces {
                 ui.add(
-                    egui::Slider::new(&mut bloom.gain, 0.5..=16.0)
+                    egui::Slider::new(&mut bloom.gain, ranges.bloom_gain_ui.clone())
                         .logarithmic(true)
                         .text("ACES 亮度增益")
                         .fixed_decimals(2),
                 );
             }
             ui.add(
-                egui::Slider::new(&mut bloom.tonemap_strength, 0.0..=1.0)
+                egui::Slider::new(&mut bloom.tonemap_strength, ranges.tonemap_strength.clone())
                     .text("校色强度")
                     .fixed_decimals(3),
             )
@@ -347,7 +348,7 @@ impl ColorPage<'_> {
         ui.checkbox(&mut grading.enabled, "开启校色（显示域）");
         if grading.enabled {
             ui.add(
-                egui::Slider::new(&mut grading.strength, 0.0..=1.0)
+                egui::Slider::new(&mut grading.strength, ranges.grading_strength.clone())
                     .text("强度")
                     .fixed_decimals(2),
             );
@@ -381,10 +382,10 @@ impl ColorPage<'_> {
     }
 }
 
-/// 读数：快照头 + A/B/C 域 + CbCr 散布（只在采样开且链启用时调用）。
+/// 读数：快照头 + A/B/C 域 + CbCr 散布。
 fn show_readings(
     ui: &mut egui::Ui,
-    reader: &mut ColorScopeReader,
+    reader: &ColorScopeReader,
     post_gpu: Option<&PostGpu>,
     state: &mut ColorPageState,
 ) {

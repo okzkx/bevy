@@ -91,8 +91,8 @@ pub struct UiDrawCall {
 pub struct UiPaint {
     /// 屏幕尺寸，单位 points（push 的 screen_size；已除过 ppp）。
     pub screen_pt: [f32; 2],
-    /// 每个 clip 一条 draw，各带自己的 scissor 与纹理/采样器槽位。
-    pub draws: Vec<UiDrawCall>,
+    /// 每个 clip 一条 draw，各带自己的 scissor 与纹理/采样器槽位（静止帧共享缓存切片零分配）。
+    pub draws: std::sync::Arc<[UiDrawCall]>,
 }
 
 impl UiPaint {
@@ -110,7 +110,7 @@ impl UiPaint {
             bind_graphics(device, cb, &overlay, &[bindless_set]);
             set_viewport(device, cb, extent);
             bind_vertex_index(device, cb, buffers.0.raw(), buffers.1.raw());
-            for call in &self.draws {
+            for call in self.draws.iter() {
                 device.cmd_set_scissor(
                     cb,
                     0,

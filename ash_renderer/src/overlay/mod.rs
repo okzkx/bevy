@@ -29,7 +29,6 @@ mod framework;
 mod tool_window;
 mod widgets;
 
-pub use framework::paint::AtlasMirror;
-pub use framework::ui::{EguiFrame, EguiState, OverlayPlugin};
+pub use framework::ui::OverlayPlugin;
 
-pub(crate) use framework::paint::{paint_overlay, OverlayLogState, UiDrawData};
+pub(crate) use framework::paint::{paint_overlay, OverlayLogState, PaintOverlayCtx, UiDrawData};

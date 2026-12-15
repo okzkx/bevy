@@ -269,6 +269,12 @@ impl ToolWindowState {
     }
 }
 
+/// `run_if` 门控：仅当工具窗口可见且当前停留在实体层级树页时返回 `true`，
+/// 避免隐藏或停留在其他页时每帧运行 `&mut World` 独占采集与全树重建。
+pub(in crate::overlay) fn entity_tree_page_active(tool: Option<Res<ToolWindowState>>) -> bool {
+    tool.is_some_and(|s| s.visible && s.page == ToolPage::EntityTree)
+}
+
 /// 工具窗口外壳的一次构建输入：[`ToolWindowParams::show`] 每帧组好，页面内容由
 /// `show` 的闭包按页分发。
 struct ToolWindow<'a> {
@@ -452,15 +458,15 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     ssao_settings: ResMut<'w, SsaoSettings>,
     /// 屏幕空间反射：独立页，与 BRP ssr_set 同源
     reflection_settings: ResMut<'w, ReflectionSettings>,
-    /// 颜色校验：开关/曝光/热力图
+    /// 颜色校验：开关/曝光/热力图（只读消费 Last 阶段刷新快照）
     color_scope_settings: ResMut<'w, ColorScopeSettings>,
-    color_scope_reader: ResMut<'w, ColorScopeReader>,
+    color_scope_reader: Res<'w, ColorScopeReader>,
     post_gpu: Option<Res<'w, PostGpu>>,
     /// 曝光（自动眼适应；颜色页直写）
     exposure_settings: ResMut<'w, ExposureSettings>,
     /// 颜色页跨帧纹理
     color_page: ResMut<'w, ColorPageState>,
-    /// 显示域校色（11.9；面板直写，BRP color_grading_* 同源）
+    /// 显示域校色（面板直写，BRP color_grading_* 同源）
     grading_settings: ResMut<'w, ColorGradingSettings>,
     /// TOD 当前插值结果（只读）
     tod_grade: Res<'w, TodGradeState>,
@@ -503,9 +509,14 @@ impl ToolWindowParams<'_, '_> {
         ticked
     }
 
-    /// 切页折叠/点选/显隐/树形态变化（资源 Changed）：面板 pass 触发源之一。
+    /// 切页折叠/点选/显隐/树形态变化或颜色页快照更新（资源 Changed）：面板 pass 触发源之一。
     pub(in crate::overlay) fn changed(&self) -> bool {
-        self.tool_state.is_changed() || self.selected.is_changed() || self.tree_state.is_changed()
+        self.tool_state.is_changed()
+            || self.selected.is_changed()
+            || self.tree_state.is_changed()
+            || (self.tool_state.visible
+                && self.tool_state.page == ToolPage::Color
+                && self.color_scope_reader.is_changed())
     }
 
     /// 方向光实体姿态（`+Z` = 太阳方向）：恰好一盏方向光才给，多盏/空场景 = `None`
@@ -527,11 +538,6 @@ impl ToolWindowParams<'_, '_> {
     /// 光方向辅助盘是否显示（面板勾选；内存态）。
     pub(in crate::overlay) fn light_gizmo_show(&self) -> bool {
         self.light_gizmo.show_light
-    }
-
-    /// 坐标轴指示器任一开关是否本帧变过（资源 Changed → gizmo 立即重画）。
-    pub(in crate::overlay) fn light_gizmo_changed(&self) -> bool {
-        self.light_gizmo.is_changed()
     }
 
     /// 建工具窗口并按当前页分发内容（须在 begin/end pass 之间调用）；实体树页
@@ -717,9 +723,8 @@ impl ToolWindowParams<'_, '_> {
             ToolPage::Color => {
                 ColorPage {
                     settings: &mut self.color_scope_settings,
-                    reader: &mut self.color_scope_reader,
+                    reader: &self.color_scope_reader,
                     post_gpu: self.post_gpu.as_deref(),
-                    vulkan: self.vulkan.as_deref(),
                     bloom: &mut self.bloom_settings,
                     exposure: &mut self.exposure_settings,
                     grading: &mut self.grading_settings,
