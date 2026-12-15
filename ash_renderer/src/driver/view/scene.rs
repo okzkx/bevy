@@ -74,6 +74,10 @@ pub(in crate::driver) struct CameraPose {
     pub(in crate::driver) rot: Quat,
     /// 投影 near（级联 z_ndc↔视深换算）。
     pub(in crate::driver) near: f32,
+    /// 垂直视场角（弧度），用于解析计算零旋转抖动级联包围球。
+    pub(in crate::driver) fov: f32,
+    /// 视口宽高比。
+    pub(in crate::driver) aspect_ratio: f32,
 }
 
 impl CameraPose {
@@ -99,9 +103,9 @@ impl<'a> FrameView<'a> {
         match cameras.single() {
             Ok((projection, global, ambient_override)) => {
                 let view_proj = projection.get_clip_from_view() * global.affine().inverse();
-                let near = match projection {
-                    Projection::Perspective(p) => p.near,
-                    _ => NON_PERSPECTIVE_NEAR,
+                let (near, fov, aspect_ratio) = match projection {
+                    Projection::Perspective(p) => (p.near, p.fov, p.aspect_ratio),
+                    _ => (NON_PERSPECTIVE_NEAR, std::f32::consts::FRAC_PI_4, 16.0 / 9.0),
                 };
                 Self {
                     view_proj,
@@ -111,6 +115,8 @@ impl<'a> FrameView<'a> {
                         pos: global.translation(),
                         rot: global.rotation(),
                         near,
+                        fov,
+                        aspect_ratio,
                     }),
                     ambient_override,
                 }
@@ -220,6 +226,38 @@ impl FrameUniformTable {
                 }),
             )
             .or_fatal("帧 UBO 写失败，渲染链无法继续")
+    }
+}
+
+/// 场景世界 AABB 缓存：静态帧零全量遍历，仅在实例表脏标/在场行数变化时重算。
+#[derive(Default)]
+pub(in crate::driver) struct SceneAabbCache {
+    cached: Option<(Vec3, Vec3)>,
+    last_ledger_len: usize,
+    last_live_count: usize,
+    valid: bool,
+}
+
+impl SceneAabbCache {
+    pub(in crate::driver) fn get_or_update(
+        &mut self,
+        ledger: &InstanceLedger,
+        pool: &MeshPool,
+        live_count: usize,
+        scene_clean: bool,
+    ) -> Option<(Vec3, Vec3)> {
+        if self.valid
+            && scene_clean
+            && self.last_ledger_len == ledger.len()
+            && self.last_live_count == live_count
+        {
+            return self.cached;
+        }
+        self.cached = scene_world_aabb(ledger, pool);
+        self.last_ledger_len = ledger.len();
+        self.last_live_count = live_count;
+        self.valid = true;
+        self.cached
     }
 }
 

@@ -27,8 +27,8 @@ struct MaterialRecord {
     sampler_index: u32,
     alpha_mode: u32,
     alpha_cutoff: f32,
-    // 垫到 64B：让后面的 vec4 落在 16B 对齐位置
-    _pad0: u32,
+    // 材质标志位（bit0 = MATERIAL_FLAG_DOUBLE_SIDED），同时把 emissive 推到 64B 对齐位置
+    flags: u32,
     // 自发光因子（线性域，rgb 有效；w 未用）。用 vec4 占满尾部 16B，与宿主
     // [f32; 4] 逐字节对齐（vec3<f32> 同样按 16 对齐，插字段时容易被推到下一个
     // 16B 槽位，导致跨端偏移错位）
@@ -39,6 +39,8 @@ struct MaterialRecord {
 const ALPHA_MODE_OPAQUE: u32 = 0u;
 const ALPHA_MODE_MASK: u32 = 1u;
 const ALPHA_MODE_BLEND: u32 = 2u;
+// 材质标志位（与宿主 MATERIAL_FLAG_* 同值域）。
+const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 1u;
 
 // 是否进透明层（与宿主 material_is_transparent 同口径）：blend 族恒透明；opaque
 // 保留 factor alpha<1 的兜底；mask 行恒走不透明 pass 的片元裁切。

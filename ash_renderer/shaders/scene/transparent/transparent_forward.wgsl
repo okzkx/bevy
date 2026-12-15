@@ -15,6 +15,8 @@ enable wgpu_binding_array;
 // #import mesh
 // #import cluster_lighting
 // #import ibl
+// #import shadow_ubo
+// #import shadow
 
 @group(0) @binding(0) var textures: binding_array<texture_2d<f32>>;
 @group(0) @binding(1) var samplers: binding_array<sampler>;
@@ -32,6 +34,10 @@ enable wgpu_binding_array;
 @group(4) @binding(2) var dfg_lut: texture_2d<f32>;
 @group(4) @binding(3) var<storage, read> sh_coeffs: array<vec4f, 9>;
 @group(4) @binding(4) var<storage, read> probe_buckets: array<vec4f, 64>;
+// set5 阴影：透明物体轻量 4-tap 硬件 PCF 接影（遵循同一开关与远距淡出）
+@group(5) @binding(0) var<uniform> shadow: ShadowUniforms;
+@group(5) @binding(1) var shadow_map_array: texture_depth_2d_array;
+@group(5) @binding(2) var shadow_cmp_sampler: sampler_comparison;
 
 @vertex
 fn vs_main(
@@ -64,8 +70,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let l = safe_light_dir(frame.dir_to_light.xyz);
     let dir_NoL = saturate(dot(n, l));
     if (dir_NoL > 0.0) {
+        let sh = shadow_visibility_fast(in.world_pos, n, l, in.clip.xy);
         light_sum = light_sum + surfaceShading(
-            pixel, l, vec4f(frame.light_color.rgb, 1.0), 1.0, dir_NoL, V, n, NoV, surf.occlusion);
+            pixel, l, vec4f(frame.light_color.rgb, 1.0), 1.0, dir_NoL, V, n, NoV, surf.occlusion)
+            * sh;
     }
     light_sum = accumulate_cluster_lights(
         light_sum, params, in.clip.xy, pixel, in.world_pos, V, n, NoV, surf.occlusion);

@@ -1,5 +1,5 @@
-//! GPU timestamp 计时与帧样本账。每帧槽一只 TIMESTAMP query pool（[`QUERIES_PER_FRAME`] = 18 位），
-//! 帧内写 18 个 timestamp（T0–T17），下一轮该槽 fence 等完后取回。池位宽必须等于实际写入数：
+//! GPU timestamp 计时与帧样本账。每帧槽一只 TIMESTAMP query pool（[`QUERIES_PER_FRAME`] = 24 位），
+//! 帧内写 24 个 timestamp（T0–T23），下一轮该槽 fence 等完后取回。池位宽必须等于实际写入数：
 //! reset 过但没写的查询位会让 `get_query_pool_results` 报 NOT_READY，整槽读数全丢（踩过）。
 //!
 //! 采样阶段：T0 用 TOP_OF_PIPE；其余用 BOTTOM_OF_PIPE，等记录序之前的命令全部走完才写。
@@ -26,6 +26,12 @@
 //! | T15 | ④.5 GI 世界侧准备（滚动/淘汰/整理/播种/自发光/光源）后 | GI 世界准备（T4→T15） |
 //! | T16 | ④.5 GI 辐射估计 + bounce 申请后 | GI 辐射估计（T15→T16） |
 //! | T17 | ④.5 GI 世界侧空间/时域滤波后 | GI 世界滤波（T16→T17）；屏幕链取 T17→T5 |
+//! | T18 | ② 段 shadow_build 之前 | shadow 命令组装起点 |
+//! | T19 | ② 段 shadow_build 之后 | shadow 命令组装（T18→T19） |
+//! | T20 | ③ 段 shadow 级联 0 之后 | shadow 级联 0（T2→T20） |
+//! | T21 | ③ 段 shadow 级联 1 之后 | shadow 级联 1（T20→T21） |
+//! | T22 | ③ 段 shadow 级联 2 之后 | shadow 级联 2（T21→T22）；级联 3 取 T22→T3 |
+//! | T23 | ④.7 屏幕阴影遮罩（ScreenShadow）后 | 屏幕阴影求值（T12→T23） |
 //!
 //! timestamp 只用于诊断：队列族 `timestamp_valid_bits == 0` 时降级停用（warn 一次），不阻断渲染。
 //!
@@ -46,8 +52,8 @@ fn wrapping_timestamp_delta(start: u64, end: u64, mask: u64) -> u64 {
     end.wrapping_sub(start) & mask
 }
 
-/// 每帧槽查询位数（= 实际写入的 T0..T17 数；见模块注释的位宽约束）。
-pub(crate) const QUERIES_PER_FRAME: u32 = 18;
+/// 每帧槽查询位数（= 实际写入的 T0..T23 数；见模块注释的位宽约束）。
+pub(crate) const QUERIES_PER_FRAME: u32 = 24;
 
 /// timestamp 采样点位：变体名 = 该点收尾的段，数值 = query pool 内槽位号。
 /// 各点位在录制体里的落位见模块注释表。
@@ -89,6 +95,31 @@ pub enum TimestampPoint {
     GiEstimate = 16,
     /// ④.5 GI 世界侧空间/时域滤波结束；不滤波的帧 ≈ GiEstimate；屏幕链 = GiWorldFilter→SurfaceCache。
     GiWorldFilter = 17,
+    /// ② 段 shadow 命令组装开始。
+    ShadowBuildStart = 18,
+    /// ② 段 shadow 命令组装结束。
+    ShadowBuildEnd = 19,
+    /// ③ 段 shadow 级联 0 结束；跳过帧 ≈ Compute。
+    ShadowC0 = 20,
+    /// ③ 段 shadow 级联 1 结束；跳过帧 ≈ ShadowC0。
+    ShadowC1 = 21,
+    /// ③ 段 shadow 级联 2 结束；跳过帧 ≈ ShadowC1；级联 3 = ShadowC2→Shadow。
+    ShadowC2 = 22,
+    /// 屏幕阴影遮罩（ScreenShadow）结束；未独立或关档帧 ≈ Ssao。
+    ShadowEval = 23,
+}
+
+/// 阴影六段 GPU 计时（毫秒）：`c0..c3` 首尾相接之和等于 `depth_total_ms`（Compute → Shadow），
+/// `build_ms` 为 ② 段命令组装，`eval_ms` 为屏幕阴影遮罩求值。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShadowGpuTimings {
+    pub depth_total_ms: f32,
+    pub build_ms: f32,
+    pub c0_ms: f32,
+    pub c1_ms: f32,
+    pub c2_ms: f32,
+    pub c3_ms: f32,
+    pub eval_ms: f32,
 }
 
 /// GI 五段 GPU 计时（毫秒）：前四段首尾相接之和等于 `total_ms`（GBuffer → SurfaceCache），
@@ -130,8 +161,20 @@ pub struct FrameSample {
     /// 上述 CPU 各段合计。
     pub cpu_total_ms: f32,
     pub gpu_compute_ms: f32,
-    /// shadow depth pass（四级联）。
+    /// shadow depth pass（四级联总计）。
     pub gpu_shadow_ms: f32,
+    /// ② 段 shadow 剔除与命令组装。
+    pub gpu_shadow_build_ms: f32,
+    /// ③ 段 shadow 级联 0 深度光栅化。
+    pub gpu_shadow_c0_ms: f32,
+    /// ③ 段 shadow 级联 1 深度光栅化。
+    pub gpu_shadow_c1_ms: f32,
+    /// ③ 段 shadow 级联 2 深度光栅化。
+    pub gpu_shadow_c2_ms: f32,
+    /// ③ 段 shadow 级联 3 深度光栅化。
+    pub gpu_shadow_c3_ms: f32,
+    /// 屏幕阴影遮罩求值（ScreenShadow Pass）。
+    pub gpu_shadow_eval_ms: f32,
     /// G-buffer pass。
     pub gpu_gbuffer_ms: f32,
     /// 合成（光照 + 透明层）。
@@ -285,6 +328,8 @@ pub struct GpuTimer {
     pub enabled: bool,
     /// 最近一次完整取回的 GI 五段计时缓存：高负载下偶发 NOT_READY 时不向控制面回吐 0.0。
     last_gi_breakdown: Option<GiGpuTimings>,
+    /// 最近一次完整取回的阴影六段计时缓存。
+    last_shadow_breakdown: Option<ShadowGpuTimings>,
 }
 
 impl GpuTimer {
@@ -347,6 +392,7 @@ impl GpuTimer {
             recorded: std::array::from_fn(|_| AtomicBool::new(false)),
             enabled,
             last_gi_breakdown: None,
+            last_shadow_breakdown: None,
         })
     }
 
@@ -467,6 +513,29 @@ impl GpuTimer {
             tlas_ms: seg(IblCapture, RayTracingTlas),
         };
         self.last_gi_breakdown = Some(timings);
+        Ok(Some(timings))
+    }
+
+    /// 取本槽阴影六段子计时（毫秒）。停用或从未录制过返回 None；高负载下偶发 NOT_READY 回退缓存。
+    ///
+    /// # Errors
+    /// 取结果失败（如设备丢失）。
+    pub fn fetch_shadow_breakdown(&mut self, slot: usize) -> Result<Option<ShadowGpuTimings>> {
+        let Some(raw) = self.fetch_raw(slot)? else {
+            return Ok(self.last_shadow_breakdown);
+        };
+        use TimestampPoint::*;
+        let seg = |a: TimestampPoint, b: TimestampPoint| self.span_ms(&raw, a, b);
+        let timings = ShadowGpuTimings {
+            depth_total_ms: seg(Compute, Shadow),
+            build_ms: seg(ShadowBuildStart, ShadowBuildEnd),
+            c0_ms: seg(Compute, ShadowC0),
+            c1_ms: seg(ShadowC0, ShadowC1),
+            c2_ms: seg(ShadowC1, ShadowC2),
+            c3_ms: seg(ShadowC2, Shadow),
+            eval_ms: seg(Ssao, ShadowEval),
+        };
+        self.last_shadow_breakdown = Some(timings);
         Ok(Some(timings))
     }
 

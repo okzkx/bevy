@@ -82,7 +82,7 @@ pub use frame::scene_resources::SceneResources;
 pub use stats::egui_pass_timing::EguiPassTiming;
 pub use stats::frame_trace::{FrameTrace, Prepared, SegmentId, SegmentOutcome, TraceState};
 pub(crate) use stats::monitor_history::MonitorHistory;
-pub use stats::perf_ledger::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger};
+pub use stats::perf_ledger::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger, ShadowGpuTimings};
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----
@@ -104,15 +104,16 @@ pub use passes::visibility::{
 
 // ---- passes::gbuffer / shadow / lighting / transparent ----
 pub use passes::gbuffer::{GBufferGpu, GBufferStage};
-pub use passes::shadow::shadow_cascades::{
-    cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
-    ShadowUniformsData, SHADOW_CASCADES, SHADOW_MAP_SIZE,
-};
-pub use passes::shadow::shadow_frame::{ShadowFrameDraw, ShadowPasses};
-pub use passes::shadow::shadow_map::ShadowWriteDraw;
 pub use passes::shadow::{
-    apply_shadow_compact, apply_shadow_enabled, read_shadow_stats, ShadowCascadeStats, ShadowGpu,
-    ShadowSlotStats, ShadowStage, ShadowStatsSnapshot,
+    apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, cascade_matrices,
+    pack_shadow_uniforms, read_shadow_stats, ScreenShadowDraw, ScreenShadowRtBindings,
+    ShadowBackend, ShadowBuildParams, ShadowCacheStats, ShadowCascadeInput, ShadowCascadeStats,
+    ShadowCascades, ShadowDebugMode, ShadowFrameDraw, ShadowGpu, ShadowParamRanges, ShadowPasses,
+    ShadowQuality, ShadowQualityPreset, ShadowScheduleDecision, ShadowScheduleInput,
+    ShadowSetParams, ShadowSetResult, ShadowSettings, ShadowSlotStats, ShadowStage,
+    ShadowStatsSnapshot, ShadowUiSnapshot, ShadowUniformsData, ShadowWriteDraw, MAX_MASK_CASCADES,
+    SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_FLAG_PCSS, SHADOW_FLAG_RT_BACKEND,
+    SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT, SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
 };
 pub use passes::lighting::cluster::{
     pack_cluster_uniforms, ClusterBuildDraw, ClusterFrameDraw, LightClusterTable,

@@ -3,7 +3,9 @@ use bevy::log::info;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
-use crate::render::core::binding::set_layout::{BindingDesc, DescKind, SetLayoutDesc, SetLayouts};
+use crate::render::core::binding::set_layout::{
+    stages, BindingDesc, DescKind, SetLayoutDesc, SetLayouts,
+};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
@@ -12,14 +14,15 @@ use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 use crate::render::Context;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
+const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 
-/// 光线求交描述符集：b0 TLAS / b1 顶点池 / b2 索引池 / b3 调试图 / b4 统计。
+/// 光线求交描述符集：b0 TLAS / b1 顶点池 / b2 索引池（compute+片元共享）/ b3 调试图 / b4 统计。
 pub(crate) static RAY_TRACING_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "ray_tracing",
     &[
-        BindingDesc::new(0, DescKind::AccelerationStructure, COMPUTE),
-        BindingDesc::new(1, DescKind::StorageBuffer, COMPUTE),
-        BindingDesc::new(2, DescKind::StorageBuffer, COMPUTE),
+        BindingDesc::new(0, DescKind::AccelerationStructure, stages(&[COMPUTE, FRAGMENT])),
+        BindingDesc::new(1, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
+        BindingDesc::new(2, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
         BindingDesc::new(3, DescKind::StorageImage, COMPUTE),
         BindingDesc::new(4, DescKind::StorageBuffer, COMPUTE),
     ],

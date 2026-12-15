@@ -1,30 +1,38 @@
-//! 级联方向光阴影（CSM）：四级联矩阵计算、GPU 阴影间接命令组装与阴影深度渲染。
+//! 级联方向光阴影（Shadow v2）：四层分层架构（配置 → 资源 → 执行 → 控制面）。
 //!
-//! - **九段位置**：② `shadow_build`（组装四级联阴影 indirect 命令）；③ `shadow_depth`（渲染四张阴影深度图，④ G-buffer 之前）。
-//! - **输入 / 输出**：读实例表（`shadow_marks` + 粗一档 LOD）+ 网格池 + 级联 UBO；写四张级联深度图，
-//!   经恒绑 `SHADOW_SET_DESC` 供 ⑤ 合成、④.5 GI 与 ⑤.5 透明层采样。
-//! - **关档策略**：`ShadowSettings::enabled == false` 或空场时跳过命令组装与深度渲染，
-//!   描述符集与阴影图布局屏障恒录，着色器内阴影因子恒 1.0。
+//! - **九段位置**：② `shadow_build`（组装阴影间接命令）；③ `shadow_depth`（按脏级联渲染深度图，④ G-buffer 之前）。
+//! - **输入 / 输出**：读实例表 + 网格池 + 级联 UBO；写四级联深度图，经恒绑 `SHADOW_SET_DESC` 供 ⑤ 合成采样。
+//! - **关档策略**：`ShadowSettings::enabled == false` 或空场时跳过命令组装与深度渲染，已完成首次布局初始化后零屏障零写入，着色器内阴影因子恒 1.0。
 //!
-//! | 文件 | 职责 |
+//! | 目录/文件 | 职责 |
 //! |---|---|
-//! | `mod.rs` | 模块名片与门面重出口 |
-//! | `shadow_gpu.rs` | `ShadowStage` / `ShadowGpu` 运行时自治包（初始化 / 帧槽 UBO / 备料） |
-//! | `shadow_port.rs` | 对外窄控制面（开关 / 紧缩 / `shadow_stats` 回读） |
-//! | `shadow_cascades.rs` | `ShadowSettings`、四级联切分矩阵与 UBO 打包 |
-//! | `shadow_build.rs` | 每级联阴影间接命令组装 compute 管线 |
-//! | `shadow_map.rs` | 四级联阴影深度图目标、描述符集与深度写入图形管线 |
-//! | `shadow_frame.rs` | 一帧阴影两段录制束 |
+//! | `config/` | 设置唯一真源与范围表、四档画质画像、四级联光空间拟合 |
+//! | `resources/` | 类型化 UBO 打包/解码、`DEVICE_LOCAL` 缓冲与紧凑 MASK 命令环、深度图目标与描述符集 |
+//! | `passes/` | 命令组装 compute、深度光栅化管线、脏级联布局调度与录制束 |
+//! | `port/` | 对外窄控制面（`shadow_set` / `shadow_compact_set` / `shadow_stats`） |
+//! | `shadow_gpu.rs` | `ShadowStage` / `ShadowGpu` 运行时自治包 |
 
-pub(crate) mod shadow_build;
-pub(crate) mod shadow_cascades;
-pub(crate) mod shadow_frame;
+pub mod config;
+pub mod passes;
+pub mod port;
+pub mod resources;
 pub mod shadow_gpu;
-pub(crate) mod shadow_map;
-pub mod shadow_port;
 
-pub use self::shadow_gpu::{ShadowGpu, ShadowStage};
-pub use self::shadow_port::{
-    apply_shadow_compact, apply_shadow_enabled, read_shadow_stats, ShadowCascadeStats,
-    ShadowSlotStats, ShadowStatsSnapshot,
+pub use self::config::{
+    cascade_matrices, ShadowBackend, ShadowCascadeInput, ShadowCascades, ShadowDebugMode,
+    ShadowParamRanges, ShadowQuality, ShadowQualityPreset, ShadowSettings, SHADOW_CASCADES,
+    SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
 };
+pub use self::passes::{
+    ScreenShadowDraw, ScreenShadowRtBindings, ShadowBuildParams, ShadowCacheStats, ShadowFrameDraw,
+    ShadowPasses, ShadowScheduleDecision, ShadowScheduleInput, ShadowWriteDraw,
+};
+pub use self::port::{
+    apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, read_shadow_stats,
+    ShadowCascadeStats, ShadowSetParams, ShadowSetResult, ShadowSlotStats, ShadowStatsSnapshot,
+};
+pub use self::resources::{
+    pack_shadow_uniforms, ShadowUniformsData, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
+    SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
+};
+pub use self::shadow_gpu::{ShadowGpu, ShadowStage, ShadowUiSnapshot};

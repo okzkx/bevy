@@ -1,173 +1,36 @@
-// CSM 阴影采样公共片段（8.3 的 PCSS + 9.6 的低档 PCF）：按视深选级联、法线抬升投影、
-// 出盒退级、级间淡出。从 `scene/gbuffer/gbuffer_composite.wgsl` 整段抽出（9.6.2 的
-// "合成端继续用同一定义"），合成端与 9.6 estimation compute 共用这一份。
+// Shadow v2 硬件比较采样与物理 PCSS 公共片段：
+// - 单张 5 层 texture_depth_2d_array（layer 0/1 为双缓冲 c0，layer 2/3/4 为持久缓存 c1..c3）
+// - 硬件 sampler_comparison（CompareOp::GREATER_OR_EQUAL，2×2 硬件双线性 PCF）
+// - 世界角半径物理 PCSS + 全亮/全遮挡双端早退 + RPDB 接收面斜率偏置 + IGN 蓝噪声旋转
+// - IGN 抖动单采样级联过渡 / 双级平滑混合 + 末级远距平滑淡出（闭环 F30）
 //
-// 入口文件须声明本片段读的全局（名字即契约）：
-//   shadow: ShadowUniforms        —— 级联矩阵/分割带/开关/texel 尺度（common/shadow_ubo.wgsl）
-//   shadow_map0..3: texture_2d<f32> —— 四级联深度图（D32，不可过滤，只用 textureLoad）
-// 光方向不走全局：调用方把 `safe_light_dir(frame.dir_to_light.xyz)` 传进来，本片段
-// 不依赖帧 UBO（compute 入口的 set 序因此少一条）。
-//
-// 深度比较是 reverse-Z：更近太阳 = 值更大。UBO `map_size.y < 0.5` = 阴影关（可见性恒 1）。
-// 采样核是逐像素旋转的螺旋盘（不是规则网格）：近级联 texel 世界尺寸约 1cm，
-// 屏幕上一个 texel 不足一像素，固定网格会把阴影图 texel 网格叠成可见交叉网纹。
+// 调用入口须声明全局：
+//   shadow: ShadowUniforms
+//   shadow_map_array: texture_depth_2d_array
+//   shadow_cmp_sampler: sampler_comparison
 
-// 半影宽度 / 遮挡体到接收面距离（米/米），约等于把太阳当成有面积的光源
-const SHADOW_PENUMBRA_SCALE: f32 = 0.02;
-// 半影半径上限（texel）；同时是出盒判定的采样核余量
-const SHADOW_MAX_RADIUS: f32 = 4.0;
-// 采样盘 tap 数（黄金角螺旋，半径按 sqrt((i+0.5)/N) 分布 → 盘内面积均匀）
-const SHADOW_TAPS: u32 = 16u;
-// 黄金角（弧度）：相邻 tap 的角步长，使螺旋在盘内无可见径向条带
 const SHADOW_GOLDEN_ANGLE: f32 = 2.3999632;
-// blocker 搜索盘半径（texel）：与原 3×3 步长 2（覆盖 ±2 texel）同域
-const SHADOW_BLOCKER_RADIUS: f32 = 2.0;
-// 级联淡出带宽占本级覆盖范围的比例：末段与下一级线性混合，消除分割带硬切
-const SHADOW_FADE_FRACTION: f32 = 0.10;
-// 级联覆盖近端（米），镜像 cascades.rs 的 SHADOW_NEAR_DISTANCE
-const SHADOW_NEAR_DISTANCE: f32 = 0.5;
-// 低档 PCF 的 tap 数（含中心）：estimation 每条命中射线只配一次阴影采样
-const SHADOW_LOW_TAPS: f32 = 5.0;
+const SHADOW_FADE_FRACTION: f32 = 0.12;
+const SHADOW_FAR_FADE_FRACTION: f32 = 0.12;
+const SHADOW_FLAG_PCSS: u32 = 1u;
+const SHADOW_FLAG_SMOOTH_BLEND: u32 = 2u;
+const SHADOW_FLAG_TRANSPARENT: u32 = 4u;
 
-// 级联 3 深度图边长是近三级联的一半（cascades.rs 的 SHADOW_FAR_MAP_SIZE）。
-fn shadow_cascade_map_size(ci: u32) -> f32 {
-    return select(shadow.map_size.x, shadow.map_size.z, ci == 3u);
+fn shadow_layer(ci: u32) -> i32 {
+    let c0_layer = i32(shadow.map_size.z + 0.5);
+    return select(i32(ci + 1u), c0_layer, ci == 0u);
 }
 
-fn shadow_map_load(ci: u32, px: vec2<i32>) -> f32 {
-    let last = i32(shadow_cascade_map_size(ci)) - 1;
-    let p = clamp(px, vec2<i32>(0), vec2<i32>(last));
-    switch ci {
-        case 0u: { return textureLoad(shadow_map0, p, 0).r; }
-        case 1u: { return textureLoad(shadow_map1, p, 0).r; }
-        case 2u: { return textureLoad(shadow_map2, p, 0).r; }
-        default: { return textureLoad(shadow_map3, p, 0).r; }
-    }
+// Interleaved Gradient Noise：高频蓝噪声分布、无世界坐标周期条纹，屏幕静态零沸腾。
+fn shadow_ign(pixel: vec2f) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
 }
 
-// 逐像素旋转相位（弧度）：哈希钉在世界坐标上——相机移动时采样相位不随屏幕漂移
-// （无 TAA，逐像素抖动若随屏幕变化会让半影像素"沸腾"）；相邻像素世界点相差 ~1cm
-// 就完全去相关，足够把规则网格打散成高频噪点。
-fn shadow_rotation(world_pos: vec3f) -> f32 {
-    let p = world_pos.xz * 733.0 + vec2f(world_pos.y * 317.0, world_pos.y * 419.0);
-    return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-}
-
-// 反照率相关的 bias（米 → 光深度）：斜面上采样点离中心越远，表面自身在图里越"高"。
-fn shadow_bias(ci: u32, no_l: f32, tap_distance: f32) -> f32 {
-    let texel_world = shadow.texel_world[ci];
-    let inv_span = shadow.inv_span[ci];
-    let tan_t = sqrt(max(1.0 - no_l * no_l, 0.0)) / max(no_l, 0.25);
-    let bias_m = texel_world * (1.0 + tan_t) + 0.01;
-    let slope_m = texel_world * tan_t;
-    return (bias_m + slope_m * tap_distance) * inv_span;
-}
-
-// 单级联 PCSS：px = 接收点 texel 坐标，own = 接收点 reverse-Z 光深度。
-// 斜面上采样点离中心越远，表面自身在图里越"高"，bias 按 tap 距离 × 坡度加。
-fn shadow_pcss(ci: u32, px: vec2f, own: f32, no_l: f32, rot: f32) -> f32 {
-    let inv_span = shadow.inv_span[ci];
-    let texel_world = shadow.texel_world[ci];
-    let center = vec2<i32>(px);
-    // 旋转盘：黄金角步进（复数旋转）代替逐 tap 三角函数；blocker 与 PCF 同一相位。
-    let step_c = cos(SHADOW_GOLDEN_ANGLE);
-    let step_s = sin(SHADOW_GOLDEN_ANGLE);
-    let rot_c = cos(rot);
-    let rot_s = sin(rot);
-    // —— blocker search（16 tap 旋转盘，外圈 2 texel）
-    var blocker_sum = 0.0;
-    var blocker_count = 0.0;
-    var rc = rot_c;
-    var rs = rot_s;
-    for (var i = 0u; i < SHADOW_TAPS; i = i + 1u) {
-        let r = sqrt((f32(i) + 0.5) * (1.0 / f32(SHADOW_TAPS))) * SHADOW_BLOCKER_RADIUS;
-        let off = vec2f(rc, rs) * r;
-        let d = shadow_map_load(ci, center + vec2<i32>(round(off)));
-        if (d > own + shadow_bias(ci, no_l, length(off))) {
-            blocker_sum = blocker_sum + d;
-            blocker_count = blocker_count + 1.0;
-        }
-        let next_c = rc * step_c - rs * step_s;
-        rs = rc * step_s + rs * step_c;
-        rc = next_c;
-    }
-    if (blocker_count == 0.0) {
-        return 1.0;
-    }
-    // —— 半影半径：遮挡体到接收面的米距离 × 光源尺度 → texel
-    let blocker_m = (blocker_sum / blocker_count - own) / inv_span;
-    let radius = clamp(blocker_m * SHADOW_PENUMBRA_SCALE / texel_world, 1.0, SHADOW_MAX_RADIUS);
-    // —— PCF（16 tap 旋转盘，外圈 = 半影半径）
-    var lit = 0.0;
-    rc = rot_c;
-    rs = rot_s;
-    for (var i = 0u; i < SHADOW_TAPS; i = i + 1u) {
-        let r = sqrt((f32(i) + 0.5) * (1.0 / f32(SHADOW_TAPS))) * radius;
-        let off = vec2f(rc, rs) * r;
-        let d = shadow_map_load(ci, center + vec2<i32>(round(off)));
-        lit = lit + select(1.0, 0.0, d > own + shadow_bias(ci, no_l, length(off)));
-        let next_c = rc * step_c - rs * step_s;
-        rs = rc * step_s + rs * step_c;
-        rc = next_c;
-    }
-    return lit / f32(SHADOW_TAPS);
-}
-
-// 低档 PCF（9.6 estimation 用）：中心 + 4 邻域十字共 5 tap，无旋转核、无 blocker 搜索、
-// 半影半径恒 1 texel。GI 的每条命中射线都要一次阴影采样，全价 PCSS 在这里太贵；
-// 方向光在 GI 里的角色是"挡住即变暗"，不需要半影精度。
-fn shadow_pcf_low(ci: u32, px: vec2f, own: f32, no_l: f32) -> f32 {
-    let center = vec2<i32>(px);
-    let b = shadow_bias(ci, no_l, 1.0);
-    var lit = 0.0;
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(1, 0)) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(-1, 0)) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(0, 1)) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(0, -1)) <= own + b);
-    return lit / SHADOW_LOW_TAPS;
-}
-
-// 单级采样：投影点（法线抬升后）落出本级盒返回 -1——调用方按原语义退到下一级。
-fn shadow_cascade(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32, rot: f32) -> f32 {
-    let size = shadow_cascade_map_size(ci);
-    let margin = SHADOW_MAX_RADIUS + 3.0;
-    // 法线抬升（防自遮蔽）：1~3 texel，掠射面抬得多
-    let lifted = world_pos + n * (shadow.texel_world[ci] * (1.0 + 2.0 * (1.0 - no_l)));
-    let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
-    let ndc = cs.xyz / cs.w;
-    let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - 0.5 * ndc.y) * size;
-    let inside = all(px >= vec2f(margin)) && all(px <= vec2f(size - margin))
-        && ndc.z >= 0.0 && ndc.z <= 1.0;
-    if (!inside) {
-        return -1.0;
-    }
-    return shadow_pcss(ci, px, ndc.z, no_l, rot);
-}
-
-// 低档版的单级采样：同一条投影与出盒判据，核换成 5 tap PCF。
-fn shadow_cascade_low(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32) -> f32 {
-    let size = shadow_cascade_map_size(ci);
-    let margin = SHADOW_MAX_RADIUS + 3.0;
-    let lifted = world_pos + n * (shadow.texel_world[ci] * (1.0 + 2.0 * (1.0 - no_l)));
-    let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
-    let ndc = cs.xyz / cs.w;
-    let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - 0.5 * ndc.y) * size;
-    let inside = all(px >= vec2f(margin)) && all(px <= vec2f(size - margin))
-        && ndc.z >= 0.0 && ndc.z <= 1.0;
-    if (!inside) {
-        return -1.0;
-    }
-    return shadow_pcf_low(ci, px, ndc.z, no_l);
-}
-
-// 起始级联的选择结果（WGSL 没有元组，回结构体）。
 struct ShadowCascadePick {
     start: u32,
     view_depth: f32,
 }
 
-// 按视深选起始级联（0..4；4 = 超出最后一级）。
 fn shadow_pick_cascade(world_pos: vec3f) -> ShadowCascadePick {
     let view_depth = dot(world_pos - shadow.camera_pos.xyz, shadow.camera_forward.xyz);
     var start = 4u;
@@ -183,67 +46,186 @@ fn shadow_pick_cascade(world_pos: vec3f) -> ShadowCascadePick {
     return pick;
 }
 
-fn shadow_visibility(world_pos: vec3f, n: vec3f, light_dir: vec3f) -> f32 {
-    if (shadow.map_size.y < 0.5) {
-        return 1.0;
-    }
-    let pick = shadow_pick_cascade(world_pos);
-    let view_depth = pick.view_depth;
-    let start = pick.start;
-    let l = normalize(light_dir);
-    let no_l = clamp(dot(n, l), 0.0, 1.0);
-    let rot = shadow_rotation(world_pos);
-    // 选级 + 出盒退级：本级不可采样就试更粗一级，四级都出盒才判无影
-    var used = 4u;
-    var vis = 1.0;
-    for (var c = start; c < 4u; c = c + 1u) {
-        let v = shadow_cascade(c, world_pos, n, no_l, rot);
-        if (v >= 0.0) {
-            vis = v;
-            used = c;
-            break;
-        }
-    }
-    if (used >= 4u) {
-        return 1.0;
-    }
-    // 级联淡出：只在本级覆盖范围末段（10% 带宽）与下一级混合。视深在淡出带内时
-    // 两级各采一次，smoothstep 权重从 0 到 1；投影点在本级盒内才走到这里，出盒
-    // fallback（used > start）的视深不落在本级末段，天然不参与淡出。
-    if (used + 1u < 4u) {
-        let prev = max(used, 1u) - 1u;
-        let near = select(SHADOW_NEAR_DISTANCE, shadow.splits[prev], used > 0u);
-        let far = shadow.splits[used];
-        let band = max((far - near) * SHADOW_FADE_FRACTION, 1e-3);
-        let fade = smoothstep(far - band, far, view_depth);
-        if (fade > 0.0) {
-            let next = shadow_cascade(used + 1u, world_pos, n, no_l, rot);
-            if (next >= 0.0) {
-                vis = mix(vis, next, fade);
-            }
-        }
-    }
-    return vis;
+// 末级最远 12% 距离平滑淡出至 1.0，消灭移动中的阴影消失悬崖。
+fn shadow_far_fade(view_depth: f32) -> f32 {
+    let far = max(shadow.map_size.w, shadow.splits[3]);
+    let start = far * (1.0 - SHADOW_FAR_FADE_FRACTION);
+    return smoothstep(start, far, view_depth);
 }
 
-// 低档版（9.6）：同样的选级/出盒退级/级间淡出，核换成 5 tap PCF。背光面直接返回 1
-//（调用方乘 NoL，背光本来没有贡献，避免在背光面白跑阴影采样）。
-fn shadow_visibility_low(world_pos: vec3f, n: vec3f, light_dir: vec3f) -> f32 {
+// Receiver Plane Depth Bias：由屏幕世界导数推导光空间 ∂z/∂u、∂z/∂v，精准贴合接收面斜率。
+fn shadow_rpdb(ci: u32, dwdx: vec3f, dwdy: vec3f, max_slope: f32) -> vec2f {
+    let vp = shadow.cascade_view_proj[ci];
+    let dldx = (vp * vec4f(dwdx, 0.0)).xyz;
+    let dldy = (vp * vec4f(dwdy, 0.0)).xyz;
+    let duv_dx = vec2f(dldx.x * 0.5, -dldx.y * 0.5);
+    let duv_dy = vec2f(dldy.x * 0.5, -dldy.y * 0.5);
+    let det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+    if (abs(det) < 1e-10) {
+        return vec2f(0.0);
+    }
+    let inv_det = 1.0 / det;
+    let dz_du = (duv_dy.y * dldx.z - duv_dx.y * dldy.z) * inv_det;
+    let dz_dv = (-duv_dy.x * dldx.z + duv_dx.x * dldy.z) * inv_det;
+    return clamp(vec2f(dz_du, dz_dv), vec2f(-max_slope), vec2f(max_slope));
+}
+
+// 单级联硬件 PCF / 物理 PCSS v2：硬件深度偏置已在光栅期生效，片元端仅用微小法线抬升 + RPDB。
+fn shadow_eval_cascade(
+    ci: u32,
+    world_pos: vec3f,
+    dwdx: vec3f,
+    dwdy: vec3f,
+    n: vec3f,
+    no_l: f32,
+    rot: f32,
+) -> f32 {
+    let map_size = max(shadow.map_size.x, 1.0);
+    let inv_map = 1.0 / map_size;
+    let texel_world = shadow.texel_world[ci];
+    let inv_span = shadow.inv_span[ci];
+    // 硬件 depthBias 已承担三角形斜率偏置，这里仅需 0.35~1.0 texel 轻法线抬升（告别 Peter-Panning）
+    let normal_lift = texel_world * (0.35 + 0.65 * (1.0 - no_l));
+    let lifted = world_pos + n * normal_lift;
+    let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
+    let ndc = cs.xyz / cs.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - 0.5 * ndc.y);
+    let margin_uv = 8.0 * inv_map;
+    if (any(uv < vec2f(margin_uv)) || any(uv > vec2f(1.0 - margin_uv)) || ndc.z < 0.0 || ndc.z > 1.0) {
+        return -1.0;
+    }
+
+    let layer = shadow_layer(ci);
+    let flags = u32(shadow.pcss_params.w + 0.5);
+    let use_pcss = (flags & SHADOW_FLAG_PCSS) != 0u;
+    let blocker_taps = min(u32(shadow.pcss_params.y + 0.5), 16u);
+    let pcf_taps = clamp(u32(shadow.pcss_params.z + 0.5), 4u, 16u);
+    let tan_sun = max(shadow.pcss_params.x, 0.001);
+
+    // 钳位 RPDB 斜率防轮廓边深度跳变爆炸
+    let max_rpdb = 2.0 * texel_world * inv_span * map_size;
+    let rpdb = shadow_rpdb(ci, dwdx, dwdy, max_rpdb);
+    // 微小常数偏置（适配 D16_UNORM 量化精度）
+    let base_bias = max(0.00018, 0.25 * texel_world * inv_span);
+    let own_z = ndc.z + base_bias;
+
+    let step_c = cos(SHADOW_GOLDEN_ANGLE);
+    let step_s = sin(SHADOW_GOLDEN_ANGLE);
+    let rot_c = cos(rot);
+    let rot_s = sin(rot);
+
+    var radius_texels = clamp((0.025 + 1.5 * tan_sun) / max(texel_world, 1e-4), 0.75, 2.5);
+    if (use_pcss && blocker_taps > 0u) {
+        // 世界尺度 blocker 搜索半径：消除近硬远糊的物理尺度倒挂
+        let search_m = clamp(0.16 + 10.0 * tan_sun, 0.06, 0.55);
+        let search_texels = clamp(search_m / max(texel_world, 1e-4), 1.0, 5.5);
+        let max_px = i32(map_size) - 1;
+        let center_px = uv * map_size;
+
+        var blocker_sum = 0.0;
+        var blocker_count = 0u;
+        var rc = rot_c;
+        var rs = rot_s;
+        for (var i = 0u; i < blocker_taps; i = i + 1u) {
+            let r = sqrt((f32(i) + 0.5) / f32(blocker_taps)) * search_texels;
+            let off_px = vec2f(rc, rs) * r;
+            let off_uv = off_px * inv_map;
+            let sample_px = clamp(vec2<i32>(center_px + off_px), vec2<i32>(0), vec2<i32>(max_px));
+            let d = textureLoad(shadow_map_array, sample_px, layer, 0);
+            let ref_z = own_z + dot(rpdb, off_uv);
+            if (d > ref_z) {
+                blocker_sum = blocker_sum + d;
+                blocker_count = blocker_count + 1u;
+            }
+            let nc = rc * step_c - rs * step_s;
+            rs = rc * step_s + rs * step_c;
+            rc = nc;
+        }
+        // 早退 ①：无遮挡体 → 全亮直出，跳过全部 PCF 循环
+        if (blocker_count == 0u) {
+            return 1.0;
+        }
+        let avg_blocker_z = blocker_sum / f32(blocker_count);
+        let blocker_dist_m = max((avg_blocker_z - ndc.z) / max(inv_span, 1e-6), 0.0);
+        let penumbra_m = blocker_dist_m * tan_sun * 2.0;
+        radius_texels = clamp(penumbra_m / max(texel_world, 1e-4), 0.75, 7.0);
+        // 早退 ②：搜索盘全遮挡且半影半径落于搜索盘内 → 实心影区直接返回 0.0，省去全部 PCF
+        if (blocker_count == blocker_taps && radius_texels <= search_texels * 0.95) {
+            return 0.0;
+        }
+    }
+
+    // 硬件 2×2 双线性深度比较采样（每 tap = 4 texel 硬件比较）
+    var lit = 0.0;
+    var rc = rot_c;
+    var rs = rot_s;
+    for (var i = 0u; i < pcf_taps; i = i + 1u) {
+        let r = sqrt((f32(i) + 0.5) / f32(pcf_taps)) * radius_texels;
+        let off_uv = vec2f(rc, rs) * (r * inv_map);
+        let ref_z = clamp(own_z + dot(rpdb, off_uv), 0.0, 1.0);
+        lit = lit + textureSampleCompareLevel(
+            shadow_map_array,
+            shadow_cmp_sampler,
+            uv + off_uv,
+            layer,
+            ref_z,
+        );
+        let nc = rc * step_c - rs * step_s;
+        rs = rc * step_s + rs * step_c;
+        rc = nc;
+    }
+    return lit / f32(pcf_taps);
+}
+
+// 全屏 ScreenShadow 入口调用：选级 + IGN 抖动/双级平滑过渡（闭环 F30）+ 远距平滑淡出。
+fn shadow_eval_screen(
+    world_pos: vec3f,
+    dwdx: vec3f,
+    dwdy: vec3f,
+    n: vec3f,
+    no_l: f32,
+    pixel: vec2f,
+) -> f32 {
     if (shadow.map_size.y < 0.5) {
         return 1.0;
     }
-    let l = normalize(light_dir);
-    let no_l = clamp(dot(n, l), 0.0, 1.0);
-    if (no_l <= 0.0) {
+    let pick = shadow_pick_cascade(world_pos);
+    if (pick.start >= 4u) {
         return 1.0;
     }
-    let pick = shadow_pick_cascade(world_pos);
-    let view_depth = pick.view_depth;
-    let start = pick.start;
+    let far_fade = shadow_far_fade(pick.view_depth);
+    if (far_fade >= 1.0) {
+        return 1.0;
+    }
+
+    let noise = shadow_ign(pixel);
+    let rot = noise * 6.2831853;
+    let flags = u32(shadow.pcss_params.w + 0.5);
+    let smooth_blend = (flags & SHADOW_FLAG_SMOOTH_BLEND) != 0u;
+
+    // 级联过渡带判定
+    var ci = pick.start;
+    var blend_fade = 0.0;
+    if (ci + 1u < 4u) {
+        let prev = max(ci, 1u) - 1u;
+        let near_d = select(shadow.screen_params.z, shadow.splits[prev], ci > 0u);
+        let far_d = shadow.splits[ci];
+        let band = max((far_d - near_d) * SHADOW_FADE_FRACTION, 1e-3);
+        blend_fade = smoothstep(far_d - band, far_d, pick.view_depth);
+        // Low/Medium 走 IGN 抖动单采样级联过渡：过渡带零翻倍采样且消灭硬切线
+        if (!smooth_blend && blend_fade > 0.0) {
+            let dither = shadow_ign(pixel + vec2f(17.0, 31.0));
+            if (blend_fade > dither) {
+                ci = ci + 1u;
+            }
+            blend_fade = 0.0;
+        }
+    }
+
     var used = 4u;
     var vis = 1.0;
-    for (var c = start; c < 4u; c = c + 1u) {
-        let v = shadow_cascade_low(c, world_pos, n, no_l);
+    for (var c = ci; c < 4u; c = c + 1u) {
+        let v = shadow_eval_cascade(c, world_pos, dwdx, dwdy, n, no_l, rot);
         if (v >= 0.0) {
             vis = v;
             used = c;
@@ -253,18 +235,67 @@ fn shadow_visibility_low(world_pos: vec3f, n: vec3f, light_dir: vec3f) -> f32 {
     if (used >= 4u) {
         return 1.0;
     }
-    if (used + 1u < 4u) {
-        let prev = max(used, 1u) - 1u;
-        let near = select(SHADOW_NEAR_DISTANCE, shadow.splits[prev], used > 0u);
-        let far = shadow.splits[used];
-        let band = max((far - near) * SHADOW_FADE_FRACTION, 1e-3);
-        let fade = smoothstep(far - band, far, view_depth);
-        if (fade > 0.0) {
-            let next = shadow_cascade_low(used + 1u, world_pos, n, no_l);
-            if (next >= 0.0) {
-                vis = mix(vis, next, fade);
-            }
+    if (smooth_blend && blend_fade > 0.0 && used == pick.start && used + 1u < 4u) {
+        let next_v = shadow_eval_cascade(used + 1u, world_pos, dwdx, dwdy, n, no_l, rot);
+        if (next_v >= 0.0) {
+            vis = mix(vis, next_v, blend_fade);
         }
     }
-    return vis;
+    return mix(vis, 1.0, far_fade);
+}
+
+// 透明层轻量 4-tap 硬件 PCF（供 transparent_forward.wgsl 接影，遵循同一开关与远距淡出）。
+fn shadow_visibility_fast(world_pos: vec3f, n: vec3f, light_dir: vec3f, pixel: vec2f) -> f32 {
+    if (shadow.map_size.y < 0.5) {
+        return 1.0;
+    }
+    let flags = u32(shadow.pcss_params.w + 0.5);
+    if ((flags & SHADOW_FLAG_TRANSPARENT) == 0u) {
+        return 1.0;
+    }
+    let pick = shadow_pick_cascade(world_pos);
+    if (pick.start >= 4u) {
+        return 1.0;
+    }
+    let far_fade = shadow_far_fade(pick.view_depth);
+    if (far_fade >= 1.0) {
+        return 1.0;
+    }
+    let no_l = clamp(dot(n, normalize(light_dir)), 0.0, 1.0);
+    let map_size = max(shadow.map_size.x, 1.0);
+    let inv_map = 1.0 / map_size;
+    let rot = shadow_ign(pixel) * 6.2831853;
+    let rc = cos(rot);
+    let rs = sin(rot);
+    let offs = array<vec2f, 4>(
+        vec2f(rc, rs),
+        vec2f(-rs, rc),
+        vec2f(-rc, -rs),
+        vec2f(rs, -rc),
+    );
+    for (var c = pick.start; c < 4u; c = c + 1u) {
+        let texel_world = shadow.texel_world[c];
+        let inv_span = shadow.inv_span[c];
+        let lifted = world_pos + n * (texel_world * (0.5 + 0.8 * (1.0 - no_l)));
+        let cs = shadow.cascade_view_proj[c] * vec4f(lifted, 1.0);
+        let ndc = cs.xyz / cs.w;
+        let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - 0.5 * ndc.y);
+        let margin_uv = 3.0 * inv_map;
+        if (all(uv >= vec2f(margin_uv)) && all(uv <= vec2f(1.0 - margin_uv)) && ndc.z >= 0.0 && ndc.z <= 1.0) {
+            let layer = shadow_layer(c);
+            let ref_z = clamp(ndc.z + max(0.0002, 0.35 * texel_world * inv_span), 0.0, 1.0);
+            var lit = 0.0;
+            for (var i = 0u; i < 4u; i = i + 1u) {
+                lit = lit + textureSampleCompareLevel(
+                    shadow_map_array,
+                    shadow_cmp_sampler,
+                    uv + offs[i] * (1.25 * inv_map),
+                    layer,
+                    ref_z,
+                );
+            }
+            return mix(lit * 0.25, 1.0, far_fade);
+        }
+    }
+    return 1.0;
 }

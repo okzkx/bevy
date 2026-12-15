@@ -20,9 +20,8 @@ use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPEL
 use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
 use crate::render::passes::post::bloom::BLOOM_UP_SET_DESC;
 use crate::render::passes::post::present_tonemap_pipeline::PRESENT_TONEMAP_PIPELINE;
-use crate::render::passes::shadow::shadow_map::{
-    SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC, SHADOW_WRITE_PIPELINE,
-};
+use crate::render::passes::shadow::passes::SHADOW_WRITE_PIPELINE;
+use crate::render::passes::shadow::resources::{SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC};
 use crate::render::passes::transparent::TRANSPARENT_SET_DESC;
 use crate::render::passes::visibility::cull::CULL_PIPELINE;
 use crate::render::resident::tables::bindless_texture_table::{
@@ -317,7 +316,7 @@ fn pool_sizes_and_flags_derive_from_declarations() {
     assert_eq!(TRANSPARENT_SET_DESC.dense_storage(), Some(4));
     assert_eq!(BINDLESS_TEXTURE_SET_DESC.dense_storage(), None);
 
-    // shadow 每份集 = 1 UBO + 4 阴影图 + 10 storage（标记 + 两族命令环 + 压缩计数）；×2 份
+    // shadow 每份集 = 1 UBO + 1 5层深度数组 + 1 比较采样器 + 9 storage（标记 + 4 不透明 + 3 MASK 命令环 + 压缩计数）；×2 份
     let sizes = SHADOW_SET_DESC.pool_sizes_vec(2);
     let get = |ty| {
         sizes
@@ -326,8 +325,9 @@ fn pool_sizes_and_flags_derive_from_declarations() {
             .map(|s| s.descriptor_count)
     };
     assert_eq!(get(vk::DescriptorType::UNIFORM_BUFFER), Some(2));
-    assert_eq!(get(vk::DescriptorType::SAMPLED_IMAGE), Some(8));
-    assert_eq!(get(vk::DescriptorType::STORAGE_BUFFER), Some(20));
+    assert_eq!(get(vk::DescriptorType::SAMPLED_IMAGE), Some(2));
+    assert_eq!(get(vk::DescriptorType::SAMPLER), Some(2));
+    assert_eq!(get(vk::DescriptorType::STORAGE_BUFFER), Some(18));
 
     // 合并：一份常驻双表（每 binding 满载 TABLE_CAPACITY）+ 2 帧槽 UBO
     let merged = merged_pool_sizes(&[
@@ -357,22 +357,25 @@ fn writer_validates_writes_against_declaration() {
 
     let buf = |raw: u64| BufferHandle::new(vk::Buffer::from_raw(raw));
 
-    // 合法写入：shadow 集 b0 UBO + 4 张图 + 10 storage，一次写满
+    // 合法写入：shadow 集 b0 UBO + b1 5层深度数组 + b2 硬件比较采样器 + 9 storage，一次写满
     let set = vk::DescriptorSet::from_raw(7);
     let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
     w.buffer(0, buf(1), 0, 64);
+    w.image(
+        1,
+        vk::ImageView::from_raw(10),
+        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+    );
+    w.sampler(2, vk::Sampler::from_raw(11));
     for c in 0..4u32 {
-        w.image(
-            1 + c,
-            vk::ImageView::from_raw(10 + c as u64),
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-        );
         w.buffer(6 + c, buf(20 + c as u64), 0, 128);
+    }
+    for c in 0..3u32 {
         w.buffer(10 + c, buf(40 + c as u64), 0, 128);
     }
     w.buffer(5, buf(30), 0, 128);
-    // b14 是压缩绘制的 count 缓冲，声明里要求写满
-    w.buffer(14, buf(50), 0, 16);
+    // b13 是压缩绘制的 count 缓冲，声明里要求写满
+    w.buffer(13, buf(50), 0, 16);
     assert!(w.check().is_ok());
 
     // 种类错：往 UBO 槽写图

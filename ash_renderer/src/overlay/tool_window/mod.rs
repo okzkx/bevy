@@ -38,8 +38,8 @@ use crate::render::{
     Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
     GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool,
     MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger, PostGpu,
-    RayTracingSettings, ReflectionSettings, RenderMode, ShadowSettings, SkySettings, SmaaSettings,
-    SsaoSettings, TodGradeState,
+    RayTracingSettings, ReflectionSettings, RenderMode, ShadowGpu, ShadowSettings, SkySettings,
+    SmaaSettings, SsaoSettings, TodGradeState,
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
@@ -438,6 +438,7 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     mesh_pool: Res<'w, MeshPool>,
     workload: Res<'w, WorkloadSettings>,
     shadow_settings: ResMut<'w, ShadowSettings>,
+    shadow_gpu: Option<Res<'w, ShadowGpu>>,
     bloom_settings: ResMut<'w, BloomSettings>,
     smaa_settings: ResMut<'w, SmaaSettings>,
     sky_settings: ResMut<'w, SkySettings>,
@@ -670,6 +671,8 @@ impl ToolWindowParams<'_, '_> {
                 ShadowPage {
                     shadow: &mut self.shadow_settings,
                     trace: &self.frame_trace,
+                    perf: &self.perf,
+                    snapshot: self.shadow_gpu.as_deref().map(ShadowGpu::ui_snapshot),
                 }
                 .show(body);
                 page

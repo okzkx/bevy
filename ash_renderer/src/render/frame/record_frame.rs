@@ -176,7 +176,7 @@ impl FramePool {
         mark.mark(TimestampPoint::RayTracingRays);
 
         if let Some(frustum_cull) = &feature.frustum_cull {
-            frustum_cull.record(device, cb, res.instance_set, feature.shadow.set);
+            frustum_cull.record(device, cb, res.instance_set);
         }
 
         // 读视锥标记与两帧前的 Hi-Z 金字塔
@@ -190,7 +190,9 @@ impl FramePool {
             indirect.record(device, cb, res.instance_set);
         }
 
+        mark.mark(TimestampPoint::ShadowBuildStart);
         feature.shadow.record_build(device, cb, res.instance_set);
+        mark.mark(TimestampPoint::ShadowBuildEnd);
 
         feature.cluster.record_build(device, cb);
 
@@ -218,7 +220,7 @@ impl FramePool {
 
         // ---- ③ shadow depth：进场 → 逐级联 indirect draw → 出场 ----
         // 进出屏障每帧都录（合成 pass 的 shadow 描述符总是绑定）。
-        feature.shadow.record_depth(device, cb);
+        feature.shadow.record_depth(device, cb, &mark);
 
         mark.mark(TimestampPoint::Shadow);
 
@@ -310,9 +312,14 @@ impl FramePool {
         }
         mark.mark(TimestampPoint::Ssao);
 
+        // ---- ④.65 独立全屏屏幕阴影遮罩：SSAO 之后、合成之前 ----
+        // 硬件比较采样 + 物理 PCSS v2 + 接触阴影 (+ 可选 3×3 双边去噪) 输出全屏 R8_UNORM 遮罩。
+        feature.shadow.record_screen_shadow(device, cb);
+        mark.mark(TimestampPoint::ShadowEval);
+
         // 合成 pass（全屏，无深度附件）：读 G-buffer 算光照写 HDR 目标；depth==0（reverse-Z
-        // 远平面）的像素当背景。set0 帧 UBO（与场景管线 set1 同一 layout）、set1 G-buffer 采样集、
-        // set2 光源分簇、set3 shadow。
+        // 远平面）的像素当背景。set0 帧 UBO、set1 G-buffer、set2 光源分簇、set3 shadow、
+        // set4 IBL、set5 SCGI、set6 SSAO、set7 独立屏幕阴影遮罩（关档绑 1×1 白图恒等）。
         FullscreenPass {
             view: res.gbuffer.hdr_view(slot),
             extent,
@@ -329,6 +336,8 @@ impl FramePool {
                 feature.scgi_set,
                 // SSAO 全分辨率 AO（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
                 feature.ssao_set,
+                // 屏幕阴影遮罩 R8_UNORM（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
+                feature.shadow.composite_mask_set,
             ],
         }
         .record(device, cb);
@@ -382,6 +391,7 @@ impl FramePool {
                     res.instance_set,
                     feature.cluster.set,
                     feature.ibl.set,
+                    feature.shadow.set,
                 ],
             );
             set_viewport_scissor(device, cb, extent);

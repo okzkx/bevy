@@ -48,7 +48,7 @@ use crate::driver::{
     drawlist::{self, DrawabilitySources, ParityDirty},
     resize::rebuild_size_dependent,
     streaming::sample_gaps,
-    view::{scene_world_aabb, FrameLight, FrameView},
+    view::{FrameLight, FrameView},
 };
 
 /// ash 帧循环系统（注册与排序在 [`crate::driver`]；流程与错误分流见模块文档）。
@@ -82,6 +82,7 @@ pub(crate) fn draw_frame(
         overlay,
         gate,
         logs,
+        scene_aabb_cache,
         occlusion_gate,
         ray_tracing,
         ray_tracing_local,
@@ -105,6 +106,7 @@ pub(crate) fn draw_frame(
             ray_tracing,
             &mut ssao.gpu,
             &mut reflection.gpu,
+            &mut shadow.gpu,
         )
     })?;
 
@@ -180,8 +182,23 @@ pub(crate) fn draw_frame(
         altitude: view.camera.map_or(0.0, |c| c.pos.y),
         enabled: scene.ibl_settings.enabled && scene.sky.enabled,
     });
-    let scene_aabb = scene_world_aabb(ledger, &scene.pool);
-    shadow.write_ubo(slot, &view, &light, scene_aabb)?;
+    let scene_clean = ledger_quiescent && !parity_pending;
+    let scene_aabb = scene_aabb_cache.get_or_update(
+        ledger,
+        &scene.pool,
+        assembly.slots.len(),
+        scene_clean,
+    );
+    let shadow_plan = shadow.prepare_ubo(
+        &gpu.ctx,
+        extent,
+        slot,
+        &view,
+        &light,
+        scene_aabb,
+        scene_clean,
+        assembly.slots.len() as u32,
+    )?;
     watch.rings_shadow_done();
     post.write_slot_ubos(slot)?;
     cluster.write_slot(slot, &view, extent)?;
@@ -221,13 +238,19 @@ pub(crate) fn draw_frame(
         .gpu
         .ensure(&gpu.ctx, extent, reflection.settings.scale)
         .or_fatal("反射目标重建失败，渲染链无法继续")?;
+    let shadow_debug_active = shadow.settings.debug_mode != crate::render::ShadowDebugMode::Off;
+    let display_mode = if shadow_debug_active {
+        RenderMode::Unlit
+    } else {
+        render_mode
+    };
     // 反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
     let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
     let reflection_prepared = prepare_reflection(
         reflection,
         view.view_proj,
         camera_pose,
-        render_mode,
+        display_mode,
         slot,
         extent,
         post.gbuffer.hdr_image(slot),
@@ -344,13 +367,11 @@ pub(crate) fn draw_frame(
     };
     let instances = &mut scene.instance_table;
 
-    // 视锥剔除：GPU 一个 dispatch 兼产两份标记——主视图 marks + 四级阴影视锥
-    // shadow_marks；主视图标记受主开关控制（关 = 恒写全可见），阴影标记不受影响。
+    // 视锥剔除：仅负责主视图 marks 与清零 gap_marks（阴影剔除已独立至 shadow_build）。
     let (frustum_cull_prepared, visible_among_live) = create_frustum_cull_draw(
         &pass_frame,
         visibility,
         frustum_cull,
-        shadow.settings.enabled,
         instances,
         &mut logs.cull_first_dispatch,
     )?;
@@ -452,9 +473,14 @@ pub(crate) fn draw_frame(
     // LOD 再粗一档）与 depth pass 同门；空场/关闭整段跳过，set 与深度图屏障恒录。
     let (shadow_frame, shadow_outcome) = shadow_frame_draw(
         shadow,
+        shadow_plan,
         instances,
         &scene.pool,
+        gpu.frame_uniform_table.frame_set(slot),
+        gbuffer_sampled_set,
         gpu.tables.descriptor_set(),
+        gi_ray_set,
+        extent,
         slot,
         indirect_count,
     )?;
@@ -462,10 +488,9 @@ pub(crate) fn draw_frame(
     let cluster_outcome = cluster_prepared.outcome;
     let cluster_build = cluster_prepared.draw;
     let (smaa_edge_blend, smaa_nb, smaa_outcome) = smaa_draws(post, slot);
-    // 自动曝光只在正常渲染模式下测光；调试显示模式的 HDR 是可视化直出，不参与适应，
-    // 但 tonemap 仍会读 set3，所以必须显式写回中性倍数 1（否则沿用该槽上次 Lambert
-    // 帧的倍数，把 albedo/metallic 这类 0–1 的可视化结果再乘一遍）。
-    let exposure_prepared = exposure_draw(post, render_mode, slot);
+    // 自动曝光只在正常渲染模式下测光；调试显示模式（含阴影调试视图）的 HDR 是 0–1
+    // 可视化直出，不参与适应，保持中性倍数 1 防止过曝与切回后曝光漂移。
+    let exposure_prepared = exposure_draw(post, display_mode, slot);
     let exposure_outcome = exposure_prepared.outcome;
     let exposure = exposure_prepared.draw;
     let exposure_state_set = if exposure.is_some() {
@@ -483,7 +508,7 @@ pub(crate) fn draw_frame(
     let color_scope_prepared = color_scope_draw(
         post,
         slot,
-        render_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
+        display_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
         grading_ev,
     )?;
     let color_scope_outcome = color_scope_prepared.outcome;
@@ -637,6 +662,7 @@ pub(crate) fn draw_frame(
         frame_trace.set_ms(SegmentId::RayTracingTlas, sample.gpu_ray_tracing_tlas_ms);
         frame_trace.set_ms(SegmentId::RayTracingDebug, sample.gpu_ray_tracing_rays_ms);
         frame_trace.set_ms(SegmentId::ComputeTotal, sample.gpu_compute_ms);
+        frame_trace.set_ms(SegmentId::ShadowCommands, sample.gpu_shadow_build_ms);
         frame_trace.set_ms(SegmentId::ShadowDepth, sample.gpu_shadow_ms);
         frame_trace.set_ms(SegmentId::GBuffer, sample.gpu_gbuffer_ms);
         frame_trace.set_ms(SegmentId::Scgi, sample.gpu_gi_ms);
