@@ -4,8 +4,7 @@
 // - set0 b0/b1：纹理数组 + sampler 数组，runtime array（build.rs 补丁器补
 //   capability），与 gbuffer_write.wgsl 同一布局。
 // - push constant：整帧 UI 一次的 16B，偏移 0/8/12，须与
-//   src/render/passes/overlay/overlay_pipeline.rs 的 UiPushLayout（offset_of! 断言）
-//   和管线的 push 范围一致。
+//   src/render/passes/overlay/passes/overlay_pipeline.rs 的 UiPushLayout 与管线 push 范围一致。
 //
 // 色彩（与 egui 官方 wgpu 后端一致，目标是视觉相同而非理论最优）：
 // - 顶点色与图集采样值都在 gamma 域且已预乘，直接相乘。
@@ -17,6 +16,7 @@
 // Vulkan 侧的 Y 翻转由 naga ADJUST_COORDINATE_SPACE 注入（与场景管线同一路径，
 // 只翻一次）。
 enable wgpu_binding_array;
+// #import color_space
 
 struct PushParams {
     screen_size: vec2f,
@@ -55,11 +55,6 @@ fn vs_main(
     return out;
 }
 
-// sRGB 解码：≤0.04045 走 /12.92 线性段，否则 ((x+0.055)/1.055)^2.4
-fn srgb_to_linear(rgb: vec3f) -> vec3f {
-    return select(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb > vec3f(0.04045));
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     // 两侧都在 gamma 域且已预乘，直接相乘
@@ -69,5 +64,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         in.uv,
         0.0,
     );
-    return vec4f(srgb_to_linear(rgba.rgb), rgba.a);
+    return vec4f(srgb_decode(rgba.rgb), rgba.a);
 }

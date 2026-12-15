@@ -15,7 +15,6 @@ struct NeighborhoodBlendingVaryings {
 
 @group(0) @binding(0) var color_texture: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> smaa_info: SmaaInfo;
-@group(0) @binding(2) var color_sampler: sampler;
 @group(0) @binding(3) var blend_texture: texture_2d<f32>;
 @group(0) @binding(4) var blend_sampler: sampler;
 

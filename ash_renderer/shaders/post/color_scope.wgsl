@@ -1,4 +1,4 @@
-// 颜色校验的采样侧（9.9）：把 tonemap 链的三个位置打成直方图，写进 bins SSBO。
+// 颜色校验采样：把 tonemap 链的三个位置打成直方图，写进 bins SSBO。
 //
 //   A 域 = present 采样到的原始 HDR（未加 Bloom、未乘曝光）
 //   B 域 = 曲线输入色（tonemap_shared 的 tonemap_input_color，与 present 同式）
@@ -7,7 +7,7 @@
 // 录制点在 tonemap 出场屏障之后、SMAA edge 之前；`frame.mode != 0` 或
 // `BloomSettings::tonemap == false` 时宿主整段跳过（present 直出 HDR，没有 C 域）。
 //
-// bins 布局（u32，宿主侧常量镜像在 src/render/passes/post/color_scope.rs）：
+// bins 布局（u32，宿主侧常量镜像在 src/render/passes/post/config/color_scope.rs）：
 //   [0..16)      头：magic / stride / 宽 / 高 / 帧号 / 曝光状态 4×f32 / 保留 7（本 shader 写）
 //   [16..1045)   A：luma 256 + RGB 3×256 + 计数 5（样本 / 低于轴 / 高于轴 / ≤0 / ≥1）
 //   [1045..2074) B：同 A
@@ -17,6 +17,7 @@
 // 轴：A/B 是绝对 log2（−16…+8 EV，每 bin 0.09375 EV）；C 是 sRGB 编码后的 0…1
 // （每 bin 1/256）。A/B 的 RGB 通道共用同一 log2 轴；越轴通道不落 bin，只靠
 // luma 的三个计数（低于/高于/零）暴露。
+// #import color_space
 // #import tonemap_shared
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -42,14 +43,12 @@ var<immediate> push: ColorScopePush;
 const STRIDE: u32 = 4u;
 const HEADER_U32: u32 = 16u;
 const DOMAIN_U32: u32 = 1029u;
-const BINS_U32: u32 = 7199u;
 const COUNT_OFFSET: u32 = 1024u;
 // 域内布局：luma 256 bin，随后 R/G/B 各 256 bin（parade 与 luma 不共用 256 窗口）
 const CHANNEL_STRIDE: u32 = 256u;
 
-// 每工作组的在界样本数只在本组共享内存里累加，组末由 0 号线程一次性写进三域
-// CNT_SAMPLES。直接对同一个全局地址做 36 万次原子写会被串行化——这是 9.9 成本
-// 判定线唯一超标的热点（p95 40 ms → 目标内）。
+// 每工作组的在界样本数先在本组共享内存累加，组末由 0 号线程一次性写进三域 CNT_SAMPLES，
+// 避免全屏线程直接竞争同一全局原子地址造成串行热点。
 var<workgroup> wg_samples: atomic<u32>;
 
 // bins 头 magic：宿主侧 COLOR_SCOPE_MAGIC 的镜像（字节 "CSCP" 的小端 u32）
@@ -72,9 +71,6 @@ const AXIS_MIN_EV: f32 = -16.0;
 const AXIS_EV_SPAN: f32 = 24.0;
 const BIN_PER_EV: f32 = 256.0 / AXIS_EV_SPAN;
 
-// Rec.709 亮度权重（与 present 的 ACES 输入一致：sRGB 原色域）
-const LUMA_W: vec3f = vec3f(0.2126, 0.7152, 0.0722);
-
 /// 单通道 log2 直方图：越轴/零值按计数记账，不落 bin。
 fn add_log2_axis(domain: u32, rgb: vec3f) {
     // RGB parade：三个通道共用绝对 log2 轴
@@ -89,7 +85,7 @@ fn add_log2_axis(domain: u32, rgb: vec3f) {
         }
     }
     // luma：轴、低于、高于、零
-    let luma = dot(rgb, LUMA_W);
+    let luma = luma_rec709(rgb);
     if (luma <= 0.0) {
         atomicAdd(&bins[domain + COUNT_OFFSET + CNT_ZERO], 1u);
         return;
@@ -107,27 +103,20 @@ fn add_log2_axis(domain: u32, rgb: vec3f) {
     atomicAdd(&bins[domain + min(bin, 255u)], 1u);
 }
 
-/// sRGB 传递函数（LDR 存线性值，面板/直方图用编码后的感知轴）。
-fn srgb_encode(c: vec3f) -> vec3f {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3f(0.0031308));
-}
-
 /// 单通道 0…1 直方图（C 域：sRGB 编码后的 luma 与 RGB parade）。
 fn add_unit_axis(domain: u32, encoded: vec3f) {
     for (var ch = 0u; ch < 3u; ch = ch + 1u) {
         let bin = u32(clamp(encoded[ch], 0.0, 1.0) * 255.999);
         atomicAdd(&bins[domain + (ch + 1u) * CHANNEL_STRIDE + min(bin, 255u)], 1u);
     }
-    let luma = dot(encoded, LUMA_W);
+    let luma = luma_rec709(encoded);
     let bin = u32(clamp(luma, 0.0, 1.0) * 255.999);
     atomicAdd(&bins[domain + min(bin, 255u)], 1u);
 }
 
 /// C 域色度：编码后 RGB 的 CbCr（BT.709），铺成 64×64（行 Cr、列 Cb）。
 fn add_chroma(encoded: vec3f) {
-    let y = dot(encoded, LUMA_W);
+    let y = luma_rec709(encoded);
     let cb = (encoded.z - y) / 1.8556;
     let cr = (encoded.x - y) / 1.5748;
     let ix = u32(clamp(cb + 0.5, 0.0, 0.999999) * 64.0);

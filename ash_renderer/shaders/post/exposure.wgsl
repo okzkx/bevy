@@ -18,7 +18,8 @@
 // 采样数固定为 64×36 tile × 4×4 = 36864 个点（1600×900 的 2.6%），与分辨率无关；
 // 平均量本来就不需要全像素，且固定采样数让 cost 与窗口大小脱钩。
 
-const LUMINANCE: vec3f = vec3f(0.2126, 0.7152, 0.0722);
+// #import color_space
+
 // 线性亮度下限：HDR 里大片真零（未受光的室内）取 log 会发散，钳到这里相当于 -20 EV，
 // 已经远低于 8-bit 显示下限，不会影响可观察画面。
 const LUMINANCE_FLOOR: f32 = 1.0e-6;
@@ -70,7 +71,7 @@ fn cs_measure(@builtin(global_invocation_id) gid: vec3u) {
                 vec2i(0),
                 max_coord,
             );
-            let luma = dot(textureLoad(hdr_tex, coord, 0).rgb, LUMINANCE);
+            let luma = luma_rec709(textureLoad(hdr_tex, coord, 0).rgb);
             // NaN / 负数（不该出现，但别让它污染整帧曝光）落到下限
             let safe = select(LUMINANCE_FLOOR, luma, luma > 0.0);
             acc = acc + log2(max(safe, LUMINANCE_FLOOR));

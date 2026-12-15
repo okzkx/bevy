@@ -4,6 +4,7 @@
 // 接口：set0 = G-buffer 采样集（只用 b2 hdr / b4 采样器，其余 binding 闲置）。
 // 阈值常量：软膝起点 1.0（HDR 域 >1 即光晕源）、膝宽 0.5（看图调的）。
 // #import fullscreen
+// #import color_space
 
 @group(0) @binding(2) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(4) var blit_sampler: sampler;
@@ -11,7 +12,7 @@
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let hdr = textureSampleLevel(hdr_tex, blit_sampler, in.uv, 0.0).rgb;
-    let luma = dot(hdr, vec3f(0.2126, 0.7152, 0.0722));
+    let luma = luma_rec709(hdr);
     // soft knee：膝下全保、膝上线性压到阈值
     let knee = 0.5;
     let soft = clamp(luma - 1.0 + knee, 0.0, 2.0 * knee);

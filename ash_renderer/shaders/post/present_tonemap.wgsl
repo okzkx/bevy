@@ -223,7 +223,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     }
     var bloom = vec3f(0.0);
     if (bloom_params.enabled > 0.5) {
-        // 只取采样值：乘强度、加 hdr 的次序由 tonemap_shared 统一（与 9.9 抽取前一致）
+        // 只取采样值：乘强度、加 hdr 的次序由 tonemap_shared 统一
         bloom = textureSampleLevel(bloom_tex, bloom_sampler, in.uv, 0.0).rgb;
     }
     // 曝光偏移 EV 只在校色开启时生效（关时恒 0，exp2(0)=1 逐位恒等）
@@ -243,8 +243,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let rec2020 = SRGB_TO_REC2020 * color;
         mapped = REC2020_TO_SRGB * ACES(rec2020, bloom_params.gain);
     }
-    // 校色强度（9.9.8）：1.0（默认）时原样返回 mapped，与立案基线逐位一致
+    // 校色强度：1.0（默认）时原样返回 mapped，避免 mix 末位舍入偏差
     let tonemapped = apply_tonemap_strength(color, mapped, bloom_params);
-    // 显示域校色（11.9）：默认关时 apply_color_grading 原样返回
+    // 显示域校色：默认/全中性时 apply_color_grading 整段旁路原样返回
     return vec4f(apply_color_grading(tonemapped, grade), 1.0);
 }

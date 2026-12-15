@@ -51,13 +51,12 @@ pub(crate) static SMAA_A_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     ],
 );
 
-/// neighborhood：b0 LDR + b1 参数 UBO + b2 采样器 + b3 blend 纹理 + b4 blend 采样器。
+/// neighborhood：b0 LDR + b1 参数 UBO + b3 blend 纹理 + b4 线性采样器（复用采样器，已删死绑定 b2）。
 pub(crate) static SMAA_B_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "smaa_b",
     &[
         BindingDesc::new(SMAA_BINDING_TEX0, DescKind::SampledImage, FS),
         BindingDesc::new(SMAA_BINDING_INFO, DescKind::UniformBuffer, VS_FS),
-        BindingDesc::new(SMAA_BINDING_SAMPLER, DescKind::Sampler, FS),
         BindingDesc::new(SMAA_BINDING_TEX1, DescKind::SampledImage, FS),
         BindingDesc::new(SMAA_BINDING_TEX2, DescKind::Sampler, FS),
     ],
@@ -268,7 +267,6 @@ impl SmaaTargets {
 
                 let mut nb = DescriptorWriter::new(&SMAA_B_SET_DESC, self.sets_nb[slot]);
                 nb.image(SMAA_BINDING_TEX0, self.ldrs[slot].view(), ro)
-                    .sampler(SMAA_BINDING_SAMPLER, self.sampler)
                     .image(SMAA_BINDING_TEX1, self.blends[slot].view(), ro)
                     .sampler(SMAA_BINDING_TEX2, self.sampler)
                     .buffer(SMAA_BINDING_INFO, info, 0, vk::WHOLE_SIZE);
