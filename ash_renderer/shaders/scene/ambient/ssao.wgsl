@@ -1,4 +1,4 @@
-// 半分辨率 SSAO（10.2.2）：读 G-buffer 的全分辨率深度/法线，在每个半分辨率像素上做
+// 半分辨率 SSAO：读 G-buffer 的全分辨率深度/法线，在每个半分辨率像素上做
 // 世界空间半球采样，用「期望视深 vs 实际视深」判遮挡，输出半分辨率 AO（r32float）。
 //
 // 口径：
@@ -7,15 +7,13 @@
 // - 4 个方向 × steps 步：方向角用 IGN（像素 + 帧号）旋转，4 个方向均匀铺开 90°；
 //   仰角按 z = (i + 0.5) / steps 铺满半球，半径 r = radius_m · (i + 1) / steps。
 // - 命中判定：采样点投影回屏幕读场景视深，`expected_w > actual_w + bias` 才算遮蔽。
-//   视深取 view_proj 的 w 行（透视下即正的距离），与调试图 MODE_DEPTH 同口径（R3）。
-// - 再加一层距离带（thickness）上限：`expected_w - actual_w < 2·radius_m` 才算遮蔽。
-//   没有这层时，掠射面上的采样点（天花板/地板近切线）与同面邻点的投影视深差可达
-//   数米，会被误判成遮挡，整片画面泛黑——2026-11-27 实测踩到过（默认机位 24% 像素
-//   AO<0.8），补上距离带后回到接触区局部变暗。
+//   视深取投影后 `clip.w`（透视下即沿视线方向的正距离），与调试图 MODE_DEPTH 同口径。
+// - 再加一层距离带（thickness）上限：`expected_w - actual_w < 2·radius_m` 才算遮蔽，
+//   防止掠射面邻点误判成遮挡导致大面积泛黑。
 // - 天空（reverse-Z 深度 <= 1e-6）与投影到屏幕外的采样点直接跳过。
 //
 // 输出：ao = saturate(1 - intensity · occluded / (4 · steps))。关档不录本 dispatch，
-// 合成端绑 1×1 白图，乘 1.0 逐字节恒等（R5）。
+// 合成端绑 1×1 白图，乘 1.0 逐字节恒等。
 // #import frame
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -46,19 +44,6 @@ fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
     let clip = vec4f(ndc, 1.0);
     let world = frame.inv_view_proj * clip;
     return world.xyz / world.w;
-}
-
-// 视深：透视投影下 clip.w 就是沿视线方向的正距离（与调试图 MODE_DEPTH 同口径）。
-// 直接取投影矩阵第 4 行的点积，省掉「反投影回世界再投影」的两次 mat4 乘——
-// 这是每个采样点都要付的代价，实测是 release 下最大的一笔（判定线 6a）。
-fn clip_w(clip: vec4f) -> f32 {
-    let row = vec4f(
-        frame.view_proj[0].w,
-        frame.view_proj[1].w,
-        frame.view_proj[2].w,
-        frame.view_proj[3].w,
-    );
-    return dot(row, clip);
 }
 
 // Interleaved Gradient Noise：同帧内相邻像素的旋转角不同，把 4 方向×steps 的采样
@@ -107,6 +92,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let seed_index = select(push.frame, 0u, frozen);
     let seed = ign(pix / 2u, seed_index) * 2.0 * PI;
     let steps = max(push.steps, 1u);
+    let inv_row3 = vec4f(
+        frame.inv_view_proj[0].w,
+        frame.inv_view_proj[1].w,
+        frame.inv_view_proj[2].w,
+        frame.inv_view_proj[3].w,
+    );
 
     var occluded = 0u;
     var i = 0u;
@@ -135,11 +126,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             if (sd <= 1e-6) {
                 continue;
             }
-            // 视深必须由「该像素深度反投影出的世界点」再投影得到；把 NDC 点当
-            // clip-space 点喂给 clip_w 只在矩阵 w 行恰好是 (0,0,-1,0) 时才对，
-            // 开阔平原上会算出偏小/偏大的 delta，整片被误判遮挡（10.13 复核）。
-            let s_world = world_from_depth(suv, sd);
-            let sdepth = (frame.view_proj * vec4f(s_world, 1.0)).w;
+            // 等价反投影视深：M * (M^-1 * c_ndc / (M^-1 * c_ndc).w) = c_ndc / (M^-1 * c_ndc).w，
+            // 故其 .w 恰为 1 / dot(row3(inv_view_proj), vec4(ndc, sd, 1))，省掉循环内两次 mat4×vec4。
+            let inv_w = dot(inv_row3, vec4f(ndc, sd, 1.0));
+            if (inv_w <= 1e-12) {
+                continue;
+            }
+            let sdepth = 1.0 / inv_w;
             let delta = clip.w - sdepth;
             if (delta > push.bias && delta < 2.0 * push.radius_m) {
                 occluded = occluded + 1u;
@@ -154,9 +147,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let fade = smoothstep(0.05, 0.30, ndv);
     let occ = f32(occluded) / f32(4u * steps);
     let ao = mix(1.0, saturate(1.0 - push.intensity * occ), fade);
-    // AO 下限 0.2：屏幕空间 AO 在「旗面贴墙」「几何缝隙」这类近黑区域会把环境项
-    // 乘到 0，出现纯黑斑；下限让环境项最多暗到 20%，暗部仍由曝光/泛光照亮。
-    // 0.2 是取 e^(-2σ) 附近的经验值，接触带读数几乎不变（见 10.2.6 判定表）。
+    // AO 下限 0.2：避免缝隙/双面几何把环境项压成纯黑斑。
     let ao_floor = max(ao, 0.2);
     textureStore(ao_half, vec2i(gid.xy), vec4f(ao_floor, 0.0, 0.0, 0.0));
 }
