@@ -11,7 +11,8 @@ use crate::render::core::port_error::{
 use crate::render::passes::lighting::cluster::{cluster_reference, ClusterGrid};
 use crate::render::passes::lighting::lighting_gpu::LightingGpu;
 use crate::render::resident::tables::light_record::{
-    LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT, LIGHT_TYPE_SHIFT, LIGHT_TYPE_SPOT,
+    LightRecord, SpotLightDesc, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT, LIGHT_TYPE_SHIFT,
+    LIGHT_TYPE_SPOT,
 };
 
 fn invalid_params(msg: impl Into<String>) -> PortError {
@@ -111,7 +112,16 @@ pub fn spawn_light_port(p: LightParams, world: &mut World) -> Result<Value, Port
             .unwrap_or(Vec3::NEG_Y);
         let outer = p.outer_angle_deg.unwrap_or(35.0).to_radians();
         let inner = p.inner_angle_deg.unwrap_or(20.0).to_radians();
-        LightRecord::spot(pos, radius, color, intensity, dir.to_array(), inner, outer, false)
+        LightRecord::spot(SpotLightDesc {
+            pos,
+            radius,
+            color,
+            intensity,
+            dir: dir.to_array(),
+            inner_angle: inner,
+            outer_angle: outer,
+            shadow: false,
+        })
     } else {
         LightRecord::point(pos, radius, color, intensity, false)
     };

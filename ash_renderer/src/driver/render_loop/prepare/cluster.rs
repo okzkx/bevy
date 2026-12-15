@@ -9,7 +9,9 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{pack_cluster_uniforms, ClusterBuildDraw, LightRecord, LightingGpu, Prepared},
+    render::{
+        pack_cluster_uniforms, ClusterBuildDraw, LightRecord, LightingGpu, Prepared, SpotLightDesc,
+    },
 };
 
 use crate::driver::view::FrameView;
@@ -55,16 +57,16 @@ impl ClusterInput<'_, '_> {
             let pos = tf.translation().to_array();
             let dir = tf.forward().as_vec3().normalize_or(Vec3::NEG_Y).to_array();
             let linear = LinearRgba::from(light.color);
-            let record = LightRecord::spot(
+            let record = LightRecord::spot(SpotLightDesc {
                 pos,
-                light.range,
-                [linear.red, linear.green, linear.blue],
-                light.intensity * INV_FOUR_PI,
+                radius: light.range,
+                color: [linear.red, linear.green, linear.blue],
+                intensity: light.intensity * INV_FOUR_PI,
                 dir,
-                light.inner_angle,
-                light.outer_angle,
-                light.shadow_maps_enabled,
-            );
+                inner_angle: light.inner_angle,
+                outer_angle: light.outer_angle,
+                shadow: light.shadow_maps_enabled,
+            });
             seen.insert(entity);
             sync_one_light(clusters, &mut self.synced, entity, record);
         }

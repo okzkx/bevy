@@ -50,12 +50,14 @@ pub use self::core::target::color::HDR_FORMAT;
 pub use self::core::target::depth::DEPTH_FORMAT;
 
 // ---- resident：常驻资产池与表 ----
-pub use resident::assets::gpu_image::{GpuImage, ImageCache};
-pub use resident::assets::mesh_pool::{MeshPool, PoolRange};
+pub use resident::assets::gpu_image::GpuImage;
+pub use resident::assets::image_cache::ImageCache;
+pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};
 pub use resident::tables::bindless_texture_table::{BindlessTextureTable, TABLE_CAPACITY};
 pub(crate) use resident::tables::bindless_texture_table::SlotBinding;
 pub use resident::tables::frame_uniform_table::{
-    pack_frame_uniforms, FrameUniformTable, FrameUniformsData, PLACEHOLDER_DIR_TO_LIGHT,
+    pack_frame_uniforms, unpack_frame_uniforms, FrameUniformTable, FrameUniformsData,
+    PLACEHOLDER_DIR_TO_LIGHT,
 };
 pub(crate) use resident::tables::frame_uniform_table::{
     FRAME_MODE_AO, FRAME_MODE_DEPTH, FRAME_MODE_IBL_DIFFUSE, FRAME_MODE_IBL_SPECULAR,
@@ -72,7 +74,7 @@ pub use resident::tables::instance_table::{
     LOD_TABLE_STRIDE, MARK_SIZE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE,
     NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE, OBJECT_TABLE_CAPACITY,
 };
-pub use resident::tables::light_record::LightRecord;
+pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
 
 // ---- frame / stats / registry：帧编排与只读追踪 ----
 pub use frame::feature_settings::register_feature_settings;
