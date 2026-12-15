@@ -545,6 +545,40 @@ mod tests {
         assert!((scale_for(30.0, 0.18, 0.5, 6.0) - 0.5).abs() < 1e-6);
     }
 
+    /// 适应步进镜像（与 `shaders/post/exposure.wgsl` 的 `cs_adapt` 同式）：
+    /// 场景变亮用 `rate_darken`（快），场景变暗用 `rate_brighten`（慢）。
+    #[allow(clippy::disallowed_methods)] // 测试夹具重演 shader 公式，非渲染热路径
+    fn adapt_step(
+        previous: f32,
+        avg_log: f32,
+        rate_brighten: f32,
+        rate_darken: f32,
+        dt: f32,
+    ) -> f32 {
+        let scene_brighter = avg_log > previous;
+        let rate = if scene_brighter {
+            rate_darken
+        } else {
+            rate_brighten
+        };
+        let blend = (1.0 - (-rate * dt.max(0.0)).exp()).clamp(0.0, 1.0);
+        previous + (avg_log - previous) * blend
+    }
+
+    #[test]
+    fn bright_adaptation_is_faster_than_dark_adaptation() {
+        let s = ExposureSettings::default();
+        // 相同 2 EV 阶跃、0.2s 步长：进入亮场景应比进入暗场景收敛更快
+        let step_brighter =
+            (adapt_step(-4.0, -2.0, s.rate_brighten, s.rate_darken, 0.2) - (-4.0)).abs();
+        let step_darker =
+            (adapt_step(-4.0, -6.0, s.rate_brighten, s.rate_darken, 0.2) - (-4.0)).abs();
+        assert!(
+            step_brighter > step_darker * 2.0,
+            "亮适应应明显快于暗适应：brighter={step_brighter:.4}, darker={step_darker:.4}"
+        );
+    }
+
     #[test]
     fn default_key_matches_accepted_baseline_exposure() {
         let s = ExposureSettings::default();

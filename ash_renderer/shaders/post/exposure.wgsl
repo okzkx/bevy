@@ -93,8 +93,9 @@ fn cs_adapt() {
     var adapted = avg_log;
     // w > 0.5 = 上一帧写过（首帧直接吸附，避免从 0 慢慢爬）
     if (previous.w > 0.5) {
-        let brightening = avg_log > previous.x;
-        let rate = select(params.rate_darken, params.rate_brighten, brightening);
+        // avg_log 升高表示场景变亮，需快速压暗曝光（rate_darken）；反之需慢速提亮（rate_brighten）
+        let scene_brighter = avg_log > previous.x;
+        let rate = select(params.rate_brighten, params.rate_darken, scene_brighter);
         let blend = clamp(1.0 - exp(-rate * max(params.dt, 0.0)), 0.0, 1.0);
         adapted = mix(previous.x, avg_log, blend);
     }
