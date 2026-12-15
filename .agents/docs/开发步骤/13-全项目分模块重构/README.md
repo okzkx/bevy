@@ -6,7 +6,7 @@
 
 **一句话说明**：本步在 GI（12.3）与阴影（12.4）完成全栈重构之后，将原 `12.5` 升格为独立的分模块全项目重构工程，按严格自底向上的依赖顺序把 `ash_renderer` 全部 351 个 `.rs` 与 84 个 `.wgsl`（涵盖 `common`/`render/core`/`render/registry`、`render/resident`/`ray_tracing`、主几何与可见性、光照与透明、天空与 IBL、SSAO 与 SSR、后处理与 UI GPU 底层、`scene` 机制与资产流送上传、帧编排录制与观测统计、egui 调试界面与 BRP 远程通道，以及 GI/阴影极少数静态卫生残余）拆分为 `13.0`～`13.11` 十二个可独立编译验证的施工段，统一架构范式、清零跨层泄漏与实抓同步/显存/逻辑缺陷，为后续大世界功能演进与新渲染特性铺就零历史债的工程底座；本步严格保留项目设计目标、顶层六层无环结构与全部现有渲染技术/画质/性能/93 项 BRP 契约不变，不新增 Rust crate 依赖、不修改 Bevy 上游 crate、不引入动态 `Box<dyn RenderFeature>` 或通用 RenderGraph，也不主张外置拓展功能新增（如 VSM、VT、TAA、F22 IME、角色漫游等）。
 
-**当前状态：🚧 施工中（2026-12-15 启动，总纲 `D1`～`D8` 按推荐方案拍板落定；`13.0`～`13.10` ✅ 收官）**
+**当前状态：✅ 全段收官（2026-12-15，`13.0`～`13.11` 全部十二段收官合入主干，总纲十条总判定线 10/10 全绿）**
 
 ## 施工顺序
 
@@ -23,7 +23,7 @@
 | 13.8 | [`13.8-场景机制与资产流送上传链重构`](13.8-场景机制与资产流送上传链重构/README.md) | 重构 `scene/` 与 `driver/{assets,upload,drawlist}/`：修 `blas_addresses` P0 双槽写读竞态、`residency` 视锥淘汰反写/LOD 冷却绕过/静门控漏量、`prepare` 先 `image_spec` 后 `bcn_direct`、`row_scan` 双去重集、`asset_readiness` 失败双计取消、`camera_guard` 晚一帧且误杀子树、`material_hook` 缺容器打 `info!`、`asset_ops`/`object_ops`/`test_entities`/`transform_edit` panic 与部分写、`camera_control` 失焦锁死；`spawn_lod_ladder` 迁 `generation/` 打破 3 目录循环、拆 `residency/` 与 `interaction/`、`bcn_cache` 消 5 处 `expect` 与 `bcn` 消 `unreachable!`、消 O(N²)/O(K×N) 与收窄 `scene/mod.rs` | `scene/mechanism` 依赖严格无环、P0/P1 缺陷全配单测回归、零生产 `expect`/`unreachable!`/`resource_mut` panic、流送/LOD/增量/12.2 相机回归全绿 | ✅ 收官（2026-12-15） |
 | 13.9 | [`13.9-帧编排录制主干与观测统计重构`](13.9-帧编排录制主干与观测统计重构/README.md) | 重构 `render/{frame,stats,mod.rs}` 与 `driver/` 核心编排：`draw_frame.rs`（698L→214L）拆四阶段并修 `prepare_ray_tracing` 顺序解 GI 首帧/resize 丢帧；`record_frame.rs` 保留九段显式录制序、去全函数 `#[allow(unsafe_op_in_unsafe_fn)]`、合并 12 处进出场屏障、等待列表零堆分配；单次 `device_wait_idle` Resize 并纳管 `GiGpu`；`GpuTimer` 4 次查池合 1 次、修 `SegmentId::Composite` 双重记账与 F32 `rings_scene_prep_ms` 五子段细分、拆 `perf_ledger`/`gpu_timer`/`prepared`；大裁剪 `render/mod.rs` 重出口门面（331→148 `pub`） | 九段录制序不变、`Composite` 不再双重记账、单次 resize 仅 1 次 `device_wait_idle`、`render/mod.rs` 裁剪留账且 `driver` 薄壳化达标、零 VUID | ✅ 收官（2026-12-15） |
 | 13.10 | [`13.10-调试界面与BRP远程通道重构`](13.10-调试界面与BRP远程通道重构/README.md) | 重构 `overlay/`（27 文件）与 `remote/`（35 文件）：`overlay` 修 B1～B6 缺陷与 `egui_input` §3.4、拆 `tool_window`（6 文件）/`entity_tree`（5 文件）/`color`（3 文件）、16 页全对齐 `*_PARAM_RANGES`、门面仅 `OverlayPlugin` 为 `pub`；`remote` 接 `post_port` 清 3 处非原子写、`perf_stats` 单快照单 `scratch`、新增 `ring_census_port` 并删 `remote/common/readback.rs`、`frame_dump` 消 `.expect()`、`instance_snapshot` 统一 5 处循环与 `residency`/`gap`、分组注册 93 方法 | 93 BRP 全兼容、原子拒写 5/5、`Camera`/`DirectLight` 恢复 0.5s 节拍、`remote/` 零 GPU 读回、`overlay/` 零 `ash::vk`、320 tests / 0 clippy / 双场景 0 VUID | ✅ 收官（2026-12-15） |
-| 13.11 | [`13.11-全仓卫生收口与双场景全量核销`](13.11-全仓卫生收口与双场景全量核销/README.md) | 清扫 GI（12.3）与阴影（12.4）标杆模块极少数静态卫生残余（不动算法与四层架构），执行全仓逃生口/`#[allow]`/版本号注释/文件名/分层依赖五项终审，完成 Sponza + Emerald Square 双场景 release 性能/VRAM/93 BRP/截图/验证层全量核销并同步阅读路线与待修复清单 | 全仓生产 `unwrap`/`expect`/`panic!`/`unreachable!` 与非白名单 `#[allow]` 归零、`clippy -D warnings` 与全单测/回归脚本全绿、双场景性能与显存优于或持平 13.0 基线、零 VUID、文档与台账闭环 | ⬜ 已立案（2026-12-15） |
+| 13.11 | [`13.11-全仓卫生收口与双场景全量核销`](13.11-全仓卫生收口与双场景全量核销/README.md) | 清扫 GI（12.3）与阴影（12.4）标杆模块极少数静态卫生残余（不动算法与四层架构），执行全仓逃生口/`#[allow]`/版本号注释/文件名/分层依赖五项终审，完成 Sponza + Emerald Square 双场景 release 性能/VRAM/93 BRP/截图/验证层全量核销并同步阅读路线与待修复清单 | 全仓生产逃生口 0、非白名单 `#[allow]` 0、步骤号注释 0、319 单测 / 0 clippy / 93 BRP 全兼容、Sponza VRAM −29.7 MiB / GPU p50 −12.9%、Emerald VRAM −34.4 MiB / GPU mean −3.7%、0 VUID / 0 SYNC、阅读路线 91 路径 0 缺失、总判定线 10/10 全绿 | ✅ 收官（2026-12-15） |
 
 ## 判定线与验收口径（步骤级总览）
 

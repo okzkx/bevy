@@ -1,6 +1,5 @@
 // 9.5 屏幕播种与分配（compute）：1/4 网格逐样本反投影 G-buffer 深度 → 平面法线 →
-// 级联/桶/cell → 解析 patch（刷新或新分配）。只建池与生命周期，不出辐照度（9.6）、
-// 不接屏幕（9.7）。
+// 级联/桶/cell → 解析 patch（刷新或新分配）。只负责池槽分配与生命周期初始化。
 //
 // 接口：
 // - set0 b0：每帧 UBO（inv_view_proj 反投影、ibl_enabled/ibl_mode/ibl_intensity 种子）。
@@ -10,7 +9,7 @@
 // - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 gi_cell.wgsl 与
 //   resident/tables/surface_cache.rs）。
 // - set4 b0/b1：上一帧的 1/4 屏幕辐照度（rgba16float L0 + rgba8unorm L1 比值，只读
-//   storage 纹理）。10.8.1 的 patch 种子来源；录制顺序保证此时里面是上一帧的终值。
+//   storage 纹理）。历史屏幕辐照度 patch 种子来源；录制顺序保证此时里面是上一帧的终值。
 // - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源 + 历史有效性。
 //
 // 分配两态（照 Unity PatchAllocation 语义）：
@@ -59,7 +58,7 @@ struct PushAlloc {
     frame_index: u32,
     // 0 = 深度差分平面法线（默认）；1 = G-buffer 着色法线（A/B 对照）。
     normal_source: u32,
-    // 10.8.1：1/4 目标里是否已有上一帧的终值（首帧/resize 后为 0，必须走 IBL 种子）。
+    // 1/4 目标里是否已有上一帧的终值（首帧/resize 后为 0，回退 IBL 种子）。
     history_valid: u32,
     pad0: u32,
 }
@@ -72,7 +71,7 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     out.l1x = vec4f(0.0);
     out.l1y = vec4f(0.0);
     out.l1z = vec4f(0.0);
-    // ring.z 是位域：bit0 = 分配/种子总开关，bit1 = 历史种子（10.8.1）。
+    // ring.z 是位域：bit0 = 分配/种子总开关，bit1 = 历史屏幕辐照度种子。
     if (frame.ibl_enabled == 0u || (gi.ring.z & 1u) == 0u) {
         return out;
     }
@@ -95,14 +94,14 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     return out;
 }
 
-// ring 追加在 common/gi_cell.wgsl 的 ring_append（9.6.3 起两个分配入口共用）。
+// ring 追加实现见 common/gi_ring.wgsl 的 ring_append（两个分配入口共用）。
 
-// 上一帧的屏幕辐照度种子（10.8.1，借 Unity `PatchAllocation.compute` 的运动矢量播种）。
+// 上一帧的屏幕辐照度种子：按上一帧 view_proj 重投影至 1/4 历史目标。
 //
 // 为什么不需要额外的历史纹理：`alloc` 在 `screen_gather` 之前录制，1/4 目标里天然是
 // **上一帧**的去噪终值；宿主按 `denoise_passes` 奇偶选同一个方向集，读的就是终值那张。
 // 为什么用 `prev_view_proj`：patch 的世界位置已知，反查到上一帧屏幕格即可；Unity 用运动
-// 矢量 + 上一帧深度做平面距离校验，本段先只做"有定义 + 覆盖率 > 0"（见 10.8.1 施工记录
+// 若重投影落在屏幕内且历史目标有覆盖率，直接取历史屏幕辐照度作新 patch 种子，否则回退 IBL。
 // 的偏差说明：同半球/平面距离校验要有上一帧法线与深度，归加强版）。
 struct HistorySeed {
     irradiance: PatchIrradiance,

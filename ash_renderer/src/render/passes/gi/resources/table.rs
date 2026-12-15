@@ -1,6 +1,6 @@
 //! 表面缓存常驻表：全部大块 GPU 表落在 `BufferRole::DeviceStorage`（VRAM `DEVICE_LOCAL`），
 //! 建表期一次性 GPU `vkCmdFillBuffer` 清零/填哨兵；每帧仅保留 320B UBO、16 KiB 光源表
-//! 与 144B 异步统计回读环在主机可见内存，消除 ~47.7 MiB 跨 PCIe 带宽墙与无 fence 竞态。
+//! 与 160B 异步统计回读环在主机可见内存，消除 ~47.7 MiB 跨 PCIe 带宽墙与无 fence 竞态。
 
 use std::time::Instant;
 
@@ -33,7 +33,6 @@ use super::uniforms::{
 };
 
 /// 表面缓存常驻表与描述符集（全部 GPU 工作表位于 `DEVICE_LOCAL` 显存）。
-#[derive(bevy::prelude::Resource)]
 pub struct SurfaceCacheTable {
     device: Device,
     config: SurfaceCacheConfig,
@@ -505,7 +504,7 @@ impl SurfaceCacheTable {
         self.ubos.slot_mut(frame)
     }
 
-    /// 供 `GiFrameDraw::record` 执行 GPU 侧计数清零与末段 144B 异步统计回读拷贝。
+    /// 供 `GiFrameDraw::record` 执行 GPU 侧计数清零与末段 160B 异步统计回读拷贝。
     #[must_use]
     pub fn stats_copy_handles(&self, slot: usize) -> (vk::Buffer, vk::Buffer, vk::Buffer) {
         (

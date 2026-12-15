@@ -109,7 +109,7 @@ impl GiGpu {
         self.tables.invalidate_frame_submission();
     }
 
-    /// 本帧槽 fence 等完后调用：收割上一轮 GPU 拷回的 144B `ring + counters` 异步统计快照。
+    /// 本帧槽 fence 等完后调用：收割上一轮 GPU 拷回的 160B `ring + counters + emissive_meta` 异步统计快照。
     pub fn on_slot_ready(&mut self, slot: usize) -> Result<()> {
         self.tables.harvest_slot_stats(slot)
     }

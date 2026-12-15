@@ -4,6 +4,7 @@ pub mod frame_draw;
 pub mod transparent_passes;
 pub mod transparent_pipeline;
 
+pub(crate) use self::frame_draw::TransparentForwardTargets;
 pub use self::frame_draw::TransparentFrame;
 pub use self::transparent_passes::TransparentPasses;
 pub(crate) use self::transparent_passes::{

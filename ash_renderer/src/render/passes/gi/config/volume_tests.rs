@@ -216,7 +216,6 @@ fn cascade_offsets_quantize_and_move_by_scroll_step() {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)]
 fn inside_samples_map_inside_volume() {
     let center = Vec3::new(4.0, 2.0, -3.0);
     let offsets = cascade_offsets(center, &CONFIG);
@@ -224,7 +223,12 @@ fn inside_samples_map_inside_volume() {
     for i in 0..64 {
         let angle = i as f32 * 0.7;
         let radius = cascade_radius(CONFIG.voxel_min, CONFIG.res) - 0.1;
-        let p = center + Vec3::new(radius * angle.cos(), 0.3, radius * angle.sin());
+        let p = center
+            + Vec3::new(
+                radius * bevy::math::ops::cos(angle),
+                0.3,
+                radius * bevy::math::ops::sin(angle),
+            );
         let cascade = resolve_cascade(center, p, CONFIG.voxel_min, CONFIG.res, CONFIG.cascades);
         assert!(cascade.is_some());
         let voxel = voxel_size(CONFIG.voxel_min, cascade.unwrap());

@@ -183,16 +183,18 @@ pub(super) fn run_feature_stage<'rt, 't>(
     )?;
     let (shadow_frame, shadow_outcome) = shadow_frame_draw(
         c.shadow,
-        sc.shadow_plan,
-        &c.scene.instance_table,
-        &c.scene.pool,
-        frame_set,
-        gbuffer_set,
-        c.gpu.tables.descriptor_set(),
-        rt.ready_set,
-        extent,
-        slot,
-        sc.indirect_count,
+        super::prepare::ShadowDrawArgs {
+            plan: sc.shadow_plan,
+            instances: &c.scene.instance_table,
+            pool: &c.scene.pool,
+            frame_set,
+            gbuffer_set,
+            bindless_set: c.gpu.tables.descriptor_set(),
+            ray_set: rt.ready_set,
+            extent,
+            slot,
+            count: sc.indirect_count,
+        },
     )?;
     let cluster_prepared = create_cluster_build_draw(c.cluster, sc.indirect_count);
     let post_prepared = c.post.prepare(slot, sc.display_mode)?;

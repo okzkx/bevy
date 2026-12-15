@@ -18,6 +18,7 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
+use crate::render::core::device::one_shot_image::{init_images_from_undefined, ImageInitOp};
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 use self::targets_io::{create_target, create_view, readback_irradiance_image, ScgiImage};
@@ -179,7 +180,6 @@ impl GuideBundle {
 }
 
 /// 1/4 全彩屏幕中间目标 + 双帧几何引导 + 帧槽双缓冲全分辨率辐照度目标 + 静态路由集。
-#[derive(bevy::prelude::Resource)]
 pub struct ScgiTargets {
     device: Device,
     layout: vk::DescriptorSetLayout,
@@ -195,7 +195,6 @@ pub struct ScgiTargets {
     sample_layout: vk::DescriptorSetLayout,
     sample_pool: vk::DescriptorPool,
     sample_sets: [vk::DescriptorSet; MAX_FRAMES_IN_FLIGHT],
-    transition_pool: vk::CommandPool,
     last_written_slot: Option<usize>,
 }
 
@@ -216,7 +215,6 @@ impl ScgiTargets {
             sample_layout: vk::DescriptorSetLayout::null(),
             sample_pool: vk::DescriptorPool::null(),
             sample_sets: [vk::DescriptorSet::null(); MAX_FRAMES_IN_FLIGHT],
-            transition_pool: vk::CommandPool::null(),
             last_written_slot: None,
         };
         let target_set_count = (MAX_FRAMES_IN_FLIGHT * PARITIES * ROUTE_COUNT) as u32;
@@ -275,9 +273,6 @@ impl ScgiTargets {
         if target_extents_match(self.extent, self.full_extent, extent) && !self.bundles.is_empty() {
             return Ok(());
         }
-        if self.transition_pool != vk::CommandPool::null() {
-            self.drop_transition_pool();
-        }
         self.rebuild_targets_inner(ctx, extent)
     }
 
@@ -288,9 +283,6 @@ impl ScgiTargets {
         }
         if !self.bundles.is_empty() {
             unsafe { ctx.device.device_wait_idle() }?;
-        }
-        if self.transition_pool != vk::CommandPool::null() {
-            self.drop_transition_pool();
         }
         self.rebuild_targets_inner(ctx, extent)
     }
@@ -449,82 +441,11 @@ impl ScgiTargets {
             g.push_images(&mut images);
         }
         images.extend(self.irradiance.iter().map(|i| i.image));
-        if images.is_empty() {
-            return Ok(());
-        }
-        let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(1)
-            .layer_count(1);
-        let barriers: Vec<vk::ImageMemoryBarrier> = images
-            .iter()
-            .map(|image| {
-                vk::ImageMemoryBarrier::default()
-                    .old_layout(vk::ImageLayout::UNDEFINED)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(*image)
-                    .subresource_range(range)
-                    .src_access_mask(vk::AccessFlags::empty())
-                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)
-            })
+        let ops: Vec<ImageInitOp> = images
+            .into_iter()
+            .map(|image| ImageInitOp::color(image, vk::ImageLayout::GENERAL))
             .collect();
-        let device = &ctx.device;
-        self.transition_pool = unsafe {
-            device.create_command_pool(
-                &vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(ctx.queue_family_index)
-                    .flags(vk::CommandPoolCreateFlags::TRANSIENT),
-                None,
-            )?
-        };
-        let pool = self.transition_pool;
-        let mut submitted = false;
-        let result = unsafe {
-            (|| -> Result<()> {
-                let cb = device.allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
-                        .command_pool(pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1),
-                )?[0];
-                device.begin_command_buffer(
-                    cb,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )?;
-                device.cmd_pipeline_barrier(
-                    cb,
-                    vk::PipelineStageFlags::TOP_OF_PIPE,
-                    vk::PipelineStageFlags::ALL_COMMANDS,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &barriers,
-                );
-                device.end_command_buffer(cb)?;
-                device.queue_submit(
-                    ctx.queue,
-                    &[vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cb))],
-                    vk::Fence::null(),
-                )?;
-                submitted = true;
-                device.queue_wait_idle(ctx.queue)?;
-                Ok(())
-            })()
-        };
-        if transition_pool_can_drop(submitted, result.is_ok()) {
-            self.drop_transition_pool();
-        }
-        result
-    }
-
-    fn drop_transition_pool(&mut self) {
-        if self.transition_pool != vk::CommandPool::null() {
-            unsafe { self.device.destroy_command_pool(self.transition_pool, None) };
-            self.transition_pool = vk::CommandPool::null();
-        }
+        init_images_from_undefined(ctx, &ops)
     }
 
     fn drop_targets(&mut self) {
@@ -548,7 +469,6 @@ impl ScgiTargets {
 
 impl Drop for ScgiTargets {
     fn drop(&mut self) {
-        self.drop_transition_pool();
         self.drop_targets();
         unsafe {
             self.device.destroy_descriptor_pool(self.pool, None);
@@ -558,10 +478,6 @@ impl Drop for ScgiTargets {
                 .destroy_descriptor_set_layout(self.sample_layout, None);
         }
     }
-}
-
-fn transition_pool_can_drop(submitted: bool, completed: bool) -> bool {
-    !submitted || completed
 }
 
 fn nonzero_extent(extent: vk::Extent2D) -> vk::Extent2D {

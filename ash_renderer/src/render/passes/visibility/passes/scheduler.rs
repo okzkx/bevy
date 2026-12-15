@@ -219,20 +219,33 @@ fn sample_visibility_diagnostics(
     })
 }
 
+/// `prepare_visibility_passes` 的管线与状态借用束。
+pub(crate) struct VisibilityPassesCtx<'a> {
+    pub(crate) cull_pass: &'a CullPass,
+    pub(crate) occlusion_pass: &'a OcclusionPass,
+    pub(crate) lod_pass: &'a LodPass,
+    pub(crate) indirect_pass: &'a IndirectPass,
+    pub(crate) hiz: &'a HizPyramid,
+    pub(crate) occlusion_gate: &'a mut OcclusionGate,
+    pub(crate) logs: &'a mut VisibilityOnceLogs,
+}
+
 /// 组装本帧视锥/遮挡/LOD/indirect 录制束与追踪结果，并按需刷新诊断账面。
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_visibility_passes(
-    cull_pass: &CullPass,
-    occlusion_pass: &OcclusionPass,
-    lod_pass: &LodPass,
-    indirect_pass: &IndirectPass,
-    hiz: &HizPyramid,
-    occlusion_gate: &mut OcclusionGate,
-    logs: &mut VisibilityOnceLogs,
+    ctx: VisibilityPassesCtx<'_>,
     input: &VisibilityPrepareInput<'_>,
     reader: &mut impl VisibilityDiagReader,
     diags: &mut VisibilityDiagnosticsMut<'_>,
 ) -> Result<VisibilityPrepared> {
+    let VisibilityPassesCtx {
+        cull_pass,
+        occlusion_pass,
+        lod_pass,
+        indirect_pass,
+        hiz,
+        occlusion_gate,
+        logs,
+    } = ctx;
     let bound = input.bound;
 
     // 1. 视锥剔除（主视图 marks + 清零 gap_marks；关或空场不 dispatch）

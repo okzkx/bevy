@@ -1,4 +1,4 @@
-// ring 追加（分配入口专用，9.6.3 从 gi_cell 拆出）：返回池内槽号（INVALID_PATCH = 池满）。
+// ring 追加（分配入口专用）：返回池内槽号（INVALID_PATCH = 池满）。
 // count 只增不减，洞由整理回收。
 //
 // 引用全局 `ring: array<atomic<u32>, 12>`（由导入方声明，名字即契约）；`INVALID_PATCH`

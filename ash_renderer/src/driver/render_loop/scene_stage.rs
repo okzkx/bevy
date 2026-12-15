@@ -77,16 +77,16 @@ pub(super) fn run_scene_stage(
     );
     watch.rings_aabb_done();
 
-    let shadow_plan = input.shadow.prepare_ubo(
-        &input.gpu.ctx,
+    let shadow_plan = input.shadow.prepare_ubo(super::prepare::ShadowUboArgs {
+        ctx: &input.gpu.ctx,
         extent,
         slot,
-        &view,
-        &light,
+        view: &view,
+        light: &light,
         scene_aabb,
         scene_clean,
-        indirect_count,
-    )?;
+        count: indirect_count,
+    })?;
     watch.rings_shadow_ubo_done();
     input.cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();

@@ -148,42 +148,49 @@ pub fn pack_voxel_wire_push(
     push
 }
 
+/// `build_view_draw` 输入束。
+pub(crate) struct ViewDrawCtx<'a> {
+    pub(crate) settings: &'a crate::render::passes::gi::config::GiSettings,
+    pub(crate) config: &'a crate::render::passes::gi::config::SurfaceCacheConfig,
+    pub(crate) pipelines: &'a crate::render::passes::gi::resources::GiPipelines,
+    pub(crate) extent: vk::Extent2D,
+    pub(crate) frame_set: DescSet,
+    pub(crate) gbuffer_set: DescSet,
+    pub(crate) gi_set: DescSet,
+    pub(crate) scgi_set: DescSet,
+    pub(crate) ldr: (vk::ImageView, vk::Image, vk::Extent2D),
+}
+
 /// 按当前设置与管线组装 ⑧ 段 GI 调试视图录制束（全关时返回 `None`）。
-#[allow(clippy::too_many_arguments)]
 #[must_use]
-pub(crate) fn build_view_draw(
-    settings: &crate::render::passes::gi::config::GiSettings,
-    config: &crate::render::passes::gi::config::SurfaceCacheConfig,
-    pipelines: &crate::render::passes::gi::resources::GiPipelines,
-    extent: vk::Extent2D,
-    frame_set: DescSet,
-    gbuffer_set: DescSet,
-    gi_set: DescSet,
-    scgi_set: DescSet,
-    ldr: (vk::ImageView, vk::Image, vk::Extent2D),
-) -> Option<GiViewDraw> {
-    let cover = settings.cover_enabled().then(|| pipelines.cover());
-    let marker = settings.markers_enabled().then(|| pipelines.marker());
-    let wire = settings.voxel_wire_enabled().then(|| pipelines.wire());
+pub(crate) fn build_view_draw(ctx: ViewDrawCtx<'_>) -> Option<GiViewDraw> {
+    let cover = ctx.settings.cover_enabled().then(|| ctx.pipelines.cover());
+    let marker = ctx.settings.markers_enabled().then(|| ctx.pipelines.marker());
+    let wire = ctx.settings.voxel_wire_enabled().then(|| ctx.pipelines.wire());
     if cover.is_none() && marker.is_none() && wire.is_none() {
         return None;
     }
-    let wire_edges = config.cascades * config.res * config.res * config.res * 3;
-    let wire_options = u32::from(settings.voxel_wire_finest_only) << 1;
+    let wire_edges = ctx.config.cascades * ctx.config.res * ctx.config.res * ctx.config.res * 3;
+    let wire_options = u32::from(ctx.settings.voxel_wire_finest_only) << 1;
     Some(GiViewDraw {
         cover,
         marker,
         wire,
-        wire_push: pack_voxel_wire_push(settings.view, wire_options, extent, settings.voxel_wire_shrink),
+        wire_push: pack_voxel_wire_push(
+            ctx.settings.view,
+            wire_options,
+            ctx.extent,
+            ctx.settings.voxel_wire_shrink,
+        ),
         wire_edges,
-        push: pack_view_push(settings.view, settings.normal_source, extent),
-        frame_set,
-        gbuffer_set,
-        gi_set,
-        scgi_set,
-        capacity: config.capacity,
-        ldr_view: ldr.0,
-        ldr_image: ldr.1,
-        extent: ldr.2,
+        push: pack_view_push(ctx.settings.view, ctx.settings.normal_source, ctx.extent),
+        frame_set: ctx.frame_set,
+        gbuffer_set: ctx.gbuffer_set,
+        gi_set: ctx.gi_set,
+        scgi_set: ctx.scgi_set,
+        capacity: ctx.config.capacity,
+        ldr_view: ctx.ldr.0,
+        ldr_image: ctx.ldr.1,
+        extent: ctx.ldr.2,
     })
 }

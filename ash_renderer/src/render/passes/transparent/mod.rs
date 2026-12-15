@@ -24,8 +24,8 @@ pub mod transparent_gpu;
 
 pub use self::passes::TransparentFrame;
 pub(crate) use self::passes::{
-    TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_FORWARD_PIPELINE, TRANSPARENT_GATHER_PIPELINE,
-    TRANSPARENT_SORT_PIPELINE,
+    TransparentForwardTargets, TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_FORWARD_PIPELINE,
+    TRANSPARENT_GATHER_PIPELINE, TRANSPARENT_SORT_PIPELINE,
 };
 pub(crate) use self::resources::TRANSPARENT_SET_DESC;
 pub use self::transparent_gpu::{TransparentGpu, TransparentStage};

@@ -1,4 +1,4 @@
-// 可选实验性光线追踪太阳阴影 Pass（D7，复用 12.3.2 TLAS + MASK alpha test）：
+// 可选光线追踪太阳阴影 Pass（复用硬件 TLAS + MASK alpha test）：
 // 直接输出至与 CSM v2 相同的全分辨率 R8_UNORM ShadowMask，下游合成与透明层零改动；
 // 既可作为 Ultra 零偏移硬/软影选项，也作为 CSM 调优的地面真值（ground truth）视觉参照。
 enable wgpu_ray_query;

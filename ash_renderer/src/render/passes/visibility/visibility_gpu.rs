@@ -12,7 +12,8 @@ use crate::render::resident::tables::instance_table::InstanceTable;
 use super::config::OcclusionGate;
 use super::passes::{
     prepare_visibility_passes, CullPass, HizReducePass, IndirectPass, LodPass, OcclusionPass,
-    VisibilityDiagnosticsMut, VisibilityOnceLogs, VisibilityPrepareInput, VisibilityPrepared,
+    VisibilityDiagnosticsMut, VisibilityOnceLogs, VisibilityPassesCtx, VisibilityPrepareInput,
+    VisibilityPrepared,
 };
 use super::resources::HizPyramid;
 
@@ -85,13 +86,15 @@ impl VisibilityGpu {
         diags: &mut VisibilityDiagnosticsMut<'_>,
     ) -> Result<VisibilityPrepared> {
         prepare_visibility_passes(
-            &self.cull,
-            &self.occlusion,
-            &self.lod,
-            &self.indirect,
-            &self.hiz,
-            &mut self.occlusion_gate,
-            &mut self.logs,
+            VisibilityPassesCtx {
+                cull_pass: &self.cull,
+                occlusion_pass: &self.occlusion,
+                lod_pass: &self.lod,
+                indirect_pass: &self.indirect,
+                hiz: &self.hiz,
+                occlusion_gate: &mut self.occlusion_gate,
+                logs: &mut self.logs,
+            },
             input,
             instances,
             diags,

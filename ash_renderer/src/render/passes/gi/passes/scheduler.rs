@@ -1,5 +1,5 @@
 //! GI 帧级调度编排：尺寸对齐 → 门控推进 → UBO/光源表写入 → 录制束组装 →
-//! GPU 侧计数清零 + 全链录制 + 末段 144B 异步统计回读拷贝。
+//! GPU 侧计数清零 + 全链录制 + 末段 160B 异步统计回读拷贝。
 
 use ash::vk;
 use bevy::math::{IVec3, Mat4, Vec3};
@@ -280,12 +280,17 @@ pub(crate) fn prepare_gi_frame(
     } else {
         &[]
     };
-    let can_rebuild_emissive = settings.estimation
-        && req.instance_count > 0
-        && !state.emissive_built
-        && req.ray_set.is_some()
-        && pipelines.emissive_plan().is_some()
-        && pipelines.emissive_build().is_some();
+    let emissive_tools = if settings.estimation && req.instance_count > 0 && !state.emissive_built {
+        match (req.ray_set, pipelines.emissive_plan(), pipelines.emissive_build()) {
+            (Some(ray_set), Some(plan_pass), Some(build_pass)) => {
+                Some((ray_set, plan_pass, build_pass))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let can_rebuild_emissive = emissive_tools.is_some();
     let patch_gate_allowed = *state
         .patch_incremental
         .get_or_insert_with(patch_incremental_enabled);
@@ -367,43 +372,39 @@ pub(crate) fn prepare_gi_frame(
         }
     });
     let mut reset_emissive_meta = false;
-    let (emissive_plan, emissive_build) = if can_rebuild_emissive {
-        let (Some(ray_set), Some(plan_pass), Some(build_pass)) = (
-            req.ray_set,
-            pipelines.emissive_plan(),
-            pipelines.emissive_build(),
-        ) else {
-            unreachable!()
-        };
-        tables.note_emissive_build(emissive_changed.len() as u32);
-        state.emissive_built = true;
-        state.last_emissive_instances = req.instance_count;
-        reset_emissive_meta = true;
-        (
-            Some(GiEmissivePlanDraw {
-                pass: plan_pass,
-                push: pack_emissive_plan_push(req.instance_count, emissive_changed),
-                groups: emissive_plan_groups(req.instance_count),
-                gi_set,
-                instance_set: req.instance_set,
-            }),
-            Some(GiEmissiveBuildDraw {
-                pass: build_pass,
-                dispatch_args_buf,
-                gi_set,
-                instance_set: req.instance_set,
-                ray_set,
-                texture_set: req.texture_set,
-            }),
-        )
-    } else {
-        if req.instance_count == 0 && (state.last_emissive_instances > 0 || !state.emissive_built) {
-            reset_emissive_meta = true;
+    let (emissive_plan, emissive_build) =
+        if let Some((ray_set, plan_pass, build_pass)) = emissive_tools {
+            tables.note_emissive_build(emissive_changed.len() as u32);
             state.emissive_built = true;
-            state.last_emissive_instances = 0;
-        }
-        (None, None)
-    };
+            state.last_emissive_instances = req.instance_count;
+            reset_emissive_meta = true;
+            (
+                Some(GiEmissivePlanDraw {
+                    pass: plan_pass,
+                    push: pack_emissive_plan_push(req.instance_count, emissive_changed),
+                    groups: emissive_plan_groups(req.instance_count),
+                    gi_set,
+                    instance_set: req.instance_set,
+                }),
+                Some(GiEmissiveBuildDraw {
+                    pass: build_pass,
+                    dispatch_args_buf,
+                    gi_set,
+                    instance_set: req.instance_set,
+                    ray_set,
+                    texture_set: req.texture_set,
+                }),
+            )
+        } else {
+            if req.instance_count == 0
+                && (state.last_emissive_instances > 0 || !state.emissive_built)
+            {
+                reset_emissive_meta = true;
+                state.emissive_built = true;
+                state.last_emissive_instances = 0;
+            }
+            (None, None)
+        };
     let light_sampling = if settings.estimation && req.instance_count > 0 && light_sample_count > 0
     {
         match (req.ray_set, pipelines.light_sampling()) {
@@ -490,7 +491,7 @@ pub(crate) fn prepare_gi_frame(
         state.last_irradiance_source
     };
     let screen_draws = if screen_chain {
-        build_screen_chain(
+        build_screen_chain(super::screen_chain::ScreenChainCtx {
             settings,
             pipelines,
             scgi,
@@ -499,28 +500,27 @@ pub(crate) fn prepare_gi_frame(
             frame_index,
             irradiance_source,
             history_valid,
-            req.frame_set,
+            frame_set: req.frame_set,
             gi_set,
-            req.gbuffer_set,
-        )
+            gbuffer_set: req.gbuffer_set,
+        })
     } else {
         ScreenChainDraws::empty()
     };
     let scgi_set = scgi.sample_set(slot, false);
-    let view_draw = build_view_draw(
+    let view_draw = build_view_draw(super::debug_view::ViewDrawCtx {
         settings,
-        &config,
+        config: &config,
         pipelines,
         extent,
-        req.frame_set,
-        req.gbuffer_set,
+        frame_set: req.frame_set,
+        gbuffer_set: req.gbuffer_set,
         gi_set,
         scgi_set,
-        req.ldr,
-    );
+        ldr: req.ldr,
+    });
     let has_upsample = screen_draws.upsample.is_some();
     let draw = GiFrameDraw {
-        world_side: true,
         scrolling: offsets_changed.then(|| pipelines.scrolling()),
         scrolling_groups: scrolling_groups(config.cascades, config.res),
         eviction: pipelines.eviction(),
@@ -546,7 +546,6 @@ pub(crate) fn prepare_gi_frame(
         dispatch_args_buf,
         stats_readback_buf,
         reset_emissive_meta,
-        keep_stats_counters: false,
     };
     Ok(GiPreparedFrame {
         prepared: Prepared::recorded(draw),

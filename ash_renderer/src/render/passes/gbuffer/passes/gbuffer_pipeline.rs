@@ -3,7 +3,7 @@
 //! - 布局配方 [`GBUFFER_WRITE_PIPELINE`]：set0 是 [`crate::render::BindlessTextureTable`] 的常驻集，
 //!   set1 是 [`crate::render::FrameUniformTable`] 的每帧集，set2 是 [`crate::render::InstanceTable`] 的实例表，不另建。没有 push：
 //!   实例槽号走 firstInstance，VS 用 `instance_index` 读。
-//! - 顶点 36B 交错（位置 12 + 法线 12 + UV 8 + 顶点色 4），复用 `13.1` 共享 36B 顶点模板。
+//! - 顶点 36B 交错（位置 12 + 法线 12 + UV 8 + 顶点色 4），复用共享 36B 顶点模板。
 //! - reverse-Z：深度清 0、比较用 `GREATER`。
 //! - 坑：viewport 用正高度。Y 已在 shader 里翻过，再用负高度翻一次画面会倒过来。
 //! - 不剔除背面（有双面材质），不混合；viewport/scissor 动态设置，resize 不重建管线。

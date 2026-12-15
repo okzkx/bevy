@@ -19,7 +19,9 @@ pub use self::lod::{LodDraw, LodPass};
 pub(crate) use self::lod::LOD_SELECT_PIPELINE;
 pub use self::occlusion::{OcclusionDraw, OcclusionPass};
 pub(crate) use self::occlusion::OCCLUSION_PIPELINE;
-pub(crate) use self::scheduler::{prepare_visibility_passes, VisibilityOnceLogs};
+pub(crate) use self::scheduler::{
+    prepare_visibility_passes, VisibilityOnceLogs, VisibilityPassesCtx,
+};
 pub use self::scheduler::{
     VisibilityDiagnosticsMut, VisibilityPrepareInput, VisibilityPrepared,
 };
