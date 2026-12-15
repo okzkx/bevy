@@ -30,8 +30,8 @@ use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
         ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeInput,
-        PostChainDraw, RenderFeatures, RenderMode, SceneResources, SegmentId, TraceState, UiDraw,
-        UploadWait, VisibilityRingOps,
+        PostChainDraw, ReflectionPrepareInput, RenderFeatures, RenderMode, SceneResources,
+        SegmentId, TraceState, UiDraw, UploadWait, VisibilityRingOps,
     },
     scene::InstanceLedger,
 };
@@ -39,8 +39,8 @@ use crate::{
 use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_overlay_draw, exposure_draw,
-    prepare_ray_tracing, prepare_reflection, prepare_visibility, shadow_frame_draw, smaa_draws,
-    transparent_draw, RayTracingFrameArgs,
+    prepare_ray_tracing, prepare_visibility, shadow_frame_draw, smaa_draws, transparent_draw,
+    RayTracingFrameArgs,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -226,34 +226,36 @@ pub(crate) fn draw_frame(
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
     let ssao_outcome = ssao_prepared.outcome;
     let ssao_draw = ssao_prepared.draw;
-    // HDR 拷贝与半分辨率反射图随尺寸懒重建（布局与描述符池只建一次）
-    reflection
-        .gpu
-        .ensure(&gpu.ctx, extent, reflection.settings.scale)
-        .or_fatal("反射目标重建失败，渲染链无法继续")?;
     let shadow_debug_active = shadow.settings.debug_mode != crate::render::ShadowDebugMode::Off;
     let display_mode = if shadow_debug_active {
         RenderMode::Unlit
     } else {
         render_mode
     };
-    // 反射录段（关档 / 调试视图 = None，零命令零屏障）：合成之后、透明层之前
+    // 反射自治备料：按 scale 确保目标匹配 + 打包 128B push（关档/调试视图 = None，零命令零屏障）
     let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
-    let reflection_prepared = prepare_reflection(
-        reflection,
-        view.view_proj,
-        camera_pose,
-        display_mode,
-        slot,
-        extent,
-        post.gbuffer.hdr_image(slot),
-        post.gbuffer.hdr_view(slot),
-        gpu.frame_uniform_table.frame_set(slot),
-        gbuffer_sampled_set,
-        ibl.gpu.frame_set(),
-    );
-    let reflection_outcome = reflection_prepared.outcome;
-    let reflection_draw = reflection_prepared.draw;
+    let reflection_out = reflection
+        .gpu
+        .prepare(
+            &gpu.ctx,
+            ReflectionPrepareInput {
+                settings: &reflection.settings,
+                view_proj: view.view_proj,
+                camera: camera_pose,
+                mode: display_mode,
+                slot,
+                extent,
+                hdr_image: post.gbuffer.hdr_image(slot),
+                hdr_view: post.gbuffer.hdr_view(slot),
+                frame_set: gpu.frame_uniform_table.frame_set(slot),
+                gbuffer_set: gbuffer_sampled_set,
+                ibl_set: ibl.gpu.frame_set(),
+            },
+        )
+        .or_fatal("反射目标重建失败，渲染链无法继续")?;
+    let reflection_outcome = reflection_out.prepared.outcome;
+    let reflection_draw = reflection_out.prepared.draw;
+    let reflection_submitted = reflection_out.submitted;
     let scene_diag = scene_aabb.map_or(0.0, |(mn, mx)| (mx - mn).length());
     let gi_scene_clean = ledger_quiescent && !parity_pending;
     if gi
@@ -576,7 +578,6 @@ pub(crate) fn draw_frame(
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
     let has_ssao = feature.ssao.is_some();
-    let has_reflection = feature.reflection.is_some();
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();
     drop(feature);
@@ -600,8 +601,8 @@ pub(crate) fn draw_frame(
     );
     // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
     ssao.gpu.on_submitted(slot, has_ssao);
-    // 反射图同样只在提交成功后发布"本槽已写完"，ssr_stats 据此判读回新鲜度。
-    reflection.gpu.on_submitted(slot, has_reflection);
+    // 反射图仅在提交成功后翻转历史奇偶与发布本槽已写完标志（失败/让路不推进历史）。
+    reflection.gpu.on_submitted(slot, reflection_submitted);
     watch.record_done();
 
     // —— present：OUT_OF_DATE 已在 present_digest 内标过时（下个帧首重建）；真失败

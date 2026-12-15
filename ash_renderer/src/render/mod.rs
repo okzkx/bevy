@@ -143,11 +143,10 @@ pub use passes::ssao::{
     SsaoSettings, SsaoSettingsPatch, SsaoStage, SsaoStatsSnapshot, SSAO_STEPS_RANGE,
     SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
 };
-pub use passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
-pub use passes::reflection::reflection_ssr_pass::SsrFrameDraw;
 pub use passes::reflection::{
-    apply_ssr_settings, read_ssr_stats, ReflectionGpu, ReflectionSettings, ReflectionStage,
-    SsrSetParams, SsrStatsParams,
+    apply_ssr_settings, read_ssr_stats, ReflectionFrameDraw, ReflectionGpu, ReflectionPrepareInput,
+    ReflectionSettings, ReflectionStage, SsrParamRanges, SsrSetParams, SsrStatsParams,
+    SSR_PARAM_RANGES,
 };
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,

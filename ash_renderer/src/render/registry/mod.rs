@@ -45,11 +45,9 @@ use crate::render::passes::post::smaa::{
 use crate::render::passes::ray_tracing::{
     RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
-use crate::render::passes::reflection::reflection_composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
-use crate::render::passes::reflection::reflection_copy_pipeline::REFLECTION_COPY_PIPELINE;
-use crate::render::passes::reflection::reflection_ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
-use crate::render::passes::reflection::reflection_targets::{
-    MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC,
+use crate::render::passes::reflection::{
+    MARCH_SET_DESC, REFLECTION_COMPOSITE_PIPELINE, REFLECTION_COPY_PIPELINE,
+    REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC, SSR_PIPELINE, SSR_RESOLVE_PIPELINE,
 };
 use crate::render::passes::shadow::passes::{
     SCREEN_SHADOW_PIPELINE, SCREEN_SHADOW_RT_PIPELINE, SHADOW_BUILD_PIPELINE,
