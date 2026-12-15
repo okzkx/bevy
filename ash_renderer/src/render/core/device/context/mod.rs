@@ -52,8 +52,8 @@ pub struct Context {
     pub transfer_queue: vk::Queue,
     /// 内存类型/堆表与 nonCoherentAtomSize，建设备时查一次；内存选型都从这里取，不各自重查。
     memory_contract: MemoryContract,
-    /// VK_EXT_debug_utils 的设备侧 loader（对象命名用；扩展常开）。
-    debug_device: debug_utils::Device,
+    /// VK_EXT_debug_utils 的设备侧 loader（实例扩展可用时启用，不可用则对象命名静默跳过）。
+    debug_device: Option<debug_utils::Device>,
     /// 是否启用了 VK_EXT_memory_budget（设备支持才启用）。
     budget_enabled: bool,
     /// 各向异性过滤的生效上限：设备支持时取 `maxSamplerAnisotropy`，不支持时 1.0（关闭）。
@@ -118,16 +118,19 @@ impl Context {
         }
     }
 
-    /// 给 Vulkan 对象挂调试名（best-effort：失败只影响报错可读性，不致命）。
+    /// 给 Vulkan 对象挂调试名（best-effort：扩展缺席或命名失败只影响报错可读性，不致命）。
     /// 对象类型从句柄类型推导（ash 的 Handle trait）。
     pub(crate) fn name_object<H: vk::Handle>(&self, handle: H, name: &str) {
+        let Some(debug_device) = &self.debug_device else {
+            return;
+        };
         let Ok(c) = std::ffi::CString::new(name) else {
             return;
         };
         let info = vk::DebugUtilsObjectNameInfoEXT::default()
             .object_handle(handle)
             .object_name(c.as_c_str());
-        let _ = unsafe { self.debug_device.set_debug_utils_object_name(&info) };
+        let _ = unsafe { debug_device.set_debug_utils_object_name(&info) };
     }
 
     /// 读各内存堆的 budget/usage；未启用 VK_EXT_memory_budget 时返回 `None`。每次调用现查，开销可忽略。

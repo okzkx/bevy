@@ -108,9 +108,9 @@ pub(crate) fn port_f32_at(bytes: &[u8], offset: usize) -> Result<f32, PortError>
 /// `offset` 处小端 IEEE half；越界报 `PortError::Internal`。
 pub(crate) fn port_f16_at(bytes: &[u8], offset: usize) -> Result<f32, PortError> {
     let raw = port_bytes_at(bytes, offset, 2)?;
-    Ok(crate::render::passes::ibl::half_to_f32(u16::from_le_bytes(
-        [raw[0], raw[1]],
-    )))
+    Ok(crate::common::bytes::half_to_f32(u16::from_le_bytes([
+        raw[0], raw[1],
+    ])))
 }
 
 fn out_of_range(bytes: &[u8], offset: usize, len: usize) -> PortError {

@@ -7,7 +7,7 @@
 
 use bevy::math::{IVec3, Mat4, Vec2, Vec3, Vec4};
 
-use crate::render::passes::ibl::octahedral;
+use crate::render::core::math::octahedral;
 
 /// 方向桶网格边长（16 桶）。
 pub const BUCKET_RESOLUTION: u32 = 4;

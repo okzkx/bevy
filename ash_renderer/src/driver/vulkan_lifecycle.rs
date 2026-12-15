@@ -76,12 +76,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     // ---- 帧级执行件：按在飞帧数各开一份，每帧轮换 ----
     let frame_pool = FramePool::new(&ctx, swapchain.extent)?;
     let mut uploader = Uploader::new(
-        &ctx.device,
-        ctx.memory_contract(),
-        ctx.transfer_queue_family_index,
-        ctx.transfer_queue,
-        ctx.queue_family_index,
-        ctx.queue,
+        &ctx,
         1024 * 1024, // 暂存区 1MB
         2,           // 上传槽数
     )?;

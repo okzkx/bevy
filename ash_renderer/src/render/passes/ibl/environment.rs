@@ -1428,25 +1428,5 @@ unsafe fn create_view(
     Ok(unsafe { device.create_image_view(&info, None) }?)
 }
 
-/// fp16 → f32（读回诊断用；含次正规数、Inf/NaN 直通）。纯位搬移，不做浮点运算。
-pub fn half_to_f32(bits: u16) -> f32 {
-    let sign = u32::from(bits & 0x8000) << 16;
-    let exp = u32::from(bits >> 10) & 0x1f;
-    let mant = u32::from(bits & 0x03ff);
-    let out = match exp {
-        // 次正规（含零）：value = mant·2^-24，规范化为 f32 正规数
-        0 => {
-            if mant == 0 {
-                sign
-            } else {
-                let k = 31 - mant.leading_zeros(); // 最高位位置 0..9
-                sign | ((103 + k) << 23) | ((mant << (23 - k)) & 0x7f_ffff)
-            }
-        }
-        // Inf / NaN：指数全 1，尾数搬位保留 NaN 性
-        0x1f => sign | 0x7f80_0000 | (mant << 13),
-        // 正规数：f32 指数 = exp − 15 + 127 = exp + 112
-        _ => sign | ((exp + 112) << 23) | (mant << 13),
-    };
-    f32::from_bits(out)
-}
+/// 过渡重导出：正本已下沉至 [`crate::common::bytes::half_to_f32`]。
+pub use crate::common::bytes::half_to_f32;

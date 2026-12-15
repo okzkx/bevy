@@ -89,22 +89,34 @@ impl Context {
         }
 
         // ---- Instance ----
-        // debug_utils 常开（被动扩展）：对象命名供验证层报错与 RenderDoc 按名字显示
+        // debug_utils 按可用性开启（先查全局扩展，再查验证层扩展）：对象命名与 messenger 依赖它；
         // 同步验证依赖 VK_EXT_validation_features：有验证层且该扩展可用才启，否则
         // 只启用核心检查（pNext 挂 VkValidationFeaturesEXT 而不启用扩展是 VUID-10243）。
         // 坑：层提供的扩展必须带层名查（`None` 只返回全局扩展，会把
         // VK_EXT_validation_features 误判为不可用）。
-        let has_validation_features = validation
-            && unsafe { entry.enumerate_instance_extension_properties(Some(VALIDATION_LAYER)) }
+        let global_exts = unsafe { entry.enumerate_instance_extension_properties(None) }
+            .unwrap_or_default();
+        let layer_exts = if validation {
+            unsafe { entry.enumerate_instance_extension_properties(Some(VALIDATION_LAYER)) }
                 .unwrap_or_default()
-                .iter()
-                .any(|props| unsafe { std::ffi::CStr::from_ptr(props.extension_name.as_ptr()) }
-                    == VALIDATION_FEATURES_EXT);
-        let mut ext_names: Vec<*const c_char> = vec![
-            surface::NAME.as_ptr(),
-            win32_surface::NAME.as_ptr(),
-            debug_utils::NAME.as_ptr(),
-        ];
+        } else {
+            Vec::new()
+        };
+        let has_inst_ext = |name: &std::ffi::CStr| {
+            global_exts.iter().chain(layer_exts.iter()).any(|props| {
+                let ext = unsafe { std::ffi::CStr::from_ptr(props.extension_name.as_ptr()) };
+                ext == name
+            })
+        };
+        let has_debug_utils = has_inst_ext(debug_utils::NAME);
+        let has_validation_features = validation && has_inst_ext(VALIDATION_FEATURES_EXT);
+        let mut ext_names: Vec<*const c_char> =
+            vec![surface::NAME.as_ptr(), win32_surface::NAME.as_ptr()];
+        if has_debug_utils {
+            ext_names.push(debug_utils::NAME.as_ptr());
+        } else {
+            warn!("实例不支持 VK_EXT_debug_utils，跳过验证 messenger 与 Vulkan 对象命名");
+        }
         if has_validation_features {
             ext_names.push(VALIDATION_FEATURES_EXT.as_ptr());
         }
@@ -151,8 +163,8 @@ impl Context {
             committed: false,
         };
 
-        // ---- 验证层 messenger（WARNING/ERROR 全接）----
-        let debug = if validation {
+        // ---- 验证层 messenger（WARNING/ERROR 全接；需 debug_utils 扩展已启用）----
+        let debug = if validation && has_debug_utils {
             let loader = debug_utils::Instance::new(&entry, &instance);
             let messenger_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
                 .message_severity(
@@ -256,17 +268,16 @@ impl Context {
 
         // ---- Device：先查支持，再显式启用要用的 feature ----
         // 坑：驱动支持不等于已启用，用到的 feature 必须在建设备时显式开启，否则验证层报错
-        //（如 VUID-VkSemaphoreTypeCreateInfo-timelineSemaphore-03252）。1.3 设备的 timeline 启用位仍在 Vulkan12Features 里。
+        //（如 VUID-VkSemaphoreTypeCreateInfo-timelineSemaphore-03252）。
+        // 坑：Vulkan 1.2 起 bufferDeviceAddress 位于 Vulkan12Features 内，禁止同时在 pNext
+        // 挂 PhysicalDeviceBufferDeviceAddressFeatures（VUID-VkPhysicalDeviceFeatures2-pNext-02830）。
         let mut vk12_query = vk::PhysicalDeviceVulkan12Features::default();
         let mut vk13_query = vk::PhysicalDeviceVulkan13Features::default();
-        // 光线求交三项 feature 走 query 副本：先读出来再决定，不凭 vulkaninfo 写死
-        let mut bda_query = vk::PhysicalDeviceBufferDeviceAddressFeatures::default();
         let mut as_query = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
         let mut rq_query = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
         let mut features2 = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut vk12_query)
             .push_next(&mut vk13_query)
-            .push_next(&mut bda_query)
             .push_next(&mut as_query)
             .push_next(&mut rq_query);
         unsafe { instance.get_physical_device_features2(physical_device, &mut features2) };
@@ -274,6 +285,7 @@ impl Context {
         let multi_draw_indirect_supported = features2.features.multi_draw_indirect != 0;
         let draw_indirect_first_instance_supported =
             features2.features.draw_indirect_first_instance != 0;
+        let texture_compression_bc_supported = features2.features.texture_compression_bc != 0;
         // shadow 命令压缩：draw 条数由 GPU 原子计数决定，命令本身仍走 indirect buffer。
         // 位在 Vulkan12Features（VK_KHR_draw_indirect_count 提升），不在 base features。
         let sampler_anisotropy_supported = features2.features.sampler_anisotropy != 0;
@@ -341,6 +353,11 @@ impl Context {
         if !draw_indirect_first_instance_supported {
             return Err(VulkanError::Init(
                 "物理设备 feature 不足：drawIndirectFirstInstance 不支持（实例槽号经 firstInstance 传入，无回退路径，该设备不可用）".into(),
+            ));
+        }
+        if !texture_compression_bc_supported {
+            return Err(VulkanError::Init(
+                "物理设备 feature 不足：textureCompressionBC 不支持（BCn 贴图上传管线依赖硬件 BC 解码，该设备不可用）".into(),
             ));
         }
         // 20 个分位的支持情况全部记日志，以后要多启用哪一位先查这行
@@ -443,7 +460,7 @@ impl Context {
                 .any(|p| unsafe { std::ffi::CStr::from_ptr(p.extension_name.as_ptr()) } == name)
         };
         let ray_tracing_caps = RayTracingCaps {
-            buffer_device_address: bda_query.buffer_device_address != 0,
+            buffer_device_address: vk12_query.buffer_device_address != 0,
             acceleration_structure: as_query.acceleration_structure != 0,
             ray_query: rq_query.ray_query != 0,
             ext_acceleration_structure: has_device_ext(ash::khr::acceleration_structure::NAME),
@@ -613,7 +630,7 @@ impl Context {
             depth_d16_linear_filter,
         );
 
-        let debug_device = debug_utils::Device::new(&instance, &device);
+        let debug_device = has_debug_utils.then(|| debug_utils::Device::new(&instance, &device));
         let context = Self {
             entry,
             instance,
