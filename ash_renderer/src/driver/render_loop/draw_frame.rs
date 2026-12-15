@@ -48,7 +48,7 @@ use crate::driver::{
     drawlist::{self, DrawabilitySources, ParityDirty},
     resize::rebuild_size_dependent,
     streaming::sample_gaps,
-    view::{scene_world_aabb, FrameLight, FrameView},
+    view::{FrameLight, FrameView},
 };
 
 /// ash 帧循环系统（注册与排序在 [`crate::driver`]；流程与错误分流见模块文档）。
@@ -82,6 +82,7 @@ pub(crate) fn draw_frame(
         overlay,
         gate,
         logs,
+        scene_aabb_cache,
         occlusion_gate,
         ray_tracing,
         ray_tracing_local,
@@ -180,7 +181,13 @@ pub(crate) fn draw_frame(
         altitude: view.camera.map_or(0.0, |c| c.pos.y),
         enabled: scene.ibl_settings.enabled && scene.sky.enabled,
     });
-    let scene_aabb = scene_world_aabb(ledger, &scene.pool);
+    let scene_clean = ledger_quiescent && !parity_pending;
+    let scene_aabb = scene_aabb_cache.get_or_update(
+        ledger,
+        &scene.pool,
+        assembly.slots.len(),
+        scene_clean,
+    );
     shadow.write_ubo(slot, &view, &light, scene_aabb)?;
     watch.rings_shadow_done();
     post.write_slot_ubos(slot)?;

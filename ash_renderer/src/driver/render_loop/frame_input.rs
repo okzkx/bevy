@@ -10,7 +10,11 @@ use super::prepare::{
     SsaoInput, TransparentInput,
 };
 use crate::{
-    driver::{diagnostics::FrameLogs, resize::ResizeGate, view::SceneInput},
+    driver::{
+        diagnostics::FrameLogs,
+        resize::ResizeGate,
+        view::{SceneAabbCache, SceneInput},
+    },
     render::{
         BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GiFrameState,
         GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
@@ -72,6 +76,8 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) overlay: OverlayInput<'w, 's>,
     pub(in crate::driver::render_loop) gate: Local<'s, ResizeGate>,
     pub(in crate::driver::render_loop) logs: Local<'s, FrameLogs>,
+    /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
+    pub(in crate::driver::render_loop) scene_aabb_cache: Local<'s, SceneAabbCache>,
     pub(in crate::driver::render_loop) occlusion_gate: Local<'s, OcclusionGate>,
     /// 求交器：光线求交资源族 + 总开关；设备不支持时 ray/targets/pipelines 全缺席。
     pub(in crate::driver::render_loop) ray_tracing: RayTracingInput<'w>,

@@ -223,6 +223,38 @@ impl FrameUniformTable {
     }
 }
 
+/// 场景世界 AABB 缓存：静态帧零全量遍历，仅在实例表脏标/在场行数变化时重算。
+#[derive(Default)]
+pub(in crate::driver) struct SceneAabbCache {
+    cached: Option<(Vec3, Vec3)>,
+    last_ledger_len: usize,
+    last_live_count: usize,
+    valid: bool,
+}
+
+impl SceneAabbCache {
+    pub(in crate::driver) fn get_or_update(
+        &mut self,
+        ledger: &InstanceLedger,
+        pool: &MeshPool,
+        live_count: usize,
+        scene_clean: bool,
+    ) -> Option<(Vec3, Vec3)> {
+        if self.valid
+            && scene_clean
+            && self.last_ledger_len == ledger.len()
+            && self.last_live_count == live_count
+        {
+            return self.cached;
+        }
+        self.cached = scene_world_aabb(ledger, pool);
+        self.last_ledger_len = ledger.len();
+        self.last_live_count = live_count;
+        self.valid = true;
+        self.cached
+    }
+}
+
 /// 场景世界 AABB 并集（级联 far 外扩与深度盒向太阳侧延伸的输入）。
 pub(in crate::driver) fn scene_world_aabb(
     ledger: &InstanceLedger,

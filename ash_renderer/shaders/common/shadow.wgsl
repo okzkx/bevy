@@ -1,12 +1,9 @@
-// CSM 阴影采样公共片段（8.3 的 PCSS + 9.6 的低档 PCF）：按视深选级联、法线抬升投影、
-// 出盒退级、级间淡出。从 `scene/gbuffer/gbuffer_composite.wgsl` 整段抽出（9.6.2 的
-// "合成端继续用同一定义"），合成端与 9.6 estimation compute 共用这一份。
+// CSM 阴影采样公共片段：按视深选级联、法线抬升投影、出盒退级、级间淡出。
 //
 // 入口文件须声明本片段读的全局（名字即契约）：
 //   shadow: ShadowUniforms        —— 级联矩阵/分割带/开关/texel 尺度（common/shadow_ubo.wgsl）
-//   shadow_map0..3: texture_2d<f32> —— 四级联深度图（D32，不可过滤，只用 textureLoad）
-// 光方向不走全局：调用方把 `safe_light_dir(frame.dir_to_light.xyz)` 传进来，本片段
-// 不依赖帧 UBO（compute 入口的 set 序因此少一条）。
+//   shadow_map0..3: texture_2d<f32> —— 四级联深度图
+// 光方向不走全局：调用方把 `safe_light_dir(frame.dir_to_light.xyz)` 传进来。
 //
 // 深度比较是 reverse-Z：更近太阳 = 值更大。UBO `map_size.y < 0.5` = 阴影关（可见性恒 1）。
 // 采样核是逐像素旋转的螺旋盘（不是规则网格）：近级联 texel 世界尺寸约 1cm，
@@ -26,8 +23,6 @@ const SHADOW_BLOCKER_RADIUS: f32 = 2.0;
 const SHADOW_FADE_FRACTION: f32 = 0.10;
 // 级联覆盖近端（米），镜像 cascades.rs 的 SHADOW_NEAR_DISTANCE
 const SHADOW_NEAR_DISTANCE: f32 = 0.5;
-// 低档 PCF 的 tap 数（含中心）：estimation 每条命中射线只配一次阴影采样
-const SHADOW_LOW_TAPS: f32 = 5.0;
 
 // 级联 3 深度图边长是近三级联的一半（cascades.rs 的 SHADOW_FAR_MAP_SIZE）。
 fn shadow_cascade_map_size(ci: u32) -> f32 {
@@ -113,21 +108,6 @@ fn shadow_pcss(ci: u32, px: vec2f, own: f32, no_l: f32, rot: f32) -> f32 {
     return lit / f32(SHADOW_TAPS);
 }
 
-// 低档 PCF（9.6 estimation 用）：中心 + 4 邻域十字共 5 tap，无旋转核、无 blocker 搜索、
-// 半影半径恒 1 texel。GI 的每条命中射线都要一次阴影采样，全价 PCSS 在这里太贵；
-// 方向光在 GI 里的角色是"挡住即变暗"，不需要半影精度。
-fn shadow_pcf_low(ci: u32, px: vec2f, own: f32, no_l: f32) -> f32 {
-    let center = vec2<i32>(px);
-    let b = shadow_bias(ci, no_l, 1.0);
-    var lit = 0.0;
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(1, 0)) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(-1, 0)) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(0, 1)) <= own + b);
-    lit = lit + select(0.0, 1.0, shadow_map_load(ci, center + vec2<i32>(0, -1)) <= own + b);
-    return lit / SHADOW_LOW_TAPS;
-}
-
 // 单级采样：投影点（法线抬升后）落出本级盒返回 -1——调用方按原语义退到下一级。
 fn shadow_cascade(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32, rot: f32) -> f32 {
     let size = shadow_cascade_map_size(ci);
@@ -143,22 +123,6 @@ fn shadow_cascade(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32, rot: f32) -> f
         return -1.0;
     }
     return shadow_pcss(ci, px, ndc.z, no_l, rot);
-}
-
-// 低档版的单级采样：同一条投影与出盒判据，核换成 5 tap PCF。
-fn shadow_cascade_low(ci: u32, world_pos: vec3f, n: vec3f, no_l: f32) -> f32 {
-    let size = shadow_cascade_map_size(ci);
-    let margin = SHADOW_MAX_RADIUS + 3.0;
-    let lifted = world_pos + n * (shadow.texel_world[ci] * (1.0 + 2.0 * (1.0 - no_l)));
-    let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
-    let ndc = cs.xyz / cs.w;
-    let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - 0.5 * ndc.y) * size;
-    let inside = all(px >= vec2f(margin)) && all(px <= vec2f(size - margin))
-        && ndc.z >= 0.0 && ndc.z <= 1.0;
-    if (!inside) {
-        return -1.0;
-    }
-    return shadow_pcf_low(ci, px, ndc.z, no_l);
 }
 
 // 起始级联的选择结果（WGSL 没有元组，回结构体）。
@@ -218,49 +182,6 @@ fn shadow_visibility(world_pos: vec3f, n: vec3f, light_dir: vec3f) -> f32 {
         let fade = smoothstep(far - band, far, view_depth);
         if (fade > 0.0) {
             let next = shadow_cascade(used + 1u, world_pos, n, no_l, rot);
-            if (next >= 0.0) {
-                vis = mix(vis, next, fade);
-            }
-        }
-    }
-    return vis;
-}
-
-// 低档版（9.6）：同样的选级/出盒退级/级间淡出，核换成 5 tap PCF。背光面直接返回 1
-//（调用方乘 NoL，背光本来没有贡献，避免在背光面白跑阴影采样）。
-fn shadow_visibility_low(world_pos: vec3f, n: vec3f, light_dir: vec3f) -> f32 {
-    if (shadow.map_size.y < 0.5) {
-        return 1.0;
-    }
-    let l = normalize(light_dir);
-    let no_l = clamp(dot(n, l), 0.0, 1.0);
-    if (no_l <= 0.0) {
-        return 1.0;
-    }
-    let pick = shadow_pick_cascade(world_pos);
-    let view_depth = pick.view_depth;
-    let start = pick.start;
-    var used = 4u;
-    var vis = 1.0;
-    for (var c = start; c < 4u; c = c + 1u) {
-        let v = shadow_cascade_low(c, world_pos, n, no_l);
-        if (v >= 0.0) {
-            vis = v;
-            used = c;
-            break;
-        }
-    }
-    if (used >= 4u) {
-        return 1.0;
-    }
-    if (used + 1u < 4u) {
-        let prev = max(used, 1u) - 1u;
-        let near = select(SHADOW_NEAR_DISTANCE, shadow.splits[prev], used > 0u);
-        let far = shadow.splits[used];
-        let band = max((far - near) * SHADOW_FADE_FRACTION, 1e-3);
-        let fade = smoothstep(far - band, far, view_depth);
-        if (fade > 0.0) {
-            let next = shadow_cascade_low(used + 1u, world_pos, n, no_l);
             if (next >= 0.0) {
                 vis = mix(vis, next, fade);
             }

@@ -27,7 +27,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
-use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
+use crate::render::passes::shadow::resources::SHADOW_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 use crate::render::Context;
 

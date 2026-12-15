@@ -1,0 +1,169 @@
+//! 阴影控制面读口：`shadow_stats` 的类型化 UBO 解码与 DEVICE_LOCAL 标记按需一次性回读。
+
+use bevy::math::{Vec3, Vec4};
+use bevy::prelude::World;
+
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::one_shot_readback::readback_buffer_range;
+use crate::render::core::port_error::{
+    port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut,
+    port_u32_at as u32_at, PortError,
+};
+use crate::render::resident::tables::instance_table::InstanceTable;
+use crate::render::stats::perf_ledger::{PerfLedger, ShadowGpuTimings};
+
+use super::super::config::{ShadowSettings, SHADOW_CASCADES};
+use super::super::resources::{decode_shadow_ubo, SHADOW_COUNTS_SIZE, SHADOW_UBO_SIZE};
+use super::super::shadow_gpu::ShadowGpu;
+
+/// 实例世界 AABB（min / max，米）。
+pub type WorldAabb = ([f32; 3], [f32; 3]);
+
+/// AABB 与六平面视锥的保守可见判定。
+fn aabb_in_frustum(planes: &[Vec4; 6], min: Vec3, max: Vec3) -> bool {
+    !planes.iter().any(|&plane| {
+        let p = Vec3::new(
+            if plane.x >= 0.0 { max.x } else { min.x },
+            if plane.y >= 0.0 { max.y } else { min.y },
+            if plane.z >= 0.0 { max.z } else { min.z },
+        );
+        plane.truncate().dot(p) + plane.w < 0.0
+    })
+}
+
+/// 单个级联的 GPU 读回与 CPU 参照对照结果。
+pub struct ShadowCascadeStats {
+    pub gpu_visible: u32,
+    pub cpu_visible: u32,
+    pub mismatches: u32,
+    pub view_proj: Vec<Vec<f32>>,
+    pub texel_world: f32,
+    pub inv_span: f32,
+    pub planes: Vec<[f32; 4]>,
+}
+
+/// 单个帧槽的阴影回读快照。
+pub struct ShadowSlotStats {
+    pub slot: usize,
+    pub splits: Vec<f32>,
+    pub compact: bool,
+    pub opaque_commands: Vec<u32>,
+    pub mask_commands: Vec<u32>,
+    pub cascades: Vec<ShadowCascadeStats>,
+}
+
+/// `shadow_stats` 的纯数据快照（零 GPU 句柄）。
+pub struct ShadowStatsSnapshot {
+    pub enabled: bool,
+    pub force_update: bool,
+    pub bound: u32,
+    pub timings_ms: ShadowGpuTimings,
+    pub slots: Vec<ShadowSlotStats>,
+}
+
+/// 读回全部帧槽的阴影 UBO、DEVICE_LOCAL 标记环（按需一次性 staging）与压缩计数。
+pub fn read_shadow_stats(
+    world: &mut World,
+    boxes: &[(u32, WorldAabb)],
+) -> Result<ShadowStatsSnapshot, PortError> {
+    let (enabled, force_update) = {
+        let s = res::<ShadowSettings>(world)?;
+        (s.enabled, s.force_update)
+    };
+    let timings_ms = world
+        .get_resource::<PerfLedger>()
+        .and_then(|p| p.latest())
+        .map(|s| ShadowGpuTimings {
+            depth_total_ms: s.gpu_shadow_ms,
+            build_ms: s.gpu_shadow_build_ms,
+            c0_ms: s.gpu_shadow_c0_ms,
+            c1_ms: s.gpu_shadow_c1_ms,
+            c2_ms: s.gpu_shadow_c2_ms,
+            c3_ms: s.gpu_shadow_c3_ms,
+            eval_ms: s.gpu_shadow_eval_ms,
+        })
+        .unwrap_or_default();
+    let bound = res::<InstanceTable>(world)?.used_object_slots();
+    let max_slot = boxes
+        .iter()
+        .map(|(slot, _)| *slot as usize + 1)
+        .max()
+        .unwrap_or(0);
+    let mark_bytes_needed = max_slot * SHADOW_CASCADES * 4;
+    let mut slots = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+
+    for frame_slot in 0..MAX_FRAMES_IN_FLIGHT {
+        let (ubo_bytes, mark_handle, count_bytes, compact) = {
+            let mut gpu = res_mut::<ShadowGpu>(world)?;
+            let compact = gpu.targets().compact();
+            let mark_handle = gpu.targets().mark_handle(frame_slot);
+            let targets = gpu.targets_mut();
+            let ubo_bytes = read_buffer(
+                targets.ubo(frame_slot),
+                SHADOW_UBO_SIZE as usize,
+                "shadow UBO 读失败",
+            )?;
+            let count_bytes = read_buffer(
+                targets.counts_readback_mut(frame_slot),
+                SHADOW_COUNTS_SIZE as usize,
+                "shadow 压缩计数镜像读失败",
+            )?;
+            (ubo_bytes, mark_handle, count_bytes, compact)
+        };
+        let mut gpu_marks = vec![0u8; mark_bytes_needed];
+        if mark_bytes_needed > 0 {
+            let ctx = res::<Context>(world)?;
+            readback_buffer_range(ctx, mark_handle, 0, &mut gpu_marks)
+                .map_err(|e| PortError::Internal(format!("shadow DEVICE_LOCAL 标记回读失败: {e}")))?;
+        }
+
+        let decoded = decode_shadow_ubo(&ubo_bytes)?;
+        let mut compact_counts = [0u32; 8];
+        for (k, v) in compact_counts.iter_mut().enumerate() {
+            *v = u32_at(&count_bytes, k * 4)?;
+        }
+
+        let mut mismatches = [0u32; SHADOW_CASCADES];
+        let mut gpu_visible = [0u32; SHADOW_CASCADES];
+        let mut cpu_visible = [0u32; SHADOW_CASCADES];
+        for (slot, (wmin, wmax)) in boxes {
+            for c in 0..SHADOW_CASCADES {
+                let gpu_vis = u32_at(&gpu_marks, *slot as usize * 16 + c * 4)? == 1;
+                let cpu_vis =
+                    aabb_in_frustum(&decoded.planes[c], (*wmin).into(), (*wmax).into());
+                gpu_visible[c] += u32::from(gpu_vis);
+                cpu_visible[c] += u32::from(cpu_vis);
+                mismatches[c] += u32::from(gpu_vis != cpu_vis);
+            }
+        }
+
+        let cascades = (0..SHADOW_CASCADES)
+            .map(|c| ShadowCascadeStats {
+                gpu_visible: gpu_visible[c],
+                cpu_visible: cpu_visible[c],
+                mismatches: mismatches[c],
+                view_proj: decoded.view_proj_rows[c].clone(),
+                texel_world: decoded.texel_world[c],
+                inv_span: decoded.inv_span[c],
+                planes: decoded.planes[c].iter().map(|p| p.to_array()).collect(),
+            })
+            .collect();
+
+        slots.push(ShadowSlotStats {
+            slot: frame_slot,
+            splits: decoded.splits.to_vec(),
+            compact,
+            opaque_commands: compact_counts[..SHADOW_CASCADES].to_vec(),
+            mask_commands: compact_counts[4..4 + SHADOW_CASCADES].to_vec(),
+            cascades,
+        });
+    }
+
+    Ok(ShadowStatsSnapshot {
+        enabled,
+        force_update,
+        bound,
+        timings_ms,
+        slots,
+    })
+}

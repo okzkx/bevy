@@ -277,7 +277,25 @@ impl Context {
         // shadow 命令压缩：draw 条数由 GPU 原子计数决定，命令本身仍走 indirect buffer。
         // 位在 Vulkan12Features（VK_KHR_draw_indirect_count 提升），不在 base features。
         let sampler_anisotropy_supported = features2.features.sampler_anisotropy != 0;
+        let depth_clamp_supported = features2.features.depth_clamp != 0;
+        let depth_bias_clamp_supported = features2.features.depth_bias_clamp != 0;
         let draw_indirect_count_supported = vk12_query.draw_indirect_count != 0;
+        let d32_features = unsafe {
+            instance.get_physical_device_format_properties(physical_device, vk::Format::D32_SFLOAT)
+        }
+        .optimal_tiling_features;
+        let d16_features = unsafe {
+            instance.get_physical_device_format_properties(physical_device, vk::Format::D16_UNORM)
+        }
+        .optimal_tiling_features;
+        let depth_d32_linear_filter =
+            d32_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
+        let depth_d16_supported = d16_features.contains(
+            vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
+                | vk::FormatFeatureFlags::SAMPLED_IMAGE,
+        );
+        let depth_d16_linear_filter = depth_d16_supported
+            && d16_features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
         // 要用的 feature 不支持就报错退出，不建缺能力的设备
         if vk12_query.timeline_semaphore == 0 || vk13_query.dynamic_rendering == 0 {
             return Err(VulkanError::Init(format!(
@@ -468,7 +486,9 @@ impl Context {
             .multi_draw_indirect(true)
             .draw_indirect_first_instance(true)
             .texture_compression_bc(true)
-            .sampler_anisotropy(sampler_anisotropy_supported);
+            .sampler_anisotropy(sampler_anisotropy_supported)
+            .depth_clamp(depth_clamp_supported)
+            .depth_bias_clamp(depth_bias_clamp_supported);
         let queue_priority = [1.0f32];
         let mut queue_infos = vec![vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family_index)
@@ -583,8 +603,14 @@ impl Context {
             if validation { "on" } else { "未找到" },
         );
         info!(
-            "采样器各向异性: feature 支持 {} → 生效上限 {}×（材质采样器目标 8×，最近邻过滤保持关闭）",
-            sampler_anisotropy_supported, max_sampler_anisotropy,
+            "采样器各向异性: feature 支持 {} → 生效上限 {}×（材质采样器目标 8×，最近邻过滤保持关闭）；阴影硬件特性: depthClamp={} depthBiasClamp={} D32_LINEAR={} D16_SUP={} D16_LINEAR={}",
+            sampler_anisotropy_supported,
+            max_sampler_anisotropy,
+            depth_clamp_supported,
+            depth_bias_clamp_supported,
+            depth_d32_linear_filter,
+            depth_d16_supported,
+            depth_d16_linear_filter,
         );
 
         let debug_device = debug_utils::Device::new(&instance, &device);
@@ -606,6 +632,11 @@ impl Context {
             ray_tracing_support,
             ray_tracing_properties,
             draw_indirect_count_supported,
+            depth_clamp_supported,
+            depth_bias_clamp_supported,
+            depth_d32_linear_filter,
+            depth_d16_supported,
+            depth_d16_linear_filter,
             debug_device,
         };
         guard.committed = true;

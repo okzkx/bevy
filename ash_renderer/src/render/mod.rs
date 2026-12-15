@@ -104,16 +104,13 @@ pub use passes::visibility::{
 
 // ---- passes::gbuffer / shadow / lighting / transparent ----
 pub use passes::gbuffer::{GBufferGpu, GBufferStage};
-pub use passes::shadow::shadow_cascades::{
-    cascade_matrices, pack_shadow_uniforms, ShadowCascadeInput, ShadowCascades, ShadowSettings,
-    ShadowUniformsData, SHADOW_CASCADES, SHADOW_MAP_SIZE,
-};
-pub use passes::shadow::shadow_frame::{ShadowFrameDraw, ShadowPasses};
-pub use passes::shadow::shadow_map::ShadowWriteDraw;
 pub use passes::shadow::{
-    apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, read_shadow_stats,
-    ShadowCascadeStats, ShadowGpu, ShadowSetParams, ShadowSetResult, ShadowSlotStats, ShadowStage,
-    ShadowStatsSnapshot,
+    apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, cascade_matrices,
+    pack_shadow_uniforms, read_shadow_stats, ShadowBackend, ShadowCascadeInput, ShadowCascadeStats,
+    ShadowCascades, ShadowDebugMode, ShadowFrameDraw, ShadowGpu, ShadowParamRanges, ShadowPasses,
+    ShadowQuality, ShadowQualityPreset, ShadowSetParams, ShadowSetResult, ShadowSettings,
+    ShadowSlotStats, ShadowStage, ShadowStatsSnapshot, ShadowUniformsData, ShadowWriteDraw,
+    MAX_MASK_CASCADES, SHADOW_CASCADES, SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
 };
 pub use passes::lighting::cluster::{
     pack_cluster_uniforms, ClusterBuildDraw, ClusterFrameDraw, LightClusterTable,

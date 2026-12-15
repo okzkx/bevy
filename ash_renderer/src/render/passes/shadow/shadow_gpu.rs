@@ -7,8 +7,8 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
-use super::shadow_build::ShadowBuildPass;
-use super::shadow_map::{ShadowPipeline, ShadowTargets};
+use super::passes::{ShadowBuildPass, ShadowPipeline};
+use super::resources::ShadowTargets;
 
 /// 阴影初始化阶段 A 产物：建四级联深度图/UBO/命令环并交出 set 布局。
 pub struct ShadowStage {
@@ -49,15 +49,17 @@ pub struct ShadowGpu {
 }
 
 impl ShadowGpu {
-    /// 指定帧槽的阴影描述符集（供 `cull` / `gi` / `composite` 绑定）。
+    /// 指定帧槽的阴影描述符集。
     #[must_use]
     pub fn frame_set(&self, slot: usize) -> DescSet {
         self.targets.frame_set(slot)
     }
 
-    /// 帧备料期内部拆字段借用。
-    pub(crate) fn prepare_parts(&self) -> (&ShadowTargets, &ShadowPipeline, &ShadowBuildPass) {
-        (&self.targets, &self.pipeline, &self.build_pass)
+    /// 帧备料期内部拆字段可变借用。
+    pub(crate) fn prepare_parts_mut(
+        &mut self,
+    ) -> (&mut ShadowTargets, &ShadowPipeline, &ShadowBuildPass) {
+        (&mut self.targets, &self.pipeline, &self.build_pass)
     }
 
     pub(crate) fn targets_mut(&mut self) -> &mut ShadowTargets {

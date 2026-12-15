@@ -31,7 +31,6 @@
 @group(1) @binding(10) var<storage, read_write> mask_commands_c0: array<IndirectCommand>;
 @group(1) @binding(11) var<storage, read_write> mask_commands_c1: array<IndirectCommand>;
 @group(1) @binding(12) var<storage, read_write> mask_commands_c2: array<IndirectCommand>;
-@group(1) @binding(13) var<storage, read_write> mask_commands_c3: array<IndirectCommand>;
 
 var<immediate> push: PushBuild;
 struct PushBuild {
@@ -40,9 +39,8 @@ struct PushBuild {
     compact: u32,
 }
 
-// 压缩计数（与 shadow_map.rs 的 SHADOW_COUNTS_SIZE 同源）：[0..4] 不透明 c0..3，
-// [4] MASK c0；原子累加得到每个环的有效命令条数。
-@group(1) @binding(14) var<storage, read_write> counts: array<atomic<u32>, 8>;
+// 压缩计数（与 SHADOW_COUNTS_SIZE 同源）：[0..4] 不透明 c0..3，[4..7] MASK c0..2。
+@group(1) @binding(13) var<storage, read_write> counts: array<atomic<u32>, 8>;
 
 // MASK 行进前 N 级联做镂空裁切，更远的级联退回实心阴影（并入不透明环）：远级联里树叶
 // 只占几个像素，镂空收益看不见，裁切填充却是 shadow pass 的大头；退实心保住接地阴影。
@@ -73,30 +71,35 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let opaque_base = select(0u, base, !mask);
     let mask_base = select(0u, base, mask);
     if push.compact == 0u {
+        let mask_cap = arrayLength(&mask_commands_c0);
         // 全量回退：按在场行号原位写，未命中行留 0 实例，绘制端用全量上界（与压缩前一致）
         cmd.instance_count = opaque_base * shadow_marks[slot * 4u + 0u];
         commands_c0[i] = cmd;
-        cmd.instance_count = mask_base * shadow_marks[slot * 4u + 0u];
-        mask_commands_c0[i] = cmd;
+        if i < mask_cap {
+            cmd.instance_count = mask_base * shadow_marks[slot * 4u + 0u];
+            mask_commands_c0[i] = cmd;
+        }
         let o1f = select(base, opaque_base, MASK_SHADOW_CASCADES > 1u);
         let m1f = select(0u, mask_base, MASK_SHADOW_CASCADES > 1u);
         cmd.instance_count = o1f * shadow_marks[slot * 4u + 1u];
         commands_c1[i] = cmd;
-        cmd.instance_count = m1f * shadow_marks[slot * 4u + 1u];
-        mask_commands_c1[i] = cmd;
+        if i < mask_cap {
+            cmd.instance_count = m1f * shadow_marks[slot * 4u + 1u];
+            mask_commands_c1[i] = cmd;
+        }
         let o2f = select(base, opaque_base, MASK_SHADOW_CASCADES > 2u);
         let m2f = select(0u, mask_base, MASK_SHADOW_CASCADES > 2u);
         cmd.instance_count = o2f * shadow_marks[slot * 4u + 2u];
         commands_c2[i] = cmd;
-        cmd.instance_count = m2f * shadow_marks[slot * 4u + 2u];
-        mask_commands_c2[i] = cmd;
+        if i < mask_cap {
+            cmd.instance_count = m2f * shadow_marks[slot * 4u + 2u];
+            mask_commands_c2[i] = cmd;
+        }
         let o3f = select(base, opaque_base, MASK_SHADOW_CASCADES > 3u);
-        let m3f = select(0u, mask_base, MASK_SHADOW_CASCADES > 3u);
         cmd.instance_count = o3f * shadow_marks[slot * 4u + 3u];
         commands_c3[i] = cmd;
-        cmd.instance_count = m3f * shadow_marks[slot * 4u + 3u];
-        mask_commands_c3[i] = cmd;
     } else {
+        let mask_cap = arrayLength(&mask_commands_c0);
         // 压缩：只有 instance>0 的命令才进环；环前段即有效命令，条数交给 counts。
         // c0 恒定走镂空：不透明环收纯不透明行，MASK 环收 MASK 行。
         let n0 = opaque_base * shadow_marks[slot * 4u + 0u];
@@ -106,8 +109,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let m0 = mask_base * shadow_marks[slot * 4u + 0u];
         if m0 > 0u {
-            cmd.instance_count = m0;
-            mask_commands_c0[atomicAdd(&counts[4], 1u)] = cmd;
+            let idx = atomicAdd(&counts[4], 1u);
+            if idx < mask_cap {
+                cmd.instance_count = m0;
+                mask_commands_c0[idx] = cmd;
+            }
         }
         // 远级联：MASK 行并回不透明环（实心阴影）；MASK 环只给 c0，c1..3 不写不画。
         let o1 = select(base, opaque_base, MASK_SHADOW_CASCADES > 1u);

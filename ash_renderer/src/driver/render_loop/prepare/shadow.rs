@@ -9,8 +9,8 @@ use crate::{
     render::{
         cascade_matrices, frustum_planes, pack_shadow_uniforms, DescSet, InstanceTable, MeshPool,
         SegmentOutcome, ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowGpu,
-        ShadowPasses, ShadowSettings, ShadowUniformsData, ShadowWriteDraw, SHADOW_CASCADES,
-        SHADOW_MAP_SIZE,
+        ShadowPasses, ShadowSettings, ShadowUniformsData, ShadowWriteDraw, MAX_MASK_CASCADES,
+        SHADOW_CASCADES, SHADOW_MAP_SIZE,
     },
 };
 
@@ -74,19 +74,21 @@ impl ShadowInput<'_> {
 
 /// 一帧 shadow 录制束 + 自报追踪（命令组装段与深度 pass 同门）。
 pub(in crate::driver) fn shadow_frame_draw(
-    shadow: &ShadowInput,
+    shadow: &mut ShadowInput,
     instances: &InstanceTable,
     pool: &MeshPool,
     bindless_set: DescSet,
     slot: usize,
     count: u32,
 ) -> Result<(ShadowFrameDraw, SegmentOutcome), BevyError> {
-    let (targets, pipeline, build_pass) = shadow.gpu.prepare_parts();
+    let (targets, pipeline, build_pass) = shadow.gpu.prepare_parts_mut();
+    let init_mask = targets.take_uninitialized_mask();
     let (passes, outcome) = if !shadow.settings.enabled {
         (None, SegmentOutcome::Disabled("ShadowSettings.enabled=false"))
     } else if count == 0 {
         (None, SegmentOutcome::AutoSkipped("空场"))
     } else {
+        let dirty_mask = (1u8 << SHADOW_CASCADES) - 1;
         (
             Some(ShadowPasses {
                 build: build_pass.draw(
@@ -102,10 +104,13 @@ pub(in crate::driver) fn shadow_frame_draw(
                     bindless_set,
                     views: std::array::from_fn(|c| targets.map_view(c)),
                     commands: std::array::from_fn(|c| targets.command(slot, c)),
-                    mask_commands: std::array::from_fn(|c| targets.mask_command(slot, c)),
+                    mask_commands: std::array::from_fn::<_, MAX_MASK_CASCADES, _>(|c| {
+                        targets.mask_command(slot, c)
+                    }),
                     command_count: count,
                     counts: targets.counts(slot),
                     compact: targets.compact(),
+                    dirty_mask,
                     vertex_buffer: pool
                         .vertex_buffer()
                         .ok_or_fatal("shadow 输入在场行非空但顶点池缺席——状态矛盾")?,
@@ -122,6 +127,7 @@ pub(in crate::driver) fn shadow_frame_draw(
             passes,
             set: targets.frame_set(slot),
             images: std::array::from_fn(|c| targets.map_image(c)),
+            init_mask,
         },
         outcome,
     ))

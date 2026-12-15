@@ -65,6 +65,16 @@ pub struct Context {
     ray_tracing_properties: Option<vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>>,
     /// `draw_indirect_count` 是否支持并已启用：决定 shadow 命令环压缩后能否用 GPU 计数绘制。
     draw_indirect_count_supported: bool,
+    /// `depthClamp` 是否支持并已启用（阴影级联紧深度盒防近太阳侧投射体裁切）。
+    depth_clamp_supported: bool,
+    /// `depthBiasClamp` 是否支持并已启用（硬件斜率深度偏置钳位防掠射角漂移）。
+    depth_bias_clamp_supported: bool,
+    /// `D32_SFLOAT` 是否支持线性滤波（硬件 2×2 PCF 比较采样）。
+    depth_d32_linear_filter: bool,
+    /// `D16_UNORM` 是否支持作为深度附件与采样图。
+    depth_d16_supported: bool,
+    /// `D16_UNORM` 是否支持线性滤波（硬件 2×2 PCF 比较采样）。
+    depth_d16_linear_filter: bool,
 }
 
 impl Context {
@@ -78,6 +88,34 @@ impl Context {
     #[must_use]
     pub fn draw_indirect_count_supported(&self) -> bool {
         self.draw_indirect_count_supported
+    }
+
+    /// 硬件 `depthClamp` 是否已启用（不支持时级联光盒需向太阳侧拉长保投射体）。
+    #[must_use]
+    pub fn depth_clamp_supported(&self) -> bool {
+        self.depth_clamp_supported
+    }
+
+    /// 硬件 `depthBiasClamp` 是否已启用（不支持时 `depth_bias_clamp` 须传 0.0）。
+    #[must_use]
+    pub fn depth_bias_clamp_supported(&self) -> bool {
+        self.depth_bias_clamp_supported
+    }
+
+    /// `D16_UNORM` 是否可作阴影深度附件与采样图。
+    #[must_use]
+    pub fn depth_d16_supported(&self) -> bool {
+        self.depth_d16_supported
+    }
+
+    /// 指定深度格式是否支持 `SAMPLED_IMAGE_FILTER_LINEAR`（硬件 2×2 PCF 比较采样）。
+    #[must_use]
+    pub fn depth_linear_filter_supported(&self, format: vk::Format) -> bool {
+        match format {
+            vk::Format::D16_UNORM => self.depth_d16_linear_filter,
+            vk::Format::D32_SFLOAT => self.depth_d32_linear_filter,
+            _ => false,
+        }
     }
 
     /// 给 Vulkan 对象挂调试名（best-effort：失败只影响报错可读性，不致命）。

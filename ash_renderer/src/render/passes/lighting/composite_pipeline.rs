@@ -10,7 +10,7 @@ use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::resources::SCGI_SAMPLE_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
-use crate::render::passes::shadow::shadow_map::SHADOW_SET_DESC;
+use crate::render::passes::shadow::resources::SHADOW_SET_DESC;
 use crate::render::passes::ssao::ssao_targets::SSAO_SAMPLE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::Context;

@@ -7,4 +7,4 @@ mod scene;
 
 pub(in crate::driver) use self::grade::{update_auto_wb, update_tod_grade};
 pub(in crate::driver) use self::lighting::FrameLight;
-pub(in crate::driver) use self::scene::{scene_world_aabb, FrameView, SceneInput};
+pub(in crate::driver) use self::scene::{FrameView, SceneAabbCache, SceneInput};

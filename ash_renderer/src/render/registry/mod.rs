@@ -51,10 +51,10 @@ use crate::render::passes::reflection::reflection_ssr_pass::{SSR_PIPELINE, SSR_R
 use crate::render::passes::reflection::reflection_targets::{
     MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC,
 };
-use crate::render::passes::shadow::shadow_build::SHADOW_BUILD_PIPELINE;
-use crate::render::passes::shadow::shadow_map::{
-    SHADOW_SET_DESC, SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE,
+use crate::render::passes::shadow::passes::{
+    SHADOW_BUILD_PIPELINE, SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE,
 };
+use crate::render::passes::shadow::resources::SHADOW_SET_DESC;
 use crate::render::passes::transparent::{
     TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_FORWARD_PIPELINE, TRANSPARENT_GATHER_PIPELINE,
     TRANSPARENT_SET_DESC, TRANSPARENT_SORT_PIPELINE,
