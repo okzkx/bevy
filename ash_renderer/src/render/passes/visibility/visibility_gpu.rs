@@ -98,6 +98,19 @@ impl VisibilityGpu {
         )
     }
 
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随深度附件同步重建 Hi-Z 金字塔。
+    ///
+    /// # Errors
+    /// 金字塔重建失败。
+    pub fn resize_idle(
+        &mut self,
+        ctx: &Context,
+        extent: vk::Extent2D,
+        depth_images: &[vk::Image],
+    ) -> Result<()> {
+        self.hiz.rebuild_idle(ctx, extent, depth_images)
+    }
+
     /// 窗口 resize 时随深度附件同步重建 Hi-Z 金字塔（`initialized` 与 `warmup` 重置）。
     ///
     /// # Errors

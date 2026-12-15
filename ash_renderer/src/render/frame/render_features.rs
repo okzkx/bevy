@@ -15,7 +15,7 @@ use crate::render::passes::ssao::SsaoFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
 use crate::render::passes::visibility::{CullDraw, HizFrameDraw, IndirectDraw, LodDraw};
 use crate::render::resident::tables::instance_table::VisibilityRingOps;
-use crate::render::stats::perf_ledger::GpuTimer;
+use crate::render::stats::gpu_timer::GpuTimer;
 
 /// ④.5 表面缓存 GI 录制输入：可选绘制束（关档/冻结为 `None`）与合成第 6 集恒绑辐照度集
 ///（`frame.scgi.x == 0` 时着色器不读它，集恒绑保 pipeline layout 恒定）。
@@ -36,7 +36,7 @@ pub struct SsaoFeatureDraw {
 /// `None` 的可选段整段跳过。字段按 `record_frame_steps` 的九段消费时序排列（① 帧首 → … → ⑨ 提交）。
 pub struct RenderFeatures<'a> {
     // —— ① 帧首：计时 + 进场屏障（G-buffer 进场屏障读 res.gbuffer）——
-    /// GPU 帧计时：帧首 reset + 原点，段界打点见 [`TimestampPoint`](crate::render::stats::perf_ledger::TimestampPoint)；None = 队列族不支持
+    /// GPU 帧计时：帧首 reset + 原点，段界打点见 [`TimestampPoint`](crate::render::stats::gpu_timer::TimestampPoint)；None = 队列族不支持
     /// timestamp。
     pub timer: Option<&'a GpuTimer>,
     // —— ② compute 前置（录制顺序即依赖序）——

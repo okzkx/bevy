@@ -20,7 +20,7 @@ use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::passes::gbuffer::GBufferFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
-use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
+use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
 use crate::render::PresentTarget;
 
 /// 固定长度栈数组收拢提交等待项（`image_available` + 可选上传 timeline 票据，热路径零堆分配）。

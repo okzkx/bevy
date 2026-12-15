@@ -15,7 +15,7 @@ use crate::common::error_syntax::OnceLog;
 use crate::render::resident::tables::instance_table::{
     InstanceTable, INDIRECT_COMMAND_SIZE, MAX_LOD_LEVELS,
 };
-use crate::render::stats::frame_trace::{Prepared, SegmentOutcome};
+use crate::render::stats::prepared::{Prepared, SegmentOutcome};
 
 use super::super::config::{
     frustum_planes, CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics, LodSettings,

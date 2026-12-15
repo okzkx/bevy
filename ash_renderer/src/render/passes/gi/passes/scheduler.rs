@@ -20,7 +20,7 @@ use crate::render::passes::gi::resources::{
 };
 use crate::render::passes::lighting::cluster::LightClusterTable;
 use crate::render::resident::tables::light_record::LightRecord;
-use crate::render::stats::frame_trace::Prepared;
+use crate::render::stats::prepared::Prepared;
 
 use super::debug_view::build_view_draw;
 use super::emissive::{

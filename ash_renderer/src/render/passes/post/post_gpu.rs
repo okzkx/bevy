@@ -9,7 +9,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
 use crate::render::frame::render_mode::RenderMode;
-use crate::render::stats::frame_trace::SegmentOutcome;
+use crate::render::stats::prepared::SegmentOutcome;
 
 use super::config::{
     build_color_grading_params, pack_bloom_params, pack_color_grading_params, pack_smaa_info,
@@ -137,6 +137,12 @@ pub struct PostGpu {
 }
 
 impl PostGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建 Bloom 与 SMAA 目标。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.bloom.rebuild_idle(ctx, extent)?;
+        self.smaa.rebuild_idle(ctx, extent)
+    }
+
     /// 窗口 resize 时幂等重建 Bloom 与 SMAA 尺寸相关目标。
     pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.bloom.rebuild(ctx, extent)?;

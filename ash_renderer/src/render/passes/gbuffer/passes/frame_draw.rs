@@ -12,7 +12,7 @@ use crate::render::core::record::graphics::{
     set_viewport_scissor, PipelineRef,
 };
 use crate::render::resident::tables::instance_table::INDIRECT_COMMAND_SIZE;
-use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
+use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
 
 use super::super::resources::GBufferTargets;
 

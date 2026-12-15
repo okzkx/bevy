@@ -10,7 +10,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::resident::assets::mesh_pool::MeshPool;
 use crate::render::resident::tables::instance_table::InstanceTable;
-use crate::render::stats::frame_trace::SegmentOutcome;
+use crate::render::stats::prepared::SegmentOutcome;
 
 use super::config::RayTracingSettings;
 use super::passes::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
@@ -221,6 +221,15 @@ pub struct RayTracingGpu {
 }
 
 impl RayTracingGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按需重建已分配的调试图（默认 `debug=false` 零开销）；
+    /// `scene_set` 与分辨率无关，全程不重建、不断链。
+    ///
+    /// # Errors
+    /// 调试图重建失败。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.debug_targets.resize_idle(ctx, extent)
+    }
+
     /// 窗口 resize 时仅按需重建已分配的调试图（默认 `debug=false` 零开销）；
     /// `scene_set` 与分辨率无关，全程不重建、不断链。
     ///
@@ -420,7 +429,7 @@ impl RayTracingGpu {
 mod tests {
     use super::{debug_segment_outcome, RayTracingFrameState, TlasDecisionInput, TlasDirtyHint};
     use crate::render::passes::ray_tracing::resources::TlasBuildMode;
-    use crate::render::stats::frame_trace::SegmentOutcome;
+    use crate::render::stats::prepared::SegmentOutcome;
 
     fn query(
         slot: usize,

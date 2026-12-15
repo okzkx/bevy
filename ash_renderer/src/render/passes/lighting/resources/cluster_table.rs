@@ -262,15 +262,11 @@ impl LightClusterTable {
         self.lights.dirty_writes_total()
     }
 
-    /// 尺寸没变直接返回；变了先等 GPU 空闲，再按新网格重建 buffer 和描述符集。
-    ///
-    /// # Errors
-    /// 等待排空或新 buffer/描述符创建失败。
-    pub fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按新网格重建分簇表。
+    pub fn rebuild_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.extent == extent {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         self.release_sets();
         let new_grid = cluster_grid(extent);
         let (uniforms, lists, counts, pool, sets) =
@@ -290,6 +286,18 @@ impl LightClusterTable {
             self.grid.cluster_count(),
         );
         Ok(())
+    }
+
+    /// 尺寸没变直接返回；变了先等 GPU 空闲，再按新网格重建 buffer 和描述符集。
+    ///
+    /// # Errors
+    /// 等待排空或新 buffer/描述符创建失败。
+    pub fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.extent == extent {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_idle(ctx, extent)
     }
 
     fn release_sets(&mut self) {

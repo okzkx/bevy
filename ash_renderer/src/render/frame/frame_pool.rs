@@ -215,16 +215,14 @@ impl FramePool {
         self.current = (self.current + 1) % self.frames.len();
     }
 
-    /// 深度附件随 swapchain 尺寸重建，extent 没变则什么都不做。由 host 在
-    /// `Swapchain::rebuild` 成功后调用；销毁旧深度前先 device_wait_idle（在飞帧可能还在用）。
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随新尺寸重建深度附件；extent 没变跳过。
     ///
     /// # Errors
-    /// 等待或新深度附件创建失败。
-    pub fn rebuild_depth(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    /// 新深度附件创建失败。
+    pub fn rebuild_depth_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.depth_extent == extent {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         for frame in &mut self.frames {
             frame.depth = DepthTarget::new(ctx, extent)?;
         }
@@ -236,6 +234,19 @@ impl FramePool {
             self.frames.len(),
         );
         Ok(())
+    }
+
+    /// 深度附件随 swapchain 尺寸重建，extent 没变则什么都不做。由 host 在
+    /// `Swapchain::rebuild` 成功后调用；销毁旧深度前先 device_wait_idle（在飞帧可能还在用）。
+    ///
+    /// # Errors
+    /// 等待或新深度附件创建失败。
+    pub fn rebuild_depth(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.depth_extent == extent {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_depth_idle(ctx, extent)
     }
 
     /// 等全部帧槽的在飞提交完成：全部 fence signaled ⇒ 没有命令缓冲还在 GPU 上执行。回收旧资源

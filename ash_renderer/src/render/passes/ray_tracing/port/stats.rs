@@ -14,7 +14,7 @@ use crate::render::frame::frame_pool::FramePool;
 use crate::render::resident::tables::instance_table::{
     InstanceTable, BLAS_ADDRESS_SIZE, TLAS_INSTANCE_SIZE,
 };
-use crate::render::stats::perf_ledger::GpuTimer;
+use crate::render::stats::gpu_timer::GpuTimer;
 
 use super::super::config::RayTracingSettings;
 use super::super::ray_tracing_gpu::RayTracingGpu;
@@ -136,10 +136,9 @@ pub fn read_ray_tracing_stats(world: &mut World) -> Result<RayTracingStatsSnapsh
     };
     let (ray_tracing_tlas_ms, ray_tracing_rays_ms) = match world.get_resource_mut::<GpuTimer>() {
         Some(mut timer) => timer
-            .fetch_ray_tracing(slot)
+            .fetch_frame(slot)
             .map_err(internal_err("GPU 光线求交计时取回失败"))?
-            .unwrap_or([0.0; 2])
-            .into(),
+            .map_or((0.0, 0.0), |f| (f.rt_tlas_ms, f.rt_rays_ms)),
         None => (0.0, 0.0),
     };
     let (rays, hits, hit_rate, last_rays_ms) = if debug_active {

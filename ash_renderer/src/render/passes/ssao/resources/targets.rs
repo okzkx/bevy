@@ -167,6 +167,18 @@ impl SsaoTargets {
         })
     }
 
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建全部 AO 图并重写描述符集；同尺寸跳过。
+    pub(crate) fn ensure_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        let full_size = nonzero_extent(extent);
+        if self.full_size == full_size
+            && self.half.len() == MAX_FRAMES_IN_FLIGHT
+            && self.full.len() == MAX_FRAMES_IN_FLIGHT
+        {
+            return Ok(());
+        }
+        self.rebuild_targets_inner(ctx, full_size)
+    }
+
     /// 尺寸变化时重建全部 AO 图并重写描述符集；同尺寸空操作。
     ///
     /// # Errors
@@ -179,8 +191,12 @@ impl SsaoTargets {
         {
             return Ok(());
         }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_targets_inner(ctx, full_size)
+    }
+
+    fn rebuild_targets_inner(&mut self, ctx: &Context, full_size: vk::Extent2D) -> Result<()> {
         let device = &ctx.device;
-        unsafe { device.device_wait_idle() }?;
         self.half.clear();
         self.full.clear();
         self.half_size = vk::Extent2D::default();

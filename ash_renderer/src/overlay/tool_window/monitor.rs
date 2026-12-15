@@ -65,7 +65,7 @@ impl MonitorPage<'_> {
             image_cache,
             frame_sync,
         } = self;
-        let now = history.samples.last().map(|s| s.elapsed).unwrap_or(0.0);
+        let now = history.samples.back().map(|s| s.elapsed).unwrap_or(0.0);
         let span_start = (now - SPAN_SECS).max(0.0);
         let span: Vec<_> = history
             .samples
@@ -127,7 +127,7 @@ impl MonitorPage<'_> {
         }
 
         ui.separator();
-        if let Some(s) = history.samples.last() {
+        if let Some(s) = history.samples.back() {
             match s.proc_working_set {
                 Some(ws) => ui.monospace(format!("内存 进程工作集 {:.1} MB", mib(ws))),
                 None => ui.monospace("内存 进程工作集 不可用"),

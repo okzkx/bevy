@@ -13,7 +13,10 @@ use bevy::{ecs::system::NonSendMarker, prelude::*};
 use ash_macros::system;
 
 use crate::common::error_syntax::{fatal, ResultTierExt};
-use crate::driver::{diagnostics::FrameStopwatch, resize::rebuild_size_dependent};
+use crate::driver::{
+    diagnostics::FrameStopwatch,
+    resize::{rebuild_size_dependent, ResizeTargets},
+};
 
 use super::feature_stage::{run_feature_stage, FeaturePrepCtx};
 use super::frame_input::{FrameInput, RayTracingInput};
@@ -38,16 +41,17 @@ pub(crate) fn draw_frame(
     input
         .gate
         .rebuild_if_pending(input.gpu.swapchain.pending_rebuild(), || {
-            rebuild_size_dependent(
-                &mut input.gpu,
-                &mut input.visibility.gpu,
-                &mut input.post,
-                &mut input.cluster,
-                &mut input.ray_tracing,
-                &mut input.ssao.gpu,
-                &mut input.reflection.gpu,
-                &mut input.shadow.gpu,
-            )
+            rebuild_size_dependent(ResizeTargets {
+                gpu: &mut input.gpu,
+                visibility: &mut input.visibility.gpu,
+                post: &mut input.post,
+                cluster: &mut input.cluster,
+                ray_tracing: &mut input.ray_tracing,
+                ssao: &mut input.ssao.gpu,
+                reflection: &mut input.reflection.gpu,
+                shadow: &mut input.shadow.gpu,
+                gi: &mut input.gi.gpu,
+            })
         })?;
 
     let mut watch = FrameStopwatch::start(&mut input.timing.perf);

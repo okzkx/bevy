@@ -6,7 +6,7 @@ use bevy::prelude::Resource;
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
-use crate::render::stats::frame_trace::Prepared;
+use crate::render::stats::prepared::Prepared;
 
 use super::passes::frame_draw::SsaoFrameDraw;
 use super::passes::scheduler::{prepare_ssao_draw, SsaoPrepareInput};
@@ -58,6 +58,14 @@ pub struct SsaoGpu {
 }
 
 impl SsaoGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建尺寸相关 AO 目标。
+    ///
+    /// # Errors
+    /// 图像重建或描述符更新失败。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.targets.ensure_idle(ctx, extent)
+    }
+
     /// 幂等重建尺寸相关 AO 目标（resize 回调使用）。
     ///
     /// # Errors

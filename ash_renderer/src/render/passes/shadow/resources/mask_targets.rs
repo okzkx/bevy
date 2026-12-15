@@ -114,6 +114,18 @@ impl ShadowMaskTargets {
         clear_dummy_to_white(ctx, raw)
     }
 
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建 `raw` / `final` 附件。
+    pub fn ensure_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        let size = vk::Extent2D {
+            width: extent.width.max(1),
+            height: extent.height.max(1),
+        };
+        if self.extent == size && !self.raw.is_empty() {
+            return Ok(());
+        }
+        self.rebuild_targets_inner(ctx, size)
+    }
+
     /// 尺寸变化时幂等重建 `raw` / `final` 附件并重写对应描述符集。
     pub fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         let size = vk::Extent2D {
@@ -123,10 +135,14 @@ impl ShadowMaskTargets {
         if self.extent == size && !self.raw.is_empty() {
             return Ok(());
         }
-        let device = &ctx.device;
         if !self.raw.is_empty() {
-            unsafe { device.device_wait_idle() }?;
+            unsafe { ctx.device.device_wait_idle() }?;
         }
+        self.rebuild_targets_inner(ctx, size)
+    }
+
+    fn rebuild_targets_inner(&mut self, ctx: &Context, size: vk::Extent2D) -> Result<()> {
+        let device = &ctx.device;
         self.drop_targets();
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
             | vk::ImageUsageFlags::SAMPLED

@@ -7,7 +7,7 @@
 use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec4};
 use bevy::prelude::Resource;
 
-use crate::render::stats::frame_trace::SegmentOutcome;
+use crate::render::stats::prepared::SegmentOutcome;
 
 /// AABB 投屏参照（CPU 侧，`occlusion.wgsl` 同语义）：8 世界角点全投影——
 /// 像素矩形（min/max，Y 翻转与正高度视口直出同约定）+ NDC z 的 MAX（物体
@@ -196,7 +196,7 @@ mod tests {
     use bevy::math::{Mat4, Quat, Vec3};
 
     use super::{aabb_screen_rect, OcclusionFallback, OcclusionGate, OcclusionVerdict};
-    use crate::render::stats::frame_trace::SegmentOutcome;
+    use crate::render::stats::prepared::SegmentOutcome;
 
     /// 比较"本帧 vs 两帧前"，阈值作用于两帧累计量：历史不足、累计微动超阈、单帧大跳都触发，静止不触发。
     #[test]

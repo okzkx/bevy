@@ -192,6 +192,31 @@ impl ReflectionTargets {
     ///
     /// # Errors
     /// 图像创建、一次性转布局清零或描述符更新失败；失败时已清空旧图且缓存尺寸归零，
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建反射目标；同尺寸与 scale 空操作。
+    pub(crate) fn ensure_idle(
+        &mut self,
+        ctx: &Context,
+        extent: vk::Extent2D,
+        scale: u32,
+    ) -> Result<()> {
+        let full_size = vk::Extent2D {
+            width: extent.width.max(1),
+            height: extent.height.max(1),
+        };
+        let scale = scale.clamp(1, 4);
+        let counts = [
+            self.half.len(),
+            self.copy.len(),
+            self.key.len(),
+            self.history_color.len(),
+            self.history_depth.len(),
+        ];
+        if !needs_rebuild(self.full_size, self.scale, full_size, scale, counts) {
+            return Ok(());
+        }
+        self.rebuild_targets_inner(ctx, full_size, scale)
+    }
+
     /// 下次 `ensure` 会干净重试，不留半建脏态或泄漏旧历史纹理。
     pub(crate) fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D, scale: u32) -> Result<()> {
         let full_size = vk::Extent2D {
@@ -209,9 +234,17 @@ impl ReflectionTargets {
         if !needs_rebuild(self.full_size, self.scale, full_size, scale, counts) {
             return Ok(());
         }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_targets_inner(ctx, full_size, scale)
+    }
 
+    fn rebuild_targets_inner(
+        &mut self,
+        ctx: &Context,
+        full_size: vk::Extent2D,
+        scale: u32,
+    ) -> Result<()> {
         let device = &ctx.device;
-        unsafe { device.device_wait_idle() }?;
 
         // 先完整释放全部五组旧图像并将尺寸置零（P0 修复：history_color/history_depth 必须一并清空！）
         self.half.clear();

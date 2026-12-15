@@ -1,40 +1,36 @@
-//! 帧秒表：CPU 分段 Instant 计时 + GPU 帧计时取回 + 帧样本入账。
-//! 现场用法：帧起一行 start，各段结束点各一行 stop，帧末 push 入账。
+//! 帧秒表：CPU 分段 Instant 计时（含 F32 `rings_scene_prep` 五子段细分）+ GPU 单次查池取回 +
+//! 帧样本入账。现场用法：帧起一行 `start`，各段结束点各一行收口，帧末 `push` 入账。
 
 use std::time::Instant;
 
 use bevy::ecs::error::BevyError;
 
 use crate::common::error_syntax::ResultTierExt;
-use crate::render::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger, ShadowGpuTimings};
+use crate::render::{FrameSample, GpuFrameTimings, GpuTimer, PerfLedger};
 
-/// 帧秒表（`frame_body` 的局部）：CPU 六段计时 + GPU 九段读数，帧末一次入账。
+/// 帧秒表（`draw_frame` 的局部）：CPU 分段计时 + GPU 全帧单次取回读数，帧末一次入账。
 ///
-/// 段落严格按帧内执行顺序起止；让路帧（最小化 / acquire 过时）走不到 [`Self::push`]，
-/// 不入账。
+/// 段落严格按帧内执行顺序起止；让路帧（最小化 / acquire 过时）走不到 [`Self::push`]，不入账。
 pub(in crate::driver) struct FrameStopwatch {
-    /// 帧起始墙钟时刻（perf.mark_frame_start 结果）。
     frame_wall_ms: f32,
-    /// 当前段起点，各段结束都相对它。
     seg: Instant,
     wait_slot_ms: f32,
     acquire_ms: f32,
     assemble_ms: f32,
     rings_ms: f32,
-    rings_shadow_ms: f32,
+    rings_scene_prep_ms: f32,
+    rings_dirty_log_ms: f32,
+    rings_view_light_ms: f32,
+    rings_ibl_ms: f32,
+    rings_aabb_ms: f32,
+    rings_shadow_ubo_ms: f32,
     rings_cluster_ms: f32,
     rings_prepare_gi_ms: f32,
     rings_tables_ms: f32,
     record_submit_ms: f32,
     present_ms: f32,
-    /// GPU 各段毫秒（本槽两帧前的提交，稳态下与当前帧同构；停用时恒 0）。
-    gpu_sections: [f32; 11],
-    /// 光线求交两段毫秒（T1→T9 TLAS、T9→T10 调试图；光线求交关/未录恒 0）。
-    gpu_rt_sections: [f32; 2],
-    /// 表面缓存总计与五段子计时（毫秒；GI 关/冻结恒 0）。
-    gpu_gi: GiGpuTimings,
-    /// 阴影六段子计时（毫秒）。
-    gpu_shadow: ShadowGpuTimings,
+    /// 本槽两帧前提交的完整 GPU 分段读数（单次 `fetch_frame` 产出；停用时全 0）。
+    gpu: GpuFrameTimings,
 }
 
 impl FrameStopwatch {
@@ -47,41 +43,31 @@ impl FrameStopwatch {
             acquire_ms: 0.0,
             assemble_ms: 0.0,
             rings_ms: 0.0,
-            rings_shadow_ms: 0.0,
+            rings_scene_prep_ms: 0.0,
+            rings_dirty_log_ms: 0.0,
+            rings_view_light_ms: 0.0,
+            rings_ibl_ms: 0.0,
+            rings_aabb_ms: 0.0,
+            rings_shadow_ubo_ms: 0.0,
             rings_cluster_ms: 0.0,
             rings_prepare_gi_ms: 0.0,
             rings_tables_ms: 0.0,
             record_submit_ms: 0.0,
             present_ms: 0.0,
-            gpu_sections: [0.0; 11],
-            gpu_rt_sections: [0.0; 2],
-            gpu_gi: GiGpuTimings::default(),
-            gpu_shadow: ShadowGpuTimings::default(),
+            gpu: GpuFrameTimings::default(),
         }
     }
 
-    /// 帧槽等待段收口 + GPU 帧计时取回（本槽 fence 已等完，timestamp 可读）。
+    /// 帧槽等待段收口 + GPU 帧计时**单次查池**取回（本槽 fence 已等完，timestamp 可读）。
     pub(in crate::driver) fn wait_slot_done(
         &mut self,
         timer: &mut GpuTimer,
         slot: usize,
     ) -> Result<(), BevyError> {
         self.wait_slot_ms = self.lap();
-        self.gpu_sections = timer
-            .fetch(slot)
+        self.gpu = timer
+            .fetch_frame(slot)
             .or_fatal("GPU 帧计时取回失败，渲染链无法继续")?
-            .unwrap_or([0.0; 11]);
-        self.gpu_rt_sections = timer
-            .fetch_ray_tracing(slot)
-            .or_fatal("GPU 光线求交段计时取回失败，渲染链无法继续")?
-            .unwrap_or([0.0; 2]);
-        self.gpu_gi = timer
-            .fetch_gi_breakdown(slot)
-            .or_fatal("GPU 表面缓存段计时取回失败，渲染链无法继续")?
-            .unwrap_or_default();
-        self.gpu_shadow = timer
-            .fetch_shadow_breakdown(slot)
-            .or_fatal("GPU 阴影段计时取回失败，渲染链无法继续")?
             .unwrap_or_default();
         Ok(())
     }
@@ -96,25 +82,50 @@ impl FrameStopwatch {
         self.assemble_ms = self.lap();
     }
 
-    /// 环段第一段（装配日志/光源/IBL/AABB/shadow UBO）收口。
-    pub(in crate::driver) fn rings_shadow_done(&mut self) {
-        self.rings_shadow_ms = self.lap();
+    /// 场景准备子段 1（组装核验 + 脏集取走 + 装配日志）收口。
+    pub(in crate::driver) fn rings_dirty_log_done(&mut self) {
+        self.rings_dirty_log_ms = self.lap();
     }
 
-    /// 环段第二段（post UBO/cluster）收口。
+    /// 场景准备子段 2（相机视图 + 方向光/环境光收集）收口。
+    pub(in crate::driver) fn rings_view_light_done(&mut self) {
+        self.rings_view_light_ms = self.lap();
+    }
+
+    /// 场景准备子段 3（IBL 烘焙计划判定）收口。
+    pub(in crate::driver) fn rings_ibl_done(&mut self) {
+        self.rings_ibl_ms = self.lap();
+    }
+
+    /// 场景准备子段 4（场景世界 AABB 缓存）收口。
+    pub(in crate::driver) fn rings_aabb_done(&mut self) {
+        self.rings_aabb_ms = self.lap();
+    }
+
+    /// 场景准备子段 5（级联阴影拟合/缓存调度/UBO 写入）收口，并汇总 `rings_scene_prep_ms`。
+    pub(in crate::driver) fn rings_shadow_ubo_done(&mut self) {
+        self.rings_shadow_ubo_ms = self.lap();
+        self.rings_scene_prep_ms = self.rings_dirty_log_ms
+            + self.rings_view_light_ms
+            + self.rings_ibl_ms
+            + self.rings_aabb_ms
+            + self.rings_shadow_ubo_ms;
+    }
+
+    /// `rings` 第二段（ECS 灯光同步与 cluster UBO 写入）收口。
     pub(in crate::driver) fn rings_cluster_done(&mut self) {
         self.rings_cluster_ms = self.lap();
     }
 
-    /// 环段第三段（model/material/presence/lod 四环写入）收口。
+    /// `rings` 第三段（model/material/presence/lod 四实例环写入）收口。
     pub(in crate::driver) fn rings_tables_done(&mut self) {
         self.rings_tables_ms = self.lap();
     }
 
-    /// 环段收口（RT/SSAO/SSR/GI 备料与 frame UBO）并汇总四段 `rings_ms`。
+    /// `rings` 收口（RT/SSAO/SSR/GI 备料与主帧 UBO）并汇总四段 `rings_ms`。
     pub(in crate::driver) fn rings_prepare_gi_done(&mut self) {
         self.rings_prepare_gi_ms = self.lap();
-        self.rings_ms = self.rings_shadow_ms
+        self.rings_ms = self.rings_scene_prep_ms
             + self.rings_cluster_ms
             + self.rings_prepare_gi_ms
             + self.rings_tables_ms;
@@ -143,43 +154,52 @@ impl FrameStopwatch {
             + self.rings_ms
             + self.record_submit_ms
             + self.present_ms;
+        let g = self.gpu;
         perf.push(FrameSample {
             frame_wall_ms: self.frame_wall_ms,
             wait_slot_ms: self.wait_slot_ms,
             acquire_ms: self.acquire_ms,
             assemble_ms: self.assemble_ms,
             rings_ms: self.rings_ms,
-            rings_shadow_ms: self.rings_shadow_ms,
+            rings_scene_prep_ms: self.rings_scene_prep_ms,
+            rings_dirty_log_ms: self.rings_dirty_log_ms,
+            rings_view_light_ms: self.rings_view_light_ms,
+            rings_ibl_ms: self.rings_ibl_ms,
+            rings_aabb_ms: self.rings_aabb_ms,
+            rings_shadow_ubo_ms: self.rings_shadow_ubo_ms,
+            rings_shadow_ms: self.rings_scene_prep_ms,
             rings_cluster_ms: self.rings_cluster_ms,
             rings_prepare_gi_ms: self.rings_prepare_gi_ms,
             rings_tables_ms: self.rings_tables_ms,
             record_submit_ms: self.record_submit_ms,
             present_ms: self.present_ms,
             cpu_total_ms,
-            gpu_compute_ms: self.gpu_sections[0],
-            gpu_shadow_ms: self.gpu_sections[1],
-            gpu_shadow_build_ms: self.gpu_shadow.build_ms,
-            gpu_shadow_c0_ms: self.gpu_shadow.c0_ms,
-            gpu_shadow_c1_ms: self.gpu_shadow.c1_ms,
-            gpu_shadow_c2_ms: self.gpu_shadow.c2_ms,
-            gpu_shadow_c3_ms: self.gpu_shadow.c3_ms,
-            gpu_shadow_eval_ms: self.gpu_shadow.eval_ms,
-            gpu_gbuffer_ms: self.gpu_sections[2],
-            gpu_lighting_ms: self.gpu_sections[3],
-            gpu_hiz_ms: self.gpu_sections[4],
-            gpu_present_ms: self.gpu_sections[5],
-            gpu_ibl_capture_ms: self.gpu_sections[8],
-            gpu_ray_tracing_tlas_ms: self.gpu_rt_sections[0],
-            gpu_ray_tracing_rays_ms: self.gpu_rt_sections[1],
-            gpu_gi_ms: self.gpu_gi.total_ms,
-            gpu_gi_world_prep_ms: self.gpu_gi.world_prep_ms,
-            gpu_gi_estimate_ms: self.gpu_gi.estimate_ms,
-            gpu_gi_world_filter_ms: self.gpu_gi.world_filter_ms,
-            gpu_gi_screen_ms: self.gpu_gi.screen_ms,
-            gpu_gi_tlas_ms: self.gpu_gi.tlas_ms,
-            gpu_ssao_ms: self.gpu_sections[9],
-            gpu_ssr_ms: self.gpu_sections[10],
-            gpu_total_ms: self.gpu_sections[7], // [6] = 尾段，不入账
+            gpu_compute_ms: g.compute_ms,
+            gpu_shadow_ms: g.shadow.depth_total_ms,
+            gpu_shadow_build_ms: g.shadow.build_ms,
+            gpu_shadow_c0_ms: g.shadow.c0_ms,
+            gpu_shadow_c1_ms: g.shadow.c1_ms,
+            gpu_shadow_c2_ms: g.shadow.c2_ms,
+            gpu_shadow_c3_ms: g.shadow.c3_ms,
+            gpu_shadow_eval_ms: g.shadow.eval_ms,
+            gpu_gbuffer_ms: g.gbuffer_ms,
+            gpu_composite_ms: g.composite_ms,
+            gpu_transparent_ms: g.transparent_ms,
+            gpu_lighting_ms: g.lighting_ms,
+            gpu_hiz_ms: g.hiz_ms,
+            gpu_present_ms: g.present_ms,
+            gpu_ibl_capture_ms: g.ibl_capture_ms,
+            gpu_ray_tracing_tlas_ms: g.rt_tlas_ms,
+            gpu_ray_tracing_rays_ms: g.rt_rays_ms,
+            gpu_gi_ms: g.gi.total_ms,
+            gpu_gi_world_prep_ms: g.gi.world_prep_ms,
+            gpu_gi_estimate_ms: g.gi.estimate_ms,
+            gpu_gi_world_filter_ms: g.gi.world_filter_ms,
+            gpu_gi_screen_ms: g.gi.screen_ms,
+            gpu_gi_tlas_ms: g.gi.tlas_ms,
+            gpu_ssao_ms: g.ssao_ms,
+            gpu_ssr_ms: g.ssr_ms,
+            gpu_total_ms: g.total_ms,
             instance_rows,
             visible_rows,
         });

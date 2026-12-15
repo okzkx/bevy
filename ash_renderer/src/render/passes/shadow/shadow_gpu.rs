@@ -92,6 +92,11 @@ impl ShadowGpu {
         self.targets.frame_set(slot)
     }
 
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建屏幕阴影遮罩目标族（幂等）。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.targets.ensure_screen_extent_idle(ctx, extent)
+    }
+
     /// 窗口 resize 时重建屏幕阴影遮罩目标族（幂等）。
     pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.targets.ensure_screen_extent(ctx, extent)

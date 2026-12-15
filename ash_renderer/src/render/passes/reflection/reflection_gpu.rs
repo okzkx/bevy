@@ -58,6 +58,15 @@ pub struct ReflectionGpu {
 }
 
 impl ReflectionGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按当前 scale 幂等重建反射目标。
+    ///
+    /// # Errors
+    /// 图像重建或描述符更新失败。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        let scale = self.targets.scale();
+        self.targets.ensure_idle(ctx, extent, scale)
+    }
+
     /// 窗口 resize 时按当前 scale 幂等重建反射目标。
     ///
     /// # Errors

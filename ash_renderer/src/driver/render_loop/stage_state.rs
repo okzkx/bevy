@@ -201,8 +201,9 @@ pub(super) fn apply_frame_trace(
         frame_trace.set_ms(SegmentId::GBuffer, sample.gpu_gbuffer_ms);
         frame_trace.set_ms(SegmentId::Scgi, sample.gpu_gi_ms);
         frame_trace.set_ms(SegmentId::Ssao, sample.gpu_ssao_ms);
-        frame_trace.set_ms(SegmentId::Composite, sample.gpu_lighting_ms);
+        frame_trace.set_ms(SegmentId::Composite, sample.gpu_composite_ms);
         frame_trace.set_ms(SegmentId::Ssr, sample.gpu_ssr_ms);
+        frame_trace.set_ms(SegmentId::TransparentForward, sample.gpu_transparent_ms);
         frame_trace.set_ms(SegmentId::HiZReduce, sample.gpu_hiz_ms);
         frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
     }
@@ -279,7 +280,10 @@ mod tests {
         let sample = FrameSample {
             gpu_gi_ms: 1.25,
             gpu_ssao_ms: 0.35,
+            gpu_composite_ms: 0.42,
             gpu_ssr_ms: 0.85,
+            gpu_transparent_ms: 0.18,
+            gpu_lighting_ms: 0.60,
             ..FrameSample::default()
         };
         apply_frame_trace(
@@ -302,6 +306,8 @@ mod tests {
         assert_eq!(scgi.reason, Some("静态收敛冻结"));
         assert_eq!(scgi.ms, Some(1.25));
         assert_eq!(trace.status(SegmentId::Ssao).ms, Some(0.35));
+        assert_eq!(trace.status(SegmentId::Composite).ms, Some(0.42));
         assert_eq!(trace.status(SegmentId::Ssr).ms, Some(0.85));
+        assert_eq!(trace.status(SegmentId::TransparentForward).ms, Some(0.18));
     }
 }

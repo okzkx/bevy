@@ -10,7 +10,7 @@ use crate::render::core::record::compute::{ComputeHandles, Handoff, IndirectSlic
 use crate::render::passes::gi::resources::{
     GI_COUNTERS_SIZE, GI_EMISSIVE_META_OFFSET, GI_EMISSIVE_META_SIZE, RING_CONFIG_SIZE,
 };
-use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
+use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
 
 use super::debug_view::GiViewDraw;
 use super::emissive::{GiEmissiveBuildDraw, GiEmissivePlanDraw, GiLightSampleDraw};

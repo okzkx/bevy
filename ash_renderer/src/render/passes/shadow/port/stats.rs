@@ -10,7 +10,8 @@ use crate::render::core::port_error::{
     port_u32_at as u32_at, PortError,
 };
 use crate::render::resident::tables::instance_table::InstanceTable;
-use crate::render::stats::perf_ledger::{PerfLedger, ShadowGpuTimings};
+use crate::render::stats::gpu_timer::ShadowGpuTimings;
+use crate::render::stats::perf_ledger::PerfLedger;
 
 use super::super::config::{ShadowSettings, SHADOW_CASCADES};
 use super::super::passes::ShadowCacheStats;

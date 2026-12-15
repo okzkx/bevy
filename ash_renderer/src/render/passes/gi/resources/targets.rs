@@ -270,18 +270,35 @@ impl ScgiTargets {
         Ok(this)
     }
 
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建目标图并重写静态路由集；同尺寸空操作。
+    pub fn ensure_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if target_extents_match(self.extent, self.full_extent, extent) && !self.bundles.is_empty() {
+            return Ok(());
+        }
+        if self.transition_pool != vk::CommandPool::null() {
+            self.drop_transition_pool();
+        }
+        self.rebuild_targets_inner(ctx, extent)
+    }
+
     /// 尺寸变化时重建目标图并重写全部静态路由集；同尺寸空操作。
     pub fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if target_extents_match(self.extent, self.full_extent, extent) && !self.bundles.is_empty() {
             return Ok(());
         }
+        if !self.bundles.is_empty() {
+            unsafe { ctx.device.device_wait_idle() }?;
+        }
+        if self.transition_pool != vk::CommandPool::null() {
+            self.drop_transition_pool();
+        }
+        self.rebuild_targets_inner(ctx, extent)
+    }
+
+    fn rebuild_targets_inner(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         let device = &ctx.device;
         let low = low_extent(extent);
         let full = nonzero_extent(extent);
-        if self.transition_pool != vk::CommandPool::null() {
-            unsafe { device.queue_wait_idle(ctx.queue)? };
-            self.drop_transition_pool();
-        }
         self.drop_targets();
         for _ in 0..BUNDLE_COUNT {
             self.bundles.push(LowBundle::create(ctx, low)?);

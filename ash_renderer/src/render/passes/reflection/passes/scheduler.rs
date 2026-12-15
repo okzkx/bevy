@@ -6,7 +6,7 @@ use bevy::math::{Mat4, Quat, Vec3};
 
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::frame::render_mode::RenderMode;
-use crate::render::stats::frame_trace::Prepared;
+use crate::render::stats::prepared::Prepared;
 
 use super::super::config::ReflectionSettings;
 use super::super::resources::{ReflectionPipelines, ReflectionTargets, SSR_PUSH_BYTES};

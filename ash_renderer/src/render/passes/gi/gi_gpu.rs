@@ -95,6 +95,15 @@ pub struct GiGpu {
 }
 
 impl GiGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下同步重建 SCGI 1/4 与全分辨率目标，
+    /// 消除窗口 resize 后拖到 `acquire_next_image` 之后才懒重建的隐患。
+    ///
+    /// # Errors
+    /// 目标图创建、描述符重写或初始布局迁移失败。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.scgi.ensure_idle(ctx, extent)
+    }
+
     /// 帧首清除上一轮未提交的 provenance 资格（在 `fatal_pending` 早退之前调用）。
     pub fn invalidate_frame_submission(&mut self) {
         self.tables.invalidate_frame_submission();

@@ -51,6 +51,7 @@ pub(super) fn run_scene_stage(
     input
         .logs
         .log_assembly_status(pending_rows, ledger.len(), assembly.alpha_override);
+    watch.rings_dirty_log_done();
 
     let render_mode = *input.scene.render_mode;
     let display_mode = resolve_display_mode(render_mode, input.shadow.settings.debug_mode);
@@ -63,13 +64,19 @@ pub(super) fn run_scene_stage(
         ledger.is_empty(),
         &mut input.logs,
     );
+    watch.rings_view_light_done();
+
     let ibl_plan = input.ibl.prepare_plan(&input.scene.sky, &light, &view);
+    watch.rings_ibl_done();
+
     let scene_aabb = input.scene_aabb_cache.get_or_update(
         ledger,
         &input.scene.pool,
         assembly.slots.len(),
         scene_clean,
     );
+    watch.rings_aabb_done();
+
     let shadow_plan = input.shadow.prepare_ubo(
         &input.gpu.ctx,
         extent,
@@ -80,7 +87,7 @@ pub(super) fn run_scene_stage(
         scene_clean,
         indirect_count,
     )?;
-    watch.rings_shadow_done();
+    watch.rings_shadow_ubo_done();
     input.cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
 

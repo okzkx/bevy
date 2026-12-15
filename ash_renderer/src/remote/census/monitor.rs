@@ -35,7 +35,7 @@ pub(crate) fn monitor_stats(
     egui_timing: Res<EguiPassTiming>,
     frame_sync: Res<FrameSyncSettings>,
 ) -> BrpResult {
-    let last = history.samples.last().copied();
+    let last = history.samples.back().copied();
     let frame_wall = perf.snapshot().pop().map(|s| s.frame_wall_ms);
     let vram = ctx
         .as_deref()
