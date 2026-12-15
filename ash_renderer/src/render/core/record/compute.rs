@@ -46,6 +46,8 @@ pub(crate) enum Handoff {
     ComputeFragmentRead,
     /// `cmd_draw_indexed_indirect` 读命令环（DRAW_INDIRECT + INDIRECT_COMMAND_READ）。
     IndirectCommandRead,
+    /// 主机回读拷贝（`vkCmdCopyBuffer`：`TRANSFER + TRANSFER_READ`）。
+    TransferRead,
 }
 
 impl Handoff {
@@ -72,6 +74,7 @@ impl Handoff {
             Self::ComputeRead => (S::COMPUTE_SHADER, A::SHADER_READ),
             Self::ComputeFragmentRead => (S::COMPUTE_SHADER | S::FRAGMENT_SHADER, A::SHADER_READ),
             Self::IndirectCommandRead => (S::DRAW_INDIRECT, A::INDIRECT_COMMAND_READ),
+            Self::TransferRead => (S::TRANSFER, A::TRANSFER_READ),
         }
     }
 }

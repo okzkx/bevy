@@ -7,10 +7,12 @@
 
 use bevy::math::ops::{ln, powf};
 
+use crate::render::post_config::{
+    ColorScopeDomain, ColorScopeSnapshot, ExposureMode, TonemapCurve, COLOR_SCOPE_CBCR_EDGE,
+};
 use crate::render::{
-    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeDomain, ColorScopeReader,
-    ColorScopeSettings, ColorScopeSnapshot, ColorScopeTargets, Context, ExposureMode,
-    ExposureSettings, RenderMode, TodGradeState, TonemapCurve,
+    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
+    Context, ExposureSettings, PostGpu, RenderMode, TodGradeState,
 };
 
 /// 单张直方图高度（points）。
@@ -85,7 +87,7 @@ fn build_cbcr_image(snapshot: &ColorScopeSnapshot) -> Option<egui::ColorImage> {
     if max == 0 {
         return None;
     }
-    let edge = crate::render::COLOR_SCOPE_CBCR_EDGE as usize;
+    let edge = COLOR_SCOPE_CBCR_EDGE as usize;
     let denom = ln(1.0 + max as f32);
     let mut rgba = vec![0u8; edge * edge * 4];
     for row in 0..edge {
@@ -127,8 +129,8 @@ pub(in crate::overlay) struct ColorPage<'a> {
     pub(in crate::overlay) settings: &'a mut ColorScopeSettings,
     /// 8 Hz 回读节流器（最近快照与错误）。
     pub(in crate::overlay) reader: &'a mut ColorScopeReader,
-    /// bins 资源族（取最近帧槽读数）。
-    pub(in crate::overlay) targets: Option<&'a ColorScopeTargets>,
+    /// 后处理 GPU 包（读帧序号与节流回读 bins）。
+    pub(in crate::overlay) post_gpu: Option<&'a PostGpu>,
     /// Vulkan 上下文（回读要用设备/队列）。
     pub(in crate::overlay) vulkan: Option<&'a Context>,
     /// 曲线/增益（与管线页、BRP `bloom_set` 同一份资源）。
@@ -154,7 +156,7 @@ impl ColorPage<'_> {
         let Self {
             settings,
             reader,
-            targets,
+            post_gpu,
             vulkan,
             bloom,
             exposure,
@@ -244,15 +246,15 @@ impl ColorPage<'_> {
                 } else if !chain_active {
                     ui.weak("链未启用：采样不运行，无读数。");
                 } else {
-                    show_readings(ui, reader, targets, state);
+                    show_readings(ui, reader, post_gpu, state);
                 }
             });
 
         // 回读：只在开着采样时做，节流在 reader 内部
         if settings.enabled {
-            match (vulkan, targets) {
-                (Some(ctx), Some(targets)) => {
-                    if let Err(err) = reader.refresh(ctx, targets, targets.last_slot(), false) {
+            match (vulkan, post_gpu) {
+                (Some(ctx), Some(post_gpu)) => {
+                    if let Err(err) = post_gpu.refresh_color_scope(ctx, reader, false) {
                         ui.colored_label(ERROR_COLOR, format!("bins 回读失败：{err}"));
                     }
                 }
@@ -383,7 +385,7 @@ impl ColorPage<'_> {
 fn show_readings(
     ui: &mut egui::Ui,
     reader: &mut ColorScopeReader,
-    targets: Option<&ColorScopeTargets>,
+    post_gpu: Option<&PostGpu>,
     state: &mut ColorPageState,
 ) {
     let Some(snapshot) = reader.snapshot() else {
@@ -391,7 +393,7 @@ fn show_readings(
         return;
     };
     ui.monospace("轴：A/B −16…+8 EV（0.09375 EV/bin）· C 0…1 sRGB（1/256 per bin）");
-    show_snapshot_header(ui, snapshot, targets);
+    show_snapshot_header(ui, snapshot, post_gpu);
     if !snapshot.magic_ok() {
         ui.colored_label(ERROR_COLOR, "bins 头 magic 不符：本槽还没被采样过");
         return;
@@ -460,7 +462,7 @@ fn show_readings(
 fn show_snapshot_header(
     ui: &mut egui::Ui,
     snapshot: &ColorScopeSnapshot,
-    targets: Option<&ColorScopeTargets>,
+    post_gpu: Option<&PostGpu>,
 ) {
     let (width, height) = snapshot.extent();
     ui.monospace(format!(
@@ -473,8 +475,10 @@ fn show_snapshot_header(
         "曝光快照：adapted {:.2} EV · scale {:.3} · 测光 avg {:.2} EV",
         ev[0], ev[1], ev[2]
     ));
-    if let Some(targets) = targets {
-        let age = targets.frame_index().wrapping_sub(snapshot.frame_index());
+    if let Some(post_gpu) = post_gpu {
+        let age = post_gpu
+            .color_scope_frame_index()
+            .wrapping_sub(snapshot.frame_index());
         let color = if age <= 2 { G_COLOR } else { WARN_COLOR };
         ui.colored_label(color, format!("frame_age {age} 帧（0 = 本帧刚写）"));
     }

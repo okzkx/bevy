@@ -3,7 +3,7 @@
 // 无 predication/reprojection 展开。绑定按本项目约定重排（三 pass 的 set0 均为
 // b0 输入纹理 / b1 SmaaInfo / b2+ 采样器与 LUT），每 pass 一个文件、入口 vs_main/fs_main。
 
-// SmaaInfo UBO（32B = SMAA_INFO_SIZE，src/render/passes/post/smaa.rs；宿主每帧写）。
+// SmaaInfo UBO（32B = SMAA_INFO_SIZE，src/render/passes/post/config/smaa.rs；宿主每帧写）。
 struct SmaaInfo {
     // (1/w, 1/h, w, h)
     rt_metrics: vec4<f32>,

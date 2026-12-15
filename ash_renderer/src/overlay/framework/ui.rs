@@ -31,7 +31,7 @@ use crate::overlay::tool_window::entity_tree::{
 use crate::overlay::tool_window::{insert_tool_window_resources, ToolWindowParams};
 use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
-use crate::render::{AtlasGpu, EguiPassTiming};
+use crate::render::EguiPassTiming;
 use crate::scene::{apply_transform_edits, PointerCapture, PointerCaptureSet, TransformEditQueue};
 
 use ash_macros::system;
@@ -143,10 +143,8 @@ fn init_egui(mut commands: Commands) {
     commands.insert_resource(EguiPassTiming::default());
     // 默认 active：覆盖 Startup 后 glb 尚未发起请求的解析窗口
     commands.insert_resource(LoadActivity::default());
-    // 图集镜像（Update 折入）与 GPU 代（Last 整传；空建，首个整图增量才落图）。
-    // AtlasGpu 由 teardown_vulkan 拆除（旧代与描述符表同寿）
+    // 图集 CPU 镜像（Update 折入；GPU 侧由 `OverlayGpu` 随 Vulkan 初始化链创建与拆除）
     commands.insert_resource(AtlasMirror::default());
-    commands.insert_resource(AtlasGpu::default());
     info!("[startup] egui 状态就绪：Context + 字体（default_fonts + msyh 回退），pass 自下一帧（Update）");
 }
 

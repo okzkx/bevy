@@ -17,10 +17,8 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::remote::common::params::{invalid_params, parse_params_or_default, res, res_mut};
-use crate::render::{
-    AutoWbState, ColorGradingSettings, TodGradeSettings, TodGradeState, TodKeyframe,
-    GRADING_PRESETS,
-};
+use crate::render::post_config::{TodGradeSettings, TodKeyframe, GRADING_PRESETS};
+use crate::render::{AutoWbState, ColorGradingSettings, TodGradeState};
 
 /// `color_grading_set` 的可省字段（全缺省 = 不改）。
 #[derive(Deserialize, Default)]

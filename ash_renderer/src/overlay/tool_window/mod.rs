@@ -718,7 +718,7 @@ impl ToolWindowParams<'_, '_> {
                 ColorPage {
                     settings: &mut self.color_scope_settings,
                     reader: &mut self.color_scope_reader,
-                    targets: self.post_gpu.as_deref().map(PostGpu::color_scope),
+                    post_gpu: self.post_gpu.as_deref(),
                     vulkan: self.vulkan.as_deref(),
                     bloom: &mut self.bloom_settings,
                     exposure: &mut self.exposure_settings,

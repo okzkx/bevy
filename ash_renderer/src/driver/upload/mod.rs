@@ -32,7 +32,7 @@ use crate::{
     common::error_syntax::{OnceLog, ResultTierExt},
     driver::assets::BcnCache,
     render::{
-        AtlasGpu, BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable, MeshPool,
+        BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable, MeshPool, OverlayGpu,
         RayTracingGpu, Uploader, OBJECT_RECORD_SIZE,
     },
     scene::{
@@ -125,8 +125,8 @@ struct UploadData<'w> {
     lod_groups: Res<'w, LodGroups>,
     /// 需求档位图:residency_tick 同帧发布(先于本系统),位图点名才盘点。
     lod_demand: Res<'w, LodDemand>,
-    /// overlay 图集:旧代并入本系统的排空点;overlay 未装时 None。
-    atlas: Option<ResMut<'w, AtlasGpu>>,
+    /// overlay GPU 包（含图集 graveyard）：并入本系统的统一排空点。
+    overlay_gpu: Option<ResMut<'w, OverlayGpu>>,
     ctx: Res<'w, Context>,
     /// 帧槽:销毁前等"图形最后使用"经此接线。
     frames: Res<'w, FramePool>,
@@ -166,13 +166,13 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
     // overlay 图集旧代:同样要等帧侧 + 上传票据。旧代的描述符槽已在整传帧交回表,由下一轮
     // drain_retired_slots 归还
     let UploadData {
-        atlas,
+        overlay_gpu,
         uploader,
         frames,
         ..
     } = &mut data;
-    if let Some(atlas) = atlas {
-        atlas
+    if let Some(overlay_gpu) = overlay_gpu {
+        overlay_gpu
             .drain_graveyard(uploader, &mut || frames.wait_all_inflight())
             .or_fatal("图集待回收队列排空失败(双条件等待),上传链无法继续")?;
     }

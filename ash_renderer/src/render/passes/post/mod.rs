@@ -5,32 +5,29 @@
 //! - **关档策略**：Bloom / SMAA / ColorScope 各自关档零 dispatch；非 Lambert 调试模式跳过自动曝光并改绑中性倍数 1；
 //!   `tonemap == false` 退化为线性钳位直出。
 //!
-//! | 文件 | 职责 |
+//! | 目录 / 文件 | 职责 |
 //! |---|---|
-//! | `mod.rs` | 模块名片与门面重出口 |
-//! | `post_gpu.rs` | `PostStage` / `PostGpu` 运行时自治包（10 个后链 GPU 资源统一初始化/resize/拆除 + 曝光回读） |
-//! | `post_chain.rs` | ⑦⑧ 后链整帧录制束（`PostChainDraw`） |
-//! | `bloom.rs` | Bloom 降/升采样目标、管线与参数打包 |
-//! | `exposure.rs` | 帧级自动曝光测光/适应目标、管线与中性状态集 |
-//! | `color_grading.rs` | 显示域校色设置、预设表、自动白平衡与 UBO 目标 |
-//! | `tod_grade.rs` | 按太阳仰角驱动的 TOD 校色关键帧与求值状态 |
-//! | `color_scope.rs` | 直方图 / 示波器采样目标、管线与节流回读器 |
-//! | `color_scope_port.rs` | 颜色校验对外窄控制面（设置校验 / 快照回读） |
-//! | `present_tonemap_pipeline.rs` | HDR → LDR 全屏 tonemap 与校色合成管线 |
-//! | `smaa.rs` | LDR 目标、LUT 上传与 SMAA 三段管线 |
+//! | `config/` | 纯 CPU 参数设置、打包器、预设表、TOD/AutoWB 算法与 `POST_PARAM_RANGES` 唯一真源 |
+//! | `resources/` | Bloom / Exposure / ColorGrading / ColorScope / SMAA 的 GPU 目标与全套 10 条管线（零死 `Resource`） |
+//! | `passes/` | 子段录制束与整链 `PostChainDraw`（含 `record_neighborhood_with` 闭环） |
+//! | `port/` | 5 个强类型零 `serde_json` 控制面（Bloom / Exposure / SMAA / ColorScope / ColorGrading） |
+//! | `post_gpu.rs` | `PostStage` / `PostGpu` 自治运行时包（统一 init / `prepare` / resize / `on_submitted`） |
 
-pub(crate) mod bloom;
-pub(crate) mod color_grading;
-pub(crate) mod color_scope;
-pub mod color_scope_port;
-pub(crate) mod exposure;
-pub(crate) mod post_chain;
+pub mod config;
+pub(crate) mod passes;
+pub mod port;
 pub mod post_gpu;
-pub(crate) mod present_tonemap_pipeline;
-pub(crate) mod smaa;
-pub(crate) mod tod_grade;
+pub(crate) mod resources;
 
-pub use self::color_scope_port::{
-    apply_color_scope_settings, read_color_scope_snapshot, ColorScopeGetParams, ColorScopeSetParams,
+/// 稳定重出口 `LDR_FORMAT`，供 GI 调试管线复用同一后链 LDR 像素格式。
+pub mod smaa {
+    pub use super::resources::smaa_targets::LDR_FORMAT;
+}
+
+pub use self::config::{
+    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeSettings, ExposureSettings,
+    SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
-pub use self::post_gpu::{read_exposure_state, PostGpu, PostStage};
+pub use self::passes::PostChainDraw;
+pub use self::post_gpu::{PostGpu, PostPrepareInput, PostPrepared, PostStage};
+pub use self::resources::ColorScopeReader;

@@ -30,17 +30,16 @@ use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
         ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeInput,
-        PostChainDraw, ReflectionPrepareInput, RenderFeatures, RenderMode, SceneResources,
-        SegmentId, SsaoPrepareInput, TraceState, UiDraw, UploadWait, VisibilityRingOps,
+        ReflectionPrepareInput, RenderFeatures, RenderMode, SceneResources, SegmentId,
+        SsaoPrepareInput, TraceState, UiDraw, UploadWait, VisibilityRingOps,
     },
     scene::InstanceLedger,
 };
 
 use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
-    bloom_draw, color_scope_draw, create_cluster_build_draw, create_overlay_draw, exposure_draw,
-    prepare_ray_tracing, prepare_visibility, shadow_frame_draw, smaa_draws, transparent_draw,
-    RayTracingFrameArgs,
+    create_cluster_build_draw, create_overlay_draw, prepare_ray_tracing, prepare_visibility,
+    shadow_frame_draw, transparent_draw, RayTracingFrameArgs,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -194,16 +193,11 @@ pub(crate) fn draw_frame(
         assembly.slots.len() as u32,
     )?;
     watch.rings_shadow_done();
-    post.write_slot_ubos(slot)?;
     cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
 
     let gbuffer_sampled_set = post.gbuffer.sampled_set(slot);
-    let ldr_target = (
-        post.gpu.smaa().ldr_view(slot),
-        post.gpu.smaa().ldr_image(slot),
-        post.gpu.smaa().ldr_extent(),
-    );
+    let ldr_target = post.gpu.ldr_target(slot);
     // estimation 的光线求交集：描述符集没写过的帧不绑（避免未更新描述符校验报错）。
     let gi_ray_set = ray_tracing
         .settings
@@ -475,32 +469,9 @@ pub(crate) fn draw_frame(
     let cluster_prepared = create_cluster_build_draw(cluster, indirect_count);
     let cluster_outcome = cluster_prepared.outcome;
     let cluster_build = cluster_prepared.draw;
-    let (smaa_edge_blend, smaa_nb, smaa_outcome) = smaa_draws(post, slot);
-    // 自动曝光只在正常渲染模式下测光；调试显示模式（含阴影调试视图）的 HDR 是 0–1
-    // 可视化直出，不参与适应，保持中性倍数 1 防止过曝与切回后曝光漂移。
-    let exposure_prepared = exposure_draw(post, display_mode, slot);
-    let exposure_outcome = exposure_prepared.outcome;
-    let exposure = exposure_prepared.draw;
-    let exposure_state_set = if exposure.is_some() {
-        post.gpu.exposure().state_set(slot)
-    } else {
-        post.gpu.exposure().neutral_state_set()
-    };
-    let bloom_prepared = bloom_draw(post, slot);
-    let bloom_outcome = bloom_prepared.outcome;
-    let bloom = bloom_prepared.draw;
-
-    // 颜色校验采样：开关开且 tonemap 链启用才录一条 dispatch。必须在这里取
-    // 可变借（`begin_frame` 要清零/写 bins 头），晚于下面 `res` 对 gbuffer 的不可变借。
-    let grading_ev = post.grading_scope_ev();
-    let color_scope_prepared = color_scope_draw(
-        post,
-        slot,
-        display_mode == RenderMode::Lambert && post.bloom_settings.tonemap,
-        grading_ev,
-    )?;
-    let color_scope_outcome = color_scope_prepared.outcome;
-    let color_scope = color_scope_prepared.draw;
+    let post_prepared = post.prepare(slot, display_mode)?;
+    let post_outcomes = post_prepared.outcomes;
+    let post_draw = post_prepared.draw;
 
     // —— ④⑤ 场景资源与规格（feature 各束的共用底座，②⑤⑧ 复绑）
     let res = SceneResources {
@@ -558,20 +529,10 @@ pub(crate) fn draw_frame(
         // —— ④.7 屏幕空间反射：合成后、透明层前（关档 / 调试视图 = None）
         reflection: reflection_draw,
         // —— ⑦⑧ 后链 + UI
-        post: PostChainDraw {
-            tonemap: post.gpu.tonemap_rec(),
-            bloom_params_set: post.gpu.bloom().params_set(slot),
-            exposure_state_set,
-            grading_set: post.gpu.grading().set(slot),
-            exposure,
-            bloom,
-            smaa_edge_blend,
-            smaa_nb,
-            color_scope,
-        },
+        post: post_draw,
         // 图集整传 → 镶嵌 → 顶点环写入后才有 UI 产物；无 UI 跳过
         ui: ui.as_ref().map(|(paint, buffers)| UiDraw {
-            overlay: overlay.pipeline.rec(),
+            overlay: overlay.gpu.pipeline_rec(),
             paint,
             buffers: *buffers,
         }),
@@ -580,9 +541,11 @@ pub(crate) fn draw_frame(
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
     let has_ssao = feature.ssao.is_some();
+    let has_exposure = feature.post.has_exposure();
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();
     drop(feature);
+    post.gpu.on_submitted(slot, has_exposure);
     ibl.gpu.on_submitted(ibl_plan);
     cluster.gpu.on_submitted(slot, has_cluster_build);
     transparent.gpu.on_submitted(slot, has_transparent);
@@ -641,17 +604,17 @@ pub(crate) fn draw_frame(
     frame_trace.apply(SegmentId::Ssr, reflection_outcome);
     frame_trace.apply(SegmentId::TransparentForward, transparent_outcome);
     frame_trace.mark(SegmentId::HiZReduce, TraceState::Recorded);
-    frame_trace.apply(SegmentId::Bloom, bloom_outcome);
+    frame_trace.apply(SegmentId::Bloom, post_outcomes.bloom);
     frame_trace.mark(SegmentId::PostProcess, TraceState::Recorded);
     frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::SubSky,
         scene.sky.trace_outcome(render_mode == RenderMode::Lambert),
     );
-    frame_trace.apply(SegmentId::SubExposure, exposure_outcome);
-    frame_trace.apply(SegmentId::SubColorScope, color_scope_outcome);
-    frame_trace.apply(SegmentId::SubTonemap, post.tonemap_outcome());
-    frame_trace.apply(SegmentId::SubSmaa, smaa_outcome);
+    frame_trace.apply(SegmentId::SubExposure, post_outcomes.exposure);
+    frame_trace.apply(SegmentId::SubColorScope, post_outcomes.color_scope);
+    frame_trace.apply(SegmentId::SubTonemap, post_outcomes.tonemap);
+    frame_trace.apply(SegmentId::SubSmaa, post_outcomes.smaa);
     // 毫秒只填有独立 timestamp 的段；其余行在面板上显示"并入父段"。
     if timing.timer.enabled
         && let Some(sample) = timing.perf.latest()

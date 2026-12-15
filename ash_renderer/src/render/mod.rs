@@ -161,29 +161,10 @@ pub use passes::gi::{
 };
 
 // ---- passes::post / overlay ----
-pub use passes::post::bloom::{
-    pack_bloom_params, BloomFrameDraw, BloomParamsData, BloomSettings, TonemapCurve,
-};
-pub use passes::post::color_grading::{
-    build_params as build_color_grading_params, estimate_cbcr, mood_gate,
-    pack_color_grading_params, resolve_effective, smooth_gain, target_wb_gain, AutoWbState,
-    ColorGradingParamsData, ColorGradingSettings, PRESETS as GRADING_PRESETS,
-};
-pub use passes::post::color_scope::{
-    ColorScopeBindings, ColorScopeDomain, ColorScopeDraw, ColorScopeReader, ColorScopeSettings,
-    ColorScopeSnapshot, ColorScopeTargets, COLOR_SCOPE_CBCR_EDGE,
-};
-pub use passes::post::exposure::{
-    ExposureDraw, ExposureMode, ExposureParamsData, ExposureSettings,
-};
-pub use passes::post::post_chain::PostChainDraw;
-pub use passes::post::smaa::{SmaaEdgeBlendDraw, SmaaNbDraw, SmaaSettings};
-pub use passes::post::tod_grade::{TodGradeSettings, TodGradeState, TodKeyframe};
 pub use passes::post::{
-    apply_color_scope_settings, read_color_scope_snapshot, read_exposure_state,
-    ColorScopeGetParams, ColorScopeSetParams, PostGpu, PostStage,
+    config as post_config, port as post_port, AutoWbState, BloomSettings, ColorGradingSettings,
+    ColorScopeReader, ColorScopeSettings, ExposureSettings, PostGpu, PostPrepareInput,
+    PostPrepared, PostStage, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
-pub use passes::overlay::atlas_gpu::AtlasGpu;
-pub use passes::overlay::overlay_pipeline::{OverlayPipeline, UiDraw, UiDrawCall, UiPaint};
-pub use passes::overlay::ui_vertex_ring::UiVertexRing;
-pub(crate) use passes::overlay::ui_vertex_ring::UiVertex;
+pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};
+pub(crate) use passes::overlay::UiVertex;

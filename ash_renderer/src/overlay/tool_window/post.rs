@@ -7,7 +7,8 @@
 //! - tonemap 关 = composite 直出 HDR 线性值（不再套曲线）；
 //! - SMAA 关 = 无边缘平滑，只保留邻域 mix。
 
-use crate::render::{BloomSettings, SmaaSettings, TonemapCurve};
+use crate::render::post_config::TonemapCurve;
+use crate::render::{BloomSettings, SmaaSettings};
 
 /// 后处理页的一次构建输入。
 pub(in crate::overlay) struct PostPage<'a> {

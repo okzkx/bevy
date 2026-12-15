@@ -4,7 +4,8 @@
 //! 本模块只画当前页签的控件与自动白平衡。参数只改资源，GPU 侧由下一帧
 //! `write_slot_ubos` 落盘（判定线：面板与 BRP `color_grading_*` 等价）。
 
-use crate::render::{AutoWbState, ColorGradingSettings, TodGradeState, GRADING_PRESETS};
+use crate::render::post_config::GRADING_PRESETS;
+use crate::render::{AutoWbState, ColorGradingSettings, TodGradeState};
 
 /// 「手动调色」页签：预设 + 四项轴 + LGG。
 ///
