@@ -171,7 +171,8 @@ impl ImageBarrier {
     }
 
     /// 深度只读转回附件（透明层 LOAD 测深）。src 含 SHADER_READ（合成采样读过）与
-    /// COLOR_ATTACHMENT_OUTPUT（同一次屏障还排合成写 HDR 的 memory barrier）。
+    /// LATE_FRAGMENT_TESTS（前序深度写入完成）；若有附带颜色内存依赖由 `record_with_memory`
+    /// 自动并入对应 `MemoryBarrierDesc` 的阶段掩码。
     pub(crate) fn depth_read_only_to_attachment(image: vk::Image) -> Self {
         Self {
             image,
@@ -179,13 +180,11 @@ impl ImageBarrier {
             old_layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             new_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             src_stage: vk::PipelineStageFlags::FRAGMENT_SHADER
-                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             src_access: vk::AccessFlags::SHADER_READ
                 | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
             dst_stage: vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             dst_access: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
             base_mip: 0,
             level_count: 1,
@@ -202,8 +201,8 @@ impl ImageBarrier {
         unsafe { self.record_with_memory(device, cb, &[]) };
     }
 
-    /// 图像屏障和全局内存依赖合成一次 `vkCmdPipelineBarrier` 录出。
-    /// 坑：阶段掩码只取本条的 src/dst，`memory` 只取 access 掩码——阶段覆盖由本条屏障负责。
+    /// 图像屏障和全局内存依赖合成一次 `vkCmdPipelineBarrier` 录出：自动聚合本条图像屏障与
+    /// 全部 `memory` 项的 `src_stage`/`dst_stage` 掩码，最多 8 条内存屏障走栈数组零堆分配。
     ///
     /// # Safety
     /// 见模块注释。
@@ -213,8 +212,7 @@ impl ImageBarrier {
         cb: vk::CommandBuffer,
         memory: &[MemoryBarrierDesc],
     ) {
-        let memory: std::vec::Vec<vk::MemoryBarrier> =
-            memory.iter().map(|d| d.vk_barrier()).collect();
+        let (src_stage, dst_stage) = merge_barrier_stages(self.src_stage, self.dst_stage, memory);
         let barrier = vk::ImageMemoryBarrier::default()
             .old_layout(self.old_layout)
             .new_layout(self.new_layout)
@@ -231,18 +229,51 @@ impl ImageBarrier {
             )
             .src_access_mask(self.src_access)
             .dst_access_mask(self.dst_access);
-        unsafe {
-            device.cmd_pipeline_barrier(
-                cb,
-                self.src_stage,
-                self.dst_stage,
-                vk::DependencyFlags::empty(),
-                &memory,
-                &[],
-                slice::from_ref(&barrier),
-            );
+        const STACK_CAP: usize = 8;
+        if memory.len() <= STACK_CAP {
+            let mut stack = [vk::MemoryBarrier::default(); STACK_CAP];
+            for (dst, desc) in stack.iter_mut().zip(memory.iter()) {
+                *dst = desc.vk_barrier();
+            }
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cb,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &stack[..memory.len()],
+                    &[],
+                    slice::from_ref(&barrier),
+                );
+            }
+        } else {
+            let heap: Vec<vk::MemoryBarrier> = memory.iter().map(|d| d.vk_barrier()).collect();
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cb,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &heap,
+                    &[],
+                    slice::from_ref(&barrier),
+                );
+            }
         }
     }
+}
+
+/// 聚合图像屏障与若干全局内存屏障的 `(src_stage, dst_stage)` 掩码（按位并集）。
+pub(crate) fn merge_barrier_stages(
+    mut src_stage: vk::PipelineStageFlags,
+    mut dst_stage: vk::PipelineStageFlags,
+    memory: &[MemoryBarrierDesc],
+) -> (vk::PipelineStageFlags, vk::PipelineStageFlags) {
+    for desc in memory {
+        src_stage |= desc.src_stage;
+        dst_stage |= desc.dst_stage;
+    }
+    (src_stage, dst_stage)
 }
 
 /// 一条全局内存依赖屏障（`vk::MemoryBarrier`）：不迁移布局、不指定资源，纯保证
@@ -279,5 +310,33 @@ impl MemoryBarrierDesc {
                 &[],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_with_memory_merges_memory_stage_masks() {
+        let img = ImageBarrier::depth_read_only_to_attachment(vk::Image::null());
+        assert!(!img
+            .src_stage
+            .contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
+        assert!(!img
+            .dst_stage
+            .contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
+
+        let mem = MemoryBarrierDesc {
+            src_stage: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            src_access: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
+            dst_access: vk::AccessFlags::SHADER_READ,
+        };
+        let (src, dst) = merge_barrier_stages(img.src_stage, img.dst_stage, &[mem]);
+        assert!(src.contains(vk::PipelineStageFlags::FRAGMENT_SHADER));
+        assert!(src.contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
+        assert!(dst.contains(vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS));
+        assert!(dst.contains(vk::PipelineStageFlags::COMPUTE_SHADER));
     }
 }

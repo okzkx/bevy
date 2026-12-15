@@ -89,6 +89,41 @@ pub struct Swapchain {
 /// [`Swapchain::new`] 拿不到这个 view 格式就报错，所以 view_format 恒等于它——管线配方按此常量声明附件。
 pub const SWAPCHAIN_COLOR_FORMAT: vk::Format = vk::Format::B8G8R8A8_SRGB;
 
+/// 校验 swapchain 尺寸合法性：拒绝未定型（`u32::MAX`）与最小化零尺寸（防 `VUID-01689`）。
+pub(super) fn validate_swapchain_extent(extent: vk::Extent2D) -> Result<vk::Extent2D> {
+    if extent.width == u32::MAX || extent.height == u32::MAX {
+        return Err(VulkanError::Init(
+            "current_extent 未定义（窗口尚未定型），不做显式尺寸回退".into(),
+        ));
+    }
+    if extent.width == 0 || extent.height == 0 {
+        return Err(VulkanError::Init(format!(
+            "swapchain 尺寸不得为零（{}x{}）",
+            extent.width, extent.height
+        )));
+    }
+    Ok(extent)
+}
+
+/// 从 `supported_composite_alpha` 选择可用合成模式：优先 `OPAQUE`，不支持时按序回退。
+pub(super) fn pick_composite_alpha(
+    supported: vk::CompositeAlphaFlagsKHR,
+) -> Result<vk::CompositeAlphaFlagsKHR> {
+    for candidate in [
+        vk::CompositeAlphaFlagsKHR::OPAQUE,
+        vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+        vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        vk::CompositeAlphaFlagsKHR::INHERIT,
+    ] {
+        if supported.contains(candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(VulkanError::Init(format!(
+        "surface 不支持任何合法 compositeAlpha 模式（supported={supported:?}）"
+    )))
+}
+
 impl Swapchain {
     /// 设备支持把 `srgb` 当颜色附件才返回它，否则 `None`。
     fn srgb_alias_if_supported(ctx: &Context, srgb: vk::Format) -> Option<vk::Format> {
@@ -146,11 +181,8 @@ impl Swapchain {
         let format_list: Vec<vk::Format> = vec![surface_format.format, view_format];
         let mut format_list_info =
             vk::ImageFormatListCreateInfo::default().view_formats(&format_list);
-        if caps.current_extent.width == u32::MAX {
-            return Err(VulkanError::Init(
-                "current_extent 未定义（窗口尚未定型），不做显式尺寸回退".into(),
-            ));
-        }
+        let extent = validate_swapchain_extent(caps.current_extent)?;
+        let composite_alpha = pick_composite_alpha(caps.supported_composite_alpha)?;
         // MAILBOX 优先：新帧直接替换还没上屏的帧，acquire 不排队。
         // 坑：FIFO 的 acquire 在显示队列满时会阻塞，造成最小化死锁和拖拽窗口冻结；FIFO 只作必有的兜底
         let present_modes = unsafe {
@@ -178,12 +210,12 @@ impl Swapchain {
                     .min_image_count(image_count)
                     .image_format(surface_format.format)
                     .image_color_space(surface_format.color_space)
-                    .image_extent(caps.current_extent)
+                    .image_extent(extent)
                     .image_array_layers(1)
                     .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
                     .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
                     .pre_transform(caps.current_transform)
-                    .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+                    .composite_alpha(composite_alpha)
                     .present_mode(present_mode)
                     .clipped(true)
                     // 坑：有 SRGB view 时必须带这个旗标，否则验证层报 VUID-VkSwapchainCreateInfoKHR-flags-01977
@@ -322,6 +354,8 @@ impl Swapchain {
             unsafe { self.fns.destroy_swapchain(self.swapchain, None) };
             self.swapchain = vk::SwapchainKHR::null();
         }
+        // swapchain 图像归 swapchain 所有，销毁后立即清空防残留悬空句柄
+        self.images.clear();
     }
 
     /// 取下一张可画的 image；这张图真正可写时 `semaphore` 被置位。
@@ -438,5 +472,48 @@ impl Drop for Swapchain {
         // 依赖 Device 还活着：正常退出由 teardown_vulkan 保证先拆本结构、最后拆 Context；
         // panic 时拆除顺序不定，不作保证
         self.destroy();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swapchain_extent_rejects_zero_and_undefined() {
+        assert!(validate_swapchain_extent(vk::Extent2D { width: 0, height: 900 }).is_err());
+        assert!(validate_swapchain_extent(vk::Extent2D { width: 1600, height: 0 }).is_err());
+        assert!(validate_swapchain_extent(vk::Extent2D {
+            width: u32::MAX,
+            height: 900,
+        })
+        .is_err());
+        assert_eq!(
+            validate_swapchain_extent(vk::Extent2D {
+                width: 1600,
+                height: 900,
+            })
+            .unwrap(),
+            vk::Extent2D {
+                width: 1600,
+                height: 900,
+            }
+        );
+    }
+
+    #[test]
+    fn composite_alpha_prefers_opaque_and_falls_back() {
+        assert_eq!(
+            pick_composite_alpha(
+                vk::CompositeAlphaFlagsKHR::OPAQUE | vk::CompositeAlphaFlagsKHR::INHERIT
+            )
+            .unwrap(),
+            vk::CompositeAlphaFlagsKHR::OPAQUE
+        );
+        assert_eq!(
+            pick_composite_alpha(vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED).unwrap(),
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED
+        );
+        assert!(pick_composite_alpha(vk::CompositeAlphaFlagsKHR::empty()).is_err());
     }
 }
