@@ -129,8 +129,7 @@ fn refresh_auto_wb_snapshot(
     if !(settings.enabled && settings.auto_wb.enabled && scope.enabled) {
         return;
     }
-    let targets = post_gpu.color_scope();
-    match reader.refresh(&ctx, targets, targets.last_slot(), false) {
+    match post_gpu.refresh_color_scope(&ctx, &mut reader, false) {
         Ok(_) => {}
         Err(err) => warned_readback.log(|| warn!("自动白平衡测光回读失败：{err}")),
     }

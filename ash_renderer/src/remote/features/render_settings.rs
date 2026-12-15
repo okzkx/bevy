@@ -10,10 +10,9 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::{
-    read_exposure_state, BloomSettings, ExposureMode, ExposureSettings, RenderMode, SmaaSettings,
-    TonemapCurve,
-};
+use crate::render::post_config::{ExposureMode, TonemapCurve};
+use crate::render::post_port::read_exposure_state;
+use crate::render::{BloomSettings, ExposureSettings, RenderMode, SmaaSettings};
 
 use crate::remote::common::params::{
     invalid_params, parse_enabled, parse_params, port_err, res, res_mut,

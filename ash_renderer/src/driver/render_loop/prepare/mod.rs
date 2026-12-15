@@ -17,9 +17,7 @@ pub(in crate::driver) use self::cluster::{create_cluster_build_draw, ClusterInpu
 pub(in crate::driver) use self::gi::GiInput;
 pub(in crate::driver) use self::ibl::IblInput;
 pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput};
-pub(in crate::driver) use self::post::{
-    bloom_draw, color_scope_draw, exposure_draw, smaa_draws, PostInput,
-};
+pub(in crate::driver) use self::post::PostInput;
 pub(in crate::driver) use self::ray_tracing::{prepare_ray_tracing, RayTracingFrameArgs};
 pub(in crate::driver) use self::reflection::ReflectionInput;
 pub(in crate::driver) use self::shadow::{shadow_frame_draw, ShadowInput};

@@ -29,19 +29,12 @@ use crate::render::passes::ibl::{
 use crate::render::passes::lighting::cluster::{CLUSTER_BUILD_PIPELINE, LIGHT_CLUSTER_SET_DESC};
 use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
 use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
-use crate::render::passes::post::bloom::{
+use crate::render::passes::post::resources::{
     BLOOM_DOWN_PIPELINE, BLOOM_PREFILTER_PIPELINE, BLOOM_TEX_SET_DESC, BLOOM_UP_PIPELINE,
-    BLOOM_UP_SET_DESC,
-};
-use crate::render::passes::post::color_grading::COLOR_GRADING_SET_DESC;
-use crate::render::passes::post::color_scope::{COLOR_SCOPE_PIPELINE, COLOR_SCOPE_SET_DESC};
-use crate::render::passes::post::exposure::{
+    BLOOM_UP_SET_DESC, COLOR_GRADING_SET_DESC, COLOR_SCOPE_PIPELINE, COLOR_SCOPE_SET_DESC,
     EXPOSURE_ADAPT_PIPELINE, EXPOSURE_MEASURE_PIPELINE, EXPOSURE_SET_DESC, EXPOSURE_STATE_SET_DESC,
-};
-use crate::render::passes::post::present_tonemap_pipeline::PRESENT_TONEMAP_PIPELINE;
-use crate::render::passes::post::smaa::{
-    SMAA_A_SET_DESC, SMAA_BLEND_PIPELINE, SMAA_B_SET_DESC, SMAA_EDGE_PIPELINE,
-    SMAA_NEIGHBORHOOD_PIPELINE,
+    PRESENT_TONEMAP_PIPELINE, SMAA_A_SET_DESC, SMAA_BLEND_PIPELINE, SMAA_B_SET_DESC,
+    SMAA_EDGE_PIPELINE, SMAA_NEIGHBORHOOD_PIPELINE,
 };
 use crate::render::passes::ray_tracing::{
     RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,

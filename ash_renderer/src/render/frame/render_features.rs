@@ -7,7 +7,7 @@ use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::ibl::IblFrameDraw;
 use crate::render::passes::lighting::cluster::ClusterFrameDraw;
 use crate::render::passes::overlay::overlay_pipeline::UiDraw;
-use crate::render::passes::post::post_chain::PostChainDraw;
+use crate::render::passes::post::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
 use crate::render::passes::reflection::ReflectionFrameDraw;
 use crate::render::passes::shadow::passes::ShadowFrameDraw;
