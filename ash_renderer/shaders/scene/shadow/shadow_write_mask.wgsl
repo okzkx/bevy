@@ -1,16 +1,6 @@
-// CSM shadow depth pass 写入：把 cascade 光空间矩阵乘到世界位置直出，颜色输出无；深度与
-// 主链同向 reverse-Z（清 0 + GREATER，近=1/远=0）。MASK 材质在片段端按贴图 alpha 裁切，
-// 镂空物体的阴影形状与可见面一致。
-//
-// 接口：
-// - set0：实例表（b0 对象表 / b1 模型环 / b2 材质环；与 gbuffer_write 同一描述符集对象）。
-// - set1 b0：shadow UBO（四 cascade_view_proj）。
-// - set2 b0/b1：纹理数组 + sampler 数组（MASK 裁切采样 base_color）。
-// - push（var<immediate>，4B）：cascade 索引。每 cascade 一个 render pass 一次 indirect
-//   draw，矩阵经 UBO，push 只选下标。
-//
-// firstInstance = 实例槽号，VS 按 @builtin(instance_index) 直址读模型环；材质索引经 flat
-// varying 带到 FS（fragment 阶段没有 instance_index）。
+// CSM shadow depth pass MASK 镂空写入：
+// 使用硬件自动导数 mip 采样（轻负 mip bias 保叶缘轮廓同时消除 mip-0 高频闪烁），
+// 覆盖多级联（Medium/High 为 c0+c1，Ultra 为 c0..c2），彻底闭环 F29。
 enable wgpu_binding_array;
 // #import instance
 // #import shadow_ubo
@@ -50,12 +40,14 @@ fn vs_main(
 @fragment
 fn fs_main(in: ShadowOut) {
     let mat = materials[in.material];
-    if (mat.alpha_mode == ALPHA_MODE_MASK) {
-        let alpha = textureSampleLevel(
-            textures[mat.tex_base_color], samplers[mat.sampler_index], in.uv, 0.0).a
-            * mat.base_color.a;
-        if (alpha < mat.alpha_cutoff) {
-            discard;
-        }
+    // 必须在一致控制流内做隐式导数采样：本管线仅承接 MASK 图元，-0.5 mip bias 兼顾锐利与抗闪烁。
+    let alpha = textureSampleBias(
+        textures[mat.tex_base_color],
+        samplers[mat.sampler_index],
+        in.uv,
+        -0.5,
+    ).a * mat.base_color.a;
+    if (mat.alpha_mode == ALPHA_MODE_MASK && alpha < mat.alpha_cutoff) {
+        discard;
     }
 }

@@ -20,20 +20,33 @@ struct ShadowSetRequest {
     enabled: Option<bool>,
     #[serde(default)]
     force_update: Option<bool>,
+    #[serde(default)]
+    backface_culling: Option<bool>,
+    #[serde(default)]
+    mask_cascades: Option<u32>,
+    #[serde(default)]
+    min_caster_texels: Option<f32>,
 }
 
 #[system]
 pub(crate) fn shadow_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let req: ShadowSetRequest =
-        parse_params(params, "params 缺失：需要 enabled 或 force_update")?;
-    if req.enabled.is_none() && req.force_update.is_none() {
-        return Err(invalid_params("至少提供 enabled 或 force_update 之一"));
+    let req: ShadowSetRequest = parse_params(params, "params 缺失：需要至少一个阴影设置字段")?;
+    if req.enabled.is_none()
+        && req.force_update.is_none()
+        && req.backface_culling.is_none()
+        && req.mask_cascades.is_none()
+        && req.min_caster_texels.is_none()
+    {
+        return Err(invalid_params("至少提供一个阴影设置字段"));
     }
     let res = apply_shadow_settings(
         world,
         ShadowSetParams {
             enabled: req.enabled,
             force_update: req.force_update,
+            backface_culling: req.backface_culling,
+            mask_cascades: req.mask_cascades,
+            min_caster_texels: req.min_caster_texels,
         },
     )
     .map_err(port_err)?;

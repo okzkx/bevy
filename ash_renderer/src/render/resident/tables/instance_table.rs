@@ -104,35 +104,48 @@ pub const ALPHA_MODE_MASK: u32 = 1;
 /// 混合：进透明层。
 pub const ALPHA_MODE_BLEND: u32 = 2;
 
-/// 材质的 alpha 分类结果（模式 + 裁切阈值），与 GPU 记录同域。
+/// 材质标志位（落 `MaterialRecord.flags` @ 60）：bit0 = 双面渲染（来自 `StandardMaterial.double_sided`）。
+pub const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 1;
+
+/// 材质的 alpha 与标志分类结果（模式 + 裁切阈值 + 标志位），与 GPU 记录同域。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialAlpha {
     pub mode: u32,
     pub cutoff: f32,
+    pub flags: u32,
 }
 
 /// 材质 alpha 分类（CPU 侧唯一口径，GPU 记录与透明层筛选同源）。
 ///
 /// blend 族统一按混合处理。`AlphaToCoverage` 在单采样下退化为 `Mask(0.5)`（Bevy 同义）。
 pub fn material_alpha_fields(material: &StandardMaterial) -> MaterialAlpha {
+    let flags = if material.double_sided {
+        MATERIAL_FLAG_DOUBLE_SIDED
+    } else {
+        0
+    };
     match material.alpha_mode {
         AlphaMode::Mask(cutoff) => MaterialAlpha {
             mode: ALPHA_MODE_MASK,
             cutoff,
+            flags,
         },
         AlphaMode::AlphaToCoverage => MaterialAlpha {
             mode: ALPHA_MODE_MASK,
             cutoff: 0.5,
+            flags,
         },
         AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add | AlphaMode::Multiply => {
             MaterialAlpha {
                 mode: ALPHA_MODE_BLEND,
                 cutoff: 0.0,
+                flags,
             }
         }
         AlphaMode::Opaque => MaterialAlpha {
             mode: ALPHA_MODE_OPAQUE,
             cutoff: 0.0,
+            flags,
         },
     }
 }
@@ -218,7 +231,8 @@ struct MaterialRecordLayout {
     alpha_mode: u32,
     /// Mask 的裁切阈值；其余模式写 0（shader 端按模式分支，不靠阈值哨兵）。
     alpha_cutoff: f32,
-    _pad: u32,
+    /// 材质标志位（bit0 = [`MATERIAL_FLAG_DOUBLE_SIDED`]）。
+    flags: u32,
     /// 自发光因子（线性域，rgb 有效；w 未用写 0）。贴图存在时与贴图相乘。
     /// 放最后一个 16B 槽刚好填满尾段；vec3 同样按 16 对齐，插在中间会把后续字段
     /// 推到下一个 16B 槽位。
@@ -238,6 +252,7 @@ const _: () = {
     assert!(std::mem::offset_of!(MaterialRecordLayout, sampler_index) == 48);
     assert!(std::mem::offset_of!(MaterialRecordLayout, alpha_mode) == 52);
     assert!(std::mem::offset_of!(MaterialRecordLayout, alpha_cutoff) == 56);
+    assert!(std::mem::offset_of!(MaterialRecordLayout, flags) == 60);
     assert!(std::mem::offset_of!(MaterialRecordLayout, emissive) == 64);
     assert!(std::mem::size_of::<MaterialRecordLayout>() as u64 == MATERIAL_RECORD_SIZE);
 };
@@ -288,6 +303,7 @@ pub fn pack_material_record(
     put_u32(&mut out, 48, sampler_index);
     put_u32(&mut out, 52, alpha.mode);
     put_f32s(&mut out, 56, &[alpha.cutoff]);
+    put_u32(&mut out, 60, alpha.flags);
     put_f32s(&mut out, 64, &emissive);
     out
 }
@@ -879,8 +895,8 @@ impl Drop for InstanceTable {
 mod tests {
     use super::{
         conservative_world_aabb, pack_lod_entry, pack_material_record, pack_model,
-        pack_object_record, MaterialAlpha, ALPHA_MODE_MASK, LOD_ENTRY_SIZE, MATERIAL_RECORD_SIZE,
-        OBJECT_RECORD_SIZE,
+        pack_object_record, MaterialAlpha, ALPHA_MODE_MASK, LOD_ENTRY_SIZE,
+        MATERIAL_FLAG_DOUBLE_SIDED, MATERIAL_RECORD_SIZE, OBJECT_RECORD_SIZE,
     };
     use bevy::math::{Mat4, Vec3};
 
@@ -971,6 +987,7 @@ mod tests {
             MaterialAlpha {
                 mode: ALPHA_MODE_MASK,
                 cutoff: 0.5,
+                flags: MATERIAL_FLAG_DOUBLE_SIDED,
             },
             [0.25, 0.5, 0.75, 0.0],
         );
@@ -988,6 +1005,7 @@ mod tests {
         assert_eq!(read_u32(28), 5, "emissive 贴图槽");
         assert_eq!(read_u32(32), 7);
         assert_eq!(read_u32(36), u32::MAX, "normal 缺席哨兵");
+        assert_eq!(read_u32(60), MATERIAL_FLAG_DOUBLE_SIDED, "double_sided 标志位");
         assert_eq!(read_u32(40), 9);
         assert_eq!(read_u32(44), u32::MAX, "occlusion 缺席哨兵");
         assert_eq!(read_u32(48), 3);
@@ -996,8 +1014,7 @@ mod tests {
         assert_eq!(read_f32(64), 0.25, "emissive 因子 r");
         assert_eq!(read_f32(68), 0.5, "emissive 因子 g");
         assert_eq!(read_f32(72), 0.75, "emissive 因子 b");
-        // 垫区保持 0
-        assert_eq!(read_u32(60), 0);
+        // 尾部未用槽保持 0
         assert_eq!(read_u32(76), 0);
     }
 

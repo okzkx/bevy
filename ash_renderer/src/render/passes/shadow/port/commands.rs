@@ -12,6 +12,9 @@ use super::super::shadow_gpu::ShadowGpu;
 pub struct ShadowSetParams {
     pub enabled: Option<bool>,
     pub force_update: Option<bool>,
+    pub backface_culling: Option<bool>,
+    pub mask_cascades: Option<u32>,
+    pub min_caster_texels: Option<f32>,
 }
 
 /// `shadow_set` 写后返回快照。
@@ -42,6 +45,27 @@ pub fn apply_shadow_settings(
     }
     if let Some(force_update) = params.force_update {
         settings.force_update = force_update;
+    }
+    if let Some(backface_culling) = params.backface_culling {
+        settings.backface_culling = backface_culling;
+    }
+    if let Some(mask_cascades) = params.mask_cascades {
+        let (lo, hi) = super::super::config::SHADOW_PARAM_RANGES.mask_cascades;
+        if !(lo..=hi).contains(&mask_cascades) {
+            return Err(PortError::invalid_params(format!(
+                "mask_cascades 超出范围 [{lo}, {hi}]"
+            )));
+        }
+        settings.mask_cascades = mask_cascades;
+    }
+    if let Some(min_caster_texels) = params.min_caster_texels {
+        let (lo, hi) = super::super::config::SHADOW_PARAM_RANGES.min_caster_texels;
+        if !min_caster_texels.is_finite() || !(lo..=hi).contains(&min_caster_texels) {
+            return Err(PortError::invalid_params(format!(
+                "min_caster_texels 超出范围 [{lo}, {hi}]"
+            )));
+        }
+        settings.min_caster_texels = min_caster_texels;
     }
     Ok(ShadowSetResult {
         enabled: settings.enabled,

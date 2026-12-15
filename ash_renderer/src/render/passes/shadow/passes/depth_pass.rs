@@ -28,10 +28,17 @@ use super::super::resources::{
 /// 4B push：cascade 索引。
 const SHADOW_PUSH_SIZE: u32 = 4;
 
+/// 硬件深度偏置常量（reverse-Z GREATER 下负值将投射体轻微推离光源，消除自遮蔽 Acne）。
+const SHADOW_DEPTH_BIAS_CONSTANT: f32 = -1.25;
+/// 硬件斜率偏置系数（按光栅三角形精确斜率施加，替代片元端暴力偏移）。
+const SHADOW_DEPTH_BIAS_SLOPE: f32 = -1.75;
+/// 硬件深度偏置上限（防极掠射角三角形偏置爆炸致 Peter-Panning）。
+const SHADOW_DEPTH_BIAS_CLAMP: f32 = -0.01;
+
 pub(crate) static SHADOW_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "shadow_write",
     shader: &shader_abi::SHADOW_WRITE,
-    entries: &[c"vs_main", c"fs_main"],
+    entries: &[c"vs_main"],
     sets: &[&INSTANCE_SET_DESC, &SHADOW_SET_DESC],
     push: Some(PushRange {
         stages: vk::ShaderStageFlags::VERTEX,
@@ -79,17 +86,23 @@ pub struct ShadowWriteDraw {
     pub mask_cascades: u32,
 }
 
-/// shadow 深度绘制管线对（不透明 + MASK 裁切）。
+/// shadow 深度绘制管线组：不透明单面剔除 + 不透明无剔除兜底 + MASK 裁切。
 #[derive(bevy::prelude::Resource)]
 pub struct ShadowPipeline {
-    depth: PipelineHandle,
+    depth_cull_back: PipelineHandle,
+    depth_cull_none: PipelineHandle,
     mask: PipelineHandle,
 }
 
 impl ShadowPipeline {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         let depth_clamp = ctx.depth_clamp_supported();
-        let depth = SHADOW_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| {
+        let bias_clamp = if ctx.depth_bias_clamp_supported() {
+            SHADOW_DEPTH_BIAS_CLAMP
+        } else {
+            0.0
+        };
+        let depth_cull_back = SHADOW_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| {
             Self::create_pipeline(
                 &ctx.device,
                 layout,
@@ -97,6 +110,20 @@ impl ShadowPipeline {
                 SHADOW_WRITE_PIPELINE.sets,
                 false,
                 depth_clamp,
+                bias_clamp,
+                vk::CullModeFlags::BACK,
+            )
+        })?;
+        let depth_cull_none = SHADOW_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| {
+            Self::create_pipeline(
+                &ctx.device,
+                layout,
+                stages,
+                SHADOW_WRITE_PIPELINE.sets,
+                false,
+                depth_clamp,
+                bias_clamp,
+                vk::CullModeFlags::NONE,
             )
         })?;
         let mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, |layout, stages| {
@@ -107,15 +134,22 @@ impl ShadowPipeline {
                 SHADOW_WRITE_MASK_PIPELINE.sets,
                 true,
                 depth_clamp,
+                bias_clamp,
+                vk::CullModeFlags::NONE,
             )
         })?;
         info!(
-            "shadow 管线就绪: depth-only dynamic rendering（D32 reverse-Z GREATER, depthClamp={depth_clamp}）两条——\
-             不透明 + MASK 片元裁切（pos+uv，bindless），4B push cascade 索引"
+            "shadow 管线就绪: 真正无 FS 不透明双变体（BACK/NONE）+ MASK 自动导数 mip 裁切\
+             （depthClamp={depth_clamp}, depthBias=[{SHADOW_DEPTH_BIAS_CONSTANT}, {SHADOW_DEPTH_BIAS_SLOPE}, clamp={bias_clamp}]）"
         );
-        Ok(Self { depth, mask })
+        Ok(Self {
+            depth_cull_back,
+            depth_cull_none,
+            mask,
+        })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_pipeline(
         device: &Device,
         layout: vk::PipelineLayout,
@@ -123,6 +157,8 @@ impl ShadowPipeline {
         sets: &'static [&'static SetLayoutDesc],
         with_uv: bool,
         depth_clamp: bool,
+        bias_clamp: f32,
+        cull_mode: vk::CullModeFlags,
     ) -> Result<PipelineHandle> {
         let vertex_binding = [vk::VertexInputBindingDescription::default()
             .binding(0)
@@ -154,8 +190,12 @@ impl ShadowPipeline {
         let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
             .depth_clamp_enable(depth_clamp)
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(cull_mode)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+            .depth_bias_enable(true)
+            .depth_bias_constant_factor(SHADOW_DEPTH_BIAS_CONSTANT)
+            .depth_bias_slope_factor(SHADOW_DEPTH_BIAS_SLOPE)
+            .depth_bias_clamp(bias_clamp)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
@@ -186,8 +226,12 @@ impl ShadowPipeline {
     }
 
     #[must_use]
-    pub(crate) fn rec(&self) -> PipelineRef {
-        self.depth.rec()
+    pub(crate) fn rec_for(&self, backface_culling: bool) -> PipelineRef {
+        if backface_culling {
+            self.depth_cull_back.rec()
+        } else {
+            self.depth_cull_none.rec()
+        }
     }
 
     #[must_use]

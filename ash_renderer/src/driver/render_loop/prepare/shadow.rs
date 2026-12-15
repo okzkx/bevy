@@ -151,7 +151,7 @@ pub(in crate::driver) fn shadow_frame_draw(
                     counts_readback: targets.counts_readback(slot),
                 }),
                 write: ShadowWriteDraw {
-                    pipeline: pipeline.rec(),
+                    pipeline: pipeline.rec_for(shadow.settings.backface_culling),
                     mask_pipeline: pipeline.mask_rec(),
                     instance_set: instances.frame_set(slot),
                     bindless_set,
