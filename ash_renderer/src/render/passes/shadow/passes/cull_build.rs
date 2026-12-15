@@ -46,8 +46,7 @@ pub struct ShadowBuildDraw {
     pub dirty_mask: u8,
 }
 
-/// shadow 命令组装 compute 管线（[instance_set, shadow set] + 8B push）。
-#[derive(bevy::prelude::Resource)]
+/// shadow 命令组装 compute 管线（[instance_set, shadow set] + 20B push）。
 pub struct ShadowBuildPass {
     pipeline: ComputePipeline,
 }
@@ -158,6 +157,14 @@ impl ShadowBuildDraw {
                 self.counts_readback.raw(),
                 std::slice::from_ref(&copy),
             );
+            // 确保拷贝结果对随后主机读回镜像可见（闭合 SyncVal TRANSFER_WRITE → HOST_READ）。
+            MemoryBarrierDesc {
+                src_stage: vk::PipelineStageFlags::TRANSFER,
+                src_access: vk::AccessFlags::TRANSFER_WRITE,
+                dst_stage: vk::PipelineStageFlags::HOST,
+                dst_access: vk::AccessFlags::HOST_READ,
+            }
+            .record(device, command_buffer);
         }
     }
 }

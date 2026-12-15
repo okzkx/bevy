@@ -6,7 +6,9 @@ pub mod mask_targets;
 pub mod targets;
 pub mod uniforms;
 
-pub use self::buffers::{MAX_MASK_CASCADES, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET};
+pub use self::buffers::{
+    MASK_COMMAND_CAPACITY, MAX_MASK_CASCADES, SHADOW_COUNTS_SIZE, SHADOW_MASK_COUNT_OFFSET,
+};
 pub use self::depth_array::SHADOW_ARRAY_LAYERS;
 pub use self::mask_targets::SHADOW_MASK_FORMAT;
 pub(crate) use self::mask_targets::SHADOW_MASK_SET_DESC;

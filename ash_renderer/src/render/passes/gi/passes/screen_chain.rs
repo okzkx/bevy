@@ -253,22 +253,37 @@ pub fn pack_upsample_push(
     push
 }
 
+/// `build_screen_chain` 输入束。
+pub(crate) struct ScreenChainCtx<'a> {
+    pub(crate) settings: &'a crate::render::passes::gi::config::GiSettings,
+    pub(crate) pipelines: &'a crate::render::passes::gi::resources::GiPipelines,
+    pub(crate) scgi: &'a crate::render::passes::gi::resources::ScgiTargets,
+    pub(crate) slot: usize,
+    pub(crate) extent: vk::Extent2D,
+    pub(crate) frame_index: u32,
+    pub(crate) irradiance_source: u32,
+    pub(crate) history_valid: bool,
+    pub(crate) frame_set: DescSet,
+    pub(crate) gi_set: DescSet,
+    pub(crate) gbuffer_set: DescSet,
+}
+
 /// 按 `denoise_passes` 与静态路由规则组装屏幕消费五件套（`hist[curr]` 永不被空间去噪污染）。
-#[allow(clippy::too_many_arguments)]
 #[must_use]
-pub(crate) fn build_screen_chain(
-    settings: &crate::render::passes::gi::config::GiSettings,
-    pipelines: &crate::render::passes::gi::resources::GiPipelines,
-    scgi: &crate::render::passes::gi::resources::ScgiTargets,
-    slot: usize,
-    extent: vk::Extent2D,
-    frame_index: u32,
-    irradiance_source: u32,
-    history_valid: bool,
-    frame_set: DescSet,
-    gi_set: DescSet,
-    gbuffer_set: DescSet,
-) -> ScreenChainDraws {
+pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
+    let ScreenChainCtx {
+        settings,
+        pipelines,
+        scgi,
+        slot,
+        extent,
+        frame_index,
+        irradiance_source,
+        history_valid,
+        frame_set,
+        gi_set,
+        gbuffer_set,
+    } = ctx;
     let low = scgi.low_extent();
     if low.width == 0 || low.height == 0 {
         return ScreenChainDraws::empty();

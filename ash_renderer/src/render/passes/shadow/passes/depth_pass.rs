@@ -87,8 +87,18 @@ pub struct ShadowWriteDraw {
     pub mask_cascades: u32,
 }
 
+/// 阴影深度管线构建选项。
+#[derive(Clone, Copy)]
+struct ShadowPipelineSpec {
+    sets: &'static [&'static SetLayoutDesc],
+    with_uv: bool,
+    depth_clamp: bool,
+    bias_clamp: f32,
+    cull_mode: vk::CullModeFlags,
+    depth_format: vk::Format,
+}
+
 /// shadow 深度绘制管线组：不透明单面剔除 + 不透明无剔除兜底 + MASK 裁切。
-#[derive(bevy::prelude::Resource)]
 pub struct ShadowPipeline {
     depth_cull_back: PipelineHandle,
     depth_cull_none: PipelineHandle,
@@ -108,12 +118,14 @@ impl ShadowPipeline {
                 &ctx.device,
                 layout,
                 stages,
-                SHADOW_WRITE_PIPELINE.sets,
-                false,
-                depth_clamp,
-                bias_clamp,
-                vk::CullModeFlags::BACK,
-                depth_format,
+                ShadowPipelineSpec {
+                    sets: SHADOW_WRITE_PIPELINE.sets,
+                    with_uv: false,
+                    depth_clamp,
+                    bias_clamp,
+                    cull_mode: vk::CullModeFlags::BACK,
+                    depth_format,
+                },
             )
         })?;
         let depth_cull_none = SHADOW_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| {
@@ -121,12 +133,14 @@ impl ShadowPipeline {
                 &ctx.device,
                 layout,
                 stages,
-                SHADOW_WRITE_PIPELINE.sets,
-                false,
-                depth_clamp,
-                bias_clamp,
-                vk::CullModeFlags::NONE,
-                depth_format,
+                ShadowPipelineSpec {
+                    sets: SHADOW_WRITE_PIPELINE.sets,
+                    with_uv: false,
+                    depth_clamp,
+                    bias_clamp,
+                    cull_mode: vk::CullModeFlags::NONE,
+                    depth_format,
+                },
             )
         })?;
         let mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, |layout, stages| {
@@ -134,12 +148,14 @@ impl ShadowPipeline {
                 &ctx.device,
                 layout,
                 stages,
-                SHADOW_WRITE_MASK_PIPELINE.sets,
-                true,
-                depth_clamp,
-                bias_clamp,
-                vk::CullModeFlags::NONE,
-                depth_format,
+                ShadowPipelineSpec {
+                    sets: SHADOW_WRITE_MASK_PIPELINE.sets,
+                    with_uv: true,
+                    depth_clamp,
+                    bias_clamp,
+                    cull_mode: vk::CullModeFlags::NONE,
+                    depth_format,
+                },
             )
         })?;
         info!(
@@ -153,17 +169,11 @@ impl ShadowPipeline {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn create_pipeline(
         device: &Device,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
-        sets: &'static [&'static SetLayoutDesc],
-        with_uv: bool,
-        depth_clamp: bool,
-        bias_clamp: f32,
-        cull_mode: vk::CullModeFlags,
-        depth_format: vk::Format,
+        spec: ShadowPipelineSpec,
     ) -> Result<PipelineHandle> {
         let vertex_binding = [vk::VertexInputBindingDescription::default()
             .binding(0)
@@ -179,7 +189,7 @@ impl ShadowPipeline {
             .binding(0)
             .format(vk::Format::R32G32_SFLOAT)
             .offset(24);
-        let vertex_attributes: Vec<_> = if with_uv {
+        let vertex_attributes: Vec<_> = if spec.with_uv {
             vec![position, uv]
         } else {
             vec![position]
@@ -193,14 +203,14 @@ impl ShadowPipeline {
             .viewport_count(1)
             .scissor_count(1);
         let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-            .depth_clamp_enable(depth_clamp)
+            .depth_clamp_enable(spec.depth_clamp)
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(cull_mode)
+            .cull_mode(spec.cull_mode)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .depth_bias_enable(true)
             .depth_bias_constant_factor(SHADOW_DEPTH_BIAS_CONSTANT)
             .depth_bias_slope_factor(SHADOW_DEPTH_BIAS_SLOPE)
-            .depth_bias_clamp(bias_clamp)
+            .depth_bias_clamp(spec.bias_clamp)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(vk::SampleCountFlags::TYPE_1);
@@ -214,7 +224,7 @@ impl ShadowPipeline {
         let dynamic_info =
             vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
         let mut rendering_info =
-            vk::PipelineRenderingCreateInfo::default().depth_attachment_format(depth_format);
+            vk::PipelineRenderingCreateInfo::default().depth_attachment_format(spec.depth_format);
         let info = vk::GraphicsPipelineCreateInfo::default()
             .stages(stages)
             .vertex_input_state(&vertex_input)
@@ -227,7 +237,7 @@ impl ShadowPipeline {
             .layout(layout)
             .push_next(&mut rendering_info);
         let pipeline = create_graphics_pipeline(device, &info)?;
-        Ok(PipelineHandle::new(device, layout, pipeline, sets))
+        Ok(PipelineHandle::new(device, layout, pipeline, spec.sets))
     }
 
     #[must_use]
@@ -273,7 +283,6 @@ impl ShadowWriteDraw {
     ///
     /// # Safety
     /// 调用方须保证 `cb` 处于录制态且本帧槽资源与描述符集句柄均有效。
-    #[allow(unsafe_op_in_unsafe_fn)]
     unsafe fn record_cascade(
         &self,
         device: &Device,
@@ -287,56 +296,21 @@ impl ShadowWriteDraw {
             height: self.map_size,
         };
         let shadow_depth_attachment = reverse_z_depth_attachment(map_view);
-        device.cmd_begin_rendering(
-            cb,
-            &vk::RenderingInfo::default()
-                .render_area(full_rect(map_extent))
-                .layer_count(1)
-                .depth_attachment(&shadow_depth_attachment),
-        );
         let mut cascade_push = [0u8; 4];
         put_u32(&mut cascade_push, 0, c as u32);
-        bind_graphics(device, cb, &self.pipeline, &[self.instance_set, shadow_set]);
-        bind_vertex_index(
-            device,
-            cb,
-            self.vertex_buffer.raw(),
-            self.index_buffer.raw(),
-        );
-        set_viewport_scissor(device, cb, map_extent);
-        device.cmd_push_constants(
-            cb,
-            self.pipeline.layout,
-            vk::ShaderStageFlags::VERTEX,
-            0,
-            &cascade_push,
-        );
-        if self.compact {
-            device.cmd_draw_indexed_indirect_count(
+        // MASK 命令环按 MASK_COMMAND_CAPACITY 紧凑分配，上限须显式夹紧防极密场景越界。
+        let mask_draw_cap = self
+            .command_count
+            .min(super::super::resources::MASK_COMMAND_CAPACITY);
+        unsafe {
+            device.cmd_begin_rendering(
                 cb,
-                self.commands[c].raw(),
-                0,
-                self.counts.raw(),
-                u64::from(c as u32) * 4,
-                self.command_count,
-                INDIRECT_COMMAND_SIZE as u32,
+                &vk::RenderingInfo::default()
+                    .render_area(full_rect(map_extent))
+                    .layer_count(1)
+                    .depth_attachment(&shadow_depth_attachment),
             );
-        } else {
-            device.cmd_draw_indexed_indirect(
-                cb,
-                self.commands[c].raw(),
-                0,
-                self.command_count,
-                INDIRECT_COMMAND_SIZE as u32,
-            );
-        }
-        if c < MAX_MASK_CASCADES && (!self.compact || (c as u32) < self.mask_cascades) {
-            bind_graphics(
-                device,
-                cb,
-                &self.mask_pipeline,
-                &[self.instance_set, shadow_set, self.bindless_set],
-            );
+            bind_graphics(device, cb, &self.pipeline, &[self.instance_set, shadow_set]);
             bind_vertex_index(
                 device,
                 cb,
@@ -346,7 +320,7 @@ impl ShadowWriteDraw {
             set_viewport_scissor(device, cb, map_extent);
             device.cmd_push_constants(
                 cb,
-                self.mask_pipeline.layout,
+                self.pipeline.layout,
                 vk::ShaderStageFlags::VERTEX,
                 0,
                 &cascade_push,
@@ -354,23 +328,64 @@ impl ShadowWriteDraw {
             if self.compact {
                 device.cmd_draw_indexed_indirect_count(
                     cb,
-                    self.mask_commands[c].raw(),
+                    self.commands[c].raw(),
                     0,
                     self.counts.raw(),
-                    u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c as u32) * 4,
+                    u64::from(c as u32) * 4,
                     self.command_count,
                     INDIRECT_COMMAND_SIZE as u32,
                 );
             } else {
                 device.cmd_draw_indexed_indirect(
                     cb,
-                    self.mask_commands[c].raw(),
+                    self.commands[c].raw(),
                     0,
                     self.command_count,
                     INDIRECT_COMMAND_SIZE as u32,
                 );
             }
+            if c < MAX_MASK_CASCADES && (!self.compact || (c as u32) < self.mask_cascades) {
+                bind_graphics(
+                    device,
+                    cb,
+                    &self.mask_pipeline,
+                    &[self.instance_set, shadow_set, self.bindless_set],
+                );
+                bind_vertex_index(
+                    device,
+                    cb,
+                    self.vertex_buffer.raw(),
+                    self.index_buffer.raw(),
+                );
+                set_viewport_scissor(device, cb, map_extent);
+                device.cmd_push_constants(
+                    cb,
+                    self.mask_pipeline.layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    0,
+                    &cascade_push,
+                );
+                if self.compact {
+                    device.cmd_draw_indexed_indirect_count(
+                        cb,
+                        self.mask_commands[c].raw(),
+                        0,
+                        self.counts.raw(),
+                        u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c as u32) * 4,
+                        mask_draw_cap,
+                        INDIRECT_COMMAND_SIZE as u32,
+                    );
+                } else {
+                    device.cmd_draw_indexed_indirect(
+                        cb,
+                        self.mask_commands[c].raw(),
+                        0,
+                        mask_draw_cap,
+                        INDIRECT_COMMAND_SIZE as u32,
+                    );
+                }
+            }
+            device.cmd_end_rendering(cb);
         }
-        device.cmd_end_rendering(cb);
     }
 }

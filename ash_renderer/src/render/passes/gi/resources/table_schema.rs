@@ -177,7 +177,6 @@ impl GiEmissiveBuildStat {
 }
 
 /// GI 描述符集布局持有者（进程级，表重建不换布局）。
-#[derive(bevy::prelude::Resource)]
 pub struct GiSetLayout {
     device: Device,
     layout: vk::DescriptorSetLayout,

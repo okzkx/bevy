@@ -141,9 +141,9 @@ fn status_bar(pixel_xy: vec2f) -> vec3f {
     return select(vec3f(0.18, 0.20, 0.24), vec3f(0.95, 0.20, 0.15), fill);
 }
 
-// 9.6 估计视图的输入：按 patch 号取统计与"上一帧/本帧"的辐照度（按 UBO 奇偶取本帧写的那份）。
-// `patch_index == INVALID_PATCH` 就是"这一格没有 patch"（视图 9～13 画暗底）。
-fn estimate_view_input(patch_index: u32) -> EstimateViewInput {
+// 估计视图输入：按 patch 号与 cell 号读取统计与本帧奇偶辐照度，
+// `patch_index == INVALID_PATCH` 表示该格无 patch（视图 9～13 画暗底）。
+fn estimate_view_input(patch_index: u32, cell: u32) -> EstimateViewInput {
     var input: EstimateViewInput;
     input.has_patch = patch_index != INVALID_PATCH;
     input.rank = 0u;
@@ -161,9 +161,10 @@ fn estimate_view_input(patch_index: u32) -> EstimateViewInput {
     input.rank = stats.state & 0xFFu;
     input.update_count = stats.update_count;
     input.variance = (stats.variance.x + stats.variance.y + stats.variance.z) / 3.0;
-    // 帧稀释：与 estimation 的跳过判据逐字对齐（否则视图会骗人）
-    if (input.stride > 1u) {
-        input.skipped = low_bias_hash_32(patch_index) % input.stride != gi.frame.x % input.stride;
+    // 优先级主动相位轮转跳过判据，与 estimation.wgsl 逐字对齐（前 8 次更新或光照瞬态响应期必估）。
+    let is_priority = stats.update_count < 8u || gi.scene_gate.w != 0u;
+    if (!is_priority && input.stride > 1u) {
+        input.skipped = low_bias_hash_32(cell) % input.stride != gi.frame.x % input.stride;
     }
     // 本帧写的那一份 = 奇偶选中的 buffer；视图跟估计同源，不读"上一帧那份"
     var irr: PatchIrradiance;
@@ -207,9 +208,9 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
         return vec4f(display_encode(hash_color(hit.cell / BUCKETS_PER_CELL) * 0.25), 1.0);
     }
 
-    // 视图 16：cell 分类色（9.10 核销 9.7 顺延项）。四色直读，不做聚合统计：
+    // 视图 16：cell 分类色（四色直读，不做聚合统计）：
     // 命中 rank0（屏幕播种的活 patch）/ 命中 rank1（bounce 出来的 patch）/
-    // Volume 内无 patch（不该出现的空洞）/ Volume 外与背景按原配色。
+    // Volume 内无 patch（空洞）/ Volume 外与背景按原配色。
     if (push.view == 16u) {
         let hit16 = resolve_surface(pixel, in.uv);
         if (!hit16.valid) {
@@ -218,7 +219,7 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
         }
         let patch16 = cell_patch[hit16.cell];
         if (patch16 == INVALID_PATCH) {
-            // Volume 内、但这一格没有 patch：9.10.4 里"某块没被注入"就落在这个颜色上
+            // Volume 内、但这一格没有 patch（空洞着色）
             return vec4f(display_encode(vec3f(0.55, 0.12, 0.10)), 1.0);
         }
         let rank16 = patch_statistics[patch16].state & 0xFFu;
@@ -249,7 +250,7 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
     let bucket = cell_bucket(hit.cell);
     let color = view_color(
         push.view, hit.cell, patch_index, hit.cascade, bucket, age, gi.frame.y, deviation,
-        estimate_view_input(patch_index),
+        estimate_view_input(patch_index, hit.cell),
     );
     return vec4f(display_encode(color), 1.0);
 }
@@ -313,7 +314,7 @@ fn vs_marker(
     // 观察对象，子视图颜色只做淡背景。
     let tint = view_color(
         push.view, cell, instance_index, cascade, bucket, age, gi.frame.y, 0.0,
-        estimate_view_input(instance_index),
+        estimate_view_input(instance_index, cell),
     );
     out.color = mix(tint, vec3f(1.0, 0.94, 0.82), 0.8);
     return out;

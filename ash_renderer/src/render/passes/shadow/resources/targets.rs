@@ -61,7 +61,6 @@ pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 );
 
 /// shadow 资源族（5 层深度数组 + 缓冲族 + 屏幕遮罩目标族 + 描述符集）。
-#[derive(bevy::prelude::Resource)]
 pub struct ShadowTargets {
     device: Device,
     set_layout: vk::DescriptorSetLayout,

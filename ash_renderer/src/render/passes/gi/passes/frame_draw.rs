@@ -23,7 +23,6 @@ use super::world_prep::GiAllocDraw;
 
 /// ④.5 段 GI 帧录制束（GI 关或冻结时为 None）。
 pub struct GiFrameDraw {
-    pub world_side: bool,
     pub scrolling: Option<ComputeHandles>,
     pub scrolling_groups: u32,
     pub eviction: ComputeHandles,
@@ -49,16 +48,13 @@ pub struct GiFrameDraw {
     pub(crate) dispatch_args_buf: vk::Buffer,
     pub(crate) stats_readback_buf: vk::Buffer,
     pub(crate) reset_emissive_meta: bool,
-    pub(crate) keep_stats_counters: bool,
 }
 
 impl GiFrameDraw {
     /// 录制完整 ④.5 段：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, mark: &FrameMark<'_>) {
         self.record_clear_counters(device, cb);
-        if self.world_side {
-            self.record_meta_passes(device, cb);
-        }
+        self.record_meta_passes(device, cb);
         if let Some(alloc) = &self.alloc {
             alloc.record(device, cb, self.gi_set);
         }
@@ -69,7 +65,6 @@ impl GiFrameDraw {
 
     /// 跨帧 WAR 屏障 + GPU 侧 `vkCmdFillBuffer` 清零本帧计数器与活跃/自发光 indirect 头。
     fn record_clear_counters(&self, device: &Device, cb: vk::CommandBuffer) {
-        let stats_off = 16u64 * 4;
         unsafe {
             // 跨帧共享单份 dispatch_args / active_patches，清零前先闭合上一帧 compute/indirect 读写。
             MemoryBarrierDesc {
@@ -83,12 +78,7 @@ impl GiFrameDraw {
             }
             .record(device, cb);
 
-            let clear_len = if self.keep_stats_counters {
-                stats_off
-            } else {
-                GI_COUNTERS_SIZE
-            };
-            device.cmd_fill_buffer(cb, self.counters_buf, 0, clear_len, 0);
+            device.cmd_fill_buffer(cb, self.counters_buf, 0, GI_COUNTERS_SIZE, 0);
 
             // 每帧重置活跃表 indirect x 与 active_count（保留 y=1, z=1 与持久化 eviction x）。
             device.cmd_fill_buffer(cb, self.dispatch_args_buf, 0, 4, 0);

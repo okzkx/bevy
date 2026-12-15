@@ -247,7 +247,6 @@ pub(crate) static VOXEL_WIRE_PIPELINE: PipelineDesc = PipelineDesc {
 };
 
 /// 体素线框图形管线（LINE_LIST + alpha 混合 + 人工深度测试）。
-#[derive(bevy::prelude::Resource)]
 pub struct VoxelWirePipeline {
     handle: PipelineHandle,
 }
@@ -325,7 +324,6 @@ impl VoxelWirePipeline {
 }
 
 /// 表面缓存十七条管线（光线求交五条按硬件门控建）。
-#[derive(bevy::prelude::Resource)]
 pub struct GiPipelines {
     scrolling: ComputePipeline,
     eviction: ComputePipeline,

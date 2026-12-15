@@ -8,14 +8,6 @@ const FILTER_SHADERS: [&str; 2] = [
 ];
 
 #[test]
-fn transition_pool_cleanup_preserves_pending_submission() {
-    assert!(transition_pool_can_drop(false, false));
-    assert!(transition_pool_can_drop(false, true));
-    assert!(!transition_pool_can_drop(true, false));
-    assert!(transition_pool_can_drop(true, true));
-}
-
-#[test]
 fn low_extent_and_resize_extents_match() {
     assert_eq!(
         low_extent(vk::Extent2D { width: 1920, height: 1080 }),
