@@ -100,7 +100,7 @@ pub use passes::visibility::{
 };
 
 // ---- passes::gbuffer / shadow / lighting / transparent ----
-pub use passes::gbuffer::{GBufferGpu, GBufferStage};
+pub use passes::gbuffer::{GBufferFrameDraw, GBufferGpu, GBufferStage};
 pub use passes::shadow::{
     apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, cascade_matrices,
     pack_shadow_uniforms, read_shadow_stats, ScreenShadowDraw, ScreenShadowRtBindings,

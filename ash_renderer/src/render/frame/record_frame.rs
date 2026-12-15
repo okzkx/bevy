@@ -21,14 +21,12 @@ use crate::common::error_syntax::ResultTierExt;
 use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::core::record::graphics::{
-    bind_graphics, bind_vertex_index, color_attachment, full_rect, load_color_attachment,
-    load_depth_attachment, reverse_z_depth_attachment, set_viewport_scissor,
+    bind_graphics, bind_vertex_index, full_rect, load_color_attachment, load_depth_attachment,
+    set_viewport_scissor,
 };
+use crate::render::passes::gbuffer::GBufferFrameDraw;
 use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 use crate::render::{PresentTarget, INDIRECT_COMMAND_SIZE};
-
-/// indirect draw 的命令步长（`VkDrawIndexedIndirectCommand` 20B，与命令环同一常量）。
-const INDIRECT_COMMAND_STRIDE: u32 = INDIRECT_COMMAND_SIZE as u32;
 
 impl FramePool {
     /// 录制并提交一帧：进场屏障（颜色+深度+G-buffer）→ compute 段（剔除/遮挡/LOD/indirect 与
@@ -117,21 +115,8 @@ impl FramePool {
         )
         .record(device, cb);
 
-        // 进场屏障三：G-buffer 四附件 + HDR 目标 UNDEFINED→附件。每帧 loadOp CLEAR 覆写全部
-        // 像素，本槽上一轮使用已被 fence 等完（同进场屏障二），旧内容不要。
-        for gbuffer_image in [
-            res.gbuffer.albedo_image(slot),
-            res.gbuffer.normal_image(slot),
-            res.gbuffer.matparam_image(slot),
-            res.gbuffer.emissive_image(slot),
-            res.gbuffer.hdr_image(slot),
-        ] {
-            ImageBarrier::discard_to_color(
-                gbuffer_image,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-            )
-            .record(device, cb);
-        }
+        // 进场屏障三：G-buffer 四附件 + HDR 目标 UNDEFINED→附件（统一收拢在 GBufferFrameDraw）。
+        GBufferFrameDraw::record_entry_barriers(device, cb, res.gbuffer, slot);
 
         // 贴图不需要进场屏障：图像 CONCURRENT 双族共享，不做所有权转移；上传后的
         // TRANSFER_DST→SHADER_READ_ONLY 在 uploader 的 transfer 提交内完成，跨队列可见性
@@ -233,72 +218,27 @@ impl FramePool {
 
         mark.mark(TimestampPoint::Shadow);
 
-        // ---- ④ G-buffer：不透明物体写四色附件 + 深度 ----
-        // 全部 loadOp CLEAR（背景像素内容无意义，合成按 depth==0 判背景）；深度清 0（reverse-Z
-        // 远平面），STORE 供合成与 Hi-Z 采样。
-        // 附件数必须与管线声明一致（VUID-06179：colorAttachmentCount 相等）
-        let gbuffer_attachments = [
-            color_attachment(res.gbuffer.albedo_view(slot), Some([0.0, 0.0, 0.0, 0.0])),
-            color_attachment(res.gbuffer.normal_view(slot), Some([0.0, 0.0, 0.0, 0.0])),
-            color_attachment(res.gbuffer.matparam_view(slot), Some([0.0, 0.0, 0.0, 1.0])),
-            color_attachment(res.gbuffer.emissive_view(slot), Some([0.0, 0.0, 0.0, 0.0])),
-        ];
-        let depth_attachment = reverse_z_depth_attachment(frame.depth.view);
-        device.cmd_begin_rendering(
-            cb,
-            &vk::RenderingInfo::default()
-                .render_area(full_rect(extent))
-                .layer_count(1)
-                .color_attachments(&gbuffer_attachments)
-                .depth_attachment(&depth_attachment),
-        );
-
-        // 场景绘制：一次 cmd_draw_indexed_indirect 消费命令环，draw 调用数不随对象数增长。
-        // 实例槽号经 firstInstance 进 VS（按 instance_index 读 set2）；不可见行 instanceCount=0。
-        if res.indirect_count > 0 {
-            let (vertex_buffer, index_buffer) = res.pool_buffers()?;
-            bind_graphics(
-                device,
-                cb,
-                &res.pipeline,
-                &[res.bindless_set, res.frame_set, res.instance_set],
-            );
-            // 坑：viewport 正高度，原因见 set_viewport
-            set_viewport_scissor(device, cb, extent);
-            // 整池绑一次，每条命令自带 vertexOffset/firstIndex
-            bind_vertex_index(device, cb, vertex_buffer.raw(), index_buffer.raw());
-            device.cmd_draw_indexed_indirect(
-                cb,
-                res.indirect_buffer.raw(),
-                0,
-                res.indirect_count,
-                INDIRECT_COMMAND_STRIDE,
-            );
-        }
-
-        device.cmd_end_rendering(cb);
-
-        mark.mark(TimestampPoint::GBuffer);
-
-        // ---- ⑤ 合成 + 透明前向：G-buffer 转只读 → 合成光照写 HDR → 透明层混合 → HDR 转只读 ----
-        // G-buffer 四色附件 → SHADER_READ_ONLY，深度 → DEPTH_READ_ONLY，供合成采样；dst 含
-        // COMPUTE 是因为 Hi-Z 归约也读深度。透明层会在合成后把深度再转回附件。
-        let color_to_read = |image| ImageBarrier {
-            dst_stage: vk::PipelineStageFlags::FRAGMENT_SHADER
-                | vk::PipelineStageFlags::COMPUTE_SHADER,
-            ..ImageBarrier::color_to_sampled(image)
+        // ---- ④ G-buffer：不透明物体写四色附件 + 深度，随后转只读供 GI/SSAO/合成/Hi-Z 采样 ----
+        let gbuffer_pool = if res.indirect_count > 0 {
+            Some(res.pool_buffers()?)
+        } else {
+            None
         };
-        for barrier in [
-            color_to_read(res.gbuffer.albedo_image(slot)),
-            color_to_read(res.gbuffer.normal_image(slot)),
-            // matparam：合成 pass 光照累积的 PBR 入参采样面
-            color_to_read(res.gbuffer.matparam_image(slot)),
-            // emissive：合成 pass 光照累积的自发光项
-            color_to_read(res.gbuffer.emissive_image(slot)),
-            ImageBarrier::depth_attachment_to_read_only(frame.depth.image),
-        ] {
-            barrier.record(device, cb);
+        GBufferFrameDraw {
+            pipeline: res.pipeline,
+            bindless_set: res.bindless_set,
+            frame_set: res.frame_set,
+            instance_set: res.instance_set,
+            pool_buffers: gbuffer_pool,
+            indirect_count: res.indirect_count,
+            indirect_buffer: res.indirect_buffer,
+            targets: res.gbuffer,
+            depth_image: frame.depth.image,
+            depth_view: frame.depth.view,
+            extent,
+            slot,
         }
+        .record(device, cb, &mark)?;
 
         // ---- ④.5 表面缓存：④ G-buffer 转只读之后、⑤ 合成之前 ----
         // 回收三件（滚动/淘汰/整理）→ 屏幕播种；GI 关 = None 整段跳过（零命令、零屏障，

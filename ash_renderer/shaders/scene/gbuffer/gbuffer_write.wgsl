@@ -9,7 +9,7 @@
 //
 // 接口：
 // - set0 b0/b1：纹理数组 + sampler 数组（runtime array，build.rs 补丁器补 capability）。
-// - set1 b0：每帧 UBO（FrameUniforms 272B；本 pass 只用 view_proj）。
+// - set1 b0：每帧 UBO（FrameUniforms；本 pass 只用 view_proj）。
 // - set2 b0/b1/b2：对象表/模型环/材质环（记录尺寸见 common/instance.wgsl）。
 //
 // alpha：不透明 pass 不带 alpha——albedo.a 恒写 1.0（背景判定看合成端的
@@ -80,7 +80,7 @@ fn fs_main(in: VsOut) -> GBufferOut {
     // 法线贴图的 uv 梯度也在这里取（同上：下面两个 discard 之后导数不再可信）。
     // 采样用 textureSampleGrad 显式给梯度：既能在 if 分支里合法执行，又吃到 mip /
     // 各向异性滤波。固定 level 0 会让掠射的路面、立面把高频切线法线欠采样成逐像素
-    // 抖动，直射 NdotL 与 GGX 高光就烧成满屏白盐椒点（10.8 段 emerald 街面即此症状）。
+    // 抖动，导致直射 NdotL 与 GGX 高光出现白盐椒点。
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
     // —— 透明行（BLEND 族）不进 G-buffer：颜色与深度都不写，交给透明前向层混合。
