@@ -580,9 +580,11 @@ pub(crate) fn draw_frame(
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
     let has_ssao = feature.ssao.is_some();
+    let has_exposure = feature.post.exposure.is_some();
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();
     drop(feature);
+    post.gpu.on_submitted(slot, has_exposure);
     ibl.gpu.on_submitted(ibl_plan);
     cluster.gpu.on_submitted(slot, has_cluster_build);
     transparent.gpu.on_submitted(slot, has_transparent);

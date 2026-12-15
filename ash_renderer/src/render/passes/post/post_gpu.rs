@@ -152,6 +152,13 @@ impl PostGpu {
         &self.grading
     }
 
+    /// 仅在 `queue_submit` 成功后发布本槽曝光提交账本。
+    pub fn on_submitted(&mut self, slot: usize, ran_exposure: bool) {
+        if ran_exposure {
+            self.exposure.mark_submitted(slot);
+        }
+    }
+
     pub(crate) fn parts_mut(&mut self) -> PostGpuParts<'_> {
         PostGpuParts {
             bloom: &mut self.bloom,
@@ -167,9 +174,21 @@ impl PostGpu {
     }
 }
 
-/// 读回当前帧槽的自动曝光适应状态（`[adapted_log2, scale, avg_log2, initialized]`）。
+/// 读回最近已完成曝光提交帧槽的自动曝光适应状态（`[adapted_log2, scale, avg_log2, initialized]`）。
+///
+/// 先按 `FramePool::wait_slot_fence(slot)` 等该槽 GPU 写完再读，消除主机与在飞提交的竞争。
 pub fn read_exposure_state(world: &mut bevy::prelude::World) -> Result<[f32; 4], PortError> {
-    let slot = port_res::<FramePool>(world)?.current_index();
+    let slot = {
+        let submitted = port_res::<PostGpu>(world)?
+            .exposure()
+            .last_submitted_slot();
+        let frames = port_res::<FramePool>(world)?;
+        let slot = submitted.unwrap_or_else(|| frames.current_index());
+        frames
+            .wait_slot_fence(slot)
+            .map_err(port_internal("等待曝光帧槽 fence 失败"))?;
+        slot
+    };
     port_res_mut::<PostGpu>(world)?
         .exposure_mut()
         .read_state(slot)

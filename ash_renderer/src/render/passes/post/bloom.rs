@@ -602,8 +602,9 @@ impl BloomFrameDraw {
                     device,
                     cb,
                     target,
-                    // bloom 目标不分帧槽：等上一帧的片元采样读完再覆写（WAR）
-                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    // bloom 目标不分帧槽：等上一帧的片元（tonemap）与 compute（color_scope）采样读完再覆写（WAR）
+                    vk::PipelineStageFlags::FRAGMENT_SHADER
+                        | vk::PipelineStageFlags::COMPUTE_SHADER,
                     &FullscreenPass {
                         view: target_view,
                         extent: target_extent,

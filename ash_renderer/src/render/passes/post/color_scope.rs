@@ -391,10 +391,7 @@ impl ColorScopeSnapshot {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        let header: [u32; COLOR_SCOPE_HEADER_U32 as usize] = bins
-            [..COLOR_SCOPE_HEADER_U32 as usize]
-            .try_into()
-            .expect("bins 头长度由常量保证");
+        let header: [u32; COLOR_SCOPE_HEADER_U32 as usize] = std::array::from_fn(|i| bins[i]);
         Ok(Self {
             header,
             frame_index: u64::from(header[COLOR_SCOPE_HEADER_FRAME]),
@@ -670,34 +667,24 @@ impl ColorScopeDraw {
         push[4..8].copy_from_slice(&self.ev.to_le_bytes());
         unsafe {
             device.cmd_fill_buffer(cb, self.bins.raw(), 0, COLOR_SCOPE_BINS_BYTES, 0);
+            // atomicAdd 为读改写（RMW），目标访问掩码必须同时含 SHADER_READ | SHADER_WRITE
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::TRANSFER,
                 src_access: vk::AccessFlags::TRANSFER_WRITE,
                 dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-                dst_access: vk::AccessFlags::SHADER_WRITE,
+                dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
             }
             .record(device, cb);
         }
+        // bins 只被主机回读（vkCmdCopyBuffer）消费，片元阶段不读 bins；单条 TransferRead 屏障覆盖 RAW
         self.handles.record_grid(
             device,
             cb,
             &[self.set],
             &push,
             self.groups,
-            Handoff::ComputeFragmentRead,
+            Handoff::TransferRead,
         );
-        // bins 之后还会被 8 Hz 的一趟 `vkCmdCopyBuffer`（独立 command buffer、后续
-        // submit）读：dispatch 的 barrier 只覆盖片元读，这里补一条 compute 写 →
-        // transfer 读，否则同步校验报 READ_AFTER_WRITE。
-        unsafe {
-            MemoryBarrierDesc {
-                src_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-                src_access: vk::AccessFlags::SHADER_WRITE,
-                dst_stage: vk::PipelineStageFlags::TRANSFER,
-                dst_access: vk::AccessFlags::TRANSFER_READ,
-            }
-            .record(device, cb);
-        }
     }
 }
 

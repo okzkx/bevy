@@ -223,6 +223,8 @@ pub struct ExposureTargets {
     neutral_set: vk::DescriptorSet,
     /// 每槽描述符集里当前写入的 HDR 视图（帧槽各自一张 HDR，resize 后都要重写）。
     bound_hdr: Vec<vk::ImageView>,
+    /// 最近一次已成功提交曝光 dispatch 的帧槽（`read_exposure_state` 据此按已完成槽同步回读）。
+    last_submitted_slot: Option<usize>,
 }
 
 impl Drop for ExposureTargets {
@@ -271,7 +273,7 @@ impl ExposureTargets {
             &ctx.device,
             ctx.memory_contract(),
             MEASURE_BYTES,
-            BufferRole::Storage,
+            BufferRole::DeviceStorage,
             &sharing,
         )?;
         let mut states = FrameRings::with_families(
@@ -298,6 +300,7 @@ impl ExposureTargets {
             neutral,
             neutral_set: vk::DescriptorSet::null(),
             bound_hdr: vec![vk::ImageView::null(); slots],
+            last_submitted_slot: None,
         };
         this.params_layout = EXPOSURE_SET_DESC.create(&ctx.device)?;
         this.state_layout = EXPOSURE_STATE_SET_DESC.create(&ctx.device)?;
@@ -326,7 +329,9 @@ impl ExposureTargets {
             };
         this.sets = alloc(this.params_layout, slots)?;
         let mut state_sets = alloc(this.state_layout, slots + 1)?;
-        this.neutral_set = state_sets.pop().expect("中性状态集缺失");
+        this.neutral_set = state_sets.pop().ok_or_else(|| {
+            crate::common::error::VulkanError::Init("曝光中性状态描述符集分配为空".into())
+        })?;
         this.state_sets = state_sets;
         // 测光集含 b1 = HDR，要等目标视图存在才能写满（描述符集要求声明里的 binding
         // 全覆盖，见 DescriptorWriter::coverage_problems），所以留给 `bind_hdr` 首帧写。
@@ -390,7 +395,20 @@ impl ExposureTargets {
         self.states.raw(slot)
     }
 
+    /// 标记本槽已成功提交曝光 dispatch（由 `PostGpu::on_submitted` 发布）。
+    pub fn mark_submitted(&mut self, slot: usize) {
+        self.last_submitted_slot = Some(slot);
+    }
+
+    /// 最近一次已成功提交曝光 dispatch 的帧槽。
+    #[must_use]
+    pub fn last_submitted_slot(&self) -> Option<usize> {
+        self.last_submitted_slot
+    }
+
     /// 读某帧槽的适应状态（`(adapted_log2, scale, avg_log2, 1)`），供 BRP 自检。
+    ///
+    /// 调用方须先通过 `FramePool::wait_slot_fence(slot)` 确认该槽 GPU 写已完成。
     pub fn read_state(&mut self, slot: usize) -> Result<[f32; 4]> {
         let mut raw = [0u8; STATE_BYTES as usize];
         self.states.slot_mut(slot).read(0, &mut raw)?;
@@ -530,15 +548,13 @@ mod tests {
     }
 
     /// 曝光倍数的口径：帧均值 = key 时倍数 1（手写一遍 shader 的公式，防止两边跑偏）。
-    #[allow(clippy::disallowed_methods)] // 测试夹具重演 shader 公式，非渲染热路径
     fn scale_for(avg_log2: f32, key: f32, min: f32, max: f32) -> f32 {
-        (key / avg_log2.exp2()).clamp(min, max)
+        (key / bevy::math::ops::exp2(avg_log2)).clamp(min, max)
     }
 
     #[test]
-    #[allow(clippy::disallowed_methods)] // 测试夹具重演 shader 公式，非渲染热路径
     fn scale_is_one_at_key_and_clamped() {
-        assert!((scale_for(0.18f32.log2(), 0.18, 0.5, 6.0) - 1.0).abs() < 1e-5);
+        assert!((scale_for(bevy::math::ops::log2(0.18f32), 0.18, 0.5, 6.0) - 1.0).abs() < 1e-5);
         // 更暗的帧 → 倍数更大；更亮的帧 → 倍数更小
         assert!(scale_for(-6.0, 0.18, 0.5, 6.0) > scale_for(-2.0, 0.18, 0.5, 6.0));
         assert!((scale_for(-30.0, 0.18, 0.5, 6.0) - 6.0).abs() < 1e-6);
@@ -547,7 +563,6 @@ mod tests {
 
     /// 适应步进镜像（与 `shaders/post/exposure.wgsl` 的 `cs_adapt` 同式）：
     /// 场景变亮用 `rate_darken`（快），场景变暗用 `rate_brighten`（慢）。
-    #[allow(clippy::disallowed_methods)] // 测试夹具重演 shader 公式，非渲染热路径
     fn adapt_step(
         previous: f32,
         avg_log: f32,
@@ -561,7 +576,7 @@ mod tests {
         } else {
             rate_brighten
         };
-        let blend = (1.0 - (-rate * dt.max(0.0)).exp()).clamp(0.0, 1.0);
+        let blend = (1.0 - bevy::math::ops::exp(-rate * dt.max(0.0))).clamp(0.0, 1.0);
         previous + (avg_log - previous) * blend
     }
 

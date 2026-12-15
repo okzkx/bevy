@@ -387,13 +387,13 @@ fn blackbody_linear_srgb(kelvin: f32) -> [f32; 3] {
     ]
 }
 
-/// 显示域校色的 CPU 参考实现（shader `apply_color_grading` 的逐行镜像）。
+/// 显示域校色的 CPU 参考实现（shader `apply_color_grading` 的逐行镜像，仅测试对照）。
 ///
 /// 域与 shader 一致：先把线性显示值编码到 sRGB（IEC 61966-2-1 分段），在显示域做
 /// 白平衡 → 对比（绕 pivot=0.5 中灰）→ 饱和 → Lift/Gamma/Gain，最后解码回线性。
 /// `active == 0` 时原样返回（与 shader 旁路一致）。
+#[cfg(test)]
 #[must_use]
-#[allow(dead_code)]
 pub fn grade_display(px: [f32; 3], p: &ColorGradingParamsData) -> [f32; 3] {
     if p.active <= 0.5 {
         return px;
@@ -448,6 +448,7 @@ pub fn grade_display(px: [f32; 3], p: &ColorGradingParamsData) -> [f32; 3] {
 }
 
 /// IEC 61966-2-1 sRGB 编码（线性 → 显示），与 shader `grading_srgb_encode` 同式。
+#[cfg(test)]
 fn srgb_encode(linear: f32) -> f32 {
     if linear <= 0.003_130_8 {
         linear * 12.92
@@ -457,6 +458,7 @@ fn srgb_encode(linear: f32) -> f32 {
 }
 
 /// IEC 61966-2-1 sRGB 解码（显示 → 线性），与 shader `grading_srgb_decode` 同式。
+#[cfg(test)]
 fn srgb_decode(encoded: f32) -> f32 {
     if encoded <= 0.040_45 {
         encoded / 12.92
@@ -465,9 +467,9 @@ fn srgb_decode(encoded: f32) -> f32 {
     }
 }
 
-/// 曝光倍数叠加 EV（tonemap 前的线性域）：`scale * 2^EV`。
+/// 曝光倍数叠加 EV（tonemap 前的线性域）：`scale * 2^EV`（仅测试对照）。
+#[cfg(test)]
 #[must_use]
-#[allow(dead_code)]
 pub fn apply_ev(exposure_scale: f32, ev: f32) -> f32 {
     exposure_scale * ops::exp(ev * std::f32::consts::LN_2)
 }

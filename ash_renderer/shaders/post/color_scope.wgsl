@@ -141,6 +141,11 @@ fn cs_main(
     @builtin(local_invocation_index) local_invocation_index: u32,
 ) {
     let dims = textureDimensions(hdr_tex);
+    // 显式清零工作组共享计数，不依赖驱动默认初始化；随后屏障确保全组线程看到 0 后再累加。
+    if (local_invocation_index == 0u) {
+        atomicStore(&wg_samples, 0u);
+    }
+    workgroupBarrier();
     // 头（magic / stride / 尺寸 / 帧号 / 曝光状态快照）：只让 (0,0) 线程写。
     // bins 在显存里（DEVICE_LOCAL），头也由这里写，宿主不再每帧往缓冲里拷 28.8 KB。
     if (all(gid == vec3u(0u, 0u, 0u))) {
