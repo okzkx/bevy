@@ -6,13 +6,13 @@
 
 **一句话说明**：本步在 GI（12.3）与阴影（12.4）完成全栈重构之后，将原 `12.5` 升格为独立的分模块全项目重构工程，按严格自底向上的依赖顺序把 `ash_renderer` 全部 351 个 `.rs` 与 84 个 `.wgsl`（涵盖 `common`/`render/core`/`render/registry`、`render/resident`/`ray_tracing`、主几何与可见性、光照与透明、天空与 IBL、SSAO 与 SSR、后处理与 UI GPU 底层、`scene` 机制与资产流送上传、帧编排录制与观测统计、egui 调试界面与 BRP 远程通道，以及 GI/阴影极少数静态卫生残余）拆分为 `13.0`～`13.11` 十二个可独立编译验证的施工段，统一架构范式、清零跨层泄漏与实抓同步/显存/逻辑缺陷，为后续大世界功能演进与新渲染特性铺就零历史债的工程底座；本步严格保留项目设计目标、顶层六层无环结构与全部现有渲染技术/画质/性能/93 项 BRP 契约不变，不新增 Rust crate 依赖、不修改 Bevy 上游 crate、不引入动态 `Box<dyn RenderFeature>` 或通用 RenderGraph，也不主张外置拓展功能新增（如 VSM、VT、TAA、F22 IME、角色漫游等）。
 
-**当前状态：⬜ 已立案（2026-12-15，原 12.5 升格拆解，纯文档未开工）**——全仓 351 `.rs` + 84 `.wgsl` 审计底座、总纲与 `13.0`～`13.11` 全部十二段施工计划及任务面板已入档；待步骤 12（尤其 `12.4 阴影全量优化`）收官并回主干，且用户拍板总纲 `D1`～`D8` 后，按 `13.0 → 13.1 → … → 13.11` 顺序逐段开工。
+**当前状态：🚧 施工中（2026-12-15 启动，总纲 `D1`～`D8` 按推荐方案拍板落定；`13.0` ✅ 收官）**
 
 ## 施工顺序
 
 | 段 | 文件夹 | 范围（模块与功能拆分一句话摘要） | 验收重点（判定线草案） | 状态 |
 |---|---|---|---|---|
-| 13.0 | [`13.0-基线冻结与契约加固`](13.0-基线冻结与契约加固/README.md) | 冻结 `12.4` 并回后的全仓基线（文件/类型/测试/93 BRP 契约/双场景 release 性能与截图），并将全仓 UBO 与 GPU 记录纳入 `build.rs::HOST_LAYOUT_GATE` 与 `registry/tests.rs` 静态互证 | 基线报告入档、全部 UBO/GPU 记录纳入编译期 span 互证、`ALL_PIPELINES` 唯一性与反例契约单测全绿、零行为变化 | ⬜ 已立案（2026-12-15） |
+| 13.0 | [`13.0-基线冻结与契约加固`](13.0-基线冻结与契约加固/README.md) | 冻结 `12.4` 并回后的全仓基线（文件/类型/测试/93 BRP 契约/双场景 release 性能与截图），并将全仓 UBO 与 GPU 记录纳入 `build.rs::HOST_LAYOUT_GATE` 与 `registry/tests.rs` 静态互证 | 基线报告入档、全部 UBO/GPU 记录纳入编译期 span 互证、`ALL_PIPELINES` 唯一性与反例契约单测全绿、零行为变化 | ✅ 收官（2026-12-15） |
 | 13.1 | [`13.1-公共底座与Vulkan核心设施重构`](13.1-公共底座与Vulkan核心设施重构/README.md) | 重构 `common/` 与 `render/core/`：修 `Context::new` pNext 规范违规与 `Uploader::new` 半建泄漏、`half_to_f32`/`octahedral` 下沉解环、修 `ImageBarrier::record_with_memory` 吞阶段掩码与 `Swapchain`/`OneShotReadback`/`DescriptorWriter` 缺陷、下沉小端读取/PPM/一次性图像初始化/36B 管线模板/栈绑定助手、拆超大文件并清零核心死代码 | `core` 零反向依赖 `passes`、零 `VUID-02830`/零半建泄漏、热路径描述符绑定零堆分配、核心死代码与 `#[allow]` 清零、验证层含同步验证零 VUID | ⬜ 已立案（2026-12-15） |
 | 13.2 | [`13.2-常驻资源池与光线求交基础设施重构`](13.2-常驻资源池与光线求交基础设施重构/README.md) | 重构 `render/resident/` 并合并 `render/ray_tracing/` 入 `render/passes/ray_tracing/` 四层骨架：拆 `instance_table.rs` 并把 `mark`/`occ_mark`/`lod_level` 迁 `DeviceStorage`、修 `MeshPool` 空迁移与空闲合并/`LightLedger` 帧槽位图、拆 `RAY_SCENE` 与懒分配 `RAY_DEBUG` 释放 33–132 MiB VRAM、收口 `RayTracingGpu::prepare` 并修 3 处 AS 泄漏/`ray_debug` MASK 隐身与 PCIe 原子争用 | `mark`/`occ_mark`/`lod_level` 迁入 `DEVICE_LOCAL`、默认 `debug=false` 省 ≥33 MiB VRAM、AS 泄漏与布局 VUID 清零、9 个 GI 单测归位、双目录合并为四层骨架 | ⬜ 已立案（2026-12-15） |
 | 13.3 | [`13.3-可见性链与GBuffer几何管线重构`](13.3-可见性链与GBuffer几何管线重构/README.md) | 重构 `passes/visibility/` 与 `passes/gbuffer/`：按四层骨架拆解 `hiz.rs`/`cull`/`occlusion`/`lod`/`indirect`/`visibility_port`，`VisibilityGpu::prepare` 收回 `driver/prepare/{culling,lod,indirect}` 420 行并修 `OcclusionVerdict` 反转与冗余回读、评估消除 Hi-Z level 0 75% 死显存、`gbuffer` 采样器升进程级并复用 36B 管线模板 | 剔除/遮挡/LOD/Indirect/Hi-Z 回归全绿、`OcclusionDiagnostics` 与 `FrameTrace` 零矛盾、`probe_occlusion_entries` 按 mip 缓存读回、G-buffer 失真 `32B` 注释清零 | ⬜ 已立案（2026-12-15） |

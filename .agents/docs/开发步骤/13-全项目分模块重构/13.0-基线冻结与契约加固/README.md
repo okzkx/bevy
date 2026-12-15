@@ -4,21 +4,21 @@
 
 **一句话说明**：本段在 `12.4 阴影全量优化` 并回主干后冻结 `ash_renderer` 全仓代码、测试、93 项 BRP 方法契约与双场景（Sponza、Emerald Square）性能/显存/画质基线，同时把全仓宿主打包 UBO 与 GPU 记录纳入 `build.rs::HOST_LAYOUT_GATE` 并补齐 `render/registry/tests.rs` 的管线唯一性与反例契约单测，为后续 `13.1`～`13.11` 的每一段重构建立客观对照标尺与编译期安全网；本段只做基线采集、编译期守卫加固与单测补强，不改动任何渲染逻辑、着色器数学或运行时行为。
 
-**当前状态：⬜ 已立案（2026-12-15，纯文档未开工）**
+**当前状态：✅ 收官（2026-12-15，分支 `goal/13.0`）**
 
 ## 前置闸门
 
-- [ ] `12.4 阴影全量优化` 全段收官并合回主干（待拍板 [总纲 D1](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认)）。
-- [ ] 用户已对总纲 `D1`～`D8` 拍板。
+- [x] `12.4 阴影全量优化` 全段收官并合回主干（`f9bed7329c`）。
+- [x] 总纲 `D1`～`D8` 按推荐方案全项拍板落定。
 
 ## 任务清单
 
 | 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
 |---|---|---|---|---|
-| 13.0.1 | 冻结全仓代码与静态卫生基线 | `ash_renderer/src/`、`shaders/`、`Cargo.toml` | 产出 `13.0` 基线快照：文件数/行数、单测总数、`#[allow]` 清单、生产逃生口清单、93 项 BRP 方法清单与响应 schema 样例 | 待施工 |
-| 13.0.2 | 冻结双场景运行期性能、显存与画质基线 | Sponza + Emerald Square（1600×900 release） | 记录整帧与各分段 GPU/CPU p50/p95、Vulkan 显存分配总量、默认机位与代表性 `RenderMode` 截图及 BRP 自检结果 | 待施工 |
-| 13.0.3 | 扩展 `build.rs::HOST_LAYOUT_GATE` 至全仓 UBO 与 GPU 记录 | `ash_renderer/build.rs`、`shaders/common/frame.wgsl` 等 | 将 `FrameUniforms`（352B）、`ShadowUniforms`、`GiUniforms`、`BloomParams`、`ClusterParams`、`ColorGradingParams`、`ExposureParams`、`SmaaInfo` 及只读回读结构纳入 `HOST_LAYOUT_GATE` 编译期 span 校验 | 待施工 |
-| 13.0.4 | 加固 `render/registry/` 管线注册表与反例契约单测 | `src/render/registry/{mod,tests}.rs` | 新增 `ALL_PIPELINES` 标签与指针唯一性校验、push 常量对齐/`<=128B`/入口非空/阶段不重复与 FS `@location` 数量校验，补齐 `SetLayoutDesc`/Compute/Graphics/`DescriptorWriter` 反例单测 | 待施工 |
+| 13.0.1 | 冻结全仓代码与静态卫生基线 | `ash_renderer/src/`、`shaders/`、`Cargo.toml` | 产出 `13.0` 基线快照：文件数/行数、单测总数、`#[allow]` 清单、生产逃生口清单、93 项 BRP 方法清单与接缝现状 | ✅ 已完成（[记录](13.0.1-全仓代码与静态卫生基线冻结.md)） |
+| 13.0.2 | 冻结双场景运行期性能、显存与画质基线 | Sponza + Emerald Square（1600×900 release） | 记录整帧与各分段 GPU/CPU p50/p95、Vulkan 显存分配总量、默认机位与代表性 `RenderMode` 截图及验证层日志 | ✅ 已完成（[记录](13.0.2-双场景运行期性能显存画质基线冻结.md)） |
+| 13.0.3 | 扩展 `build.rs::HOST_LAYOUT_GATE` 至全仓 UBO 与 GPU 记录 | `ash_renderer/build.rs`、`shaders/common/frame.wgsl` 等 | 34 项跨端结构体（13 SSBO + 8 UBO + 13 Push）全部纳入编译期 span 与字段偏移互证，并通过人工破坏偏移拦截验证 | ✅ 已完成（[记录](13.0.3-编译期HOST_LAYOUT_GATE全仓扩围.md)） |
+| 13.0.4 | 加固 `render/registry/` 管线注册表与反例契约单测 | `src/render/registry/{mod,tests}.rs`、`binding/{pipeline_layout,shader_abi}.rs` | `ALL_PIPELINES`/`ALL_SETS` 唯一性、push 对齐/`<=128B`/入口非空/阶段不重复、FS `@location` 匹配与全套反例单测全绿 | ✅ 已完成（[记录](13.0.4-管线注册表与反例契约单测加固.md)） |
 
 ## 判定线草案摘要
 
@@ -35,6 +35,8 @@
 
 ## 材料
 
+- [基线快照：重构前全仓与双场景实测](基线快照：重构前全仓与双场景实测.md)
+- 施工记录：[13.0.1](13.0.1-全仓代码与静态卫生基线冻结.md) ｜ [13.0.2](13.0.2-双场景运行期性能显存画质基线冻结.md) ｜ [13.0.3](13.0.3-编译期HOST_LAYOUT_GATE全仓扩围.md) ｜ [13.0.4](13.0.4-管线注册表与反例契约单测加固.md)
 - [施工计划：基线冻结与契约加固](施工计划：基线冻结与契约加固.md)
 - [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)
 - [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
