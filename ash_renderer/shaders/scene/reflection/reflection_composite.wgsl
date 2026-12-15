@@ -1,4 +1,4 @@
-// 反射合成（10.3，全分辨率全屏 pass）。
+// 反射合成（全分辨率全屏 pass）。
 //
 // 读 `hdr_copy`（合成原图）与半分辨率反射图，写回 HDR 目标：
 //   `HDR = hdr_copy + w · (命中色 − 原本的 IBL 高光 · EXPOSURE)`
@@ -37,18 +37,18 @@ fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let base = textureSampleLevel(hdr_copy, gbuf_sampler, in.uv, 0.0);
-    // 半分辨率反射图手写双线性上采样：storage 图停在 GENERAL 布局，不能配 sampler，
-    // 四邻域 textureLoad 加权即可消掉半分辨率的阶梯（判定 4 的「无拉丝/块状」靠它）。
-    // 权重再按深度相似度收紧：轮廓处两半分辨率的邻居分属球面与地面（深度差一个球），
-    // 纯双线性会把地面的反射糊到球面上，表现为球边一圈半透明外壳。
+    let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0).r;
+    // 天空像素提前返回：避免对零法线 normalize 产生 NaN，并跳过整个 9-tap/25-tap 上采样核。
+    if (depth <= 1e-6) {
+        return base;
+    }
+    // 半分辨率反射图深度感知双边上采样：storage 图停在 GENERAL 布局，邻域 textureLoad 加权
+    // 消除半分辨率阶梯，并按深度相似度拦住跨轮廓渗漏。
     let half = vec2f(textureDimensions(reflection));
     let texel = in.uv * half - vec2f(0.5);
     let i0 = vec2i(floor(texel));
-    let f = texel - floor(texel);
     let hi = vec2i(half) - vec2i(1);
-    let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0).r;
-    // 核宽度按表面朝向分档：平面地板（法线朝上）用 5×5，把半分辨率二进制命中的
-    // 覆盖率噪声抹平；球面这类曲面用 3×3，否则 5×5 会跨着轮廓把反射采样成一串珠子。
+    // 核宽度按表面朝向分档：平面地板（法线朝上）用 5×5，曲面用 3×3 避免跨轮廓成串。
     let n_raw0 = textureSampleLevel(normal_tex, gbuf_sampler, in.uv, 0.0).xyz;
     // 核宽以「半分辨率 texel」为单位定义（地板 5×5、曲面 3×3）；反射图改全分辨率后
     // 同样的世界足迹需要按比例放大（半分辨率 = 基准 1 倍，全分辨率 = 2 倍），否则
@@ -78,10 +78,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             }
             let tuv = (vec2f(ip) + vec2f(0.5)) / half;
             let td = textureSampleLevel(depth_tex, gbuf_sampler, tuv, 0.0).r;
-            // 天空邻居不参与（否则反射会被糊上天空色）；深度差超过 5%（reverse-Z 深度不是
-            // 线性量，用相对容差即可判轮廓两侧）的邻居也剔除。
+            // 天空邻居不参与（否则反射会被糊上天空色）；深度差超过 5% 的邻居也剔除。
             var sim = 0.0;
-            if (td > 1e-6 && depth > 1e-6) {
+            if (td > 1e-6) {
                 sim = select(0.0, 1.0, abs(td - depth) < max(1e-4, depth * 0.05));
             }
             let wgt = bw * sim;
@@ -100,7 +99,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         r = csum / wacc;
         w = clamp(wacc / max(wsum, 1e-5), 0.0, 1.0);
     }
-    if (depth <= 1e-6 || w <= 0.0) {
+    if (w <= 0.0) {
         return base;
     }
     let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
@@ -108,20 +107,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let pixel = getStandardPixelParams(albedo.rgb, matparam.r, matparam.b, matparam.a);
     let world = world_from_depth(in.uv, depth);
     let v = normalize(frame.camera_pos.xyz - world);
-    let n_raw = normalize(textureSampleLevel(normal_tex, gbuf_sampler, in.uv, 0.0).xyz);
+    let n_raw = normalize(n_raw0);
     let n = ibl_normal(n_raw, v);
     let no_v = clampNoV(saturate(dot(n, v)));
     let p_ibl = ibl_roughness(n, matparam.b);
-    // 10.6.2：目标像素粗糙度软门控（截止 0.35），拦住半分辨率 3×3/5×5 上采样核把光滑邻居的命中
-    // 渗漏到相邻粗糙像素（如枝叶、粗糙石面）上。
+    // 目标像素粗糙度软门控（截止 0.35），拦住半分辨率上采样核把光滑邻居的命中渗漏到粗糙表面。
     let gate_target_r = saturate(1.0 - p_ibl / 0.35);
     let w_eff = w * gate_target_r;
     if (w_eff <= 0.0) {
         return base;
     }
-    // 10.6.2：split-sum 镜面 BRDF 积分第二项 `f_env = F0 * A + B`。
-    // `r.rgb` 是命中表面的离去辐射度 L_i（已含曝光），必须乘上目标表面的 Fresnel/DFG 项 `f_env`，
-    // 才能与同像素被替换的 `spec = prefiltered * f_env * ibl_intensity` 处于同一物理量纲。
+    // split-sum 镜面 BRDF 积分第二项 `f_env = F0 * A + B`：使 ssr_spec 与被替换的 IBL 高光同量纲。
     let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v, p_ibl);
     let f_env = pixel.f0 * ab.x + vec3f(ab.y);
     let ssr_spec = r.rgb * f_env;
