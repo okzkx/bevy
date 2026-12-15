@@ -49,6 +49,26 @@ impl PipelineDesc {
                     .map(|p| format!("{}: {p}", desc.name)),
             );
         }
+        // Vulkan 1.3 保证的最小 maxPushConstantsSize 与 4B 对齐底线（VUID-00296/00297）
+        if let Some(push) = self.push {
+            if push.size == 0 {
+                out.push("push 范围大小不能为 0".to_owned());
+            } else if !push.size.is_multiple_of(4) {
+                out.push(format!("push 范围大小 {}B 未按 4 字节对齐", push.size));
+            }
+            if push.size > 128 {
+                out.push(format!(
+                    "push 范围大小 {}B 超过 Vulkan 最低保证 128B",
+                    push.size
+                ));
+            }
+            if push.stages.is_empty() {
+                out.push("push 范围缺少可见阶段".to_owned());
+            }
+        }
+        if self.entries.is_empty() {
+            out.push("管线没有声明任何 shader 入口".to_owned());
+        }
         // 附件格式形状：有顶点入口的（图形）至少声明颜色或深度之一（depth-only
         // 合法），纯 compute 的必须没有
         let has_vs = self.entries.iter().any(|e| {
@@ -62,12 +82,30 @@ impl PipelineDesc {
         if !has_vs && (!self.color_formats.is_empty() || self.depth_format.is_some()) {
             out.push("compute 管线不该声明附件格式".to_owned());
         }
+        let mut seen_stages = vk::ShaderStageFlags::empty();
         for name in self.entries {
             let name = name.to_str().unwrap_or("<非 UTF-8>");
+            if name.is_empty() {
+                out.push("管线包含空的 shader 入口名".to_owned());
+                continue;
+            }
             let Some(entry) = self.shader.entry(name) else {
                 out.push(format!("{} 里没有入口 {name}", self.shader.name));
                 continue;
             };
+            if seen_stages.intersects(entry.stage) {
+                out.push(format!("管线重复声明阶段 {:?}", entry.stage));
+            }
+            seen_stages |= entry.stage;
+            if entry.stage.contains(vk::ShaderStageFlags::FRAGMENT)
+                && entry.color_outputs as usize != self.color_formats.len()
+            {
+                out.push(format!(
+                    "{name} 片段着色器输出 {} 个 @location，但管线声明了 {} 个 color_formats",
+                    entry.color_outputs,
+                    self.color_formats.len()
+                ));
+            }
             for r in entry.resources {
                 let at = format!("{name} @group({}) @binding({})", r.set, r.binding);
                 let Some(set) = self.sets.get(r.set as usize) else {
