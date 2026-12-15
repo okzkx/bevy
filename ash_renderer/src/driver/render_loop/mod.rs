@@ -7,8 +7,12 @@
 //! [`super::vulkan_lifecycle`]。调度、帧槽与错误分流的细节见 [`draw_frame`] 模块文档。
 
 mod draw_frame;
+mod feature_stage;
 pub(in crate::driver) mod frame_input;
 pub(in crate::driver) mod prepare;
+mod scene_stage;
+mod stage_state;
+mod submit_stage;
 
 /// 帧循环系统经本模块重导出（`crate::driver` 再重导出给 upload 排序引用）。
 pub(crate) use self::draw_frame::draw_frame;

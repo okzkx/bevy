@@ -57,8 +57,7 @@ impl FrameLight {
         }
         let ambient = view
             .ambient_override
-            .map(|a| (a.color, a.brightness))
-            .or(global_ambient.map(|g| (g.color, g.brightness)));
+            .or_else(|| global_ambient.map(|g| (g.color, g.brightness)));
         let ambient_color = match ambient {
             Some((color, brightness)) => LinearRgba::from(color)
                 .to_f32_array()

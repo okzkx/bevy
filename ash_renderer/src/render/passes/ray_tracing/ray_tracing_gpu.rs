@@ -40,6 +40,15 @@ pub struct RayTracingPrepareInput<'a> {
     pub extent: vk::Extent2D,
 }
 
+/// `RayTracingGpu::prepare` 的帧级备料返回：② 段录制束、本帧就绪的场景求交集
+///（供 GI 与 RT 阴影在同帧直接消费，杜绝首帧/resize 滞后）以及两段自报追踪结果。
+pub struct RayTracingPrepared<'a> {
+    pub draw: Option<RayTracingFrameDraw<'a>>,
+    pub ready_set: Option<DescSet>,
+    pub tlas_outcome: SegmentOutcome,
+    pub debug_outcome: SegmentOutcome,
+}
+
 /// 跨帧 TLAS 构建状态机（每帧槽独立跟踪已构建版本，静态场景零重复构建）。
 struct RayTracingFrameState {
     /// 每帧槽已同步至 BLAS 地址表的 `(blas_generation, lod_generation)`；
@@ -264,15 +273,16 @@ impl RayTracingGpu {
         &'a mut self,
         input: RayTracingPrepareInput<'_>,
         wait: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<(Option<RayTracingFrameDraw<'a>>, SegmentOutcome, SegmentOutcome)> {
+    ) -> Result<RayTracingPrepared<'a>> {
         if !input.settings.enabled {
             self.debug_targets
                 .sync_active(input.ctx, false, input.extent, wait)?;
-            return Ok((
-                None,
-                SegmentOutcome::Disabled("RayTracingSettings.enabled=false"),
-                SegmentOutcome::Disabled("光线求交关"),
-            ));
+            return Ok(RayTracingPrepared {
+                draw: None,
+                ready_set: None,
+                tlas_outcome: SegmentOutcome::Disabled("RayTracingSettings.enabled=false"),
+                debug_outcome: SegmentOutcome::Disabled("光线求交关"),
+            });
         }
 
         // 先按开关同步调试目标（关闭态立即归还显存；开启态按需懒分配）。
@@ -286,8 +296,14 @@ impl RayTracingGpu {
         let ready = self.scene_set.ensure_bindings(handles, input.pool)?;
         let debug_skip = debug_segment_outcome(input.settings.debug, false);
         if !ready {
-            return Ok((None, SegmentOutcome::AutoSkipped("空场"), debug_skip));
+            return Ok(RayTracingPrepared {
+                draw: None,
+                ready_set: None,
+                tlas_outcome: SegmentOutcome::AutoSkipped("空场"),
+                debug_outcome: debug_skip,
+            });
         }
+        let ready_set = Some(self.scene_set.set(input.slot));
 
         if self.debug_targets.is_allocated() {
             self.debug_targets.clear_stats(input.slot)?;
@@ -295,13 +311,23 @@ impl RayTracingGpu {
         self.last_instances = input.instance_count;
 
         let Some(instance_buffer) = input.instance_table.tlas_instance_buffer(input.slot) else {
-            return Ok((None, SegmentOutcome::AutoSkipped("空场"), debug_skip));
+            return Ok(RayTracingPrepared {
+                draw: None,
+                ready_set,
+                tlas_outcome: SegmentOutcome::AutoSkipped("空场"),
+                debug_outcome: debug_skip,
+            });
         };
         let instance_address = input.ctx.buffer_address(instance_buffer);
         let (Some(vertex_base), Some(index_base)) =
             (input.pool.vertex_address(), input.pool.index_address())
         else {
-            return Ok((None, SegmentOutcome::AutoSkipped("空场"), debug_skip));
+            return Ok(RayTracingPrepared {
+                draw: None,
+                ready_set,
+                tlas_outcome: SegmentOutcome::AutoSkipped("空场"),
+                debug_outcome: debug_skip,
+            });
         };
 
         let blas_generation = self.ray.blas_generation();
@@ -352,16 +378,17 @@ impl RayTracingGpu {
         };
         let debug_outcome = debug_segment_outcome(input.settings.debug, debug.is_some());
 
-        Ok((
-            Some(RayTracingFrameDraw::new(
+        Ok(RayTracingPrepared {
+            draw: Some(RayTracingFrameDraw::new(
                 &mut self.ray,
                 (vertex_base, index_base),
                 tlas_build,
                 debug,
             )),
+            ready_set,
             tlas_outcome,
             debug_outcome,
-        ))
+        })
     }
 
     /// `queue_submit` 成功后发布调试图本槽已录制状态（供 `stats`/`dump` 做 fence 同步读）。

@@ -21,7 +21,9 @@ mod reflection_gpu;
 mod resources;
 
 pub use self::config::{ReflectionSettings, SsrParamRanges, SSR_PARAM_RANGES};
-pub use self::passes::{ReflectionFrameDraw, ReflectionPrepareInput};
+pub use self::passes::{
+    ReflectionFrameDraw, ReflectionPrepareInput, ReflectionPrepared, ReflectionSubmitted,
+};
 pub use self::port::{apply_ssr_settings, read_ssr_stats, SsrSetParams, SsrStatsParams};
 pub use self::reflection_gpu::{ReflectionGpu, ReflectionStage};
 pub(crate) use self::resources::{

@@ -33,7 +33,7 @@ pub use self::port::{
     RayTracingDumpResult, RayTracingSetParams, RayTracingSetResult, RayTracingStatsSnapshot,
 };
 pub use self::ray_tracing_gpu::{
-    RayTracingGpu, RayTracingPrepareInput, RayTracingStage, TlasDirtyHint,
+    RayTracingGpu, RayTracingPrepareInput, RayTracingPrepared, RayTracingStage, TlasDirtyHint,
 };
 pub use self::resources::{RayScene, TlasBuildMode};
 pub(crate) use self::resources::{

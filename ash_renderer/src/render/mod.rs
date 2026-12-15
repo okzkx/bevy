@@ -136,6 +136,7 @@ pub use passes::ibl::{
     IblCensusParams, IblCensusSnapshot, IblFrameDraw, IblGpu, IblParamRanges, IblSetParams,
     IblSettings, IblSettingsSnapshot, IblStage, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
 };
+pub(crate) use passes::ibl::IblBakePlan;
 
 // ---- passes::ssao / reflection / ray_tracing / gi ----
 pub use passes::ssao::{
@@ -148,17 +149,20 @@ pub use passes::reflection::{
     ReflectionSettings, ReflectionStage, SsrParamRanges, SsrSetParams, SsrStatsParams,
     SSR_PARAM_RANGES,
 };
+pub(crate) use passes::reflection::{ReflectionPrepared, ReflectionSubmitted};
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,
     read_ray_tracing_stats, tlas_build_draw, RayScene, RayTracingCensusParams,
     RayTracingCensusSnapshot, RayTracingDumpParams, RayTracingDumpResult, RayTracingFrameDraw,
-    RayTracingGpu, RayTracingPrepareInput, RayTracingSetParams, RayTracingSetResult,
-    RayTracingSettings, RayTracingStage, RayTracingStatsSnapshot, TlasBuildMode, TlasDirtyHint,
+    RayTracingGpu, RayTracingPrepareInput, RayTracingPrepared, RayTracingSetParams,
+    RayTracingSetResult, RayTracingSettings, RayTracingStage, RayTracingStatsSnapshot,
+    TlasBuildMode, TlasDirtyHint,
 };
 pub use passes::gi::{
     gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality, GiSettings,
     GiStage, GiUiSnapshot, GI_PARAM_RANGES,
 };
+pub(crate) use passes::gi::{GiFrameDraw, GiPreparedFrame};
 
 // ---- passes::post / overlay ----
 pub use passes::post::{

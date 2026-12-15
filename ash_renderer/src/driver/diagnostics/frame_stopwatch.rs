@@ -106,14 +106,14 @@ impl FrameStopwatch {
         self.rings_cluster_ms = self.lap();
     }
 
-    /// 环段第三段（transparent/GI 准备/frame UBO）收口。
-    pub(in crate::driver) fn rings_prepare_gi_done(&mut self) {
-        self.rings_prepare_gi_ms = self.lap();
+    /// 环段第三段（model/material/presence/lod 四环写入）收口。
+    pub(in crate::driver) fn rings_tables_done(&mut self) {
+        self.rings_tables_ms = self.lap();
     }
 
-    /// 帧槽环写入段收口：第四段 + 四段求和。
-    pub(in crate::driver) fn rings_done(&mut self) {
-        self.rings_tables_ms = self.lap();
+    /// 环段收口（RT/SSAO/SSR/GI 备料与 frame UBO）并汇总四段 `rings_ms`。
+    pub(in crate::driver) fn rings_prepare_gi_done(&mut self) {
+        self.rings_prepare_gi_ms = self.lap();
         self.rings_ms = self.rings_shadow_ms
             + self.rings_cluster_ms
             + self.rings_prepare_gi_ms

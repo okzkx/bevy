@@ -85,17 +85,18 @@ impl CameraPose {
 /// 本帧视图：相机矩阵 + 位姿 + 每相机环境光覆盖。相机缺席是场景装配问题，
 /// 报一次后 identity 兜底、位姿 None（画面不可读但不崩帧循环）。矩阵乘序/
 /// 列主序与 WGSL 端同一约定。
-pub(in crate::driver) struct FrameView<'a> {
+#[derive(Clone, Copy)]
+pub(in crate::driver) struct FrameView {
     pub(in crate::driver) view_proj: Mat4,
     /// clip→world 反投影（深度重建与级联角点反推；与 view_proj 同帧同源）。
     pub(in crate::driver) inv_view_proj: Mat4,
     pub(in crate::driver) camera: Option<CameraPose>,
-    /// 相机组件 `AmbientLight`（若挂）压过全局 `GlobalAmbientLight` 资源。
-    pub(in crate::driver) ambient_override: Option<&'a AmbientLight>,
+    /// 相机组件 `AmbientLight` 覆盖值 `(color, brightness)`（若挂则压过全局 `GlobalAmbientLight`）。
+    pub(in crate::driver) ambient_override: Option<(Color, f32)>,
 }
 
-impl<'a> FrameView<'a> {
-    pub(in crate::driver) fn from_camera(cameras: &'a CameraQuery, logs: &mut FrameLogs) -> Self {
+impl FrameView {
+    pub(in crate::driver) fn from_camera(cameras: &CameraQuery, logs: &mut FrameLogs) -> Self {
         match cameras.single() {
             Ok((projection, global, ambient_override)) => {
                 let view_proj = projection.get_clip_from_view() * global.affine().inverse();
@@ -114,7 +115,7 @@ impl<'a> FrameView<'a> {
                         fov,
                         aspect_ratio,
                     }),
-                    ambient_override,
+                    ambient_override: ambient_override.map(|a| (a.color, a.brightness)),
                 }
             }
             Err(_) => {

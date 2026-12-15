@@ -20,7 +20,8 @@ mod port;
 mod resources;
 
 pub use self::config::{
-    IblBakeInput, IblParamRanges, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
+    IblBakeInput, IblBakePlan, IblParamRanges, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    IBL_PARAM_RANGES,
 };
 pub use self::ibl_gpu::{IblGpu, IblStage};
 pub use self::passes::{IblBakeDraw, IblFrameDraw};

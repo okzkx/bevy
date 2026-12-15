@@ -5,4 +5,4 @@ pub(crate) mod scheduler;
 pub(crate) mod ssr_draw;
 
 pub use frame_draw::ReflectionFrameDraw;
-pub use scheduler::ReflectionPrepareInput;
+pub use scheduler::{ReflectionPrepareInput, ReflectionPrepared, ReflectionSubmitted};
