@@ -9,8 +9,8 @@
 // LOAD、只测不写——被不透明覆盖的透明片元被 depth test 剔除）。
 //
 // 接口：set0/set1/set2 与 G-buffer 写入管线相同；set3 = 光源分簇集
-//（b0 ClusterParams / b1 lights / b2 cluster 列表）；set4 = IBL 集（与环境基线同源，
-// 透明层也接 IBL——它不是 GI，9.7 的 SCGI 仍只作用于不透明）。
+//（b0 ClusterParams / b1 lights / b2 cluster 列表）；set4 = IBL 集（透明层接 IBL 基线，
+// 不接不透明专用 SCGI）。
 enable wgpu_binding_array;
 // #import mesh
 // #import cluster_lighting
@@ -28,7 +28,7 @@ enable wgpu_binding_array;
 @group(3) @binding(1) var<storage, read> lights: array<LightRecord>;
 @group(3) @binding(2) var<storage, read> clusters: array<ClusterRecord>;
 // set4 环境光照：b0 预滤波 cube、b1 采样器、b2 DFG LUT、b3 SH-L2 系数、
-// b4 GlobalProbe 16 桶（9.3；与不透明同源，透明层只换漫反射编码）
+// b4 GlobalProbe 16 桶（与不透明合成同源）。
 @group(4) @binding(0) var env_cube: texture_cube<f32>;
 @group(4) @binding(1) var ibl_sampler: sampler;
 @group(4) @binding(2) var dfg_lut: texture_2d<f32>;
@@ -61,7 +61,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let n = safe_normalize(in.world_normal, vec3f(0.0, 1.0, 0.0));
     let pixel = getStandardPixelParams(albedo.rgb, surf.metallic, surf.perceptual_roughness, mat.reflectance);
 
-    let V = normalize(frame.camera_pos.xyz - in.world_pos);
+    let V = safe_normalize(frame.camera_pos.xyz - in.world_pos, vec3f(0.0, 0.0, 1.0));
     let NoV = clampNoV(saturate(dot(n, V)));
     var light_sum = vec3f(0.0);
 
@@ -78,18 +78,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     light_sum = accumulate_cluster_lights(
         light_sum, params, in.clip.xy, pixel, in.world_pos, V, n, NoV, surf.occlusion);
 
-    // 环境项在光源循环外（与不透明合成同款语义）：IBL 开 = SH-L2 漫反射 + split-sum
-    // 高光（替换旧常量项）；关 = 步骤 8 原文 albedo × ambient。粗糙度用 surf 的
-    // perceptualRoughness（不是 α）。自发光同不透明层：按 Bevy StandardMaterial 默认
-    // （emissive_exposure_weight = 0）不随曝光缩放，加在曝光乘算之外，仍写进 HDR；
-    // alpha 继续由混合状态乘。
+    // 环境项在光源循环外（与不透明合成同口径）：复用 common/ibl.wgsl 的 ibl_compose_terms；
+    // 关 IBL 时回退常量 albedo × ambient；自发光不随曝光缩放。
     var environment = albedo.rgb * frame.ambient_color.rgb;
     if (frame.ibl_enabled != 0u) {
-        // 9.2.8：视向侧法线 + specular AA（与不透明同口径，见 common/ibl.wgsl）
         let n_ibl = ibl_normal(n, V);
         let no_v = clampNoV(saturate(dot(n_ibl, V)));
         let p_ibl = ibl_roughness(n_ibl, surf.perceptual_roughness);
-        // 漫反射编码二选一（9.3）：0 = SH-L2、1 = GlobalProbe 16 桶；法线口径同不透明
         var e = sh_irradiance(n_ibl, sh_coeffs);
         if (frame.ibl_mode == 1u) {
             let base = direction_to_bucket_index(n_ibl, 4u) * 4u;
@@ -100,11 +95,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                 probe_buckets[base + 2u].xyz,
                 probe_buckets[base + 3u].xyz);
         }
-        let diffuse = pixel.diffuseColor * Fd_Lambert() * e * frame.ibl_intensity;
-        let specular = ibl_specular(
-            env_cube, ibl_sampler, dfg_lut, n_ibl, V, no_v, pixel.f0, p_ibl,
-            IBL_MAX_MIP) * frame.ibl_intensity;
-        environment = diffuse + specular;
+        let ibl = ibl_compose_terms(
+            pixel.diffuseColor,
+            pixel.f0,
+            n_ibl,
+            V,
+            no_v,
+            p_ibl,
+            e,
+            frame.ibl_intensity,
+            env_cube,
+            ibl_sampler,
+            dfg_lut,
+        );
+        environment = ibl.diffuse + ibl.specular;
     }
     return vec4f((light_sum + environment) * EXPOSURE + surf.emissive, albedo.a);
 }

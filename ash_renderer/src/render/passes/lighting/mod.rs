@@ -16,15 +16,15 @@
 //! | `passes/` | `ClusterBuildPass` 与 `CompositePipeline` |
 //! | `port/` | 对外控制面（光源增删改 / `light_stats` / `cluster_census`） |
 
-pub mod cluster_port;
 pub mod config;
 pub mod lighting_gpu;
 pub mod passes;
+pub mod port;
 pub mod resources;
 
 /// 稳定兼容门面：供 `passes/gi`、`passes/transparent` 与 `registry` 按既有路径引用。
 pub(crate) mod cluster {
-    pub use super::config::{cluster_reference, pack_cluster_uniforms, ClusterGrid};
+    pub use super::config::pack_cluster_uniforms;
     pub use super::passes::{ClusterBuildDraw, ClusterFrameDraw};
     pub(crate) use super::passes::cluster_build::CLUSTER_BUILD_PIPELINE;
     pub use super::resources::LightClusterTable;
@@ -33,8 +33,9 @@ pub(crate) mod cluster {
 
 pub(crate) use self::passes::composite_pipeline;
 
-pub use self::cluster_port::{
-    read_cluster_census, read_light_stats, remove_light_port, spawn_light_port, update_light_port,
-    LightParams, LightUpdateParams,
-};
 pub use self::lighting_gpu::{LightingGpu, LightingStage};
+pub use self::port::{
+    read_cluster_census, read_light_stats, remove_light_port, spawn_light_port, update_light_port,
+    ClusterCensusSnapshot, ClusterMismatch, LightEntrySnapshot, LightParams, LightRemoveResult,
+    LightSpawnResult, LightStatsSnapshot, LightUpdateParams, LightUpdateResult,
+};

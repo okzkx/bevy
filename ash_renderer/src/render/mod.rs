@@ -117,7 +117,9 @@ pub use passes::lighting::cluster::{
 };
 pub use passes::lighting::{
     read_cluster_census, read_light_stats, remove_light_port, spawn_light_port, update_light_port,
-    LightParams, LightUpdateParams, LightingGpu, LightingStage,
+    ClusterCensusSnapshot, ClusterMismatch, LightEntrySnapshot, LightParams, LightRemoveResult,
+    LightSpawnResult, LightStatsSnapshot, LightUpdateParams, LightUpdateResult, LightingGpu,
+    LightingStage,
 };
 pub use passes::transparent::{
     read_transparent_row_count, read_transparent_sort_snapshot, TransparentFrame, TransparentGpu,
