@@ -149,7 +149,7 @@ impl BlasRegistry {
             .vertex_data(vk::DeviceOrHostAddressConstKHR {
                 device_address: vertex_address,
             })
-            .vertex_stride(crate::render::VERTEX_STRIDE)
+            .vertex_stride(crate::render::core::asset::mesh_convert::VERTEX_STRIDE)
             .max_vertex(slot.vertex_count - 1)
             .index_type(vk::IndexType::UINT32)
             .index_data(vk::DeviceOrHostAddressConstKHR {
@@ -261,7 +261,7 @@ impl BlasRegistry {
                     .vertex_data(vk::DeviceOrHostAddressConstKHR {
                         device_address: vertex_base + p.vertex_offset,
                     })
-                    .vertex_stride(crate::render::VERTEX_STRIDE)
+                    .vertex_stride(crate::render::core::asset::mesh_convert::VERTEX_STRIDE)
                     .max_vertex(p.vertex_count - 1)
                     .index_type(vk::IndexType::UINT32)
                     .index_data(vk::DeviceOrHostAddressConstKHR {

@@ -8,7 +8,10 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::{
-    render::{apply_lod_params, read_lod_census, LodCensusInput, LodSettings, MeshPool},
+    render::{
+        visibility_port::{apply_lod_params, read_lod_census, LodCensusInput},
+        LodSettings, MeshPool,
+    },
     scene::{InstanceLedger, LodGroups},
 };
 

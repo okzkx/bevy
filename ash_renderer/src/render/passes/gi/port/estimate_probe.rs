@@ -42,8 +42,10 @@ fn pixel_input(
     pixel: [u32; 2],
     normal_source: u32,
 ) -> Result<PixelInput, PortError> {
-    use crate::render::{
-        unpack_frame_uniforms, FrameUniformTable, GBufferGpu, PostGpu, FRAME_UBO_SIZE,
+    use crate::render::passes::gbuffer::GBufferGpu;
+    use crate::render::passes::post::PostGpu;
+    use crate::render::resident::tables::frame_uniform_table::{
+        unpack_frame_uniforms, FrameUniformTable, FRAME_UBO_SIZE,
     };
 
     let frame_bytes = {

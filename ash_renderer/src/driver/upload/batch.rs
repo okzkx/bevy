@@ -5,8 +5,10 @@ use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
-        block_bytes, sampler_key, ConvertedMesh, GpuImage, MeshSlot, PoolRange, StagingCopy,
-        StagingImageCopy, UploadBatch, OBJECT_RECORD_SIZE,
+        instance_abi::OBJECT_RECORD_SIZE,
+        sampler_key,
+        transfer_abi::{block_bytes, StagingCopy, StagingImageCopy, UploadBatch},
+        ConvertedMesh, GpuImage, MeshSlot, PoolRange,
     },
 };
 

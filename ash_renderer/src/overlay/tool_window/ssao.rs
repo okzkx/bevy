@@ -5,10 +5,7 @@
 //! 关 = 不录 SSAO 段、合成绑 1×1 白图，画面与未接 SSAO 的基线逐字节一致。
 //! AO 只乘环境项（IBL 漫反射 + 常量 ambient），不乘直射、不乘 SCGI 替换项。
 
-use crate::render::{
-    FrameTrace, SegmentId, SsaoSettings, SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE,
-    SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
-};
+use crate::render::{FrameTrace, SegmentId, SsaoSettings, SSAO_PARAM_RANGES};
 
 /// SSAO 页的一次构建输入。
 pub(in crate::overlay) struct SsaoPage<'a> {
@@ -30,22 +27,22 @@ impl SsaoPage<'_> {
         ui.checkbox(&mut ssao.enabled, "屏幕空间环境光遮蔽（ssao_enabled）");
         ui.add_enabled_ui(ssao.enabled, |ui| {
             ui.add(
-                egui::Slider::new(&mut ssao.radius_m, SSAO_UI_RADIUS_RANGE)
+                egui::Slider::new(&mut ssao.radius_m, SSAO_PARAM_RANGES.radius_ui.clone())
                     .text("采样半径（米）")
                     .fixed_decimals(2),
             );
             ui.add(
-                egui::Slider::new(&mut ssao.bias, SSAO_UI_BIAS_RANGE)
+                egui::Slider::new(&mut ssao.bias, SSAO_PARAM_RANGES.bias_ui.clone())
                     .text("深度偏置（米）")
                     .fixed_decimals(3),
             );
             ui.add(
-                egui::Slider::new(&mut ssao.intensity, SSAO_UI_INTENSITY_RANGE)
+                egui::Slider::new(&mut ssao.intensity, SSAO_PARAM_RANGES.intensity_ui.clone())
                     .text("强度")
                     .fixed_decimals(2),
             );
             ui.add(
-                egui::Slider::new(&mut ssao.steps, SSAO_STEPS_RANGE)
+                egui::Slider::new(&mut ssao.steps, SSAO_PARAM_RANGES.steps.clone())
                     .text("每方向步数")
                     .fixed_decimals(0),
             );

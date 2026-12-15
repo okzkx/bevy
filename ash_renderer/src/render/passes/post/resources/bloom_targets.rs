@@ -11,7 +11,7 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::target::color::ColorTarget;
-use crate::render::HDR_FORMAT;
+use crate::render::core::target::color::HDR_FORMAT;
 
 use super::super::config::{BLOOM_LEVELS, BLOOM_PARAMS_SIZE};
 
@@ -97,11 +97,8 @@ impl BloomTargets {
         Ok(this)
     }
 
-    /// 随 swapchain 重建（尺寸没变直接返回）。
-    ///
-    /// # Errors
-    /// 附件/描述符重建失败。
-    pub(crate) fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随新尺寸重建 Bloom 链（尺寸没变跳过）。
+    pub(crate) fn rebuild_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.extents.first()
             == Some(&vk::Extent2D {
                 width: (extent.width / 2).max(1),
@@ -110,7 +107,6 @@ impl BloomTargets {
         {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         unsafe {
             self.device
                 .reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty())
@@ -125,6 +121,23 @@ impl BloomTargets {
             self.extents[0].width, self.extents[0].height,
         );
         Ok(())
+    }
+
+    /// 随 swapchain 重建（尺寸没变直接返回）。
+    ///
+    /// # Errors
+    /// 附件/描述符重建失败。
+    pub(crate) fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.extents.first()
+            == Some(&vk::Extent2D {
+                width: (extent.width / 2).max(1),
+                height: (extent.height / 2).max(1),
+            })
+        {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_idle(ctx, extent)
     }
 
     fn build_targets(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {

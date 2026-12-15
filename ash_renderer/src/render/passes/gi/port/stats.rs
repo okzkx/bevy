@@ -24,7 +24,7 @@ use crate::render::passes::gi::resources::{
     RING_CONFIGS, RING_FLIP, RING_WATERMARK,
 };
 use crate::common::bytes::half_to_f32;
-use crate::render::stats::perf_ledger::GpuTimer;
+use crate::render::stats::gpu_timer::GpuTimer;
 
 use super::commands::settings_json;
 
@@ -76,7 +76,9 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
     let watermark = ring[RING_WATERMARK];
     let gi_timings = world
         .get_resource_mut::<GpuTimer>()
-        .map_or(Ok(None), |mut timer| timer.fetch_gi_breakdown(slot))
+        .map_or(Ok(None), |mut timer| {
+            timer.fetch_frame(slot).map(|opt| opt.map(|f| f.gi))
+        })
         .map_err(internal_err("GPU 表面缓存段计时取回失败"))?
         .unwrap_or_default();
     let gi_ms = gi_timings.total_ms;

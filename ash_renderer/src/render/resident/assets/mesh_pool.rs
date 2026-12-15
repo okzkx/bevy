@@ -1,6 +1,6 @@
 //! 网格大池：顶点/索引两条 DEVICE_LOCAL 池 + bump/空闲合并分配 + 按资产身份去重的驻留缓存。
 //!
-//! 1. **分配**：顶点区间按 [`VERTEX_STRIDE`](crate::render::VERTEX_STRIDE)（36B）对齐，索引区间按
+//! 1. **分配**：顶点区间按 [`VERTEX_STRIDE`](crate::render::core::asset::mesh_convert::VERTEX_STRIDE)（36B）对齐，索引区间按
 //!    4B（U32）对齐。空闲表在 `drain_graveyard` 时合并相邻空洞，`alloc` first-fit 优先复用，
 //!    `ensure_capacity` 感知单块最大空洞避免无谓扩容。
 //! 2. **扩容迁移**：跳过 `size == 0` 的空拷贝（防 `VUID-vkCmdCopyBuffer-size-01988`），先等全部

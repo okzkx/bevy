@@ -5,7 +5,10 @@ use bevy::{asset::AssetId, ecs::error::BevyError, image::Image, prelude::*};
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     driver::assets::TextureRole,
-    render::{pack_object_record, MeshPool, OBJECT_RECORD_SIZE},
+    render::{
+        instance_abi::{pack_object_record, OBJECT_RECORD_SIZE},
+        MeshPool,
+    },
     scene::{material_texture_handles, AssetInvalidations, AssetReadiness, InstanceRow},
 };
 

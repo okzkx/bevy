@@ -9,7 +9,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::stats::frame_trace::Prepared;
+use crate::render::stats::prepared::Prepared;
 
 use super::config::pack_cluster_uniforms;
 use super::passes::{ClusterBuildDraw, ClusterBuildPass, CompositePipeline};
@@ -57,6 +57,14 @@ pub struct LightingGpu {
 }
 
 impl LightingGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建分簇网格表。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.clusters.extent() != extent {
+            self.last_submitted_slot = None;
+        }
+        self.clusters.rebuild_idle(ctx, extent)
+    }
+
     /// 窗口 resize 时幂等重建分簇网格表（光源常驻表本身不重建；清空已提交槽避免跨尺寸误读）。
     pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.clusters.extent() != extent {

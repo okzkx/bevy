@@ -8,7 +8,9 @@ use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{parse_params_or_default, port_err};
-use crate::render::{apply_ssr_settings, read_ssr_stats, SsrSetParams, SsrStatsParams};
+use crate::render::reflection_port::{
+    apply_ssr_settings, read_ssr_stats, SsrSetParams, SsrStatsParams,
+};
 
 #[system]
 pub(crate) fn ssr_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {

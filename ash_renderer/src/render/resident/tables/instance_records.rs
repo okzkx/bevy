@@ -7,9 +7,9 @@ use bevy::material::AlphaMode;
 use bevy::math::Mat4;
 use bevy::pbr::StandardMaterial;
 
-use crate::common::bytes::{
-    put_f32s, put_mat4, put_u32, put_u32s, put_vec4, read_f32_le, read_i32_le, read_u32_le,
-};
+use crate::common::bytes::{put_f32s, put_mat4, put_u32, put_u32s, put_vec4};
+#[cfg(test)]
+use crate::common::bytes::{read_f32_le, read_i32_le, read_u32_le};
 
 /// 对象表容量（实例槽数）：131072 ≥ 10 万实例压测档，用尽报错不截断。
 pub const OBJECT_TABLE_CAPACITY: u32 = 1 << 17;
@@ -68,6 +68,7 @@ pub struct MaterialAlpha {
 }
 
 /// 解码后的对象表记录（48B）。
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectRecordData {
     pub first_index: u32,
@@ -79,6 +80,7 @@ pub struct ObjectRecordData {
 }
 
 /// 解码后的材质记录（80B）。
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialRecordData {
     pub base_color: [f32; 4],
@@ -93,6 +95,7 @@ pub struct MaterialRecordData {
 }
 
 /// 解码后的 LOD 变体条目（12B）。
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LodEntryData {
     pub first_index: u32,
@@ -101,6 +104,7 @@ pub struct LodEntryData {
 }
 
 /// 解码后的 `VkDrawIndexedIndirectCommand` 条目（20B）。
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndirectCommandData {
     pub index_count: u32,
@@ -237,6 +241,7 @@ pub fn pack_object_record(
 }
 
 /// 从 48B 字节解码对象记录；长度不足返回 `None`。
+#[cfg(test)]
 #[must_use]
 pub fn decode_object_record(bytes: &[u8]) -> Option<ObjectRecordData> {
     if bytes.len() < OBJECT_RECORD_SIZE as usize {
@@ -291,6 +296,7 @@ pub fn pack_material_record(
 }
 
 /// 从 80B 字节解码材质记录；长度不足返回 `None`。
+#[cfg(test)]
 #[must_use]
 pub fn decode_material_record(bytes: &[u8]) -> Option<MaterialRecordData> {
     if bytes.len() < MATERIAL_RECORD_SIZE as usize {
@@ -341,6 +347,7 @@ pub fn pack_lod_entry(
 }
 
 /// 从 12B 字节解码 LOD 变体条目；长度不足返回 `None`。
+#[cfg(test)]
 #[must_use]
 pub fn decode_lod_entry(bytes: &[u8]) -> Option<LodEntryData> {
     if bytes.len() < LOD_ENTRY_SIZE as usize {
@@ -362,6 +369,7 @@ pub fn pack_model(model: &Mat4) -> [u8; MODEL_STRIDE as usize] {
 }
 
 /// 从 64B 字节解码列主序模型矩阵；长度不足返回 `None`。
+#[cfg(test)]
 #[must_use]
 pub fn decode_model(bytes: &[u8]) -> Option<Mat4> {
     if bytes.len() < MODEL_STRIDE as usize {
@@ -375,6 +383,7 @@ pub fn decode_model(bytes: &[u8]) -> Option<Mat4> {
 }
 
 /// 从 20B 字节解码 `VkDrawIndexedIndirectCommand`；长度不足返回 `None`。
+#[cfg(test)]
 #[must_use]
 pub fn decode_indirect_command(bytes: &[u8]) -> Option<IndirectCommandData> {
     if bytes.len() < INDIRECT_COMMAND_SIZE as usize {

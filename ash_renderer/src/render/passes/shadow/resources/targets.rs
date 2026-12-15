@@ -203,6 +203,11 @@ impl ShadowTargets {
         Ok(true)
     }
 
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建屏幕阴影遮罩目标族。
+    pub fn ensure_screen_extent_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.mask_targets.ensure_idle(ctx, extent)
+    }
+
     /// 窗口尺寸变化时幂等重建屏幕阴影遮罩目标族。
     pub fn ensure_screen_extent(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.mask_targets.ensure(ctx, extent)

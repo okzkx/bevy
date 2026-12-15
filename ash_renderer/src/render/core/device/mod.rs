@@ -10,4 +10,4 @@ pub(in crate::render) mod ray_tracing_support;
 pub(in crate::render) mod sampler;
 pub(in crate::render) mod slot_allocator;
 pub(in crate::render) mod swapchain;
-pub(in crate::render) mod transfer;
+pub(crate) mod transfer;

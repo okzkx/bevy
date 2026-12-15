@@ -10,7 +10,7 @@ use bevy::{
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_params, port_err};
-use crate::render::{
+use crate::render::sky_port::{
     apply_sky_settings, apply_sky_uniform, read_sky_stats, SkySetParams, SkySettingsSnapshot,
     SkyUniformParams,
 };

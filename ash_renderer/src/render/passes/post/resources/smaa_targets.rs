@@ -276,11 +276,10 @@ impl SmaaTargets {
         }
     }
 
-    pub(crate) fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    pub(crate) fn rebuild_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.ldr_extent() == extent {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         unsafe {
             self.device
                 .reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty())
@@ -292,6 +291,14 @@ impl SmaaTargets {
         self.build_descriptors()?;
         debug!("SMAA 三目标随 swapchain 重建: {extent:?}");
         Ok(())
+    }
+
+    pub(crate) fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.ldr_extent() == extent {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_idle(ctx, extent)
     }
 
     pub fn ldr_extent(&self) -> vk::Extent2D {

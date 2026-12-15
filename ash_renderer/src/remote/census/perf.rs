@@ -56,8 +56,8 @@ fn mean_of(ledger: &PerfLedger, field: impl Fn(&FrameSample) -> f32) -> f64 {
     (mean * 1000.0).round() as f64 / 1000.0
 }
 
-/// `ash_renderer/perf_stats`：帧时间分位数 + CPU 分段均值 + 显存/规模读数
-///（只读）。分位数按 PerfLedger 当前环形窗口（最近 [`PERF_WINDOW`] 帧）现算。
+/// `ash_renderer/perf_stats`：帧时间分位数 + CPU 分段均值（含 F32 细分与旧键 `rings_shadow_ms`）+
+/// 非重叠 GPU 分段 + 显存/规模读数（只读）。
 ///
 /// # Errors
 /// 诊断资源缺席（系统参数校验失败，bevy_remote 回 internal）。
@@ -73,81 +73,106 @@ pub(crate) fn perf_stats(
 ) -> BrpResult {
     let ((v_used, v_cap), (i_used, i_cap)) = pool.usage();
     let last = perf.snapshot().pop();
-    Ok(json!({
-        "cpu_total_ms": percentile_block(&perf, |s| s.cpu_total_ms),
-        "frame_wall_ms": percentile_block(&perf, |s| s.frame_wall_ms),
-        "gpu_total_ms": percentile_block(&perf, |s| s.gpu_total_ms),
-        "gpu_lighting_ms": percentile_block(&perf, |s| s.gpu_lighting_ms),
-        "gpu_gbuffer_ms": percentile_block(&perf, |s| s.gpu_gbuffer_ms),
-        "gpu_shadow_ms": percentile_block(&perf, |s| s.gpu_shadow_ms),
-        "gpu_shadow_build_ms": percentile_block(&perf, |s| s.gpu_shadow_build_ms),
-        "gpu_shadow_c0_ms": percentile_block(&perf, |s| s.gpu_shadow_c0_ms),
-        "gpu_shadow_c1_ms": percentile_block(&perf, |s| s.gpu_shadow_c1_ms),
-        "gpu_shadow_c2_ms": percentile_block(&perf, |s| s.gpu_shadow_c2_ms),
-        "gpu_shadow_c3_ms": percentile_block(&perf, |s| s.gpu_shadow_c3_ms),
-        "gpu_shadow_eval_ms": percentile_block(&perf, |s| s.gpu_shadow_eval_ms),
-        "gpu_compute_ms": percentile_block(&perf, |s| s.gpu_compute_ms),
-        "gpu_hiz_ms": percentile_block(&perf, |s| s.gpu_hiz_ms),
-        "gpu_ibl_capture_ms": percentile_block(&perf, |s| s.gpu_ibl_capture_ms),
-        "gpu_ray_tracing_tlas_ms": percentile_block(&perf, |s| s.gpu_ray_tracing_tlas_ms),
-        "gpu_ray_tracing_rays_ms": percentile_block(&perf, |s| s.gpu_ray_tracing_rays_ms),
-        "gpu_gi_ms": percentile_block(&perf, |s| s.gpu_gi_ms),
-        "gpu_gi_world_prep_ms": percentile_block(&perf, |s| s.gpu_gi_world_prep_ms),
-        "gpu_gi_estimate_ms": percentile_block(&perf, |s| s.gpu_gi_estimate_ms),
-        "gpu_gi_world_filter_ms": percentile_block(&perf, |s| s.gpu_gi_world_filter_ms),
-        "gpu_gi_screen_ms": percentile_block(&perf, |s| s.gpu_gi_screen_ms),
-        "gpu_gi_tlas_ms": percentile_block(&perf, |s| s.gpu_gi_tlas_ms),
-        "gpu_ssao_ms": percentile_block(&perf, |s| s.gpu_ssao_ms),
-        "gpu_ssr_ms": percentile_block(&perf, |s| s.gpu_ssr_ms),
-        "gpu_present_ms": percentile_block(&perf, |s| s.gpu_present_ms),
-        "sections_mean": {
-            "wait_slot_ms": mean_of(&perf, |s| s.wait_slot_ms),
-            "acquire_ms": mean_of(&perf, |s| s.acquire_ms),
-            "assemble_ms": mean_of(&perf, |s| s.assemble_ms),
-            "rings_ms": mean_of(&perf, |s| s.rings_ms),
-            "rings_shadow_ms": mean_of(&perf, |s| s.rings_shadow_ms),
-            "rings_cluster_ms": mean_of(&perf, |s| s.rings_cluster_ms),
-            "rings_prepare_gi_ms": mean_of(&perf, |s| s.rings_prepare_gi_ms),
-            "rings_tables_ms": mean_of(&perf, |s| s.rings_tables_ms),
-            "record_submit_ms": mean_of(&perf, |s| s.record_submit_ms),
-            "present_ms": mean_of(&perf, |s| s.present_ms),
-        },
-        "latest": last.map(|s| json!({
+    let sections_mean = json!({
+        "wait_slot_ms": mean_of(&perf, |s| s.wait_slot_ms),
+        "acquire_ms": mean_of(&perf, |s| s.acquire_ms),
+        "assemble_ms": mean_of(&perf, |s| s.assemble_ms),
+        "rings_ms": mean_of(&perf, |s| s.rings_ms),
+        "rings_scene_prep_ms": mean_of(&perf, |s| s.rings_scene_prep_ms),
+        "rings_dirty_log_ms": mean_of(&perf, |s| s.rings_dirty_log_ms),
+        "rings_view_light_ms": mean_of(&perf, |s| s.rings_view_light_ms),
+        "rings_ibl_ms": mean_of(&perf, |s| s.rings_ibl_ms),
+        "rings_aabb_ms": mean_of(&perf, |s| s.rings_aabb_ms),
+        "rings_shadow_ubo_ms": mean_of(&perf, |s| s.rings_shadow_ubo_ms),
+        "rings_shadow_ms": mean_of(&perf, |s| s.rings_shadow_ms),
+        "rings_cluster_ms": mean_of(&perf, |s| s.rings_cluster_ms),
+        "rings_prepare_gi_ms": mean_of(&perf, |s| s.rings_prepare_gi_ms),
+        "rings_tables_ms": mean_of(&perf, |s| s.rings_tables_ms),
+        "record_submit_ms": mean_of(&perf, |s| s.record_submit_ms),
+        "present_ms": mean_of(&perf, |s| s.present_ms),
+    });
+    let memory = json!({
+        "mesh_vertex_used": v_used,
+        "mesh_vertex_capacity": v_cap,
+        "mesh_index_used": i_used,
+        "mesh_index_capacity": i_cap,
+        "image_resident_count": image_cache.resident_count(),
+        "image_resident_bytes": image_cache.resident_bytes(),
+        "image_graveyard": image_cache.graveyard_len(),
+        "upload_bytes_total": ledger.stats.upload_bytes_total,
+    });
+    let mut out = serde_json::Map::new();
+    let mut insert_pct = |key: &str, f: fn(&FrameSample) -> f32| {
+        out.insert(key.to_string(), percentile_block(&perf, f));
+    };
+    insert_pct("cpu_total_ms", |s| s.cpu_total_ms);
+    insert_pct("frame_wall_ms", |s| s.frame_wall_ms);
+    insert_pct("gpu_total_ms", |s| s.gpu_total_ms);
+    insert_pct("gpu_composite_ms", |s| s.gpu_composite_ms);
+    insert_pct("gpu_transparent_ms", |s| s.gpu_transparent_ms);
+    insert_pct("gpu_lighting_ms", |s| s.gpu_lighting_ms);
+    insert_pct("gpu_gbuffer_ms", |s| s.gpu_gbuffer_ms);
+    insert_pct("gpu_shadow_ms", |s| s.gpu_shadow_ms);
+    insert_pct("gpu_shadow_build_ms", |s| s.gpu_shadow_build_ms);
+    insert_pct("gpu_shadow_c0_ms", |s| s.gpu_shadow_c0_ms);
+    insert_pct("gpu_shadow_c1_ms", |s| s.gpu_shadow_c1_ms);
+    insert_pct("gpu_shadow_c2_ms", |s| s.gpu_shadow_c2_ms);
+    insert_pct("gpu_shadow_c3_ms", |s| s.gpu_shadow_c3_ms);
+    insert_pct("gpu_shadow_eval_ms", |s| s.gpu_shadow_eval_ms);
+    insert_pct("gpu_compute_ms", |s| s.gpu_compute_ms);
+    insert_pct("gpu_hiz_ms", |s| s.gpu_hiz_ms);
+    insert_pct("gpu_ibl_capture_ms", |s| s.gpu_ibl_capture_ms);
+    insert_pct("gpu_ray_tracing_tlas_ms", |s| s.gpu_ray_tracing_tlas_ms);
+    insert_pct("gpu_ray_tracing_rays_ms", |s| s.gpu_ray_tracing_rays_ms);
+    insert_pct("gpu_gi_ms", |s| s.gpu_gi_ms);
+    insert_pct("gpu_gi_world_prep_ms", |s| s.gpu_gi_world_prep_ms);
+    insert_pct("gpu_gi_estimate_ms", |s| s.gpu_gi_estimate_ms);
+    insert_pct("gpu_gi_world_filter_ms", |s| s.gpu_gi_world_filter_ms);
+    insert_pct("gpu_gi_screen_ms", |s| s.gpu_gi_screen_ms);
+    insert_pct("gpu_gi_tlas_ms", |s| s.gpu_gi_tlas_ms);
+    insert_pct("gpu_ssao_ms", |s| s.gpu_ssao_ms);
+    insert_pct("gpu_ssr_ms", |s| s.gpu_ssr_ms);
+    insert_pct("gpu_present_ms", |s| s.gpu_present_ms);
+    out.insert("sections_mean".to_string(), sections_mean);
+    out.insert(
+        "latest".to_string(),
+        json!(last.map(|s| json!({
             "frame_wall_ms": s.frame_wall_ms,
             "cpu_total_ms": s.cpu_total_ms,
             "gpu_total_ms": s.gpu_total_ms,
             "instance_rows": s.instance_rows,
             "visible_rows": s.visible_rows,
-        })),
-        "scale": {
+        }))),
+    );
+    out.insert(
+        "scale".to_string(),
+        json!({
             "instance_rows": last.as_ref().map(|s| s.instance_rows),
             "visible_rows": last.as_ref().map(|s| s.visible_rows),
             "ledger_rows": ledger.len(),
             "object_slots": ledger.stats.object_slots,
             "material_slots": ledger.stats.material_slots,
             "scan_candidates": ledger.stats.scan_candidates,
-        },
-        "memory": {
-            "mesh_vertex_used": v_used,
-            "mesh_vertex_capacity": v_cap,
-            "mesh_index_used": i_used,
-            "mesh_index_capacity": i_cap,
-            "image_resident_count": image_cache.resident_count(),
-            "image_resident_bytes": image_cache.resident_bytes(),
-            "image_graveyard": image_cache.graveyard_len(),
-            "upload_bytes_total": ledger.stats.upload_bytes_total,
-        },
-        "workload": { "enabled": workload.enabled, "rows": workload.rows },
-        "gpu_timer_enabled": timer.enabled,
-        "staleness_note": "分位数 = PerfLedger 环形窗口现算（Last 帧循环逐帧 push）；GPU 区间 = 本槽两帧前的提交",
-    }))
+        }),
+    );
+    out.insert("memory".to_string(), memory);
+    out.insert(
+        "workload".to_string(),
+        json!({ "enabled": workload.enabled, "rows": workload.rows }),
+    );
+    out.insert("gpu_timer_enabled".to_string(), json!(timer.enabled));
+    out.insert(
+        "staleness_note".to_string(),
+        json!("分位数 = PerfLedger 环形窗口现算（Last 帧循环逐帧 push）；GPU 区间 = 本槽两帧前的提交"),
+    );
+    Ok(Value::Object(out))
 }
 
 /// `ash_renderer/perf_samples`：原始样本导出（`{"last": N}` 取最近 N 条，
 /// 缺省 256，上限 2048 = 窗口容量）——报告期离线汇总（CSV/表格）的数据源。
 ///
 /// # Errors
-/// 参数不合法（last 非法值）。
+/// 参数不合法（`last` 超出上限）或序列化失败。
 #[system]
 pub(crate) fn perf_samples(In(params): In<Option<Value>>, perf: Res<PerfLedger>) -> BrpResult {
     let p: LastParams = parse_params_or_default(params)?;
@@ -157,52 +182,13 @@ pub(crate) fn perf_samples(In(params): In<Option<Value>>, perf: Res<PerfLedger>)
     }
     let all = perf.snapshot();
     let start = all.len().saturating_sub(last);
-    let rows: Vec<Value> = all
-        .iter()
-        .skip(start)
-        .map(|s| {
-            json!({
-                "frame_wall_ms": s.frame_wall_ms,
-                "cpu_total_ms": s.cpu_total_ms,
-                "wait_slot_ms": s.wait_slot_ms,
-                "acquire_ms": s.acquire_ms,
-                "assemble_ms": s.assemble_ms,
-                "rings_ms": s.rings_ms,
-                "rings_shadow_ms": s.rings_shadow_ms,
-                "rings_cluster_ms": s.rings_cluster_ms,
-                "rings_prepare_gi_ms": s.rings_prepare_gi_ms,
-                "rings_tables_ms": s.rings_tables_ms,
-                "record_submit_ms": s.record_submit_ms,
-                "present_ms": s.present_ms,
-                "gpu_compute_ms": s.gpu_compute_ms,
-                "gpu_shadow_ms": s.gpu_shadow_ms,
-                "gpu_shadow_build_ms": s.gpu_shadow_build_ms,
-                "gpu_shadow_c0_ms": s.gpu_shadow_c0_ms,
-                "gpu_shadow_c1_ms": s.gpu_shadow_c1_ms,
-                "gpu_shadow_c2_ms": s.gpu_shadow_c2_ms,
-                "gpu_shadow_c3_ms": s.gpu_shadow_c3_ms,
-                "gpu_shadow_eval_ms": s.gpu_shadow_eval_ms,
-                "gpu_gbuffer_ms": s.gpu_gbuffer_ms,
-                "gpu_lighting_ms": s.gpu_lighting_ms,
-                "gpu_hiz_ms": s.gpu_hiz_ms,
-                "gpu_gi_ms": s.gpu_gi_ms,
-                "gpu_gi_world_prep_ms": s.gpu_gi_world_prep_ms,
-                "gpu_gi_estimate_ms": s.gpu_gi_estimate_ms,
-                "gpu_gi_world_filter_ms": s.gpu_gi_world_filter_ms,
-                "gpu_gi_screen_ms": s.gpu_gi_screen_ms,
-                "gpu_gi_tlas_ms": s.gpu_gi_tlas_ms,
-                "gpu_ssao_ms": s.gpu_ssao_ms,
-                "gpu_ssr_ms": s.gpu_ssr_ms,
-                "gpu_ibl_capture_ms": s.gpu_ibl_capture_ms,
-                "gpu_ray_tracing_tlas_ms": s.gpu_ray_tracing_tlas_ms,
-                "gpu_ray_tracing_rays_ms": s.gpu_ray_tracing_rays_ms,
-                "gpu_present_ms": s.gpu_present_ms,
-                "gpu_total_ms": s.gpu_total_ms,
-                "instance_rows": s.instance_rows,
-                "visible_rows": s.visible_rows,
-            })
-        })
-        .collect();
+    let mut rows = Vec::with_capacity(all.len().saturating_sub(start));
+    for sample in all.iter().skip(start) {
+        rows.push(
+            serde_json::to_value(sample)
+                .map_err(|e| invalid_params(format!("帧样本序列化失败：{e}")))?,
+        );
+    }
     Ok(json!({ "total": all.len(), "returned": rows.len(), "samples": rows }))
 }
 

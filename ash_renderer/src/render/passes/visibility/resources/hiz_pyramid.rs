@@ -269,11 +269,11 @@ impl HizPyramid {
         )
     }
 
-    /// resize 随 swapchain 重建（`screen_extent` 没变则跳过）。
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建 Hi-Z 金字塔（`screen_extent` 没变跳过）。
     ///
     /// # Errors
-    /// 等待排空或新资源创建失败。
-    pub fn rebuild(
+    /// 新资源创建失败。
+    pub fn rebuild_idle(
         &mut self,
         ctx: &Context,
         extent: vk::Extent2D,
@@ -282,7 +282,6 @@ impl HizPyramid {
         if self.screen_extent == extent {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         self.drop_resources();
         let base_extent = half_res_extent(extent);
         self.screen_extent = extent;
@@ -303,6 +302,23 @@ impl HizPyramid {
             MAX_FRAMES_IN_FLIGHT,
         );
         Ok(())
+    }
+
+    /// resize 随 swapchain 重建（`screen_extent` 没变则跳过）。
+    ///
+    /// # Errors
+    /// 等待排空或新资源创建失败。
+    pub fn rebuild(
+        &mut self,
+        ctx: &Context,
+        extent: vk::Extent2D,
+        depth_images: &[vk::Image],
+    ) -> Result<()> {
+        if self.screen_extent == extent {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_idle(ctx, extent, depth_images)
     }
 
     /// 读回指定级全量（原始 f32 行主序）。布局 `GENERAL → TRANSFER_SRC_OPTIMAL → GENERAL`。
@@ -462,7 +478,7 @@ impl HizPyramid {
                         create_view(
                             device,
                             depth_images[slot],
-                            crate::render::DEPTH_FORMAT,
+                            crate::render::core::target::depth::DEPTH_FORMAT,
                             depth,
                         )
                     }

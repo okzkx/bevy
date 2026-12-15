@@ -32,8 +32,8 @@ use crate::{
     common::error_syntax::{OnceLog, ResultTierExt},
     driver::assets::BcnCache,
     render::{
-        BindlessTextureTable, Context, FramePool, ImageCache, InstanceTable, MeshPool, OverlayGpu,
-        RayTracingGpu, Uploader, OBJECT_RECORD_SIZE,
+        instance_abi::OBJECT_RECORD_SIZE, BindlessTextureTable, Context, FramePool, ImageCache,
+        InstanceTable, MeshPool, OverlayGpu, RayTracingGpu, Uploader,
     },
     scene::{
         AssetInvalidations, AssetReadiness, AssetRetirements, InstanceLedger, LodDemand, LodGroups,

@@ -8,8 +8,11 @@ use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_enabled, parse_params, port_err, res};
 use crate::render::{
-    apply_shadow_compact, apply_shadow_settings, conservative_world_aabb, read_shadow_stats,
-    MeshPool, ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSetParams, ShadowSettings,
+    conservative_world_aabb,
+    shadow_port::{
+        apply_shadow_compact, apply_shadow_settings, read_shadow_stats, ShadowSetParams,
+    },
+    MeshPool, ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings,
 };
 use crate::scene::InstanceLedger;
 

@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::render::{
-    sample_cull_visible_count, Context, CullDiagnostics, IndirectStats, InstanceTable,
+    visibility_port::sample_cull_visible_count, Context, CullDiagnostics, IndirectStats,
+    InstanceTable,
 };
 use crate::scene::{DrawListVerify, InstanceLedger};
 

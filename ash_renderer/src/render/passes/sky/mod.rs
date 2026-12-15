@@ -10,10 +10,6 @@
 //! | `port.rs` | 强类型窄控制面（原子校验 / 常量天空自检 / `sky_stats`） |
 
 mod config;
-mod port;
+pub mod port;
 
-pub use self::config::{SkyParamRanges, SkySettings, SKY_PARAM_RANGES};
-pub use self::port::{
-    apply_sky_settings, apply_sky_uniform, read_sky_stats, SkySetParams, SkySettingsSnapshot,
-    SkyUniformParams,
-};
+pub use self::config::{SkySettings, SKY_PARAM_RANGES};

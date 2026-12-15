@@ -6,10 +6,8 @@ pub mod settings;
 
 pub use self::cascades::{
     cascade_matrices, CascadeFit, ShadowCascadeInput, ShadowCascades, SHADOW_CASCADES,
-    SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE,
 };
 pub use self::quality::ShadowQualityPreset;
 pub use self::settings::{
-    ShadowBackend, ShadowDebugMode, ShadowParamRanges, ShadowQuality, ShadowSettings,
-    SHADOW_PARAM_RANGES,
+    ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, SHADOW_PARAM_RANGES,
 };

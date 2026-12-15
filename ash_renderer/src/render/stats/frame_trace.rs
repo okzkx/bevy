@@ -1,13 +1,12 @@
 //! 全局渲染管线逐段追踪：本帧每个 pass / 功能段的录制状态、跳过原因与已打点 GPU 毫秒。
 //!
 //! 由 `draw_frame` 在门控算完之后覆盖写，overlay 管线总览只读展示，**不参与任何渲染决策**。
-//! 只记录能证实的事实：门控为假记设置关，空场 / 空透明 / 非 Lambert 这类宿主过滤记自动
-//! 跳过，能力未就绪单列一档；进了段但宿主无法证实内部是否早退的记未知，不猜。
-//!
 //! [`SegmentId`] 的顺序就是展示顺序：① 帧首、② compute 前置（含子步骤）、② 小计、③–⑨
 //! 各段，最后是合成与 ⑧ 后处理段下挂的五个功能子行。
 
 use bevy::prelude::*;
+
+use super::prepared::SegmentOutcome;
 
 /// 追踪段总数（23 条主行 + 5 个功能子行）。
 pub const SEGMENT_COUNT: usize = 28;
@@ -88,7 +87,7 @@ impl SegmentId {
         self as usize
     }
 
-    /// 面板显示名。
+    /// 面板显示名（与 `record_frame.rs` 九段编号完全对齐，无编号冲突）。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -108,9 +107,9 @@ impl SegmentId {
             Self::GBuffer => "④ G-buffer",
             Self::Scgi => "④.5 表面缓存 GI（SCGI）",
             Self::Ssao => "④.6 环境光遮蔽（SSAO）",
-            Self::Composite => "合成（HDR 光照 + 天空）",
-            Self::Ssr => "④.7 屏幕空间反射（SSR）",
-            Self::TransparentForward => "⑤ 透明前向",
+            Self::Composite => "⑤ 合成（HDR 光照 + 天空）",
+            Self::Ssr => "⑤.1 屏幕空间反射（SSR）",
+            Self::TransparentForward => "⑤.2 透明前向",
             Self::HiZReduce => "⑥ Hi-Z 归约",
             Self::Bloom => "⑦ Bloom 泛光链",
             Self::PostProcess => "⑧ 后处理（tonemap + SMAA + UI）",
@@ -179,84 +178,13 @@ impl TraceState {
     }
 }
 
-/// 一个功能段在备料阶段自报的追踪结论：取代帧循环末尾集中猜测跳过原因。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SegmentOutcome {
-    /// 本帧已生成录制束，将在录制阶段执行。
-    Recorded,
-    /// 本帧已录制并附带简短状态说明（如 IBL 仅应用无重烘）。
-    RecordedNote(&'static str),
-    /// 设置开关关闭。
-    Disabled(&'static str),
-    /// 宿主按本帧条件自动跳过（空场 / 非 Lambert / 冻结等）。
-    AutoSkipped(&'static str),
-    /// 能力或资源尚未就绪。
-    NotReady(&'static str),
-    /// 无法证实是否录制。
-    Unknown(&'static str),
-}
-
-/// 功能备料的统一返回：录制束（`None` = 本帧不录）与本段自报追踪结论同源产出。
-#[derive(Debug)]
-pub struct Prepared<D> {
-    pub draw: Option<D>,
-    pub outcome: SegmentOutcome,
-}
-
-impl<D> Prepared<D> {
-    #[must_use]
-    pub fn recorded(draw: D) -> Self {
-        Self {
-            draw: Some(draw),
-            outcome: SegmentOutcome::Recorded,
-        }
-    }
-
-    #[must_use]
-    pub fn disabled(reason: &'static str) -> Self {
-        Self {
-            draw: None,
-            outcome: SegmentOutcome::Disabled(reason),
-        }
-    }
-
-    #[must_use]
-    pub fn skipped(reason: &'static str) -> Self {
-        Self {
-            draw: None,
-            outcome: SegmentOutcome::AutoSkipped(reason),
-        }
-    }
-
-    #[must_use]
-    pub fn not_ready(reason: &'static str) -> Self {
-        Self {
-            draw: None,
-            outcome: SegmentOutcome::NotReady(reason),
-        }
-    }
-
-    #[must_use]
-    pub fn unknown(reason: &'static str) -> Self {
-        Self {
-            draw: None,
-            outcome: SegmentOutcome::Unknown(reason),
-        }
-    }
-
-    #[must_use]
-    pub fn is_recorded(&self) -> bool {
-        self.draw.is_some()
-    }
-}
-
 /// 一行的状态 + 跳过原因 + 已打点 GPU 毫秒。
 #[derive(Clone, Copy, Debug)]
 pub struct SegmentStatus {
     pub state: TraceState,
     /// 跳过原因或补充说明；录制且无需说明时为空。
     pub reason: Option<&'static str>,
-    /// 只填有独立 timestamp 的段；None = 并入父段读数。
+    /// 只填有独立 timestamp 的段；`None` = 并入父段读数。
     pub ms: Option<f32>,
 }
 
@@ -270,7 +198,7 @@ impl Default for SegmentStatus {
     }
 }
 
-/// 本帧管线追踪：draw_frame 覆盖写，overlay 只读。
+/// 本帧管线追踪：`draw_frame` 覆盖写，overlay 只读。
 #[derive(Resource, Debug)]
 pub struct FrameTrace {
     frame: u64,

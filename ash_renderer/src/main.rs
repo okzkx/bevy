@@ -43,7 +43,7 @@ fn main() -> AppExit {
         .add_plugins(
             DefaultPlugins
                 .build()
-                // 资产根指到仓库根 assets/（bevy 自带 FlightHelmet 在此）：默认按
+                // 资产根指到仓库根 assets/（默认 Sponza 与场景资产在此）：默认按
                 // CARGO_MANIFEST_DIR（cargo run → ash_renderer/）或 exe 目录（直跑 →
                 // target/debug/）解析，两种跑法都到不了仓库根，故编译期拼出确定位置。
                 .set(AssetPlugin {
@@ -72,13 +72,13 @@ fn main() -> AppExit {
         .add_plugins(AshMaterialHookPlugin)
         // 宽高比补位：随窗口 resize 修正相机 aspect_ratio
         .add_plugins(AshCameraAspectPlugin)
-        // 相机卫兵：Update 幂等清扫不带 CameraOrbit 的外来相机（glTF 内嵌相机等）
+        // 相机卫兵：SpawnScene 紧跟 WorldInstanceSpawn 剥离外来相机组件（保留子节点）
         .add_plugins(AshCameraGuardPlugin)
-        // 相机轨道控制：左键拖拽环绕 + 滚轮推拉，驱动带 CameraOrbit 的相机
+        // 相机轨道控制：检视/漫游双模式（右键/WASD 漫游、Alt 环绕/缩放/平移），驱动 CameraOrbit
         .add_plugins(AshCameraControlPlugin)
         // 日光方向控制：中键拖拽旋转太阳方位/仰角，驱动带 SunOrbit 的方向光
         .add_plugins(AshLightControlPlugin)
-        // 场景进场：load FlightHelmet + spawn WorldAssetRoot + 到货统计
+        // 场景进场：按 --scene 加载场景（默认 Sponza）+ spawn WorldAssetRoot + 到货统计
         .add_plugins(SceneEntryPlugin)
         // 稳定槽账本：PostUpdate 传播后按 Changed/Removed 增量维护 Entity→实例数据
         .add_plugins(AshLedgerPlugin)

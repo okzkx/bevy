@@ -6,7 +6,7 @@ use bevy::prelude::Resource;
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
-use crate::render::stats::frame_trace::Prepared;
+use crate::render::stats::prepared::Prepared;
 
 use super::config::transparent_skip_reason;
 use super::passes::{TransparentFrame, TransparentPasses, TransparentPipeline};

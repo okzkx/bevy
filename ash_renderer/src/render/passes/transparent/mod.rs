@@ -27,8 +27,5 @@ pub(crate) use self::passes::{
     TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_FORWARD_PIPELINE, TRANSPARENT_GATHER_PIPELINE,
     TRANSPARENT_SORT_PIPELINE,
 };
-pub use self::port::{
-    read_transparent_row_count, read_transparent_sort_snapshot, TransparentSortSnapshot,
-};
 pub(crate) use self::resources::TRANSPARENT_SET_DESC;
 pub use self::transparent_gpu::{TransparentGpu, TransparentStage};

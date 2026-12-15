@@ -17,7 +17,7 @@ use texpresso;
 use thiserror::Error;
 
 use crate::render::full_mip_chain;
-use crate::render::level_bytes;
+use crate::render::transfer_abi::level_bytes;
 
 /// 缓存键与缓存文件格式都挂这个版本号：编码行为变了，旧缓存自然失效。
 pub(in crate::driver) const BAKE_VERSION: u32 = 2;
@@ -296,7 +296,7 @@ fn downsample_rgba8(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::block_bytes;
+    use crate::render::transfer_abi::block_bytes;
 
     #[test]
     fn block_byte_table() {

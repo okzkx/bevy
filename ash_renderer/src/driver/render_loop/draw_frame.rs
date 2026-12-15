@@ -1,698 +1,214 @@
-//! ash 帧循环系统本体：一次 update = 一帧——处理 resize → 等帧槽空出 → acquire →
-//! 组装 DrawList → 帧槽 UBO 与环写入 → compute 段 dispatch 与诊断回读 →
-//! overlay 绘制 → 录制并提交 → present。
+//! ash 帧循环系统本体：一次 update = 一帧，按四阶段清晰编排：
+//! 1. [`prepare_scene_and_ubos`]：DrawList 增量组装 → 视图/灯光/IBL/AABB/阴影与分簇 UBO → 四实例环写入；
+//! 2. [`prepare_features`]：求交器（先于 GI 与阴影就绪 `ray_set`）→ SSAO/SSR/GI/帧 UBO → 可见性/缺口/UI/后链备料；
+//! 3. [`record_and_present`]：组装 `RenderFeatures` → 录制提交 → 发布 `on_submitted` → present → 帧样本入账；
+//! 4. [`record_frame_trace`]：把 28 段自报状态与已打点 GPU 毫秒写入 [`crate::render::FrameTrace`]。
 //!
-//! 资源内聚在各模块：本模块只做编排和错误分流（OUT_OF_DATE 是"重试"不是"失败"）。
-//! 系统注册与禁渲染补位在 [`crate::driver`]（AshDriverPlugin），初始化与拆除链在
-//! [`crate::driver::vulkan_lifecycle`]。参数束在 [`super::frame_input`]，各族准备单元在
-//! [`super::prepare`]。
-//!
-//! 调度：`Last`，与采集同帧闭环——Update 变更 → PostUpdate 传播 + `scene::ledger`
-//! 账本对账 → Last 消费账本：DrawList 槽位枚举与环写入（[`crate::driver::drawlist`]）
-//! → 录制提交。上传票据在 GPU 侧等待，CPU 不阻塞。
-//!
-//! 帧槽：`frames.current_index()` 只在系统末尾的 `advance` 处推进，draw_frame 在
-//! `wait_for_slot` 后取一次为 `slot`，本帧全部帧槽环/UBO/描述符集按它定位。
-//!
-//! 错误：错误点一行 `or_warn`/`or_fatal` 后 `?` 冒泡进统一错误通道，本系统只管控制流。
-//! swapchain 过时让路走 `?`（Warn 级）本帧作废；最小化让路是正常流程，用 if 早退不进
-//! 错误通道。present 真失败保持显式分支：先暂存，`advance` 照常跑保持帧槽账本一致后
-//! 再冒泡。
-//!
-//! 坑：acquire 成功之后的 Vulkan 真失败必须致命退出——同步状态已无法恢复，warn 后
-//! 继续会等一个永远无人 signal 的 fence，直接死锁。
+//! 帧槽与错误边界：最小化与 acquire `OUT_OF_DATE` 提前让路；acquire 之后的 Vulkan 真失败必须致命退出，
+//! present 真失败先完成 `advance` 保帧槽账本一致再冒泡。
 
+use ash::vk;
 use bevy::{ecs::system::NonSendMarker, prelude::*};
 
 use ash_macros::system;
 
-use crate::{
-    common::error_syntax::{fatal, ResultTierExt},
-    render::{
-        ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeInput,
-        ReflectionPrepareInput, RenderFeatures, RenderMode, SceneResources, SegmentId,
-        SsaoPrepareInput, TraceState, UiDraw, UploadWait, VisibilityRingOps,
-    },
-    scene::InstanceLedger,
-};
-
-use super::frame_input::{FrameInput, PassFrame};
-use super::prepare::{
-    create_cluster_build_draw, create_overlay_draw, prepare_ray_tracing, prepare_visibility,
-    shadow_frame_draw, transparent_draw, RayTracingFrameArgs,
-};
+use crate::common::error_syntax::{fatal, ResultTierExt};
 use crate::driver::{
     diagnostics::FrameStopwatch,
-    drawlist::{self, DrawabilitySources, ParityDirty},
-    resize::rebuild_size_dependent,
-    streaming::sample_gaps,
-    view::{FrameLight, FrameView},
+    resize::{rebuild_size_dependent, ResizeTargets},
 };
 
-/// ash 帧循环系统（注册与排序在 [`crate::driver`]；流程与错误分流见模块文档）。
+use super::feature_stage::{run_feature_stage, FeaturePrepCtx};
+use super::frame_input::{FrameInput, RayTracingInput};
+use super::prepare::TransparentInput;
+use super::scene_stage::run_scene_stage;
+use super::stage_state::{apply_frame_trace, FrameOutcomes, PreparedFeatures, ScenePrepared};
+use super::submit_stage::{run_submit_stage, RecordCtx, SubmitReceipt};
+
+/// ash 帧循环系统（注册与排序在 [`crate::driver`]；四阶段编排见模块文档）。
 #[system]
 pub(crate) fn draw_frame(
     mut input: FrameInput,
     _main_thread: NonSendMarker,
 ) -> Result<(), BevyError> {
     input.gi.gpu.invalidate_frame_submission();
-    // 已置位致命错误：上一帧可能停在"fence 已 reset 但未提交"之类的半状态，
-    // 再进一帧会在 wait_for_slot 上永久阻塞，连 fatal_gate 写的 AppExit 都轮不到
-    // runner 观察。退出链由 teardown_vulkan 负责。
     if crate::common::error::fatal_pending() {
         return Ok(());
     }
-    let FrameInput {
-        gpu,
-        timing,
-        frame_trace,
-        scene,
-        ibl,
-        visibility,
-        shadow,
-        post,
-        cluster,
-        transparent,
-        gap_snapshot,
-        overlay,
-        gate,
-        logs,
-        scene_aabb_cache,
-        ray_tracing,
-        gi,
-        gi_local,
-        ssao,
-        reflection,
-        presence_scratch,
-    } = &mut input;
-
-    // —— 帧首：最小化让路 + 挂起重建（尺寸相关资源随新 extent 重建，幂等；pending
-    // 全部重建成功才清——失败帧让路或退出，下个帧首原样重试）。
-    if gate.yield_minimized(&mut gpu.resized) {
+    if input.gate.yield_minimized(&mut input.gpu.resized) {
         return Ok(());
     }
-    gate.rebuild_if_pending(gpu.swapchain.pending_rebuild(), || {
-        rebuild_size_dependent(
-            gpu,
-            &mut visibility.gpu,
-            post,
-            cluster,
-            ray_tracing,
-            &mut ssao.gpu,
-            &mut reflection.gpu,
-            &mut shadow.gpu,
-        )
-    })?;
+    input
+        .gate
+        .rebuild_if_pending(input.gpu.swapchain.pending_rebuild(), || {
+            rebuild_size_dependent(ResizeTargets {
+                gpu: &mut input.gpu,
+                visibility: &mut input.visibility.gpu,
+                post: &mut input.post,
+                cluster: &mut input.cluster,
+                ray_tracing: &mut input.ray_tracing,
+                ssao: &mut input.ssao.gpu,
+                reflection: &mut input.reflection.gpu,
+                shadow: &mut input.shadow.gpu,
+                gi: &mut input.gi.gpu,
+            })
+        })?;
 
-    // —— 等本槽位上一轮提交完成 + 重置命令缓冲（fence 的重置在提交前一刻）。
-    let mut watch = FrameStopwatch::start(&mut timing.perf);
-    gpu.frames.wait_for_slot()?;
-    let slot = gpu.frames.current_index();
-    watch.wait_slot_done(&mut timing.timer, slot)?;
-    // 本帧槽 fence 已等完：无阻塞收割上一轮 GPU 拷回的 144B `ring + counters` 异步快照。
-    gi.gpu
+    let mut watch = FrameStopwatch::start(&mut input.timing.perf);
+    input
+        .gpu
+        .frames
+        .wait_for_slot()
+        .or_fatal("帧槽等待/重置失败，渲染链无法继续")?;
+    let slot = input.gpu.frames.current_index();
+    watch.wait_slot_done(&mut input.timing.timer, slot)?;
+    input
+        .gi
+        .gpu
         .on_slot_ready(slot)
         .or_fatal("GI 帧槽统计收割失败，渲染链无法继续")?;
 
-    // —— acquire：OUT_OF_DATE = 这个 swapchain 已不可用（最小化/恢复/独占模式切换等），
-    // 必须立即重建，等不得下一帧
-    // —— acquire：OUT_OF_DATE/次优在 Swapchain::acquire_index 内消化（置位 + 让路），
-    // 重建交给下个帧首（幂等）；次优照常画完本帧。
-    let index = gpu
+    let index = input
+        .gpu
         .swapchain
-        .acquire_index(gpu.frames.current().image_available)?;
+        .acquire_index(input.gpu.frames.current().image_available)?;
     watch.acquire_done();
-    let extent = gpu.swapchain.extent;
-    // 追踪从真正开始画的一帧起算：让路帧（最小化/acquire 过时）保留上一帧的完整读数。
-    frame_trace.begin_frame();
+    let extent = input.gpu.swapchain.extent;
+    input.frame_trace.begin_frame();
 
-    // —— 组装 DrawList（增量）：实例槽缺/mesh 未驻留/材质缺席的行暂缓，就绪后自愈。
-    let sources = DrawabilitySources::new(
-        &scene.pool,
-        &scene.std_materials,
-        &scene.lod_groups,
-        scene.residency_settings.floor_anchor,
-    );
-    drawlist::assemble_update(&mut scene.ledger, sources);
-    watch.assemble_done();
-    scene.verify.verify_assembly(&scene.ledger, sources);
-    // 奇偶脏集先于视图取走，此后 assembly 视图对账本共享借用
-    // —— 静态门控要在取走**之前**取样：取走本身会把两套集合清空，之后再问
-    // "本帧有没有模型环待写"就永远得到"没有"（判定线①会误判成静止）。
-    let ledger_quiescent = scene.ledger.is_quiescent();
-    let parity_pending = scene.ledger.parity_dirty_pending();
-    // 11.8.7 只场景变档：本帧是否"只有模型矩阵在动"（其余五项全空）。判据必须在
-    // `take` 之前取：`take` 会清两套奇偶集，之后 LOD 待写就再也看不出来了。
-    let model_only = scene.ledger.model_only_change();
-    let lod_pending = scene.ledger.parity_dirty_pending_lod();
-    let dirty = ParityDirty::take(&mut scene.ledger, slot);
-    // 模型脏实体 → 对象表槽（自发光表增量重建的输入；空 = 全量重建）。
-    let emissive_changed_slots = scene.ledger.model_dirty_slots(&dirty.model);
-    let ledger: &InstanceLedger = &scene.ledger;
-    let assembly = ledger.assembly_view();
-    let pending_rows = ledger.len() - assembly.slots.len();
-    logs.log_assembly_status(pending_rows, ledger.len(), assembly.alpha_override);
-
-    // —— 帧槽 UBO 与环写入：复用安全靠 wait_for_slot 的 fence——写发生在本槽上一轮
-    // 使用完成之后（帧槽轮转只是定位）。
-    let render_mode = *scene.render_mode;
-    let view = FrameView::from_camera(&scene.cameras, logs);
-    let light = FrameLight::gather(
-        &scene.lights,
-        &view,
-        scene.ambient.as_deref(),
-        render_mode,
-        ledger.is_empty(),
-        logs,
-    );
-    // 环境光照烘焙计划：脏帧才重烘（sky_hash 含大气参数/太阳/100 m 量化海拔），
-    // ibl_enabled=false 时只可能带"布局初始化"一次。判定只在这里做，录制层照单执行。
-    // 天空是环境光的上游：天空关掉时不捕获、环境项回退常量 ambient
-    //（与 UBO 里 ibl_enabled 的合成口径一致）。
-    let ibl_plan = ibl.gpu.prepare(&IblBakeInput {
-        sky: &scene.sky,
-        dir_to_light: light.dir_to_light,
-        light_color: light.light_color,
-        altitude: view.camera.map_or(0.0, |c| c.pos.y),
-        enabled: ibl.settings.enabled && scene.sky.enabled,
-    });
-    let scene_clean = ledger_quiescent && !parity_pending;
-    let scene_aabb = scene_aabb_cache.get_or_update(
-        ledger,
-        &scene.pool,
-        assembly.slots.len(),
-        scene_clean,
-    );
-    let shadow_plan = shadow.prepare_ubo(
-        &gpu.ctx,
-        extent,
-        slot,
-        &view,
-        &light,
-        scene_aabb,
-        scene_clean,
-        assembly.slots.len() as u32,
-    )?;
-    watch.rings_shadow_done();
-    cluster.write_slot(slot, &view, extent)?;
-    watch.rings_cluster_done();
-
-    let gbuffer_sampled_set = post.gbuffer.sampled_set(slot);
-    let ldr_target = post.gpu.ldr_target(slot);
-    // estimation 的光线求交集：描述符集没写过的帧不绑（避免未更新描述符校验报错）。
-    let gi_ray_set = ray_tracing
-        .settings
-        .as_ref()
-        .filter(|s| s.enabled)
-        .and_then(|_| ray_tracing.gpu.as_ref()?.ready_set(slot));
-    // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）
-    let indirect_count = assembly.slots.len() as u32;
-    // SSAO 自治备料：确保目标尺寸、推进 IGN 帧号、产出录制束 + 自报追踪 + 合成第 7 集。
-    let (ssao_prepared, ssao_set) = ssao
-        .gpu
-        .prepare(
-            &gpu.ctx,
-            SsaoPrepareInput {
-                extent,
-                settings: &ssao.settings,
-                slot,
-                frame_set: gpu.frame_uniform_table.frame_set(slot),
-                gbuffer_set: gbuffer_sampled_set,
-            },
-        )
-        .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    let ssao_outcome = ssao_prepared.outcome;
-    let ssao_draw = ssao_prepared.draw;
-    let shadow_debug_active = shadow.settings.debug_mode != crate::render::ShadowDebugMode::Off;
-    let display_mode = if shadow_debug_active {
-        RenderMode::Unlit
-    } else {
-        render_mode
-    };
-    // 反射自治备料：按 scale 确保目标匹配 + 打包 128B push（关档/调试视图 = None，零命令零屏障）
-    let camera_pose = view.camera.as_ref().map(|c| (c.pos, c.rot));
-    let reflection_out = reflection
-        .gpu
-        .prepare(
-            &gpu.ctx,
-            ReflectionPrepareInput {
-                settings: &reflection.settings,
-                view_proj: view.view_proj,
-                camera: camera_pose,
-                mode: display_mode,
-                slot,
-                extent,
-                hdr_image: post.gbuffer.hdr_image(slot),
-                hdr_view: post.gbuffer.hdr_view(slot),
-                frame_set: gpu.frame_uniform_table.frame_set(slot),
-                gbuffer_set: gbuffer_sampled_set,
-                ibl_set: ibl.gpu.frame_set(),
-            },
-        )
-        .or_fatal("反射目标重建失败，渲染链无法继续")?;
-    let reflection_outcome = reflection_out.prepared.outcome;
-    let reflection_draw = reflection_out.prepared.draw;
-    let reflection_submitted = reflection_out.submitted;
-    let scene_diag = scene_aabb.map_or(0.0, |(mn, mx)| (mx - mn).length());
-    let gi_scene_clean = ledger_quiescent && !parity_pending;
-    if gi
-        .gpu
-        .maybe_adapt_volume(
-            &gpu.ctx,
-            &mut gi.settings,
-            scene_diag,
-            indirect_count,
-            gi_scene_clean,
-        )
-        .or_fatal("GI 自适应 Volume 表重建失败")?
-    {
-        gi_local.on_table_rebuilt();
-    }
-    // 表面缓存 GI 自治备料：尺寸对齐 → 门控推进 → UBO/光源写入 → 录制束 + 本帧双缓冲辐照度采样集。
-    let gi_prepared = gi
-        .gpu
-        .prepare(GiPrepareContext {
-            ctx: &gpu.ctx,
+    let prepared_scene = prepare_scene_and_ubos(&mut input, slot, extent, &mut watch)?;
+    let (outcomes, present_failure) = {
+        let FrameInput {
+            gpu,
+            timing,
+            scene,
+            ibl,
+            visibility,
+            shadow,
+            post,
+            cluster,
+            transparent,
+            gap_snapshot,
+            overlay,
+            ray_tracing,
+            gi,
+            gi_local,
+            ssao,
+            reflection,
+            gap_scratch,
+            ..
+        } = &mut input;
+        let prepared_features = prepare_features(
+            &prepared_scene,
             slot,
             extent,
-            settings: &gi.settings,
-            state: gi_local,
-            camera_pos: view.camera.map(|c| c.pos),
-            view_proj: view.view_proj,
-            scene_clean: gi_scene_clean,
-            env_bake: !ibl_plan.is_empty(),
-            dir_to_light: light.dir_to_light,
-            light_color: light.light_color,
-            ambient_color: light.ambient_color,
-            frame_set: gpu.frame_uniform_table.frame_set(slot),
-            gbuffer_set: gbuffer_sampled_set,
-            ibl_set: ibl.gpu.frame_set(),
-            ldr: ldr_target,
-            instance_set: scene.instance_table.frame_set(slot),
-            texture_set: gpu.tables.descriptor_set(),
-            ray_set: gi_ray_set,
-            instance_count: indirect_count,
-            lights: cluster.gpu.clusters(),
-            emissive_increment: GiEmissiveIncrement {
-                slots: &emissive_changed_slots,
-                model_only,
-                lod_pending,
+            &mut watch,
+            FeaturePrepCtx {
+                gpu,
+                scene,
+                ibl,
+                visibility,
+                shadow,
+                post,
+                cluster,
+                gap_snapshot,
+                overlay,
+                gi,
+                gi_local,
+                ssao,
+                reflection,
+                gap_scratch,
             },
-        })
-        .or_fatal("GI 帧准备失败，渲染链无法继续")?;
-    let gi_outcome = gi_prepared.prepared.outcome;
-    let gi_draw = gi_prepared.prepared.draw;
-    let scgi_set = gi_prepared.scgi_set;
-    let scgi_this_frame = gi_prepared.scgi_consumer;
-    let so_strength = if gi.settings.specular_occlusion {
-        gi.settings.specular_occlusion_strength.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let scgi_pack = [
-        u32::from(scgi_this_frame),
-        gi.settings.gi_intensity.clamp(0.0, 4.0).to_bits(),
-        so_strength.to_bits(),
-        0,
-    ];
-    gpu.frame_uniform_table.write_frame_ubo(
-        slot,
-        &view,
-        &light,
-        render_mode,
-        &scene.sky,
-        &ibl.settings,
-        scgi_pack,
-    )?;
-    watch.rings_prepare_gi_done();
-
-    // 四环写入：模型增量 + 材质全量 + 在场全量 + LOD 表增量，都落本帧槽的环
-    // （wait_for_slot 之后，fence 证据同本帧 UBO）。
-    drawlist::write_model_ring(&mut scene.instance_table, ledger, &dirty.model, slot)?;
-    let has_transparent_material = drawlist::write_material_ring(
-        &mut scene.instance_table,
-        sources.std_materials,
-        &scene.image_cache,
-        assembly.materials,
-        slot,
-    )?;
-    drawlist::write_presence_ring(
-        &mut scene.instance_table,
-        assembly.slots,
-        slot,
-        presence_scratch,
-    )?;
-    let clear_lod_slots = drawlist::write_lod_table_ring(
-        &mut scene.instance_table,
-        ledger,
-        sources.pool,
-        sources.lod_groups,
-        &dirty.lod,
-        slot,
-    )?;
-    watch.rings_done();
-
-    // —— compute 段：各步骤按开关决定 dispatch 或 host 填充（A/B 对照），诊断读数在
-    // 写入路径之后取，都在 wait_for_slot 的 fence 保护内。诊断只进计量，任何系统不得
-    // 据此决定画什么。
-    let pass_frame = PassFrame {
-        slot,
-        bound: scene.instance_table.used_object_slots(),
-        view_proj: view.view_proj,
-        screen: [extent.width as f32, extent.height as f32],
-        live: assembly.slots,
-    };
-    let instances = &mut scene.instance_table;
-    let vis_prepared = prepare_visibility(
-        &pass_frame,
-        visibility,
-        camera_pose,
-        ledger.len(),
-        pending_rows,
-        instances,
-    )?;
-    let frustum_cull_outcome = vis_prepared.frustum_cull.outcome;
-    let frustum_cull_draw = vis_prepared.frustum_cull.draw;
-    let occlusion_outcome = vis_prepared.occlusion.outcome;
-    let occl_dispatch = vis_prepared.occlusion.draw;
-    let lod_outcome = vis_prepared.lod.outcome;
-    let lod_dispatch = vis_prepared.lod.draw;
-    let indirect_outcome = vis_prepared.indirect.outcome;
-    let indirect_dispatch = vis_prepared.indirect.draw;
-    let visible_among_live = vis_prepared.visible_among_live;
-    let want_diag_copy = vis_prepared.want_diag_copy;
-    // 缺口快照：读本槽缺口标记环（视锥剔除关闭帧 = host 全可见口径）。
-    sample_gaps(
-        &pass_frame,
-        gap_snapshot,
-        instances,
-        frustum_cull_draw.is_none(),
-    )?;
-
-    // —— 求交器：TLAS 容量 → 光线求交集换绑 → 地址表 → ② 段录制束。光线求交关/未就绪
-    // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
-    let (ray_tracing_draw, rt_tlas_outcome, rt_debug_outcome) = prepare_ray_tracing(
-        ray_tracing,
-        &gpu.ctx,
-        &mut gpu.frames,
-        &mut scene.instance_table,
-        RayTracingFrameArgs {
-            ledger,
-            pool: &scene.pool,
-            lod_groups: &scene.lod_groups,
-            dirty_models: &dirty.model,
-            dirty_hint: crate::render::TlasDirtyHint {
-                scene_clean: ledger_quiescent && !parity_pending,
-                model_only,
-                lod_pending,
-                mask_alpha_test: gi.settings.mask_alpha_test,
-            },
+            ray_tracing,
+            transparent,
+        )?;
+        let outcomes = prepared_features.outcomes;
+        let receipt = record_and_present(
+            &prepared_scene,
+            prepared_features,
             slot,
-            instance_count: indirect_count,
+            index,
             extent,
-        },
-    )?;
-
-    // —— overlay 绘制：图集整传（可能多一张 transfer 票据，本帧 upload_wait 快照必须在此后取，
-    // 见 UploadWait::snapshot）→ 镶嵌 → 顶点环写入。UI 数据缺席 = None（record_frame 的
-    // UI 段整段跳过）。
-    let ui = create_overlay_draw(
-        &gpu.ctx,
-        &mut gpu.tables,
-        &mut gpu.uploader,
-        overlay,
-        slot,
-        extent,
-    )?;
-
-    // 按需异步诊断镜像：仅当诊断面板打开且有可见性 compute 执行时才把 b3/b6/b8 拷出；
-    // 面板关闭态零 GPU→CPU 拷出、零读回缓冲分配。
-    let diag_copy = if want_diag_copy {
-        scene
-            .instance_table
-            .prepare_diag_readback(slot, pass_frame.bound)
-            .or_fatal("准备可见性诊断回读镜像失败，渲染链无法继续")?
-    } else {
-        None
-    };
-    let visibility_ring_ops = VisibilityRingOps {
-        fill_marks_visible: (frustum_cull_draw.is_none() && pass_frame.bound > 0)
-            .then(|| (scene.instance_table.mark_buffer(slot), pass_frame.bound)),
-        fill_occ_visible: (occl_dispatch.is_none() && pass_frame.bound > 0)
-            .then(|| (scene.instance_table.occ_mark_buffer(slot), pass_frame.bound)),
-        clear_lod_slots,
-        lod_level_buffer: Some(scene.instance_table.lod_level_buffer(slot)),
-        fill_lod_zero: (lod_dispatch.is_none() && pass_frame.bound > 0)
-            .then(|| (scene.instance_table.lod_level_buffer(slot), pass_frame.bound)),
-        diag_copy,
+            watch,
+            RecordCtx {
+                gpu,
+                timing,
+                scene,
+                ibl,
+                visibility,
+                post,
+                cluster,
+                overlay,
+                gi,
+                ssao,
+                reflection,
+            },
+        )?;
+        transparent.gpu.on_submitted(slot, receipt.has_transparent);
+        if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
+            rt_gpu.on_submitted(slot, receipt.has_rt_debug);
+        }
+        (outcomes, receipt.present_failure)
     };
 
-    // —— 录制 + 提交。上传票据在 GPU 侧等待（ALL_COMMANDS），CPU 不阻塞。
-    // 坑：image_available 已被置位、image 已到手，从这里起任何失败都只能致命退出，
-    // 不能 warn 后继续（理由见模块文档）。
-    // 本帧呈现目标与 render_finished 同号（按 image 分配），录制提交与 present 共用
-    let target = gpu.swapchain.target(index);
-    let instances = &scene.instance_table;
-    let transparent_prepared =
-        transparent_draw(transparent, slot, indirect_count, has_transparent_material)?;
-    let transparent_outcome = transparent_prepared.outcome;
-    let transparent_frame = transparent_prepared.draw;
-    // shadow：命令组装（读 shadow 标记 + LOD 档位环，逐在场行 × 每 cascade，无遮挡参与、
-    // LOD 再粗一档）与 depth pass 同门；空场/关闭整段跳过，set 与深度图屏障恒录。
-    let (shadow_frame, shadow_outcome) = shadow_frame_draw(
-        shadow,
-        shadow_plan,
-        instances,
-        &scene.pool,
-        gpu.frame_uniform_table.frame_set(slot),
-        gbuffer_sampled_set,
-        gpu.tables.descriptor_set(),
-        gi_ray_set,
-        extent,
-        slot,
-        indirect_count,
-    )?;
-    let cluster_prepared = create_cluster_build_draw(cluster, indirect_count);
-    let cluster_outcome = cluster_prepared.outcome;
-    let cluster_build = cluster_prepared.draw;
-    let post_prepared = post.prepare(slot, display_mode)?;
-    let post_outcomes = post_prepared.outcomes;
-    let post_draw = post_prepared.draw;
-
-    // —— ④⑤ 场景资源与规格（feature 各束的共用底座，②⑤⑧ 复绑）
-    let res = SceneResources {
-        pipeline: post.gbuffer.pipeline_rec(),
-        bindless_set: gpu.tables.descriptor_set(),
-        frame_set: gpu.frame_uniform_table.frame_set(slot),
-        instance_set: instances.frame_set(slot),
-        vertex_buffer: scene.pool.vertex_buffer(),
-        index_buffer: scene.pool.index_buffer(),
-        // 命令环句柄在 count = 0 时不被读（record_frame 的场景绘制整段跳过）
-        indirect_count,
-        indirect_buffer: instances.indirect_buffer(slot),
-        // SceneResources 借 GBufferTargets 引用（record_frame 消费附件视图与采样集）
-        gbuffer: post.gbuffer.targets(),
-        composite: cluster.gpu.composite_rec(),
-    };
-    let has_rt_debug = ray_tracing_draw
-        .as_ref()
-        .is_some_and(|draw| draw.debug.is_some());
-    let has_gi = gi_draw.is_some();
-    let has_estimation = gi_draw
-        .as_ref()
-        .is_some_and(|draw| draw.estimation.is_some());
-    let has_scgi = gi_draw.as_ref().is_some_and(|draw| draw.upsample.is_some());
-    let submitted_normal_source = gi.settings.normal_source;
-    let trace_ibl_bake = !ibl_plan.is_empty();
-    let mut feature = RenderFeatures {
-        // —— ① 帧首
-        timer: timing.timer.enabled.then_some(&*timing.timer),
-        // —— ② compute 前置
-        visibility_ring_ops,
-        frustum_cull: frustum_cull_draw,
-        hiz: HizFrameDraw {
-            occlusion: occl_dispatch,
-            pyramid: visibility.gpu.hiz(),
-            reduce: visibility.gpu.hiz_reduce(),
-        },
-        lod: lod_dispatch,
-        indirect: indirect_dispatch,
-        shadow: shadow_frame,
-        cluster: ClusterFrameDraw {
-            build: cluster_build,
-            set: cluster.gpu.clusters().frame_set(slot),
-        },
-        transparent: transparent_frame,
-        scgi_set,
-        ibl: ibl.gpu.frame_draw(ibl_plan),
-        // —— ② compute 前置：求交器（BLAS 待建 / TLAS / 调试图）
-        ray_tracing: ray_tracing_draw,
-        // —— ④.5 表面缓存：回收三件 + 播种 + ⑧ 段视图（GI 关 = None）
-        gi: gi_draw,
-        // —— ④.6 屏幕空间环境光遮蔽：GI 后、合成前（关档 = None）
-        ssao: ssao_draw,
-        ssao_set,
-        // —— ④.7 屏幕空间反射：合成后、透明层前（关档 / 调试视图 = None）
-        reflection: reflection_draw,
-        // —— ⑦⑧ 后链 + UI
-        post: post_draw,
-        // 图集整传 → 镶嵌 → 顶点环写入后才有 UI 产物；无 UI 跳过
-        ui: ui.as_ref().map(|(paint, buffers)| UiDraw {
-            overlay: overlay.gpu.pipeline_rec(),
-            paint,
-            buffers: *buffers,
-        }),
-        // —— ⑨ 提交
-        upload_wait: UploadWait::snapshot(&gpu.uploader),
-    };
-    gpu.frames.record_frame(&target, &mut feature, &res)?;
-    let has_ssao = feature.ssao.is_some();
-    let has_exposure = feature.post.has_exposure();
-    let has_cluster_build = feature.cluster.build.is_some();
-    let has_transparent = feature.transparent.is_some();
-    drop(feature);
-    post.gpu.on_submitted(slot, has_exposure);
-    ibl.gpu.on_submitted(ibl_plan);
-    cluster.gpu.on_submitted(slot, has_cluster_build);
-    transparent.gpu.on_submitted(slot, has_transparent);
-    if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
-        rt_gpu.on_submitted(slot, has_rt_debug);
-    }
-    scene
-        .instance_table
-        .on_diag_submitted(slot, if want_diag_copy { pass_frame.bound } else { 0 });
-    // queueSubmit 成功后发布本次实际生产者、push 参数与 SCGI 写完标志；失败/让路保持资格为空。
-    gi.gpu.on_submitted(
-        slot,
-        has_gi,
-        submitted_normal_source,
-        has_estimation,
-        has_scgi,
-        extent,
-    );
-    // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
-    ssao.gpu.on_submitted(slot, has_ssao);
-    // 反射图仅在提交成功后翻转历史奇偶与发布本槽已写完标志（失败/让路不推进历史）。
-    reflection.gpu.on_submitted(slot, reflection_submitted);
-    watch.record_done();
-
-    // —— present：OUT_OF_DATE 已在 present_digest 内标过时（下个帧首重建）；真失败
-    // 先暂存——提交已发生，advance 必须照常推进保持帧槽账本一致，收尾后在系统末尾冒泡。
-    let present_failure =
-        gpu.swapchain
-            .present_digest(gpu.ctx.queue, target.render_finished, index);
-    watch.present_done();
-
-    // —— 帧样本入账：只进计量。让路帧（最小化/acquire 过时）不经过此处。
-    watch.push(&mut timing.perf, indirect_count, visible_among_live);
-
-    // —— 管线链追踪：结构段恒记 Recorded，全部功能与子行按各 feature 自报结果落账。
-    frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
-    frame_trace.apply(
-        SegmentId::Ibl,
-        ibl.settings.trace_outcome(scene.sky.enabled, trace_ibl_bake),
-    );
-    frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
-    frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
-    frame_trace.apply(SegmentId::FrustumCull, frustum_cull_outcome);
-    frame_trace.apply(SegmentId::HiZOcclusion, occlusion_outcome);
-    frame_trace.apply(SegmentId::Lod, lod_outcome);
-    frame_trace.apply(SegmentId::Indirect, indirect_outcome);
-    frame_trace.apply(SegmentId::ShadowCommands, shadow_outcome);
-    frame_trace.apply(SegmentId::ClusterBuild, cluster_outcome);
-    frame_trace.apply(SegmentId::TransparentCollect, transparent_outcome);
-    frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
-    frame_trace.apply(SegmentId::ShadowDepth, shadow_outcome);
-    frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
-    frame_trace.apply(SegmentId::Scgi, gi_outcome);
-    frame_trace.apply(SegmentId::Ssao, ssao_outcome);
-    frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
-    frame_trace.apply(SegmentId::Ssr, reflection_outcome);
-    frame_trace.apply(SegmentId::TransparentForward, transparent_outcome);
-    frame_trace.mark(SegmentId::HiZReduce, TraceState::Recorded);
-    frame_trace.apply(SegmentId::Bloom, post_outcomes.bloom);
-    frame_trace.mark(SegmentId::PostProcess, TraceState::Recorded);
-    frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
-    frame_trace.apply(
-        SegmentId::SubSky,
-        scene.sky.trace_outcome(render_mode == RenderMode::Lambert),
-    );
-    frame_trace.apply(SegmentId::SubExposure, post_outcomes.exposure);
-    frame_trace.apply(SegmentId::SubColorScope, post_outcomes.color_scope);
-    frame_trace.apply(SegmentId::SubTonemap, post_outcomes.tonemap);
-    frame_trace.apply(SegmentId::SubSmaa, post_outcomes.smaa);
-    // 毫秒只填有独立 timestamp 的段；其余行在面板上显示"并入父段"。
-    if timing.timer.enabled
-        && let Some(sample) = timing.perf.latest()
-    {
-        frame_trace.set_ms(SegmentId::Ibl, sample.gpu_ibl_capture_ms);
-        frame_trace.set_ms(SegmentId::RayTracingTlas, sample.gpu_ray_tracing_tlas_ms);
-        frame_trace.set_ms(SegmentId::RayTracingDebug, sample.gpu_ray_tracing_rays_ms);
-        frame_trace.set_ms(SegmentId::ComputeTotal, sample.gpu_compute_ms);
-        frame_trace.set_ms(SegmentId::ShadowCommands, sample.gpu_shadow_build_ms);
-        frame_trace.set_ms(SegmentId::ShadowDepth, sample.gpu_shadow_ms);
-        frame_trace.set_ms(SegmentId::GBuffer, sample.gpu_gbuffer_ms);
-        frame_trace.set_ms(SegmentId::Scgi, sample.gpu_gi_ms);
-        frame_trace.set_ms(SegmentId::Ssao, sample.gpu_ssao_ms);
-        frame_trace.set_ms(SegmentId::Composite, sample.gpu_lighting_ms);
-        frame_trace.set_ms(SegmentId::Ssr, sample.gpu_ssr_ms);
-        frame_trace.set_ms(SegmentId::HiZReduce, sample.gpu_hiz_ms);
-        frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
-    }
-
-    visibility.gpu.on_submitted(slot);
-    gpu.frames.advance();
+    record_frame_trace(&mut input, &outcomes);
+    input.visibility.gpu.on_submitted(slot);
+    input.gpu.frames.advance();
     match present_failure {
         Some(e) => Err(fatal("present 失败，渲染链无法继续", e)),
         None => Ok(()),
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scgi_initialization_is_published_only_after_successful_submission() {
-        let source = include_str!("draw_frame.rs");
-        let submit = source.find("gpu.frames.record_frame(&target").unwrap();
-        let published = source.find("gi.gpu.on_submitted(").unwrap();
-        assert!(published > submit);
-        assert!(
-            !include_str!("../../render/passes/gi/passes/scheduler.rs").contains("mark_written(")
-        );
-        assert!(
-            include_str!("../../render/passes/gi/gi_gpu.rs")
-                .contains("self.scgi.mark_written(slot);")
-        );
-    }
+/// 阶段 1：DrawList 增量组装、视图/灯光/IBL/AABB/阴影与分簇 UBO 写入，以及四实例环写入。
+fn prepare_scene_and_ubos(
+    input: &mut FrameInput,
+    slot: usize,
+    extent: vk::Extent2D,
+    watch: &mut FrameStopwatch,
+) -> Result<ScenePrepared, BevyError> {
+    run_scene_stage(input, slot, extent, watch)
+}
 
-    #[test]
-    fn failed_attempts_clear_provenance_and_probes_use_submitted_passes() {
-        let source = include_str!("draw_frame.rs");
-        let clear = source
-            .find("input.gi.gpu.invalidate_frame_submission();")
-            .unwrap();
-        assert!(
-            clear
-                < source
-                    .find("if crate::common::error::fatal_pending()")
-                    .unwrap()
-        );
-        assert!(
-            source.find("gi.gpu.on_submitted(").unwrap()
-                > source.find("gpu.frames.record_frame(&target").unwrap()
-        );
-        let probe = include_str!("../../render/passes/gi/port/estimate_probe.rs");
-        assert!(probe.contains("pixel_input(world, slot, pixel, submitted.normal_source)"));
-        assert!(probe.contains("!submitted.has_estimation"));
-        assert!(!probe.contains("pixel_input(world, slot, pixel, settings.normal_source)"));
-    }
+/// 阶段 2：求交器先于 GI 与 RT 阴影就绪 `ray_set`，随后完成全部渲染功能备料与主帧 UBO 写入。
+fn prepare_features<'rt, 't>(
+    sc: &ScenePrepared,
+    slot: usize,
+    extent: vk::Extent2D,
+    watch: &mut FrameStopwatch,
+    ctx: FeaturePrepCtx<'_, '_, '_>,
+    ray_tracing: &'rt mut RayTracingInput<'_>,
+    transparent: &'t TransparentInput<'_>,
+) -> Result<PreparedFeatures<'rt, 't>, BevyError> {
+    run_feature_stage(sc, slot, extent, watch, ctx, ray_tracing, transparent)
+}
 
-    #[test]
-    fn frozen_frames_are_traced_as_auto_skipped_not_unknown() {
-        let sched = include_str!("../../render/passes/gi/passes/scheduler.rs");
-        assert!(sched.contains("if gate.frozen {"));
-        assert!(sched.contains("Prepared::skipped(\"静态收敛冻结\")"));
-        let draw = include_str!("draw_frame.rs");
-        assert!(draw.contains("frame_trace.apply(SegmentId::Scgi, gi_outcome);"));
-    }
+/// 阶段 3：录制提交、发布 `on_submitted`、present 与帧样本入账。
+fn record_and_present(
+    sc: &ScenePrepared,
+    pf: PreparedFeatures<'_, '_>,
+    slot: usize,
+    index: u32,
+    extent: vk::Extent2D,
+    watch: FrameStopwatch,
+    ctx: RecordCtx<'_, '_, '_>,
+) -> Result<SubmitReceipt, BevyError> {
+    run_submit_stage(sc, pf, slot, index, extent, watch, ctx)
+}
+
+/// 阶段 4：将本帧全部 28 段自报状态与已打点 GPU 毫秒写入 [`crate::render::FrameTrace`]。
+fn record_frame_trace(input: &mut FrameInput, outcomes: &FrameOutcomes) {
+    let latest = input
+        .timing
+        .timer
+        .enabled
+        .then(|| input.timing.perf.latest())
+        .flatten();
+    apply_frame_trace(
+        &mut input.frame_trace,
+        outcomes,
+        &input.ibl.settings,
+        &input.scene.sky,
+        latest,
+    );
 }

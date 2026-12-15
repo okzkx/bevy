@@ -17,16 +17,12 @@
 
 mod config;
 mod passes;
-mod port;
+pub mod port;
 mod resources;
 mod ssao_gpu;
 
-pub use self::config::{
-    SsaoParamRanges, SsaoSettings, SsaoSettingsPatch, SSAO_PARAM_RANGES, SSAO_STEPS_RANGE,
-    SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
-};
+pub use self::config::{SsaoSettings, SSAO_PARAM_RANGES};
 pub use self::passes::{SsaoFrameDraw, SsaoPrepareInput};
-pub use self::port::{apply_ssao_settings, read_ssao_dump, read_ssao_stats};
 pub use self::ssao_gpu::{SsaoGpu, SsaoStage};
 pub(crate) use self::resources::{
     SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,

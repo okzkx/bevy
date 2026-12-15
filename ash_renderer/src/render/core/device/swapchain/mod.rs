@@ -183,10 +183,8 @@ impl Swapchain {
         self.out_of_date
     }
 
-    /// 窗口尺寸变化或 OUT_OF_DATE 后重建。窗口最小化（尺寸为 0），或尺寸没变且未过时，什么都不做。
-    ///
-    /// 坑：一次真重建约 60ms，调用方必须去抖（`driver/resize.rs` 的 `ResizeGate`），不要拖拽中每步都调。
-    pub fn rebuild(&mut self, ctx: &Context) -> Result<()> {
+    /// 判断当前是否确实需要重建交换链：最小化（extent=0）或尺寸未变且未过时返回 `Ok(false)`。
+    pub fn needs_rebuild(&self, ctx: &Context) -> Result<bool> {
         let caps = unsafe {
             ctx.surface_fns
                 .get_physical_device_surface_capabilities(ctx.physical_device, ctx.surface)
@@ -194,21 +192,39 @@ impl Swapchain {
         // 0 尺寸不能建 swapchain：保留旧的，窗口恢复后会再收到 resize
         if caps.current_extent.width == 0 || caps.current_extent.height == 0 {
             info!("窗口最小化（extent=0），swapchain 暂不重建");
-            return Ok(());
+            return Ok(false);
         }
         // 坑：上次重建失败会留下空壳（句柄 null、extent 是旧值），尺寸相等也必须重建，否则之后每帧都拿 null 去 acquire
         if caps.current_extent == self.extent
             && self.swapchain != vk::SwapchainKHR::null()
             && !self.out_of_date
         {
-            return Ok(());
+            return Ok(false);
         }
-        // 在飞帧还在用旧 image，先等 GPU 全部做完再拆。
-        unsafe { ctx.device.device_wait_idle() }?;
+        Ok(true)
+    }
+
+    /// 在调用方已完成 `device_wait_idle()` 排空的前提下原地重建交换链（不重复等待 GPU）。
+    ///
+    /// # Errors
+    /// 新交换链、image view 或信号量创建失败。
+    pub fn rebuild_idle(&mut self, ctx: &Context) -> Result<()> {
         // 坑：不能直接写 `*self = Self::new(ctx)?`——右边先求值，会变成先建新再拆旧
         self.destroy();
         *self = Self::create(ctx, true)?;
         Ok(())
+    }
+
+    /// 窗口尺寸变化或 OUT_OF_DATE 后重建。窗口最小化（尺寸为 0），或尺寸没变且未过时，什么都不做。
+    ///
+    /// 坑：一次真重建约 60ms，调用方必须去抖（`driver/resize.rs` 的 `ResizeGate`），不要拖拽中每步都调。
+    pub fn rebuild(&mut self, ctx: &Context) -> Result<()> {
+        if !self.needs_rebuild(ctx)? {
+            return Ok(());
+        }
+        // 在飞帧还在用旧 image，先等 GPU 全部做完再拆。
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_idle(ctx)
     }
 
     /// 销毁 views、信号量和 swapchain。可重复调用：拆完句柄清空，再调是空操作。

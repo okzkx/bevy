@@ -34,7 +34,7 @@ pub(crate) static TRANSPARENT_FORWARD_PIPELINE: PipelineDesc = PipelineDesc {
         &SHADOW_SET_DESC,
     ],
     push: None,
-    color_formats: &[crate::render::HDR_FORMAT],
+    color_formats: &[crate::render::core::target::color::HDR_FORMAT],
     depth_format: Some(crate::render::core::target::depth::DEPTH_FORMAT),
 };
 

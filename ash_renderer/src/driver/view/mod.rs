@@ -5,6 +5,10 @@ mod grade;
 mod lighting;
 mod scene;
 
-pub(in crate::driver) use self::grade::{update_auto_wb, update_tod_grade};
+pub(in crate::driver) use self::grade::{
+    refresh_color_scope_snapshot, update_auto_wb, update_tod_grade,
+};
 pub(in crate::driver) use self::lighting::FrameLight;
-pub(in crate::driver) use self::scene::{FrameView, SceneAabbCache, SceneInput};
+pub(in crate::driver) use self::scene::{
+    write_frame_ubo, FrameUboWriteArgs, FrameView, SceneAabbCache, SceneInput,
+};

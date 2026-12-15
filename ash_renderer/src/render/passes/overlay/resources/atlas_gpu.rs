@@ -10,10 +10,12 @@ use bevy::image::ImageSamplerDescriptor;
 use bevy::log::debug;
 
 use crate::common::error::{Result, VulkanError};
-use crate::render::{
-    sampler_key, BindlessTextureTable, Context, GpuImage, ImageSpec, SlotBinding, StagingImageCopy,
-    Ticket, UploadBatch, Uploader,
-};
+use crate::render::core::asset::image_spec::ImageSpec;
+use crate::render::core::device::context::Context;
+use crate::render::core::device::sampler::sampler_key;
+use crate::render::core::device::transfer::{StagingImageCopy, Ticket, UploadBatch, Uploader};
+use crate::render::resident::assets::gpu_image::GpuImage;
+use crate::render::resident::tables::bindless_texture_table::{BindlessTextureTable, SlotBinding};
 
 /// 一代图集/用户贴图的 GPU 资源与 bindless 槽位。
 struct AtlasSlot {

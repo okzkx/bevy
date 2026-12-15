@@ -6,7 +6,7 @@ use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{parse_params, parse_params_or_default, port_err};
-use crate::render::{
+use crate::render::ray_tracing_port::{
     apply_ray_tracing_settings, read_ray_tracing_census, read_ray_tracing_dump,
     read_ray_tracing_stats, RayTracingCensusParams, RayTracingCensusSnapshot, RayTracingDumpParams,
     RayTracingSetParams,

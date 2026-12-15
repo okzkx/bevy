@@ -1,12 +1,14 @@
 //! resize 单元：吸收窗口 resize 消息、裁决"本帧整帧让路"还是"帧首按需重建"
-//!（ResizeGate），以及尺寸相关资源的重建施工（rebuild_size_dependent）。
-//! `draw_frame` 的 `Local`，跨帧保持；frame 只经方法交互，不碰字段。
+//!（[`ResizeGate`]），以及尺寸相关资源的单次 `device_wait_idle` 统一重建
+//!（[`rebuild_size_dependent`]，同步纳管全部 11 项子系统含 [`GiGpu`]）。
 
 use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, ReflectionGpu, ShadowGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT},
+    render::{
+        Context, GiGpu, ReflectionGpu, ShadowGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT,
+    },
 };
 
 use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
@@ -15,8 +17,6 @@ use crate::driver::render_loop::prepare::{ClusterInput, PostInput};
 /// 坑：Windows 最小化即发 `Resized(0,0)`，此后对旧 swapchain 的 `acquire` 无限阻塞，
 /// 而阻塞点在 runner 的 `app.update()` 里——消息泵冻死，任务栏"还原"永远点不到。
 /// 对策：最小化整帧让路，不碰 Vulkan。
-/// 坑：FIFO present mode 下 acquire 在显示队列满/表面失配时会阻塞，拖拽中尤甚；
-/// MAILBOX 下 present 直接替换未上屏帧，acquire 不排队。
 ///
 /// 尺寸变化只标 pending、帧首按需重建——acquire 永远落在新 swapchain 上，拖拽中帧循环
 /// 持续流动（宁可渲染卡顿，不要冻结）。
@@ -31,9 +31,6 @@ pub(super) struct ResizeGate {
 impl ResizeGate {
     /// 吸收本帧 resize 消息；返回 `true` = 窗口最小化中，调用方本帧整帧让路。
     /// 让路是正常流程而非失败，不走错误通道、不打日志。
-    ///
-    /// 一次 update 可能积压多条消息（拖拽 125Hz 输入 vs 60fps 帧），逐条刷状态，
-    /// 以最新一条为准。
     pub(super) fn yield_minimized(&mut self, resized: &mut MessageReader<WindowResized>) -> bool {
         for msg in resized.read() {
             if msg.width == 0.0 || msg.height == 0.0 {
@@ -62,65 +59,85 @@ impl ResizeGate {
     }
 }
 
-/// 尺寸变化 → 帧首按需重建，时机在 acquire 之前。rebuild 幂等（尺寸没变就空手而归），
-/// 拖拽中每步一建、帧循环不断流。其余尺寸相关资源随其后按新 extent 重建（同样幂等；
-/// 各自带 device_wait_idle，不会引用到在飞旧资源）。swapchain 重建失败让路下帧重试，
-/// 其余失败致命退出。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn rebuild_size_dependent(
-    gpu: &mut FrameGpuInput,
-    visibility: &mut VisibilityGpu,
-    post: &mut PostInput,
-    cluster: &mut ClusterInput,
-    ray_tracing: &mut RayTracingInput<'_>,
-    ssao: &mut SsaoGpu,
-    reflection: &mut ReflectionGpu,
-    shadow: &mut ShadowGpu,
-) -> Result<(), BevyError> {
-    let ctx: &Context = &gpu.ctx;
-    gpu.swapchain
-        .rebuild(ctx)
-        .or_warn("resize 后重建失败，下帧重试")?;
-    let extent = gpu.swapchain.extent;
-    // 求交调试图随尺寸重建（光线求交关/未建时无资源，空操作）
-    if let Some(rt_gpu) = ray_tracing.gpu.as_mut() {
-        rt_gpu
-            .resize(ctx, extent)
-            .or_fatal("光线求交调试图重建失败，渲染链无法继续")?;
-    }
-    gpu.frames
-        .rebuild_depth(ctx, extent)
-        .or_fatal("深度附件重建失败，渲染链无法继续")?;
-    // Hi-Z 金字塔随深度附件同批重建（warmup 重置，遮挡测试让路到金字塔重新就绪）
-    visibility
-        .resize(ctx, extent, &per_slot(|s| gpu.frames.depth_image(s)))
-        .or_fatal("Hi-Z 金字塔重建失败，渲染链无法继续")?;
-    post.gpu
-        .resize(ctx, extent)
-        .or_fatal("后处理链（Bloom/SMAA）重建失败，渲染链无法继续")?;
-    // 依赖上面已重建的深度视图（G-buffer 采样集 b3）
-    post.gbuffer
-        .resize(ctx, extent, &per_slot(|s| gpu.frames.depth_view(s)))
-        .or_fatal("G-buffer 附件重建失败，渲染链无法继续")?;
-    // 光源常驻表（b1）与尺寸无关不重建，由 cluster 表内部随新描述符集重新绑定
-    cluster
-        .gpu
-        .resize(ctx, extent)
-        .or_fatal("光源分簇 cluster 表重建失败，渲染链无法继续")?;
-    // AO 目标（半/全分辨率图随尺寸换，1×1 dummy 不变）
-    ssao.resize(ctx, extent)
-        .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
-    // 反射目标（按当前 scale 幂等重建）
-    reflection
-        .resize(ctx, extent)
-        .or_fatal("反射目标重建失败，渲染链无法继续")?;
-    // 屏幕阴影遮罩目标族（R8_UNORM raw/final 随窗口尺寸重建，1×1 dummy 不变）
-    shadow
-        .resize(ctx, extent)
-        .or_fatal("阴影遮罩目标重建失败，渲染链无法继续")
+/// 统一 resize 的全部尺寸相关子系统引用束（含 `GiGpu`，收拢入参消除 `too_many_arguments`）。
+pub(super) struct ResizeTargets<'a, 'w, 's> {
+    pub(super) gpu: &'a mut FrameGpuInput<'w, 's>,
+    pub(super) visibility: &'a mut VisibilityGpu,
+    pub(super) post: &'a mut PostInput<'w>,
+    pub(super) cluster: &'a mut ClusterInput<'w, 's>,
+    pub(super) ray_tracing: &'a mut RayTracingInput<'w>,
+    pub(super) ssao: &'a mut SsaoGpu,
+    pub(super) reflection: &'a mut ReflectionGpu,
+    pub(super) shadow: &'a mut ShadowGpu,
+    pub(super) gi: &'a mut GiGpu,
 }
 
-/// 逐帧槽收集（重建入参：深度 image/view、光源环 buffer）。
+/// 尺寸变化 → 帧首统一重建（时机在 `acquire_index` 之前）：
+/// 仅当 swapchain 确实需要重建时在入口执行**唯一 1 次** `device_wait_idle()`，
+/// 随后全部 11 项子系统（含 [`GiGpu`]）依次调用无重复等待的 `*_idle` 接口同步重建。
+pub(super) fn rebuild_size_dependent(t: ResizeTargets<'_, '_, '_>) -> Result<(), BevyError> {
+    let ctx: &Context = &t.gpu.ctx;
+    if !t
+        .gpu
+        .swapchain
+        .needs_rebuild(ctx)
+        .or_warn("查询表面尺寸失败，下帧重试")?
+    {
+        return Ok(());
+    }
+    // 唯一一次全设备排空：确保在飞帧完全退出，后续 11 项子系统均走 `*_idle` 零重复等待。
+    // # Safety: `ctx.device` 在主线程存活期内有效。
+    unsafe { ctx.device.device_wait_idle() }.or_warn("resize 排空失败，下帧重试")?;
+    t.gpu
+        .swapchain
+        .rebuild_idle(ctx)
+        .or_warn("resize 后重建失败，下帧重试")?;
+    let extent = t.gpu.swapchain.extent;
+
+    if let Some(rt_gpu) = t.ray_tracing.gpu.as_mut() {
+        rt_gpu
+            .resize_idle(ctx, extent)
+            .or_fatal("光线求交调试图重建失败，渲染链无法继续")?;
+    }
+    t.gpu
+        .frames
+        .rebuild_depth_idle(ctx, extent)
+        .or_fatal("深度附件重建失败，渲染链无法继续")?;
+    t.visibility
+        .resize_idle(ctx, extent, &per_slot(|s| t.gpu.frames.depth_image(s)))
+        .or_fatal("Hi-Z 金字塔重建失败，渲染链无法继续")?;
+    t.post
+        .gpu
+        .resize_idle(ctx, extent)
+        .or_fatal("后处理链（Bloom/SMAA）重建失败，渲染链无法继续")?;
+    t.post
+        .gbuffer
+        .resize_idle(ctx, extent, &per_slot(|s| t.gpu.frames.depth_view(s)))
+        .or_fatal("G-buffer 附件重建失败，渲染链无法继续")?;
+    t.cluster
+        .gpu
+        .resize_idle(ctx, extent)
+        .or_fatal("光源分簇 cluster 表重建失败，渲染链无法继续")?;
+    t.ssao
+        .resize_idle(ctx, extent)
+        .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
+    t.reflection
+        .resize_idle(ctx, extent)
+        .or_fatal("反射目标重建失败，渲染链无法继续")?;
+    t.shadow
+        .resize_idle(ctx, extent)
+        .or_fatal("阴影遮罩目标重建失败，渲染链无法继续")?;
+    t.gi.resize_idle(ctx, extent)
+        .or_fatal("GI SCGI 目标重建失败，渲染链无法继续")?;
+
+    info!(
+        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，11 项子系统含 GiGpu）",
+        extent.width, extent.height,
+    );
+    Ok(())
+}
+
+/// 逐帧槽收集（重建入参：深度 image/view）。
 fn per_slot<T>(f: impl FnMut(usize) -> T) -> Vec<T> {
     (0..MAX_FRAMES_IN_FLIGHT).map(f).collect()
 }

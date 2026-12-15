@@ -191,27 +191,8 @@ impl ImageBarrier {
         }
     }
 
-    /// 录一条图像屏障。
-    ///
-    /// # Safety
-    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
-    pub(crate) unsafe fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        unsafe { self.record_with_memory(device, cb, &[]) };
-    }
-
-    /// 图像屏障和全局内存依赖合成一次 `vkCmdPipelineBarrier` 录出：自动聚合本条图像屏障与
-    /// 全部 `memory` 项的 `src_stage`/`dst_stage` 掩码，最多 8 条内存屏障走栈数组零堆分配。
-    ///
-    /// # Safety
-    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
-    pub(crate) unsafe fn record_with_memory(
-        &self,
-        device: &Device,
-        cb: vk::CommandBuffer,
-        memory: &[MemoryBarrierDesc],
-    ) {
-        let (src_stage, dst_stage) = merge_barrier_stages(self.src_stage, self.dst_stage, memory);
-        let barrier = vk::ImageMemoryBarrier::default()
+    fn vk_barrier(&self) -> vk::ImageMemoryBarrier<'static> {
+        vk::ImageMemoryBarrier::default()
             .old_layout(self.old_layout)
             .new_layout(self.new_layout)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -226,7 +207,74 @@ impl ImageBarrier {
                     .layer_count(self.layer_count),
             )
             .src_access_mask(self.src_access)
-            .dst_access_mask(self.dst_access);
+            .dst_access_mask(self.dst_access)
+    }
+
+    /// 录一条图像屏障。
+    ///
+    /// # Safety
+    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
+    pub(crate) unsafe fn record(&self, device: &Device, cb: vk::CommandBuffer) {
+        unsafe { self.record_with_memory(device, cb, &[]) };
+    }
+
+    /// 将多条独立图像屏障合批为单次 `vkCmdPipelineBarrier` 录出：按位并集聚合阶段掩码，
+    /// 最多 8 条走栈数组零堆分配。仅适用于彼此无先后依赖的独立图像或子资源。
+    ///
+    /// # Safety
+    /// `cb` 处于录制状态，全部传入图像句柄在命令执行完前有效。
+    pub(crate) unsafe fn record_batch(device: &Device, cb: vk::CommandBuffer, barriers: &[Self]) {
+        if barriers.is_empty() {
+            return;
+        }
+        let (src_stage, dst_stage) = merge_image_barrier_stages(barriers);
+        const STACK_CAP: usize = 8;
+        if barriers.len() <= STACK_CAP {
+            let mut stack = [vk::ImageMemoryBarrier::default(); STACK_CAP];
+            for (dst, desc) in stack.iter_mut().zip(barriers.iter()) {
+                *dst = desc.vk_barrier();
+            }
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cb,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &stack[..barriers.len()],
+                );
+            }
+        } else {
+            let heap: Vec<vk::ImageMemoryBarrier<'_>> =
+                barriers.iter().map(Self::vk_barrier).collect();
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cb,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &heap,
+                );
+            }
+        }
+    }
+
+    /// 图像屏障和全局内存依赖合成一次 `vkCmdPipelineBarrier` 录出：自动聚合本条图像屏障与
+    /// 全部 `memory` 项的 `src_stage`/`dst_stage` 掩码，最多 8 条内存屏障走栈数组零堆分配。
+    ///
+    /// # Safety
+    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
+    pub(crate) unsafe fn record_with_memory(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        memory: &[MemoryBarrierDesc],
+    ) {
+        let (src_stage, dst_stage) = merge_barrier_stages(self.src_stage, self.dst_stage, memory);
+        let barrier = self.vk_barrier();
         const STACK_CAP: usize = 8;
         if memory.len() <= STACK_CAP {
             let mut stack = [vk::MemoryBarrier::default(); STACK_CAP];
@@ -261,6 +309,19 @@ impl ImageBarrier {
     }
 }
 
+/// 聚合多条图像屏障的 `(src_stage, dst_stage)` 掩码（按位并集）。
+pub(crate) fn merge_image_barrier_stages(
+    barriers: &[ImageBarrier],
+) -> (vk::PipelineStageFlags, vk::PipelineStageFlags) {
+    let mut src_stage = vk::PipelineStageFlags::empty();
+    let mut dst_stage = vk::PipelineStageFlags::empty();
+    for desc in barriers {
+        src_stage |= desc.src_stage;
+        dst_stage |= desc.dst_stage;
+    }
+    (src_stage, dst_stage)
+}
+
 /// 聚合图像屏障与若干全局内存屏障的 `(src_stage, dst_stage)` 掩码（按位并集）。
 pub(crate) fn merge_barrier_stages(
     mut src_stage: vk::PipelineStageFlags,
@@ -272,4 +333,49 @@ pub(crate) fn merge_barrier_stages(
         dst_stage |= desc.dst_stage;
     }
     (src_stage, dst_stage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_image_stages_union_color_and_depth_barriers() {
+        let barriers = [
+            ImageBarrier::discard_to_color(
+                vk::Image::null(),
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            ),
+            ImageBarrier::discard_to_depth_attachment(
+                vk::Image::null(),
+                vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+            ),
+        ];
+        let (src, dst) = merge_image_barrier_stages(&barriers);
+        let expected = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        assert_eq!(src, expected);
+        assert_eq!(dst, expected);
+    }
+
+    #[test]
+    fn gbuffer_exit_batch_unions_color_and_depth_write_to_shader_read() {
+        let exit = [
+            ImageBarrier::color_to_sampled(vk::Image::null()),
+            ImageBarrier::depth_attachment_to_read_only(vk::Image::null()),
+        ];
+        let (src, dst) = merge_image_barrier_stages(&exit);
+        assert_eq!(
+            src,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
+        );
+        assert_eq!(
+            dst,
+            vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER
+        );
+    }
 }

@@ -7,7 +7,7 @@ use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_params, port_err};
-use crate::render::{
+use crate::render::ibl_port::{
     apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams, IblCensusSnapshot,
     IblSetParams, IblSettingsSnapshot,
 };

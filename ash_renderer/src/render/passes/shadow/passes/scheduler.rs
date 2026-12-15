@@ -8,7 +8,7 @@ use bevy::math::Vec3;
 
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::ImageBarrier;
-use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
+use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
 
 use super::super::config::{CascadeFit, ShadowCascades, ShadowQualityPreset, SHADOW_CASCADES};
 use super::super::resources::SHADOW_ARRAY_LAYERS;

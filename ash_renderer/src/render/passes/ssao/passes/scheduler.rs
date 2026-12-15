@@ -3,7 +3,7 @@
 use ash::vk;
 
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::stats::frame_trace::Prepared;
+use crate::render::stats::prepared::Prepared;
 
 use super::super::config::SsaoSettings;
 use super::super::resources::{SsaoPipelines, SsaoTargets};

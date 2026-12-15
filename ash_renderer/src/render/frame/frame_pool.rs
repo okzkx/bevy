@@ -16,14 +16,12 @@
 use std::slice;
 
 use ash::{vk, Device};
-use bevy::ecs::error::BevyError;
 use bevy::log::{debug, info};
 
 use crate::common::error::Result;
-use crate::common::error_syntax::ResultTierExt;
-use crate::render::core::device::transfer::Uploader;
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::transfer::{Ticket, Uploader};
 use crate::render::core::target::depth::DepthTarget;
-use crate::render::{Context, Ticket, MAX_FRAMES_IN_FLIGHT};
 
 /// 一项提交等待：等哪个信号量、从哪个阶段前卡、timeline 等到几号。
 /// binary 信号量 value 填 0 占位（TimelineSemaphoreSubmitInfo 要求与 wait 信号量同长，binary 忽略该值）。
@@ -62,6 +60,11 @@ impl UploadWait {
             dst_stage: vk::PipelineStageFlags::ALL_COMMANDS,
             value: self.ticket,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_raw_for_test(ticket: Ticket, semaphore: vk::Semaphore) -> Self {
+        Self { ticket, semaphore }
     }
 }
 
@@ -212,16 +215,14 @@ impl FramePool {
         self.current = (self.current + 1) % self.frames.len();
     }
 
-    /// 深度附件随 swapchain 尺寸重建，extent 没变则什么都不做。由 host 在
-    /// `Swapchain::rebuild` 成功后调用；销毁旧深度前先 device_wait_idle（在飞帧可能还在用）。
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随新尺寸重建深度附件；extent 没变跳过。
     ///
     /// # Errors
-    /// 等待或新深度附件创建失败。
-    pub fn rebuild_depth(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    /// 新深度附件创建失败。
+    pub fn rebuild_depth_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.depth_extent == extent {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         for frame in &mut self.frames {
             frame.depth = DepthTarget::new(ctx, extent)?;
         }
@@ -233,6 +234,19 @@ impl FramePool {
             self.frames.len(),
         );
         Ok(())
+    }
+
+    /// 深度附件随 swapchain 尺寸重建，extent 没变则什么都不做。由 host 在
+    /// `Swapchain::rebuild` 成功后调用；销毁旧深度前先 device_wait_idle（在飞帧可能还在用）。
+    ///
+    /// # Errors
+    /// 等待或新深度附件创建失败。
+    pub fn rebuild_depth(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.depth_extent == extent {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_depth_idle(ctx, extent)
     }
 
     /// 等全部帧槽的在飞提交完成：全部 fence signaled ⇒ 没有命令缓冲还在 GPU 上执行。回收旧资源
@@ -259,23 +273,15 @@ impl FramePool {
         Ok(())
     }
 
-    /// 帧首：等本槽上一轮提交完成，重置命令缓冲。
+    /// 帧首：等本槽上一轮提交完成，重置命令缓冲（fence 的重置在提交前一刻）。
     ///
     /// 坑：这里只等不重置 fence，重置挪到 [`Self::record_frame`] 提交前一刻。若在帧首重置，
     /// 之后任何提前 return（acquire OUT_OF_DATE / acquire 失败 / 重建失败）都会留下一个永远
     /// 没人 signal 的 fence，下一帧 `wait_for_fences(u64::MAX)` 永久卡死主线程和消息泵。
     ///
     /// # Errors
-    /// fence 等待或命令缓冲重置失败。
-    /// 等本帧槽上一轮提交完成 + 重置命令缓冲（fence 的重置在提交前一刻）。
-    /// 失败 = 设备丢失/内存枯竭类，继续只会撞上未知的 fence 状态——按致命错误冒泡，
-    /// 不得 warn 后继续。
-    pub fn wait_for_slot(&self) -> Result<(), BevyError> {
-        self.wait_fenced()
-            .or_fatal("帧槽等待/重置失败，渲染链无法继续")
-    }
-
-    fn wait_fenced(&self) -> Result<()> {
+    /// fence 等待或命令缓冲重置失败（调用方应按致命错误冒泡，不得 warn 后继续）。
+    pub fn wait_for_slot(&self) -> Result<()> {
         let frame = &self.frames[self.current];
         unsafe {
             self.device

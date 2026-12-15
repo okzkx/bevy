@@ -14,13 +14,13 @@ mod transparent;
 mod visibility;
 
 pub(in crate::driver) use self::cluster::{create_cluster_build_draw, ClusterInput};
-pub(in crate::driver) use self::gi::GiInput;
+pub(in crate::driver) use self::gi::{GiFrameArgs, GiInput};
 pub(in crate::driver) use self::ibl::IblInput;
-pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput};
+pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput, UiDrawOutput};
 pub(in crate::driver) use self::post::PostInput;
 pub(in crate::driver) use self::ray_tracing::{prepare_ray_tracing, RayTracingFrameArgs};
-pub(in crate::driver) use self::reflection::ReflectionInput;
-pub(in crate::driver) use self::shadow::{shadow_frame_draw, ShadowInput};
+pub(in crate::driver) use self::reflection::{ReflectionFrameArgs, ReflectionInput};
+pub(in crate::driver) use self::shadow::{shadow_frame_draw, ShadowInput, ShadowPlan};
 pub(in crate::driver) use self::ssao::SsaoInput;
 pub(in crate::driver) use self::transparent::{transparent_draw, TransparentInput};
 pub(in crate::driver) use self::visibility::{prepare_visibility, VisibilityInput};

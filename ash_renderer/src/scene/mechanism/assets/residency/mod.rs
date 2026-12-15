@@ -24,7 +24,9 @@ use bevy::{
     prelude::*,
 };
 
-use crate::render::{frustum_planes, ImageCache, LodSettings, MeshPool, Swapchain};
+use crate::render::{
+    visibility_port::frustum_planes, ImageCache, LodSettings, MeshPool, Swapchain,
+};
 
 use super::{
     asset_events::AssetRetirements, instance_ledger::InstanceLedger, lod_groups::LodGroups,

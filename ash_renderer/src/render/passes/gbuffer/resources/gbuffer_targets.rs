@@ -226,12 +226,8 @@ impl GBufferTargets {
         self.slots[slot].hdr.image()
     }
 
-    /// 随 swapchain 尺寸重建（extent 没变直接返回）：仅重建附件并 `reset_descriptor_pool`
-    /// 重写采样集，`set_layout`、`sampler` 与常规 `pool` 句柄全程保持不变。
-    ///
-    /// # Errors
-    /// 等待排空、池重置或新附件创建失败。
-    pub fn rebuild(
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随新尺寸重建 G-buffer 目标。
+    pub fn rebuild_idle(
         &mut self,
         ctx: &Context,
         extent: vk::Extent2D,
@@ -240,7 +236,6 @@ impl GBufferTargets {
         if self.extent == extent {
             return Ok(());
         }
-        unsafe { ctx.device.device_wait_idle() }?;
         let layout_before = self.set_layout;
         let sampler_before = self.sampler;
         let pool_before = self.pool;
@@ -284,6 +279,24 @@ impl GBufferTargets {
             depth_views.len(),
         );
         Ok(())
+    }
+
+    /// 随 swapchain 尺寸重建（extent 没变直接返回）：仅重建附件并 `reset_descriptor_pool`
+    /// 重写采样集，`set_layout`、`sampler` 与常规 `pool` 句柄全程保持不变。
+    ///
+    /// # Errors
+    /// 等待排空、池重置或新附件创建失败。
+    pub fn rebuild(
+        &mut self,
+        ctx: &Context,
+        extent: vk::Extent2D,
+        depth_views: &[vk::ImageView],
+    ) -> Result<()> {
+        if self.extent == extent {
+            return Ok(());
+        }
+        unsafe { ctx.device.device_wait_idle() }?;
+        self.rebuild_idle(ctx, extent, depth_views)
     }
 
     fn rebuild_slot_targets(

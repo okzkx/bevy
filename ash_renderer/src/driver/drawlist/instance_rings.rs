@@ -16,9 +16,12 @@ use bevy::prelude::*;
 use crate::common::bytes::put_u32s;
 use crate::common::error_syntax::ResultTierExt;
 use crate::render::{
-    material_alpha_fields, material_is_transparent, pack_lod_entry, pack_material_record,
-    pack_model, BindlessTextureTable, ImageCache, InstanceTable, MeshPool, LOD_ENTRY_SIZE,
-    LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX,
+    instance_abi::{
+        material_alpha_fields, material_is_transparent, pack_lod_entry, pack_material_record,
+        pack_model, LOD_ENTRY_SIZE, LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE, MODEL_STRIDE,
+        NO_TEXTURE_INDEX,
+    },
+    BindlessTextureTable, ImageCache, InstanceTable, MeshPool,
 };
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
@@ -176,7 +179,7 @@ pub(crate) fn write_lod_table_ring(
 
 #[cfg(test)]
 mod tests {
-    use crate::render::material_is_transparent;
+    use crate::render::instance_abi::material_is_transparent;
     use bevy::pbr::StandardMaterial;
     use bevy::prelude::AlphaMode;
 

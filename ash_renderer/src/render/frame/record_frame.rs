@@ -9,62 +9,79 @@
 
 use std::slice;
 
-use super::frame_pool::{FramePool, SubmitWait};
+use super::frame_pool::{FramePool, UploadWait};
 use super::render_features::RenderFeatures;
 use super::scene_resources::SceneResources;
 
 use ash::vk;
-use bevy::ecs::error::BevyError;
 
 use crate::common::error::Result;
-use crate::common::error_syntax::ResultTierExt;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::passes::gbuffer::GBufferFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
-use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
-use crate::render::PresentTarget;
+use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
+use crate::render::core::device::swapchain::PresentTarget;
+
+/// 固定长度栈数组收拢提交等待项（`image_available` + 可选上传 timeline 票据，热路径零堆分配）。
+fn collect_submit_waits(
+    image_available: vk::Semaphore,
+    upload_wait: UploadWait,
+) -> (
+    [vk::Semaphore; 2],
+    [vk::PipelineStageFlags; 2],
+    [u64; 2],
+    usize,
+) {
+    let mut semaphores = [image_available, vk::Semaphore::null()];
+    let mut stages = [
+        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+        vk::PipelineStageFlags::empty(),
+    ];
+    let mut values = [0u64, 0u64];
+    let count = if let Some(upload) = upload_wait.entry() {
+        semaphores[1] = upload.semaphore;
+        stages[1] = upload.dst_stage;
+        values[1] = upload.value;
+        2
+    } else {
+        1
+    };
+    (semaphores, stages, values, count)
+}
 
 impl FramePool {
-    /// 录制并提交一帧：进场屏障（颜色+深度+G-buffer）→ compute 段（剔除/遮挡/LOD/indirect 与
-    /// shadow 命令组装/光源列表/透明）→ shadow depth → G-buffer → 合成 + 透明层 → Hi-Z 归约 →
-    /// Bloom → tonemap → SMAA → neighborhood + UI → 出场屏障 → queue_submit。提交在 GPU 侧等
-    /// image_available 与上传票据，完成时 signal `target.render_finished` 与 fence。`target`
-    /// 四件套（image/view/extent/render_finished）是本次 acquire 的产物，按 image index 取，
-    /// 不按帧槽轮转。功能门控走 `feature`，场景资源与规格走 `res`。
-    /// 录制或提交任一步失败 = 渲染链无法继续，按致命错误冒泡。
+    /// 录制并提交一帧：进场合批屏障（颜色+深度+G-buffer+HDR）→ compute 段 → shadow depth →
+    /// G-buffer → 表面缓存 GI / SSAO / 屏幕阴影 → 合成 + SSR + 透明前向 → Hi-Z 归约 →
+    /// Bloom → tonemap → SMAA → neighborhood + UI → 出场屏障 → queue_submit。
+    ///
+    /// # Errors
+    /// 录制、资源句柄缺失、fence 重置或 `queue_submit` 失败（调用方须按致命错误冒泡）。
     pub fn record_frame(
         &self,
         target: &PresentTarget,
         feature: &mut RenderFeatures<'_>,
         res: &SceneResources<'_>,
-    ) -> Result<(), BevyError> {
-        // # Safety:前提由帧循环在调用前建立（draw_frame 先 wait_for_slot 再 acquire_index）
+    ) -> Result<()> {
+        // # Safety: 前提由帧循环在调用前建立（draw_frame 先 wait_for_slot 再 acquire_index）
         unsafe { self.record_frame_steps(target, feature, res) }
-            .or_fatal("录制/提交失败，渲染链无法继续")
     }
 
     /// 录制体九段，顺序固定：
-    /// ① 进场（计时 + 进场屏障 + 透明排序键预填）
+    /// ① 进场（计时 + 7 图合批进场屏障 + 透明排序键预填）
     /// ② compute 前置
     /// ③ shadow depth
-    /// ④ G-buffer
-    /// ⑤ 合成 + 透明前向
+    /// ④ G-buffer（含 5 图合批出场屏障）
+    /// ④.5 表面缓存 GI / ④.6 SSAO / ④.65 屏幕阴影遮罩
+    /// ⑤ 合成 + SSR + 透明前向
     /// ⑥ Hi-Z 归约
-    /// ⑦ Bloom
-    /// ⑧ tonemap/SMAA/neighborhood + UI（⑦⑧ 录制收进 [`PostChainDraw::record`](crate::render::passes::post::post_chain::PostChainDraw::record)，
-    /// UI 接在 neighborhood 的同一次渲染里）
-    /// ⑨ 出场 + 提交。段界 = image layout 迁移点，计时打点挂在段界；
-    /// ②~⑧ 一段对应一个业务模块，段内输入全部来自 `feature`（功能门控）与 `res`（场景资源），
-    /// 间衔接只靠布局屏障；
-    /// ①⑨ 是槽基建段（cb/fence/等待列表），消费槽私有物，不属于业务模块。
-    /// 机制正本见笔记《整帧录制流程》。
+    /// ⑦⑧ 后处理链（Bloom/tonemap/SMAA/neighborhood + UI，通过 `record_neighborhood_with` 自动闭环）
+    /// ⑨ 出场 + 零堆分配提交。
     ///
     /// # Safety
     /// 本槽 fence 已由 `wait_for_slot` 等完（cb 与槽私有附件无 GPU 在用）；`target` 四件套
     /// 属于同一次 `acquire_index` 的 image index，且 acquire 用的是本槽 `image_available`；
     /// `feature` 与 `res` 内句柄均按当前 slot 取且录制期间存活。
-    #[allow(unsafe_op_in_unsafe_fn)]
     unsafe fn record_frame_steps(
         &self,
         target: &PresentTarget,
@@ -82,57 +99,51 @@ impl FramePool {
             timer: feature.timer,
         };
 
-        // ---- ① 进场：cb 开始 → 帧计时 → 三组进场屏障 → 透明排序键预填 ----
-        device.begin_command_buffer(
-            cb,
-            &vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-        )?;
+        // ---- ① 进场：cb 开始 → 帧计时 → 7 张独立附件合批进场屏障 → 透明排序键预填 ----
+        // # Safety: 本槽 fence 已等完且命令缓冲已重置，单次提交合法。
+        unsafe {
+            device.begin_command_buffer(
+                cb,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+        }
 
-        // 帧计时：重置 query pool + 原点
         if let Some(timer) = feature.timer {
             timer.reset_and_start(cb, slot);
         }
 
-        // 进场屏障一：颜色布局迁移。迁移本身是写，必须排在 acquire 对 swapchain image 的读之后：
-        // 提交在 COLOR_ATTACHMENT_OUTPUT 等 image_available，所以 srcStage 也取这里；
-        // dst_access 含 COLOR_ATTACHMENT_WRITE，衔接后面的 loadOp 清屏。
-        ImageBarrier::discard_to_color(
-            target.image,
-            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-        )
-        .record(device, cb);
+        // 7 张彼此独立的图像（swapchain 颜色 + 本槽深度 + G-buffer 4 附件 + HDR 目标）一次合批迁移：
+        // swapchain 颜色依赖 acquire（COLOR_ATTACHMENT_OUTPUT），深度/G-buffer/HDR 上轮已被 fence 排空。
+        let gbuffer_entries = GBufferFrameDraw::entry_barriers(res.gbuffer, slot);
+        let entry_barriers = [
+            ImageBarrier::discard_to_color(
+                target.image,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+            ),
+            ImageBarrier::discard_to_depth_attachment(
+                frame.depth.image,
+                vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+            ),
+            gbuffer_entries[0],
+            gbuffer_entries[1],
+            gbuffer_entries[2],
+            gbuffer_entries[3],
+            gbuffer_entries[4],
+        ];
+        // # Safety: cb 处于录制态，7 张独立图像均在本帧槽/acquire 存活期内。
+        unsafe { ImageBarrier::record_batch(device, cb, &entry_barriers) };
 
-        // 进场屏障二：深度 UNDEFINED→附件。src access 为空是合法的：本槽深度的上一轮使用
-        // 已被 wait_for_slot 的 fence 等完，录制时没有并发引用。
-        ImageBarrier::discard_to_depth_attachment(
-            frame.depth.image,
-            vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
-        )
-        .record(device, cb);
-
-        // 进场屏障三：G-buffer 四附件 + HDR 目标 UNDEFINED→附件（统一收拢在 GBufferFrameDraw）。
-        GBufferFrameDraw::record_entry_barriers(device, cb, res.gbuffer, slot);
-
-        // 贴图不需要进场屏障：图像 CONCURRENT 双族共享，不做所有权转移；上传后的
-        // TRANSFER_DST→SHADER_READ_ONLY 在 uploader 的 transfer 提交内完成，跨队列可见性
-        // 由提交时的票据等待保证（EXCLUSIVE 方案需逐图所有权转移，CONCURRENT 免除）。
-
-        // 透明排序键（-inf）与 DEVICE_LOCAL 计数（0）GPU 侧预填：要在所有 compute dispatch 之前。
         if let Some(t) = feature.transparent.as_ref() {
-            t.record_prep_fills(device, cb);
+            // # Safety: cb 处于录制态，透明层排序键与计数缓冲按本槽存活。
+            unsafe { t.record_prep_fills(device, cb) };
         }
 
-        // ---- ② compute 前置：IBL 烘焙 → 剔除 → 遮挡 → LOD → indirect 组装 → shadow 组装 →
-        // 光源列表 → 透明层。顺序即依赖，各步之间的屏障都在各自的 record 内。
-        // IBL 烘焙放最前：脏帧才录（不脏整段返回、零屏障），本帧稍后的合成/透明就能读到
-        // 新的 SH/预滤波结果，不存在滞后一帧；全子资源布局迁移也在它里面收口。
+        // ---- ② compute 前置：IBL 烘焙 → 求交器 → 剔除 → 遮挡 → LOD → indirect → shadow → cluster → 透明 ----
         feature.ibl.record_bake(device, cb, slot);
         mark.mark(TimestampPoint::IblCapture);
 
-        // 求交器：BLAS 待建 → TLAS 组装/构建 → 屏障 → 调试图主射线。整段在 ② 段最前，
-        // 不依赖后面的剔除/组装；光线求交关/未就绪 = None，整段跳过（画面不变）。
         if let Some(ray_tracing) = feature.ray_tracing.as_mut() {
             ray_tracing.record_tlas(device, cb, res.instance_set, slot);
         }
@@ -142,28 +153,30 @@ impl FramePool {
         }
         mark.mark(TimestampPoint::RayTracingRays);
 
-        if let Some(frustum_cull) = &feature.frustum_cull {
-            frustum_cull.record(device, cb, res.instance_set);
-        } else {
-            feature.visibility_ring_ops.record_fill_marks(device, cb);
-        }
+        // # Safety: 以下可见性、阴影构建、分簇与透明 compute 均消费本槽存活的管线与缓冲句柄。
+        unsafe {
+            if let Some(frustum_cull) = &feature.frustum_cull {
+                frustum_cull.record(device, cb, res.instance_set);
+            } else {
+                feature.visibility_ring_ops.record_fill_marks(device, cb);
+            }
 
-        // 读视锥标记与两帧前的 Hi-Z 金字塔
-        if feature.hiz.occlusion.is_some() {
-            feature.hiz.record_occlusion(device, cb, res.instance_set);
-        } else {
-            feature.visibility_ring_ops.record_fill_occ(device, cb);
-        }
+            if feature.hiz.occlusion.is_some() {
+                feature.hiz.record_occlusion(device, cb, res.instance_set);
+            } else {
+                feature.visibility_ring_ops.record_fill_occ(device, cb);
+            }
 
-        feature.visibility_ring_ops.record_lod_prep(device, cb);
-        if let Some(lod) = &feature.lod {
-            lod.record(device, cb, res.instance_set);
-        }
+            feature.visibility_ring_ops.record_lod_prep(device, cb);
+            if let Some(lod) = &feature.lod {
+                lod.record(device, cb, res.instance_set);
+            }
 
-        feature.visibility_ring_ops.record_diag_copy(device, cb);
+            feature.visibility_ring_ops.record_diag_copy(device, cb);
 
-        if let Some(indirect) = &feature.indirect {
-            indirect.record(device, cb, res.instance_set);
+            if let Some(indirect) = &feature.indirect {
+                indirect.record(device, cb, res.instance_set);
+            }
         }
 
         mark.mark(TimestampPoint::ShadowBuildStart);
@@ -172,26 +185,22 @@ impl FramePool {
 
         feature.cluster.record_build(device, cb);
 
-        // 透明层：collect → sort → gather
         if let Some(t) = feature.transparent.as_ref() {
             t.record_compute(device, cb, res.instance_set, feature.cluster.set);
         }
-
         mark.mark(TimestampPoint::Compute);
 
         // ---- ③ shadow depth：进场 → 逐级联 indirect draw → 出场 ----
-        // 进出屏障每帧都录（合成 pass 的 shadow 描述符总是绑定）。
         feature.shadow.record_depth(device, cb, &mark);
-
         mark.mark(TimestampPoint::Shadow);
 
-        // ---- ④ G-buffer：不透明物体写四色附件 + 深度，随后转只读供 GI/SSAO/合成/Hi-Z 采样 ----
+        // ---- ④ G-buffer：不透明物体写四色附件 + 深度，随后 5 图合批转只读 ----
         let gbuffer_pool = if res.indirect_count > 0 {
             Some(res.pool_buffers()?)
         } else {
             None
         };
-        GBufferFrameDraw {
+        let gbuffer_draw = GBufferFrameDraw {
             pipeline: res.pipeline,
             bindless_set: res.bindless_set,
             frame_set: res.frame_set,
@@ -204,13 +213,12 @@ impl FramePool {
             depth_view: frame.depth.view,
             extent,
             slot,
-        }
-        .record(device, cb, &mark)?;
+        };
+        // # Safety: cb 处于录制态，G-buffer 与几何池缓冲在本帧提交完成前存活。
+        unsafe { gbuffer_draw.record(device, cb, &mark)? };
 
-        // ---- ④.5 表面缓存：④ G-buffer 转只读之后、⑤ 合成之前 ----
-        // 回收三件（滚动/淘汰/整理）→ 屏幕播种；GI 关 = None 整段跳过（零命令、零屏障，
-        // 画面不变）。段末的 compute→片元屏障在 GiFrameDraw::record 内。
-        if let Some(gi) = feature.gi.as_ref() {
+        // ---- ④.5 表面缓存 GI：④ G-buffer 转只读之后、⑤ 合成之前 ----
+        if let Some(gi) = feature.gi.draw.as_ref() {
             gi.record(device, cb, &mark);
         } else {
             // 坑：池位宽必须等于实际写入数，跳过 GI 时也要写齐子段位，避免整槽 NOT_READY。
@@ -221,25 +229,20 @@ impl FramePool {
         mark.mark(TimestampPoint::SurfaceCache);
 
         // ---- ④.6 屏幕空间环境光遮蔽：GI 之后、合成之前 ----
-        // 半分辨率 AO → 2×2 双边上采样；关档 = None 整段跳过（零命令、零屏障）。
-        // 段末的 compute→片元屏障在 SsaoFrameDraw::record 内，合成段直接读全分辨率 AO。
-        if let Some(ssao) = feature.ssao.as_ref() {
+        if let Some(ssao) = feature.ssao.draw.as_ref() {
             ssao.record(device, cb);
         }
         mark.mark(TimestampPoint::Ssao);
 
         // ---- ④.65 独立全屏屏幕阴影遮罩：SSAO 之后、合成之前 ----
-        // 硬件比较采样 + 物理 PCSS v2 + 接触阴影 (+ 可选 3×3 双边去噪) 输出全屏 R8_UNORM 遮罩。
         feature.shadow.record_screen_shadow(device, cb);
         mark.mark(TimestampPoint::ShadowEval);
 
-        // 合成 pass（全屏，无深度附件）：读 G-buffer 算光照写 HDR 目标；depth==0（reverse-Z
-        // 远平面）的像素当背景。set0 帧 UBO、set1 G-buffer、set2 光源分簇、set3 shadow、
-        // set4 IBL、set5 SCGI、set6 SSAO、set7 独立屏幕阴影遮罩（关档绑 1×1 白图恒等）。
-        FullscreenPass {
+        // ---- ⑤ 合成 + SSR + 透明前向 ----
+        let composite_pass = FullscreenPass {
             view: res.gbuffer.hdr_view(slot),
             extent,
-            // 清屏色按线性域给值——HDR 目标的 SRGB view 在 ROP 写出时才编码，别拿 sRGB 十六进制直接换算。
+            // 清屏色按线性域给值——HDR 目标的 SRGB view 在 ROP 写出时才编码。
             clear: Some([0.02, 0.06, 0.14, 1.0]),
             pipeline: res.composite,
             sets: &[
@@ -248,95 +251,81 @@ impl FramePool {
                 feature.cluster.set,
                 feature.shadow.set,
                 feature.ibl.set,
-                // SCGI 全分辨率辐照度（`frame.scgi.x == 0` 时不读，集恒绑保 layout 恒定）
-                feature.scgi_set,
-                // SSAO 全分辨率 AO（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
-                feature.ssao_set,
-                // 屏幕阴影遮罩 R8_UNORM（关档绑 1×1 白图，乘 1.0 恒等；集恒绑保 layout 恒定）
+                feature.gi.scgi_set,
+                feature.ssao.set,
                 feature.shadow.composite_mask_set,
             ],
-        }
-        .record(device, cb);
+        };
+        // # Safety: cb 处于录制态，HDR 目标已在 ① 段转入 COLOR_ATTACHMENT_OPTIMAL，8 套采样集均合法。
+        unsafe { composite_pass.record(device, cb) };
         mark.mark(TimestampPoint::Composite);
 
-        // ---- ④.7 屏幕空间反射：合成之后、透明层之前 ----
-        // 拷贝 → 步进 → 反光合成，三步的屏障都在 ReflectionFrameDraw::record 里：HDR 转只读、
-        // hdr_copy 写成可采样、步进后 compute|片元读、HDR 丢弃旧内容转回附件。关档或非 Lambert
-        // 调试视图 = None 整段跳过（零命令零屏障）。必须在透明层之前——否则透明像素也会被反射
-        // 改写且没有 mask 区分；本段结束 HDR 停在 COLOR_ATTACHMENT_OPTIMAL，正好接透明层 LOAD。
+        // ⑤.1 屏幕空间反射：合成之后、透明层之前（结束后 HDR 停在 COLOR_ATTACHMENT_OPTIMAL 接透明 LOAD）。
         if let Some(ssr) = feature.reflection.as_ref() {
             ssr.record(device, cb);
         }
         mark.mark(TimestampPoint::Ssr);
 
-        // 透明前向层：合成之后在同一 HDR 目标上 LOAD + 混合，深度重绑只测不写。
+        // ⑤.2 透明前向层：在同一 HDR 目标上 LOAD + 混合，深度重绑只测不写。
         if let Some(t) = feature.transparent.as_ref() {
             let (vertex_buffer, index_buffer) = res.pool_buffers()?;
-            t.record_forward(
-                device,
-                cb,
-                extent,
-                res.gbuffer.hdr_view(slot),
-                frame.depth.image,
-                frame.depth.view,
-                vertex_buffer,
-                index_buffer,
-                [
-                    res.bindless_set,
-                    res.frame_set,
-                    res.instance_set,
-                    feature.cluster.set,
-                    feature.ibl.set,
-                    feature.shadow.set,
-                ],
-            );
+            // # Safety: cb 处于录制态，HDR/深度/顶点索引缓冲与 6 套描述符集按本槽存活。
+            unsafe {
+                t.record_forward(
+                    device,
+                    cb,
+                    extent,
+                    res.gbuffer.hdr_view(slot),
+                    frame.depth.image,
+                    frame.depth.view,
+                    vertex_buffer,
+                    index_buffer,
+                    [
+                        res.bindless_set,
+                        res.frame_set,
+                        res.instance_set,
+                        feature.cluster.set,
+                        feature.ibl.set,
+                        feature.shadow.set,
+                    ],
+                );
+            }
         }
 
-        // HDR 目标 → 只读，供 Bloom 与 tonemap 采样
-        ImageBarrier::color_to_sampled(res.gbuffer.hdr_image(slot)).record(device, cb);
-
+        // HDR 目标 → 只读，供 Bloom 与 tonemap 采样。
+        // # Safety: cb 处于录制态，HDR 目标在本帧提交完成前存活。
+        unsafe { ImageBarrier::color_to_sampled(res.gbuffer.hdr_image(slot)).record(device, cb) };
         mark.mark(TimestampPoint::Lighting);
 
         // ---- ⑥ Hi-Z：深度转回只读 → 逐级归约金字塔 ----
-        // 透明层用过的深度转回只读，供 Hi-Z 归约（没有透明层时深度一直是只读）
         if feature.transparent.is_some() {
-            TransparentFrame::record_depth_exit(device, cb, frame.depth.image);
+            // # Safety: cb 处于录制态，透明层用过的深度图转回只读供 Hi-Z 采样。
+            unsafe { TransparentFrame::record_depth_exit(device, cb, frame.depth.image) };
         }
-
-        // Hi-Z 归约：逐级重写本帧槽金字塔（屏障在 record_reduction 内）
         feature.hiz.record_reduction(device, cb, slot);
-
         mark.mark(TimestampPoint::HiZ);
 
-        // ---- ⑦⑧ 后链 + UI：Bloom → tonemap → SMAA → neighborhood + UI ----
-        // 前半收进 PostChainDraw::record_to_ldr；LDR 停在可采样，供 patch 调试视图
-        // 直接画在它上面（不经过 ACES，gi_dump/frame_dump 的 LDR 通道能取到视图）。
+        // ---- ⑦⑧ 后链 + UI：Exposure → Bloom → Tonemap → ColorScope → SMAA → neighborhood + UI ----
         feature
             .post
             .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
 
-        // ⑧ 段 patch 调试视图：画在 LDR 上、SMAA neighborhood 与 UI 之前；
-        // 视图关 = None 整段跳过（零命令、零屏障）。
-        if let Some(view) = feature.gi.as_ref().and_then(|gi| gi.view.as_ref()) {
+        if let Some(view) = feature.gi.draw.as_ref().and_then(|gi| gi.view.as_ref()) {
             view.record(device, cb);
         }
 
-        // neighborhood 收尾：开渲染不关，UI 接在同一次渲染里按光栅序盖在场景之上。
+        // neighborhood + UI 闭环：自动配对 cmd_begin_rendering / cmd_end_rendering。
         feature
             .post
-            .record_neighborhood(device, cb, target.view, extent);
-
-        // UI
-        if let Some(ui) = &feature.ui {
-            ui.record(device, cb, res.bindless_set, extent);
-        }
-
-        device.cmd_end_rendering(cb);
-
+            .record_neighborhood_with(device, cb, target.view, extent, || {
+                if let Some(ui) = &feature.ui {
+                    ui.record(device, cb, res.bindless_set, extent);
+                }
+            });
         mark.mark(TimestampPoint::PostUi);
 
-        // ---- ⑨ 出场 + 提交：swapchain → PRESENT_SRC_KHR → 结束 cb → 重置 fence → 提交 ----
-        ImageBarrier {
+        // ---- ⑨ 出场 + 提交：swapchain → PRESENT_SRC_KHR → 结束 cb → 重置 fence → 零分配提交 ----
+        let present_barrier = ImageBarrier {
             image: target.image,
             aspect: vk::ImageAspectFlags::COLOR,
             old_layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -349,48 +338,70 @@ impl FramePool {
             level_count: 1,
             base_layer: 0,
             layer_count: 1,
+        };
+        // # Safety: cb 处于录制态，swapchain 渲染已闭合，可转回 PRESENT_SRC_KHR 并结束录制。
+        unsafe {
+            present_barrier.record(device, cb);
+            mark.mark(TimestampPoint::FrameEnd);
+            device.end_command_buffer(cb)?;
         }
-        .record(device, cb);
 
-        mark.mark(TimestampPoint::FrameEnd);
-
-        device.end_command_buffer(cb)?;
-
-        // 坑：fence 在提交前一刻才重置，这里到 queue_submit 之间不能有提前 return。reset 失败
-        // 时 fence 仍 signaled，下帧照常通过；submit 失败则没人 signal 它，帧循环直接报错退出，
-        // 不会回来死等（见 `wait_for_slot`）。
-        device.reset_fences(slice::from_ref(&frame.in_flight))?;
-
-        // 等待点：① image_available 在 COLOR_ATTACHMENT_OUTPUT 才需要，之前的工作可与
-        // acquire 重叠；② 上传票据（timeline）在 ALL_COMMANDS 等，CPU 不阻塞；这个内存依赖
-        // 同时保证 transfer 写池/贴图的跨队列可见性（CONCURRENT 共享没有所有权屏障，全靠
-        // 这里）。
-        let mut waits = vec![SubmitWait {
-            semaphore: frame.image_available,
-            dst_stage: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-            value: 0,
-        }];
-        waits.extend(feature.upload_wait.entry());
-        let (wait_semaphores, wait_dst_stage, wait_values): (
-            Vec<vk::Semaphore>,
-            Vec<vk::PipelineStageFlags>,
-            Vec<u64>,
-        ) = waits
-            .into_iter()
-            .map(|w| (w.semaphore, w.dst_stage, w.value))
-            .collect();
-        let mut timeline_submit =
-            vk::TimelineSemaphoreSubmitInfo::default().wait_semaphore_values(&wait_values);
-        device.queue_submit(
-            self.queue,
-            &[vk::SubmitInfo::default()
-                .wait_semaphores(&wait_semaphores)
-                .wait_dst_stage_mask(&wait_dst_stage)
-                .command_buffers(slice::from_ref(&frame.command_buffer))
-                .signal_semaphores(slice::from_ref(&target.render_finished))
-                .push_next(&mut timeline_submit)],
-            frame.in_flight,
-        )?;
+        // 坑：fence 在提交前一刻才重置，这里到 queue_submit 之间不能有提前 return。
+        let (wait_semaphores, wait_dst_stage, wait_values, wait_count) =
+            collect_submit_waits(frame.image_available, feature.upload_wait);
+        let mut timeline_submit = vk::TimelineSemaphoreSubmitInfo::default()
+            .wait_semaphore_values(&wait_values[..wait_count]);
+        // # Safety: 本槽 fence 上轮已完成，等待/信号量句柄存活且 wait_values 与 wait_semaphores 等长。
+        unsafe {
+            device.reset_fences(slice::from_ref(&frame.in_flight))?;
+            device.queue_submit(
+                self.queue,
+                &[vk::SubmitInfo::default()
+                    .wait_semaphores(&wait_semaphores[..wait_count])
+                    .wait_dst_stage_mask(&wait_dst_stage[..wait_count])
+                    .command_buffers(slice::from_ref(&frame.command_buffer))
+                    .signal_semaphores(slice::from_ref(&target.render_finished))
+                    .push_next(&mut timeline_submit)],
+                frame.in_flight,
+            )?;
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk;
+    use ash::vk::Handle;
+
+    use super::*;
+
+    #[test]
+    fn collect_submit_waits_packs_one_wait_without_upload_ticket() {
+        let img_sem = vk::Semaphore::from_raw(0x11);
+        let upload_wait = UploadWait::from_raw_for_test(0, vk::Semaphore::from_raw(0x22));
+        let (sems, stages, vals, count) = collect_submit_waits(img_sem, upload_wait);
+        assert_eq!(count, 1);
+        assert_eq!(sems[0], img_sem);
+        assert_eq!(stages[0], vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT);
+        assert_eq!(vals[0], 0);
+    }
+
+    #[test]
+    fn collect_submit_waits_packs_two_waits_when_upload_ticket_nonzero() {
+        let img_sem = vk::Semaphore::from_raw(0x11);
+        let up_sem = vk::Semaphore::from_raw(0x22);
+        let upload_wait = UploadWait::from_raw_for_test(42, up_sem);
+        let (sems, stages, vals, count) = collect_submit_waits(img_sem, upload_wait);
+        assert_eq!(count, 2);
+        assert_eq!(sems, [img_sem, up_sem]);
+        assert_eq!(
+            stages,
+            [
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::ALL_COMMANDS
+            ]
+        );
+        assert_eq!(vals, [0, 42]);
     }
 }

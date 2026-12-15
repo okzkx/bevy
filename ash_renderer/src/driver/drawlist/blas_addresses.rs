@@ -11,7 +11,7 @@ use bevy::asset::AssetId;
 use bevy::prelude::*;
 
 use crate::common::error_syntax::ResultTierExt;
-use crate::render::{InstanceTable, MeshPool, RayScene, BLAS_ADDRESS_SIZE};
+use crate::render::{instance_abi::BLAS_ADDRESS_SIZE, InstanceTable, MeshPool, RayScene};
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
 /// 账本行及其实例槽。行已清/槽未落 = None：槽位在回收途中或从未分配，环内容无人

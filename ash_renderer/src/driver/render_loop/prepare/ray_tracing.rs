@@ -8,7 +8,7 @@ use crate::common::error_syntax::ResultTierExt;
 use crate::driver::drawlist::{write_blas_address_rows, write_blas_addresses_slot};
 use crate::driver::render_loop::frame_input::RayTracingInput;
 use crate::render::{
-    Context, FramePool, InstanceTable, MeshPool, RayTracingFrameDraw, RayTracingPrepareInput,
+    Context, FramePool, InstanceTable, MeshPool, RayTracingPrepareInput, RayTracingPrepared,
     SegmentOutcome, TlasDirtyHint,
 };
 use crate::scene::{InstanceLedger, LodGroups};
@@ -29,16 +29,17 @@ pub(in crate::driver) struct RayTracingFrameArgs<'a> {
 pub(in crate::driver) fn prepare_ray_tracing<'a>(
     ray_tracing: &'a mut RayTracingInput<'_>,
     ctx: &Context,
-    frames: &mut FramePool,
+    frames: &FramePool,
     instance_table: &mut InstanceTable,
     args: RayTracingFrameArgs<'_>,
-) -> Result<(Option<RayTracingFrameDraw<'a>>, SegmentOutcome, SegmentOutcome), BevyError> {
+) -> Result<RayTracingPrepared<'a>, BevyError> {
     let Some(settings) = ray_tracing.settings.as_ref().map(|s| **s) else {
-        return Ok((
-            None,
-            SegmentOutcome::NotReady("设备不支持或未初始化"),
-            SegmentOutcome::Disabled("光线求交关"),
-        ));
+        return Ok(RayTracingPrepared {
+            draw: None,
+            ready_set: None,
+            tlas_outcome: SegmentOutcome::NotReady("设备不支持或未初始化"),
+            debug_outcome: SegmentOutcome::Disabled("光线求交关"),
+        });
     };
     let Some(gpu) = ray_tracing.gpu.as_deref_mut() else {
         let debug_off = if !settings.enabled {
@@ -53,7 +54,12 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
         } else {
             SegmentOutcome::Disabled("RayTracingSettings.enabled=false")
         };
-        return Ok((None, tlas_off, debug_off));
+        return Ok(RayTracingPrepared {
+            draw: None,
+            ready_set: None,
+            tlas_outcome: tlas_off,
+            debug_outcome: debug_off,
+        });
     };
     if settings.enabled {
         let lod_gen = args.lod_groups.generation();

@@ -12,7 +12,9 @@ use ash_macros::system;
 use crate::remote::common::params::{
     internal_err, parse_params, parse_params_or_default, port_err,
 };
-use crate::render::{apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoSettingsPatch};
+use crate::render::ssao_port::{
+    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoSettingsPatch,
+};
 
 /// `ssao_set` 的可省字段（全缺省 = 不改任何字段）。
 #[derive(Deserialize, Default)]

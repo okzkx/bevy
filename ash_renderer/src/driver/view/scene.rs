@@ -85,17 +85,18 @@ impl CameraPose {
 /// 本帧视图：相机矩阵 + 位姿 + 每相机环境光覆盖。相机缺席是场景装配问题，
 /// 报一次后 identity 兜底、位姿 None（画面不可读但不崩帧循环）。矩阵乘序/
 /// 列主序与 WGSL 端同一约定。
-pub(in crate::driver) struct FrameView<'a> {
+#[derive(Clone, Copy)]
+pub(in crate::driver) struct FrameView {
     pub(in crate::driver) view_proj: Mat4,
     /// clip→world 反投影（深度重建与级联角点反推；与 view_proj 同帧同源）。
     pub(in crate::driver) inv_view_proj: Mat4,
     pub(in crate::driver) camera: Option<CameraPose>,
-    /// 相机组件 `AmbientLight`（若挂）压过全局 `GlobalAmbientLight` 资源。
-    pub(in crate::driver) ambient_override: Option<&'a AmbientLight>,
+    /// 相机组件 `AmbientLight` 覆盖值 `(color, brightness)`（若挂则压过全局 `GlobalAmbientLight`）。
+    pub(in crate::driver) ambient_override: Option<(Color, f32)>,
 }
 
-impl<'a> FrameView<'a> {
-    pub(in crate::driver) fn from_camera(cameras: &'a CameraQuery, logs: &mut FrameLogs) -> Self {
+impl FrameView {
+    pub(in crate::driver) fn from_camera(cameras: &CameraQuery, logs: &mut FrameLogs) -> Self {
         match cameras.single() {
             Ok((projection, global, ambient_override)) => {
                 let view_proj = projection.get_clip_from_view() * global.affine().inverse();
@@ -114,7 +115,7 @@ impl<'a> FrameView<'a> {
                         fov,
                         aspect_ratio,
                     }),
-                    ambient_override,
+                    ambient_override: ambient_override.map(|a| (a.color, a.brightness)),
                 }
             }
             Err(_) => {
@@ -139,90 +140,93 @@ impl<'a> FrameView<'a> {
     }
 }
 
-/// 本帧槽主 UBO：相机矩阵 + 灯光 + 材质模式 + 相机世界位置（光照累积 V 向量）+
-/// 物理天空参数（vec3 各占一个 16B 槽，w 塞配套标量）+ IBL 开关/强度与常量天空，
-/// 见 `frame.wgsl`。
-impl FrameUniformTable {
-    /// impl 留在 driver 层而非 frame_uniform_table.rs：方法消费帧侧私有的
-    /// FrameView/FrameLight（scene/lighting 两文件），放 render 侧会反向依赖
-    /// （同四环写入的落位理由）。
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "帧 UBO 的输入就是这些设置结构体的借用，收结构体只会多一层解构"
-    )]
-    pub(in crate::driver) fn write_frame_ubo(
-        &mut self,
-        slot: usize,
-        view: &FrameView,
-        light: &FrameLight,
-        render_mode: RenderMode,
-        sky: &SkySettings,
-        ibl: &IblSettings,
-        scgi: [u32; 4],
-    ) -> Result<(), BevyError> {
-        self.ubo(slot)
-            .write(
-                0,
-                &pack_frame_uniforms(&FrameUniformsData {
-                    view_proj: view.view_proj,
-                    inv_view_proj: view.inv_view_proj,
-                    dir_to_light: light.dir_to_light,
-                    ambient_color: light.ambient_color,
-                    light_color: light.light_color,
-                    mode: render_mode.as_u32(),
-                    sky_enabled: u32::from(sky.enabled),
-                    sky_intensity: sky.intensity,
-                    camera_pos: view.camera_pos4(),
-                    sky_rayleigh: [
-                        sky.rayleigh_scattering[0],
-                        sky.rayleigh_scattering[1],
-                        sky.rayleigh_scattering[2],
-                        sky.rayleigh_scale_height,
-                    ],
-                    sky_mie: [
-                        sky.mie_scattering,
-                        sky.mie_scale_height,
-                        sky.mie_anisotropy,
-                        0.0,
-                    ],
-                    sky_ozone: [
-                        sky.ozone_absorption[0],
-                        sky.ozone_absorption[1],
-                        sky.ozone_absorption[2],
-                        0.0,
-                    ],
-                    // 大气顶半径由行星半径 + 壳厚现算，着色器只读一个值
-                    sky_geo: [
-                        sky.planet_radius,
-                        sky.planet_radius + sky.atmosphere_height,
-                        sky.ozone_center,
-                        sky.ozone_width,
-                    ],
-                    sky_ground: [
-                        sky.ground_albedo[0],
-                        sky.ground_albedo[1],
-                        sky.ground_albedo[2],
-                        0.0,
-                    ],
-                    sky_sun: [sky.sun_gain, sky.sun_radius, 0.0, 0.0],
-                    // 天空是环境光的上游：天空关掉时环境项回退常量
-                    // ambient（不是黑），与 Unity 的 Ambient Mode=Skybox 同语义。
-                    ibl_enabled: u32::from(ibl.enabled && sky.enabled),
-                    ibl_mode: ibl.mode,
-                    ibl_intensity: ibl.intensity,
-                    // 常量天空：w 是开关。关时 rgb 保留原值也无妨（着色器先看 w）
-                    sky_uniform: [
-                        sky.uniform_radiance[0],
-                        sky.uniform_radiance[1],
-                        sky.uniform_radiance[2],
-                        if sky.uniform_enabled { 1.0 } else { 0.0 },
-                    ],
-                    // SCGI 合成参数：x = 开关，y = gi_intensity bits，z = 有效高光遮蔽强度 bits，w = 保留
-                    scgi,
-                }),
-            )
-            .or_fatal("帧 UBO 写失败，渲染链无法继续")
-    }
+/// 写入本帧槽 352B 主帧 UBO 的只读入参束。
+pub(in crate::driver) struct FrameUboWriteArgs<'a> {
+    pub(in crate::driver) view: &'a FrameView,
+    pub(in crate::driver) light: &'a FrameLight,
+    pub(in crate::driver) render_mode: RenderMode,
+    pub(in crate::driver) sky: &'a SkySettings,
+    pub(in crate::driver) ibl: &'a IblSettings,
+    pub(in crate::driver) scgi: [u32; 4],
+}
+
+/// 打包并写入本帧槽 352B 主帧 UBO（自由函数留在 `driver` 层，避免跨层 `impl FrameUniformTable`）。
+pub(in crate::driver) fn write_frame_ubo(
+    table: &mut FrameUniformTable,
+    slot: usize,
+    args: FrameUboWriteArgs<'_>,
+) -> Result<(), BevyError> {
+    let FrameUboWriteArgs {
+        view,
+        light,
+        render_mode,
+        sky,
+        ibl,
+        scgi,
+    } = args;
+    table
+        .ubo(slot)
+        .write(
+            0,
+            &pack_frame_uniforms(&FrameUniformsData {
+                view_proj: view.view_proj,
+                inv_view_proj: view.inv_view_proj,
+                dir_to_light: light.dir_to_light,
+                ambient_color: light.ambient_color,
+                light_color: light.light_color,
+                mode: render_mode.as_u32(),
+                sky_enabled: u32::from(sky.enabled),
+                sky_intensity: sky.intensity,
+                camera_pos: view.camera_pos4(),
+                sky_rayleigh: [
+                    sky.rayleigh_scattering[0],
+                    sky.rayleigh_scattering[1],
+                    sky.rayleigh_scattering[2],
+                    sky.rayleigh_scale_height,
+                ],
+                sky_mie: [
+                    sky.mie_scattering,
+                    sky.mie_scale_height,
+                    sky.mie_anisotropy,
+                    0.0,
+                ],
+                sky_ozone: [
+                    sky.ozone_absorption[0],
+                    sky.ozone_absorption[1],
+                    sky.ozone_absorption[2],
+                    0.0,
+                ],
+                // 大气顶半径由行星半径 + 壳厚现算，着色器只读一个值
+                sky_geo: [
+                    sky.planet_radius,
+                    sky.planet_radius + sky.atmosphere_height,
+                    sky.ozone_center,
+                    sky.ozone_width,
+                ],
+                sky_ground: [
+                    sky.ground_albedo[0],
+                    sky.ground_albedo[1],
+                    sky.ground_albedo[2],
+                    0.0,
+                ],
+                sky_sun: [sky.sun_gain, sky.sun_radius, 0.0, 0.0],
+                // 天空是环境光的上游：天空关掉时环境项回退常量
+                // ambient（不是黑），与 Unity 的 Ambient Mode=Skybox 同语义。
+                ibl_enabled: u32::from(ibl.enabled && sky.enabled),
+                ibl_mode: ibl.mode,
+                ibl_intensity: ibl.intensity,
+                // 常量天空：w 是开关。关时 rgb 保留原值也无妨（着色器先看 w）
+                sky_uniform: [
+                    sky.uniform_radiance[0],
+                    sky.uniform_radiance[1],
+                    sky.uniform_radiance[2],
+                    if sky.uniform_enabled { 1.0 } else { 0.0 },
+                ],
+                // SCGI 合成参数：x = 开关，y = gi_intensity bits，z = 有效高光遮蔽强度 bits，w = 保留
+                scgi,
+            }),
+        )
+        .or_fatal("帧 UBO 写失败，渲染链无法继续")
 }
 
 /// 场景世界 AABB 缓存：静态帧零全量遍历，仅在实例表脏标/在场行数变化时重算。

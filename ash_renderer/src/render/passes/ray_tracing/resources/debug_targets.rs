@@ -11,7 +11,8 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::device::buffer::{BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::target::color::ColorTarget;
-use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::target::color::HDR_FORMAT;
 
 use super::pipelines::RAY_DEBUG_SET_DESC;
 
@@ -200,6 +201,21 @@ impl RayDebugTargets {
                 Ok(())
             }
         }
+    }
+
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按需重建已分配调试图（未分配零开销）。
+    ///
+    /// # Errors
+    /// 图像重建失败。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.extent = extent;
+        let Some(alloc) = self.allocation.as_mut() else {
+            return Ok(());
+        };
+        if alloc.extent == extent || extent.width == 0 || extent.height == 0 {
+            return Ok(());
+        }
+        alloc.resize_images(ctx, extent)
     }
 
     /// 窗口 resize 回调：仅当调试图当前已分配且尺寸确实改变时才排空并重建图像（默认关闭态零开销）。

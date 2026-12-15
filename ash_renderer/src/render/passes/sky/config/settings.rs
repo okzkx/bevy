@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use bevy::prelude::Resource;
 
-use crate::render::stats::frame_trace::SegmentOutcome;
+use crate::render::stats::prepared::SegmentOutcome;
 
 /// 物理天空参数范围唯一真源：BRP 端口校验与调试面板滑杆共读，杜绝双份硬编码漂移。
 pub struct SkyParamRanges {

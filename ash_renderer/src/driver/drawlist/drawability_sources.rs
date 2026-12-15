@@ -2,7 +2,7 @@ use bevy::asset::AssetId;
 use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
-use crate::render::{material_is_transparent, MeshPool};
+use crate::render::{instance_abi::material_is_transparent, MeshPool};
 use crate::scene::{InstanceRow, LodGroups};
 
 /// 可绘判定的输入来源：增量组装、全量参照与环写入共用的一束引用。

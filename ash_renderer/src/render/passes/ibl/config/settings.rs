@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use crate::render::stats::frame_trace::SegmentOutcome;
+use crate::render::stats::prepared::SegmentOutcome;
 
 /// IBL 漫反射编码：SH-L2（默认）。
 pub const IBL_MODE_SH_L2: u32 = 0;

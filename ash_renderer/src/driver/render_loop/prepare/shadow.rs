@@ -7,12 +7,15 @@ use bevy::{ecs::system::SystemParam, math::ops::tan, prelude::*};
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
-        cascade_matrices, pack_shadow_uniforms, Context, DescSet, InstanceTable, MeshPool,
-        ScreenShadowDraw, ScreenShadowRtBindings, SegmentOutcome, ShadowBackend, ShadowBuildParams,
-        ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowGpu, ShadowPasses,
-        ShadowScheduleInput, ShadowSettings, ShadowUniformsData, ShadowWriteDraw,
-        MAX_MASK_CASCADES, SHADOW_FLAG_PCSS, SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND,
-        SHADOW_FLAG_TRANSPARENT,
+        shadow_prep::{
+            cascade_matrices, pack_shadow_uniforms, ScreenShadowDraw, ScreenShadowRtBindings,
+            ShadowBuildParams, ShadowCascadeInput, ShadowCascades, ShadowPasses,
+            ShadowScheduleInput, ShadowUniformsData, ShadowWriteDraw, MAX_MASK_CASCADES,
+            SHADOW_FLAG_PCSS, SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND,
+            SHADOW_FLAG_TRANSPARENT,
+        },
+        Context, DescSet, InstanceTable, MeshPool, SegmentOutcome, ShadowBackend, ShadowFrameDraw,
+        ShadowGpu, ShadowSettings,
     },
 };
 

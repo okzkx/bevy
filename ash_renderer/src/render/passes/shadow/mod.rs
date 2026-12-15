@@ -20,16 +20,11 @@ pub mod shadow_gpu;
 
 pub use self::config::{
     cascade_matrices, ShadowBackend, ShadowCascadeInput, ShadowCascades, ShadowDebugMode,
-    ShadowParamRanges, ShadowQuality, ShadowQualityPreset, ShadowSettings, SHADOW_CASCADES,
-    SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
+    ShadowQuality, ShadowSettings, SHADOW_PARAM_RANGES,
 };
 pub use self::passes::{
-    ScreenShadowDraw, ScreenShadowRtBindings, ShadowBuildParams, ShadowCacheStats, ShadowFrameDraw,
-    ShadowPasses, ShadowScheduleDecision, ShadowScheduleInput, ShadowWriteDraw,
-};
-pub use self::port::{
-    apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, read_shadow_stats,
-    ShadowCascadeStats, ShadowSetParams, ShadowSetResult, ShadowSlotStats, ShadowStatsSnapshot,
+    ScreenShadowDraw, ScreenShadowRtBindings, ShadowBuildParams, ShadowFrameDraw, ShadowPasses,
+    ShadowScheduleInput, ShadowWriteDraw,
 };
 pub use self::resources::{
     pack_shadow_uniforms, ShadowUniformsData, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
