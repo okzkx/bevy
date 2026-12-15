@@ -266,7 +266,7 @@ impl OverlayPipeline {
             .push_next(&mut rendering_info);
         let pipeline = create_graphics_pipeline(device, &info)?;
         info!(
-            "overlay 管线就绪: dynamic rendering（color {:?}，depth {:?} / UNDEFINED 满足 VUID-08913），\
+            "overlay 管线就绪: dynamic rendering（color {:?}，depth {:?} 无深度附件），\
              顶点输入 20B（pos/uv/color @ 0/8/16），blend 开，剔除关，set0 共享常驻表，push 16B",
             OVERLAY_PIPELINE.color_formats, OVERLAY_PIPELINE.depth_format
         );
