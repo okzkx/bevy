@@ -22,7 +22,7 @@ impl SsaoPage<'_> {
             ui.monospace(status.state.label());
         });
         ui.monospace("BRP: ash_renderer/ssao_set / ssao_stats");
-        ui.small("关 = 不录 SSAO 段、合成绑 1×1 白图，画面与 10.1 逐字节一致。");
+        ui.small("关 = 不录 SSAO 段、合成绑 1×1 白图，画面与纯环境光基线逐字节一致。");
         ui.separator();
         ui.checkbox(&mut ssao.enabled, "屏幕空间环境光遮蔽（ssao_enabled）");
         ui.add_enabled_ui(ssao.enabled, |ui| {

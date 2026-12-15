@@ -13,7 +13,7 @@
 
 use crate::render::{
     FrameTrace, GiQuality, GiSettings, GiUiSnapshot, IblSettings, PerfLedger, SegmentId,
-    TraceState, GI_PARAM_RANGES, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    TraceState, GI_PARAM_RANGES, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
 };
 
 /// 视图号 → 名称（与 `gi_cell.wgsl` 的 `view_color` 编号一致）。
@@ -267,7 +267,7 @@ impl GiPage<'_> {
 
             ui.add_enabled_ui(ibl.enabled, |ui| {
                 ui.add(
-                    egui::Slider::new(&mut ibl.intensity, 0.0..=10.0)
+                    egui::Slider::new(&mut ibl.intensity, IBL_PARAM_RANGES.intensity_ui.clone())
                         .text("环境光强度倍数（IBL & 天空入射锚点）")
                         .fixed_decimals(2),
                 );

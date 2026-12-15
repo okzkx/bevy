@@ -1,16 +1,12 @@
 //! 显示域校色页的控件分组：手动调色 / TOD 两页签 + 自动白平衡。
 //!
-//! 页面骨架与父子关系在 [`super::color_scope::ColorPage`]：总开关 → 页签 → 子项；
-//! 本模块只画当前页签的控件与自动白平衡。参数只改资源，滑杆边界全取自 [`POST_PARAM_RANGES`]。
+//! 参数只改资源，全部滑杆边界均取自 [`POST_PARAM_RANGES`] 唯一真源。
 
 use crate::render::post_config::GRADING_PRESETS;
 use crate::render::{AutoWbState, ColorGradingSettings, TodGradeState, POST_PARAM_RANGES};
 
 /// 「手动调色」页签：预设 + 四项轴 + LGG。
-///
-/// TOD 页签下不再渲染这些控件，二者互斥；切回本页签即 `tod.enabled = false`。
-pub(in crate::overlay) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGradingSettings) {
-    // 预设：选中即整体写入（含开关与 TOD 语义）。
+pub(super) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGradingSettings) {
     let current = GRADING_PRESETS
         .iter()
         .find(|p| {
@@ -97,8 +93,8 @@ pub(in crate::overlay) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGra
         });
 }
 
-/// 「TOD 随仰角」页签：只读插值读数 + 关键帧编辑。
-pub(in crate::overlay) fn show_tod(
+/// 「TOD 随仰角」页签：只读插值读数 + 关键帧编辑（绝对开尔文 + 邻点仰角单调保护）。
+pub(super) fn show_tod(
     ui: &mut egui::Ui,
     settings: &mut ColorGradingSettings,
     tod: &TodGradeState,
@@ -165,9 +161,8 @@ pub(in crate::overlay) fn show_tod(
         });
 }
 
-/// 自动白平衡（挂在 ① 采样下）。父级依赖 ① 颜色校验采样与 ④ 校色总开关：
-/// `ready == false` 时复选框不可勾、参数与增益读数隐藏，`disabled_hint` 说明原因。
-pub(in crate::overlay) fn show_auto_wb(
+/// 自动白平衡（挂在 ① 采样下；守卫 `mood_gate_low_deg <= mood_gate_high_deg`）。
+pub(super) fn show_auto_wb(
     ui: &mut egui::Ui,
     settings: &mut ColorGradingSettings,
     auto_wb: &AutoWbState,
