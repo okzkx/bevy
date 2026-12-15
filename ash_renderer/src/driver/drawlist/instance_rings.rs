@@ -108,21 +108,23 @@ pub(crate) fn write_material_ring(
     Ok(has_transparent)
 }
 
-/// 写在场环（全量）：可绘行槽号列表 → 本帧槽的环。列表来自组装缓存，但环按帧槽
-/// 双缓冲，每帧都要写。
+/// 写在场环（全量）：可绘行槽号列表 → 本帧槽的环。复用调用方 `scratch` 字节缓冲，
+/// 首帧扩容后热路径零堆分配。
 pub(crate) fn write_presence_ring(
     table: &mut InstanceTable,
     slots: &[u32],
     frame: usize,
+    scratch: &mut Vec<u8>,
 ) -> Result<(), BevyError> {
     if slots.is_empty() {
         return Ok(()); // 空场：环内容无人读（dispatch 上界 = count = 0）
     }
-    let mut bytes = vec![0u8; slots.len() * 4];
-    put_u32s(&mut bytes, 0, slots);
+    let byte_len = slots.len() * 4;
+    scratch.resize(byte_len, 0);
+    put_u32s(scratch, 0, slots);
     table
         .presence_ring(frame)
-        .write(0, &bytes)
+        .write(0, &scratch[..byte_len])
         .or_fatal("在场环写失败，渲染链无法继续")
 }
 
@@ -143,7 +145,7 @@ pub(crate) fn write_lod_table_ring(
         let Some((row, slot)) = row_with_slot(ledger, *entity) else {
             continue;
         };
-        let mut bytes = vec![0u8; LOD_TABLE_STRIDE as usize];
+        let mut bytes = [0u8; LOD_TABLE_STRIDE as usize];
         let mut put_entry = |level: usize, id| {
             if let Some(mesh_slot) = pool.resident(id) {
                 let o = level * LOD_ENTRY_SIZE as usize;

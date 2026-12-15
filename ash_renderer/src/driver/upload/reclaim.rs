@@ -1,4 +1,6 @@
-use bevy::{ecs::error::BevyError, prelude::*};
+use std::collections::HashSet;
+
+use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 
 use crate::common::error_syntax::ResultTierExt;
 
@@ -65,6 +67,7 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
     } = data;
     let mut mesh_reclaimed = 0u64;
     let mut image_reclaimed = 0u64;
+    let mut affected_meshes: HashSet<AssetId<Mesh>> = HashSet::new();
     for id in retirements.take_meshes() {
         if pool.retire(id).is_some() {
             mesh_reclaimed += 1;
@@ -74,14 +77,20 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
             ray.ray_mut().retire_blas(id);
         }
         invalidations.consume_mesh(id);
-        // 驻留出账后,以该身份为锚的行可能翻暂缓(基准锚直引 + 保底档锚经组反查)
-        for entity in ledger.rows_with_mesh(id) {
-            ledger.mark_assembly_stale(entity);
-        }
+        // 驻留出账后,以该身份为锚的行可能翻暂缓(基准锚直引 + 保底档锚经组反查)，收拢后单趟 O(N) 标脏
+        affected_meshes.insert(id);
         if let Some(base) = lod_groups.base_of(id) {
-            for entity in ledger.rows_with_mesh(base) {
-                ledger.mark_assembly_stale(entity);
-            }
+            affected_meshes.insert(base);
+        }
+    }
+    if !affected_meshes.is_empty() {
+        let affected_entities: Vec<Entity> = ledger
+            .rows()
+            .filter(|(_, row)| affected_meshes.contains(&row.mesh.id()))
+            .map(|(entity, _)| entity)
+            .collect();
+        for entity in affected_entities {
+            ledger.mark_assembly_stale(entity);
         }
     }
     for id in retirements.take_images() {

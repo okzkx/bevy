@@ -83,6 +83,7 @@ pub(crate) fn draw_frame(
         gi_local,
         ssao,
         reflection,
+        presence_scratch,
     } = &mut input;
 
     // —— 帧首：最小化让路 + 挂起重建（尺寸相关资源随新 extent 重建，幂等；pending
@@ -335,7 +336,12 @@ pub(crate) fn draw_frame(
         assembly.materials,
         slot,
     )?;
-    drawlist::write_presence_ring(&mut scene.instance_table, assembly.slots, slot)?;
+    drawlist::write_presence_ring(
+        &mut scene.instance_table,
+        assembly.slots,
+        slot,
+        presence_scratch,
+    )?;
     let clear_lod_slots = drawlist::write_lod_table_ring(
         &mut scene.instance_table,
         ledger,

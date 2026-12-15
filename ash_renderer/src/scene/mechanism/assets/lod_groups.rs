@@ -80,6 +80,45 @@ impl LodGroups {
     pub fn base_of(&self, id: AssetId<Mesh>) -> Option<AssetId<Mesh>> {
         self.level_to_base.get(&id).copied()
     }
+
+    /// 解析基准 mesh 在 `floor_anchor` 开关下的可绘锚身份与句柄（上传锚腿用）。
+    #[must_use]
+    pub fn anchor_of(
+        &self,
+        base_handle: &Handle<Mesh>,
+        floor_anchor: bool,
+    ) -> (AssetId<Mesh>, Handle<Mesh>) {
+        let base_id = base_handle.id();
+        if floor_anchor
+            && let Some(levels) = self.by_base.get(&base_id)
+        {
+            let level = super::residency::anchor_level(
+                true,
+                levels[(MAX_LOD_LEVELS - 1) as usize].is_some(),
+            ) as usize;
+            if let Some(handle) = &levels[level] {
+                return (handle.id(), handle.clone());
+            }
+        }
+        (base_id, base_handle.clone())
+    }
+
+    /// 仅解析可绘锚资产身份（免克隆 `Handle`，供 DrawList 组装热路径用）。
+    #[must_use]
+    pub fn anchor_id_of(&self, base_id: AssetId<Mesh>, floor_anchor: bool) -> AssetId<Mesh> {
+        if floor_anchor
+            && let Some(levels) = self.by_base.get(&base_id)
+        {
+            let level = super::residency::anchor_level(
+                true,
+                levels[(MAX_LOD_LEVELS - 1) as usize].is_some(),
+            ) as usize;
+            if let Some(handle) = &levels[level] {
+                return handle.id();
+            }
+        }
+        base_id
+    }
 }
 
 #[cfg(test)]
@@ -151,5 +190,26 @@ mod tests {
         assert_eq!(groups.generation(), 2);
         assert_eq!(groups.base_of(old_l1.id()), None);
         assert_eq!(groups.base_of(new_l1.id()), Some(base.id()));
+    }
+
+    #[test]
+    fn anchor_of_resolves_floor_or_base_consistently() {
+        let mut meshes = Assets::<Mesh>::default();
+        let sphere = || Sphere::new(0.5).mesh().ico(1).expect("细分上限内不失败");
+        let handles: Vec<Handle<Mesh>> =
+            (0..MAX_LOD_LEVELS).map(|_| meshes.add(sphere())).collect();
+        let mut arr: [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize] = Default::default();
+        for (i, h) in handles.iter().enumerate() {
+            arr[i] = Some(h.clone());
+        }
+        let mut groups = LodGroups::default();
+        groups.register(arr);
+
+        let base = &handles[0];
+        let floor = &handles[(MAX_LOD_LEVELS - 1) as usize];
+        assert_eq!(groups.anchor_of(base, false).0, base.id());
+        assert_eq!(groups.anchor_id_of(base.id(), false), base.id());
+        assert_eq!(groups.anchor_of(base, true).0, floor.id());
+        assert_eq!(groups.anchor_id_of(base.id(), true), floor.id());
     }
 }

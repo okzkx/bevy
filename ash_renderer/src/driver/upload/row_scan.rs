@@ -1,28 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use bevy::{
-    asset::AssetId, ecs::error::BevyError, image::Image, pbr::StandardMaterial, prelude::*,
-};
+use bevy::{asset::AssetId, ecs::error::BevyError, image::Image, prelude::*};
 
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     driver::assets::TextureRole,
-    render::{pack_object_record, MeshPool, MAX_LOD_LEVELS, OBJECT_RECORD_SIZE},
-    scene::{anchor_level, AssetInvalidations, AssetReadiness, InstanceRow},
+    render::{pack_object_record, MeshPool, OBJECT_RECORD_SIZE},
+    scene::{material_texture_handles, AssetInvalidations, AssetReadiness, InstanceRow},
 };
 
 use super::UploadData;
-
-/// StandardMaterial 的贴图槽清单(五槽)。
-fn texture_slots(m: &StandardMaterial) -> [&Option<Handle<Image>>; 5] {
-    [
-        &m.base_color_texture,
-        &m.metallic_roughness_texture,
-        &m.occlusion_texture,
-        &m.normal_map_texture,
-        &m.emissive_texture,
-    ]
-}
 
 /// mesh 腿三态:完成(驻留且无失效凭据)/失败(身份在 failed 集,不再重试)/待到货
 /// (保持脏标跨帧重试,身份进本批)。持失效凭据的已驻留资产走换条目重传
@@ -167,16 +154,7 @@ fn scan_mesh_legs(
         .active
         .then(|| lod_demand.levels.get(&mesh_id).copied())
         .flatten();
-    let anchor: Option<(AssetId<Mesh>, Handle<Mesh>)> = if lod_demand.active {
-        lod_groups.levels_of(mesh_id).and_then(|levels| {
-            let level =
-                anchor_level(true, levels[(MAX_LOD_LEVELS - 1) as usize].is_some()) as usize;
-            levels[level].clone().map(|handle| (handle.id(), handle))
-        })
-    } else {
-        None
-    };
-    let (anchor_id, anchor_handle) = anchor.unwrap_or((mesh_id, row.mesh.clone()));
+    let (anchor_id, anchor_handle) = lod_groups.anchor_of(&row.mesh, lod_demand.active);
     let anchor_leg = MeshLeg::of(anchor_id, pool, invalidations, readiness);
     // LOD 档位不被实体直接引用,本扫描是它们唯一的上传触发点;失败档保持 0,消费端向
     // 更细档回退。异步未到货的档位重试由驻留管理器接管(见 lod_groups 模块文档)。
@@ -240,7 +218,10 @@ fn scan_texture_legs(data: &UploadData, row: &InstanceRow, legs: &mut RowLegs, s
                 TextureRole::Normal,
                 TextureRole::Emissive,
             ];
-            for (role, handle) in SLOT_ROLES.into_iter().zip(texture_slots(material)) {
+            for (role, handle) in SLOT_ROLES
+                .into_iter()
+                .zip(material_texture_handles(material))
+            {
                 let Some(handle) = handle else { continue };
                 scan.image_roles
                     .entry(handle.id())
