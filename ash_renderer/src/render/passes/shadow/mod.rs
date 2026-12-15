@@ -24,12 +24,15 @@ pub use self::config::{
     SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
 };
 pub use self::passes::{
-    ShadowBuildParams, ShadowCacheStats, ShadowFrameDraw, ShadowPasses, ShadowScheduleDecision,
-    ShadowScheduleInput, ShadowWriteDraw,
+    ScreenShadowDraw, ShadowBuildParams, ShadowCacheStats, ShadowFrameDraw, ShadowPasses,
+    ShadowScheduleDecision, ShadowScheduleInput, ShadowWriteDraw,
 };
 pub use self::port::{
     apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, read_shadow_stats,
     ShadowCascadeStats, ShadowSetParams, ShadowSetResult, ShadowSlotStats, ShadowStatsSnapshot,
 };
-pub use self::resources::{pack_shadow_uniforms, ShadowUniformsData, MAX_MASK_CASCADES};
+pub use self::resources::{
+    pack_shadow_uniforms, ShadowUniformsData, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
+    SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
+};
 pub use self::shadow_gpu::{ShadowGpu, ShadowStage};

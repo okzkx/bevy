@@ -106,6 +106,7 @@ pub(crate) fn draw_frame(
             ray_tracing,
             &mut ssao.gpu,
             &mut reflection.gpu,
+            &mut shadow.gpu,
         )
     })?;
 
@@ -189,13 +190,14 @@ pub(crate) fn draw_frame(
         scene_clean,
     );
     let shadow_plan = shadow.prepare_ubo(
+        &gpu.ctx,
+        extent,
         slot,
         &view,
         &light,
         scene_aabb,
         scene_clean,
         assembly.slots.len() as u32,
-        gpu.ctx.depth_clamp_supported(),
     )?;
     watch.rings_shadow_done();
     post.write_slot_ubos(slot)?;
@@ -468,7 +470,10 @@ pub(crate) fn draw_frame(
         shadow_plan,
         instances,
         &scene.pool,
+        gpu.frame_uniform_table.frame_set(slot),
+        gbuffer_sampled_set,
         gpu.tables.descriptor_set(),
+        extent,
         slot,
         indirect_count,
     )?;

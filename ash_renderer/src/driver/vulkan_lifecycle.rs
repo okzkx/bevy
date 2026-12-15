@@ -128,7 +128,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let gbuffer_stage = GBufferStage::new(&ctx, swapchain.extent, &depth_views)?;
     let lighting_stage = LightingStage::new(&ctx, swapchain.extent)?;
     let transparent_stage = TransparentStage::new(&ctx)?;
-    let shadow_stage = ShadowStage::new(&ctx)?;
+    let shadow_stage = ShadowStage::new(&ctx, swapchain.extent)?;
     // 后处理链阶段 A（含 SMAA 查找表上传，构造内当场等完）
     let post_stage = PostStage::new(&ctx, &mut uploader, swapchain.extent)?;
     let depth_images: Vec<vk::Image> = (0..MAX_FRAMES_IN_FLIGHT)
@@ -150,10 +150,10 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             gbuffer_stage.sampled_layout(),
             lighting_stage.set_layout(),
             transparent_stage.set_layout(),
-            shadow_stage.set_layout(),
             visibility_stage.occlusion_layout(),
             ibl_environment.set_layout(),
         ];
+        list.extend_from_slice(&shadow_stage.layouts());
         list.extend_from_slice(&post_stage.layouts());
         list.extend_from_slice(&gi_stage.layouts());
         list.extend_from_slice(&ssao_stage.layouts());

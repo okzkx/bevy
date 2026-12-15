@@ -20,7 +20,7 @@ use crate::render::resident::tables::instance_table::{INDIRECT_COMMAND_SIZE, INS
 use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 use crate::render::Context;
 
-use super::super::config::{SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE};
+use super::super::config::SHADOW_CASCADES;
 use super::super::resources::{
     MAX_MASK_CASCADES, SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
 };
@@ -73,6 +73,7 @@ pub struct ShadowWriteDraw {
     pub instance_set: DescSet,
     pub bindless_set: DescSet,
     pub views: [vk::ImageView; SHADOW_CASCADES],
+    pub map_size: u32,
     pub commands: [BufferHandle; SHADOW_CASCADES],
     pub mask_commands: [BufferHandle; MAX_MASK_CASCADES],
     pub vertex_buffer: BufferHandle,
@@ -95,7 +96,7 @@ pub struct ShadowPipeline {
 }
 
 impl ShadowPipeline {
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub fn new(ctx: &Context, layouts: &SetLayouts, depth_format: vk::Format) -> Result<Self> {
         let depth_clamp = ctx.depth_clamp_supported();
         let bias_clamp = if ctx.depth_bias_clamp_supported() {
             SHADOW_DEPTH_BIAS_CLAMP
@@ -112,6 +113,7 @@ impl ShadowPipeline {
                 depth_clamp,
                 bias_clamp,
                 vk::CullModeFlags::BACK,
+                depth_format,
             )
         })?;
         let depth_cull_none = SHADOW_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| {
@@ -124,6 +126,7 @@ impl ShadowPipeline {
                 depth_clamp,
                 bias_clamp,
                 vk::CullModeFlags::NONE,
+                depth_format,
             )
         })?;
         let mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, |layout, stages| {
@@ -136,11 +139,12 @@ impl ShadowPipeline {
                 depth_clamp,
                 bias_clamp,
                 vk::CullModeFlags::NONE,
+                depth_format,
             )
         })?;
         info!(
             "shadow 管线就绪: 真正无 FS 不透明双变体（BACK/NONE）+ MASK 自动导数 mip 裁切\
-             （depthClamp={depth_clamp}, depthBias=[{SHADOW_DEPTH_BIAS_CONSTANT}, {SHADOW_DEPTH_BIAS_SLOPE}, clamp={bias_clamp}]）"
+             （format={depth_format:?}, depthClamp={depth_clamp}, depthBias=[{SHADOW_DEPTH_BIAS_CONSTANT}, {SHADOW_DEPTH_BIAS_SLOPE}, clamp={bias_clamp}]）"
         );
         Ok(Self {
             depth_cull_back,
@@ -159,6 +163,7 @@ impl ShadowPipeline {
         depth_clamp: bool,
         bias_clamp: f32,
         cull_mode: vk::CullModeFlags,
+        depth_format: vk::Format,
     ) -> Result<PipelineHandle> {
         let vertex_binding = [vk::VertexInputBindingDescription::default()
             .binding(0)
@@ -209,7 +214,7 @@ impl ShadowPipeline {
         let dynamic_info =
             vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
         let mut rendering_info =
-            vk::PipelineRenderingCreateInfo::default().depth_attachment_format(DEPTH_FORMAT);
+            vk::PipelineRenderingCreateInfo::default().depth_attachment_format(depth_format);
         let info = vk::GraphicsPipelineCreateInfo::default()
             .stages(stages)
             .vertex_input_state(&vertex_input)
@@ -277,14 +282,9 @@ impl ShadowWriteDraw {
         c: usize,
         map_view: vk::ImageView,
     ) {
-        let map_size = if c == SHADOW_CASCADES - 1 {
-            SHADOW_FAR_MAP_SIZE
-        } else {
-            SHADOW_MAP_SIZE
-        };
         let map_extent = vk::Extent2D {
-            width: map_size,
-            height: map_size,
+            width: self.map_size,
+            height: self.map_size,
         };
         let shadow_depth_attachment = reverse_z_depth_attachment(map_view);
         device.cmd_begin_rendering(

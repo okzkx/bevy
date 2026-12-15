@@ -11,8 +11,10 @@ use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 
 use super::super::config::{CascadeFit, ShadowCascades, ShadowQualityPreset, SHADOW_CASCADES};
+use super::super::resources::SHADOW_ARRAY_LAYERS;
 use super::cull_build::ShadowBuildDraw;
 use super::depth_pass::ShadowWriteDraw;
+use super::screen_shadow::ScreenShadowDraw;
 
 /// 调度器缓存统计快照（供 `shadow_stats` 与 egui 诊断页展示）。
 #[derive(Clone, Copy, Debug, Default)]
@@ -193,11 +195,17 @@ impl ShadowCacheState {
 pub struct ShadowFrameDraw {
     /// 命令组装 + depth pass（关闭/空场/全静态跳过为 None）。
     pub passes: Option<ShadowPasses>,
-    /// shadow 描述符集（合成 pass 恒绑）。
+    /// ④.65 独立全屏屏幕阴影遮罩（+ 可选双边去噪）；关闭或空场为 None（零命令零屏障）。
+    pub screen_shadow: Option<ScreenShadowDraw>,
+    /// shadow 描述符集（ScreenShadow、透明前向与合成调试视图消费）。
     pub set: DescSet,
-    /// 四张级联深度图句柄。
-    pub images: [vk::Image; SHADOW_CASCADES],
-    /// 首次需要从 `UNDEFINED` 转入 `SHADER_READ_ONLY_OPTIMAL` 的级联掩码。
+    /// 合成 pass set7 绑定的屏幕阴影遮罩集（raw / final / 关档 1×1 白 dummy）。
+    pub composite_mask_set: DescSet,
+    /// 5 层阴影深度数组句柄（layer 0/1 = 双缓冲 c0，layer 2..4 = 持久 c1..c3）。
+    pub depth_array_image: vk::Image,
+    /// 本帧 c0 使用的深度数组层号（0 或 1）。
+    pub c0_layer: u32,
+    /// 首次需要从 `UNDEFINED` 转入 `SHADER_READ_ONLY_OPTIMAL` 的深度数组层掩码（bit 0..4）。
     pub init_mask: u8,
 }
 
@@ -215,7 +223,10 @@ impl ShadowFrameDraw {
         }
     }
 
-    /// ③ 段：仅对脏级联与未初始化级联执行布局迁移与绘制；干净缓存级联零屏障零阻塞。
+    /// ③ 段：按深度数组单层粒度执行布局迁移与绘制；
+    /// - c0 双缓冲层（layer 0/1）用 `TOP_OF_PIPE`，零跨帧 WAR 停顿；
+    /// - 持久层 c1..c3（layer 2..4）仅脏层执行 `FRAGMENT_SHADER` WAR 迁移，干净层零屏障零写入；
+    /// - 未初始化的闲置层一次性 `UNDEFINED → SHADER_READ_ONLY_OPTIMAL`。
     pub(crate) fn record_depth(
         &self,
         device: &Device,
@@ -223,18 +234,46 @@ impl ShadowFrameDraw {
         mark: &FrameMark<'_>,
     ) {
         let dirty_mask = self.passes.as_ref().map_or(0u8, |p| p.write.dirty_mask);
-        let transition_mask = dirty_mask | self.init_mask;
+        let mut write_layer_mask = 0u8;
+        if (dirty_mask & (1u8 << 0)) != 0 {
+            write_layer_mask |= 1u8 << self.c0_layer;
+        }
+        for c in 1..SHADOW_CASCADES {
+            if (dirty_mask & (1u8 << c)) != 0 {
+                write_layer_mask |= 1u8 << (c + 1);
+            }
+        }
         unsafe {
-            for (c, &image) in self.images.iter().enumerate() {
-                if (transition_mask & (1u8 << c)) == 0 {
-                    continue;
+            for layer in 0..SHADOW_ARRAY_LAYERS {
+                let bit = 1u8 << layer;
+                if (write_layer_mask & bit) != 0 {
+                    // c0 双缓冲层已由帧槽 fence + ping-pong 保护，无需等上一帧 FRAGMENT_SHADER；
+                    // 首次初始化层同样 TOP_OF_PIPE 进场。
+                    let src_stage = if layer < 2 || (self.init_mask & bit) != 0 {
+                        vk::PipelineStageFlags::TOP_OF_PIPE
+                    } else {
+                        vk::PipelineStageFlags::FRAGMENT_SHADER
+                    };
+                    ImageBarrier::discard_to_depth_attachment(self.depth_array_image, src_stage)
+                        .with_range(0, 1, layer as u32, 1)
+                        .record(device, cb);
+                } else if (self.init_mask & bit) != 0 {
+                    ImageBarrier::transition(
+                        self.depth_array_image,
+                        vk::ImageAspectFlags::DEPTH,
+                        (
+                            vk::ImageLayout::UNDEFINED,
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        ),
+                        (
+                            vk::PipelineStageFlags::TOP_OF_PIPE,
+                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        ),
+                        (vk::AccessFlags::empty(), vk::AccessFlags::SHADER_READ),
+                    )
+                    .with_range(0, 1, layer as u32, 1)
+                    .record(device, cb);
                 }
-                let src_stage = if (self.init_mask & (1u8 << c)) != 0 {
-                    vk::PipelineStageFlags::TOP_OF_PIPE
-                } else {
-                    vk::PipelineStageFlags::FRAGMENT_SHADER
-                };
-                ImageBarrier::discard_to_depth_attachment(image, src_stage).record(device, cb);
             }
             if let Some(passes) = &self.passes {
                 passes.write.record(device, cb, self.set, mark);
@@ -243,11 +282,20 @@ impl ShadowFrameDraw {
                 mark.mark(TimestampPoint::ShadowC1);
                 mark.mark(TimestampPoint::ShadowC2);
             }
-            for (c, &image) in self.images.iter().enumerate() {
-                if (transition_mask & (1u8 << c)) != 0 {
-                    ImageBarrier::depth_attachment_to_sampled(image).record(device, cb);
+            for layer in 0..SHADOW_ARRAY_LAYERS {
+                if (write_layer_mask & (1u8 << layer)) != 0 {
+                    ImageBarrier::depth_attachment_to_sampled(self.depth_array_image)
+                        .with_range(0, 1, layer as u32, 1)
+                        .record(device, cb);
                 }
             }
+        }
+    }
+
+    /// ④.65 段：独立全分辨率 ScreenShadow（+ 可选双边去噪），在 SSAO 之后、合成之前执行。
+    pub(crate) fn record_screen_shadow(&self, device: &Device, cb: vk::CommandBuffer) {
+        if let Some(screen) = &self.screen_shadow {
+            screen.record(device, cb);
         }
     }
 }

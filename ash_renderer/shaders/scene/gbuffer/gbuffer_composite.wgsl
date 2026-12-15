@@ -19,7 +19,6 @@ enable wgpu_binding_array;
 // #import frame
 // #import cluster_lighting
 // #import shadow_ubo
-// #import shadow
 // #import fullscreen
 // #import sky
 // #import ibl
@@ -34,13 +33,9 @@ enable wgpu_binding_array;
 @group(2) @binding(0) var<storage, read> cluster_params: ClusterParams;
 @group(2) @binding(1) var<storage, read> lights: array<LightRecord>;
 @group(2) @binding(2) var<storage, read> clusters: array<ClusterRecord>;
-// set3 阴影：b0 阴影 UBO（级联矩阵/分割带/开关）+ b1..4 四级联深度图（D32 不可
-// 过滤，用 textureLoad 自写滤波，不用 compare sampler）。阴影关时可见性恒 1。
+// set3 阴影：b0 阴影 UBO（级联矩阵/分割带/调试参数）+ b1 5 层深度数组（仅 MapSlice 调试视图读取）。
 @group(3) @binding(0) var<uniform> shadow: ShadowUniforms;
-@group(3) @binding(1) var shadow_map0: texture_2d<f32>;
-@group(3) @binding(2) var shadow_map1: texture_2d<f32>;
-@group(3) @binding(3) var shadow_map2: texture_2d<f32>;
-@group(3) @binding(4) var shadow_map3: texture_2d<f32>;
+@group(3) @binding(1) var shadow_map_array: texture_depth_2d_array;
 // set4 环境光照：b0 预滤波 cube（全 mip）、b1 采样器（cube 与 LUT 共用）、b2 DFG LUT、
 // b3 SH-L2 系数（9×vec4，已折叠余弦卷积的 A_l）、b4 GlobalProbe 16 桶（16×4 vec4，
 // 已折叠基函数常数；求值式只剩 l0 + l1·n）
@@ -55,6 +50,8 @@ enable wgpu_binding_array;
 // 10.2 SSAO：全分辨率环境光遮蔽（半分辨率 AO 已经过 2×2 双边上采样）。关档时绑 1×1
 // 白图，乘 1.0 是 IEEE 精确恒等，所以这里不判开关、无条件乘——管线布局恒定（R5/R6）。
 @group(6) @binding(0) var ssao_ao: texture_2d<f32>;
+// 12.4.4 独立全屏阴影遮罩（R8_UNORM）：ScreenShadow Pass 产物；关档绑 1×1 白图乘 1.0 恒等。
+@group(7) @binding(0) var shadow_mask: texture_2d<f32>;
 
 const MODE_SHADING: u32 = 0u;   // 宿主侧名为 FRAME_MODE_LAMBERT
 const MODE_UNLIT: u32 = 1u;
@@ -84,6 +81,36 @@ fn ssao_at(pixel: vec2i) -> f32 {
     let size = vec2i(vec2u(textureDimensions(ssao_ao)));
     let coord = clamp(pixel, vec2i(0), size - vec2i(1));
     return textureLoad(ssao_ao, coord, 0).r;
+}
+
+// 独立屏幕阴影遮罩读取（关档绑 1×1 白图，钳制坐标恒返 1.0）。
+fn shadow_mask_at(pixel: vec2i) -> f32 {
+    let size = vec2i(vec2u(textureDimensions(shadow_mask)));
+    let coord = clamp(pixel, vec2i(0), size - vec2i(1));
+    return textureLoad(shadow_mask, coord, 0).r;
+}
+
+// 阴影级联着色调试可视化（绿/青/橙/红四级 + 末级远距淡出灰化）。
+fn shadow_cascade_debug_color(world_pos: vec3f) -> vec3f {
+    let view_depth = dot(world_pos - shadow.camera_pos.xyz, shadow.camera_forward.xyz);
+    let palette = array<vec3f, 4>(
+        vec3f(0.18, 0.85, 0.30),
+        vec3f(0.18, 0.72, 0.92),
+        vec3f(0.95, 0.65, 0.15),
+        vec3f(0.92, 0.22, 0.25),
+    );
+    for (var c = 0u; c < 4u; c = c + 1u) {
+        if (view_depth <= shadow.splits[c]) {
+            var col = palette[c];
+            if (c == 3u) {
+                let far = max(shadow.map_size.w, shadow.splits[3]);
+                let fade = smoothstep(far * 0.88, far, view_depth);
+                col = mix(col, vec3f(0.45), fade);
+            }
+            return col;
+        }
+    }
+    return vec3f(0.35, 0.35, 0.38);
 }
 
 // 深度反投影：uv → shader-NDC（uv.y = 0.5 - 0.5·ndc.y 的逆变换）→ clip → world
@@ -143,10 +170,23 @@ fn ibl_environmental(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
+    let shadow_dbg = u32(shadow.debug_params.x + 0.5);
+    if (frame.mode == MODE_SHADING && shadow_dbg == 3u) {
+        let slice = min(u32(shadow.debug_params.y + 0.5), 3u);
+        let c0_layer = i32(shadow.map_size.z + 0.5);
+        let layer = select(i32(slice + 1u), c0_layer, slice == 0u);
+        let msize = vec2<i32>(vec2u(textureDimensions(shadow_map_array)));
+        let mpx = clamp(vec2<i32>(in.uv * vec2f(msize)), vec2<i32>(0), msize - vec2<i32>(1));
+        let d = textureLoad(shadow_map_array, mpx, layer, 0);
+        return vec4f(vec3f(d), 1.0);
+    }
     let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
     let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0);
     // 背景：reverse-Z 清 0 = 远平面，无几何写深度
     if (depth.r <= 1e-6) {
+        if (frame.mode == MODE_SHADING && shadow_dbg == 2u) {
+            return vec4f(vec3f(1.0), 1.0);
+        }
         // 天空只在 Shading 画：调试视图（mode 1..8）保持清屏色，免得仪器视图被污染。
         // 关天空时原样回清屏色（不乘曝光、不做等价变形），与无天空基线逐位一致。
         if (frame.sky_enabled == 0u || frame.mode != MODE_SHADING) {
@@ -212,13 +252,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // —— 方向光（帧 UBO 里的单光，不进灯表）：NoL × 颜色强度，无衰减
     let l = safe_light_dir(frame.dir_to_light.xyz);
     let dir_NoL = saturate(dot(n, l));
+    let px_coord = vec2i(i32(in.clip.x), i32(in.clip.y));
+    let shadow_vis = shadow_mask_at(px_coord);
+    if (shadow_dbg == 2u) {
+        return vec4f(vec3f(shadow_vis), 1.0);
+    }
+    if (shadow_dbg == 1u) {
+        let tint = shadow_cascade_debug_color(world_pos);
+        let shaded = tint * (0.28 + 0.72 * shadow_vis * max(dir_NoL, 0.15));
+        return vec4f(shaded, 1.0);
+    }
     if (dir_NoL > 0.0) {
-        // 只有方向光乘阴影可见性（透明层/环境项不接影）
-        let shadow = shadow_visibility(world_pos, n, l);
-        // 强度已预乘进 rgb，w 传 1.0
+        // 直读独立 ScreenShadow 产出的 R8_UNORM 遮罩（关档绑 1×1 白图恒 1.0）
         light_sum = light_sum + surfaceShading(
             pixel, l, vec4f(frame.light_color.rgb, 1.0), 1.0, dir_NoL, V, n, NoV, occlusion)
-            * shadow;
+            * shadow_vis;
     }
 
     // 环境项：IBL 开 = 漫反射 + 高光（替换旧常量项）；关 = 步骤 8 原文 albedo × ambient。

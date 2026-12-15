@@ -5,10 +5,16 @@ use bevy::math::{Mat4, Vec4};
 use crate::common::bytes::{put_f32, put_f32s, put_mat4, put_vec4};
 use crate::render::core::port_error::{port_f32_at as f32_at, PortError};
 
-use super::super::config::{SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE};
+use super::super::config::SHADOW_CASCADES;
 
 /// `ShadowUniformsLayout` 的 Vulkan uniform buffer 总长（宿主打包与资源 range 共用）。
-pub const SHADOW_UBO_SIZE: u32 = 736;
+pub const SHADOW_UBO_SIZE: u32 = 800;
+
+/// `pcss_params.w` 旗标位（与 `common/shadow.wgsl` 保持逐位同源）。
+pub const SHADOW_FLAG_PCSS: u32 = 1 << 0;
+pub const SHADOW_FLAG_SMOOTH_BLEND: u32 = 1 << 1;
+pub const SHADOW_FLAG_TRANSPARENT: u32 = 1 << 2;
+pub const SHADOW_FLAG_RT_BACKEND: u32 = 1 << 3;
 
 /// shadow UBO 的宿主侧取数产物。
 pub struct ShadowUniformsData {
@@ -21,14 +27,26 @@ pub struct ShadowUniformsData {
     pub camera_forward: [f32; 4],
     /// 相机世界位置（xyz，w=0）。
     pub camera_pos: [f32; 4],
-    /// shadow map 边长。
+    /// shadow map 边长（像素）。
     pub map_size: f32,
     /// 开关旗标（0/1）。
     pub enabled: f32,
+    /// c0 当前可读深度数组层号（0 或 1）。
+    pub c0_layer: f32,
+    /// 有效阴影远距（米，供远距平滑淡出与级联可视化）。
+    pub shadow_distance: f32,
     /// 逐级联 texel 世界边长（米）。
     pub texel_world: [f32; SHADOW_CASCADES],
     /// 逐级联 1 / 光向盒深（米 → NDC 深度）。
     pub inv_span: [f32; SHADOW_CASCADES],
+    /// `[tan(sun_angular_radius), blocker_taps, pcf_taps, flags_bits]`。
+    pub pcss_params: [f32; 4],
+    /// `[contact_enabled, contact_steps, contact_length, contact_thickness]`。
+    pub contact_params: [f32; 4],
+    /// `[debug_mode, debug_slice, frame_index, 0.0]`。
+    pub debug_params: [f32; 4],
+    /// `[screen_width, screen_height, camera_near, 0.0]`。
+    pub screen_params: [f32; 4],
 }
 
 /// 与 `common/shadow_ubo.wgsl` 的 `ShadowUniforms` 逐字节对照。
@@ -41,10 +59,14 @@ struct ShadowUniformsLayout {
     camera_pos: [f32; 4],
     map_size: f32,
     enabled: f32,
-    far_map_size: f32,
-    _pad: f32,
+    c0_layer: f32,
+    shadow_distance: f32,
     texel_world: [f32; 4],
     inv_span: [f32; 4],
+    pcss_params: [f32; 4],
+    contact_params: [f32; 4],
+    debug_params: [f32; 4],
+    screen_params: [f32; 4],
 }
 
 const OFF_PLANES: usize = std::mem::offset_of!(ShadowUniformsLayout, planes);
@@ -53,9 +75,14 @@ const OFF_CAMERA_FORWARD: usize = std::mem::offset_of!(ShadowUniformsLayout, cam
 const OFF_CAMERA_POS: usize = std::mem::offset_of!(ShadowUniformsLayout, camera_pos);
 const OFF_MAP_SIZE: usize = std::mem::offset_of!(ShadowUniformsLayout, map_size);
 const OFF_ENABLED: usize = std::mem::offset_of!(ShadowUniformsLayout, enabled);
-const OFF_FAR_MAP_SIZE: usize = std::mem::offset_of!(ShadowUniformsLayout, far_map_size);
+const OFF_C0_LAYER: usize = std::mem::offset_of!(ShadowUniformsLayout, c0_layer);
+const OFF_SHADOW_DISTANCE: usize = std::mem::offset_of!(ShadowUniformsLayout, shadow_distance);
 const OFF_TEXEL_WORLD: usize = std::mem::offset_of!(ShadowUniformsLayout, texel_world);
 const OFF_INV_SPAN: usize = std::mem::offset_of!(ShadowUniformsLayout, inv_span);
+const OFF_PCSS_PARAMS: usize = std::mem::offset_of!(ShadowUniformsLayout, pcss_params);
+const OFF_CONTACT_PARAMS: usize = std::mem::offset_of!(ShadowUniformsLayout, contact_params);
+const OFF_DEBUG_PARAMS: usize = std::mem::offset_of!(ShadowUniformsLayout, debug_params);
+const OFF_SCREEN_PARAMS: usize = std::mem::offset_of!(ShadowUniformsLayout, screen_params);
 
 const _: () = {
     assert!(OFF_PLANES == 256);
@@ -64,9 +91,14 @@ const _: () = {
     assert!(OFF_CAMERA_POS == 672);
     assert!(OFF_MAP_SIZE == 688);
     assert!(OFF_ENABLED == 692);
-    assert!(OFF_FAR_MAP_SIZE == 696);
+    assert!(OFF_C0_LAYER == 696);
+    assert!(OFF_SHADOW_DISTANCE == 700);
     assert!(OFF_TEXEL_WORLD == 704);
     assert!(OFF_INV_SPAN == 720);
+    assert!(OFF_PCSS_PARAMS == 736);
+    assert!(OFF_CONTACT_PARAMS == 752);
+    assert!(OFF_DEBUG_PARAMS == 768);
+    assert!(OFF_SCREEN_PARAMS == 784);
     assert!(std::mem::size_of::<ShadowUniformsLayout>() as u32 == SHADOW_UBO_SIZE);
 };
 
@@ -85,9 +117,14 @@ pub fn pack_shadow_uniforms(d: &ShadowUniformsData) -> [u8; SHADOW_UBO_SIZE as u
     put_vec4(&mut out, OFF_CAMERA_POS, &d.camera_pos);
     put_f32(&mut out, OFF_MAP_SIZE, d.map_size);
     put_f32(&mut out, OFF_ENABLED, d.enabled);
-    put_f32(&mut out, OFF_FAR_MAP_SIZE, SHADOW_FAR_MAP_SIZE as f32);
+    put_f32(&mut out, OFF_C0_LAYER, d.c0_layer);
+    put_f32(&mut out, OFF_SHADOW_DISTANCE, d.shadow_distance);
     put_f32s(&mut out, OFF_TEXEL_WORLD, &d.texel_world);
     put_f32s(&mut out, OFF_INV_SPAN, &d.inv_span);
+    put_vec4(&mut out, OFF_PCSS_PARAMS, &d.pcss_params);
+    put_vec4(&mut out, OFF_CONTACT_PARAMS, &d.contact_params);
+    put_vec4(&mut out, OFF_DEBUG_PARAMS, &d.debug_params);
+    put_vec4(&mut out, OFF_SCREEN_PARAMS, &d.screen_params);
     out
 }
 
@@ -155,10 +192,16 @@ mod tests {
             splits: [1.0, 2.0, 4.0, 8.0],
             camera_forward: [0.0, 0.0, -1.0, 0.0],
             camera_pos: [0.0; 4],
-            map_size: 2048.0,
+            map_size: 1536.0,
             enabled: 1.0,
+            c0_layer: 1.0,
+            shadow_distance: 140.0,
             texel_world: [0.5, 1.0, 2.0, 4.0],
             inv_span: [0.25, 0.2, 0.1, 0.05],
+            pcss_params: [0.013, 8.0, 8.0, 5.0],
+            contact_params: [1.0, 10.0, 0.25, 0.06],
+            debug_params: [0.0, 0.0, 42.0, 0.0],
+            screen_params: [1600.0, 900.0, 0.1, 0.0],
         };
         let bytes = pack_shadow_uniforms(&data);
         let decoded = decode_shadow_ubo(&bytes).expect("decode ubo");
@@ -167,5 +210,9 @@ mod tests {
         assert_eq!(decoded.inv_span, [0.25, 0.2, 0.1, 0.05]);
         assert_eq!(decoded.view_proj_rows[0][0][3], 1.0);
         assert_eq!(decoded.planes[3][5], Vec4::ONE);
+        assert_eq!(f32_at(&bytes, OFF_C0_LAYER).unwrap(), 1.0);
+        assert_eq!(f32_at(&bytes, OFF_SHADOW_DISTANCE).unwrap(), 140.0);
+        assert_eq!(f32_at(&bytes, OFF_PCSS_PARAMS).unwrap(), 0.013);
+        assert_eq!(f32_at(&bytes, OFF_SCREEN_PARAMS).unwrap(), 1600.0);
     }
 }

@@ -1,15 +1,17 @@
 //! 级联阴影的帧侧单元：取用束（ShadowInput）、稳定级联拟合 + 缓存调度 + UBO 写入，
-//! 以及 shadow 录制束组装（shadow_frame_draw）。
+//! 以及 shadow 录制束组装（shadow_frame_draw，含 ScreenShadow 与可选双边去噪）。
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use ash::vk;
+use bevy::{ecs::system::SystemParam, math::ops::tan, prelude::*};
 
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
-        cascade_matrices, pack_shadow_uniforms, DescSet, InstanceTable, MeshPool, SegmentOutcome,
-        ShadowBuildParams, ShadowCascadeInput, ShadowCascades, ShadowFrameDraw, ShadowGpu,
-        ShadowPasses, ShadowScheduleInput, ShadowSettings, ShadowUniformsData, ShadowWriteDraw,
-        MAX_MASK_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE,
+        cascade_matrices, pack_shadow_uniforms, Context, DescSet, InstanceTable, MeshPool,
+        ScreenShadowDraw, SegmentOutcome, ShadowBackend, ShadowBuildParams, ShadowCascadeInput,
+        ShadowCascades, ShadowFrameDraw, ShadowGpu, ShadowPasses, ShadowScheduleInput,
+        ShadowSettings, ShadowUniformsData, ShadowWriteDraw, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
+        SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
     },
 };
 
@@ -22,34 +24,35 @@ pub(in crate::driver) struct ShadowInput<'w> {
     pub(in crate::driver) settings: Res<'w, ShadowSettings>,
 }
 
-/// 帧备料期调度结果（传给 `shadow_frame_draw` 决定本帧录制哪些级联）。
+/// 帧备料期调度结果（传给 `shadow_frame_draw` 决定本帧录制哪些级联与 c0 层号）。
 #[derive(Clone, Copy)]
 pub(in crate::driver) struct ShadowPlan {
     pub(in crate::driver) dirty_mask: u8,
     pub(in crate::driver) static_skipped: bool,
+    pub(in crate::driver) c0_layer: u32,
 }
 
 impl ShadowInput<'_> {
-    /// 计算稳定级联拟合、推进缓存/错帧调度并写入本帧槽 shadow UBO。
+    /// 对齐深度数组/遮罩尺寸、计算稳定级联拟合、推进缓存/错帧调度并写入本帧槽 800B shadow UBO。
     #[allow(clippy::too_many_arguments)]
     pub(in crate::driver) fn prepare_ubo(
         &mut self,
+        ctx: &Context,
+        extent: vk::Extent2D,
         slot: usize,
         view: &FrameView,
         light: &FrameLight,
         scene_aabb: Option<(Vec3, Vec3)>,
         scene_clean: bool,
         count: u32,
-        depth_clamp_enabled: bool,
     ) -> Result<ShadowPlan, BevyError> {
         let preset = self.settings.preset();
+        self.gpu
+            .ensure_targets(ctx, extent, preset.map_size)
+            .or_fatal("shadow 目标重建失败，渲染链无法继续")?;
+
+        let map_size = self.gpu.targets().map_size();
         let dir_to_light = Vec3::from_slice(&light.dir_to_light[..3]);
-        let map_sizes = [
-            SHADOW_MAP_SIZE,
-            SHADOW_MAP_SIZE,
-            SHADOW_MAP_SIZE,
-            SHADOW_FAR_MAP_SIZE,
-        ];
         let fresh = match view.camera {
             Some(cam) => cascade_matrices(&ShadowCascadeInput {
                 camera_pos: cam.pos,
@@ -61,15 +64,15 @@ impl ShadowInput<'_> {
                 scene_aabb,
                 shadow_distance: self.settings.shadow_distance,
                 cascade_margins: preset.cascade_margins,
-                map_sizes,
-                depth_clamp_enabled,
+                map_sizes: [map_size; 4],
+                depth_clamp_enabled: ctx.depth_clamp_supported(),
             }),
             None => ShadowCascades::identity(),
         };
 
-        let (cam_pos, cam_forward, fov, aspect) = match view.camera {
-            Some(cam) => (cam.pos, cam.forward(), cam.fov, cam.aspect_ratio),
-            None => (Vec3::ZERO, Vec3::NEG_Z, 1.0, 16.0 / 9.0),
+        let (cam_pos, cam_forward, fov, aspect, near) = match view.camera {
+            Some(cam) => (cam.pos, cam.forward(), cam.fov, cam.aspect_ratio, cam.near),
+            None => (Vec3::ZERO, Vec3::NEG_Z, 1.0, 16.0 / 9.0, 0.1),
         };
         let decision = self.gpu.schedule(&ShadowScheduleInput {
             enabled: self.settings.enabled,
@@ -86,6 +89,31 @@ impl ShadowInput<'_> {
             fresh: &fresh,
         });
 
+        let c0_layer = self
+            .gpu
+            .targets_mut()
+            .advance_c0_layer((decision.dirty_mask & 1) != 0);
+
+        let mut flags = 0u32;
+        if preset.pcss_enabled {
+            flags |= SHADOW_FLAG_PCSS;
+        }
+        if preset.smooth_cascade_blend {
+            flags |= SHADOW_FLAG_SMOOTH_BLEND;
+        }
+        if self.settings.transparent_receive {
+            flags |= SHADOW_FLAG_TRANSPARENT;
+        }
+        if self.settings.backend == ShadowBackend::RayTraced {
+            flags |= SHADOW_FLAG_RT_BACKEND;
+        }
+        let tan_sun = tan(self.settings.sun_angular_radius_deg.to_radians());
+        let contact_steps = if preset.contact_steps > 0 {
+            preset.contact_steps
+        } else {
+            8
+        };
+
         let eff = decision.effective;
         let uniform = ShadowUniformsData {
             cascade_view_proj: std::array::from_fn(|c| eff[c].view_proj),
@@ -96,10 +124,31 @@ impl ShadowInput<'_> {
                 .map(|c| c.forward().extend(0.0).to_array())
                 .unwrap_or([0.0; 4]),
             camera_pos: view.camera_pos4(),
-            map_size: SHADOW_MAP_SIZE as f32,
+            map_size: map_size as f32,
             enabled: f32::from(self.settings.enabled),
+            c0_layer: c0_layer as f32,
+            shadow_distance: decision.splits[3],
             texel_world: std::array::from_fn(|c| eff[c].texel_world),
             inv_span: std::array::from_fn(|c| eff[c].inv_span),
+            pcss_params: [
+                tan_sun,
+                preset.blocker_taps as f32,
+                preset.pcf_taps as f32,
+                flags as f32,
+            ],
+            contact_params: [
+                f32::from(self.settings.contact_shadows),
+                contact_steps as f32,
+                self.settings.contact_length,
+                self.settings.contact_thickness,
+            ],
+            debug_params: [
+                self.settings.debug_mode as u32 as f32,
+                self.settings.debug_slice.min(3) as f32,
+                (self.gpu.frame_index() & 0xFFFF) as f32,
+                0.0,
+            ],
+            screen_params: [extent.width as f32, extent.height as f32, near, 0.0],
         };
         self.gpu
             .targets_mut()
@@ -110,22 +159,28 @@ impl ShadowInput<'_> {
         Ok(ShadowPlan {
             dirty_mask: decision.dirty_mask,
             static_skipped: decision.static_skipped,
+            c0_layer,
         })
     }
 }
 
-/// 一帧 shadow 录制束 + 自报追踪（命令组装段与深度 pass 同门）。
+/// 一帧 shadow 录制束 + 自报追踪（命令组装 + 深度光栅化 + 独立 ScreenShadow 遮罩）。
+#[allow(clippy::too_many_arguments)]
 pub(in crate::driver) fn shadow_frame_draw(
     shadow: &mut ShadowInput,
     plan: ShadowPlan,
     instances: &InstanceTable,
     pool: &MeshPool,
+    frame_set: DescSet,
+    gbuffer_set: DescSet,
     bindless_set: DescSet,
+    extent: vk::Extent2D,
     slot: usize,
     count: u32,
 ) -> Result<(ShadowFrameDraw, SegmentOutcome), BevyError> {
-    let (targets, pipeline, build_pass) = shadow.gpu.prepare_parts_mut();
+    let (targets, pipeline, build_pass, screen_pass) = shadow.gpu.prepare_parts_mut();
     let init_mask = targets.take_uninitialized_mask();
+    let shadow_set = targets.frame_set(slot);
     let (passes, outcome) = if !shadow.settings.enabled {
         (None, SegmentOutcome::Disabled("ShadowSettings.enabled=false"))
     } else if count == 0 {
@@ -155,7 +210,8 @@ pub(in crate::driver) fn shadow_frame_draw(
                     mask_pipeline: pipeline.mask_rec(),
                     instance_set: instances.frame_set(slot),
                     bindless_set,
-                    views: std::array::from_fn(|c| targets.map_view(c)),
+                    views: targets.cascade_views(plan.c0_layer),
+                    map_size: targets.map_size(),
                     commands: std::array::from_fn(|c| targets.command(slot, c)),
                     mask_commands: std::array::from_fn::<_, MAX_MASK_CASCADES, _>(|c| {
                         targets.mask_command(slot, c)
@@ -176,11 +232,42 @@ pub(in crate::driver) fn shadow_frame_draw(
             SegmentOutcome::Recorded,
         )
     };
+
+    let mask_targets = targets.mask_targets();
+    let (screen_shadow, composite_mask_set) = if !shadow.settings.enabled || count == 0 {
+        (None, mask_targets.dummy_set())
+    } else {
+        let denoise = shadow.settings.denoise;
+        let draw = ScreenShadowDraw {
+            eval_pipeline: screen_pass.eval_rec(),
+            denoise_pipeline: screen_pass.denoise_rec(),
+            frame_set,
+            gbuffer_set,
+            shadow_set,
+            extent,
+            raw_image: mask_targets.raw_image(slot),
+            raw_view: mask_targets.raw_view(slot),
+            raw_set: mask_targets.raw_set(slot),
+            final_image: mask_targets.final_image(slot),
+            final_view: mask_targets.final_view(slot),
+            denoise,
+        };
+        let mask_set = if denoise {
+            mask_targets.final_set(slot)
+        } else {
+            mask_targets.raw_set(slot)
+        };
+        (Some(draw), mask_set)
+    };
+
     Ok((
         ShadowFrameDraw {
             passes,
-            set: targets.frame_set(slot),
-            images: std::array::from_fn(|c| targets.map_image(c)),
+            screen_shadow,
+            set: shadow_set,
+            composite_mask_set,
+            depth_array_image: targets.depth_array_image(),
+            c0_layer: plan.c0_layer,
             init_mask,
         },
         outcome,

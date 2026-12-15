@@ -133,11 +133,12 @@ pub fn read_shadow_stats(
             let mn: Vec3 = (*wmin).into();
             let mx: Vec3 = (*wmax).into();
             let diag = (mx - mn).length();
+            let tier_scales = [0.0_f32, 1.0, 2.5, 5.0];
             for c in 0..SHADOW_CASCADES {
                 let gpu_vis = u32_at(&gpu_marks, *slot as usize * 16 + c * 4)? == 1;
                 let size_ok = c == 0
                     || min_caster_texels <= 0.0
-                    || diag >= min_caster_texels * decoded.texel_world[c];
+                    || diag >= min_caster_texels * tier_scales[c] * decoded.texel_world[c];
                 let cpu_vis = size_ok && aabb_in_frustum(&decoded.planes[c], mn, mx);
                 gpu_visible[c] += u32::from(gpu_vis);
                 cpu_visible[c] += u32::from(cpu_vis);

@@ -6,7 +6,7 @@ use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, ReflectionGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT},
+    render::{Context, ReflectionGpu, ShadowGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT},
 };
 
 use crate::driver::render_loop::frame_input::{FrameGpuInput, RayTracingInput};
@@ -66,6 +66,7 @@ impl ResizeGate {
 /// 拖拽中每步一建、帧循环不断流。其余尺寸相关资源随其后按新 extent 重建（同样幂等；
 /// 各自带 device_wait_idle，不会引用到在飞旧资源）。swapchain 重建失败让路下帧重试，
 /// 其余失败致命退出。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn rebuild_size_dependent(
     gpu: &mut FrameGpuInput,
     visibility: &mut VisibilityGpu,
@@ -74,6 +75,7 @@ pub(super) fn rebuild_size_dependent(
     ray_tracing: &mut RayTracingInput<'_>,
     ssao: &mut SsaoGpu,
     reflection: &mut ReflectionGpu,
+    shadow: &mut ShadowGpu,
 ) -> Result<(), BevyError> {
     let ctx: &Context = &gpu.ctx;
     gpu.swapchain
@@ -111,7 +113,11 @@ pub(super) fn rebuild_size_dependent(
     // 反射目标（按当前 scale 幂等重建）
     reflection
         .resize(ctx, extent)
-        .or_fatal("反射目标重建失败，渲染链无法继续")
+        .or_fatal("反射目标重建失败，渲染链无法继续")?;
+    // 屏幕阴影遮罩目标族（R8_UNORM raw/final 随窗口尺寸重建，1×1 dummy 不变）
+    shadow
+        .resize(ctx, extent)
+        .or_fatal("阴影遮罩目标重建失败，渲染链无法继续")
 }
 
 /// 逐帧槽收集（重建入参：深度 image/view、光源环 buffer）。

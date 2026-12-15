@@ -45,9 +45,10 @@ fn cascade_visible(c: u32, wmin: vec3f, wmax: vec3f, diag: f32) -> u32 {
             return 0u;
         }
     }
-    // 远级联（c >= 1）亚 texel 小投射体剔除：包围盒对角线不足阈值 texel 直接跳过光栅化
+    // 远级联（c >= 1）分级亚 texel 小投射体剔除：越远级联越过滤无法形成可见投影的碎小物
     if c >= 1u && push.min_caster_texels > 0.0 {
-        if diag < push.min_caster_texels * shadow.texel_world[c] {
+        let tier_scale = select(select(1.0, 2.5, c == 2u), 5.0, c == 3u);
+        if diag < push.min_caster_texels * tier_scale * shadow.texel_world[c] {
             return 0u;
         }
     }

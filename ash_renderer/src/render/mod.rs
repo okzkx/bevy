@@ -106,12 +106,14 @@ pub use passes::visibility::{
 pub use passes::gbuffer::{GBufferGpu, GBufferStage};
 pub use passes::shadow::{
     apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, cascade_matrices,
-    pack_shadow_uniforms, read_shadow_stats, ShadowBackend, ShadowBuildParams, ShadowCacheStats,
-    ShadowCascadeInput, ShadowCascadeStats, ShadowCascades, ShadowDebugMode, ShadowFrameDraw,
-    ShadowGpu, ShadowParamRanges, ShadowPasses, ShadowQuality, ShadowQualityPreset,
-    ShadowScheduleDecision, ShadowScheduleInput, ShadowSetParams, ShadowSetResult, ShadowSettings,
-    ShadowSlotStats, ShadowStage, ShadowStatsSnapshot, ShadowUniformsData, ShadowWriteDraw,
-    MAX_MASK_CASCADES, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
+    pack_shadow_uniforms, read_shadow_stats, ScreenShadowDraw, ShadowBackend, ShadowBuildParams,
+    ShadowCacheStats, ShadowCascadeInput, ShadowCascadeStats, ShadowCascades, ShadowDebugMode,
+    ShadowFrameDraw, ShadowGpu, ShadowParamRanges, ShadowPasses, ShadowQuality,
+    ShadowQualityPreset, ShadowScheduleDecision, ShadowScheduleInput, ShadowSetParams,
+    ShadowSetResult, ShadowSettings, ShadowSlotStats, ShadowStage, ShadowStatsSnapshot,
+    ShadowUniformsData, ShadowWriteDraw, MAX_MASK_CASCADES, SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE,
+    SHADOW_FLAG_PCSS, SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
+    SHADOW_MAP_SIZE, SHADOW_PARAM_RANGES,
 };
 pub use passes::lighting::cluster::{
     pack_cluster_uniforms, ClusterBuildDraw, ClusterFrameDraw, LightClusterTable,

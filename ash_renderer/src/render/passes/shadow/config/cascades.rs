@@ -12,7 +12,7 @@ pub const SHADOW_MAP_SIZE: u32 = 2048;
 /// 默认远级联（级联 3）map 边长（兼容旧常量导出）。
 pub const SHADOW_FAR_MAP_SIZE: u32 = 1024;
 /// PSSM 混合系数：1 = 纯 log，0 = 均匀。
-const SHADOW_SPLIT_LAMBDA: f32 = 0.72;
+const SHADOW_SPLIT_LAMBDA: f32 = 0.76;
 /// 小场景最短有效阴影覆盖远距（米），与相机位姿无关。
 const MIN_EFFECTIVE_SHADOW_DISTANCE: f32 = 60.0;
 /// 硬件 `depthClamp` 开启时向太阳侧保留的局部投射体深度裕量（米）。
