@@ -1,41 +1,38 @@
 # 13.7 后处理全链与 UI 渲染底层重构
 
-对应[步骤 13 README](../README.md)与[步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)。本目录为段 `13.7` 的任务面板与施工计划。
+> 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)
 
-**一句话说明**：本段全面重构平铺膨胀的 `passes/post/`（11 文件、4,632 行、45 个共享类型 + `driver/prepare/post.rs` 253 行 + `driver/view/grade.rs` + 13 `.wgsl`）与零散的 `passes/overlay/`（4 文件 + `driver/prepare/overlay.rs`）：先修复 `bloom` 跨帧 WAR、`color_scope` 缺 `SHADER_READ` 与工作组清零、`exposure` `measures` 迁 `DeviceStorage` 与读回槽竞争及 2 处生产 `.expect()`，按 D2 独立提交处理 `exposure.wgsl` 亮暗速率反转 / `color_grading` AutoWB 中性旁路 / `tod_grade` 色温量纲三项真 Bug；再将 `post/` 拆解为标准四层并补齐 12.1 遗漏的全套 `port/` 与 `POST_PARAM_RANGES`、`PostGpu::prepare` 收回 253 行并把 `render/mod.rs` 后链出口减半；同时整合 `OverlayPipeline`+`UiVertexRing`+`AtlasGpu` 为单一自治 `OverlayGpu`，彻底剥离 `overlay/framework/paint.rs` 全部 `ash::vk` 代码，并在 WGSL 抽公共 `common/color_space.wgsl`；本段不改后处理数学主体，不增 TAA 或 F22 功能。
+## 计划
 
-**当前状态：✅ 收官（2026-12-15，全 4 项任务 + D2 独立提交已完成并通过双场景 Validation+SyncVal 与读图验收）**
+把全仓最庞杂、堆了 4,600 多行的后处理目录彻底拆清，顺手把零散的 UI 渲染底层收成一个整体，把调试界面里的 Vulkan 代码剥离干净。
 
-## 前置闸门
+- **先后处理止血并单独修真 Bug**：补齐泛光（Bloom）与颜色统计（ColorScope）里漏掉的同步屏障；把自动曝光的测量缓冲挪回显卡本地显存并加上等围栏再读回；清掉 2 处容易崩溃的写法和死代码；再按独立提交处理审计抓到的后处理真 Bug（自动白平衡在手调归零时被意外跳过、昼夜色温单位混用，以及复核自动曝光亮暗适应速率反转）。
+- **把 4,600 多行后处理拆成四层并补齐控制面**：补全之前遗漏的 5 套强类型后处理控制面和唯一参数范围清单，把驱动层 253 行后处理准备逻辑收回后处理模块自己管，清掉 11 处没用的资源标记，把渲染层对外暴露的后处理杂项出口砍掉一大半。
+- **整合 UI 底层渲染并彻底剥离界面层的 Vulkan 依赖**：把原来拆成三份管的 UI 管线、顶点环和字体图集合并成一个独立管家，让上层调试界面代码里不再出现任何一行底层 Vulkan 调用。
+- **抽出公共色彩着色器**：把 5 处重复写的亮度公式和 3 处重复写的 sRGB 转换收进一份公共着色器，顺手删掉没用到的采样器绑定和死常量。
+- **明确不碰什么**：不改 ACES 色调映射、泛光、SMAA 抗锯齿和三域直方图的核心算法，不做 TAA 或输入法功能；调试面板和远程接口全面切换到新控制面的工作留给 `13.10`。
 
-- [x] `13.1 公共底座` 已收官（依赖 `core/binding` 描述符池分配助手与 `one_shot_readback` 修复）。
-- [x] 已确认 [总纲 D2 / D3 / D7](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 拍板结论。
+## 结果
 
-## 任务清单
+后处理和 UI 底层彻底脱胎换骨，真 Bug 独立闭环，双场景与 A/B 对照全绿：
 
-| 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
-|---|---|---|---|---|
-| 13.7.1 | 修复 `post/` 同步隐患、显存错放、`.expect()` 与 D2 真 Bug（[记录](13.7.1-后处理同步显存修复与D2真Bug独立提交.md)） | `bloom`、`color_scope`、`exposure`、`post_gpu`、`color_grading`、`tod_grade`、对应 `.wgsl` | `bloom` 补 `COMPUTE_SHADER` 消 WAR、`color_scope` 补 `SHADER_READ` + `Handoff::TransferRead` + `wg_samples` 清零、`exposure` `measures` 迁 `DeviceStorage` + `on_submitted` fence 读回、清 2× `.expect()` 与 2× `dead_code`；D2 独立提交修 `color_grading` AutoWB 中性旁路与 `tod_grade` 绝对开尔文（`exposure.wgsl` 已在 `cb7f251b6c` 修复） | ✅ 完成 |
-| 13.7.2 | `passes/post/` 四层拆解、补齐全套 `port/` 与收回 253 行 `prepare`（[记录](13.7.2-后处理四层拆解与强类型控制面收口.md)） | `passes/post/`、`driver/prepare/post.rs`、`driver/view/grade.rs` | 落地 `config`/`resources`/`passes`/`port` 四层（最大单文件 417L `< 450`L），补齐 5 个零 `serde_json` 强类型 port 与 `POST_PARAM_RANGES`，`PostGpu::prepare` 收回 253 行（删 `PostGpuParts`、`grading_params()` 单算），清 11 处死 `Resource`，复用描述符池助手，裁剪 `render/mod.rs` 后链出口 36→15 | ✅ 完成 |
-| 13.7.3 | 建统一 `OverlayGpu` 并彻底剥离 `overlay/` 全部 `ash::vk`（[记录](13.7.3-OverlayGpu整合与剥离ash_vk依赖.md)） | `passes/overlay/`、`driver/prepare/overlay.rs`、`vulkan_lifecycle.rs`、`overlay/framework/paint.rs` | 合并 `OverlayPipeline` + `UiVertexRing` + `AtlasGpu` 为唯一 `OverlayGpu`，`overlay/` 静态 grep `ash::vk` 为 0，订正 `overlay_pipeline.rs` 深度格式注释（`VUID-08913`） | ✅ 完成 |
-| 13.7.4 | WGSL 抽取 `shaders/common/color_space.wgsl` 与 13 个后处理着色器清洁（[记录](13.7.4-color_space公共着色器与双场景验收.md)） | 13 个后处理/UI `.wgsl` + `build.rs` 核对 | 新增 `common/color_space.wgsl` 统一 5 处 luma 与 3 处 sRGB，删 `smaa_neighborhood.wgsl` 死 `color_sampler`（同步 `SMAA_B_SET_DESC`）与 `color_scope.wgsl` 死 `BINS_U32`，双场景 release Validation+SyncVal 0 VUID / 0 SYNC | ✅ 完成 |
+- **同步隐患与显存错放闭合，真 Bug 独立修复**：
+  - 泛光与颜色统计屏障补齐，自动曝光缓冲进入显存并安全读回，生产崩溃写法清零。
+  - **与原计划的一处核对差异**：开工核实时确认“自动曝光亮暗适应速度反转”已在动工前的主干提交里修好，所以本段没有重复改动，只独立提交并验证了另外两项——**手调参数归零时自动白平衡不再被静默跳过**（A/B 实拍可见色温纠正）和**昼夜调色统一为绝对开尔文色温**（随太阳仰角单调变化，关闭后稳落 6500K 中性无橙闪）。
+- **后处理彻底瘦身归位**：全部拆成标准四层，没有任何单文件超过 450 行（最大 417 行）；补齐 5 套零 JSON 强类型控制面和统一参数真源；收回 253 行驱动备料，渲染门面暴露的后处理出口从 **36 个压到 15 个**。
+- **UI 底层自治、界面层零 Vulkan**：三份零散资源合一成唯一 UI 渲染管家，调试界面目录对底层 Vulkan 的引用彻底归零。
+- **着色器干净且双场景表现更优**：公共色彩着色器替代了 8 处重复逻辑，删掉了死绑定和死常量；同时开启全部后处理并连续缩放 5 次窗口，零验证层报错、零同步告警、零显存泄漏；Sponza GPU 中位耗时降到 `4.174 ms`（较 `13.0` 基线 `4.769 ms` 明显更低），4 张实拍与 A/B 截图读图全部通过。
 
-## 判定线草案摘要
+## 任务与记录
 
-1. `passes/post/` 落地四层骨架，全目录单文件 `< 450` 行，全套 `port/` 与 `POST_PARAM_RANGES` 就绪，`render/mod.rs` 后链出口从 36 压至 `≤ 15`。
-2. `overlay/framework/` 静态 grep `ash::vk` 为 **0**；`vulkan_lifecycle.rs` 仅挂载单个 `OverlayGpu`。
-3. 零生产 `.expect()`、零非测试 `dead_code`、10 处死 `#[derive(Resource)]` 清零；Validation Layer + SyncVal 在开启 ColorScope/Bloom/AutoExposure/SMAA 下 **0 VUID / 0 SYNC-HAZARD**。
-4. 若 D2 批准 3 项后处理行为 Bug 修复，均独立成 commit 并附 A/B 实测对照（亮暗切换时间曲线、中性+AutoWB 色温变化、TOD 预设曲线）；保留 `smaa::LDR_FORMAT` 对 `12.3 GI` 与 `12.4 Shadow` 稳定兼容。
+| 编号 | 打算做什么 | 结果 | 记录 |
+|---|---|---|---|
+| 13.7.1 | 修后处理同步/显存/崩溃写法，并独立提交修真 Bug | 同步与显存修复落定；单独修好自动白平衡跳过和昼夜色温量纲（曝光速率核实已提前修好） | [施工记录](13.7.1-后处理同步显存修复与D2真Bug独立提交.md) |
+| 13.7.2 | 拆解 4,600+ 行后处理为四层、补全控制面并收回驱动层备料 | 全文件 `<450` 行、5 套强类型控制面落地、对外出口 36→15、清 11 处死标记 | [施工记录](13.7.2-后处理四层拆解与强类型控制面收口.md) |
+| 13.7.3 | 合并 UI 底层三份资源为统一管家，剥离调试界面全部 Vulkan 依赖 | 统一 UI 渲染管家落地，调试界面目录对底层 Vulkan 引用归零 | [施工记录](13.7.3-OverlayGpu整合与剥离ash_vk依赖.md) |
+| 13.7.4 | 抽取公共色彩着色器、清死绑定并完成双场景与 D2 验收 | 公共色彩着色器落地，全后处理 + 5 次缩放 0 报错，A/B 读图验收全过 | [施工记录](13.7.4-color_space公共着色器与双场景验收.md) |
 
-## 边界
-
-- 保留 ACES Tonemap、Bloom 降升采样级数、SMAA 三趟算法与 ColorScope 三域统计定义不变，不新增 TAA 或 Motion Vectors（外置条目 21/22）。
-- 不在本段改写 `remote/features/{grading,render_settings}.rs` 与 `overlay/pages/{post,color}.rs` 全部实现（仅保编译兼容，由 `13.10` 切换消费本段新 `port/` 与 `POST_PARAM_RANGES`）。
-- 3 项 D2 真 Bug 修复严格与纯结构重构分 commit 隔离。
-
-## 材料
+## 详细材料
 
 - [施工计划：后处理全链与 UI 渲染底层重构](施工计划：后处理全链与UI渲染底层重构.md)
-- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)
-- [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
-- 规范：[AI 代码生成规范](../../../../rules/代码生成规范.md)、[画面功能视觉验证](../../../../rules/画面功能视觉验证.md)
+- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md) ｜ [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)

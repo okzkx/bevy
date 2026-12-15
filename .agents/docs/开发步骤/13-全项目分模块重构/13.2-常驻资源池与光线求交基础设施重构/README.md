@@ -1,41 +1,36 @@
 # 13.2 常驻资源池与光线求交基础设施重构
 
-对应[步骤 13 README](../README.md)与[步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)。本目录为段 `13.2` 的任务面板与施工计划。
+> 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)
 
-**一句话说明**：本段重构 `render/resident/`（10 文件）并将 `render/ray_tracing/`（3 文件）与 `render/passes/ray_tracing/`（7 文件）合并为标准四层自治模块：拆分 1,021 行 `instance_table.rs` 并把 `mark`/`occ_mark`/`lod_level` 三环迁入 `DeviceStorage`、修复 `MeshPool` 空迁移与空闲合并/`LightLedger` 帧槽位图并增补 `unpack_frame_uniforms`、将 `RAY_TRACING_SET_DESC` 拆分为常驻 `RAY_SCENE_SET_DESC` 与按需懒分配 `RAY_DEBUG_SET_DESC`（默认省 ≥33 MiB VRAM 并在 resize 时不再拖累 GI）、收回 `driver/prepare/ray_tracing.rs` 219 行至 `RayTracingGpu::prepare`、闭合 3 处 AS 半建泄漏并修复 `ray_debug.wgsl` MASK 隐身与 PCIe 原子争用；本段不改变 352B `FrameUniforms` 布局与 TLAS/BLAS 硬件光线求交语义。
+## 计划
 
-**当前状态：✅ 收官（2026-12-15，四项任务、光追专项与双场景 release 核销全过）**
+把显卡里的常驻数据池和硬件光追底座彻底理顺，既省显存又修掉跨帧和切窗口时的隐患。
 
-## 前置闸门
+- **拆分实例大表并把纯显卡缓冲挪回显存**：把上千行的实例表文件拆清楚，把 3 份原本错放在系统内存里、只有显卡在读写的标记缓冲挪回显卡本地显存，减少跨总线开销。
+- **修常驻资源池的边界坑**：修网格池空迁移报错和碎片不合并、灯光账本多帧槽位跟踪不准、贴图异常回收等问题，并补上类型安全的帧参数解包工具。
+- **把分散在两处的光追目录合二为一，调试图改按需分配**：将两处光追目录合并成标准四层结构，把错放在光追里的 9 个 GI 单测归位；把“场景求交绑定”和“调试图绑定”拆开——这样平时关着调试视图就不白占几十兆显存，改窗口大小时也不会把 GI 的光追绑定一起拆坏。
+- **收口光追准备逻辑并修着色器毛病**：把原本散在驱动层的光追准备代码收回光追模块自己管，闭合 3 处加速结构半建泄漏，修掉光追调试视图里镂空植物隐身、非均匀缩放法线歪掉以及统计原子操作争用严重的问题。
+- **明确不碰什么**：保持帧参数 352 字节布局和 LOD 表的现有结构不动；灯光存储文件留在下一段（`13.4`）搬进光照模块；不新增多弹射等光追新算法。
 
-- [x] `13.1 公共底座与 Vulkan 核心设施重构` 已收官（依赖 `common::ppm`、`one_shot_readback` 修复与 `core` 标准件）。
-- [x] 已确认 [总纲 D3 / D4 / D6](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 拍板结论。
+## 结果
 
-## 任务清单
+常驻池与光追底层合并重构完成，显存立竿见影降了一大截：
 
-| 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
-|---|---|---|---|---|
-| 13.2.1 | 拆分 `instance_table.rs` 并迁移 3 条纯 GPU 环至 `DeviceStorage` | `render/resident/tables/instance_table.rs`(1,021L) | 拆出 `instance_records.rs`（ABI + `pack_*`/`decode_*` 互逆单测），`mark`/`occ_mark`/`lod_level` 迁 `DeviceStorage`，消除 13 参 `create_descriptor_objects` 与 `32B→36B` 失真注释 | ✅ 已完成（[记录](13.2.1-拆分instance_table并迁三环至显存.md)） |
-| 13.2.2 | 修复 `MeshPool`、`GpuImage`、`BindlessTextureTable`、`FrameUniformTable` 与 `LightRecord` | `render/resident/` 其余 9 文件 | 修 `MeshPool` 空迁移 `VUID-01988`、加空闲合并与 `MeshSlot` 入参（清 2× `too_many_arguments`），删 `ImageCache::commit` 死方法，补 `unpack_frame_uniforms`，修 `LightLedger` 帧槽位图与原子刷新，拆 `light_record.rs`（`offset_of!` + 清 `too_many_arguments`） | ✅ 已完成（[记录](13.2.2-修复常驻资产池与表边界缺陷.md)） |
-| 13.2.3 | 合并 `render/ray_tracing/` 入 `passes/ray_tracing/` 并拆分 `RAY_SCENE`/`RAY_DEBUG` 集 | `render/ray_tracing/`(3) + `passes/ray_tracing/`(7) + `passes/gi/` 9 测归位 | 单目录四层骨架落地，9 个错放 GI 单测归回 `passes/gi/`，`RAY_SCENE_SET_DESC` 与分辨率无关且 `RAY_DEBUG_SET_DESC` 仅 `debug=true` 懒分配（默认省 33–132 MiB VRAM） | ✅ 已完成（[记录](13.2.3-合并光追目录拆集与收口prepare.md)） |
-| 13.2.4 | 收口 `RayTracingGpu::prepare`、修 AS 泄漏/布局 VUID 与 4 个光追 WGSL | `passes/ray_tracing/`、`driver/prepare/ray_tracing.rs`(219L)、4 个 RT `.wgsl` | 删 `prepare_parts_mut()`、修空场景误标 `Recorded` 与 `[0,1]` 硬编码、闭 3 处 AS 半建泄漏与 `BlasRegistry::retire` 漏清 `pending`、删 `ray_tracing_readback.rs` 复用 `one_shot_readback`（修 `GENERAL` 布局恢复）、修 `ray_debug.wgsl` MASK 隐身/法线余子矩阵/workgroup 局部原子归约 | ✅ 已完成（[记录](13.2.4-光追WGSL修复与双场景核销.md)） |
+- **纯显卡缓冲归位、常驻池缺陷闭合**：上千行实例表拆分完毕，3 条标记缓冲迁入显卡本地显存；网格池空迁移、空闲块合并、灯光帧槽位图和贴图延迟回收全部修完并配齐单测。
+- **光追统一目录并释放大量显存**：旧光追目录合并成单一四层模块，9 个 GI 单测归回 GI；`1600×900` 下开关光追调试视图实测精确按需增减 **25.00 MiB** 显存（1080p 约 33 MiB、4K 约 133 MiB）。扣掉三环迁入显存增加的约 6 MiB，默认关闭调试时 Sponza 显存净降 **17.84 MiB**，Emerald Square 净降 **22.49 MiB**。
+- **切窗口不掉链、调试视图画对且不卡**：连续 3 次改窗口大小期间 SCGI 全程不断链，开着调试图缩放和导出截图也零报错；光追调试图里 Sponza 的常春藤和帷幔等镂空物体清晰显形，法线准确，工作组本地归约把全局原子争用降了 64 倍。
+- **验证全绿**：单元测试升至 246 个全过，严格编译检查 0 告警，清除导出存图里的崩溃写法，双场景和光追调试图读图全部通过、零验证层告警。
 
-## 判定线草案摘要
+## 任务与记录
 
-1. `mark`/`occ_mark`/`lod_level` 移入 `DEVICE_LOCAL`，默认关闭光追调试时省 ≥33.2 MiB（1080p）/ ≥132.7 MiB（4K）VRAM；resize 窗口期间 GI 不再丢失 TLAS 集绑定。
-2. `MeshPool` 空迁移、`LightLedger` 帧槽位图、3 处 AS 构造泄漏、`BlasRegistry::retire`、`ray_tracing_readback` 布局恢复 VUID 均闭合且配单测或验证层复核。
-3. `ray_tracing_port.rs:212` `.expect()` 清零（转用 `common::ppm`），`0..2` 硬编码改 `0..MAX_FRAMES_IN_FLIGHT`，9 个 GI 单测归位 `passes/gi/`。
-4. 光追调试视图（含 MASK 镂空物体）与 GI 光追回采回归全绿，Validation Layer + SyncVal 零 VUID。
+| 编号 | 打算做什么 | 结果 | 记录 |
+|---|---|---|---|
+| 13.2.1 | 拆开实例表大文件，把 3 条纯显卡写缓冲迁回显存 | 实例记录定义与表拆开，3 条缓冲进入显卡本地显存，写错的顶点字节注释订正 | [施工记录](13.2.1-拆分instance_table并迁三环至显存.md) |
+| 13.2.2 | 修网格池、贴图缓存、帧参数与灯光记录的边界缺陷 | 空迁移、空闲合并、帧槽位图、延迟回收与帧参数解包全部落地并配单测 | [施工记录](13.2.2-修复常驻资产池与表边界缺陷.md) |
+| 13.2.3 | 合并两处光追目录，拆分场景求交集与按需分配调试集 | 单一四层光追模块落地，9 个 GI 单测归位，调试图按需分配生效 | [施工记录](13.2.3-合并光追目录拆集与收口prepare.md) |
+| 13.2.4 | 修光追着色器缺陷（镂空隐身/法线/原子争用）并双场景验收 | 镂空显形、法线准确、原子争用降 64 倍；246 单测与双场景零报错验收通过 | [施工记录](13.2.4-光追WGSL修复与双场景核销.md) |
 
-## 边界
-
-- 默认按 D4 保持 `lod_table_rings`（12 MiB）与 `FrameUniforms` 352B 布局不变（不改动 `driver/upload` 主链路）。
-- `light_store.rs` 迁入 `passes/lighting/resources/` 留待 `13.4` 协同完成（本段先完成 `LightLedger` 缺陷修复与 `light_record.rs` 拆分）。
-- 不修改硬件光追算法本身（不新增多弹射或 RTXDI 等新特性）。
-
-## 材料
+## 详细材料
 
 - [施工计划：常驻资源池与光线求交基础设施重构](施工计划：常驻资源池与光线求交基础设施重构.md)
-- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)
-- [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
-- 规范：[AI 代码生成规范](../../../../rules/代码生成规范.md)、[测试规范与方式](../../../../rules/测试规范与方式.md)
+- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md) ｜ [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)

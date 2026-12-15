@@ -1,41 +1,37 @@
 # 13.6 屏幕空间 AO 与反射管线重构
 
-对应[步骤 13 README](../README.md)与[步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)。本目录为段 `13.6` 的任务面板与施工计划。
+> 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)
 
-**一句话说明**：本段按四层自治标杆重构屏幕空间反射（`passes/reflection/` 8 文件 + `driver/prepare/reflection.rs` 179L + 3 `.wgsl`）与屏幕空间 AO（`passes/ssao/` 7 文件 + `driver/prepare/ssao.rs` + 3 `.wgsl`）：优先根治 `ReflectionTargets::ensure` 漏清历史纹理引发的 P0 永久 VRAM 泄漏与越界写、`ReflectionGpu::prepare` 收回 179 行 driver 逻辑并清零 3 处 `too_many_arguments`、`SsrFrameDraw` 零堆分配去冗余屏障、建 `SSR_PARAM_RANGES` 统一 UI/BRP 5 项漂移并修 `reflection_port` 越界 panic 与 `ssr.wgsl` 200 次冗余投影/天空 NaN；同步将 `ssao` 归组四层、瘦身 565 行 `ssao_targets.rs`、修两处 `ssao_port` 越界与未写读回、按 D2 修复 `ssao_upsample.wgsl` 双边视深公式错并落地 `ssao.wgsl` 位等价提速；本段不改 SSR 步进算法主体（不引入新算法/平面反射），也不改 SSAO 核采样模式。
+## 计划
 
-**当前状态：✅ 收官（2026-12-15，5 笔独立提交全量通过 277 单测、clippy 0 警告、10×resize+10×scale 零 VRAM 泄漏压测、D2 A/B 读图对照与双场景 Validation+SyncVal 零 VUID 验收）**
+先把屏幕空间反射（SSR）里一个严重漏显存的 Bug 彻底挖根，再把 SSR 和屏幕空间环境光遮蔽（SSAO）两个模块理顺并修掉着色器里的算力浪费与精度错误。
 
-## 前置闸门
+- **根治反射显存大泄漏并整理模块**：以前每次缩放窗口或切换反射分辨率倍率，旧历史贴图没清干净导致显存一路猛涨还可能越界写；计划彻底修好历史贴图重建与回滚，把驱动层 179 行反射准备代码收回模块自己管，把界面和远程接口分叉的 5 项参数范围收成唯一清单，并修掉传入非法帧槽位直接崩溃的问题。
+- **给反射着色器等价提速并防天空算炸**：删掉没用的采样和死变量，复用投影结果省下每像素约 200 次重复投影计算，把天空像素提前返回挪到最前面，防止算出非法数值并省掉白算。
+- **整理 SSAO 模块与端口保护**：按四层归组，复用公共图像工具把 560 多行的目标文件瘦身；修掉端口里非法槽位崩溃和读回未写入槽位的问题，清零告警屏蔽与多余标记。
+- **提速 SSAO 并单独修复上采样边缘渗漏（独立提交）**：把 SSAO 采样循环里的重复矩阵乘法化成等价点积提速；再按独立提交修复双边上采样里深度差公式写错导致前景边缘漏色、以及天空像素渗进物体轮廓的真 Bug，并做修复前后同机位截图对比。
+- **明确不碰什么**：不换 SSR 光线步进主算法，不做平面反射或 SSGI；调试面板改用新参数范围留到 `13.10`。
 
-- [x] `13.1 公共底座` 已收官（依赖 `core/device/one_shot_image.rs` 与 `ColorTarget::new_storage_sampled`）。
-- [x] 已确认 [总纲 D2](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 关于 `ssao_upsample.wgsl` 双边深度公式修复的拍板结论（独立提交 `b24ece398` + A/B 读图验收）。
+## 结果
 
-## 任务清单
+显存大泄漏彻底绝迹，反射和 SSAO 都跑得更稳更快，边缘画质也有明显改善：
 
-| 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
-|---|---|---|---|---|
-| 13.6.1 | 根治 `ReflectionTargets::ensure` P0 泄漏并按四层重构 `passes/reflection/` | `passes/reflection/` + `driver/prepare/reflection.rs` | `ensure()` 清空 `history_color`/`history_depth` 与回滚缓存尺寸；四层目录 + `SSR_PARAM_RANGES`；`ReflectionGpu::prepare` 收回 179L、`on_submitted` 翻转历史；`SsrFrameDraw` 栈数组零分配并去冗余屏障；复用 `one_shot_image`；修 `slot` 越界 panic 与 2D 4×4 有限值统计（记录：[13.6.1](13.6.1-根治ReflectionTargets泄漏与四层重构.md)） | ✅ 完成（`cf1aa76a1`） |
-| 13.6.2 | 优化与修复 3 个 SSR `.wgsl`（位等价省 ~200 次投影 + 天空防 NaN） | `ssr.wgsl`、`ssr_resolve.wgsl`、`reflection_composite.wgsl` | 删死 `albedo_tex`/`hit_uv` 并复用 `clip` 省 ~200 次投影；`ssr_resolve` 统一 LF 并复用 `surf_c`；`reflection_composite` 天空早退提至 L50 消 NaN 与空算（记录：[13.6.2](13.6.2-SSR着色器等价提速与天空早退.md)） | ✅ 完成（`de32c7ede`） |
-| 13.6.3 | 按四层重构 `passes/ssao/`、瘦身 `ssao_targets.rs` 并修 `ssao_port` 越界 | `passes/ssao/` + `driver/prepare/ssao.rs` | 落地四层骨架；`targets.rs` 572L→310L 复用 `ColorTarget::new_storage_sampled` 与 `one_shot_image`；修 `ssao_port` 越界 panic 与 `written == None` 读回；清死 `Resource` 与 `too_many_arguments`（记录：[13.6.3](13.6.3-SSAO四层重构与端口安全闭环.md)） | ✅ 完成（`4d598914a`） |
-| 13.6.4 | （依 D2 独立提交）修复 `ssao_upsample.wgsl` 双边视深公式与 `ssao.wgsl` 等价提速 | `ssao.wgsl`、`ssao_upsample.wgsl` | `ssao.wgsl` 12-tap 改单点积提速并删死 `clip_w`（`eecb0f85c`）；`ssao_upsample.wgsl` 改精确线性视深与天空 `w=0`（`b24ece398`）并完成双场景 A/B 读图对照与压测验收（记录：[13.6.4](13.6.4-SSAO着色器提速与双边视深修复验收.md)） | ✅ 完成（`eecb0f85c` / `b24ece398`） |
+- **显存泄漏根治归零**：连续缩放窗口 10 次加反复切换反射分辨率倍率 10 次，稳态显存漂移 **0.00 MiB**（修前 10 次缩放会暴涨约 `+188 MiB`）；反射和 SSAO 控制面遇到越界或未就绪槽位都优雅报错，绝不崩溃。
+- **四层整理干净**：反射收回全部驱动层备料，SSAO 目标文件从 572 行瘦身到 310 行；两块模块实现零告警屏蔽、零生产逃生口、零 JSON 依赖，参数范围唯一真源就绪。
+- **实测耗时下降**：Emerald Square 反射 GPU 耗时中位数大降 **29.4%**（`0.477 → 0.337 ms`），Sponza 的 SSAO（`0.367 → 0.334 ms`）与 SSR（`1.009 → 0.996 ms`）双双优于基线，Emerald 总 GPU 耗时降了 `0.161 ms`。
+- **SSAO 边缘渗漏修复经 A/B 读图确认**：独立提交修复精确线性视深与天空权重归零后，前后同机位截图对比显示 Sponza 柱廊/垂幔与 Emerald 天际线边缘遮蔽明显更锐利，不再跨深度糊边，天空侧也没有黑边伪影。
+- **验证全绿**：277 个单测和严格编译检查全过，双场景零验证层报错、零同步告警、正常退出。
 
-## 判定线草案摘要
+## 任务与记录
 
-1. 连续 resize 10 次与切换 SSR `scale`（0.5 ↔ 1.0）后 VRAM 零持续增长、无历史纹理越界写，Validation Layer + SyncVal 零 VUID。
-2. `reflection_port` 与 `ssao_port` 传入越界 `slot` 或未写入槽位均返回结构化 `PortError::InvalidParams`/`NotReady`，绝不 panic。
-3. 实测 `gpu_ssr_ms` 与 `gpu_ssao_ms` 持平或低于 `13.0` 基线；`SSR_PARAM_RANGES` 与 `SSAO_PARAM_RANGES` 作为唯一真源就绪。
-4. 若 D2 批准 `ssao_upsample.wgsl` 修复，须留同机位前景边缘 A/B 对比截图确认双边防渗边显著改善且无天空黑边伪影。
+| 编号 | 打算做什么 | 结果 | 记录 |
+|---|---|---|---|
+| 13.6.1 | 根治反射历史贴图泄漏，按四层重构反射模块并收口参数与槽位保护 | 泄漏清零、收回 179 行备料、统一参数清单、非法槽位优雅报错 | [施工记录](13.6.1-根治ReflectionTargets泄漏与四层重构.md) |
+| 13.6.2 | 等价提速反射着色器（省约 200 次投影）并提早跳过天空像素 | 消除死贴图与重复投影，天空提前早退防非法数值，画质位等价 | [施工记录](13.6.2-SSR着色器等价提速与天空早退.md) |
+| 13.6.3 | 按四层重构 SSAO、瘦身目标文件并修端口越界与未写读回 | 四层落地、目标文件瘦身近半、槽位安全闭环、清零屏蔽与死标记 | [施工记录](13.6.3-SSAO四层重构与端口安全闭环.md) |
+| 13.6.4 | 等价提速 SSAO，独立提交修双边上采样视深 Bug 并做 A/B 与双场景验收 | 反射与 SSAO 提速、A/B 读图确认边缘锐化、277 单测与 0 报错通过 | [施工记录](13.6.4-SSAO着色器提速与双边视深修复验收.md) |
 
-## 边界
-
-- 不改动 SSR 光线步进主算法，不做平面反射或 SSGI（属外置拓展条目 19/20）。
-- `ssao_upsample.wgsl` 深度公式修复严格独立成 commit（按 D2 决定是否合并），绝不混入纯结构重构提交。
-- 不在本段修改 `overlay/pages/{ssao,reflection}.rs`（留 `13.10` 对齐 `SSR_PARAM_RANGES`）。
-
-## 材料
+## 详细材料
 
 - [施工计划：屏幕空间 AO 与反射管线重构](施工计划：屏幕空间AO与反射管线重构.md)
-- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)
-- [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
-- 规范：[AI 代码生成规范](../../../../rules/代码生成规范.md)、[画面功能视觉验证](../../../../rules/画面功能视觉验证.md)
+- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md) ｜ [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)

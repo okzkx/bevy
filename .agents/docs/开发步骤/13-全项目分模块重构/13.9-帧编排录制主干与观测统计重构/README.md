@@ -1,45 +1,38 @@
 # 13.9 帧编排录制主干与观测统计重构
 
-对应[步骤 13 README](../README.md)与[步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)。本目录为段 `13.9` 的任务面板与施工计划。
+> 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)
 
-**一句话说明**：本段收口全仓渲染主干 `render/{frame,stats,mod.rs}`、`passes/mod.rs`、`driver/` 核心编排与入口 `lib.rs`/`main.rs`（共 26 文件）：把 720 行 `draw_frame.rs` 拆为 4 个清晰阶段函数并修正 `prepare_ray_tracing` 先于 `gi_ray_set` 读取（根治首帧/resize GI 掉帧）、优化 `record_frame.rs` 在严格保留九段显式录制序的前提下批量合并 12 处进出场屏障/去全函数 `unsafe_op_in_unsafe_fn`/零堆分配提交、把窗口 resize 的 10 次连续 `device_wait_idle()` 合为 1 次并把 `GiGpu` 纳管进统一重建链、把 `GpuTimer` 4 次查池合为 1 次并修复 `SegmentId::Composite` 双重记账与按 D5 落地 F32 `rings_shadow_ms` 子段细分、最后大幅裁剪 `render/mod.rs` 重出口门面（296 → ~150）并清理全部过时注释；本段不引入动态 RenderGraph 或 `Box<dyn RenderFeature>`。
+## 计划
 
-**当前状态：✅ 已收官（2026-12-15，分支 `goal/13.9`；5/5 判定线实测全绿，308/308 单测 + clippy 0 告警 + 双场景 5× resize 0 VUID / 0 SYNC）**
+把串联整个渲染器的“总调度主干”——每帧编排、命令录制、窗口缩放重建、GPU 计时统计以及渲染层对外大门——一次整理利索。
 
-## 前置闸门
+- **瘦身每帧总调度并修 GI 首帧/缩放掉帧**：把近 700 行的每帧调度函数拆成“备场景 → 备特性 → 录命令提交 → 记追踪”四个清晰阶段；把光追准备提到 GI 读取光追集合之前，根治首帧或改窗口尺寸时 GI 掉一帧的问题。
+- **优化主命令录制，但不破坏清晰直读的九段顺序**：原样保留从头到尾明明白白的九段录制顺序；去掉盖住整函数的 `unsafe` 告警屏蔽，把 12 处零碎进出场屏障合批提交，提交等待列表改用栈数组免掉堆分配。
+- **把改窗口尺寸时 10 次显卡等待合为 1 次**：原来缩放一次窗口要连续等显卡空闲 10 回、还漏掉了 GI 没一起重建；计划改成整条链只等 1 次就把含 GI 在内的 11 个子系统一起重建完。
+- **修 GPU 计时器与统计重复记账，并拆细场景准备耗时**：把 GPU 计时每帧 4 次查询合为 1 次；修掉原来“光照合成耗时”把反射和透明层重复算进去的双重记账问题；把原来笼统的“阴影环准备耗时”按真实内容拆成 5 个子段（同时保留旧字段名 100% 兼容）。
+- **大裁减渲染层对外导出大门**：把 300 多个杂乱的渲染层重出口收拢裁剪到只留清晰门面，顺手把驱动层里散落的遗留函数归位。
+- **明确不碰什么**：严禁引入动态插件黑盒或通用 RenderGraph；保持 93 个远程接口字段向后兼容；不提前大改调试界面和远程通道实现（留给 `13.10`）。
 
-- [x] `13.3`～`13.8` 全部渲染功能自治重构与资产流送重构已收官（各 `*Gpu::prepare`、`IblGpu`、`OverlayGpu`、`PostChainDraw` 均已就位）。
-- [x] 已确认 [总纲 D5 / D8](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 关于 F32 细分与 `render/mod.rs` 门面裁剪的拍板结论。
+## 结果
 
-## 任务清单
+主干代码明显变瘦变顺，缩放和计时痛点一次性解决，5 条判定线全部实测通过：
 
-| 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
-|---|---|---|---|---|
-| 13.9.1 | 瘦身 `draw_frame.rs`（720L→214L）与修 GI 首帧/resize 掉帧顺序 | `driver/render_loop/{draw_frame,scene_stage,feature_stage,submit_stage,stage_state,frame_input,mod,prepare/*}.rs` | 拆 4 个私有阶段函数（`prepare_scene_and_ubos`/`prepare_features`/`record_and_present`/`record_frame_trace`）、将 `prepare_ray_tracing` 提到 `gi_ray_set` 读取之前、去重 3 处 `scene_clean`、把脆弱的 `include_str!("draw_frame.rs")` 单测替换为真实契约断言 | ✅ 完成（`0f936ac26`，[施工记录](13.9.1-draw_frame四阶段拆分与求交优先顺序修复.md)） |
-| 13.9.2 | 优化 `record_frame.rs` 屏障合批、零分配提交与统一 `RenderFeatures` | `render/frame/{record_frame,frame_pool,render_features}.rs`、`image_barrier.rs`、`gbuffer/frame_draw.rs` | 严格保留九段显式录制序；删除全函数 `#[allow(unsafe_op_in_unsafe_fn)]`；合批段 ① 7 道与段 ④ 出场 5 道屏障；提交期 4 个 `Vec` 换栈数组 `[_; 2]`；用 `PostChainDraw::record_neighborhood_with` 闭包闭合 `begin/end_rendering`；统一 `RenderFeatures`（`GiFeatureDraw`/`SsaoFeatureDraw`）；`FramePool::{wait_for_slot,record_frame}` 统一返 `common::error::Result` | ✅ 完成（`bd1051944`，[施工记录](13.9.2-record_frame屏障合批零分配提交与RenderFeatures收敛.md)） |
-| 13.9.3 | 单次 `device_wait_idle` Resize（纳管 `GiGpu`）与 `GpuTimer` / `SegmentId::Composite` / F32 修复 | `driver/resize.rs`、`render/stats/`、`driver/diagnostics/`、`remote/census/perf.rs` | 将 `resize.rs` 10 次连续 `device_wait_idle()` 缩为 **1 次**并把 `GiGpu::resize_idle` 纳入 `rebuild_size_dependent`；`GpuTimer::fetch_frame(slot)` 4 次查池合为 1 次并统一 `NOT_READY` 缓存、删死 `fetch_gi`；修 `SegmentId::Composite` 双重记账（拆分为 `gpu_composite_ms` + `gpu_transparent_ms`）、对齐 `TimestampPoint` 文档与修 `④.7` 冲突；拆 `perf_ledger.rs` 与 `frame_trace.rs`、`monitor_history` 改 `VecDeque`；按 D5 实现 F32 `rings_scene_prep_ms` 五子段细分且保留旧 BRP 键 `rings_shadow_ms` 100% 兼容 | ✅ 完成（`321a50094`，[施工记录](13.9.3-单次wait_idle重建与GpuTimer单次查池及F32细分.md)） |
-| 13.9.4 | `driver/` 归位清理与 `render/mod.rs` 门面大裁剪 | `driver/{mod,vulkan_lifecycle,pacing,ring,streaming,view/*}`、`render/mod.rs`、`passes/*/mod.rs`、`main.rs` | `refresh_auto_wb_snapshot` 迁 `driver/view/grade.rs` 并泛化为 `refresh_color_scope_snapshot`；移除 `driver/view/scene.rs` 跨层 `impl FrameUniformTable`；`pacing.rs` 加变更守卫；`ring.rs`/`streaming.rs` 复用 scratch；对齐 `vulkan_lifecycle.rs` `init_chain!`；裁剪 `render/mod.rs`（331 → 148 `pub` / 164 总计，删 22 处内部回环与 53 处死导出、收拢全部 `<feature>_port` 并留台账）；清过时注释 | ✅ 完成（`c4e132610`，[施工记录](13.9.4-driver归位清理与render门面大裁剪及双场景验收.md)） |
+- **主调度压到 214 行，缩放再也不掉 GI**：每帧调度拆成清晰四阶段，首帧和连续 5 次窗口缩放后 SCGI 全程即时恢复、零黑帧。
+- **九段录制序原样保留，屏障合批且零堆分配**：整函数 `unsafe` 屏蔽彻底移除，段内 12 处进出场屏障合批，提交期零堆分配，全程同步验证 0 告警。
+- **单次缩放精确只等显卡 1 次**：日志实证连续 5 次不同分辨率缩放，每次精确只触发 **1 次**显卡空闲等待，含 GI 在内的 11 个子系统一步重建完毕。
+- **计时精准、告别双重记账**：GPU 计时合并为单次查池；光照合成与透明层耗时彻底分开，不再重复记账；待修复清单 F32 正式闭环——场景准备拆出 5 个子段（加和误差 `< 10^-7 ms`）且旧字段 100% 兼容。
+- **渲染大门精简一半以上**：渲染层公开导出从 **331 项压到 148 项**（删掉 22 处内部回环和 53 处死导出，控制面统一按功能域收拢）；308 个单测和严格检查全绿，双场景显存与耗时均优于基线，零验证层报错、截图验收通过。
 
-## 判定线草案摘要
+## 任务与记录
 
-1. `record_frame.rs` 完整保留九段显式 Vulkan 录制序，零全函数 `unsafe_op_in_unsafe_fn`，热路径提交零 `Vec` 堆分配，段 ①/⑤ 合批屏障在 SyncVal 下 **0 VUID / 0 SYNC-HAZARD**。
-2. 窗口单次 resize 全链路仅调用 **1 次** `device_wait_idle()`，且 `GiGpu` 同步重建完毕、首帧/resize 后 GI 零掉帧。
-3. `GpuTimer` 每帧仅 1 次 `vkGetQueryPoolResults`，`SegmentId::Composite` 不再把透明层计入光照合成耗时，F32 子段拆分生效且 `ash/perf_stats` 旧键 `rings_shadow_ms` 100% 兼容。
-4. `draw_frame.rs` 压至 `≤ 300` 行，`render/mod.rs` 重出口裁剪至 `~150` 且留清晰变更账，`cargo check/test/clippy -p ash_renderer --all-targets -- -D warnings` 全绿。
+| 编号 | 打算做什么 | 结果 | 记录 |
+|---|---|---|---|
+| 13.9.1 | 把每帧主调度拆成四阶段，修正光追准备顺序解 GI 首帧/缩放掉帧 | 主调度从近 700 行压到 214 行，首帧与缩放 GI 零掉帧 | [施工记录](13.9.1-draw_frame四阶段拆分与求交优先顺序修复.md) |
+| 13.9.2 | 保留九段录制序，合批 12 处屏障、去整函数屏蔽并实现提交零分配 | 屏障合批、零堆分配、功能绘制束统一，同步验证 0 告警 | [施工记录](13.9.2-record_frame屏障合批零分配提交与RenderFeatures收敛.md) |
+| 13.9.3 | 缩放合为单次显卡等待并纳管 GI，合并计时查询、修双重记账与 F32 细分 | 单次等待重建 11 子系统、合成与透明计时分离、F32 五子段闭环且兼容旧键 | [施工记录](13.9.3-单次wait_idle重建与GpuTimer单次查池及F32细分.md) |
+| 13.9.4 | 清理驱动层遗留杂项、大裁渲染层导出门面并做双场景与 5×缩放验收 | 渲染门面压至 148 项公开导出、308 单测与双场景 5×缩放 0 报错通过 | [施工记录](13.9.4-driver归位清理与render门面大裁剪及双场景验收.md) |
 
-## 边界
+## 详细材料
 
-- 严禁引入动态 `Box<dyn RenderFeature>` 或通用 RenderGraph，必须保持 `record_frame.rs` 显式顺序清晰直读。
-- 不改变既有 93 个 BRP 方法的字段兼容性（F32 仅新增细分键，严格保留旧 `rings_shadow_ms` 总和键）。
-- 不在本段大改 `overlay/` 与 `remote/`（仅保编译适配，由 `13.10` 全面重构）。
-
-## 材料
-
-- [13.9.1 `draw_frame` 四阶段拆分与求交优先顺序修复](13.9.1-draw_frame四阶段拆分与求交优先顺序修复.md)
-- [13.9.2 `record_frame` 屏障合批、零分配提交与 `RenderFeatures` 收敛](13.9.2-record_frame屏障合批零分配提交与RenderFeatures收敛.md)
-- [13.9.3 单次 `device_wait_idle` Resize、`GpuTimer` 单次查池与 F32 细分](13.9.3-单次wait_idle重建与GpuTimer单次查池及F32细分.md)
-- [13.9.4 `driver/` 归位清理、`render/mod.rs` 门面大裁剪与双场景验收](13.9.4-driver归位清理与render门面大裁剪及双场景验收.md)
 - [施工计划：帧编排录制主干与观测统计重构](施工计划：帧编排录制主干与观测统计重构.md)
-- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)
-- [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
-- 规范：[AI 代码生成规范](../../../../rules/代码生成规范.md)、[待修复清单 F32](../../待修复清单/待修复清单.md)
+- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md) ｜ [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)

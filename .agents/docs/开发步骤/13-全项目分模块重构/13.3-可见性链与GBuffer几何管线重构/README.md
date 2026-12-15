@@ -1,41 +1,36 @@
 # 13.3 可见性链与 GBuffer 几何管线重构
 
-对应[步骤 13 README](../README.md)与[步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)。本目录为段 `13.3` 的任务面板与施工计划。
+> 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)
 
-**一句话说明**：本段重构 GPU-Driven 可见性链（`passes/visibility/` 9 文件 + `driver/prepare/{culling,lod,indirect}` 4 文件 + 4 个 `.wgsl`）与主几何 G-Buffer（`passes/gbuffer/` 4 文件 + 2 个 `.wgsl`）：将 847 行 `hiz.rs` 及剔除/遮挡/LOD/Indirect 按四层骨架重组并把 `HizPyramid.initialized` 改为 `on_submitted` 发布、消除 Hi-Z level 0 75% 死显存（依 D3）、由 `VisibilityGpu::prepare` 收回 420 行 driver 准备逻辑并修复 `OcclusionVerdict` 优先级反转 / 跳帧空读 / 关闭面板仍每帧扫 1.2 MiB / `probe_occlusion_entries` N 次全 GPU 停顿 / 3 处冗余 `VERTEX_SHADER` 屏障；同时把 `gbuffer` 采样器升进程级、复用 `13.1` 36B 管线模板、解耦 `PostInput.gbuffer` 并订正失真 `32B` 注释与日志；本段不改变视锥剔除、保守 Hi-Z 遮挡、迟滞 LOD 与 4-MRT G-Buffer 渲染算法。
+## 计划
 
-**当前状态：✅ 收官（2026-12-15，四组提交已验通过并入主干；256 单测与 clippy 全绿，双场景 0 VUID/SYNC，Sponza/Emerald 显存较 13.2 再降 13.7/14.5 MiB）**
+把“哪些物体需要画（视锥剔除、Hi-Z 遮挡、LOD 选档、间接绘制）”和“把物体几何画进 G-Buffer”两块主干整理清楚，顺便砍掉没必要的显存浪费和无效读回。
 
-## 前置闸门
+- **重构可见性模块并拆开 800 多行的 Hi-Z 文件**：按四层目录理顺剔除、遮挡、LOD 和间接绘制；把 Hi-Z 就绪标志改成命令真正提交后再发布；修掉遮挡裁决优先级反了、多余的同步屏障，以及遮挡探针查多个物体时反复让 GPU 停下来的问题。
+- **把 Hi-Z 金字塔改成从半分辨率起建（独立可回退提交）**：原来的全分辨率第 0 层其实只占地方不干活，改成直接从半分辨率开始建，省掉 75% 的金字塔显存并顺带消除读到未初始化第 0 层的问题。
+- **收回驱动层 420 行准备代码，关掉面板就不白干活**：让可见性模块自己负责每帧备料，并把统计拷贝做成按需触发——没开调试面板或跳帧时，不再每帧白扫 1.2 MiB 的数据。
+- **轻量整理 G-Buffer 模块**：把采样器和描述符池做成进程级复用（缩放窗口不再重建），复用 `13.1` 的 36 字节顶点管线模板，把录制逻辑收进统一的绘制包，订正日志和注释里一直写错的“32 字节顶点”。
+- **明确不碰什么**：保持剔除、遮挡、LOD 算法和 G-Buffer 四张输出贴图的格式不变；保留提供给阴影模块的视锥工具接口，不惊动已收官的阴影模块。
 
-- [x] `13.1 公共底座与 Vulkan 核心设施重构` 与 `13.2 常驻资源池与光线求交基础设施重构` 已收官。
-- [x] 已确认 [总纲 D3](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 关于 Hi-Z 半分辨率起建的拍板结论。
+## 结果
 
-## 任务清单
+可见性与 G-Buffer 重构完毕，显存继续大降，剔除与遮挡验证全部通过：
 
-| 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
-|---|---|---|---|---|
-| 13.3.1 | 按四层骨架重组 `passes/visibility/`、解剖 847 行 `hiz.rs` 并优化按 mip 缓存探针 | `passes/visibility/` + `core/record/compute.rs` | 落地四层骨架、`hiz.rs` 拆分、`ImageBarrier::with_range`、`on_submitted` 发布、`OcclusionVerdict` 唯一裁决、去冗余 `VERTEX_SHADER`、`probe_occlusion_entries` 按 mip 缓存 | ✅ 完成（[`2b1bddac5`](13.3.1-四层重组与hiz解剖及探针缓存.md)） |
-| 13.3.2 | 半分辨率 Hi-Z 金字塔（D3 独立可回退提交） | `passes/visibility/` + 2 `.wgsl` | `max(w/2,1)` 起建消除 75% 死显存与 mip 0 未初始化回读，全 `[1..=4096]` mip 映射单测 + `tools/hiz_test.py` 6/6 全过 | ✅ 完成（[`22ba43a2a`](13.3.2-半分辨率HiZ金字塔.md)） |
-| 13.3.3 | `VisibilityGpu::prepare` 收回 420 行驱动备料与按需诊断门控 | `passes/visibility/` + `driver/prepare/visibility.rs` + `overlay/` + `remote/draw_stats.rs` | 420L 收敛至 61L 薄壳，面板关闭/跳帧零拷出零扫描，`draw_stats` 按需回读精确一致，5 项单测全绿 | ✅ 完成（[`9ff5ad729`](13.3.3-VisibilityGpu收回备料与按需诊断门控.md)） |
-| 13.3.4 | 重构轻量模块 `passes/gbuffer/`、静态采样器/池复用与 `GBufferFrameDraw` | `passes/gbuffer/` + `record_frame.rs` + `prepare/post.rs` + `gbuffer_write.wgsl` | 进程级静态采样器与 `reset_descriptor_pool` 复用、36B 模板与日志订正、`GBufferFrameDraw` 收拢 3 处罗列、10 次 resize 零 VUID | ✅ 完成（[`c5fe2e1c7`](13.3.4-GBuffer重构与GBufferFrameDraw及终验.md)） |
+- **可见性四层落地、驱动层大幅瘦身**：800 多行 Hi-Z 大文件拆清；驱动层准备文件从 420 行压成 61 行薄壳；遮挡诊断与帧追踪不再打架；探针改成按 mip 级别缓存回读，全量探测 103 个物体仅需约 23 ms；关面板时零多余拷贝和扫描。
+- **半分辨率 Hi-Z 实测再省约 14 MiB 显存**：金字塔全 10 级单调有效，6 项 Hi-Z 回归测试全过；相比 `13.2`，Sponza 显存再降 **13.72 MiB**（至 `620.14 MiB`），Emerald Square 再降 **14.47 MiB**（至 `2230.64 MiB`）。
+- **G-Buffer 复用到位、假日志清零**：采样器和池实现跨 resize 复用，主录制文件不再手工罗列三处四目标贴图，启动日志全部订正为准确的 36 字节顶点。
+- **验收全绿并留线索给 `13.6`**：256 个单测和严格检查全过，双场景零验证层报错、截图验收正常。做 10 次连续缩放压测时顺带实测确认了之前审计抓到的反射历史贴图泄漏（每次缩放涨约 18.8 MiB），留给 `13.6` 专门根治。
 
-## 判定线草案摘要
+## 任务与记录
 
-1. 视锥剔除、Hi-Z 遮挡（含 `OcclusionGate` 防跳变）、迟滞 LOD 与 Indirect Draw 全套单测及 BRP 自检全绿。
-2. `OcclusionDiagnostics` 与 `FrameTrace` 判定零矛盾；`probe_occlusion_entries` 单次多条目探测仅按 mip 级回读一次。
-3. 依 D3 启用的半分辨率 Hi-Z 金字塔省 75% 金字塔 VRAM，`read_hiz_census` 统计完全有效无未初始化 mip 0 读回。
-4. `passes/visibility/` 保留 `visibility::cull::{frustum_planes,aabb_visible}` 对 `passes/shadow` 的稳定契约；`gbuffer` 失真 `32B` 注释日志归零；验证层 + SyncVal 零 VUID。
+| 编号 | 打算做什么 | 结果 | 记录 |
+|---|---|---|---|
+| 13.3.1 | 按四层重组可见性模块、拆 Hi-Z 大文件并优化遮挡探针缓存 | 四层结构落地，裁决统一、去多余屏障、探针按 mip 缓存生效 | [施工记录](13.3.1-四层重组与hiz解剖及探针缓存.md) |
+| 13.3.2 | 把 Hi-Z 金字塔改为半分辨率起建（独立可回退提交） | 省下 75% 金字塔死显存，全分辨率范围映射单测与 6 项实机测试全过 | [施工记录](13.3.2-半分辨率HiZ金字塔.md) |
+| 13.3.3 | 收回驱动层 420 行可见性备料，诊断回读改为按需执行 | 驱动侧压至 61 行薄壳，关面板/跳帧零扫描，抽检统计精确一致 | [施工记录](13.3.3-VisibilityGpu收回备料与按需诊断门控.md) |
+| 13.3.4 | 轻量重构 G-Buffer、复用采样器/池、订正 36B 文案并双场景验收 | 静态采样器与统一绘制包落地，256 单测与双场景 0 报错验收通过 | [施工记录](13.3.4-GBuffer重构与GBufferFrameDraw及终验.md) |
 
-## 边界
-
-- 严格保留 `visibility::cull::{frustum_planes,aabb_visible}` 的公开签名与语义，避免惊动已收官的 `12.4 Shadow`。
-- 不改剔除保守策略、LOD 屏幕覆盖阈值公式或 G-Buffer 4-MRT 格式布局。
-- `record_frame.rs` 对 `GBufferFrameDraw` 的全面调用收口可在本段顺带对齐，跨特征总线汇总统一由 `13.9` 完成。
-
-## 材料
+## 详细材料
 
 - [施工计划：可见性链与 GBuffer 几何管线重构](施工计划：可见性链与GBuffer几何管线重构.md)
-- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md)
-- [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
-- 规范：[AI 代码生成规范](../../../../rules/代码生成规范.md)、[测试规范与方式](../../../../rules/测试规范与方式.md)
+- [步骤 13 总纲](../施工计划：全项目分模块重构总纲.md) ｜ [全量源码诊断报告](../全量源码诊断报告：ash_renderer全仓351文件分模块审计.md)
