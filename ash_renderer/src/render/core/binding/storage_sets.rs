@@ -6,6 +6,7 @@ use ash::{vk, Device};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::BufferHandle;
 
+use super::descriptor_pool::allocate_descriptor_sets_with_pool;
 use super::descriptor_writer::DescriptorWriter;
 use super::set_layout::SetLayoutDesc;
 
@@ -38,25 +39,8 @@ pub(crate) unsafe fn create_sets<const N: usize>(
     }
     unsafe {
         let count = slots.len() as u32;
-        let pool_sizes = desc.pool_sizes_vec(count);
-        let pool = device.create_descriptor_pool(
-            &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(count)
-                .pool_sizes(&pool_sizes),
-            None,
-        )?;
-        let layouts = vec![layout; slots.len()];
-        let sets = match device.allocate_descriptor_sets(
-            &vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(pool)
-                .set_layouts(&layouts),
-        ) {
-            Ok(sets) => sets,
-            Err(e) => {
-                device.destroy_descriptor_pool(pool, None);
-                return Err(e.into());
-            }
-        };
+        let (pool, sets) =
+            allocate_descriptor_sets_with_pool(device, &[(desc, layout, count)])?;
         // 写入过声明校验（每个 binding 单个 STORAGE_BUFFER，写满才提交）
         for (set, buffers) in sets.iter().zip(slots) {
             let mut writer = DescriptorWriter::new(desc, *set);

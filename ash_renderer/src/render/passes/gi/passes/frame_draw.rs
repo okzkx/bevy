@@ -6,7 +6,7 @@ use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
-use crate::render::core::record::compute::{ComputeHandles, Handoff};
+use crate::render::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
 use crate::render::passes::gi::resources::{
     GI_COUNTERS_SIZE, GI_EMISSIVE_META_OFFSET, GI_EMISSIVE_META_SIZE, RING_CONFIG_SIZE,
 };
@@ -139,8 +139,7 @@ impl GiFrameDraw {
             cb,
             &[self.gi_set],
             &[],
-            self.dispatch_args_buf,
-            16,
+            IndirectSlice::new(self.dispatch_args_buf, 16),
             Handoff::ComputeIndirectReadWrite,
         );
     }

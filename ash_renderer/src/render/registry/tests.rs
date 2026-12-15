@@ -545,7 +545,18 @@ fn writer_validates_writes_against_declaration() {
 
     let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
     w.sampler(2, vk::Sampler::null());
-    assert!(w.check().is_err());
+    let e = w.check().unwrap_err().to_string();
+    assert!(e.contains("写入了空的 sampler 句柄"), "{e}");
+
+    let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
+    w.buffer(0, BufferHandle::new(vk::Buffer::null()), 0, 64);
+    let e = w.check().unwrap_err().to_string();
+    assert!(e.contains("写入了空的 buffer 句柄"), "{e}");
+
+    let mut w = DescriptorWriter::new(&RAY_TRACING_SET_DESC, set);
+    w.acceleration_structure(0, vk::AccelerationStructureKHR::null());
+    let e = w.check().unwrap_err().to_string();
+    assert!(e.contains("写入了空的 acceleration_structure 句柄"), "{e}");
 }
 
 #[test]

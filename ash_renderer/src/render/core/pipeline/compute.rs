@@ -39,13 +39,16 @@ impl ComputePipeline {
             } {
                 Ok(mut pipelines) => pipelines
                     .pop()
-                    .map(|pipeline| Self {
-                        device: ctx.device.clone(),
-                        handles: ComputeHandles {
-                            pipeline,
-                            layout,
-                            sets: desc.sets,
-                        },
+                    .map(|pipeline| {
+                        ctx.name_object(pipeline, &format!("pipeline: {}", desc.label));
+                        Self {
+                            device: ctx.device.clone(),
+                            handles: ComputeHandles {
+                                pipeline,
+                                layout,
+                                sets: desc.sets,
+                            },
+                        }
                     })
                     .ok_or_else(|| {
                         VulkanError::Init(format!(

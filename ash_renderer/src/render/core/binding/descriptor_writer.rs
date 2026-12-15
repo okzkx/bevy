@@ -27,6 +27,11 @@ enum Write {
         element: u32,
         info: vk::DescriptorImageInfo,
     },
+    Sampler {
+        binding: u32,
+        element: u32,
+        info: vk::DescriptorImageInfo,
+    },
     /// 加速结构没有 Buffer/Image 视图信息，裸句柄进 WriteDescriptorSetAccelerationStructureKHR。
     AccelerationStructure {
         binding: u32,
@@ -43,6 +48,9 @@ impl Write {
                 binding, element, ..
             }
             | Self::Image {
+                binding, element, ..
+            }
+            | Self::Sampler {
                 binding, element, ..
             }
             | Self::AccelerationStructure {
@@ -137,7 +145,7 @@ impl DescriptorWriter {
         element: u32,
         sampler: vk::Sampler,
     ) -> &mut Self {
-        self.writes.push(Write::Image {
+        self.writes.push(Write::Sampler {
             binding,
             element,
             info: vk::DescriptorImageInfo::default().sampler(sampler),
@@ -159,18 +167,24 @@ impl DescriptorWriter {
         self
     }
 
-    /// 校验每个写入：binding 存在、描述符种类匹配写入形状、元素在声明数量内。
+    /// 校验每个写入：binding 存在、句柄非空、描述符种类匹配写入形状、元素在声明数量内。
     /// 返回全部问题，空 = 通过。
     fn write_problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         for write in &self.writes {
             let (binding, element) = write.target();
-            let shape = match write {
-                Write::Buffer { .. } => "buffer",
-                Write::Image { info, .. } if info.sampler != vk::Sampler::null() => "sampler",
-                Write::Image { .. } => "image",
-                Write::AccelerationStructure { .. } => "acceleration_structure",
+            let (shape, is_null) = match write {
+                Write::Buffer { info, .. } => ("buffer", info.buffer == vk::Buffer::null()),
+                Write::Image { info, .. } => ("image", info.image_view == vk::ImageView::null()),
+                Write::Sampler { info, .. } => ("sampler", info.sampler == vk::Sampler::null()),
+                Write::AccelerationStructure { handle, .. } => (
+                    "acceleration_structure",
+                    *handle == vk::AccelerationStructureKHR::null(),
+                ),
             };
+            if is_null {
+                out.push(format!("b{binding}：写入了空的 {shape} 句柄"));
+            }
             let Some(b) = self.desc.binding(binding) else {
                 out.push(format!("b{binding}：{} 里没有这个 binding", self.desc.name));
                 continue;
@@ -256,7 +270,8 @@ impl DescriptorWriter {
     pub(crate) fn submit(self, device: &Device) -> Result<()> {
         self.check()?;
         let mut writes: Vec<vk::WriteDescriptorSet> = Vec::new();
-        let mut accel: Vec<vk::AccelerationStructureKHR> = Vec::new();
+        let mut accel_writes: Vec<(u32, u32, vk::DescriptorType, vk::AccelerationStructureKHR)> =
+            Vec::new();
         for w in &self.writes {
             let (binding, element) = w.target();
             // 描述符类型以声明为准（种类匹配已在 check 核对），不由写入形状猜
@@ -268,22 +283,29 @@ impl DescriptorWriter {
                 })?
                 .kind
                 .vk();
-            let write = vk::WriteDescriptorSet::default()
-                .dst_set(self.set)
-                .dst_binding(binding)
-                .dst_array_element(element)
-                .descriptor_type(ty);
             match w {
                 Write::Buffer { info, .. } => {
-                    writes.push(write.buffer_info(std::slice::from_ref(info)));
+                    writes.push(
+                        vk::WriteDescriptorSet::default()
+                            .dst_set(self.set)
+                            .dst_binding(binding)
+                            .dst_array_element(element)
+                            .descriptor_type(ty)
+                            .buffer_info(std::slice::from_ref(info)),
+                    );
                 }
-                Write::Image { info, .. } => {
-                    writes.push(write.image_info(std::slice::from_ref(info)));
+                Write::Image { info, .. } | Write::Sampler { info, .. } => {
+                    writes.push(
+                        vk::WriteDescriptorSet::default()
+                            .dst_set(self.set)
+                            .dst_binding(binding)
+                            .dst_array_element(element)
+                            .descriptor_type(ty)
+                            .image_info(std::slice::from_ref(info)),
+                    );
                 }
                 Write::AccelerationStructure { handle, .. } => {
-                    accel.push(*handle);
-                    // 占位：AS 写入在下面逐条提交，这里不推进普通写列表
-                    let _ = write;
+                    accel_writes.push((binding, element, ty, *handle));
                 }
             }
         }
@@ -291,22 +313,7 @@ impl DescriptorWriter {
             unsafe { device.update_descriptor_sets(&writes, &[]) };
         }
         // AS 写入逐条提交：结构体与 WriteDescriptorSet 在同一迭代内配对活到调用结束
-        let accel_writes: Vec<(u32, u32)> = self
-            .writes
-            .iter()
-            .filter_map(|w| match w {
-                Write::AccelerationStructure {
-                    binding, element, ..
-                } => Some((*binding, *element)),
-                _ => None,
-            })
-            .collect();
-        for ((binding, element), handle) in accel_writes.into_iter().zip(accel) {
-            let ty = self
-                .desc
-                .binding(binding)
-                .map(|b| b.kind.vk())
-                .unwrap_or(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR);
+        for (binding, element, ty, handle) in accel_writes {
             let mut info = vk::WriteDescriptorSetAccelerationStructureKHR::default()
                 .acceleration_structures(std::slice::from_ref(&handle));
             // 坑：AS 写入没有 buffer/image_info 那种"顺带写 count"的构造器，descriptorCount

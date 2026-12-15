@@ -7,9 +7,34 @@ use bevy::log::debug;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferRole, GpuBuffer, MemoryContract};
+use crate::render::core::device::context::Context;
 
 use super::batch::{Ticket, UploadBatch};
 use super::image_upload;
+
+/// `Uploader::new` 中途失败时的局部回滚护栏：任一步返回 Err，析构自动销毁已建句柄。
+struct UploaderInitGuard<'a> {
+    device: &'a Device,
+    command_pool: vk::CommandPool,
+    blit_pool: vk::CommandPool,
+    ticket_semaphore: vk::Semaphore,
+}
+
+impl Drop for UploaderInitGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if self.ticket_semaphore != vk::Semaphore::null() {
+                self.device.destroy_semaphore(self.ticket_semaphore, None);
+            }
+            if self.blit_pool != vk::CommandPool::null() {
+                self.device.destroy_command_pool(self.blit_pool, None);
+            }
+            if self.command_pool != vk::CommandPool::null() {
+                self.device.destroy_command_pool(self.command_pool, None);
+            }
+        }
+    }
+}
 
 /// staging buffer、命令缓冲及该槽最后一次提交的票据。
 struct RingSlot {
@@ -49,114 +74,83 @@ pub struct Uploader {
     staging_grow_count: u64,
 }
 
+fn validate_uploader_slots(slots: usize) -> Result<u32> {
+    if slots == 0 {
+        return Err(VulkanError::Init("Uploader 槽数不得为 0".into()));
+    }
+    u32::try_from(slots).map_err(|_| VulkanError::Init(format!("Uploader 槽数 {slots} 超出 u32 上界")))
+}
+
 impl Uploader {
     /// 创建两类队列的命令池和缓冲、时间线信号量；staging 按需分配。
+    /// 任一步失败由局部 RAII 护栏自动销毁已建句柄，零泄漏。
     ///
     /// # Errors
-    /// 命令池、命令缓冲或信号量创建失败。
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "参数分别说明 transfer 和 graphics 队列配置。"
-    )]
-    pub fn new(
-        device: &Device,
-        contract: &MemoryContract,
-        queue_family: u32,
-        queue: vk::Queue,
-        graphics_family: u32,
-        graphics_queue: vk::Queue,
-        staging_capacity: u64,
-        slots: usize,
-    ) -> Result<Self> {
-        let command_pool = unsafe {
+    /// 槽数非法，或命令池、命令缓冲、信号量创建失败。
+    pub fn new(ctx: &Context, staging_capacity: u64, slots: usize) -> Result<Self> {
+        let slot_count = validate_uploader_slots(slots)?;
+        let device = &ctx.device;
+        let mut guard = UploaderInitGuard {
+            device,
+            command_pool: vk::CommandPool::null(),
+            blit_pool: vk::CommandPool::null(),
+            ticket_semaphore: vk::Semaphore::null(),
+        };
+        guard.command_pool = unsafe {
             device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
                     // 命令缓冲会逐个重录，因此使用 RESET_COMMAND_BUFFER。
                     .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
-                    .queue_family_index(queue_family),
+                    .queue_family_index(ctx.transfer_queue_family_index),
                 None,
             )
         }?;
         // mip blit 在 graphics 队列提交，使用 graphics 队列族的命令池。
-        let blit_pool = unsafe {
+        guard.blit_pool = unsafe {
             device.create_command_pool(
                 &vk::CommandPoolCreateInfo::default()
                     .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
-                    .queue_family_index(graphics_family),
+                    .queue_family_index(ctx.queue_family_index),
                 None,
             )
         }?;
         let command_buffers = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(command_pool)
+                    .command_pool(guard.command_pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(slots as u32),
+                    .command_buffer_count(slot_count),
             )
         }?;
         let blit_command_buffers = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(blit_pool)
+                    .command_pool(guard.blit_pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(slots as u32),
+                    .command_buffer_count(slot_count),
             )
         }?;
-        let result = unsafe {
-            Self::new_inner(
-                device,
-                contract,
-                queue_family,
-                queue,
-                graphics_queue,
-                staging_capacity,
-                command_pool,
-                blit_pool,
-                &command_buffers,
-                &blit_command_buffers,
-            )
-        };
-        if result.is_err() {
-            unsafe {
-                device.destroy_command_pool(command_pool, None);
-                device.destroy_command_pool(blit_pool, None);
-            };
-        }
-        result
-    }
-
-    /// 命令池和缓冲创建后，继续创建信号量并初始化槽位。
-    ///
-    /// # Safety
-    /// 传入的命令池和命令缓冲必须有效且未销毁。
-    #[expect(clippy::too_many_arguments, reason = "参数是 new 创建链的后半段。")]
-    unsafe fn new_inner(
-        device: &Device,
-        contract: &MemoryContract,
-        queue_family: u32,
-        queue: vk::Queue,
-        graphics_queue: vk::Queue,
-        staging_capacity: u64,
-        command_pool: vk::CommandPool,
-        blit_pool: vk::CommandPool,
-        command_buffers: &[vk::CommandBuffer],
-        blit_command_buffers: &[vk::CommandBuffer],
-    ) -> Result<Self> {
         // Timeline semaphore 功能在创建设备时启用。
         let mut timeline = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
             .initial_value(0);
         let semaphore_info = vk::SemaphoreCreateInfo::default().push_next(&mut timeline);
-        let ticket_semaphore = unsafe { device.create_semaphore(&semaphore_info, None) }?;
+        guard.ticket_semaphore = unsafe { device.create_semaphore(&semaphore_info, None) }?;
+
+        // 全部创建成功后转移所有权，护栏置 null 变空操作。
+        let command_pool = std::mem::replace(&mut guard.command_pool, vk::CommandPool::null());
+        let blit_pool = std::mem::replace(&mut guard.blit_pool, vk::CommandPool::null());
+        let ticket_semaphore =
+            std::mem::replace(&mut guard.ticket_semaphore, vk::Semaphore::null());
         Ok(Self {
             device: device.clone(),
-            queue_family,
-            queue,
+            queue_family: ctx.transfer_queue_family_index,
+            queue: ctx.transfer_queue,
             command_pool,
             slots: command_buffers
                 .iter()
                 .zip(blit_command_buffers)
-                .map(|(&command_buffer, &blit_command_buffer)| RingSlot {
+                .map(|(&command_buffer, blit_command_buffer)| RingSlot {
                     staging: None,
                     command_buffer,
                     blit_command_buffer,
@@ -164,13 +158,13 @@ impl Uploader {
                 })
                 .collect(),
             cursor: 0,
-            graphics_queue,
+            graphics_queue: ctx.queue,
             blit_pool,
             ticket_semaphore,
             next_ticket: 1,
             chain_ticket: 0,
             staging_capacity,
-            contract: contract.clone(),
+            contract: ctx.memory_contract().clone(),
             staging_reuse_count: 0,
             staging_grow_count: 0,
         })
@@ -242,13 +236,10 @@ impl Uploader {
     /// staging 扩容或写入、命令录制或队列提交失败。
     pub fn submit_batch(&mut self, batch: UploadBatch) -> Result<Option<Ticket>> {
         let staging_len = batch.staging.len() as u64;
-        // 只含 buffer release 的批次也要提交（所有权转移本身就是工作）；image_releases
-        // 只对同批 image_uploads 里的图像生效，单独出现录不出任何命令，不计入。
         if staging_len == 0
             && batch.uploads.is_empty()
             && batch.device_copies.is_empty()
             && batch.image_uploads.is_empty()
-            && batch.releases.is_empty()
         {
             return Ok(None);
         }
@@ -283,7 +274,6 @@ impl Uploader {
         // 上一次续批还没完成就等它，保证票据按值单调兑现（已完成则不挂等待）。
         let chain_wait = (self.chain_ticket > completed).then_some(self.chain_ticket);
         let queue = self.queue;
-        let queue_family = self.queue_family;
         let semaphore = self.ticket_semaphore;
         let device = &self.device;
         let slot = &mut self.slots[index];
@@ -317,7 +307,6 @@ impl Uploader {
                 image_upload::record_image_uploads(
                     device,
                     slot.command_buffer,
-                    queue_family,
                     staging_buffer.buffer().raw(),
                     &batch,
                 );
@@ -354,24 +343,6 @@ impl Uploader {
                         }],
                     );
                 }
-            }
-            for release in &batch.releases {
-                // release 交出 transfer 写入；目标队列的 acquire 负责后续访问。
-                let owned = vk::BufferMemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .src_queue_family_index(queue_family)
-                    .dst_queue_family_index(release.to_family)
-                    .buffer(release.buffer)
-                    .size(vk::WHOLE_SIZE);
-                device.cmd_pipeline_barrier(
-                    slot.command_buffer,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[owned],
-                    &[],
-                );
             }
             device.end_command_buffer(slot.command_buffer)?;
 
@@ -447,5 +418,16 @@ impl Drop for Uploader {
             self.device.destroy_command_pool(self.command_pool, None);
             self.device.destroy_command_pool(self.blit_pool, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_uploader_slots;
+
+    #[test]
+    fn uploader_rejects_zero_slots() {
+        assert!(validate_uploader_slots(0).is_err());
+        assert_eq!(validate_uploader_slots(2).unwrap(), 2);
     }
 }

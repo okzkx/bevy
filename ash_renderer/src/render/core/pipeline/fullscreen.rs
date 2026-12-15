@@ -2,7 +2,7 @@
 //! 没有深度、不混合、单颜色附件、动态 viewport/scissor。合成、tonemap、Bloom、
 //! SMAA 各自传入布局配方复用它；录全屏 pass 见 `record::fullscreen`。
 
-use ash::{vk, Device};
+use ash::vk;
 use bevy::log::info;
 
 use crate::common::error::Result;
@@ -19,14 +19,14 @@ pub struct FullscreenPipeline {
 }
 
 impl FullscreenPipeline {
-    /// 按配方建管线（配方对账见 `pipeline_layout`，全屏管线没有 push）。set 布局里
-    /// 这个 pass 用不到的 binding 可以闲置，只要描述符都写过。
+    /// 按配方建管线（配方对账见 `pipeline_layout`，是否带 push 由配方 `desc.push` 决定）。
+    /// set 布局里这个 pass 用不到的 binding 可以闲置，只要描述符都写过。
     ///
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
     pub(crate) fn new(ctx: &Context, desc: &PipelineDesc, layouts: &SetLayouts) -> Result<Self> {
         desc.build(ctx, layouts, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, desc, layout, stages)
+            Self::create_pipeline(ctx, desc, layout, stages)
         })
     }
 
@@ -35,11 +35,12 @@ impl FullscreenPipeline {
     /// # Safety
     /// `layout` 与 `stages` 里的 module 须为合法句柄。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         desc: &PipelineDesc,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
+        let device = &ctx.device;
         // 无顶点输入：pVertexInputState 不能为 NULL（VUID-pStages-02097），
         // 空绑定/空属性的全顶点输入状态即"无顶点"的合法表达
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
@@ -88,7 +89,7 @@ impl FullscreenPipeline {
             desc.label, desc.color_formats
         );
         Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, desc.sets),
+            handle: PipelineHandle::named(ctx, desc, layout, pipeline),
         })
     }
 

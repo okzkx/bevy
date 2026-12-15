@@ -1,4 +1,4 @@
-// 实例表记录族：与 src/render/resident/instance_table.rs 的打包逐字节同序，
+// 实例表记录族：与 src/render/resident/tables/instance_table.rs 的打包逐字节同序，
 // 记录尺寸由 build.rs 的 HOST_LAYOUT_GATE 编译期互证。
 
 // 对象表记录（48B）：基准 mesh 引脚 + 材质索引 + 局部包围盒。

@@ -135,7 +135,8 @@ impl ColorTarget {
         .optimal_tiling_features;
         let required = vk::FormatFeatureFlags::STORAGE_IMAGE
             | vk::FormatFeatureFlags::SAMPLED_IMAGE
-            | vk::FormatFeatureFlags::TRANSFER_SRC;
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
         if !features.contains(required) {
             return Err(VulkanError::Init(format!(
                 "{role} 格式 {format:?} 的 optimal tiling features 不含 {required:?}——该设备不支持「storage 写 + sampled 读」的同一张图"

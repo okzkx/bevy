@@ -62,7 +62,7 @@ struct SurfaceSample {
 //
 // 贴图一律走隐式 LOD（mip 滤波）。固定 level 0 时，缩小或掠射的像素会把高频细节
 // 欠采样成逐像素抖动：base_color 的 alpha 让远处镂空边缘起噪，MR 的 G 通道让粗糙度
-// 逐像素抖、specular 烧成白点（10.8 段 emerald 街面的椒盐噪点即此链路）。
+// 逐像素抖、specular 烧成白点（远景街面椒盐噪点即源于此）。
 fn sample_surface(mat: MaterialRecord, uv: vec2f) -> SurfaceSample {
     var s: SurfaceSample;
     s.albedo = textureSample(textures[mat.tex_base_color], samplers[mat.sampler_index], uv)

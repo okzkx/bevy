@@ -45,21 +45,9 @@ impl FrameParity {
         Ok(Self { buffers: [a, b] })
     }
 
-    /// 第 `index` 份的可变版（建表初值写、BRP 回读）。
-    #[allow(dead_code)]
-    pub fn buffer_mut(&mut self, index: usize) -> &mut GpuBuffer {
-        &mut self.buffers[index]
-    }
-
     /// 描述符绑定用的句柄。
     #[must_use]
     pub fn raw(&self, index: usize) -> BufferHandle {
         self.buffers[index].buffer()
-    }
-
-    /// 两份依次可变访问（建表初值写）。
-    #[allow(dead_code)]
-    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, GpuBuffer> {
-        self.buffers.iter_mut()
     }
 }

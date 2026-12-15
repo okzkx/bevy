@@ -10,6 +10,7 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::{align_up, BufferRole, GpuBuffer};
 use crate::render::core::device::context::Context;
+use crate::render::core::device::ray_tracing_support::RayTracingProperties;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 /// 首建容量：即使空场景也要给 光线求交描述符集一个合法 TLAS 句柄（0 实例的 AS 不合法）。
@@ -55,7 +56,7 @@ impl TlasFrame {
     pub(crate) fn new(
         ctx: &Context,
         accel: &ash::khr::acceleration_structure::Device,
-        properties: vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>,
+        properties: RayTracingProperties,
     ) -> Result<Self> {
         let mut this = Self {
             device: ctx.device.clone(),
@@ -74,7 +75,7 @@ impl TlasFrame {
     fn create_slot(
         &self,
         ctx: &Context,
-        properties: vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>,
+        properties: RayTracingProperties,
         capacity: u32,
     ) -> Result<TlasSlot> {
         let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default()
@@ -153,7 +154,7 @@ impl TlasFrame {
     pub(crate) fn ensure_capacity(
         &mut self,
         ctx: &Context,
-        properties: vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>,
+        properties: RayTracingProperties,
         needed: u32,
         wait: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {

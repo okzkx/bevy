@@ -1,14 +1,13 @@
-//! 屏障录制助手：图像布局转换与全局内存依赖。用哪个阶段、访问、布局由调用方传入，屏障为什么这样设的说明写在调用处。
-//!
-//! 所有 `unsafe fn` 的前提与 ash 的 `cmd_*` 相同：`cb` 处于录制状态，传入的句柄合法且活到命令执行完。
+//! 图像布局转换屏障与阶段掩码聚合。
 
 use std::slice;
 
 use ash::{vk, Device};
 
+use super::memory_barrier::MemoryBarrierDesc;
+
 /// 一条图像布局屏障，默认只作用于第 0 层 mip、第 0 层 layer（[`Self::with_range`] 可扩到
 /// 多 mip/多层的子资源范围，cube 的全子资源迁移就要它）。
-/// 每条单独录成一次 `vkCmdPipelineBarrier`，阶段掩码就用本条的 src/dst。
 #[derive(Clone, Copy)]
 pub(crate) struct ImageBarrier {
     pub image: vk::Image,
@@ -86,8 +85,7 @@ impl ImageBarrier {
 
     /// 颜色附件写完，转成片元/计算着色器可采样。
     ///
-    /// `dst_stage` 覆盖片元与计算两段：HDR 转只读之后，自动曝光的测光 compute 会立刻
-    /// 采样它（`EXPOSURE` 在 tonemap 之前录），只写 `FRAGMENT_SHADER` 会漏掉那一段。
+    /// `dst_stage` 覆盖片元与计算两段：HDR 转只读之后，自动曝光测光 compute 会立刻采样它。
     pub(crate) fn color_to_sampled(image: vk::Image) -> Self {
         Self {
             image,
@@ -171,7 +169,8 @@ impl ImageBarrier {
     }
 
     /// 深度只读转回附件（透明层 LOAD 测深）。src 含 SHADER_READ（合成采样读过）与
-    /// COLOR_ATTACHMENT_OUTPUT（同一次屏障还排合成写 HDR 的 memory barrier）。
+    /// LATE_FRAGMENT_TESTS（前序深度写入完成）；附带颜色内存依赖由 `record_with_memory`
+    /// 自动并入对应 `MemoryBarrierDesc` 的阶段掩码。
     pub(crate) fn depth_read_only_to_attachment(image: vk::Image) -> Self {
         Self {
             image,
@@ -179,13 +178,11 @@ impl ImageBarrier {
             old_layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             new_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             src_stage: vk::PipelineStageFlags::FRAGMENT_SHADER
-                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             src_access: vk::AccessFlags::SHADER_READ
                 | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
             dst_stage: vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
-                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             dst_access: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
             base_mip: 0,
             level_count: 1,
@@ -197,24 +194,23 @@ impl ImageBarrier {
     /// 录一条图像屏障。
     ///
     /// # Safety
-    /// 见模块注释。
+    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
     pub(crate) unsafe fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe { self.record_with_memory(device, cb, &[]) };
     }
 
-    /// 图像屏障和全局内存依赖合成一次 `vkCmdPipelineBarrier` 录出。
-    /// 坑：阶段掩码只取本条的 src/dst，`memory` 只取 access 掩码——阶段覆盖由本条屏障负责。
+    /// 图像屏障和全局内存依赖合成一次 `vkCmdPipelineBarrier` 录出：自动聚合本条图像屏障与
+    /// 全部 `memory` 项的 `src_stage`/`dst_stage` 掩码，最多 8 条内存屏障走栈数组零堆分配。
     ///
     /// # Safety
-    /// 见模块注释。
+    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
     pub(crate) unsafe fn record_with_memory(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
         memory: &[MemoryBarrierDesc],
     ) {
-        let memory: std::vec::Vec<vk::MemoryBarrier> =
-            memory.iter().map(|d| d.vk_barrier()).collect();
+        let (src_stage, dst_stage) = merge_barrier_stages(self.src_stage, self.dst_stage, memory);
         let barrier = vk::ImageMemoryBarrier::default()
             .old_layout(self.old_layout)
             .new_layout(self.new_layout)
@@ -231,53 +227,49 @@ impl ImageBarrier {
             )
             .src_access_mask(self.src_access)
             .dst_access_mask(self.dst_access);
-        unsafe {
-            device.cmd_pipeline_barrier(
-                cb,
-                self.src_stage,
-                self.dst_stage,
-                vk::DependencyFlags::empty(),
-                &memory,
-                &[],
-                slice::from_ref(&barrier),
-            );
+        const STACK_CAP: usize = 8;
+        if memory.len() <= STACK_CAP {
+            let mut stack = [vk::MemoryBarrier::default(); STACK_CAP];
+            for (dst, desc) in stack.iter_mut().zip(memory.iter()) {
+                *dst = desc.vk_barrier();
+            }
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cb,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &stack[..memory.len()],
+                    &[],
+                    slice::from_ref(&barrier),
+                );
+            }
+        } else {
+            let heap: Vec<vk::MemoryBarrier> = memory.iter().map(|d| d.vk_barrier()).collect();
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    cb,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &heap,
+                    &[],
+                    slice::from_ref(&barrier),
+                );
+            }
         }
     }
 }
 
-/// 一条全局内存依赖屏障（`vk::MemoryBarrier`）：不迁移布局、不指定资源，纯保证
-/// "src 的写在 dst 的读前可见"。buffer 没有 layout，填缓冲后的可见性依赖走这条。
-/// 每条单独录成一次 `vkCmdPipelineBarrier`。
-#[derive(Clone, Copy)]
-pub(crate) struct MemoryBarrierDesc {
-    pub src_stage: vk::PipelineStageFlags,
-    pub src_access: vk::AccessFlags,
-    pub dst_stage: vk::PipelineStageFlags,
-    pub dst_access: vk::AccessFlags,
-}
-
-impl MemoryBarrierDesc {
-    /// 借给图像屏障合成录制用：只取 access 掩码，阶段由合成的图像屏障提供。
-    fn vk_barrier(self) -> vk::MemoryBarrier<'static> {
-        vk::MemoryBarrier::default()
-            .src_access_mask(self.src_access)
-            .dst_access_mask(self.dst_access)
+/// 聚合图像屏障与若干全局内存屏障的 `(src_stage, dst_stage)` 掩码（按位并集）。
+pub(crate) fn merge_barrier_stages(
+    mut src_stage: vk::PipelineStageFlags,
+    mut dst_stage: vk::PipelineStageFlags,
+    memory: &[MemoryBarrierDesc],
+) -> (vk::PipelineStageFlags, vk::PipelineStageFlags) {
+    for desc in memory {
+        src_stage |= desc.src_stage;
+        dst_stage |= desc.dst_stage;
     }
-
-    /// # Safety
-    /// 见模块注释。
-    pub(crate) unsafe fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        let barrier = self.vk_barrier();
-        unsafe {
-            device.cmd_pipeline_barrier(
-                cb,
-                self.src_stage,
-                self.dst_stage,
-                vk::DependencyFlags::empty(),
-                slice::from_ref(&barrier),
-                &[],
-                &[],
-            );
-        }
-    }
+    (src_stage, dst_stage)
 }

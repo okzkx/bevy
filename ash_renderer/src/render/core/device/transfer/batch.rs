@@ -26,14 +26,6 @@ pub struct StagingCopy {
     pub size: u64,
 }
 
-/// 将 buffer 所有权转移到目标队列族。
-#[derive(Clone, Copy, Debug)]
-pub struct Release {
-    pub buffer: vk::Buffer,
-    /// 接收所有权的队列族。
-    pub to_family: u32,
-}
-
 /// 将紧密排列的 2D 图像 mip0 从 staging 拷入；多级未压缩图像的其余层由 blit 生成，
 /// 块压缩图像的各级由本段按块算术逐级拷入（mip 全链离线/烘焙预生成）。
 #[derive(Clone, Copy, Debug)]
@@ -50,14 +42,6 @@ pub struct StagingImageCopy {
     pub format: vk::Format,
 }
 
-/// 将图像所有权转移到目标队列族并切换到可采样布局。
-#[derive(Clone, Copy, Debug)]
-pub struct ImageRelease {
-    pub image: vk::Image,
-    /// 接收所有权的队列族。
-    pub to_family: u32,
-}
-
 /// 同一次 transfer 队列提交的全部工作。
 #[derive(Default)]
 pub struct UploadBatch {
@@ -69,8 +53,4 @@ pub struct UploadBatch {
     pub image_uploads: Vec<StagingImageCopy>,
     /// 设备间拷贝，如池扩容迁移。
     pub device_copies: Vec<CopyRegion>,
-    /// buffer 所有权转移；源与目标队列族相同时留空。
-    pub releases: Vec<Release>,
-    /// 图像所有权转移及最终的 shader 可采样布局转换；只对同批 `image_uploads` 里的图像生效。
-    pub image_releases: Vec<ImageRelease>,
 }

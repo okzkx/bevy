@@ -83,34 +83,22 @@ pub(crate) fn port_words(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-/// `offset` 起 `len` 字节子段；越界报 `PortError::Internal`。
-pub(crate) fn port_bytes_at(bytes: &[u8], offset: usize, len: usize) -> Result<&[u8], PortError> {
-    offset
-        .checked_add(len)
-        .and_then(|end| bytes.get(offset..end))
-        .ok_or_else(|| out_of_range(bytes, offset, len))
-}
-
 /// `offset` 处小端 `u32`；越界报 `PortError::Internal`。
 pub(crate) fn port_u32_at(bytes: &[u8], offset: usize) -> Result<u32, PortError> {
-    bytes
-        .get(offset..)
-        .and_then(<[u8]>::first_chunk::<4>)
-        .map(|c| u32::from_le_bytes(*c))
+    crate::common::bytes::read_u32_le(bytes, offset)
         .ok_or_else(|| out_of_range(bytes, offset, 4))
 }
 
 /// `offset` 处小端 `f32`；越界报 `PortError::Internal`。
 pub(crate) fn port_f32_at(bytes: &[u8], offset: usize) -> Result<f32, PortError> {
-    port_u32_at(bytes, offset).map(f32::from_bits)
+    crate::common::bytes::read_f32_le(bytes, offset)
+        .ok_or_else(|| out_of_range(bytes, offset, 4))
 }
 
 /// `offset` 处小端 IEEE half；越界报 `PortError::Internal`。
 pub(crate) fn port_f16_at(bytes: &[u8], offset: usize) -> Result<f32, PortError> {
-    let raw = port_bytes_at(bytes, offset, 2)?;
-    Ok(crate::render::passes::ibl::half_to_f32(u16::from_le_bytes(
-        [raw[0], raw[1]],
-    )))
+    crate::common::bytes::read_f16_le(bytes, offset)
+        .ok_or_else(|| out_of_range(bytes, offset, 2))
 }
 
 fn out_of_range(bytes: &[u8], offset: usize, len: usize) -> PortError {

@@ -4,7 +4,7 @@ use ash::{vk, Device};
 
 use crate::common::bytes::{put_f32, put_u32s};
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::compute::{ComputeHandles, Handoff};
+use crate::render::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
 
 pub const GI_SPATIAL_FILTER_PUSH_SIZE: u32 = 24;
 pub const GI_TEMPORAL_FILTER_PUSH_SIZE: u32 = 24;
@@ -25,8 +25,7 @@ impl GiSpatialFilterDraw {
             cb,
             &[self.frame_set, self.gi_set],
             &self.push,
-            self.dispatch_args_buf,
-            0,
+            IndirectSlice::new(self.dispatch_args_buf, 0),
             Handoff::ComputeReadWrite,
         );
     }
@@ -62,8 +61,7 @@ impl GiTemporalFilterDraw {
             cb,
             &[self.frame_set, self.gi_set],
             &self.push,
-            self.dispatch_args_buf,
-            0,
+            IndirectSlice::new(self.dispatch_args_buf, 0),
             Handoff::ComputeReadWrite,
         );
     }

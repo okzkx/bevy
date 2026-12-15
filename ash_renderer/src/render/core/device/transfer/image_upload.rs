@@ -13,34 +13,39 @@ use super::uploader::{distinct, Uploader};
 pub(super) fn record_image_uploads(
     device: &Device,
     command_buffer: vk::CommandBuffer,
-    queue_family: u32,
     staging_buffer: vk::Buffer,
     batch: &UploadBatch,
 ) {
     unsafe {
-        // 首次使用的图像从 UNDEFINED 开始，没有旧访问需要等待。
+        // 首次使用的图像从 UNDEFINED 开始，没有旧访问需要等待；整批合并为单次屏障提交。
         // 块压缩图 mip 全链一次进写布局（各级都在本段拷入）；未压缩只动 mip0。
-        for image in distinct_images(&batch.image_uploads) {
-            let mip_count = batch
-                .image_uploads
-                .iter()
-                .find(|r| r.image == image)
-                .map_or(1, |r| {
-                    if is_block_compressed(r.format) {
-                        r.mip_levels
-                    } else {
-                        1
-                    }
-                });
-            let into_transfer = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::empty())
-                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(image)
-                .subresource_range(color_mips(0, mip_count));
+        let unique_images = distinct_images(&batch.image_uploads);
+        let into_barriers: Vec<vk::ImageMemoryBarrier> = unique_images
+            .iter()
+            .map(|&image| {
+                let mip_count = batch
+                    .image_uploads
+                    .iter()
+                    .find(|r| r.image == image)
+                    .map_or(1, |r| {
+                        if is_block_compressed(r.format) {
+                            r.mip_levels
+                        } else {
+                            1
+                        }
+                    });
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(color_mips(0, mip_count))
+            })
+            .collect();
+        if !into_barriers.is_empty() {
             device.cmd_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -48,7 +53,7 @@ pub(super) fn record_image_uploads(
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[into_transfer],
+                &into_barriers,
             );
         }
         for region in &batch.image_uploads {
@@ -100,19 +105,23 @@ pub(super) fn record_image_uploads(
                 }],
             );
         }
-        // 多级未压缩图像将 mip0 转为 TRANSFER_SRC，供 graphics 续批读取。
+        // 多级未压缩图像将 mip0 转为 TRANSFER_SRC，供 graphics 续批读取（整批合并单次提交）。
         let chained = chained_images(&batch.image_uploads);
-        for region in &chained {
-            // 转换写入对后续 blit 的 TRANSFER_READ 可见；跨提交依赖由票据衔接。
-            let src_ready = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(region.image)
-                .subresource_range(color_mips(0, 1));
+        if !chained.is_empty() {
+            let src_barriers: Vec<vk::ImageMemoryBarrier> = chained
+                .iter()
+                .map(|region| {
+                    vk::ImageMemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .image(region.image)
+                        .subresource_range(color_mips(0, 1))
+                })
+                .collect();
             device.cmd_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::TRANSFER,
@@ -120,42 +129,38 @@ pub(super) fn record_image_uploads(
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[src_ready],
+                &src_barriers,
             );
         }
-        // 该屏障覆盖拷贝写入；消费方以票据等待并建立 shader 读屏障。
+        // 该屏障覆盖拷贝写入；消费方以票据等待并建立 shader 读屏障（整批合并单次提交）。
         // 块压缩图收尾覆盖全链（各级都在本段写入）。
-        for image in distinct_images(&batch.image_uploads) {
-            if chained.iter().any(|r| r.image == image) {
-                continue;
-            }
-            let mip_count = batch
-                .image_uploads
-                .iter()
-                .find(|r| r.image == image)
-                .map_or(1, |r| {
-                    if is_block_compressed(r.format) {
-                        r.mip_levels
-                    } else {
-                        1
-                    }
-                });
-            // 有 release 时顺带把所有权交给目标队列族
-            let (src_family, dst_family) = batch
-                .image_releases
-                .iter()
-                .find(|r| r.image == image)
-                .map_or((vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED), |r| {
-                    (queue_family, r.to_family)
-                });
-            let out_of_transfer = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                .src_queue_family_index(src_family)
-                .dst_queue_family_index(dst_family)
-                .image(image)
-                .subresource_range(color_mips(0, mip_count));
+        let out_barriers: Vec<vk::ImageMemoryBarrier> = unique_images
+            .iter()
+            .copied()
+            .filter(|image| !chained.iter().any(|r| r.image == *image))
+            .map(|image| {
+                let mip_count = batch
+                    .image_uploads
+                    .iter()
+                    .find(|r| r.image == image)
+                    .map_or(1, |r| {
+                        if is_block_compressed(r.format) {
+                            r.mip_levels
+                        } else {
+                            1
+                        }
+                    });
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .subresource_range(color_mips(0, mip_count))
+            })
+            .collect();
+        if !out_barriers.is_empty() {
             device.cmd_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::TRANSFER,
@@ -163,7 +168,7 @@ pub(super) fn record_image_uploads(
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[out_of_transfer],
+                &out_barriers,
             );
         }
     }
@@ -227,17 +232,22 @@ pub(super) fn record_blit_continuation(
             &vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )?;
-        for region in chained {
-            // 将高层 mip 迁入写布局；mip0 已作为 blit 源。
-            let dst_ready = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::empty())
-                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(region.image)
-                .subresource_range(color_mips(1, region.mip_levels - 1));
+        // 整批先将高层 mip 迁入写布局（mip0 已为 blit 源），单次屏障提交。
+        let dst_barriers: Vec<vk::ImageMemoryBarrier> = chained
+            .iter()
+            .map(|region| {
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::empty())
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(region.image)
+                    .subresource_range(color_mips(1, region.mip_levels - 1))
+            })
+            .collect();
+        if !dst_barriers.is_empty() {
             uploader.device.cmd_pipeline_barrier(
                 blit_cb,
                 vk::PipelineStageFlags::TRANSFER,
@@ -245,8 +255,10 @@ pub(super) fn record_blit_continuation(
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[dst_ready],
+                &dst_barriers,
             );
+        }
+        for region in chained {
             for level in 1..region.mip_levels {
                 let (src_w, src_h) = (
                     (region.width >> (level - 1)).max(1),
@@ -303,25 +315,33 @@ pub(super) fn record_blit_continuation(
                     &[level_ready],
                 );
             }
-            // 覆盖各级 blit 写入，并将完整 mip 链交给 shader 读取。
-            let finalize = vk::ImageMemoryBarrier::default()
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::TRANSFER_READ)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ)
-                .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(region.image)
-                .subresource_range(color_mips(0, region.mip_levels));
+        }
+        // 整批收尾：覆盖各级 blit 写入，并将完整 mip 链交给片元与计算着色器（如 SCGI 射线采样）读取。
+        let finalize_barriers: Vec<vk::ImageMemoryBarrier> = chained
+            .iter()
+            .map(|region| {
+                vk::ImageMemoryBarrier::default()
+                    .src_access_mask(
+                        vk::AccessFlags::TRANSFER_WRITE | vk::AccessFlags::TRANSFER_READ,
+                    )
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ)
+                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                    .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(region.image)
+                    .subresource_range(color_mips(0, region.mip_levels))
+            })
+            .collect();
+        if !finalize_barriers.is_empty() {
             uploader.device.cmd_pipeline_barrier(
                 blit_cb,
                 vk::PipelineStageFlags::TRANSFER,
-                // SHADER_READ 的消费者是片元着色器。
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER,
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[finalize],
+                &finalize_barriers,
             );
         }
         uploader.device.end_command_buffer(blit_cb)?;

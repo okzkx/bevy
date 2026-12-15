@@ -22,13 +22,3 @@ pub enum ResidentUsage {
     /// II-5：GPU 每帧固定角色全量重写。每帧覆盖同一份（可自读上一帧历史）。
     GpuFrameRewrite,
 }
-
-impl ResidentUsage {
-    /// 运行期是否由宿主写。只有 [`Self::HostSlotSwap`] 是；其余由 GPU 写，宿主只写初值、
-    /// 只做回读。
-    #[allow(dead_code)]
-    #[must_use]
-    pub fn is_host_written(self) -> bool {
-        matches!(self, Self::HostSlotSwap)
-    }
-}

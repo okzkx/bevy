@@ -2,7 +2,30 @@
 //! 齐备才算支持。纯函数 [`RayTracingSupport::resolve`] 只读宿主从 `vkGetPhysicalDeviceFeatures2`
 //! 与扩展枚举里读到的布尔量，不碰设备句柄——"无 光线求交设备"分支可以在单测里用假 caps 覆盖。
 
-/// 建设备前查到的 光线求交相关能力快照（`context.rs` 填充，只在这里参与判定）。
+/// 加速结构硬件属性快照（拥有全部标量字段，无需对 ash 生命周期做 `transmute`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RayTracingProperties {
+    pub max_geometry_count: u64,
+    pub max_instance_count: u64,
+    pub max_primitive_count: u64,
+    pub min_acceleration_structure_scratch_offset_alignment: u32,
+}
+
+impl RayTracingProperties {
+    /// 从 Vulkan 属性结构体拷贝字段快照。
+    #[must_use]
+    pub fn from_vk(props: &ash::vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'_>) -> Self {
+        Self {
+            max_geometry_count: props.max_geometry_count,
+            max_instance_count: props.max_instance_count,
+            max_primitive_count: props.max_primitive_count,
+            min_acceleration_structure_scratch_offset_alignment: props
+                .min_acceleration_structure_scratch_offset_alignment,
+        }
+    }
+}
+
+/// 建设备前查到的 光线求交相关能力快照（`context` 填充，只在这里参与判定）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RayTracingCaps {
     /// `VkPhysicalDeviceBufferDeviceAddressFeatures::bufferDeviceAddress`。

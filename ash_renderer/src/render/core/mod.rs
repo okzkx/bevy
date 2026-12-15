@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `device` | 设备上下文、交换链、内存契约与 buffer、屏障助手、诊断回读、队列传输与 timeline ticket、槽位账与采样器 |
 //! | `asset` | bevy 资产 → 渲染器规格与 staging 字节的纯转换 |
+//! | `math` | 纯 CPU 渲染数学助手（八面体方向桶映射等） |
 //! | `target` | 附件图像：颜色/深度目标与格式常量 |
 //! | `binding` | 绑定契约：set 布局声明、shader ABI 表、管线布局配方与对账 |
 //! | `pipeline` | 管线骨架：图形句柄、compute、全屏管线的创建与持有 |
@@ -17,6 +18,7 @@
 pub(super) mod asset;
 pub(super) mod binding;
 pub(super) mod device;
+pub(super) mod math;
 pub(super) mod pipeline;
 pub(super) mod port_error;
 pub(super) mod record;
