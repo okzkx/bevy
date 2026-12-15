@@ -236,13 +236,10 @@ impl Uploader {
     /// staging 扩容或写入、命令录制或队列提交失败。
     pub fn submit_batch(&mut self, batch: UploadBatch) -> Result<Option<Ticket>> {
         let staging_len = batch.staging.len() as u64;
-        // 只含 buffer release 的批次也要提交（所有权转移本身就是工作）；image_releases
-        // 只对同批 image_uploads 里的图像生效，单独出现录不出任何命令，不计入。
         if staging_len == 0
             && batch.uploads.is_empty()
             && batch.device_copies.is_empty()
             && batch.image_uploads.is_empty()
-            && batch.releases.is_empty()
         {
             return Ok(None);
         }
@@ -277,7 +274,6 @@ impl Uploader {
         // 上一次续批还没完成就等它，保证票据按值单调兑现（已完成则不挂等待）。
         let chain_wait = (self.chain_ticket > completed).then_some(self.chain_ticket);
         let queue = self.queue;
-        let queue_family = self.queue_family;
         let semaphore = self.ticket_semaphore;
         let device = &self.device;
         let slot = &mut self.slots[index];
@@ -311,7 +307,6 @@ impl Uploader {
                 image_upload::record_image_uploads(
                     device,
                     slot.command_buffer,
-                    queue_family,
                     staging_buffer.buffer().raw(),
                     &batch,
                 );
@@ -348,24 +343,6 @@ impl Uploader {
                         }],
                     );
                 }
-            }
-            for release in &batch.releases {
-                // release 交出 transfer 写入；目标队列的 acquire 负责后续访问。
-                let owned = vk::BufferMemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                    .src_queue_family_index(queue_family)
-                    .dst_queue_family_index(release.to_family)
-                    .buffer(release.buffer)
-                    .size(vk::WHOLE_SIZE);
-                device.cmd_pipeline_barrier(
-                    slot.command_buffer,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[owned],
-                    &[],
-                );
             }
             device.end_command_buffer(slot.command_buffer)?;
 

@@ -5,16 +5,18 @@
 //! 信号量在 `frame::frame_pool`。各字段释义与生命周期分层见
 //! `.agents/docs/开发步骤/2-宿主壳/材料/VulkanContext字段释义：从Entry到Swapchain.md` §12。
 //!
-//! 拆分：本文件只放 `Context` 结构、访问器与 `Drop`；`init` 子模块放 `new` 与初始化的
-//! 回滚护栏，`debug` 子模块放验证层的层/扩展名与回调。
+//! 拆分：本文件放 `Context` 结构、访问器与 `Drop`；`instance` 管实例/调试扩展/Win32 Surface，
+//! `physical_device` 管物理设备选型与特性探测，`init` 管逻辑设备与队列装配，`debug` 管验证回调。
 
 mod debug;
 mod init;
+mod instance;
+mod physical_device;
 
 use ash::{ext::debug_utils, khr::surface, vk, Device, Entry, Instance};
 
 use super::buffer::{BufferHandle, MemoryContract};
-use super::ray_tracing_support::RayTracingSupport;
+use super::ray_tracing_support::{RayTracingProperties, RayTracingSupport};
 
 /// 一个内存堆的显存预算读数。
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +64,7 @@ pub struct Context {
     /// 硬件光线求交能力门（建设备时查定；光线求交资源只在它开启时创建）。
     ray_tracing_support: RayTracingSupport,
     /// 加速结构属性（scratch 对齐、实例/图元上界）：光线求交支持时查一次。
-    ray_tracing_properties: Option<vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>>,
+    ray_tracing_properties: Option<RayTracingProperties>,
     /// `draw_indirect_count` 是否支持并已启用：决定 shadow 命令环压缩后能否用 GPU 计数绘制。
     draw_indirect_count_supported: bool,
     /// `depthClamp` 是否支持并已启用（阴影级联紧深度盒防近太阳侧投射体裁切）。
@@ -174,9 +176,7 @@ impl Context {
 
     /// 加速结构属性（光线求交支持时 Some）：scratch 对齐与实例/图元上界。
     #[must_use]
-    pub fn ray_tracing_properties(
-        &self,
-    ) -> Option<vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>> {
+    pub fn ray_tracing_properties(&self) -> Option<RayTracingProperties> {
         self.ray_tracing_properties
     }
 

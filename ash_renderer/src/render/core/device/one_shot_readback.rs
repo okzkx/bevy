@@ -220,19 +220,6 @@ pub(crate) fn fill_device_buffer_ranges(
     }
 }
 
-/// 一次性 GPU `vkCmdFillBuffer` 初始化一批设备侧 buffer（每个按 4B 常量填满整块）。
-///
-/// # Errors
-/// 命令池/命令缓冲/fence 创建或提交等待失败。
-#[allow(dead_code)]
-pub(crate) fn fill_device_buffers(ctx: &Context, fills: &[(vk::Buffer, u32)]) -> Result<()> {
-    let ranges: Vec<(vk::Buffer, u64, u64, u32)> = fills
-        .iter()
-        .map(|&(buf, val)| (buf, 0, vk::WHOLE_SIZE, val))
-        .collect();
-    fill_device_buffer_ranges(ctx, &ranges)
-}
-
 /// 回读未压缩 2D 图像的 mip0/layer0 区域，提交结束前恢复原布局。
 /// 调用方须保证区域位于图像内、字节数符合格式，且图像具备 TRANSFER_SRC 用途。
 ///

@@ -19,7 +19,7 @@ use crate::common::error::Result;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
-use crate::render::core::device::ray_tracing_support::RayTracingSupport;
+use crate::render::core::device::ray_tracing_support::{RayTracingProperties, RayTracingSupport};
 use crate::render::resident::assets::mesh_pool::MeshSlot;
 
 pub use blas_registry::BlasRegistry;
@@ -43,7 +43,7 @@ pub struct RayTracingSettings {
 pub struct RayScene {
     device: Device,
     accel: ash::khr::acceleration_structure::Device,
-    properties: vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>,
+    properties: RayTracingProperties,
     support: RayTracingSupport,
     blas: BlasRegistry,
     tlas: TlasFrame,

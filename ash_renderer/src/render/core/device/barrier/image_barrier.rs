@@ -1,14 +1,13 @@
-//! 屏障录制助手：图像布局转换与全局内存依赖。用哪个阶段、访问、布局由调用方传入，屏障为什么这样设的说明写在调用处。
-//!
-//! 所有 `unsafe fn` 的前提与 ash 的 `cmd_*` 相同：`cb` 处于录制状态，传入的句柄合法且活到命令执行完。
+//! 图像布局转换屏障与阶段掩码聚合。
 
 use std::slice;
 
 use ash::{vk, Device};
 
+use super::memory_barrier::MemoryBarrierDesc;
+
 /// 一条图像布局屏障，默认只作用于第 0 层 mip、第 0 层 layer（[`Self::with_range`] 可扩到
 /// 多 mip/多层的子资源范围，cube 的全子资源迁移就要它）。
-/// 每条单独录成一次 `vkCmdPipelineBarrier`，阶段掩码就用本条的 src/dst。
 #[derive(Clone, Copy)]
 pub(crate) struct ImageBarrier {
     pub image: vk::Image,
@@ -86,8 +85,7 @@ impl ImageBarrier {
 
     /// 颜色附件写完，转成片元/计算着色器可采样。
     ///
-    /// `dst_stage` 覆盖片元与计算两段：HDR 转只读之后，自动曝光的测光 compute 会立刻
-    /// 采样它（`EXPOSURE` 在 tonemap 之前录），只写 `FRAGMENT_SHADER` 会漏掉那一段。
+    /// `dst_stage` 覆盖片元与计算两段：HDR 转只读之后，自动曝光测光 compute 会立刻采样它。
     pub(crate) fn color_to_sampled(image: vk::Image) -> Self {
         Self {
             image,
@@ -171,7 +169,7 @@ impl ImageBarrier {
     }
 
     /// 深度只读转回附件（透明层 LOAD 测深）。src 含 SHADER_READ（合成采样读过）与
-    /// LATE_FRAGMENT_TESTS（前序深度写入完成）；若有附带颜色内存依赖由 `record_with_memory`
+    /// LATE_FRAGMENT_TESTS（前序深度写入完成）；附带颜色内存依赖由 `record_with_memory`
     /// 自动并入对应 `MemoryBarrierDesc` 的阶段掩码。
     pub(crate) fn depth_read_only_to_attachment(image: vk::Image) -> Self {
         Self {
@@ -196,7 +194,7 @@ impl ImageBarrier {
     /// 录一条图像屏障。
     ///
     /// # Safety
-    /// 见模块注释。
+    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
     pub(crate) unsafe fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe { self.record_with_memory(device, cb, &[]) };
     }
@@ -205,7 +203,7 @@ impl ImageBarrier {
     /// 全部 `memory` 项的 `src_stage`/`dst_stage` 掩码，最多 8 条内存屏障走栈数组零堆分配。
     ///
     /// # Safety
-    /// 见模块注释。
+    /// `cb` 处于录制状态，传入句柄在命令执行完前有效。
     pub(crate) unsafe fn record_with_memory(
         &self,
         device: &Device,
@@ -274,69 +272,4 @@ pub(crate) fn merge_barrier_stages(
         dst_stage |= desc.dst_stage;
     }
     (src_stage, dst_stage)
-}
-
-/// 一条全局内存依赖屏障（`vk::MemoryBarrier`）：不迁移布局、不指定资源，纯保证
-/// "src 的写在 dst 的读前可见"。buffer 没有 layout，填缓冲后的可见性依赖走这条。
-/// 每条单独录成一次 `vkCmdPipelineBarrier`。
-#[derive(Clone, Copy)]
-pub(crate) struct MemoryBarrierDesc {
-    pub src_stage: vk::PipelineStageFlags,
-    pub src_access: vk::AccessFlags,
-    pub dst_stage: vk::PipelineStageFlags,
-    pub dst_access: vk::AccessFlags,
-}
-
-impl MemoryBarrierDesc {
-    /// 借给图像屏障合成录制用：只取 access 掩码，阶段由合成的图像屏障提供。
-    fn vk_barrier(self) -> vk::MemoryBarrier<'static> {
-        vk::MemoryBarrier::default()
-            .src_access_mask(self.src_access)
-            .dst_access_mask(self.dst_access)
-    }
-
-    /// # Safety
-    /// 见模块注释。
-    pub(crate) unsafe fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        let barrier = self.vk_barrier();
-        unsafe {
-            device.cmd_pipeline_barrier(
-                cb,
-                self.src_stage,
-                self.dst_stage,
-                vk::DependencyFlags::empty(),
-                slice::from_ref(&barrier),
-                &[],
-                &[],
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_with_memory_merges_memory_stage_masks() {
-        let img = ImageBarrier::depth_read_only_to_attachment(vk::Image::null());
-        assert!(!img
-            .src_stage
-            .contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
-        assert!(!img
-            .dst_stage
-            .contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
-
-        let mem = MemoryBarrierDesc {
-            src_stage: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-            src_access: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-            dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-            dst_access: vk::AccessFlags::SHADER_READ,
-        };
-        let (src, dst) = merge_barrier_stages(img.src_stage, img.dst_stage, &[mem]);
-        assert!(src.contains(vk::PipelineStageFlags::FRAGMENT_SHADER));
-        assert!(src.contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
-        assert!(dst.contains(vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS));
-        assert!(dst.contains(vk::PipelineStageFlags::COMPUTE_SHADER));
-    }
 }

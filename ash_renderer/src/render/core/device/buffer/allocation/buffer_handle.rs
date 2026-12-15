@@ -13,7 +13,7 @@ use ash::vk;
 pub struct BufferHandle(vk::Buffer);
 
 impl BufferHandle {
-    /// 由裸句柄包一层。只给持有者（`GpuBuffer`）用，调用方在借出时保证句子有效。
+    /// 由裸句柄包一层。只给持有者（`GpuBuffer`）用，调用方在借出时保证句柄有效。
     #[must_use]
     pub(crate) fn new(raw: vk::Buffer) -> Self {
         Self(raw)

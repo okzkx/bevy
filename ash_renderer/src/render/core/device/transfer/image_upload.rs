@@ -13,7 +13,6 @@ use super::uploader::{distinct, Uploader};
 pub(super) fn record_image_uploads(
     device: &Device,
     command_buffer: vk::CommandBuffer,
-    queue_family: u32,
     staging_buffer: vk::Buffer,
     batch: &UploadBatch,
 ) {
@@ -151,20 +150,12 @@ pub(super) fn record_image_uploads(
                             1
                         }
                     });
-                // 有 release 时顺带把所有权交给目标队列族
-                let (src_family, dst_family) = batch
-                    .image_releases
-                    .iter()
-                    .find(|r| r.image == image)
-                    .map_or((vk::QUEUE_FAMILY_IGNORED, vk::QUEUE_FAMILY_IGNORED), |r| {
-                        (queue_family, r.to_family)
-                    });
                 vk::ImageMemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                     .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                    .src_queue_family_index(src_family)
-                    .dst_queue_family_index(dst_family)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .image(image)
                     .subresource_range(color_mips(0, mip_count))
             })
