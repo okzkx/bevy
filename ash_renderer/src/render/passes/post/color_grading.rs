@@ -191,20 +191,11 @@ impl EffectiveGrading {
     }
 }
 
-/// 解析本帧四元组：TOD 开时取关键帧插值，否则取手调字段。
+/// 解析本帧四元组：TOD 开时取关键帧插值并经唯一换算口转为偏置，否则取手调字段。
 #[must_use]
 pub fn resolve_effective(settings: &ColorGradingSettings, tod: &TodGradeState) -> EffectiveGrading {
     if settings.tod.enabled {
-        // 关键帧表存的是「场景光色温」绝对值 K；校色侧的 `temperature_k` 是相对
-        // 6500K 的偏移（正 = 暖）。若直接喂绝对值，27° 会得到 −6025 的偏移，
-        // 画面会整片偏红（2026-12-09 实测发现的真实 bug）。这里换算成偏置：
-        // K 越低 → 偏置越大（越暖）。
-        EffectiveGrading {
-            temperature_k: REFERENCE_WHITE_KELVIN - tod.output.temperature_k,
-            ev: tod.output.ev,
-            contrast: tod.output.contrast,
-            saturation: tod.output.saturation,
-        }
+        tod.output.to_effective()
     } else {
         EffectiveGrading {
             temperature_k: settings.temperature_k,
@@ -1081,13 +1072,18 @@ mod tests {
             ..ColorGradingSettings::default()
         };
         s.tod.enabled = true;
+        let default_tod = TodGradeState::default();
+        assert!(
+            resolve_effective(&s, &default_tod).temperature_k.abs() < 1e-6,
+            "未刷新默认 TodGradeState 为 D65 中性，不得产生 +6500K 偏移"
+        );
         let mut tod = TodGradeState::default();
-        tod.output.temperature_k = 700.0;
+        tod.output.temperature_k = 5800.0;
         tod.output.ev = 0.25;
         let e = resolve_effective(&s, &tod);
         assert_eq!(
             e.temperature_k,
-            REFERENCE_WHITE_KELVIN - 700.0,
+            REFERENCE_WHITE_KELVIN - 5800.0,
             "TOD 开：关键帧绝对色温换算为校色偏置"
         );
         assert_eq!(e.ev, 0.25);

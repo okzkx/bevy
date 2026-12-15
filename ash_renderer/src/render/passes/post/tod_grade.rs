@@ -10,14 +10,14 @@
 //! `enabled=false` 时 [`TodGradeState::default`] 输出中性四元组，手调字段接管；
 //! 关键帧始终按仰角求值（BRP 可读），只是不参与输出——避免"开关一瞬间跳变"。
 
-use crate::render::passes::post::color_grading::EffectiveGrading;
+use crate::render::passes::post::color_grading::{EffectiveGrading, REFERENCE_WHITE_KELVIN};
 
 /// 一条 TOD 关键帧（仰角单位：度；EV 乘在曝光倍数上）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TodKeyframe {
     /// 太阳高度角（度，−90…90）。
     pub elevation_deg: f32,
-    /// 色温偏移 K（正暖；0 = 6500K 基准）。
+    /// 绝对色温 K（6500K 为 D65 中性基准；值越低越暖，如 2600K 晨昏、7000K 正午）。
     pub temperature_k: f32,
     /// 曝光偏移 EV。
     pub ev: f32,
@@ -85,10 +85,10 @@ impl Default for TodGradeSettings {
     }
 }
 
-/// 某仰角下的插值结果（中性 = `0K, 0EV, 1.0, 1.0`）。
+/// 某仰角下的插值结果（中性 = `6500K, 0EV, 1.0, 1.0`，与 [`DEFAULT_KEYFRAMES`] 同为绝对色温 K）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TodGradeOutput {
-    /// 色温偏移 K。
+    /// 绝对色温 K（6500K 为 D65 中性基准）。
     pub temperature_k: f32,
     /// 曝光偏移 EV。
     pub ev: f32,
@@ -101,7 +101,7 @@ pub struct TodGradeOutput {
 impl Default for TodGradeOutput {
     fn default() -> Self {
         Self {
-            temperature_k: 0.0,
+            temperature_k: REFERENCE_WHITE_KELVIN,
             ev: 0.0,
             contrast: 1.0,
             saturation: 1.0,
@@ -110,20 +110,20 @@ impl Default for TodGradeOutput {
 }
 
 impl TodGradeOutput {
-    /// 是否中性四元组。
+    /// 是否中性四元组（绝对色温为 D65 6500K、EV=0、对比=1、饱和=1）。
     #[must_use]
     pub fn is_neutral(&self) -> bool {
-        self.temperature_k.abs() < 1e-3
+        (self.temperature_k - REFERENCE_WHITE_KELVIN).abs() < 1e-3
             && self.ev.abs() < 1e-6
             && (self.contrast - 1.0).abs() < 1e-6
             && (self.saturation - 1.0).abs() < 1e-6
     }
 
-    /// 转成 [`EffectiveGrading`]（TOD 作为四元组来源）。
+    /// 转成 [`EffectiveGrading`]（将绝对色温 K 统一换算为相对 6500K 的偏移量，正暖负冷）。
     #[must_use]
     pub fn to_effective(self) -> EffectiveGrading {
         EffectiveGrading {
-            temperature_k: self.temperature_k,
+            temperature_k: REFERENCE_WHITE_KELVIN - self.temperature_k,
             ev: self.ev,
             contrast: self.contrast,
             saturation: self.saturation,
@@ -288,6 +288,22 @@ mod tests {
         assert!((st.output.temperature_k - 6200.0).abs() < 1e-3);
         assert!(!st.output.is_neutral());
         let e = st.output.to_effective();
+        assert!((e.temperature_k - 300.0).abs() < 1e-3, "6200K → +300K 暖偏移");
         assert!((e.contrast - 1.06).abs() < 1e-4);
+    }
+
+    #[test]
+    fn default_output_is_d65_neutral_and_converts_to_zero_offset() {
+        let out = TodGradeOutput::default();
+        assert!((out.temperature_k - REFERENCE_WHITE_KELVIN).abs() < 1e-6);
+        assert!(out.is_neutral());
+        let eff = out.to_effective();
+        assert!(eff.temperature_k.abs() < 1e-6, "默认 D65 输出不得产生 +6500K 偏移闪红");
+
+        let s = TodGradeSettings::default();
+        let noon = s.evaluate(90.0).to_effective();
+        assert!((noon.temperature_k - (-500.0)).abs() < 1e-3, "7000K → -500K 冷偏移");
+        let dusk = s.evaluate(-6.0).to_effective();
+        assert!((dusk.temperature_k - 3900.0).abs() < 1e-3, "2600K → +3900K 暖偏移");
     }
 }
