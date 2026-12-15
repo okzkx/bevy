@@ -13,9 +13,14 @@ use crate::remote::common::{
     params::{parse_params, port_err, res},
 };
 use crate::render::{
-    conservative_world_aabb, material_is_transparent, read_cluster_census, read_light_stats,
-    read_transparent_row_count, read_transparent_sort_snapshot, remove_light_port,
-    spawn_light_port, update_light_port, LightParams, LightUpdateParams, MeshPool,
+    conservative_world_aabb,
+    instance_abi::material_is_transparent,
+    lighting_port::{
+        read_cluster_census, read_light_stats, remove_light_port, spawn_light_port,
+        update_light_port, LightParams, LightUpdateParams,
+    },
+    transparent_port::{read_transparent_row_count, read_transparent_sort_snapshot},
+    MeshPool,
 };
 use crate::scene::InstanceLedger;
 

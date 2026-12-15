@@ -18,7 +18,10 @@ use bevy::{
 use serde_json::{json, Value};
 
 use crate::{
-    render::{BindlessTextureTable, ImageCache, InstanceTable, MeshPool, OBJECT_TABLE_CAPACITY},
+    render::{
+        instance_abi::OBJECT_TABLE_CAPACITY, BindlessTextureTable, ImageCache, InstanceTable,
+        MeshPool,
+    },
     scene::{
         replace_handles as apply_handle_swap, spawn_primitive_clone, AssetReadiness,
         AssetRetirements, HandleSwapReadback, InstanceLedger, ObjectOpError,

@@ -11,7 +11,8 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::device::buffer::{BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::target::color::ColorTarget;
-use crate::render::{Context, HDR_FORMAT, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::target::color::HDR_FORMAT;
 
 use super::pipelines::RAY_DEBUG_SET_DESC;
 

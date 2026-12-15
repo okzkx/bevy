@@ -95,6 +95,7 @@ pub(crate) fn draw_frame(
             gi_local,
             ssao,
             reflection,
+            gap_scratch,
             ..
         } = &mut input;
         let prepared_features = prepare_features(
@@ -116,6 +117,7 @@ pub(crate) fn draw_frame(
                 gi_local,
                 ssao,
                 reflection,
+                gap_scratch,
             },
             ray_tracing,
             transparent,

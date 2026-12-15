@@ -16,19 +16,14 @@
 mod config;
 mod ibl_gpu;
 mod passes;
-mod port;
+pub mod port;
 mod resources;
 
 pub use self::config::{
-    IblBakeInput, IblBakePlan, IblParamRanges, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
-    IBL_PARAM_RANGES,
+    IblBakeInput, IblBakePlan, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
 };
 pub use self::ibl_gpu::{IblGpu, IblStage};
-pub use self::passes::{IblBakeDraw, IblFrameDraw};
-pub use self::port::{
-    apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams, IblCensusSnapshot,
-    IblSetParams, IblSettingsSnapshot,
-};
+pub use self::passes::IblFrameDraw;
 pub(crate) use self::passes::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, PREFILTER_PIPELINE, SH_CHECK_PIPELINE,
     SH_PROJECT_PIPELINE, SH_REDUCE_PIPELINE, SKY_CAPTURE_PIPELINE,

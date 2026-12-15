@@ -7,10 +7,6 @@ use crate::render::passes::visibility::cull::frustum_planes;
 
 /// 级联数量。
 pub const SHADOW_CASCADES: usize = 4;
-/// 默认近级联 shadow map 边长（兼容旧常量导出）。
-pub const SHADOW_MAP_SIZE: u32 = 2048;
-/// 默认远级联（级联 3）map 边长（兼容旧常量导出）。
-pub const SHADOW_FAR_MAP_SIZE: u32 = 1024;
 /// PSSM 混合系数：1 = 纯 log，0 = 均匀。
 const SHADOW_SPLIT_LAMBDA: f32 = 0.76;
 /// 小场景最短有效阴影覆盖远距（米），与相机位姿无关。

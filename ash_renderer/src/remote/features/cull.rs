@@ -9,9 +9,12 @@ use ash_macros::system;
 
 use crate::{
     render::{
-        aabb_visible, conservative_world_aabb, frustum_planes, probe_occlusion_entries,
-        read_cull_and_occlusion_marks, read_hiz_census, CullSettings, MeshPool,
-        OcclusionProbeInput, OcclusionProbeOutput, OcclusionSettings,
+        conservative_world_aabb,
+        visibility_port::{
+            aabb_visible, frustum_planes, probe_occlusion_entries, read_cull_and_occlusion_marks,
+            read_hiz_census, OcclusionProbeInput, OcclusionProbeOutput,
+        },
+        CullSettings, MeshPool, OcclusionSettings,
     },
     scene::InstanceLedger,
 };

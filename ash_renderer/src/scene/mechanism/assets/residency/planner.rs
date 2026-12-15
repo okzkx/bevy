@@ -6,8 +6,9 @@ use bevy::prelude::*;
 
 use crate::{
     render::{
-        aabb_screen_rect, aabb_visible, conservative_world_aabb, lod_raw_level, MeshPool,
-        MAX_LOD_LEVELS,
+        conservative_world_aabb,
+        visibility_port::{aabb_screen_rect, aabb_visible, lod_raw_level},
+        MeshPool, MAX_LOD_LEVELS,
     },
     scene::mechanism::assets::{
         asset_events::AssetRetirements, instance_ledger::InstanceLedger, lod_groups::LodGroups,

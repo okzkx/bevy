@@ -26,16 +26,11 @@ pub mod ray_tracing_gpu;
 pub mod resources;
 
 pub use self::config::RayTracingSettings;
-pub use self::passes::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
-pub use self::port::{
-    apply_ray_tracing_settings, read_ray_tracing_census, read_ray_tracing_dump,
-    read_ray_tracing_stats, RayTracingCensusParams, RayTracingCensusSnapshot, RayTracingDumpParams,
-    RayTracingDumpResult, RayTracingSetParams, RayTracingSetResult, RayTracingStatsSnapshot,
-};
+pub use self::passes::RayTracingFrameDraw;
 pub use self::ray_tracing_gpu::{
     RayTracingGpu, RayTracingPrepareInput, RayTracingPrepared, RayTracingStage, TlasDirtyHint,
 };
-pub use self::resources::{RayScene, TlasBuildMode};
+pub use self::resources::RayScene;
 pub(crate) use self::resources::{
     RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
@@ -45,7 +40,8 @@ mod tests {
     use ash::vk;
     use bevy::math::{Vec2, Vec3};
 
-    use super::{tlas_build_draw, TlasBuildMode};
+    use super::passes::tlas_build_draw;
+    use super::resources::TlasBuildMode;
     use crate::render::core::record::compute::ComputeHandles;
 
     fn dummy_pass() -> ComputeHandles {

@@ -16,7 +16,7 @@ use bevy::log::warn;
 use super::bcn::{BakedBcn, TextureRole, BAKE_VERSION};
 use crate::common::bytes::{read_i32_le, read_u32_le};
 use crate::render::full_mip_chain;
-use crate::render::{block_bytes, level_bytes};
+use crate::render::transfer_abi::{block_bytes, level_bytes};
 
 /// 缓存目录（相对运行目录；与资产根同侧，gitignore 挡住不入库）。
 const CACHE_DIR: &str = "assets/bcn_cache";

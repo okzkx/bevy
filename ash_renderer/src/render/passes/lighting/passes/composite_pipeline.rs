@@ -34,7 +34,7 @@ pub(crate) static GBUFFER_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
         &SHADOW_MASK_SET_DESC,
     ],
     push: None,
-    color_formats: &[crate::render::HDR_FORMAT],
+    color_formats: &[crate::render::core::target::color::HDR_FORMAT],
     depth_format: None,
 };
 

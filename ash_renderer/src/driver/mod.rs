@@ -32,11 +32,7 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 
-use crate::common::error_syntax::OnceLog;
-use crate::render::{
-    register_feature_settings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context,
-    PostGpu,
-};
+use crate::render::{register_feature_settings, Context};
 use crate::scene::DrawListVerify;
 use ash_macros::system;
 
@@ -57,7 +53,7 @@ use pacing::{apply_frame_sync, fallback_wait};
 /// 帧循环系统经本层重导出：upload 的排序引用走 `crate::driver::draw_frame`
 ///（"先上传后画"的编排契约以本层为锚点）。
 pub(crate) use render_loop::draw_frame;
-use view::{update_auto_wb, update_tod_grade};
+use view::{refresh_color_scope_snapshot, update_auto_wb, update_tod_grade};
 use vulkan_lifecycle::{init_vulkan, teardown_vulkan};
 
 pub use upload::AshUploadPlugin;
@@ -95,9 +91,8 @@ impl Plugin for AshDriverPlugin {
                 Last,
                 (
                     draw_frame.run_if(resource_exists::<Context>),
-                    // 自动白平衡的测光输入：bins 要回读到 CPU 才有 CbCr 均值。
-                    // 节流由 ColorScopeReader 自己掌握（默认 125 ms），这里只管到点喂一次。
-                    refresh_auto_wb_snapshot
+                    // 颜色校验与自动白平衡测光回读：节流由 ColorScopeReader 自己掌握（默认 125 ms）。
+                    refresh_color_scope_snapshot
                         .after(draw_frame)
                         .run_if(resource_exists::<Context>),
                 )
@@ -112,26 +107,6 @@ impl Plugin for AshDriverPlugin {
                     .in_set(OnAppExitSystems)
                     .run_if(|messages: Res<Messages<AppExit>>| !messages.is_empty()),
             );
-    }
-}
-
-/// 自动白平衡测光回读：颜色校验开着且自动白平衡要用时，按 reader 的节流间隔
-/// 把最近一帧 bins 拷回 CPU；[`crate::driver::view::update_auto_wb`] 下一帧消费快照。
-#[system]
-fn refresh_auto_wb_snapshot(
-    mut reader: ResMut<ColorScopeReader>,
-    settings: Res<ColorGradingSettings>,
-    scope: Res<ColorScopeSettings>,
-    post_gpu: Res<PostGpu>,
-    ctx: Res<Context>,
-    mut warned_readback: Local<OnceLog>,
-) {
-    if !(settings.enabled && settings.auto_wb.enabled && scope.enabled) {
-        return;
-    }
-    match post_gpu.refresh_color_scope(&ctx, &mut reader, false) {
-        Ok(_) => {}
-        Err(err) => warned_readback.log(|| warn!("自动白平衡测光回读失败：{err}")),
     }
 }
 

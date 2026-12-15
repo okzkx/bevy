@@ -40,8 +40,8 @@ pub(super) fn init_vulkan(
     let bundle = try_init_vulkan(wrapper).or_fatal("Vulkan 初始化失败，资源束一个都不插入")?;
     let VulkanBundle { chain, ray_tracing } = bundle;
     let mut names = chain.insert_all(&mut commands);
-    // 光线求交资源族只在设备支持时存在（RayScene::new 返回 None）：不支持就没有这三个资源，
-    // draw_frame 的 RayTracingInput 全缺席、整段跳过；设置已由 register_feature_settings
+    // 光线求交自治包只在设备支持时存在（RayScene::new 返回 None）：不支持时不插入 RayTracingGpu，
+    // draw_frame 的 RayTracingInput 缺席、整段跳过；设置已由 register_feature_settings
     // 占位，这里按探测结果同步 enabled 初值。
     let rt_available = ray_tracing.is_some();
     commands.insert_resource(RayTracingSettings {
@@ -201,7 +201,7 @@ pub(super) fn teardown_vulkan(world: &mut World) {
     // 初始化失败时资源从未插入，这里的移除都是空操作
     InitChain::remove_all(world);
     if had_vulkan {
-        info!("[exit] 退出拆除完成：排空 → 帧级(帧池/UI 顶点环) → resize 级 → 管线(场景/overlay) → 资产级(池/上传/每帧 UBO/描述符表/贴图缓存/图集 graveyard) → 进程级");
+        info!("[exit] 退出拆除完成：排空 → 自治 pass 包（含 ShadowGpu/IblGpu/OverlayGpu）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
     }
 }
 /// 资源表：写成 `类型 => 字段` 的由创建链产出；只写类型的由别处插入，这里只负责拆除。
@@ -229,7 +229,7 @@ macro_rules! init_chain {
     };
 }
 
-// 拆除顺序规则：谁用了别人的东西（layout、视图等），谁就先拆；Context 最后拆。
+// 拆除顺序规则：谁引用了别人的布局/视图/池，谁就先拆；全部自治 pass 包 → 帧池/交换链 → 常驻表/池 → Context。
 init_chain! {
     VisibilityGpu => visibility_gpu,
     LightingGpu => lighting_gpu,
@@ -239,11 +239,11 @@ init_chain! {
     TransparentGpu => transparent_gpu,
     GiGpu => gi_gpu,
     GBufferGpu => gbuffer_gpu,
+    ShadowGpu => shadow_gpu,
     IblGpu => ibl_gpu,
+    OverlayGpu => overlay_gpu,
     FramePool => frame_pool,
     Swapchain => swapchain,
-    OverlayGpu => overlay_gpu,
-    ShadowGpu => shadow_gpu,
     InstanceTable => instance_table,
     Uploader => uploader,
     MeshPool => mesh_pool,

@@ -2,7 +2,8 @@
 //! 本结构由 [`super::super::OverlayGpu`] 独占持有，不单独作为 ECS 资源。
 
 use crate::common::error::Result;
-use crate::render::{BufferHandle, BufferRole, Context, GpuBuffer, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::buffer::{BufferHandle, BufferRole, GpuBuffer};
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 
 use super::super::passes::overlay_pipeline::UI_VERTEX_STRIDE;
 

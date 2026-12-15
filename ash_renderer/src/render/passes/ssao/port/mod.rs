@@ -3,5 +3,6 @@
 pub(crate) mod commands;
 pub(crate) mod stats;
 
+pub use super::config::SsaoSettingsPatch;
 pub use commands::apply_ssao_settings;
 pub use stats::{read_ssao_dump, read_ssao_stats};

@@ -1,6 +1,6 @@
 //! 网格池区间、驻留账本行与空闲区间合并算术（纯 CPU，不碰 Vulkan 句柄）。
 
-use crate::render::VERTEX_STRIDE;
+use crate::render::core::asset::mesh_convert::VERTEX_STRIDE;
 
 /// 池内一段已分配区间（字节）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,4 +2,4 @@
 
 pub(crate) mod settings;
 
-pub use settings::{SkyParamRanges, SkySettings, SKY_PARAM_RANGES};
+pub use settings::{SkySettings, SKY_PARAM_RANGES};

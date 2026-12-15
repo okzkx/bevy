@@ -13,7 +13,8 @@ use crate::render::core::record::compute::ComputeHandles;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
-use crate::render::{HDR_FORMAT, SWAPCHAIN_COLOR_FORMAT};
+use crate::render::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
+use crate::render::core::target::color::HDR_FORMAT;
 
 use super::super::config::COLOR_SCOPE_PUSH_BYTES;
 use super::bloom_targets::{BLOOM_TEX_SET_DESC, BLOOM_UP_SET_DESC};

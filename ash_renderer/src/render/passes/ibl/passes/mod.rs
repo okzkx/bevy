@@ -3,7 +3,7 @@
 pub(crate) mod bake_draw;
 pub(crate) mod pipelines;
 
-pub use bake_draw::{IblBakeDraw, IblFrameDraw};
+pub use bake_draw::IblFrameDraw;
 pub(crate) use pipelines::{
     IblPipelines, BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, PREFILTER_PIPELINE, SH_CHECK_PIPELINE,
     SH_PROJECT_PIPELINE, SH_REDUCE_PIPELINE, SKY_CAPTURE_PIPELINE,

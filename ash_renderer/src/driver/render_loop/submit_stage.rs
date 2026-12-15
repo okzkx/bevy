@@ -9,8 +9,8 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::{diagnostics::FrameStopwatch, view::SceneInput},
     render::{
-        ClusterFrameDraw, GiFeatureDraw, HizFrameDraw, RenderFeatures, SceneResources,
-        SsaoFeatureDraw, UiDraw, UploadWait,
+        visibility_prep::HizFrameDraw, ClusterFrameDraw, GiFeatureDraw, RenderFeatures,
+        SceneResources, SsaoFeatureDraw, UiDraw, UploadWait,
     },
 };
 

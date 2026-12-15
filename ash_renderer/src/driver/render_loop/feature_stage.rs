@@ -8,7 +8,7 @@ use crate::{
     driver::{
         diagnostics::FrameStopwatch,
         streaming::sample_gaps,
-        view::SceneInput,
+        view::{write_frame_ubo, FrameUboWriteArgs, SceneInput},
     },
     render::{GiEmissiveIncrement, GiFrameState, TlasDirtyHint},
     scene::GapSnapshot,
@@ -40,6 +40,7 @@ pub(super) struct FeaturePrepCtx<'a, 'w, 's> {
     pub(super) gi_local: &'a mut Local<'s, GiFrameState>,
     pub(super) ssao: &'a mut SsaoInput<'w>,
     pub(super) reflection: &'a mut ReflectionInput<'w>,
+    pub(super) gap_scratch: &'a mut Vec<u8>,
 }
 
 /// 执行阶段 2：`prepare_ray_tracing` 严格早于 GI 与 RT 阴影消费 `ray_set`。
@@ -118,14 +119,17 @@ pub(super) fn run_feature_stage<'rt, 't>(
         },
     )?;
     let scgi_pack = compute_scgi_pack(&c.gi.settings, gi_prepared.scgi_consumer);
-    c.gpu.frame_uniform_table.write_frame_ubo(
+    write_frame_ubo(
+        &mut c.gpu.frame_uniform_table,
         slot,
-        &sc.view,
-        &sc.light,
-        sc.render_mode,
-        &c.scene.sky,
-        &c.ibl.settings,
-        scgi_pack,
+        FrameUboWriteArgs {
+            view: &sc.view,
+            light: &sc.light,
+            render_mode: sc.render_mode,
+            sky: &c.scene.sky,
+            ibl: &c.ibl.settings,
+            scgi: scgi_pack,
+        },
     )?;
     watch.rings_prepare_gi_done();
 
@@ -149,6 +153,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
         c.gap_snapshot,
         &mut c.scene.instance_table,
         vis.frustum_cull.draw.is_none(),
+        c.gap_scratch,
     )?;
     let ui = create_overlay_draw(
         &c.gpu.ctx,

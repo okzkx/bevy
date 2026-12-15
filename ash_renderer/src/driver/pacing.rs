@@ -33,7 +33,10 @@ pub(crate) fn apply_frame_sync(
     window: Query<&OnMonitor, With<PrimaryWindow>>,
     monitors: Query<(Has<PrimaryMonitor>, &Monitor)>,
 ) {
-    settings.refresh_millihertz = read_refresh_millihertz(&window, &monitors);
+    let refresh = read_refresh_millihertz(&window, &monitors);
+    if settings.refresh_millihertz != refresh {
+        settings.refresh_millihertz = refresh;
+    }
     let (focused, unfocused) = if settings.enabled {
         let wait = settings
             .refresh_millihertz

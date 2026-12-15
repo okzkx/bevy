@@ -19,9 +19,9 @@ use ash::{vk, Device};
 use bevy::log::{debug, info};
 
 use crate::common::error::Result;
-use crate::render::core::device::transfer::Uploader;
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::transfer::{Ticket, Uploader};
 use crate::render::core::target::depth::DepthTarget;
-use crate::render::{Context, Ticket, MAX_FRAMES_IN_FLIGHT};
 
 /// 一项提交等待：等哪个信号量、从哪个阶段前卡、timeline 等到几号。
 /// binary 信号量 value 填 0 占位（TimelineSemaphoreSubmitInfo 要求与 wait 信号量同长，binary 忽略该值）。

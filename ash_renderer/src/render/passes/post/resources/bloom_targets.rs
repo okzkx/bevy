@@ -11,7 +11,7 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::target::color::ColorTarget;
-use crate::render::HDR_FORMAT;
+use crate::render::core::target::color::HDR_FORMAT;
 
 use super::super::config::{BLOOM_LEVELS, BLOOM_PARAMS_SIZE};
 

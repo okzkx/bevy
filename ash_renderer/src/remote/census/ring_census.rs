@@ -14,9 +14,12 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::render::{
-    material_alpha_fields, pack_material_record, pack_model, pack_object_record, readback_buffer,
-    BindlessTextureTable, Context, ImageCache, InstanceTable, MeshPool, INDIRECT_COMMAND_SIZE,
-    MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
+    instance_abi::{
+        material_alpha_fields, pack_material_record, pack_model, pack_object_record,
+        INDIRECT_COMMAND_SIZE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX,
+        OBJECT_RECORD_SIZE,
+    },
+    readback_buffer, BindlessTextureTable, Context, ImageCache, InstanceTable, MeshPool,
 };
 use crate::scene::InstanceLedger;
 

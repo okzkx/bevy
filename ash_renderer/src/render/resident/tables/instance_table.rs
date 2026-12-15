@@ -39,10 +39,8 @@ use crate::render::core::device::slot_allocator::SlotAllocator;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 pub use super::instance_records::{
-    conservative_world_aabb, decode_indirect_command, decode_lod_entry, decode_material_record,
-    decode_model, decode_object_record, material_alpha_fields, material_is_transparent,
-    pack_lod_entry, pack_material_record, pack_model, pack_object_record, IndirectCommandData,
-    LodEntryData, MaterialRecordData, ObjectRecordData, BLAS_ADDRESS_SIZE, GAP_MARK_SIZE,
+    conservative_world_aabb, material_alpha_fields, material_is_transparent, pack_lod_entry,
+    pack_material_record, pack_model, pack_object_record, BLAS_ADDRESS_SIZE, GAP_MARK_SIZE,
     INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE, MARK_SIZE,
     MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
     OBJECT_TABLE_CAPACITY, TLAS_INSTANCE_SIZE,

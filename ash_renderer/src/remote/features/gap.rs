@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::decode_lod_gap_bits;
+use crate::render::visibility_port::decode_lod_gap_bits;
 use crate::scene::{GapMode, GapSnapshot, InstanceLedger, ResidencySettings, ResidencyStats};
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};

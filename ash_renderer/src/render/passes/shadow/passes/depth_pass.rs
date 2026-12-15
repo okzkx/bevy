@@ -167,7 +167,7 @@ impl ShadowPipeline {
     ) -> Result<PipelineHandle> {
         let vertex_binding = [vk::VertexInputBindingDescription::default()
             .binding(0)
-            .stride(crate::render::VERTEX_STRIDE as u32)
+            .stride(crate::render::core::asset::mesh_convert::VERTEX_STRIDE as u32)
             .input_rate(vk::VertexInputRate::VERTEX)];
         let position = vk::VertexInputAttributeDescription::default()
             .location(0)

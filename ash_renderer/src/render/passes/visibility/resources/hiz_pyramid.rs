@@ -478,7 +478,7 @@ impl HizPyramid {
                         create_view(
                             device,
                             depth_images[slot],
-                            crate::render::DEPTH_FORMAT,
+                            crate::render::core::target::depth::DEPTH_FORMAT,
                             depth,
                         )
                     }

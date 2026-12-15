@@ -36,7 +36,7 @@ pub(crate) static OVERLAY_PIPELINE: PipelineDesc = PipelineDesc {
         stages: stages(&[vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT]),
         size: UI_PUSH_CONSTANTS_SIZE,
     }),
-    color_formats: &[crate::render::SWAPCHAIN_COLOR_FORMAT],
+    color_formats: &[crate::render::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT],
     depth_format: None,
 };
 

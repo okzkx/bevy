@@ -6,9 +6,9 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::{
     common::error_syntax::ResultTierExt,
     render::{
+        visibility_prep::{VisibilityDiagnosticsMut, VisibilityPrepareInput, VisibilityPrepared},
         CullDiagnostics, CullSettings, IndirectStats, InstanceTable, LodDiagnostics, LodSettings,
-        OcclusionDiagnostics, OcclusionSettings, VisibilityDiagnosticsMut, VisibilityGpu,
-        VisibilityPrepareInput, VisibilityPrepared,
+        OcclusionDiagnostics, OcclusionSettings, VisibilityGpu,
     },
 };
 

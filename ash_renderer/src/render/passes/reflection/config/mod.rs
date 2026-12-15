@@ -2,4 +2,4 @@
 
 pub(crate) mod settings;
 
-pub use settings::{ReflectionSettings, SsrParamRanges, SSR_PARAM_RANGES};
+pub use settings::{ReflectionSettings, SSR_PARAM_RANGES};

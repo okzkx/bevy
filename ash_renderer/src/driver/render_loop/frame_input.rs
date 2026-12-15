@@ -85,6 +85,8 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) reflection: ReflectionInput<'w>,
     /// 在场环写入复用的字节 scratch 缓冲（稳态每帧零堆分配）。
     pub(in crate::driver::render_loop) presence_scratch: Local<'s, Vec<u8>>,
+    /// 缺口标记环读回与零填充复用的字节 scratch 缓冲（稳态每帧零堆分配）。
+    pub(in crate::driver::render_loop) gap_scratch: Local<'s, Vec<u8>>,
 }
 
 /// 本帧 compute 段的共享输入（备料单元的统一入参：槽位/上界/矩阵/在场行）。

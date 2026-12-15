@@ -9,8 +9,10 @@
 
 use bevy::prelude::*;
 
+use crate::common::error_syntax::OnceLog;
 use crate::render::{
-    AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, TodGradeState,
+    AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context, PostGpu,
+    TodGradeState,
 };
 use crate::scene::SunOrbit;
 use ash_macros::system;
@@ -47,4 +49,24 @@ pub(in crate::driver) fn update_auto_wb(
         tod.elevation_deg,
         time.delta_secs(),
     );
+}
+
+/// 颜色校验测光回读：`ColorScopeSettings.enabled` 为真时（含自动白平衡自动拉起测光），
+/// 按 [`ColorScopeReader`] 节流间隔在 `Last` 帧循环之后把最近一帧 bins 拷回 CPU，
+/// 供下一帧 [`update_auto_wb`] 与颜色面板只读消费。
+#[system]
+pub(in crate::driver) fn refresh_color_scope_snapshot(
+    mut reader: ResMut<ColorScopeReader>,
+    scope: Res<ColorScopeSettings>,
+    post_gpu: Res<PostGpu>,
+    ctx: Res<Context>,
+    mut warned_readback: Local<OnceLog>,
+) {
+    if !scope.enabled {
+        return;
+    }
+    match post_gpu.refresh_color_scope(&ctx, &mut reader, false) {
+        Ok(_) => {}
+        Err(err) => warned_readback.log(|| warn!("颜色校验测光回读失败：{err}")),
+    }
 }
