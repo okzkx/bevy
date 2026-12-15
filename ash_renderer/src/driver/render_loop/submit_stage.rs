@@ -6,9 +6,11 @@ use bevy::prelude::*;
 
 use crate::{
     common::error::VulkanError,
+    common::error_syntax::ResultTierExt,
     driver::{diagnostics::FrameStopwatch, view::SceneInput},
     render::{
-        ClusterFrameDraw, HizFrameDraw, RenderFeatures, SceneResources, UiDraw, UploadWait,
+        ClusterFrameDraw, GiFeatureDraw, HizFrameDraw, RenderFeatures, SceneResources,
+        SsaoFeatureDraw, UiDraw, UploadWait,
     },
 };
 
@@ -85,12 +87,16 @@ pub(super) fn run_submit_stage(
             set: c.cluster.gpu.clusters().frame_set(slot),
         },
         transparent: pf.transparent,
-        scgi_set: pf.scgi_set,
         ibl: c.ibl.gpu.frame_draw(sc.ibl_plan),
         ray_tracing: pf.ray_tracing,
-        gi: pf.gi,
-        ssao: pf.ssao,
-        ssao_set: pf.ssao_set,
+        gi: GiFeatureDraw {
+            draw: pf.gi,
+            scgi_set: pf.scgi_set,
+        },
+        ssao: SsaoFeatureDraw {
+            draw: pf.ssao,
+            set: pf.ssao_set,
+        },
         reflection: pf.reflection,
         post: pf.post.draw,
         ui: pf.ui.as_ref().map(|(paint, buffers)| UiDraw {
@@ -100,8 +106,11 @@ pub(super) fn run_submit_stage(
         }),
         upload_wait: UploadWait::snapshot(&c.gpu.uploader),
     };
-    c.gpu.frames.record_frame(&target, &mut feature, &res)?;
-    let has_ssao = feature.ssao.is_some();
+    c.gpu
+        .frames
+        .record_frame(&target, &mut feature, &res)
+        .or_fatal("录制/提交失败，渲染链无法继续")?;
+    let has_ssao = feature.ssao.draw.is_some();
     let has_exposure = feature.post.has_exposure();
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();

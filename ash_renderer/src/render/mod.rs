@@ -78,7 +78,7 @@ pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
-pub use frame::render_features::RenderFeatures;
+pub use frame::render_features::{GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
 pub use frame::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub use stats::egui_pass_timing::EguiPassTiming;

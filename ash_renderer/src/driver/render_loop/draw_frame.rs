@@ -51,7 +51,11 @@ pub(crate) fn draw_frame(
         })?;
 
     let mut watch = FrameStopwatch::start(&mut input.timing.perf);
-    input.gpu.frames.wait_for_slot()?;
+    input
+        .gpu
+        .frames
+        .wait_for_slot()
+        .or_fatal("帧槽等待/重置失败，渲染链无法继续")?;
     let slot = input.gpu.frames.current_index();
     watch.wait_slot_done(&mut input.timing.timer, slot)?;
     input

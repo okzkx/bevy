@@ -45,22 +45,17 @@ pub struct GBufferFrameDraw<'a> {
 }
 
 impl GBufferFrameDraw<'_> {
-    /// ① 进场屏障：将本槽 4 张 G-buffer 附件与 HDR 目标从 `UNDEFINED` 转入 `COLOR_ATTACHMENT_OPTIMAL`。
-    ///
-    /// # Safety
-    /// `cb` 须处于录制态，且本槽上一轮 GPU 使用已被 fence 等完。
-    pub(crate) unsafe fn record_entry_barriers(
-        device: &Device,
-        cb: vk::CommandBuffer,
-        targets: &GBufferTargets,
-        slot: usize,
-    ) {
-        for image in targets.entry_images(slot) {
-            unsafe {
-                ImageBarrier::discard_to_color(image, vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-                    .record(device, cb);
-            }
-        }
+    /// ① 进场屏障描述：将本槽 4 张 G-buffer 附件与 HDR 目标从 `UNDEFINED` 转入
+    /// `COLOR_ATTACHMENT_OPTIMAL`，供 `record_frame` 与 swapchain/深度合批为单次屏障。
+    pub(crate) fn entry_barriers(targets: &GBufferTargets, slot: usize) -> [ImageBarrier; 5] {
+        targets
+            .entry_images(slot)
+            .map(|image| {
+                ImageBarrier::discard_to_color(
+                    image,
+                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                )
+            })
     }
 
     /// 录制 ④ G-buffer 动态渲染 + indirect draw → `TimestampPoint::GBuffer` → 出场转只读屏障
@@ -117,16 +112,16 @@ impl GBufferFrameDraw<'_> {
             device.cmd_end_rendering(cb);
             mark.mark(TimestampPoint::GBuffer);
 
-            // G-buffer 四色附件 → SHADER_READ_ONLY，深度 → DEPTH_READ_ONLY，供 GI/SSAO/合成/Hi-Z 采样。
-            for image in self.targets.gbuffer_images(self.slot) {
-                ImageBarrier {
-                    dst_stage: vk::PipelineStageFlags::FRAGMENT_SHADER
-                        | vk::PipelineStageFlags::COMPUTE_SHADER,
-                    ..ImageBarrier::color_to_sampled(image)
-                }
-                .record(device, cb);
-            }
-            ImageBarrier::depth_attachment_to_read_only(self.depth_image).record(device, cb);
+            // G-buffer 四色附件 → SHADER_READ_ONLY，深度 → DEPTH_READ_ONLY（5 张独立图像合批为单次屏障）。
+            let gbuffer_imgs = self.targets.gbuffer_images(self.slot);
+            let exit_barriers = [
+                ImageBarrier::color_to_sampled(gbuffer_imgs[0]),
+                ImageBarrier::color_to_sampled(gbuffer_imgs[1]),
+                ImageBarrier::color_to_sampled(gbuffer_imgs[2]),
+                ImageBarrier::color_to_sampled(gbuffer_imgs[3]),
+                ImageBarrier::depth_attachment_to_read_only(self.depth_image),
+            ];
+            ImageBarrier::record_batch(device, cb, &exit_barriers);
         }
         Ok(())
     }

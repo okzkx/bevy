@@ -82,17 +82,6 @@ impl PostChainDraw {
         }
     }
 
-    /// 录制后半：neighborhood 混合写 swapchain（开渲染不关，由调用方在 UI 后关闭）。
-    pub fn record_neighborhood(
-        &self,
-        device: &Device,
-        cb: vk::CommandBuffer,
-        swapchain_view: vk::ImageView,
-        extent: vk::Extent2D,
-    ) {
-        self.smaa_nb.record(device, cb, swapchain_view, extent);
-    }
-
     /// 闭环录制 neighborhood + 叠画闭包（自动配对 `cmd_begin_rendering` / `cmd_end_rendering`）。
     pub fn record_neighborhood_with(
         &self,
