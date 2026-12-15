@@ -75,6 +75,8 @@ pub struct ShadowWriteDraw {
     pub compact: bool,
     /// 本帧实际要光栅化的级联掩码（bit c = 1 才录制级联 c）。
     pub dirty_mask: u8,
+    /// 本帧启用 MASK 镂空裁切的级联数（1..=3）。
+    pub mask_cascades: u32,
 }
 
 /// shadow 深度绘制管线对（不透明 + MASK 裁切）。
@@ -86,6 +88,7 @@ pub struct ShadowPipeline {
 
 impl ShadowPipeline {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+        let depth_clamp = ctx.depth_clamp_supported();
         let depth = SHADOW_WRITE_PIPELINE.build(ctx, layouts, |layout, stages| {
             Self::create_pipeline(
                 &ctx.device,
@@ -93,6 +96,7 @@ impl ShadowPipeline {
                 stages,
                 SHADOW_WRITE_PIPELINE.sets,
                 false,
+                depth_clamp,
             )
         })?;
         let mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, |layout, stages| {
@@ -102,10 +106,11 @@ impl ShadowPipeline {
                 stages,
                 SHADOW_WRITE_MASK_PIPELINE.sets,
                 true,
+                depth_clamp,
             )
         })?;
         info!(
-            "shadow 管线就绪: depth-only dynamic rendering（D32 reverse-Z GREATER）两条——\
+            "shadow 管线就绪: depth-only dynamic rendering（D32 reverse-Z GREATER, depthClamp={depth_clamp}）两条——\
              不透明 + MASK 片元裁切（pos+uv，bindless），4B push cascade 索引"
         );
         Ok(Self { depth, mask })
@@ -117,6 +122,7 @@ impl ShadowPipeline {
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
         sets: &'static [&'static SetLayoutDesc],
         with_uv: bool,
+        depth_clamp: bool,
     ) -> Result<PipelineHandle> {
         let vertex_binding = [vk::VertexInputBindingDescription::default()
             .binding(0)
@@ -146,6 +152,7 @@ impl ShadowPipeline {
             .viewport_count(1)
             .scissor_count(1);
         let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
+            .depth_clamp_enable(depth_clamp)
             .polygon_mode(vk::PolygonMode::FILL)
             .cull_mode(vk::CullModeFlags::NONE)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
@@ -279,7 +286,7 @@ impl ShadowWriteDraw {
                 INDIRECT_COMMAND_SIZE as u32,
             );
         }
-        if c < MAX_MASK_CASCADES && (!self.compact || c == 0) {
+        if c < MAX_MASK_CASCADES && (!self.compact || (c as u32) < self.mask_cascades) {
             bind_graphics(
                 device,
                 cb,

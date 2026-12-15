@@ -13,6 +13,7 @@ use crate::render::resident::tables::instance_table::InstanceTable;
 use crate::render::stats::perf_ledger::{PerfLedger, ShadowGpuTimings};
 
 use super::super::config::{ShadowSettings, SHADOW_CASCADES};
+use super::super::passes::ShadowCacheStats;
 use super::super::resources::{decode_shadow_ubo, SHADOW_COUNTS_SIZE, SHADOW_UBO_SIZE};
 use super::super::shadow_gpu::ShadowGpu;
 
@@ -58,6 +59,7 @@ pub struct ShadowStatsSnapshot {
     pub force_update: bool,
     pub bound: u32,
     pub timings_ms: ShadowGpuTimings,
+    pub cache: ShadowCacheStats,
     pub slots: Vec<ShadowSlotStats>,
 }
 
@@ -66,10 +68,11 @@ pub fn read_shadow_stats(
     world: &mut World,
     boxes: &[(u32, WorldAabb)],
 ) -> Result<ShadowStatsSnapshot, PortError> {
-    let (enabled, force_update) = {
+    let (enabled, force_update, min_caster_texels) = {
         let s = res::<ShadowSettings>(world)?;
-        (s.enabled, s.force_update)
+        (s.enabled, s.force_update, s.min_caster_texels)
     };
+    let cache = res::<ShadowGpu>(world)?.cache_stats();
     let timings_ms = world
         .get_resource::<PerfLedger>()
         .and_then(|p| p.latest())
@@ -127,10 +130,15 @@ pub fn read_shadow_stats(
         let mut gpu_visible = [0u32; SHADOW_CASCADES];
         let mut cpu_visible = [0u32; SHADOW_CASCADES];
         for (slot, (wmin, wmax)) in boxes {
+            let mn: Vec3 = (*wmin).into();
+            let mx: Vec3 = (*wmax).into();
+            let diag = (mx - mn).length();
             for c in 0..SHADOW_CASCADES {
                 let gpu_vis = u32_at(&gpu_marks, *slot as usize * 16 + c * 4)? == 1;
-                let cpu_vis =
-                    aabb_in_frustum(&decoded.planes[c], (*wmin).into(), (*wmax).into());
+                let size_ok = c == 0
+                    || min_caster_texels <= 0.0
+                    || diag >= min_caster_texels * decoded.texel_world[c];
+                let cpu_vis = size_ok && aabb_in_frustum(&decoded.planes[c], mn, mx);
                 gpu_visible[c] += u32::from(gpu_vis);
                 cpu_visible[c] += u32::from(cpu_vis);
                 mismatches[c] += u32::from(gpu_vis != cpu_vis);
@@ -164,6 +172,7 @@ pub fn read_shadow_stats(
         force_update,
         bound,
         timings_ms,
+        cache,
         slots,
     })
 }

@@ -225,4 +225,17 @@ impl ShadowSettings {
     pub fn preset(&self) -> ShadowQualityPreset {
         ShadowQualityPreset::for_tier(self.quality)
     }
+
+    /// 计算影响深度图内容的配置指纹（变化时触发全级联缓存失效；不含调试模式）。
+    #[must_use]
+    pub fn depth_settings_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.quality as u8).hash(&mut h);
+        self.shadow_distance.to_bits().hash(&mut h);
+        self.mask_cascades.hash(&mut h);
+        self.min_caster_texels.to_bits().hash(&mut h);
+        self.backface_culling.hash(&mut h);
+        h.finish()
+    }
 }

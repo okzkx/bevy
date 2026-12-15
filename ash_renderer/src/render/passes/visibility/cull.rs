@@ -27,7 +27,6 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
-use crate::render::passes::shadow::resources::SHADOW_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 use crate::render::Context;
 
@@ -35,7 +34,7 @@ pub(crate) static CULL_PIPELINE: PipelineDesc = PipelineDesc {
     label: "cull",
     shader: &shader_abi::CULL,
     entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC, &SHADOW_SET_DESC],
+    sets: &[&INSTANCE_SET_DESC],
     push: Some(PushRange {
         stages: vk::ShaderStageFlags::COMPUTE,
         size: CULL_PUSH_SIZE,
@@ -197,12 +196,11 @@ impl CullDraw {
         device: &ash::Device,
         command_buffer: vk::CommandBuffer,
         instance_set: DescSet,
-        shadow_set: DescSet,
     ) {
         self.pass.record(
             device,
             command_buffer,
-            &[instance_set, shadow_set],
+            &[instance_set],
             &self.push,
             self.groups,
             Handoff::VertexComputeReadWrite,

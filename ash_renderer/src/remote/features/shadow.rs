@@ -103,6 +103,12 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
         })
         .collect();
     let t = snapshot.timings_ms;
+    let c = snapshot.cache;
+    let skip_rate = if c.total_frames > 0 {
+        c.static_skipped_frames as f64 / c.total_frames as f64
+    } else {
+        0.0
+    };
     Ok(json!({
         "enabled": snapshot.enabled,
         "force_update": snapshot.force_update,
@@ -116,6 +122,14 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
             "depth_total": t.depth_total_ms,
             "eval": t.eval_ms,
             "total": t.build_ms + t.depth_total_ms + t.eval_ms,
+        },
+        "cache": {
+            "total_frames": c.total_frames,
+            "static_skipped_frames": c.static_skipped_frames,
+            "static_skip_rate": skip_rate,
+            "cascade_updates": c.cascade_updates,
+            "cascade_skips": c.cascade_skips,
+            "last_dirty_mask": c.last_dirty_mask,
         },
         "slots": slot_reports,
         "note": "读数 = 各帧槽最近一次 compute 输出（陈旧 ≤2 帧）；槽 s 的标记与槽 s 的 UBO 同帧同源",

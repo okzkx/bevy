@@ -17,13 +17,12 @@ pub(crate) struct FrustumCullInput<'w> {
     pub(crate) diag: ResMut<'w, CullDiagnostics>,
 }
 
-/// 准备本帧视锥剔除录制输入与自报追踪：主视图或阴影开启时生成 dispatch，否则 host 填全可见。
+/// 准备本帧视锥剔除录制输入与自报追踪：主视图开启时生成 dispatch，否则 host 填全可见。
 /// 诊断读数只进计量；返回 `(Prepared<CullDraw>, 在场行可见数)`。
 pub(crate) fn create_frustum_cull_draw(
     pf: &PassFrame,
     visibility: &VisibilityGpu,
     frustum_cull: &mut FrustumCullInput,
-    shadow_enabled: bool,
     instances: &mut InstanceTable,
     first: &mut OnceLog,
 ) -> Result<(Prepared<CullDraw>, u32), BevyError> {
@@ -36,9 +35,7 @@ pub(crate) fn create_frustum_cull_draw(
         };
         return Ok((Prepared { draw: None, outcome }, 0));
     }
-    // shadow 开启时剔除 dispatch 也要产出 shadow 标记，两侧全关才可跳过。主视图开关随
-    // push 进 shader：关 = marks 恒写 1，不覆盖下方 host 全可见填充的语义
-    let draw = (frustum_cull.settings.enabled || shadow_enabled).then(|| {
+    let draw = frustum_cull.settings.enabled.then(|| {
         first.log(|| {
             info!(
                 "视锥剔除 dispatch 首跑：bound {bound}，组 {}，平面随 112B push 进 compute",

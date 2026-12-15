@@ -21,8 +21,8 @@ const SHADOW_GOLDEN_ANGLE: f32 = 2.3999632;
 const SHADOW_BLOCKER_RADIUS: f32 = 2.0;
 // 级联淡出带宽占本级覆盖范围的比例：末段与下一级线性混合，消除分割带硬切
 const SHADOW_FADE_FRACTION: f32 = 0.10;
-// 级联覆盖近端（米），镜像 cascades.rs 的 SHADOW_NEAR_DISTANCE
-const SHADOW_NEAR_DISTANCE: f32 = 0.5;
+// 级联覆盖近端（米），对齐主相机近裁
+const SHADOW_NEAR_DISTANCE: f32 = 0.1;
 
 // 级联 3 深度图边长是近三级联的一半（cascades.rs 的 SHADOW_FAR_MAP_SIZE）。
 fn shadow_cascade_map_size(ci: u32) -> f32 {

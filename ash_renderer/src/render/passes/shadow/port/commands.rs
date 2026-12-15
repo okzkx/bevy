@@ -54,8 +54,8 @@ pub fn apply_shadow_settings(
 /// 切换阴影命令环压缩路径，返回修改前的值。
 pub fn apply_shadow_compact(world: &mut World, enabled: bool) -> Result<bool, PortError> {
     let mut gpu = res_mut::<ShadowGpu>(world)?;
-    let targets = gpu.targets_mut();
-    let previous = targets.compact();
-    targets.set_compact(enabled);
+    let previous = gpu.targets().compact();
+    gpu.targets_mut().set_compact(enabled);
+    gpu.invalidate_cache();
     Ok(previous)
 }

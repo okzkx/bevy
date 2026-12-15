@@ -7,7 +7,10 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
-use super::passes::{ShadowBuildPass, ShadowPipeline};
+use super::passes::{
+    ShadowBuildPass, ShadowCacheState, ShadowCacheStats, ShadowPipeline, ShadowScheduleDecision,
+    ShadowScheduleInput,
+};
 use super::resources::ShadowTargets;
 
 /// 阴影初始化阶段 A 产物：建四级联深度图/UBO/命令环并交出 set 布局。
@@ -34,6 +37,7 @@ impl ShadowStage {
             pipeline,
             build_pass,
             targets: self.targets,
+            cache: ShadowCacheState::default(),
         })
     }
 }
@@ -46,6 +50,7 @@ pub struct ShadowGpu {
     pipeline: ShadowPipeline,
     build_pass: ShadowBuildPass,
     targets: ShadowTargets,
+    cache: ShadowCacheState,
 }
 
 impl ShadowGpu {
@@ -53,6 +58,22 @@ impl ShadowGpu {
     #[must_use]
     pub fn frame_set(&self, slot: usize) -> DescSet {
         self.targets.frame_set(slot)
+    }
+
+    /// 推进阴影缓存调度状态机，返回本帧脏级联掩码与有效级联拟合。
+    pub fn schedule(&mut self, input: &ShadowScheduleInput<'_>) -> ShadowScheduleDecision {
+        self.cache.schedule(input)
+    }
+
+    /// 主动清空级联缓存。
+    pub fn invalidate_cache(&mut self) {
+        self.cache.invalidate();
+    }
+
+    /// 缓存命中与跳过统计快照。
+    #[must_use]
+    pub fn cache_stats(&self) -> ShadowCacheStats {
+        self.cache.stats()
     }
 
     /// 帧备料期内部拆字段可变借用。

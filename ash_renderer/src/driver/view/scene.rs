@@ -74,6 +74,10 @@ pub(in crate::driver) struct CameraPose {
     pub(in crate::driver) rot: Quat,
     /// 投影 near（级联 z_ndc↔视深换算）。
     pub(in crate::driver) near: f32,
+    /// 垂直视场角（弧度），用于解析计算零旋转抖动级联包围球。
+    pub(in crate::driver) fov: f32,
+    /// 视口宽高比。
+    pub(in crate::driver) aspect_ratio: f32,
 }
 
 impl CameraPose {
@@ -99,9 +103,9 @@ impl<'a> FrameView<'a> {
         match cameras.single() {
             Ok((projection, global, ambient_override)) => {
                 let view_proj = projection.get_clip_from_view() * global.affine().inverse();
-                let near = match projection {
-                    Projection::Perspective(p) => p.near,
-                    _ => NON_PERSPECTIVE_NEAR,
+                let (near, fov, aspect_ratio) = match projection {
+                    Projection::Perspective(p) => (p.near, p.fov, p.aspect_ratio),
+                    _ => (NON_PERSPECTIVE_NEAR, std::f32::consts::FRAC_PI_4, 16.0 / 9.0),
                 };
                 Self {
                     view_proj,
@@ -111,6 +115,8 @@ impl<'a> FrameView<'a> {
                         pos: global.translation(),
                         rot: global.rotation(),
                         near,
+                        fov,
+                        aspect_ratio,
                     }),
                     ambient_override,
                 }

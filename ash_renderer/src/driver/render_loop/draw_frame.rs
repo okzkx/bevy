@@ -188,7 +188,15 @@ pub(crate) fn draw_frame(
         assembly.slots.len(),
         scene_clean,
     );
-    shadow.write_ubo(slot, &view, &light, scene_aabb)?;
+    let shadow_plan = shadow.prepare_ubo(
+        slot,
+        &view,
+        &light,
+        scene_aabb,
+        scene_clean,
+        assembly.slots.len() as u32,
+        gpu.ctx.depth_clamp_supported(),
+    )?;
     watch.rings_shadow_done();
     post.write_slot_ubos(slot)?;
     cluster.write_slot(slot, &view, extent)?;
@@ -351,13 +359,11 @@ pub(crate) fn draw_frame(
     };
     let instances = &mut scene.instance_table;
 
-    // 视锥剔除：GPU 一个 dispatch 兼产两份标记——主视图 marks + 四级阴影视锥
-    // shadow_marks；主视图标记受主开关控制（关 = 恒写全可见），阴影标记不受影响。
+    // 视锥剔除：仅负责主视图 marks 与清零 gap_marks（阴影剔除已独立至 shadow_build）。
     let (frustum_cull_prepared, visible_among_live) = create_frustum_cull_draw(
         &pass_frame,
         visibility,
         frustum_cull,
-        shadow.settings.enabled,
         instances,
         &mut logs.cull_first_dispatch,
     )?;
@@ -459,6 +465,7 @@ pub(crate) fn draw_frame(
     // LOD 再粗一档）与 depth pass 同门；空场/关闭整段跳过，set 与深度图屏障恒录。
     let (shadow_frame, shadow_outcome) = shadow_frame_draw(
         shadow,
+        shadow_plan,
         instances,
         &scene.pool,
         gpu.tables.descriptor_set(),

@@ -176,7 +176,7 @@ impl FramePool {
         mark.mark(TimestampPoint::RayTracingRays);
 
         if let Some(frustum_cull) = &feature.frustum_cull {
-            frustum_cull.record(device, cb, res.instance_set, feature.shadow.set);
+            frustum_cull.record(device, cb, res.instance_set);
         }
 
         // 读视锥标记与两帧前的 Hi-Z 金字塔

@@ -4,8 +4,11 @@ pub mod cull_build;
 pub mod depth_pass;
 pub mod scheduler;
 
-pub use self::cull_build::ShadowBuildPass;
+pub use self::cull_build::{ShadowBuildParams, ShadowBuildPass};
 pub(crate) use self::cull_build::SHADOW_BUILD_PIPELINE;
 pub use self::depth_pass::{ShadowPipeline, ShadowWriteDraw};
 pub(crate) use self::depth_pass::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
-pub use self::scheduler::{ShadowFrameDraw, ShadowPasses};
+pub use self::scheduler::{
+    ShadowCacheState, ShadowCacheStats, ShadowFrameDraw, ShadowPasses, ShadowScheduleDecision,
+    ShadowScheduleInput,
+};
