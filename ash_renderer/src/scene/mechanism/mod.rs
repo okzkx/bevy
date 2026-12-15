@@ -18,12 +18,12 @@ mod host;
 mod interaction;
 
 pub use assets::{
-    anchor_level, spawn_lod_ladder, AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin,
-    AshResidencyPlugin, AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify,
-    GapMode, GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet,
-    ResidencySettings, ResidencyStats,
+    AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin, AshResidencyPlugin,
+    AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify, GapMode, GapSnapshot,
+    InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet, ResidencySettings,
+    ResidencyStats,
 };
-pub(crate) use assets::{material_texture_slots, update_ledger};
+pub(crate) use assets::{material_texture_handles, material_texture_slots, update_ledger};
 pub use editing::{
     apply_transform_edit, load_image_slot, load_mesh_rebind, mutate_asset, replace_handles,
     spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, MutateAsset, TransformEdit,
@@ -34,8 +34,9 @@ pub(crate) use editing::{
     ObjectOpError, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH,
 };
 pub use generation::{
-    chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_test_shape,
-    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, WorkloadSettings,
+    chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_lod_ladder,
+    spawn_test_shape, AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape,
+    TestShapeParams, WorkloadSettings,
 };
 pub use host::{
     AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin, AshVisibilityExemptPlugin,
@@ -46,9 +47,9 @@ pub(crate) use interaction::{
 };
 pub use interaction::{
     apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
-    AshLightControlPlugin, CameraControlMode, CameraDragKind, CameraInputArbiter,
-    CameraInputSource, CameraMotionSettings, CameraOrbit, PointerCapture, PointerCaptureSet,
-    RemoteMouseFeed, SunOrbit, BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE,
-    LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE,
-    ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
+    AshLightControlPlugin, CameraControlMode, CameraInputArbiter, CameraMotionSettings,
+    CameraOrbit, PointerCapture, PointerCaptureSet, RemoteMouseFeed, SunOrbit,
+    BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE,
+    LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE,
+    SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
 };

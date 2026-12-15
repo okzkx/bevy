@@ -1,14 +1,10 @@
-//! 自由观察相机运动参数、双模式纯算法与双源输入仲裁（本地键鼠优先于 Remote）。
-//!
-//! 本模块收拢相机交互的参数真源（`overlay` 设置页与 `remote` 校验共用同一范围常量）、
-//! 查看/漫游双模式的速度与平移换算，以及本地键鼠与 BRP 虚拟鼠标之间的优先级仲裁，
-//! 避免控制逻辑与参数校验分散在协议层与界面层。
+//! 自由观察相机运动参数真源（范围常量 + [`CameraMotionSettings`]）与查看/漫游双模式纯算法。
 
 use std::ops::RangeInclusive;
 
 use bevy::{
-    input::{keyboard::KeyCode, mouse::MouseButton, ButtonInput},
-    math::{ops, DVec2},
+    input::{keyboard::KeyCode, ButtonInput},
+    math::ops,
     prelude::*,
 };
 
@@ -221,203 +217,6 @@ impl CameraMotionSettings {
     }
 }
 
-/// BRP 虚拟鼠标向交互层提交的独立输入通道。
-///
-/// `remote/edit/mouse.rs` 在向 `Messages<WindowEvent>` 注入的同时同步写入本资源：
-/// 一方面为原始增量拖拽补齐物理像素差值，另一方面让仲裁器无需猜测即可把虚拟鼠标
-/// 与本地物理键鼠精确分开。
-#[derive(Resource, Default, Debug, Clone)]
-pub struct RemoteMouseFeed {
-    /// 上一次虚拟 `mouse_move` 对应的物理像素坐标；首次移动不产生跳变增量。
-    last_physical_pos: Option<DVec2>,
-    /// 本帧累积的虚拟物理像素增量（在 `Update` 消费后清零）。
-    pending_motion: Vec2,
-    /// 本帧累积的虚拟滚轮行数（在 `Update` 消费后清零）。
-    pending_scroll_lines: f32,
-    /// 虚拟按键当前按住状态（左/右/中）。
-    held: [bool; 3],
-    /// 本帧虚拟按下边沿（左/右/中）。
-    just_pressed: [bool; 3],
-    /// 本帧虚拟抬起边沿（左/右/中）。
-    just_released: [bool; 3],
-}
-
-impl RemoteMouseFeed {
-    fn button_slot(button: MouseButton) -> Option<usize> {
-        match button {
-            MouseButton::Left => Some(0),
-            MouseButton::Right => Some(1),
-            MouseButton::Middle => Some(2),
-            _ => None,
-        }
-    }
-
-    /// 记录一次虚拟光标移动（物理像素坐标），已有前值时累积差值增量。
-    pub fn record_move(&mut self, physical_pos: DVec2) {
-        if let Some(prev) = self.last_physical_pos {
-            let d = physical_pos - prev;
-            self.pending_motion += Vec2::new(d.x as f32, d.y as f32);
-        }
-        self.last_physical_pos = Some(physical_pos);
-    }
-
-    /// 记录一次虚拟按键按下或抬起。
-    pub fn record_button(&mut self, button: MouseButton, pressed: bool) {
-        let Some(slot) = Self::button_slot(button) else {
-            return;
-        };
-        if pressed {
-            if !self.held[slot] {
-                self.just_pressed[slot] = true;
-            }
-            self.held[slot] = true;
-        } else {
-            if self.held[slot] {
-                self.just_released[slot] = true;
-            }
-            self.held[slot] = false;
-        }
-    }
-
-    /// 释放全部虚拟按住键（对应 `mouse_button(all=true)` 或失焦保险）。
-    pub fn release_all(&mut self) {
-        for slot in 0..3 {
-            if self.held[slot] {
-                self.just_released[slot] = true;
-                self.held[slot] = false;
-            }
-        }
-    }
-
-    /// 记录一次虚拟滚轮（已换算为行数）。
-    pub fn record_scroll_lines(&mut self, lines: f32) {
-        self.pending_scroll_lines += lines;
-    }
-
-    /// 取出本帧单帧快照并排空边沿与脉冲计数（保持 `held` 与 `last_physical_pos`）。
-    pub(super) fn take_frame(&mut self) -> RemoteFrameInput {
-        RemoteFrameInput {
-            motion: std::mem::take(&mut self.pending_motion),
-            scroll_lines: std::mem::take(&mut self.pending_scroll_lines),
-            held: self.held,
-            just_pressed: std::mem::take(&mut self.just_pressed),
-            just_released: std::mem::take(&mut self.just_released),
-        }
-    }
-
-    /// 失焦/最小化时清理按住与瞬态脉冲，保留位置基准免于回窗误判。
-    pub(super) fn clear_transient(&mut self) {
-        self.pending_motion = Vec2::ZERO;
-        self.pending_scroll_lines = 0.0;
-        self.held = [false; 3];
-        self.just_pressed = [false; 3];
-        self.just_released = [false; 3];
-    }
-}
-
-/// 单个 `Update` 帧内消费到的 Remote 虚拟鼠标输入快照。
-#[derive(Debug, Default, Clone, Copy)]
-pub(super) struct RemoteFrameInput {
-    pub motion: Vec2,
-    pub scroll_lines: f32,
-    pub held: [bool; 3],
-    pub just_pressed: [bool; 3],
-    pub just_released: [bool; 3],
-}
-
-impl RemoteFrameInput {
-    pub fn pressed(&self, button: MouseButton) -> bool {
-        RemoteMouseFeed::button_slot(button).is_some_and(|i| self.held[i])
-    }
-
-    pub fn just_pressed(&self, button: MouseButton) -> bool {
-        RemoteMouseFeed::button_slot(button).is_some_and(|i| self.just_pressed[i])
-    }
-
-    pub fn just_released(&self, button: MouseButton) -> bool {
-        RemoteMouseFeed::button_slot(button).is_some_and(|i| self.just_released[i])
-    }
-
-    pub fn has_activity(&self) -> bool {
-        self.motion != Vec2::ZERO
-            || self.scroll_lines.abs() > 1e-6
-            || self.held.iter().any(|&v| v)
-            || self.just_pressed.iter().any(|&v| v)
-            || self.just_released.iter().any(|&v| v)
-    }
-}
-
-/// 输入接收端优先级仲裁器：维护“本地键鼠 > Remote”仲裁状态、冷却计时与中键归属。
-#[derive(Resource, Default, Debug, Clone)]
-pub struct CameraInputArbiter {
-    /// 当前生效的输入来源（供 UI 与 BRP `camera_get` 观测）。
-    pub active_source: CameraInputSource,
-    /// 本地活跃优先权的剩余冷却秒数（> 0 时压制 Remote）。
-    pub local_hold_remaining: f32,
-    /// 当前是否正处于本地相机拖拽中。
-    pub local_dragging: bool,
-    /// 当前正在进行的拖拽种类（`None` = 未拖拽）。
-    pub dragging_kind: Option<CameraDragKind>,
-    /// 最近一帧仲裁后的 Remote 虚拟输入快照（供同帧运行的日光控制读取）。
-    pub(super) frame_remote: RemoteFrameInput,
-    /// 本帧仲裁结果是否允许 Remote 驱动输入控制（`!is_local_active()`）。
-    pub(super) allow_remote_this_frame: bool,
-    /// 中键按下瞬间锁定的归属方（在 `camera_control` 与 `light_control` 之间共享）。
-    pub(super) middle_owner: Option<MiddleButtonOwner>,
-}
-
-impl CameraInputArbiter {
-    /// 本地键鼠当前是否持有优先权（正在本地拖拽或冷却窗尚未过期）。
-    pub fn is_local_active(&self) -> bool {
-        self.local_dragging || self.local_hold_remaining > 0.0
-    }
-
-    /// 推进一帧仲裁状态：检测到任何本地键鼠活动即刷新持有计时，压制 Remote。
-    pub fn advance(
-        &mut self,
-        dt: f32,
-        local_activity: bool,
-        local_dragging: bool,
-        remote_activity: bool,
-        hold_secs: f32,
-    ) -> CameraInputSource {
-        self.local_dragging = local_dragging;
-        if local_activity || local_dragging {
-            self.local_hold_remaining = hold_secs.max(0.0);
-        } else {
-            self.local_hold_remaining = (self.local_hold_remaining - dt.max(0.0)).max(0.0);
-        }
-
-        if self.is_local_active() {
-            self.allow_remote_this_frame = false;
-            self.active_source = CameraInputSource::Local;
-        } else {
-            self.allow_remote_this_frame = true;
-            self.active_source = if remote_activity {
-                CameraInputSource::Remote
-            } else {
-                CameraInputSource::Idle
-            };
-        }
-        self.active_source
-    }
-
-    /// 记录一次未被压制的 Remote 直接命令（如 `set_camera`），仅用于状态展示。
-    pub fn note_remote_command(&mut self) {
-        if !self.is_local_active() {
-            self.active_source = CameraInputSource::Remote;
-        }
-    }
-
-    /// 失焦或窗口不可交互时清空拖拽态与中键归属。
-    pub fn reset_sessions(&mut self) {
-        self.local_dragging = false;
-        self.dragging_kind = None;
-        self.middle_owner = None;
-        self.frame_remote = RemoteFrameInput::default();
-    }
-}
-
 /// 夹紧单帧时间步长，防止窗口拖动或偶发卡顿造成大步瞬移。
 pub fn clamp_dt(delta_secs: f32, max_dt: f32) -> f32 {
     if !delta_secs.is_finite() || delta_secs <= 0.0 {
@@ -446,9 +245,6 @@ pub fn speed_multiplier(keys: &ButtonInput<KeyCode>, settings: &CameraMotionSett
 }
 
 /// 按当前消费端模式计算实际 WASDQE 移动速度（m/s）。
-///
-/// - 查看模式（`Inspect`）：随观察距离 `radius` 自适应缩放并夹紧在 `[min, max]` 内。
-/// - 漫游模式（`Roam`）：使用恒定 `roam_speed`，完全与 `radius` 解耦。
 pub fn effective_move_speed(
     mode: CameraControlMode,
     radius: f32,
@@ -469,9 +265,6 @@ pub fn turn_radians(delta_px: Vec2, look_sensitivity: f32) -> Vec2 {
 }
 
 /// 把鼠标屏幕位移换算为 1:1 屏幕抓取的世界平移向量（只改 `target`）。
-///
-/// 采用主流 3D 视口“抓场景”符号：鼠标向右拖（`delta_px.x > 0`）场景向右移，
-/// 即相机与 `target` 沿 `-cam_right` 移动；向下拖（`delta_px.y > 0`）沿 `+cam_up` 移动。
 pub fn pan_world_offset(
     delta_px: Vec2,
     radius: f32,
@@ -501,9 +294,7 @@ pub fn apply_roam_wheel_speed(
         .clamp(*ROAM_SPEED_RANGE.start(), *ROAM_SPEED_RANGE.end())
 }
 
-/// 目标点可选指数平滑步进：
-/// - `smoothing <= 0` 时直接返回 `desired`；
-/// - 残余距离 `< SMOOTH_SNAP_EPSILON` 时立即贴合目标，避免持续写脏 Transform。
+/// 目标点可选指数平滑步进：残余距离 `< SMOOTH_SNAP_EPSILON` 时立即贴合目标。
 pub fn step_smoothed_target(current: Vec3, desired: Vec3, smoothing: f32, dt: f32) -> Vec3 {
     if smoothing <= 0.0 {
         return desired;
@@ -568,8 +359,6 @@ mod tests {
 
     #[test]
     fn pan_world_offset_matches_fov_1_to_1_grab_sign() {
-        // fov = 90° => tan(45°) = 1.0 => world_height = 2 * radius = 20.0
-        // viewport_height = 1000 px => 0.02 m/px; 向右拖 100px => -2.0 * X
         let off = pan_world_offset(
             Vec2::new(100.0, 50.0),
             10.0,
@@ -582,57 +371,9 @@ mod tests {
     }
 
     #[test]
-    fn arbiter_prioritizes_local_over_remote_until_cooldown_expires() {
-        let mut arbiter = CameraInputArbiter::default();
-        // 空闲时 Remote 可接管
-        assert_eq!(
-            arbiter.advance(0.016, false, false, true, 0.5),
-            CameraInputSource::Remote
-        );
-        assert!(arbiter.allow_remote_this_frame);
-
-        // 本地输入到达：立刻切 Local 并压制 Remote
-        assert_eq!(
-            arbiter.advance(0.016, true, false, true, 0.5),
-            CameraInputSource::Local
-        );
-        assert!(!arbiter.allow_remote_this_frame);
-        assert!(arbiter.is_local_active());
-
-        // 冷却未过（经过 0.3s < 0.5s）：仍保持 Local 压制 Remote
-        assert_eq!(
-            arbiter.advance(0.3, false, false, true, 0.5),
-            CameraInputSource::Local
-        );
-        assert!(!arbiter.allow_remote_this_frame);
-
-        // 冷却过期（再过 0.25s）：Remote 恢复接管
-        assert_eq!(
-            arbiter.advance(0.25, false, false, true, 0.5),
-            CameraInputSource::Remote
-        );
-        assert!(arbiter.allow_remote_this_frame);
-    }
-
-    #[test]
-    fn remote_mouse_feed_first_move_has_no_jump_then_accumulates_delta() {
-        let mut feed = RemoteMouseFeed::default();
-        feed.record_move(DVec2::new(400.0, 300.0));
-        let f0 = feed.take_frame();
-        assert_eq!(f0.motion, Vec2::ZERO);
-
-        feed.record_move(DVec2::new(450.0, 320.0));
-        feed.record_move(DVec2::new(460.0, 310.0));
-        let f1 = feed.take_frame();
-        assert_eq!(f1.motion, Vec2::new(60.0, 10.0));
-    }
-
-    #[test]
     fn smoothing_snaps_to_desired_within_epsilon() {
         let desired = Vec3::new(1.0, 2.0, 3.0);
-        // 关平滑直接贴合
         assert_eq!(step_smoothed_target(Vec3::ZERO, desired, 0.0, 0.016), desired);
-        // 死区内直接贴合，防止长期微动
         let almost = desired - Vec3::new(5e-5, 0.0, 0.0);
         assert_eq!(step_smoothed_target(almost, desired, 0.5, 0.016), desired);
     }

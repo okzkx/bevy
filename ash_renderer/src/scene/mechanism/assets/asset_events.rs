@@ -17,7 +17,7 @@ use bevy::{
 
 use ash_macros::system;
 
-use super::instance_ledger::InstanceLedger;
+use super::{instance_ledger::InstanceLedger, lod_groups::LodGroups};
 
 /// 待换内容的 mesh/image 身份；flush 成功提交新内容后清除，失败时保留供重试。
 /// 材质没有驻留内容，变化通过引用行重挂处理。
@@ -157,6 +157,7 @@ fn propagate_asset_changes(
     mut readiness: ResMut<super::asset_readiness::AssetReadiness>,
     mut ledger: ResMut<InstanceLedger>,
     std_materials: Res<Assets<StandardMaterial>>,
+    lod_groups: Option<Res<LodGroups>>,
 ) {
     let AssetEventReaders {
         ref mut mesh_events,
@@ -293,10 +294,18 @@ fn propagate_asset_changes(
         && modified_materials.is_empty()
         && revived_meshes.is_empty()
         && revived_images.is_empty()
-        && retirements.meshes.is_empty()
-        && retirements.images.is_empty()
     {
-        return; // 稳态零事件：早退，不付重扫账本的成本（帧统计已落）
+        return; // 稳态零失效/复活事件（含纯 retirements）：早退，不付重扫账本的成本（帧统计已落）
+    }
+
+    // LOD 档位（level 1..3）发生失效或复活时，经 LodGroups::base_of 反查到基准身份并联动置脏。
+    let mut affected_lod_bases: HashSet<AssetId<Mesh>> = HashSet::new();
+    if let Some(lod_groups) = lod_groups.as_deref() {
+        for &id in invalidations.meshes.iter().chain(revived_meshes.iter()) {
+            if let Some(base) = lod_groups.base_of(id) {
+                affected_lod_bases.insert(base);
+            }
+        }
     }
 
     // —— 失效联动：重扫账本行，引用了失效资产的行重挂脏标（flush 盘点后
@@ -305,8 +314,10 @@ fn propagate_asset_changes(
     // 或失效"判定，材质行重挂后若全部身份照旧驻留，就地清标零动作。
     let mut hit_rows: Vec<Entity> = Vec::new();
     for (entity, row) in ledger.rows() {
-        let mesh_hit =
-            invalidations.mesh_pending(row.mesh.id()) || revived_meshes.contains(&row.mesh.id());
+        let mesh_id = row.mesh.id();
+        let mesh_hit = invalidations.mesh_pending(mesh_id)
+            || revived_meshes.contains(&mesh_id)
+            || affected_lod_bases.contains(&mesh_id);
         let material_hit = modified_materials.contains(&row.material.id());
         let image_hit = std_materials.get(&row.material).is_some_and(|m| {
             material_texture_slots(m)
@@ -333,11 +344,9 @@ fn propagate_asset_changes(
     );
 }
 
-/// 材质五槽的资产身份（与 upload.rs 的 `TEXTURE_SLOTS` 同清单——槽清单是
-/// 共享口径，改动必须同步）。
-pub(crate) fn material_texture_slots(
-    m: &StandardMaterial,
-) -> impl Iterator<Item = AssetId<Image>> + '_ {
+/// 材质五槽的句柄数组（单点真源，顺序与上传链 `SLOT_ROLES` 严格对齐：
+/// baseColor / metallicRoughness / occlusion / normal / emissive）。
+pub(crate) fn material_texture_handles(m: &StandardMaterial) -> [&Option<Handle<Image>>; 5] {
     [
         &m.base_color_texture,
         &m.metallic_roughness_texture,
@@ -345,7 +354,14 @@ pub(crate) fn material_texture_slots(
         &m.normal_map_texture,
         &m.emissive_texture,
     ]
-    .into_iter()
-    .flatten()
-    .map(|h| h.id())
+}
+
+/// 材质五槽的资产身份迭代器（基于 [`material_texture_handles`]）。
+pub(crate) fn material_texture_slots(
+    m: &StandardMaterial,
+) -> impl Iterator<Item = AssetId<Image>> + '_ {
+    material_texture_handles(m)
+        .into_iter()
+        .flatten()
+        .map(Handle::id)
 }

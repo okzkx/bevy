@@ -46,24 +46,16 @@ impl SceneTreeIndex {
                 || has_parent
                 || cam
                 || light
-                || mesh.is_some()
-                || mat.is_some()
+                || mesh
+                || mat
                 || root
-                || local.is_some()
-                || global.is_some();
+                || local
+                || global;
             if relevant {
                 nodes.insert(
                     entity,
                     SceneTreeNode {
-                        label: node_label(
-                            entity,
-                            name,
-                            cam,
-                            light,
-                            mesh.is_some(),
-                            mat.is_some(),
-                            root,
-                        ),
+                        label: node_label(entity, name, cam, light, mesh, mat, root),
                         children: children.map(|c| c.iter().collect()).unwrap_or_default(),
                         has_parent,
                     },
@@ -84,7 +76,7 @@ impl SceneTreeIndex {
     }
 }
 
-/// 层级树索引使用的查询字段。
+/// 层级树索引使用的查询字段（存在性判断统一用 `Has<T>`，避免借用组件数据）。
 pub(crate) type EntityRow = (
     Entity,
     Option<&'static Name>,
@@ -92,17 +84,17 @@ pub(crate) type EntityRow = (
     Has<ChildOf>,
     Has<Camera>,
     Has<DirectionalLight>,
-    Option<&'static Mesh3d>,
-    Option<&'static MeshMaterial3d<StandardMaterial>>,
+    Has<Mesh3d>,
+    Has<MeshMaterial3d<StandardMaterial>>,
     Has<WorldAssetRoot>,
-    Option<&'static Transform>,
-    Option<&'static GlobalTransform>,
+    Has<Transform>,
+    Has<GlobalTransform>,
 );
 
 /// 消费方递归时使用的深度上限，避免病态层级触发栈溢出。
 pub(crate) const TREE_MAX_DEPTH: usize = 1024;
 
-/// 优先使用 Name；否则按实体角色命名，并显示实体号和组件标签。
+/// 优先使用 Name；否则按实体角色命名，并显示实体号和组件标签（零临时 String 分配）。
 fn node_label(
     entity: Entity,
     name: Option<&Name>,
@@ -112,16 +104,16 @@ fn node_label(
     mat: bool,
     root: bool,
 ) -> String {
-    let role = if let Some(name) = name {
-        name.as_str().to_owned()
+    let role: &str = if let Some(name) = name {
+        name.as_str()
     } else if cam {
-        "相机".to_owned()
+        "相机"
     } else if light {
-        "方向光".to_owned()
+        "方向光"
     } else if root {
-        "WorldAssetRoot".to_owned()
+        "WorldAssetRoot"
     } else {
-        "实体".to_owned()
+        "实体"
     };
     let mut label = format!("{role} #{}", entity.index());
     if mesh {

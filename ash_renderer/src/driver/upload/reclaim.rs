@@ -1,4 +1,6 @@
-use bevy::{ecs::error::BevyError, prelude::*};
+use std::collections::HashSet;
+
+use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 
 use crate::common::error_syntax::ResultTierExt;
 
@@ -63,39 +65,48 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
         ray,
         ..
     } = data;
-    let mut reclaimed = 0u64;
+    let mut mesh_reclaimed = 0u64;
+    let mut image_reclaimed = 0u64;
+    let mut affected_meshes: HashSet<AssetId<Mesh>> = HashSet::new();
     for id in retirements.take_meshes() {
         if pool.retire(id).is_some() {
-            reclaimed += 1;
+            mesh_reclaimed += 1;
         }
-        // BLAS 跟着资产退场：进停尸房（下轮 drain 等帧侧用完再拆），地址表整表重写
+        // BLAS 跟着资产退场：进停尸房（下轮 drain 等帧侧用完再拆），地址表按槽重扫
         if let Some(ray) = ray.as_mut() {
             ray.ray_mut().retire_blas(id);
         }
         invalidations.consume_mesh(id);
-        // 驻留出账后,以该身份为锚的行可能翻暂缓(基准锚直引 + 保底档锚经组反查)
-        for entity in ledger.rows_with_mesh(id) {
-            ledger.mark_assembly_stale(entity);
-        }
+        // 驻留出账后,以该身份为锚的行可能翻暂缓(基准锚直引 + 保底档锚经组反查)，收拢后单趟 O(N) 标脏
+        affected_meshes.insert(id);
         if let Some(base) = lod_groups.base_of(id) {
-            for entity in ledger.rows_with_mesh(base) {
-                ledger.mark_assembly_stale(entity);
-            }
+            affected_meshes.insert(base);
+        }
+    }
+    if !affected_meshes.is_empty() {
+        let affected_entities: Vec<Entity> = ledger
+            .rows()
+            .filter(|(_, row)| affected_meshes.contains(&row.mesh.id()))
+            .map(|(entity, _)| entity)
+            .collect();
+        for entity in affected_entities {
+            ledger.mark_assembly_stale(entity);
         }
     }
     for id in retirements.take_images() {
         if image_cache.retire(id, tables) {
-            reclaimed += 1;
+            image_reclaimed += 1;
         }
         invalidations.consume_image(id);
     }
+    let reclaimed = mesh_reclaimed + image_reclaimed;
     retirements.stats.resident_reclaimed_total += reclaimed;
     retirements.stats.slots_reclaimed_total += drained_slots as u64;
     if reclaimed > 0 || drained_slots > 0 {
         debug!(
-            "卸载回收完成:驻留条目 {reclaimed} 个(mesh+image,区间/旧图进待回收队列下帧排空),\
+            "卸载回收完成:驻留条目 {reclaimed} 个(mesh {mesh_reclaimed} + image {image_reclaimed},区间/旧图进待回收队列下帧排空),\
              描述符槽归还 {drained_slots} 条"
         );
     }
-    reclaimed > 0 || drained_slots > 0
+    mesh_reclaimed > 0
 }

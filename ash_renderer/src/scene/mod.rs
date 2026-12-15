@@ -6,54 +6,52 @@
 //! | `mechanism` | 机制侧：账本与资产驻留、宿主补位、输入交互、对象/资产编辑、场景生成——换任何场景内容都不变 |
 //! | `content` | 业务侧：场景内容参数（进场/取景/灯光）+ 随内容走的一次性核验 |
 //!
-//! 两个子模块都私有；scene 外部只走本模块根上的重出口（`crate::scene::X`）。
+//! 门面收窄（D8）：对外 `pub` 入口仅保留 12 个 `*Plugin`（供 `main.rs` 装配）；
+//! 其余跨层共享的资源/设置/命令/读数全部 `pub(crate)`，杜绝不可命名返回类型泄漏到公共 API。
 
 mod content;
 mod mechanism;
 
-// content
+// —— 对外 `pub` 插件入口（12 个，供 bin 目标 main.rs 装配）——
 pub use content::SceneEntryPlugin;
-// overlay 直接光面板读的预设（单点定义在业务侧内容里）
+pub use mechanism::{
+    AshAssetEventPlugin, AshCameraAspectPlugin, AshCameraControlPlugin, AshCameraGuardPlugin,
+    AshLedgerPlugin, AshLightControlPlugin, AshMaterialHookPlugin, AshReadinessPlugin,
+    AshResidencyPlugin, AshVisibilityExemptPlugin, AshWorkloadPlugin,
+};
+
+// —— crate 内部跨层共享出口（`pub(crate)`）——
+// content
 pub(crate) use content::{default_light_rotation, OUTDOOR_SUN};
 
 // mechanism/assets
-pub use mechanism::{
-    anchor_level, spawn_lod_ladder, AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin,
-    AshResidencyPlugin, AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify,
-    GapMode, GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet,
-    ResidencySettings, ResidencyStats,
-};
-// mechanism/editing
-pub use mechanism::{
-    apply_transform_edit, load_image_slot, load_mesh_rebind, mutate_asset, replace_handles,
-    spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, MutateAsset, TransformEdit,
-    TransformEditError, TransformEditQueue,
-};
 pub(crate) use mechanism::{
-    apply_transform_edits, EntityRow, HandleSwapReadback, ObjectOpError, SceneTreeIndex,
-    SceneTreeNode, TREE_MAX_DEPTH,
+    material_texture_handles, AssetInvalidations, AssetReadiness, AssetRetirements,
+    DrawListVerify, GapMode, GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups,
+    ResidencySet, ResidencySettings, ResidencyStats,
+};
+
+// mechanism/editing
+pub(crate) use mechanism::{
+    apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind, mutate_asset,
+    replace_handles, spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, EntityRow,
+    HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeIndex, SceneTreeNode, TransformEdit,
+    TransformEditError, TransformEditQueue, TREE_MAX_DEPTH,
 };
 
 // mechanism/generation
-pub use mechanism::{
-    chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_test_shape,
-    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, WorkloadSettings,
-};
-
-// mechanism/host
-pub use mechanism::{
-    AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin, AshVisibilityExemptPlugin,
+pub(crate) use mechanism::{
+    chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_lod_ladder,
+    spawn_test_shape, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, TestShapeParams,
+    WorkloadSettings,
 };
 
 // mechanism/interaction
 pub(crate) use mechanism::{
-    apply_camera_command, read_camera_orbit, CameraCommandError, CameraOrbitCommand,
-};
-pub use mechanism::{
-    apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
-    AshLightControlPlugin, CameraControlMode, CameraDragKind, CameraInputArbiter,
-    CameraInputSource, CameraMotionSettings, CameraOrbit, PointerCapture, PointerCaptureSet,
-    RemoteMouseFeed, SunOrbit, BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE,
-    LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE,
-    ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
+    apply_camera_command, apply_sun_rotation, clamp_elevation, read_camera_orbit, sun_rotation,
+    CameraCommandError, CameraControlMode, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
+    CameraOrbitCommand, PointerCapture, PointerCaptureSet, RemoteMouseFeed, SunOrbit,
+    BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE,
+    LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE,
+    SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
 };

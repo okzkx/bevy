@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use bevy::{asset::AssetId, image::Image, prelude::*};
 
-use crate::driver::assets::{bake, cache_key, has_alpha, BakeError, BakedBcn, BcnCache};
+use crate::driver::assets::{bake_with_alpha, cache_key, has_alpha, BakeError, BakedBcn, BcnCache};
 use crate::render::{convert_mesh, image_spec, ConvertedMesh, ImageSpec};
 
 use super::row_scan::RowScan;
@@ -72,15 +72,21 @@ pub(super) fn prepare_assets(
                 readiness.mark_pending_image(id);
                 ready.marked_images.insert(id);
             }
-            Some(image) => match bcn_direct(state, scan, id, image) {
+            Some(image) => match image_spec(image) {
                 Err(e) => {
                     if state.warned_images.insert(id) {
-                        warn!("贴图 {id:?} BCn 烘焙拒绝({e}),本步不采样该资产,帧循环照常");
+                        warn!("贴图 {id:?} 规格拒绝({e}),本步不采样该资产,帧循环照常");
                     }
                     readiness.expel_image(id);
                 }
-                Ok(outcome) => match image_spec(image) {
-                    Ok(mut spec) => {
+                Ok(mut spec) => match bcn_direct(state, scan, id, image) {
+                    Err(e) => {
+                        if state.warned_images.insert(id) {
+                            warn!("贴图 {id:?} BCn 烘焙拒绝({e}),本步不采样该资产,帧循环照常");
+                        }
+                        readiness.expel_image(id);
+                    }
+                    Ok(outcome) => {
                         let bcn = match outcome {
                             BcnOutcome::CacheHit(baked) => {
                                 state.bcn_cache_hits += 1;
@@ -103,12 +109,6 @@ pub(super) fn prepare_assets(
                             spec.mip_levels = baked.mip_levels;
                         }
                         ready.image_specs.push((id, handle, spec, replace, bcn));
-                    }
-                    Err(e) => {
-                        if state.warned_images.insert(id) {
-                            warn!("贴图 {id:?} 规格拒绝({e}),本步不采样该资产,帧循环照常");
-                        }
-                        readiness.expel_image(id);
                     }
                 },
             },
@@ -139,7 +139,8 @@ fn bcn_direct(
     let Some(data) = image.data.as_ref() else {
         return Ok(BcnOutcome::Passthrough); // 无像素数据交给规格映射拒绝
     };
-    if role.target_format(has_alpha(data)).is_none() {
+    let alpha = has_alpha(data);
+    if role.target_format(alpha).is_none() {
         return Ok(BcnOutcome::Passthrough); // 该角色未配压缩格式
     }
     let cache = state.bcn_cache.get_or_insert_with(BcnCache::open);
@@ -147,7 +148,7 @@ fn bcn_direct(
     if let Some(baked) = cache.load(key) {
         return Ok(BcnOutcome::CacheHit(baked));
     }
-    let baked = bake(role, data, image.width(), image.height())?;
+    let baked = bake_with_alpha(role, data, image.width(), image.height(), alpha)?;
     if let Err(e) = cache.store(key, &baked) {
         warn!("贴图 {id:?} BCn 缓存写回失败({e}),本次现烤直用不落盘");
     }

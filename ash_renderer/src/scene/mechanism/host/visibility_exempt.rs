@@ -27,9 +27,7 @@ fn visibility_exempt(
     for entity in &targets {
         commands
             .entity(entity)
-            .remove::<Visibility>()
-            .remove::<InheritedVisibility>()
-            .remove::<ViewVisibility>();
+            .remove::<(Visibility, InheritedVisibility, ViewVisibility)>();
         count += 1;
     }
     if count > 0 {

@@ -6,7 +6,7 @@
 use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
-use crate::scene::{spawn_lod_ladder, spawn_test_shape, TestShape};
+use crate::scene::{spawn_lod_ladder, spawn_test_shape, TestShape, TestShapeParams};
 
 use super::objects::object_op_error;
 use crate::remote::common::params::parse_params;
@@ -57,16 +57,18 @@ pub(crate) fn spawn_shape(In(params): In<Option<Value>>, world: &mut World) -> B
     let color = p.color.unwrap_or(DEFAULT_COLOR);
     let readback = spawn_test_shape(
         world,
-        p.shape,
-        color,
-        p.metallic,
-        p.perceptual_roughness,
-        p.emissive,
-        p.translation.map(Vec3::from_array),
-        p.rotation_euler_deg.map(Vec3::from_array),
-        p.scale.map(Vec3::from_array),
-        p.name.as_deref(),
-        p.unique.unwrap_or(false),
+        TestShapeParams {
+            shape: p.shape,
+            color,
+            metallic: p.metallic,
+            perceptual_roughness: p.perceptual_roughness,
+            emissive: p.emissive,
+            translation: p.translation.map(Vec3::from_array),
+            rotation_euler_deg: p.rotation_euler_deg.map(Vec3::from_array),
+            scale: p.scale.map(Vec3::from_array),
+            name: p.name.as_deref(),
+            unique: p.unique.unwrap_or(false),
+        },
     )
     .map_err(object_op_error)?;
     Ok(json!({

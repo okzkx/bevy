@@ -84,16 +84,16 @@ impl AssemblyCache {
         let mut changed = false;
         for entity in stale {
             self.reevals_total += 1;
-            // 旧可绘态先退场（引用计数/alpha 收账）；行已清 = 只退场不重估
-            changed |= self.retire(entity);
-            let Some(row) = rows.get(&entity) else {
+            let next = rows.get(&entity).and_then(&mut *eval);
+            // 旧值与新值逐字段相等：跳过退场/入集与产物数组重建，避免稳定可绘行白跑 O(N) 重建
+            if self.drawable.get(&entity).copied() == next {
                 continue;
-            };
-            if let Some(drawable) = eval(row) {
+            }
+            changed |= self.retire(entity);
+            if let Some(drawable) = next {
                 self.admit(entity, drawable);
                 changed = true;
             }
-            // 仍暂缓：可绘集无此行（pending = 行总数 − 可绘数，现算）
         }
         if changed {
             self.rebuild_products();

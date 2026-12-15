@@ -2,8 +2,8 @@ use bevy::asset::AssetId;
 use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
-use crate::render::{material_is_transparent, MeshPool, MAX_LOD_LEVELS};
-use crate::scene::{anchor_level, InstanceRow, LodGroups};
+use crate::render::{material_is_transparent, MeshPool};
+use crate::scene::{InstanceRow, LodGroups};
 
 /// 可绘判定的输入来源：增量组装、全量参照与环写入共用的一束引用。
 #[derive(Clone, Copy)]
@@ -39,17 +39,9 @@ impl<'a> DrawabilitySources<'a> {
     ) -> impl FnMut(&InstanceRow) -> Option<(u32, AssetId<StandardMaterial>, bool)> + 'a {
         move |row| {
             let slot = row.instance_slot?;
-            let mesh_id = row.mesh.id();
-            let anchor_id = match self.lod_groups.levels_of(mesh_id) {
-                Some(levels) => {
-                    let level = anchor_level(
-                        self.floor_anchor,
-                        levels[(MAX_LOD_LEVELS - 1) as usize].is_some(),
-                    );
-                    levels[level as usize].as_ref().map_or(mesh_id, Handle::id)
-                }
-                None => mesh_id,
-            };
+            let anchor_id = self
+                .lod_groups
+                .anchor_id_of(row.mesh.id(), self.floor_anchor);
             self.pool.resident(anchor_id)?;
             let material = self.std_materials.get(&row.material)?;
             let transparent = material_is_transparent(material);

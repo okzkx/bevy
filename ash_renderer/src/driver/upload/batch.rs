@@ -223,17 +223,12 @@ pub(super) fn upload_batch(
     // 耗尽,致命退出,不静默截断。
     // 坑:换内容必须"新槽发布 + 旧槽延迟回收",原槽重写对在飞 draw 不安全(UAB 不允许
     // 覆盖仍被未完成命令使用的描述符)
-    // mip 链计数只算 blit 生成的未压缩图；BCn 图的链是烘焙预生成,单独计量
+    // mip 链计数只算 blit 生成的未压缩图；BCn 图的链是烘焙预生成,单独计量（1:1 zip 消除 O(N²) 查找）
     let bcn_count = image_specs.iter().filter(|(.., bcn)| bcn.is_some()).count();
     let mip_chained = gpu_images
         .iter()
-        .filter(|(gid, gpu)| {
-            gpu.mip_levels() > 1
-                && image_specs
-                    .iter()
-                    .find(|(id, ..)| id == gid)
-                    .is_some_and(|(.., bcn)| bcn.is_none())
-        })
+        .zip(&image_specs)
+        .filter(|((_, gpu), (.., bcn))| gpu.mip_levels() > 1 && bcn.is_none())
         .count();
     let mut sampler_slots_hit = HashSet::new();
     let mut replaced_images = 0usize;
@@ -276,15 +271,23 @@ pub(super) fn upload_batch(
         image_cache.swap_commit(*id, gpu, ticket, slots, tables);
     }
     // 成功的身份销账:失效凭据消费,pending 身份到货出账(等待帧数计入到货计量)。
-    // 未成功(未到货/被拒)的保留,行保持脏标下帧重试
+    // 未成功(未到货/被拒)的保留,行保持脏标下帧重试；LOD 档位到货合并为单趟 O(N) 标脏。
+    let mut affected_lod_bases: HashSet<AssetId<Mesh>> = HashSet::new();
     for id in committed_meshes {
         invalidations.consume_mesh(id);
         readiness.arrive_mesh(id);
-        // LOD 档位到货 → 引用行重挂 LOD 脏标,draw_frame 随后两帧把新参数写进两个帧槽
         if let Some(base) = lod_groups.base_of(id) {
-            for entity in ledger.rows_with_mesh(base) {
-                ledger.mark_lod_dirty(entity);
-            }
+            affected_lod_bases.insert(base);
+        }
+    }
+    if !affected_lod_bases.is_empty() {
+        let affected_entities: Vec<Entity> = ledger
+            .rows()
+            .filter(|(_, row)| affected_lod_bases.contains(&row.mesh.id()))
+            .map(|(entity, _)| entity)
+            .collect();
+        for entity in affected_entities {
+            ledger.mark_lod_dirty(entity);
         }
     }
     for (id, ..) in &image_specs {

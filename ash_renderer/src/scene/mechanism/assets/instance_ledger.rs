@@ -294,16 +294,6 @@ impl InstanceLedger {
         take_parity(&mut self.lod_dirty, frame)
     }
 
-    /// 全部引用给定 mesh 身份的行（LOD 组档位资产到货时反查引用行
-    /// 重挂 LOD 脏标；O(rows) 走访，触发频率 = 档位资产提交，稀疏事件）。
-    pub(crate) fn rows_with_mesh(&self, id: AssetId<Mesh>) -> Vec<Entity> {
-        self.rows
-            .iter()
-            .filter(|(_, row)| row.mesh.id() == id)
-            .map(|(entity, _)| *entity)
-            .collect()
-    }
-
     /// 全部引用给定材质身份的行（材质资产离容器时反查引用行重估组装；
     /// O(rows) 走访，触发频率 = 资产移除，稀疏事件）。
     pub(crate) fn rows_with_material(&self, id: AssetId<StandardMaterial>) -> Vec<Entity> {
@@ -712,5 +702,24 @@ mod tests {
             0,
             "退场行的 alpha 覆盖计数应已扣除"
         );
+    }
+
+    #[test]
+    fn assembly_stale_unchanged_short_circuits_without_corrupting_refcounts() {
+        let mut fx = Fixture::new();
+        let mat = fx.materials.add(StandardMaterial::default());
+        let e = fx.entities(1).remove(0);
+        let mut ledger = InstanceLedger::default();
+        insert_row(&mut ledger, e, fx.row(mat, Some(9)));
+        ledger.assembly_update(&mut eval, false, 0);
+        assert_eq!(ledger.assembly_view().slots, &[9]);
+        assert_eq!(ledger.assembly_view().materials.len(), 1);
+
+        // 标脏但可绘三元组不变：应短路跳过 retire/admit/rebuild_products，产物与计数完全稳定
+        ledger.mark_assembly_stale(e);
+        ledger.assembly_update(&mut eval, false, 0);
+        assert_eq!(ledger.assembly_view().slots, &[9]);
+        assert_eq!(ledger.assembly_view().materials.len(), 1);
+        assert_eq!(ledger.assembly().rebuilds_total, 1);
     }
 }

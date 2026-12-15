@@ -42,7 +42,9 @@ pub struct RayTracingPrepareInput<'a> {
 
 /// 跨帧 TLAS 构建状态机（每帧槽独立跟踪已构建版本，静态场景零重复构建）。
 struct RayTracingFrameState {
-    last_blas_generation: u64,
+    /// 每帧槽已同步至 BLAS 地址表的 `(blas_generation, lod_generation)`；
+    /// 逐槽独立追踪，仅更新当前被 fence 确认空闲的槽位，消除跨帧写读竞态。
+    slot_blas_addr_version: [(u64, u64); MAX_FRAMES_IN_FLIGHT],
     /// 场景或变换发生变化时递增的全局代际；`full_epoch` 记录必须全量 `BUILD` 的代际。
     scene_epoch: u64,
     full_epoch: u64,
@@ -58,7 +60,7 @@ struct RayTracingFrameState {
 impl Default for RayTracingFrameState {
     fn default() -> Self {
         Self {
-            last_blas_generation: 0,
+            slot_blas_addr_version: [(u64::MAX, u64::MAX); MAX_FRAMES_IN_FLIGHT],
             scene_epoch: 1,
             full_epoch: 1,
             slot_built: [false; MAX_FRAMES_IN_FLIGHT],
@@ -85,6 +87,17 @@ struct TlasDecisionInput {
 }
 
 impl RayTracingFrameState {
+    /// 指定帧槽的 BLAS 地址表是否相对 `(blas_generation, lod_generation)` 过期。
+    #[must_use]
+    fn blas_addresses_stale(&self, slot: usize, blas_generation: u64, lod_generation: u64) -> bool {
+        self.slot_blas_addr_version[slot] != (blas_generation, lod_generation)
+    }
+
+    /// 标记指定帧槽的 BLAS 地址表已同步至 `(blas_generation, lod_generation)`。
+    fn mark_blas_addresses_synced(&mut self, slot: usize, blas_generation: u64, lod_generation: u64) {
+        self.slot_blas_addr_version[slot] = (blas_generation, lod_generation);
+    }
+
     /// 推进场景代际并裁决本槽 TLAS 构建模式（`None` = 静态复用 / 空场，`Build` / `Update`）。
     fn decide_tlas_mode(&mut self, query: TlasDecisionInput) -> Option<TlasBuildMode> {
         let changed = !query.dirty_hint.scene_clean || !query.dirty_models_empty;
@@ -228,15 +241,18 @@ impl RayTracingGpu {
         &self.ray
     }
 
-    /// BLAS 代际是否相对上次地址表整表同步发生变化。
+    /// 本帧槽的 BLAS 地址表是否相对当前 BLAS/LOD 代际过期（逐槽独立追踪，防跨帧写读竞态）。
     #[must_use]
-    pub fn blas_addresses_stale(&self) -> bool {
-        self.ray.blas_generation() != self.state.last_blas_generation
+    pub fn blas_addresses_stale(&self, slot: usize, lod_generation: u64) -> bool {
+        self.state
+            .blas_addresses_stale(slot, self.ray.blas_generation(), lod_generation)
     }
 
-    /// 标记地址表整表同步已完成至当前 BLAS 代际。
-    pub fn mark_blas_addresses_synced(&mut self) {
-        self.state.last_blas_generation = self.ray.blas_generation();
+    /// 标记本帧槽的 BLAS 地址表已完成同步至当前 BLAS/LOD 代际。
+    pub fn mark_blas_addresses_synced(&mut self, slot: usize, lod_generation: u64) {
+        let blas_gen = self.ray.blas_generation();
+        self.state
+            .mark_blas_addresses_synced(slot, blas_gen, lod_generation);
     }
 
     /// 帧备料：同步懒分配调试目标 → TLAS 容量保证 → 场景描述符集绑定 → TLAS 构建判定 →
@@ -456,5 +472,35 @@ mod tests {
             state.decide_tlas_mode(query(0, 10, 1, mask_flipped, true)),
             Some(TlasBuildMode::Build)
         );
+    }
+
+    #[test]
+    fn blas_address_sync_tracks_each_flight_slot_independently() {
+        let mut state = RayTracingFrameState::default();
+        // 初始两槽均过期
+        assert!(state.blas_addresses_stale(0, 0, 0));
+        assert!(state.blas_addresses_stale(1, 0, 0));
+
+        // 仅同步槽 0：槽 1 必须仍保持过期（绝不可被跨槽标记为已同步）
+        state.mark_blas_addresses_synced(0, 0, 0);
+        assert!(!state.blas_addresses_stale(0, 0, 0));
+        assert!(state.blas_addresses_stale(1, 0, 0));
+
+        // 同步槽 1 后双槽均新鲜
+        state.mark_blas_addresses_synced(1, 0, 0);
+        assert!(!state.blas_addresses_stale(0, 0, 0));
+        assert!(!state.blas_addresses_stale(1, 0, 0));
+
+        // BLAS 代际递增：两槽同时过期，后续逐槽各自同步
+        assert!(state.blas_addresses_stale(0, 1, 0));
+        assert!(state.blas_addresses_stale(1, 1, 0));
+        state.mark_blas_addresses_synced(0, 1, 0);
+        assert!(!state.blas_addresses_stale(0, 1, 0));
+        assert!(state.blas_addresses_stale(1, 1, 0));
+
+        // LOD 组代际递增同样触发双槽逐槽刷新
+        state.mark_blas_addresses_synced(1, 1, 0);
+        assert!(state.blas_addresses_stale(0, 1, 1));
+        assert!(state.blas_addresses_stale(1, 1, 1));
     }
 }

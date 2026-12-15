@@ -6,5 +6,5 @@
 pub(in crate::driver) mod bcn;
 pub(in crate::driver) mod bcn_cache;
 
-pub(in crate::driver) use bcn::{bake, has_alpha, BakeError, BakedBcn, TextureRole};
+pub(in crate::driver) use bcn::{bake_with_alpha, has_alpha, BakeError, BakedBcn, TextureRole};
 pub(in crate::driver) use bcn_cache::{cache_key, BcnCache};

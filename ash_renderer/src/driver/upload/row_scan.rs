@@ -1,28 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use bevy::{
-    asset::AssetId, ecs::error::BevyError, image::Image, pbr::StandardMaterial, prelude::*,
-};
+use bevy::{asset::AssetId, ecs::error::BevyError, image::Image, prelude::*};
 
 use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     driver::assets::TextureRole,
-    render::{pack_object_record, MeshPool, MAX_LOD_LEVELS, OBJECT_RECORD_SIZE},
-    scene::{anchor_level, AssetInvalidations, AssetReadiness, InstanceRow},
+    render::{pack_object_record, MeshPool, OBJECT_RECORD_SIZE},
+    scene::{material_texture_handles, AssetInvalidations, AssetReadiness, InstanceRow},
 };
 
 use super::UploadData;
-
-/// StandardMaterial 的贴图槽清单(五槽)。
-fn texture_slots(m: &StandardMaterial) -> [&Option<Handle<Image>>; 5] {
-    [
-        &m.base_color_texture,
-        &m.metallic_roughness_texture,
-        &m.occlusion_texture,
-        &m.normal_map_texture,
-        &m.emissive_texture,
-    ]
-}
 
 /// mesh 腿三态:完成(驻留且无失效凭据)/失败(身份在 failed 集,不再重试)/待到货
 /// (保持脏标跨帧重试,身份进本批)。持失效凭据的已驻留资产走换条目重传
@@ -86,14 +73,22 @@ pub(super) struct RowScan {
     pub(super) image_roles: HashMap<AssetId<Image>, TextureRole>,
     /// 待写对象记录:(实例槽, 记录),排批时并入 staging。
     pub(super) staged_records: Vec<(u32, [u8; OBJECT_RECORD_SIZE as usize])>,
-    seen: HashSet<AssetId<Mesh>>,
-    /// LOD 组档位身份去重集。
-    lod_seen: HashSet<AssetId<Mesh>>,
+    /// 统一 mesh 身份去重集（锚腿、LOD 变体腿、基准高档腿共用，避免同一资产重复入批）。
+    mesh_seen: HashSet<AssetId<Mesh>>,
     img_seen: HashSet<AssetId<Image>>,
     pub(super) materials_pending: usize,
     /// 失败腿出队的行数(防僵尸重试;mesh 未驻留时 DrawList 本就暂缓该行,失败贴图用
     /// fallback 白图照画)。
     pub(super) failed_settled_rows: usize,
+}
+
+impl RowScan {
+    /// 跨腿统一去重入队 mesh（锚/LOD 变体/基准高档共用 `mesh_seen`）。
+    fn enqueue_mesh(&mut self, id: AssetId<Mesh>, handle: Handle<Mesh>, replace: bool) {
+        if self.mesh_seen.insert(id) {
+            self.fresh_meshes.push((id, handle, replace));
+        }
+    }
 }
 
 /// 脏行盘点(上传清单 = 账本脏行):每行查各腿资产的驻留状态,未驻留或持失效凭据的
@@ -159,16 +154,7 @@ fn scan_mesh_legs(
         .active
         .then(|| lod_demand.levels.get(&mesh_id).copied())
         .flatten();
-    let anchor: Option<(AssetId<Mesh>, Handle<Mesh>)> = if lod_demand.active {
-        lod_groups.levels_of(mesh_id).and_then(|levels| {
-            let level =
-                anchor_level(true, levels[(MAX_LOD_LEVELS - 1) as usize].is_some()) as usize;
-            levels[level].clone().map(|handle| (handle.id(), handle))
-        })
-    } else {
-        None
-    };
-    let (anchor_id, anchor_handle) = anchor.unwrap_or((mesh_id, row.mesh.clone()));
+    let (anchor_id, anchor_handle) = lod_groups.anchor_of(&row.mesh, lod_demand.active);
     let anchor_leg = MeshLeg::of(anchor_id, pool, invalidations, readiness);
     // LOD 档位不被实体直接引用,本扫描是它们唯一的上传触发点;失败档保持 0,消费端向
     // 更细档回退。异步未到货的档位重试由驻留管理器接管(见 lod_groups 模块文档)。
@@ -191,16 +177,12 @@ fn scan_mesh_legs(
             continue; // 非需求档不盘点
         }
         // 完成档跳过;失败档不再重试
-        if MeshLeg::of(level_id, pool, invalidations, readiness) == MeshLeg::Pending
-            && scan.lod_seen.insert(level_id)
-        {
-            scan.fresh_meshes
-                .push((level_id, handle.clone(), pool.resident(level_id).is_some()));
+        if MeshLeg::of(level_id, pool, invalidations, readiness) == MeshLeg::Pending {
+            scan.enqueue_mesh(level_id, handle.clone(), pool.resident(level_id).is_some());
         }
     }
-    if legs.tally(anchor_leg) && scan.seen.insert(anchor_id) {
-        scan.fresh_meshes
-            .push((anchor_id, anchor_handle, pool.resident(anchor_id).is_some()));
+    if legs.tally(anchor_leg) {
+        scan.enqueue_mesh(anchor_id, anchor_handle, pool.resident(anchor_id).is_some());
     }
     // 基准高档腿:位图点名才进本批;未点名不算 pending(行可绘性由锚腿承载,期望档位
     // 变化时会重新置脏)
@@ -209,9 +191,8 @@ fn scan_mesh_legs(
         && bits & 1 != 0
     {
         let base_leg = MeshLeg::of(mesh_id, pool, invalidations, readiness);
-        if legs.tally(base_leg) && scan.seen.insert(mesh_id) {
-            scan.fresh_meshes
-                .push((mesh_id, row.mesh.clone(), pool.resident(mesh_id).is_some()));
+        if legs.tally(base_leg) {
+            scan.enqueue_mesh(mesh_id, row.mesh.clone(), pool.resident(mesh_id).is_some());
         }
     }
     (anchor_id, anchor_leg)
@@ -237,7 +218,10 @@ fn scan_texture_legs(data: &UploadData, row: &InstanceRow, legs: &mut RowLegs, s
                 TextureRole::Normal,
                 TextureRole::Emissive,
             ];
-            for (role, handle) in SLOT_ROLES.into_iter().zip(texture_slots(material)) {
+            for (role, handle) in SLOT_ROLES
+                .into_iter()
+                .zip(material_texture_handles(material))
+            {
                 let Some(handle) = handle else { continue };
                 scan.image_roles
                     .entry(handle.id())
@@ -320,4 +304,28 @@ fn ensure_object_record(
     ledger.mark_model_dirty(entity);
     ledger.mark_lod_dirty(entity);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RowScan;
+    use bevy::prelude::*;
+
+    /// S4-6：同一 mesh 同时被某行作 LOD 变体与另一行作锚/基准引用时，只能入队一次。
+    #[test]
+    fn enqueue_mesh_deduplicates_across_all_legs() {
+        let mut meshes = Assets::<Mesh>::default();
+        let shared = meshes.add(Mesh::from(Sphere::new(0.5)));
+        let other = meshes.add(Mesh::from(Sphere::new(0.25)));
+
+        let mut scan = RowScan::default();
+        scan.enqueue_mesh(shared.id(), shared.clone(), false);
+        scan.enqueue_mesh(shared.id(), shared.clone(), false);
+        scan.enqueue_mesh(other.id(), other.clone(), true);
+        scan.enqueue_mesh(shared.id(), shared.clone(), true);
+
+        assert_eq!(scan.fresh_meshes.len(), 2);
+        assert_eq!(scan.fresh_meshes[0].0, shared.id());
+        assert_eq!(scan.fresh_meshes[1].0, other.id());
+    }
 }

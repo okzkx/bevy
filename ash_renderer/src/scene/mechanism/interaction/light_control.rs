@@ -4,6 +4,7 @@
 //! 旋转消费原始鼠标增量，拖出窗口不丢增量、失焦自动复位。
 
 use bevy::{
+    ecs::system::SystemParam,
     input::{
         keyboard::KeyCode,
         mouse::{AccumulatedMouseMotion, MouseButton},
@@ -15,12 +16,17 @@ use bevy::{
     window::{PrimaryWindow, Window, WindowFocused},
 };
 
-use super::camera_control::{active_window, CameraControlSet, DragSession};
-use super::camera_motion::{
-    shift_held, turn_radians, CameraInputArbiter, CameraMotionSettings, MiddleButtonOwner,
-    RemoteMouseFeed,
+use crate::common::error_syntax::OnceLog;
+
+use super::camera_control::{active_window, CameraControlSet};
+use super::camera_input_arbiter::CameraInputArbiter;
+use super::camera_motion_settings::{
+    shift_held, turn_radians, CameraMotionSettings, MiddleButtonOwner,
 };
+use super::camera_orbit::CameraOrbit;
+use super::drag_session::{DragSession, FramePointerContext};
 use super::pointer_capture::{PointerCapture, PointerCaptureSet};
+use super::remote_mouse_feed::RemoteMouseFeed;
 
 use ash_macros::system;
 
@@ -101,35 +107,37 @@ impl Plugin for AshLightControlPlugin {
     }
 }
 
+/// 日光控制消费的窗口、输入与仲裁参数束。
+#[derive(SystemParam)]
+struct LightControlInput<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    focus_events: MessageReader<'w, 's, WindowFocused>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    raw_motion: Res<'w, AccumulatedMouseMotion>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    capture: Res<'w, PointerCapture>,
+    settings: Res<'w, CameraMotionSettings>,
+    arbiter: ResMut<'w, CameraInputArbiter>,
+}
+
 /// Update 中处理日光拖动并将方向写回 Transform；裸中键接管，避让 Shift+中键相机平移。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bevy 系统的参数表即依赖注入清单：窗口/焦点/鼠标/原始增量/键盘/UI 仲裁/输入仲裁/设置/相机/灯光查询/会话"
-)]
 #[system]
 fn light_control(
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut focus_events: MessageReader<WindowFocused>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    raw_motion: Res<AccumulatedMouseMotion>,
-    keys: Res<ButtonInput<KeyCode>>,
-    capture: Res<PointerCapture>,
-    settings: Res<CameraMotionSettings>,
-    mut arbiter: ResMut<CameraInputArbiter>,
-    cams: Query<&GlobalTransform, With<Camera>>,
+    mut input: LightControlInput,
+    cams: Query<&GlobalTransform, (With<Camera>, With<CameraOrbit>)>,
     mut lights: Query<(&mut Transform, &mut SunOrbit), With<DirectionalLight>>,
     mut session: Local<DragSession>,
-    mut engaged: Local<bool>,
+    mut engaged: Local<OnceLog>,
 ) {
     let mut focus_lost = false;
-    for ev in focus_events.read() {
+    for ev in input.focus_events.read() {
         if !ev.focused {
             focus_lost = true;
         }
     }
 
     // 主窗口缺席、最小化或失焦时取消拖拽会话。
-    let Some(window) = active_window(&windows) else {
+    let Some(window) = active_window(&input.windows) else {
         session.reset();
         return;
     };
@@ -138,52 +146,50 @@ fn light_control(
         return;
     }
 
-    let remote = arbiter.frame_remote;
-    let allow_remote = arbiter.allow_remote_this_frame;
-    let shift = shift_held(&keys);
-    let middle_jp_local =
-        window.focused && mouse.just_pressed(MouseButton::Middle) && !remote.just_pressed(MouseButton::Middle);
+    let focused = window.focused;
+    let remote = input.arbiter.frame_remote;
+    let allow_remote = input.arbiter.allow_remote_this_frame;
+    let shift = shift_held(&input.keys);
+    let middle_jp_local = focused
+        && input.mouse.just_pressed(MouseButton::Middle)
+        && !remote.just_pressed(MouseButton::Middle);
     let middle_jp_remote = allow_remote && remote.just_pressed(MouseButton::Middle);
 
     // 按下裸中键且未被相机平移锁走时，锁定为日光旋转。
     if (middle_jp_local || middle_jp_remote)
-        && !capture.over_ui
+        && !input.capture.over_ui
         && !shift
-        && arbiter.middle_owner.is_none()
+        && input.arbiter.middle_owner.is_none()
     {
-        arbiter.middle_owner = Some(MiddleButtonOwner::LightOrbit);
+        input.arbiter.middle_owner = Some(MiddleButtonOwner::LightOrbit);
     }
 
-    let light_allowed = arbiter.middle_owner == Some(MiddleButtonOwner::LightOrbit);
-    session.track(
-        &mouse,
-        &remote,
-        MouseButton::Middle,
-        capture.over_ui,
-        allow_remote,
-        light_allowed,
-    );
-
-    if arbiter.middle_owner == Some(MiddleButtonOwner::LightOrbit) && !session.is_active() {
-        arbiter.middle_owner = None;
-    }
-
-    let local_motion = if window.focused {
-        raw_motion.delta
+    let local_motion = if focused {
+        input.raw_motion.delta
     } else {
         Vec2::ZERO
     };
+    let pointer_ctx = FramePointerContext {
+        mouse: &input.mouse,
+        remote: &remote,
+        focused,
+        over_ui: input.capture.over_ui,
+        allow_remote,
+        local_motion,
+    };
+
+    let light_allowed = input.arbiter.middle_owner == Some(MiddleButtonOwner::LightOrbit);
+    session.track(&pointer_ctx, MouseButton::Middle, light_allowed);
+
+    if input.arbiter.middle_owner == Some(MiddleButtonOwner::LightOrbit) && !session.is_active() {
+        input.arbiter.middle_owner = None;
+    }
 
     // 原始像素增量转角位移；旋转轴使用上一帧传播的相机右轴和上轴。
-    if let Some(delta) = session.drag_delta(
-        &mouse,
-        &remote,
-        MouseButton::Middle,
-        local_motion,
-        allow_remote,
-    ) && delta != Vec2::ZERO
+    if let Some(delta) = session.drag_delta(&pointer_ctx, MouseButton::Middle)
+        && delta != Vec2::ZERO
     {
-        let angle = turn_radians(delta, settings.look_sensitivity);
+        let angle = turn_radians(delta, input.settings.look_sensitivity);
         let (cam_right, cam_up) = cams
             .iter()
             .next()
@@ -196,13 +202,16 @@ fn light_control(
         }
     }
 
-    if !*engaged && session.is_active() && let Ok((_, orbit)) = lights.single() {
-        *engaged = true;
-        info!(
-            "日光控制首次接管：太阳方位 {:.1}° / 仰角 {:.1}°（裸中键拖拽旋转日光已生效）",
-            orbit.azimuth.to_degrees(),
-            orbit.elevation.to_degrees(),
-        );
+    if session.is_active()
+        && let Ok((_, orbit)) = lights.single()
+    {
+        engaged.log(|| {
+            info!(
+                "日光控制首次接管：太阳方位 {:.1}° / 仰角 {:.1}°（裸中键拖拽旋转日光已生效）",
+                orbit.azimuth.to_degrees(),
+                orbit.elevation.to_degrees(),
+            );
+        });
     }
 }
 

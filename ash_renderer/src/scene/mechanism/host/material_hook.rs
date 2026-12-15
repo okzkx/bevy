@@ -107,7 +107,7 @@ fn report_material_seam(
     } else {
         "未注册"
     };
-    if hook_count != 1 {
+    if hook_count != 1 || materials.is_none() {
         warn!(
             "材质缝自检异常：GltfExtensionHandlers 挂载 {hook_count} 个 handler（期望 1 = \
              AshMaterialHook；0 = 材质缝断裂，>1 = 双注册劣化），Assets<StandardMaterial> {container}"

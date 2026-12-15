@@ -38,14 +38,79 @@ impl TestShape {
     }
 }
 
-/// 材质缓存键：颜色及 PBR 参数的浮点位模式；缺省标量使用 `f32::NAN` 位模式。
+/// 浮点缓存键规范化：将 `-0.0` 归并到 `+0.0`，保证数值等价的材质参数命中同一缓存。
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+/// 材质缓存键：按解析后的真实默认值（`metallic=0.0`、`perceptual_roughness=0.5`、
+/// `emissive=[0,0,0]`）编码位模式，避免 `None` 与显式默认值分裂为两份重复材质。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct MaterialKey {
     color: [u32; 3],
     metallic: u32,
     perceptual_roughness: u32,
-    /// 自发光（线性 rgb）各通道的位模式；None 用 f32::NAN 占位，与另一参数的缺省同法。
     emissive: [u32; 3],
+}
+
+impl MaterialKey {
+    fn from_resolved(
+        color: [f32; 3],
+        metallic: f32,
+        perceptual_roughness: f32,
+        emissive: [f32; 3],
+    ) -> Self {
+        Self {
+            color: color.map(canonical_f32_bits),
+            metallic: canonical_f32_bits(metallic),
+            perceptual_roughness: canonical_f32_bits(perceptual_roughness),
+            emissive: emissive.map(canonical_f32_bits),
+        }
+    }
+}
+
+/// 测试体创建参数束（对应 BRP `spawn_shape` 与程序化测试体调用，消除多参函数签名）。
+#[derive(Debug, Clone)]
+pub struct TestShapeParams<'a> {
+    pub shape: TestShape,
+    /// `base_color`（sRGB `[0,1]`）。
+    pub color: [f32; 3],
+    /// 金属度（缺省 0.0）。
+    pub metallic: Option<f32>,
+    /// 感知粗糙度（缺省 0.5）。
+    pub perceptual_roughness: Option<f32>,
+    /// 自发光（线性 RGB；缺省 `[0.0; 3]`）。
+    pub emissive: Option<[f32; 3]>,
+    pub translation: Option<Vec3>,
+    /// 欧拉角 YXZ 度数（与 `TransformEdit` 同口径）。
+    pub rotation_euler_deg: Option<Vec3>,
+    pub scale: Option<Vec3>,
+    pub name: Option<&'a str>,
+    /// 绕过形状缓存直造独立 mesh 资产。
+    pub unique: bool,
+}
+
+impl<'a> TestShapeParams<'a> {
+    /// 按形状与颜色构造默认测试体参数。
+    #[must_use]
+    pub fn new(shape: TestShape, color: [f32; 3]) -> Self {
+        Self {
+            shape,
+            color,
+            metallic: None,
+            perceptual_roughness: None,
+            emissive: None,
+            translation: None,
+            rotation_euler_deg: None,
+            scale: None,
+            name: None,
+            unique: false,
+        }
+    }
 }
 
 /// 延迟创建的测试资产缓存；首次需要时才创建并登记资源。
@@ -69,58 +134,63 @@ pub struct TestShapeReadback {
 /// 按形状创建 mesh、按颜色与可选 PBR 参数创建材质，并生成带指定变换的独立实体。
 ///
 /// # Errors
-/// 形状网格构造失败时返回错误。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "参数逐项对应 BRP 请求字段（形状/色/变换/命名/跳过缓存），便于与协议逐项对照"
-)]
+/// 参数含非有限数、`Assets<Mesh>`/`Assets<StandardMaterial>` 缺席或形状网格构造失败时返回错误。
 pub fn spawn_test_shape(
     world: &mut World,
-    shape: TestShape,
-    color: [f32; 3],
-    metallic: Option<f32>,
-    perceptual_roughness: Option<f32>,
-    // 自发光（线性 rgb），用于造可复现的自发光几何体。
-    emissive: Option<[f32; 3]>,
-    translation: Option<Vec3>,
-    rotation_euler_deg: Option<Vec3>,
-    scale: Option<Vec3>,
-    name: Option<&str>,
-    unique: bool,
+    params: TestShapeParams<'_>,
 ) -> Result<TestShapeReadback, ObjectOpError> {
+    let metallic = params.metallic.unwrap_or(0.0);
+    let perceptual_roughness = params.perceptual_roughness.unwrap_or(0.5);
+    let emissive = params.emissive.unwrap_or([0.0; 3]);
+    if !params.color.iter().all(|v| v.is_finite())
+        || !metallic.is_finite()
+        || !perceptual_roughness.is_finite()
+        || !emissive.iter().all(|v| v.is_finite())
+        || params.translation.is_some_and(|v| !v.is_finite())
+        || params.rotation_euler_deg.is_some_and(|v| !v.is_finite())
+        || params.scale.is_some_and(|v| !v.is_finite())
+    {
+        return Err(ObjectOpError::InvalidParams(
+            "测试体颜色/PBR/变换参数须全部为有限数".into(),
+        ));
+    }
+    if !world.contains_resource::<Assets<Mesh>>() {
+        return Err(ObjectOpError::ResourceMissing("Assets<Mesh>"));
+    }
+    if !world.contains_resource::<Assets<StandardMaterial>>() {
+        return Err(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"));
+    }
+
     // unique 为每个实体创建独立 mesh 资产；默认复用缓存 mesh。
-    // 坑：Assets<Mesh>/Assets<StandardMaterial> 须已初始化，否则 resource_mut 会 panic。
-    let (mesh_handle, mesh_created) = if unique {
-        (
-            world
-                .resource_mut::<Assets<Mesh>>()
-                .add(build_shape_mesh(shape)?),
-            true,
-        )
+    let (mesh_handle, mesh_created) = if params.unique {
+        let mesh = build_shape_mesh(params.shape)?;
+        let handle = world
+            .get_resource_mut::<Assets<Mesh>>()
+            .ok_or(ObjectOpError::ResourceMissing("Assets<Mesh>"))?
+            .add(mesh);
+        (handle, true)
     } else {
         match world
             .get_resource::<TestShapeAssets>()
-            .and_then(|a| a.meshes.get(&shape))
+            .and_then(|a| a.meshes.get(&params.shape))
             .cloned()
         {
             Some(handle) => (handle, false),
             None => {
-                let mesh = build_shape_mesh(shape)?;
-                let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+                let mesh = build_shape_mesh(params.shape)?;
+                let handle = world
+                    .get_resource_mut::<Assets<Mesh>>()
+                    .ok_or(ObjectOpError::ResourceMissing("Assets<Mesh>"))?
+                    .add(mesh);
                 world
                     .get_resource_or_insert_with(TestShapeAssets::default)
                     .meshes
-                    .insert(shape, handle.clone());
+                    .insert(params.shape, handle.clone());
                 (handle, true)
             }
         }
     };
-    let key = MaterialKey {
-        color: color.map(f32::to_bits),
-        metallic: metallic.unwrap_or(f32::NAN).to_bits(),
-        perceptual_roughness: perceptual_roughness.unwrap_or(f32::NAN).to_bits(),
-        emissive: emissive.unwrap_or([f32::NAN; 3]).map(f32::to_bits),
-    };
+    let key = MaterialKey::from_resolved(params.color, metallic, perceptual_roughness, emissive);
     let material_handle = match world
         .get_resource::<TestShapeAssets>()
         .and_then(|a| a.materials.get(&key))
@@ -129,15 +199,13 @@ pub fn spawn_test_shape(
         Some(handle) => handle,
         None => {
             let handle = world
-                .resource_mut::<Assets<StandardMaterial>>()
+                .get_resource_mut::<Assets<StandardMaterial>>()
+                .ok_or(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"))?
                 .add(StandardMaterial {
-                    base_color: Color::srgb(color[0], color[1], color[2]),
-                    // 未提供时采用 metallic=0、perceptual_roughness=0.5。
-                    metallic: metallic.unwrap_or(0.0),
-                    perceptual_roughness: perceptual_roughness.unwrap_or(0.5),
-                    emissive: emissive.map_or(bevy::color::LinearRgba::BLACK, |e| {
-                        bevy::color::LinearRgba::rgb(e[0], e[1], e[2])
-                    }),
+                    base_color: Color::srgb(params.color[0], params.color[1], params.color[2]),
+                    metallic,
+                    perceptual_roughness,
+                    emissive: bevy::color::LinearRgba::rgb(emissive[0], emissive[1], emissive[2]),
                     ..Default::default()
                 });
             world
@@ -148,18 +216,19 @@ pub fn spawn_test_shape(
         }
     };
     let mut transform = Transform::IDENTITY;
-    if let Some(t) = translation {
+    if let Some(t) = params.translation {
         transform.translation = t;
     }
-    if let Some(r) = rotation_euler_deg {
+    if let Some(r) = params.rotation_euler_deg {
         transform.rotation = euler_deg_yxz(r);
     }
-    if let Some(s) = scale {
+    if let Some(s) = params.scale {
         transform.scale = s;
     }
-    let name = name
+    let name = params
+        .name
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("测试体-{}", shape.as_str()));
+        .unwrap_or_else(|| format!("测试体-{}", params.shape.as_str()));
     let mesh = mesh_handle.id();
     let material = material_handle.id();
     let entity = world
@@ -172,7 +241,7 @@ pub fn spawn_test_shape(
         .id();
     Ok(TestShapeReadback {
         entity,
-        shape,
+        shape: params.shape,
         mesh,
         material,
         mesh_created,
@@ -195,8 +264,8 @@ fn build_shape_mesh(shape: TestShape) -> Result<Mesh, ObjectOpError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{spawn_test_shape, TestShape};
-    use crate::scene::mechanism::{apply_transform_edit, TransformEdit};
+    use super::{spawn_test_shape, TestShape, TestShapeParams};
+    use crate::scene::mechanism::{apply_transform_edit, ObjectOpError, TransformEdit};
     use bevy::{
         math::{EulerRot, Quat, Vec3},
         prelude::*,
@@ -210,16 +279,10 @@ mod tests {
         let euler = Vec3::new(23.0, 41.0, -17.0);
         let readback = spawn_test_shape(
             &mut world,
-            TestShape::Cuboid,
-            [0.8, 0.8, 0.8],
-            None,
-            None,
-            None,
-            None,
-            Some(euler),
-            None,
-            None,
-            false,
+            TestShapeParams {
+                rotation_euler_deg: Some(euler),
+                ..TestShapeParams::new(TestShape::Cuboid, [0.8, 0.8, 0.8])
+            },
         )
         .expect("测试 cuboid 构建应成功");
         apply_transform_edit(
@@ -239,5 +302,38 @@ mod tests {
             euler.z.to_radians(),
         );
         assert!(from_spawn.abs_diff_eq(from_edit, 1e-6));
+    }
+
+    #[test]
+    fn material_key_normalizes_defaults_and_returns_error_when_assets_missing() {
+        let mut empty_world = World::new();
+        assert!(matches!(
+            spawn_test_shape(
+                &mut empty_world,
+                TestShapeParams::new(TestShape::Sphere, [0.5, 0.5, 0.5]),
+            ),
+            Err(ObjectOpError::ResourceMissing("Assets<Mesh>"))
+        ));
+
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let a = spawn_test_shape(
+            &mut world,
+            TestShapeParams::new(TestShape::Sphere, [0.5, 0.5, 0.5]),
+        )
+        .unwrap();
+        let b = spawn_test_shape(
+            &mut world,
+            TestShapeParams {
+                metallic: Some(0.0),
+                perceptual_roughness: Some(0.5),
+                emissive: Some([-0.0, 0.0, 0.0]),
+                ..TestShapeParams::new(TestShape::Sphere, [0.5, 0.5, 0.5])
+            },
+        )
+        .unwrap();
+        assert_eq!(a.material, b.material, "显式默认值应复用同一材质缓存");
+        assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 1);
     }
 }

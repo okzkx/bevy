@@ -13,12 +13,7 @@ pub struct TransformEdit {
     pub scale: Option<Vec3>,
 }
 
-/// 编辑被拒的原因：目标实体不在 World，或实体上没有 Transform。
-#[derive(Debug)]
-pub enum TransformEditError {
-    EntityMissing,
-    TransformMissing,
-}
+use super::scene_op_error::TransformEditError;
 
 /// egui pass 生成、[`apply_transform_edits`] 消费的编辑队列。
 #[derive(Resource, Default)]
@@ -61,7 +56,10 @@ pub(crate) fn euler_deg_yxz(e: Vec3) -> Quat {
 /// 单条编辑失败时记录警告并丢弃该项，继续处理后续编辑。
 #[system]
 pub(crate) fn apply_transform_edits(world: &mut World) {
-    let edits = std::mem::take(&mut world.resource_mut::<TransformEditQueue>().0);
+    let Some(mut queue) = world.get_resource_mut::<TransformEditQueue>() else {
+        return;
+    };
+    let edits = std::mem::take(&mut queue.0);
     for (entity, edit) in edits {
         if let Err(e) = apply_transform_edit(world, entity, edit.clone()) {
             warn!("Transform 编辑被拒（{e:?}）：实体 {entity:?}，编辑 {edit:?}");
