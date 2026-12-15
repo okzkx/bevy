@@ -8,6 +8,7 @@ use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 use crate::render::stats::frame_trace::Prepared;
 
+use super::config::transparent_skip_reason;
 use super::passes::{TransparentFrame, TransparentPasses, TransparentPipeline};
 use super::resources::TransparentTargets;
 
@@ -53,13 +54,18 @@ pub struct TransparentGpu {
 }
 
 impl TransparentGpu {
-    /// 备料本帧透明层录制束；空场自报 `AutoSkipped("空场")`。
+    /// 备料本帧透明层录制束；空场或本帧活跃材质无透明项时自报 `AutoSkipped`，跳过全部 105 趟排序与空前向 pass。
     ///
     /// # Errors
     /// 在场行数超过透明行容量上限。
-    pub fn prepare(&self, slot: usize, count: u32) -> Result<Prepared<TransparentFrame<'_>>> {
-        if count == 0 {
-            return Ok(Prepared::skipped("空场"));
+    pub fn prepare(
+        &self,
+        slot: usize,
+        count: u32,
+        has_transparent_material: bool,
+    ) -> Result<Prepared<TransparentFrame<'_>>> {
+        if let Some(reason) = transparent_skip_reason(count, has_transparent_material) {
+            return Ok(Prepared::skipped(reason));
         }
         Ok(Prepared::recorded(TransparentFrame {
             transparent_set: self.targets.frame_set(slot),

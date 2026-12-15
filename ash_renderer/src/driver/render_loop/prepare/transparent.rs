@@ -13,14 +13,15 @@ pub(in crate::driver) struct TransparentInput<'w> {
     pub(in crate::driver) gpu: ResMut<'w, TransparentGpu>,
 }
 
-/// 备料本帧透明层录制束与自报追踪；在场行数超过透明行容量时报错退出。
+/// 备料本帧透明层录制束与自报追踪；空场或无透明材质时跳过全部排序与前向录制，超容量报错退出。
 pub(in crate::driver) fn transparent_draw<'a>(
     transparent: &'a TransparentInput<'_>,
     slot: usize,
     count: u32,
+    has_transparent_material: bool,
 ) -> Result<Prepared<TransparentFrame<'a>>, BevyError> {
     transparent
         .gpu
-        .prepare(slot, count)
+        .prepare(slot, count, has_transparent_material)
         .or_fatal("透明行收集 dispatch 输入组装失败，渲染链无法继续")
 }

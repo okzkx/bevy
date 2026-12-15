@@ -13,6 +13,21 @@ pub const TRANSPARENT_PUSH_SIZE: u32 = 4;
 /// `sort` 的 push 大小：`(k, j)` 两个 `u32`。
 pub const TRANSPARENT_SORT_PUSH: u32 = 8;
 
+/// 透明段执行门控：空场或无透明材质行时跳过全部 105 趟排序、填充与空前向 pass。
+#[must_use]
+pub(crate) fn transparent_skip_reason(
+    instance_count: u32,
+    has_transparent_material: bool,
+) -> Option<&'static str> {
+    if instance_count == 0 {
+        Some("空场")
+    } else if !has_transparent_material {
+        Some("无透明材质行")
+    } else {
+        None
+    }
+}
+
 /// 预生成 bitonic 排序的 `(k, j)` 序列：`k` 从 2 倍增到 `n`，每个 `k` 下 `j` 从 `k/2` 减半到 1。
 ///
 /// # Errors
@@ -39,7 +54,16 @@ pub(crate) fn bitonic_sequence(n: u32) -> Result<Vec<[u8; TRANSPARENT_SORT_PUSH 
 
 #[cfg(test)]
 mod tests {
-    use super::{bitonic_sequence, TRANSPARENT_CAPACITY};
+    use super::{bitonic_sequence, transparent_skip_reason, TRANSPARENT_CAPACITY};
+
+    #[test]
+    fn transparent_gate_tracks_zero_to_one_to_zero_transitions() {
+        assert_eq!(transparent_skip_reason(0, false), Some("空场"));
+        assert_eq!(transparent_skip_reason(0, true), Some("空场"));
+        assert_eq!(transparent_skip_reason(103, false), Some("无透明材质行"));
+        assert_eq!(transparent_skip_reason(103, true), None);
+        assert_eq!(transparent_skip_reason(103, false), Some("无透明材质行"));
+    }
 
     /// 与 `transparent_sort.wgsl` 相同的排序网络，CPU 上跑。
     fn bitonic_sort(entries: &mut [(f32, u32)]) {

@@ -329,7 +329,7 @@ pub(crate) fn draw_frame(
     // 四环写入：模型增量 + 材质全量 + 在场全量 + LOD 表增量，都落本帧槽的环
     // （wait_for_slot 之后，fence 证据同本帧 UBO）。
     drawlist::write_model_ring(&mut scene.instance_table, ledger, &dirty.model, slot)?;
-    drawlist::write_material_ring(
+    let has_transparent_material = drawlist::write_material_ring(
         &mut scene.instance_table,
         sources.std_materials,
         &scene.image_cache,
@@ -448,7 +448,8 @@ pub(crate) fn draw_frame(
     // 本帧呈现目标与 render_finished 同号（按 image 分配），录制提交与 present 共用
     let target = gpu.swapchain.target(index);
     let instances = &scene.instance_table;
-    let transparent_prepared = transparent_draw(transparent, slot, indirect_count)?;
+    let transparent_prepared =
+        transparent_draw(transparent, slot, indirect_count, has_transparent_material)?;
     let transparent_outcome = transparent_prepared.outcome;
     let transparent_frame = transparent_prepared.draw;
     // shadow：命令组装（读 shadow 标记 + LOD 档位环，逐在场行 × 每 cascade，无遮挡参与、
