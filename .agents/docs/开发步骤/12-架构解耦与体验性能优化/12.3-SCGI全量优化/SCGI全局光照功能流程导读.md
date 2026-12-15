@@ -9,8 +9,8 @@ SCGI v2 围绕一条核心不变式展开：**世界空间级联表面缓存保�
 
 1. **全量 `DEVICE_LOCAL` + GPU-Driven Indirect**：全部大型表面缓存表常驻独显显存（~48–56 MiB），`eviction` 每帧构建紧凑 `active_patches` 并写入 `dispatch_args`，`estimation` 与 `spatial_filter` 走 `vkCmdDispatchIndirect` 按真实活跃槽派发，消灭 PCIe 读瓶颈与满池 65,536 空转。
 2. **数学与物理底座归正**：正交旋转八面体 16 桶消除六轴翻跳；余弦加权半球采样 + 零振铃 SH（`a=b=0.6`）守恒 `E = πL`；IBL cubemap mip 1 替代 16 步天空 raymarch；1-hit 硬件阴影射线取代 CSM；预曝光域（`×0.01 / ×100.0`）杜绝 100,000 lx 户外 FP16 溢出。
-3. **快收敛 + 无跳变主动轮转**：取消双层慢 EMA，改为单层亮度标量方差引导混合 + CPU 16 帧衰减式光照响应窗口；废弃脆性 11.8 `ScreenOnly`，以「新槽/瞬态必估 + 稳态 `1/stride` 轮转 + 24 帧真收敛安全冻结」取代。
-4. **2D `8×8` 全彩屏幕消费链**：1/4 分辨率 Guide Pass 一次性反投影；3×`RGBA8_UNORM` 恢复全彩 RGB L1；空间去噪前独立运行 1/4 SVGF-lite 时域重投影 + 2.5σ 3×3 邻域方差钳位；全分辨率上采样增加锐边/90° 倒角最近前景兜底消灭亮蓝光晕与 1 px 白点。
+3. **快收敛 + 零方块闪烁主动轮转**：取消双层慢 EMA，改为单层亮度标量时域混合（稳态锁定 `GI_CALM_HYSTERESIS = 0.988` 杜绝单帧火点反向击穿滞后）+ CPU 16 帧衰减式光照响应窗口；废弃脆性 11.8 `ScreenOnly`，以「新槽/瞬态必估 + 稳态 `1/stride` 轮转 + 24 帧真收敛安全冻结」取代。
+4. **2D `8×8` 全彩屏幕消费链**：1/4 分辨率 Guide Pass 一次性反投影；3×`RGBA8_UNORM` 恢复全彩 RGB L1；空间去噪前独立运行 1/4 SVGF-lite 时域重投影（稳态 `alpha = 0.10`，`3.0σ` 3×3 邻域方差钳位）；全分辨率上采样增加锐边/90° 倒角最近前景兜底消灭亮蓝光晕与 1 px 白点。
 5. **真实感合成与控制面同源**：零扩容复用 `frame.scgi[1..3]` 传入 `gi_intensity` 与 Lagarde 间接高光遮蔽（D6），理顺 `micro_ao` 权重至 `0.35`；BRP 7 方法与 egui 面板共用唯一范围真源 `GI_PARAM_RANGES` 与 160B 帧槽异步读回快照。
 
 ## 二、整帧数据流与同步时序
@@ -73,9 +73,9 @@ flowchart TD
 | 修改 1/4 屏幕稳像、去噪或上采样兜底 | `shaders/scene/gi/{screen_guide,screen_gather,screen_temporal,denoise,upsample}.wgsl`、`passes/gi/resources/targets.rs` |
 | 修改合成融合、高光遮蔽或 `micro_ao` | `shaders/scene/gbuffer/gbuffer_composite.wgsl`、`driver/render_loop/draw_frame.rs` |
 
-## 四、全量代码改动汇总（`888bf3b22..1c02cd58c`）
+## 四、全量代码改动汇总（`goal/12.3`）
 
-本分支共 **17 笔分组提交**（代码 9 笔 + 阶段施工记录 8 笔），业务与测试脚本总变更 **`107 files changed, +10,497 / -9,189 lines`**：
+本分支覆盖 `12.3.0`～`12.3.8` 九段重构与收官后表面体素方块闪烁专项加固（业务代码 + 回归脚本 + 阶段记录与知识笔记）：
 
 - **着色器重写（30 个 WGSL 文件，含新增 4 个）**：
   - 新增：`raytracing_alpha.wgsl`、`emissive_plan.wgsl`、`screen_guide.wgsl`、`screen_temporal.wgsl`；
