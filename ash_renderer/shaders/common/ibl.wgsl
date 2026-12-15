@@ -71,7 +71,7 @@ fn sh_irradiance(n: vec3f, coeffs: array<vec4f, 9>) -> vec3f {
     return e;
 }
 
-// ---- GlobalProbe 16 桶（9.3）----
+// ---- GlobalProbe 16 桶 ----
 
 // 一个桶的 RGBL1 求值：存储系数已折 Y00/Y1 基常数（见 `global_probe.wgsl`），
 // 求值式只剩 l0 + l1·n。桶索引由调用方算：`direction_to_bucket_index(n, 4u) * 4u`
@@ -126,11 +126,11 @@ fn uniform_sphere(xi: vec2f) -> vec3f {
     return vec3f(r * cos(phi), r * sin(phi), z);
 }
 
-// ---- 环境项的两处防噪处理（9.2.8）：不透明与透明共用，别在两侧各写一份 ----
+// ---- 环境项的两处防噪处理：不透明与透明共用，避免两侧重复 ----
 
 // IBL 用的入射法线：双面几何（帘布/叶片）的背面法线朝外，dot(n,V)<0 时 DFG 落到掠射
 // 端 A/B≈1，高光 ≈ 整张环境辐射——再叠法线贴图的逐像素抖动就是白点。这里翻到视向
-// 侧；直接光不用它（那条路径与 9.2.7 基线保持逐位一致）。
+// 侧；直接光不用它。
 fn ibl_normal(n: vec3f, v: vec3f) -> vec3f {
     return select(n, -n, dot(n, v) < 0.0);
 }
@@ -182,12 +182,10 @@ fn ibl_specular(
     return pre * (f0 * ab.x + vec3f(ab.y));
 }
 
-/// IBL 高光的**纯表达式抽取**（10.3）：入参是调用方已算好的 `n` / `no_v` / `p_ibl`，
-/// 本函数只做「预滤波查表 × 强度」，不碰法线翻正与粗糙度撑开——
-/// 那两步的调用点在合成端，抽出去会让导数口径（`dpdx/dpdy`）跟着搬家。
+/// IBL 高光的纯表达式抽取：入参是调用方已算好的 `n` / `no_v` / `p_ibl`，
+/// 本函数只做「预滤波查表 × 强度」，不碰法线翻正与粗糙度撑开（避免导数口径变化）。
 ///
-/// SSR 合成 pass 用它重算「这个像素原本加过多少 IBL 高光」，再把这一项减掉换成命中色，
-/// 所以两处必须逐字节同式：合成端 [`ibl_environmental`] 与本函数共用它。
+/// SSR 合成 pass 用它重算该像素原本加过的 IBL 高光，与合成端共享逐字节同式。
 fn ibl_specular_from(
     env: texture_cube<f32>,
     samp: sampler,
@@ -200,4 +198,34 @@ fn ibl_specular_from(
     intensity: f32,
 ) -> vec3f {
     return ibl_specular(env, samp, dfg, n, v, no_v, f0, p_ibl, IBL_MAX_MIP) * intensity;
+}
+
+/// 合成端与透明前向共用的 IBL 漫反射 + 高光项载体。
+struct IblTerms {
+    diffuse: vec3f,
+    specular: vec3f,
+    irradiance: vec3f,
+}
+
+/// 组合环境漫反射（已投影辐照度 `irradiance` × Lambert `1/π` × 强度）与 split-sum 高光项，
+/// 供不透明合成（`gbuffer_composite.wgsl`）与透明前向（`transparent_forward.wgsl`）共享。
+fn ibl_compose_terms(
+    diffuse_color: vec3f,
+    f0: vec3f,
+    n: vec3f,
+    v: vec3f,
+    no_v: f32,
+    p_ibl: f32,
+    irradiance: vec3f,
+    intensity: f32,
+    env: texture_cube<f32>,
+    samp: sampler,
+    dfg: texture_2d<f32>,
+) -> IblTerms {
+    let phys_irradiance = irradiance * intensity;
+    return IblTerms(
+        diffuse_color * Fd_Lambert() * phys_irradiance,
+        ibl_specular_from(env, samp, dfg, n, v, no_v, p_ibl, f0, intensity),
+        phys_irradiance,
+    );
 }

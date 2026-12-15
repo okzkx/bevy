@@ -196,7 +196,6 @@ pub(crate) fn draw_frame(
     post.write_slot_ubos(slot)?;
     cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
-    transparent.clear_slot_count(slot)?;
 
     let gbuffer_sampled_set = post.gbuffer.sampled_set(slot);
     let ldr_target = (
@@ -330,7 +329,7 @@ pub(crate) fn draw_frame(
     // 四环写入：模型增量 + 材质全量 + 在场全量 + LOD 表增量，都落本帧槽的环
     // （wait_for_slot 之后，fence 证据同本帧 UBO）。
     drawlist::write_model_ring(&mut scene.instance_table, ledger, &dirty.model, slot)?;
-    drawlist::write_material_ring(
+    let has_transparent_material = drawlist::write_material_ring(
         &mut scene.instance_table,
         sources.std_materials,
         &scene.image_cache,
@@ -449,7 +448,8 @@ pub(crate) fn draw_frame(
     // 本帧呈现目标与 render_finished 同号（按 image 分配），录制提交与 present 共用
     let target = gpu.swapchain.target(index);
     let instances = &scene.instance_table;
-    let transparent_prepared = transparent_draw(transparent, slot, indirect_count)?;
+    let transparent_prepared =
+        transparent_draw(transparent, slot, indirect_count, has_transparent_material)?;
     let transparent_outcome = transparent_prepared.outcome;
     let transparent_frame = transparent_prepared.draw;
     // shadow：命令组装（读 shadow 标记 + LOD 档位环，逐在场行 × 每 cascade，无遮挡参与、
@@ -584,7 +584,11 @@ pub(crate) fn draw_frame(
     gpu.frames.record_frame(&target, &mut feature, &res)?;
     let has_ssao = feature.ssao.is_some();
     let has_reflection = feature.reflection.is_some();
+    let has_cluster_build = feature.cluster.build.is_some();
+    let has_transparent = feature.transparent.is_some();
     drop(feature);
+    cluster.gpu.on_submitted(slot, has_cluster_build);
+    transparent.gpu.on_submitted(slot, has_transparent);
     if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
         rt_gpu.on_submitted(slot, has_rt_debug);
     }

@@ -1,7 +1,8 @@
 //! 延迟光照与光源分簇运行时自治包：收拢 `CompositePipeline` + `ClusterBuildPass` +
-//! `LightClusterTable`，统一两阶段初始化、窗口 resize 与帧备料。
+//! `LightClusterTable`，统一两阶段初始化、窗口 resize、帧槽写入与提交后槽位发布。
 
 use ash::vk;
+use bevy::math::Mat4;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
@@ -10,8 +11,9 @@ use crate::render::core::device::context::Context;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::stats::frame_trace::Prepared;
 
-use super::cluster::{ClusterBuildDraw, ClusterBuildPass, LightClusterTable};
-use super::composite_pipeline::CompositePipeline;
+use super::config::pack_cluster_uniforms;
+use super::passes::{ClusterBuildDraw, ClusterBuildPass, CompositePipeline};
+use super::resources::LightClusterTable;
 
 /// 光照/分簇初始化阶段 A 产物：建光源分簇常驻表并交出 set 布局。
 pub struct LightingStage {
@@ -37,6 +39,7 @@ impl LightingStage {
             composite,
             cluster_build,
             clusters: self.clusters,
+            last_submitted_slot: None,
         })
     }
 }
@@ -49,12 +52,39 @@ pub struct LightingGpu {
     composite: CompositePipeline,
     cluster_build: ClusterBuildPass,
     clusters: LightClusterTable,
+    /// 最近一次已提交成功并运行过 `cluster_build` 的帧槽（供低频 BRP 诊断读取）。
+    last_submitted_slot: Option<usize>,
 }
 
 impl LightingGpu {
-    /// 窗口 resize 时幂等重建分簇网格表（光源常驻表本身不重建）。
+    /// 窗口 resize 时幂等重建分簇网格表（光源常驻表本身不重建；清空已提交槽避免跨尺寸误读）。
     pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        if self.clusters.extent() != extent {
+            self.last_submitted_slot = None;
+        }
         self.clusters.rebuild(ctx, extent)
+    }
+
+    /// 写本帧槽的 160B `ClusterParams` 与光源常驻表脏行（须在 `wait_for_slot` 之后调用）。
+    ///
+    /// # Errors
+    /// uniform 或光源常驻表写入失败。
+    pub fn write_slot(
+        &mut self,
+        slot: usize,
+        view_proj: &Mat4,
+        inv_view_proj: &Mat4,
+        extent: vk::Extent2D,
+    ) -> Result<()> {
+        let uniform = pack_cluster_uniforms(
+            view_proj,
+            inv_view_proj,
+            extent,
+            self.clusters.grid(),
+            self.clusters.light_count(),
+        );
+        self.clusters.uniform(slot).write(0, &uniform)?;
+        self.clusters.write_light_dirty(slot)
     }
 
     /// 备料本帧 `cluster_build` dispatch（空场自动跳过并自报追踪）。
@@ -65,6 +95,18 @@ impl LightingGpu {
         } else {
             Prepared::recorded(self.cluster_build.draw(self.clusters.grid()))
         }
+    }
+
+    /// `queue_submit` 成功后发布本帧是否已运行 `cluster_build`（未跑时保留上一有效槽）。
+    pub fn on_submitted(&mut self, slot: usize, built: bool) {
+        if built {
+            self.last_submitted_slot = Some(slot);
+        }
+    }
+
+    #[must_use]
+    pub fn last_submitted_slot(&self) -> Option<usize> {
+        self.last_submitted_slot
     }
 
     #[must_use]

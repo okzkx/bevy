@@ -1,16 +1,23 @@
-//! 透明命令链的 buffer 与描述符集（每帧槽一份，容量固定）。
+//! 透明命令链的 buffer 与描述符集（每帧槽一份，容量固定，resize 不重建）。
+//!
+//! 索引列表、深度键、间接命令环与透明行计数全部驻留 `DEVICE_LOCAL` 显存：
+//! - 帧首 GPU 侧 `cmd_fill_buffer` 清零 `counts` 并填 `-inf` 至 `keys`，零跨 PCIe 原子争用；
+//! - 低频 BRP 诊断通过 `one_shot_readback` 同步安全回读最近已提交帧槽。
 
 use ash::{vk, Device};
 use bevy::log::info;
-use bevy::prelude::Resource;
 
-use crate::common::error::Result;
+use crate::common::bytes::read_u32_le;
+use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::binding::storage_sets;
-use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
+use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings};
+use crate::render::core::device::one_shot_readback::readback_buffer;
 use crate::render::Context;
+
+use super::super::config::TRANSPARENT_CAPACITY;
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
@@ -25,25 +32,19 @@ pub(crate) static TRANSPARENT_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     ],
 );
 
-/// 透明行容量，索引列表、深度键、命令环都按它分配。在场行数超过它时
-/// [`super::TransparentPasses::collect`] 直接报错。
-pub const TRANSPARENT_CAPACITY: u32 = 16384;
-
-/// 透明命令链，每帧槽一份。容量固定，resize 不重建。set 布局：b0 索引列表 /
-/// b1 深度键 / b2 命令环 / b3 计数，只给 compute 用；绘制直接读命令环 buffer。
-#[derive(Resource)]
+/// 透明命令链，每帧槽一份。容量固定，resize 不重建。
 pub struct TransparentTargets {
     device: Device,
     set_layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     sets: Vec<vk::DescriptorSet>,
-    /// 透明行的实例槽号（显存）。
+    /// 透明行的实例槽号（`DEVICE_LOCAL`）。
     index_lists: FrameRings,
-    /// 排序用的视深（f32）。
+    /// 排序用的视深（`DEVICE_LOCAL`，每帧 GPU 填 `-inf`）。
     keys: FrameRings,
-    /// 间接绘制命令，每条 20B。
+    /// 间接绘制命令，每条 20B（`DEVICE_LOCAL`）。
     commands: FrameRings,
-    /// 透明行数（CPU 可见）：CPU 每帧清零，collect 原子累加，BRP 直读。
+    /// 透明行数（`DEVICE_LOCAL`，每帧 GPU 侧 `cmd_fill_buffer(0)` 清零，collect 原子累加）。
     counts: FrameRings,
 }
 
@@ -78,7 +79,8 @@ impl TransparentTargets {
             BufferRole::IndirectCommands,
             &sharing,
         )?;
-        let counts = FrameRings::with_families(device, contract, 4, BufferRole::Storage, &sharing)?;
+        let counts =
+            FrameRings::with_families(device, contract, 4, BufferRole::DeviceStorage, &sharing)?;
         let mut this = Self {
             device: ctx.device.clone(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -103,7 +105,7 @@ impl TransparentTargets {
             storage_sets::create_sets(&ctx.device, &TRANSPARENT_SET_DESC, this.set_layout, &slots)
         }?;
         info!(
-            "透明命令链就绪: 透明行容量 {TRANSPARENT_CAPACITY}（索引/键列表 + 命令环 + 计数）× {} 帧槽",
+            "透明命令链就绪: 透明行容量 {TRANSPARENT_CAPACITY}（索引/键列表 + 命令环 + DEVICE_LOCAL 计数）× {} 帧槽",
             this.sets.len(),
         );
         Ok(this)
@@ -124,20 +126,30 @@ impl TransparentTargets {
         self.commands.raw(slot)
     }
 
-    /// 第 `slot` 帧槽的深度键 buffer；每帧先填 -inf，空位排序后落在最前面。
+    /// 第 `slot` 帧槽的深度键 buffer（每帧先由 GPU 填 `-inf`）。
     #[must_use]
     pub fn key_buffer(&self, slot: usize) -> BufferHandle {
         self.keys.raw(slot)
     }
 
-    /// 第 `slot` 帧槽的透明行数。BRP 读到的是该槽上一轮（两帧前）的结果。
+    /// 第 `slot` 帧槽的透明行计数 buffer（每帧先由 GPU 填 0）。
     #[must_use]
-    pub fn count(&mut self, slot: usize) -> &mut GpuBuffer {
-        self.counts.slot_mut(slot)
+    pub fn count_buffer(&self, slot: usize) -> BufferHandle {
+        self.counts.raw(slot)
     }
 
-    /// 读回第 `slot` 帧槽的索引列表和深度键，供 BRP 排序对照。每次临时建
-    /// staging，只给低频诊断用，不要放进帧循环。
+    /// 低频 BRP 诊断同步回读第 `slot` 帧槽的透明行计数。
+    ///
+    /// # Errors
+    /// 回读提交失败或解码失败。
+    pub fn readback_count(&self, ctx: &Context, slot: usize) -> Result<u32> {
+        let mut bytes = [0u8; 4];
+        readback_buffer(ctx, self.counts.raw(slot), &mut bytes)?;
+        read_u32_le(&bytes, 0)
+            .ok_or_else(|| VulkanError::Contract("透明行计数回读解码失败".into()))
+    }
+
+    /// 低频 BRP 诊断同步回读第 `slot` 帧槽的索引列表和深度键。
     ///
     /// # Errors
     /// 读回提交失败（设备丢失等）。
@@ -148,22 +160,13 @@ impl TransparentTargets {
         indices: &mut [u8],
         keys: &mut [u8],
     ) -> Result<()> {
-        crate::render::core::device::one_shot_readback::readback_buffer(
-            ctx,
-            self.index_lists.raw(slot),
-            indices,
-        )?;
-        crate::render::core::device::one_shot_readback::readback_buffer(
-            ctx,
-            self.keys.raw(slot),
-            keys,
-        )
+        readback_buffer(ctx, self.index_lists.raw(slot), indices)?;
+        readback_buffer(ctx, self.keys.raw(slot), keys)
     }
 }
 
 impl Drop for TransparentTargets {
     fn drop(&mut self) {
-        // 不等 GPU：退出时 teardown 已先 device_wait_idle；buffer 随字段释放
         unsafe {
             if self.pool != vk::DescriptorPool::null() {
                 self.device.destroy_descriptor_pool(self.pool, None);

@@ -16,9 +16,9 @@ use bevy::prelude::*;
 use crate::common::bytes::put_u32s;
 use crate::common::error_syntax::ResultTierExt;
 use crate::render::{
-    material_alpha_fields, pack_lod_entry, pack_material_record, pack_model, BindlessTextureTable,
-    ImageCache, InstanceTable, MeshPool, LOD_ENTRY_SIZE, LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE,
-    MODEL_STRIDE, NO_TEXTURE_INDEX,
+    material_alpha_fields, material_is_transparent, pack_lod_entry, pack_material_record,
+    pack_model, BindlessTextureTable, ImageCache, InstanceTable, MeshPool, LOD_ENTRY_SIZE,
+    LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX,
 };
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
@@ -50,7 +50,8 @@ pub(crate) fn write_model_ring(
 }
 
 /// 写材质环（全量）：可绘行的去重材质 → 本帧槽的环。内容每帧从资产容器/驻留缓存
-/// 现读，材质参数变化与贴图换槽自动次帧生效。
+/// 现读，材质参数变化与贴图换槽自动次帧生效；同时返回本帧在场活跃材质中是否存在透明材质，
+/// 供透明前向链在 0 透明帧真正跳过 105 趟 bitonic sort 与空前向 pass。
 ///
 /// 不做增量：全量重写本身就是材质内容的变更通道，增量写会把参数变化冻结在旧记录
 /// 里，还得另开通道补齐。
@@ -60,7 +61,8 @@ pub(crate) fn write_material_ring(
     image_cache: &ImageCache,
     materials: &[AssetId<StandardMaterial>],
     frame: usize,
-) -> Result<(), BevyError> {
+) -> Result<bool, BevyError> {
+    let mut has_transparent = false;
     for id in materials {
         let Some(material) = std_materials.get(*id) else {
             continue; // 行级判定已暂缓缺材质的行，环侧不补写
@@ -68,6 +70,7 @@ pub(crate) fn write_material_ring(
         let Some(slot) = table.material_slot(*id) else {
             continue; // 可绘行的材质槽必在；防御性跳过
         };
+        has_transparent |= material_is_transparent(material);
         let color = material.base_color.to_linear();
         let resident = |texture: Option<&Handle<Image>>| {
             texture.and_then(|handle| image_cache.slots(handle.id()))
@@ -102,7 +105,7 @@ pub(crate) fn write_material_ring(
             .write(u64::from(slot) * MATERIAL_RECORD_SIZE, &bytes)
             .or_fatal("材质环写失败，渲染链无法继续")?;
     }
-    Ok(())
+    Ok(has_transparent)
 }
 
 /// 写在场环（全量）：可绘行槽号列表 → 本帧槽的环。列表来自组装缓存，但环按帧槽
@@ -167,4 +170,39 @@ pub(crate) fn write_lod_table_ring(
         clear_lod_slots.push(slot);
     }
     Ok(clear_lod_slots)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render::material_is_transparent;
+    use bevy::pbr::StandardMaterial;
+    use bevy::prelude::AlphaMode;
+
+    fn any_transparent<'a>(materials: impl IntoIterator<Item = &'a StandardMaterial>) -> bool {
+        materials.into_iter().any(material_is_transparent)
+    }
+
+    /// 0 → 1 → 0 动态切换材质 alpha_mode（不透明 ↔ 半透明）必须实时翻转判定，不滞后。
+    #[test]
+    fn transparent_material_detection_tracks_dynamic_toggles() {
+        let opaque = StandardMaterial {
+            alpha_mode: AlphaMode::Opaque,
+            ..Default::default()
+        };
+        let mask = StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..Default::default()
+        };
+        let mut dynamic = StandardMaterial {
+            alpha_mode: AlphaMode::Opaque,
+            ..Default::default()
+        };
+        assert!(!any_transparent([&opaque, &mask, &dynamic]));
+        dynamic.alpha_mode = AlphaMode::Blend;
+        assert!(any_transparent([&opaque, &mask, &dynamic]));
+        dynamic.alpha_mode = AlphaMode::Add;
+        assert!(any_transparent([&opaque, &mask, &dynamic]));
+        dynamic.alpha_mode = AlphaMode::Opaque;
+        assert!(!any_transparent([&opaque, &mask, &dynamic]));
+    }
 }

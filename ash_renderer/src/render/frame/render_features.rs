@@ -40,8 +40,8 @@ pub struct RenderFeatures<'a> {
     pub shadow: ShadowFrameDraw,
     /// 光源分簇：② build dispatch（空场 None）与恒绑 set（collect/合成/透明前向）。
     pub cluster: ClusterFrameDraw,
-    /// 透明层：收集/排序/组装 dispatch + 透明绘制（空场为 None）。
-    pub transparent: Option<TransparentFrame>,
+    /// 透明层：收集/排序/组装 dispatch + 透明绘制（空场或无透明材质为 None）。
+    pub transparent: Option<TransparentFrame<'a>>,
     /// 环境光照：② 段烘焙（脏帧才录）与 ⑤ 段绑进合成/透明前向的 IBL 集。
     pub ibl: IblFrameDraw<'a>,
     /// 求交器：② 段 BLAS 待建命令 + TLAS 构建 + 调试图；光线求交关/未就绪为 None，

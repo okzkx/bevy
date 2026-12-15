@@ -22,13 +22,15 @@ use crate::scene::InstanceLedger;
 #[system]
 pub(crate) fn light_spawn(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: LightParams = parse_params(params, "params 缺失：需要 pos 与 color")?;
-    spawn_light_port(p, world).map_err(port_err)
+    let res = spawn_light_port(p, world).map_err(port_err)?;
+    Ok(json!({ "slot": res.slot, "count": res.count }))
 }
 
 #[system]
 pub(crate) fn light_update(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: LightUpdateParams = parse_params(params, "params 缺失：需要 slot")?;
-    update_light_port(p, world).map_err(port_err)
+    let res = update_light_port(p, world).map_err(port_err)?;
+    Ok(json!({ "slot": res.slot }))
 }
 
 #[system]
@@ -38,19 +40,58 @@ pub(crate) fn light_remove(In(params): In<Option<Value>>, world: &mut World) -> 
         slot: u32,
     }
     let p: P = parse_params(params, "params 缺失：需要 slot")?;
-    remove_light_port(p.slot, world).map_err(port_err)
+    let res = remove_light_port(p.slot, world).map_err(port_err)?;
+    Ok(json!({ "slot": res.slot, "count": res.count }))
 }
 
 #[system]
 pub(crate) fn light_stats(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    read_light_stats(world).map_err(port_err)
+    let snap = read_light_stats(world).map_err(port_err)?;
+    let lights: Vec<Value> = snap
+        .lights
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "slot": entry.slot,
+                "pos": entry.pos,
+                "radius": entry.radius,
+                "color": entry.color,
+                "intensity": entry.intensity,
+                "shadow": entry.shadow,
+                "type": entry.light_type,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "count": snap.count,
+        "active": snap.active,
+        "capacity": snap.capacity,
+        "dirty": snap.dirty,
+        "dirty_writes_total": snap.dirty_writes_total,
+        "lights": lights,
+    }))
 }
 
 #[system]
 pub(crate) fn cluster_census(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let view_proj = brp_view_proj(world, "CPU 参照无法提取视锥")?;
     let transparent_rows = read_transparent_row_count(world).map_err(port_err)?;
-    read_cluster_census(view_proj, transparent_rows, world).map_err(port_err)
+    let snap = read_cluster_census(view_proj, transparent_rows, world).map_err(port_err)?;
+    let mismatch_sample: Vec<Value> = snap
+        .mismatch_sample
+        .into_iter()
+        .map(|m| json!({ "cluster": m.cluster, "gpu": m.gpu, "cpu": m.cpu }))
+        .collect();
+    Ok(json!({
+        "grid": snap.grid,
+        "light_count": snap.light_count,
+        "transparent_rows_gpu": snap.transparent_rows_gpu,
+        "total_assignments_gpu": snap.total_assignments_gpu,
+        "total_assignments_cpu": snap.total_assignments_cpu,
+        "mismatch_clusters": snap.mismatch_clusters,
+        "mismatch_sample": mismatch_sample,
+        "match": snap.matched,
+    }))
 }
 
 #[system]

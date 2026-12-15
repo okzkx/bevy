@@ -18,15 +18,12 @@ use bevy::ecs::error::BevyError;
 
 use crate::common::error::Result;
 use crate::common::error_syntax::ResultTierExt;
-use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::fullscreen::FullscreenPass;
-use crate::render::core::record::graphics::{
-    bind_graphics, bind_vertex_index, full_rect, load_color_attachment, load_depth_attachment,
-    set_viewport_scissor,
-};
 use crate::render::passes::gbuffer::GBufferFrameDraw;
+use crate::render::passes::transparent::TransparentFrame;
 use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
-use crate::render::{PresentTarget, INDIRECT_COMMAND_SIZE};
+use crate::render::PresentTarget;
 
 impl FramePool {
     /// 录制并提交一帧：进场屏障（颜色+深度+G-buffer）→ compute 段（剔除/遮挡/LOD/indirect 与
@@ -122,24 +119,9 @@ impl FramePool {
         // TRANSFER_DST→SHADER_READ_ONLY 在 uploader 的 transfer 提交内完成，跨队列可见性
         // 由提交时的票据等待保证（EXCLUSIVE 方案需逐图所有权转移，CONCURRENT 免除）。
 
-        // 透明排序键预填 -inf：bitonic 全容量升序排序把真实条目推到尾部（gather 反向取），
-        // 空位的键必须是 -inf。要在所有 compute dispatch 之前。
+        // 透明排序键（-inf）与 DEVICE_LOCAL 计数（0）GPU 侧预填：要在所有 compute dispatch 之前。
         if let Some(t) = feature.transparent.as_ref() {
-            device.cmd_fill_buffer(
-                cb,
-                t.t_keys.raw(),
-                0,
-                vk::WHOLE_SIZE,
-                f32::NEG_INFINITY.to_bits(),
-            );
-            // 填充是 transfer 写，后续 sort/collect 的 compute 读写前必须可见
-            MemoryBarrierDesc {
-                src_stage: vk::PipelineStageFlags::TRANSFER,
-                src_access: vk::AccessFlags::TRANSFER_WRITE,
-                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-                dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-            }
-            .record(device, cb);
+            t.record_prep_fills(device, cb);
         }
 
         // ---- ② compute 前置：IBL 烘焙 → 剔除 → 遮挡 → LOD → indirect 组装 → shadow 组装 →
@@ -192,22 +174,7 @@ impl FramePool {
 
         // 透明层：collect → sort → gather
         if let Some(t) = feature.transparent.as_ref() {
-            if let Some(collect) = &t.collect {
-                collect.record(
-                    device,
-                    cb,
-                    res.instance_set,
-                    feature.cluster.set,
-                    t.transparent_set,
-                );
-            }
-
-            // 固定容量数组每个非空帧都重排，保证本帧新增的透明行不会以未排序状态进 gather
-            t.sort.record(device, cb, t.transparent_set);
-
-            if let Some(gather) = &t.gather {
-                gather.record(device, cb, res.instance_set, t.transparent_set);
-            }
+            t.record_compute(device, cb, res.instance_set, feature.cluster.set);
         }
 
         mark.mark(TimestampPoint::Compute);
@@ -302,39 +269,19 @@ impl FramePool {
         }
         mark.mark(TimestampPoint::Ssr);
 
-        // 透明前向层：合成之后在同一 HDR 目标上 LOAD + 混合。两次动态渲染之间没有光栅
-        // 序保证，合成写 HDR → 透明混合读写必须显式内存屏障；深度在本段转回附件（只测
-        // 不写），⑥ 段 Hi-Z 归约再转回只读。
+        // 透明前向层：合成之后在同一 HDR 目标上 LOAD + 混合，深度重绑只测不写。
         if let Some(t) = feature.transparent.as_ref() {
             let (vertex_buffer, index_buffer) = res.pool_buffers()?;
-            // 合成写 HDR → 透明混合读写（两次动态渲染之间没有光栅序保证），与深度
-            // 转回附件合成同一次 vkCmdPipelineBarrier
-            ImageBarrier::depth_read_only_to_attachment(frame.depth.image).record_with_memory(
+            t.record_forward(
                 device,
                 cb,
-                &[MemoryBarrierDesc {
-                    src_stage: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    src_access: vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                    dst_stage: vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    dst_access: vk::AccessFlags::COLOR_ATTACHMENT_READ
-                        | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                }],
-            );
-            let transparent_attachment = load_color_attachment(res.gbuffer.hdr_view(slot));
-            let transparent_depth = load_depth_attachment(frame.depth.view);
-            device.cmd_begin_rendering(
-                cb,
-                &vk::RenderingInfo::default()
-                    .render_area(full_rect(extent))
-                    .layer_count(1)
-                    .color_attachments(std::slice::from_ref(&transparent_attachment))
-                    .depth_attachment(&transparent_depth),
-            );
-            bind_graphics(
-                device,
-                cb,
-                &t.pipeline,
-                &[
+                extent,
+                res.gbuffer.hdr_view(slot),
+                frame.depth.image,
+                frame.depth.view,
+                vertex_buffer,
+                index_buffer,
+                [
                     res.bindless_set,
                     res.frame_set,
                     res.instance_set,
@@ -343,17 +290,6 @@ impl FramePool {
                     feature.shadow.set,
                 ],
             );
-            set_viewport_scissor(device, cb, extent);
-            bind_vertex_index(device, cb, vertex_buffer.raw(), index_buffer.raw());
-            // 一次 indirect 消费透明命令环（非透明行 instanceCount=0）
-            device.cmd_draw_indexed_indirect(
-                cb,
-                t.t_commands.raw(),
-                0,
-                t.command_count,
-                INDIRECT_COMMAND_SIZE as u32,
-            );
-            device.cmd_end_rendering(cb);
         }
 
         // HDR 目标 → 只读，供 Bloom 与 tonemap 采样
@@ -364,15 +300,7 @@ impl FramePool {
         // ---- ⑥ Hi-Z：深度转回只读 → 逐级归约金字塔 ----
         // 透明层用过的深度转回只读，供 Hi-Z 归约（没有透明层时深度一直是只读）
         if feature.transparent.is_some() {
-            // 透明 pass 测深读过（src 加 READ）；dst 只等 compute（Hi-Z 归约读）。
-            // 含 WRITE：迁移要排在 G-buffer pass 的深度 store 之后
-            ImageBarrier {
-                src_access: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
-                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
-                ..ImageBarrier::depth_attachment_to_read_only(frame.depth.image)
-            }
-            .record(device, cb);
+            TransparentFrame::record_depth_exit(device, cb, frame.depth.image);
         }
 
         // Hi-Z 归约：逐级重写本帧槽金字塔（屏障在 record_reduction 内）

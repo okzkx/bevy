@@ -11,9 +11,10 @@ use bevy::log::info;
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, MemoryContract};
 use crate::render::core::device::slot_allocator::SlotAllocator;
+use crate::render::resident::tables::light_record::{
+    LightRecord, LIGHT_RECORD_SIZE, LIGHT_STORE_CAPACITY,
+};
 use crate::render::MAX_FRAMES_IN_FLIGHT;
-
-use super::light_record::{LightRecord, LIGHT_RECORD_SIZE, LIGHT_STORE_CAPACITY};
 
 /// 全部在飞帧槽均待写的初始位图（`MAX_FRAMES_IN_FLIGHT = 2` → `0b11`）。
 const ALL_FRAME_SLOTS_MASK: u8 = (1u8 << MAX_FRAMES_IN_FLIGHT) - 1;
@@ -209,9 +210,9 @@ impl LightLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::super::light_record::SpotLightDesc;
     use super::{LightLedger, LightRecord, ALL_FRAME_SLOTS_MASK, LIGHT_RECORD_SIZE};
     use crate::common::error::VulkanError;
+    use crate::render::resident::tables::light_record::SpotLightDesc;
 
     fn tick(ledger: &mut LightLedger, frame: usize) -> usize {
         ledger.flush_dirty(frame, |_, _| Ok(())).unwrap()
@@ -232,7 +233,6 @@ mod tests {
         assert_eq!(slot, 0);
         assert_eq!(ledger.dirty.len(), 1);
         assert_eq!(tick(&mut ledger, 0), 1);
-        // 连续两次刷槽 0：第二次为 0 写，且绝不误清槽 1 的位图！
         assert_eq!(tick(&mut ledger, 0), 0);
         assert_eq!(ledger.dirty.len(), 1, "槽 1 尚未写入，脏行必须仍在");
         assert_eq!(tick(&mut ledger, 1), 1);
@@ -260,7 +260,6 @@ mod tests {
             }
         });
         assert!(res.is_err());
-        // 失败后两条槽 0 的 bit 均保留，重试时可完整重写
         assert_eq!(ledger.dirty.len(), 2);
         assert!(ledger.dirty.iter().all(|(_, m)| *m == ALL_FRAME_SLOTS_MASK));
         assert_eq!(tick(&mut ledger, 0), 2);
