@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::render::MAX_LOD_LEVELS;
-use crate::scene::mechanism::{spawn_test_shape, ObjectOpError, TestShape};
+use crate::scene::mechanism::{spawn_test_shape, ObjectOpError, TestShape, TestShapeParams};
 
 /// LOD 组登记处：基准 mesh 身份 → 各档变体柄（level 0 = 基准自身），加
 /// level → base 反查（档位资产到货时重挂引用行 LOD 脏标用）与变体网格
@@ -160,18 +160,18 @@ pub fn spawn_lod_ladder(
             "LOD 阶梯仅支持 sphere（ico 细分参数面 4/3/2/1）".into(),
         ));
     }
+    if !world.contains_resource::<LodGroups>() {
+        return Err(ObjectOpError::ResourceMissing("LodGroups"));
+    }
     let readback = spawn_test_shape(
         world,
-        shape,
-        color,
-        None,
-        None,
-        None,
-        translation,
-        None,
-        scale,
-        name,
-        unique,
+        TestShapeParams {
+            translation,
+            scale,
+            name,
+            unique,
+            ..TestShapeParams::new(shape, color)
+        },
     )?;
     let base_handle = world
         .get::<Mesh3d>(readback.entity)
@@ -183,14 +183,22 @@ pub fn spawn_lod_ladder(
         // 借用逐段独占：查缓存（只读）→ 构造 + 入容器（Assets 独占）→
         // 登记缓存（LodGroups 独占）——World 双可变借用不并存
         // unique：变体同样绕缓存直造（每阶梯独立四档资产，流送压测前提）
-        let handle = match world.resource::<LodGroups>().cached_variant(shape, level) {
+        let cached = world
+            .get_resource::<LodGroups>()
+            .ok_or(ObjectOpError::ResourceMissing("LodGroups"))?
+            .cached_variant(shape, level);
+        let handle = match cached {
             Some(handle) if !unique => handle,
             _ => {
                 let mesh = build_lod_mesh(shape, level)?;
-                let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+                let handle = world
+                    .get_resource_mut::<Assets<Mesh>>()
+                    .ok_or(ObjectOpError::ResourceMissing("Assets<Mesh>"))?
+                    .add(mesh);
                 if !unique {
                     world
-                        .resource_mut::<LodGroups>()
+                        .get_resource_mut::<LodGroups>()
+                        .ok_or(ObjectOpError::ResourceMissing("LodGroups"))?
                         .insert_variant(shape, level, handle.clone());
                 }
                 handle
@@ -199,7 +207,10 @@ pub fn spawn_lod_ladder(
         levels[level as usize] = Some(handle);
     }
     let registered: Vec<AssetId<Mesh>> = levels.iter().flatten().map(Handle::id).collect();
-    world.resource_mut::<LodGroups>().register(levels);
+    world
+        .get_resource_mut::<LodGroups>()
+        .ok_or(ObjectOpError::ResourceMissing("LodGroups"))?
+        .register(levels);
     Ok(LodLadderReadback {
         entity: readback.entity,
         levels: registered,

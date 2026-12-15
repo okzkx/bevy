@@ -64,6 +64,7 @@ pub(crate) fn object_op_error(err: ObjectOpError) -> BrpError {
         ObjectOpError::ChunkMissing(id) => invalid_params(format!(
             "chunk {id} 不在场（ash_renderer/chunk_census 可查在场块）"
         )),
+        ObjectOpError::ResourceMissing(name) => BrpError::internal(format!("资源缺席：{name}")),
     }
 }
 

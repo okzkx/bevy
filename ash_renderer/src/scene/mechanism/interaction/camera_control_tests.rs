@@ -59,24 +59,60 @@ fn drag_session_local_preempts_remote_and_resets_cleanly() {
     remote.held[0] = true;
     remote.motion = Vec2::new(20.0, 0.0);
 
-    session.track(&mouse, &remote, MouseButton::Left, false, true, true);
+    let remote_ctx = FramePointerContext {
+        mouse: &mouse,
+        remote: &remote,
+        focused: true,
+        over_ui: false,
+        allow_remote: true,
+        local_motion: Vec2::ZERO,
+    };
+    session.track(&remote_ctx, MouseButton::Left, true);
     assert_eq!(
-        session.drag_delta(&mouse, &remote, MouseButton::Left, Vec2::ZERO, true),
+        session.drag_delta(&remote_ctx, MouseButton::Left),
         Some(Vec2::new(20.0, 0.0))
     );
 
     // 本地按下左键（非 Remote 边沿）立即抢占会话。
     remote.just_pressed[0] = false;
     mouse.press(MouseButton::Left);
-    session.track(&mouse, &remote, MouseButton::Left, false, false, true);
+    let local_ctx = FramePointerContext {
+        mouse: &mouse,
+        remote: &remote,
+        focused: true,
+        over_ui: false,
+        allow_remote: false,
+        local_motion: Vec2::new(5.0, -3.0),
+    };
+    session.track(&local_ctx, MouseButton::Left, true);
     assert!(session.is_local());
     assert_eq!(
-        session.drag_delta(&mouse, &remote, MouseButton::Left, Vec2::new(5.0, -3.0), false),
+        session.drag_delta(&local_ctx, MouseButton::Left),
         Some(Vec2::new(5.0, -3.0))
     );
 
     session.reset();
     assert!(!session.is_active());
+}
+
+/// 窗口未聚焦时本地鼠标按下不得启动本地拖拽，但 Remote 虚拟拖拽仍可正常工作。
+#[test]
+fn drag_session_gates_local_press_on_window_focus() {
+    let mut session = DragSession::default();
+    let mut mouse = ButtonInput::<MouseButton>::default();
+    let remote = RemoteFrameInput::default();
+    mouse.press(MouseButton::Left);
+
+    let unfocused_ctx = FramePointerContext {
+        mouse: &mouse,
+        remote: &remote,
+        focused: false,
+        over_ui: false,
+        allow_remote: true,
+        local_motion: Vec2::new(10.0, 0.0),
+    };
+    session.track(&unfocused_ctx, MouseButton::Left, true);
+    assert!(!session.is_active(), "未聚焦窗口不得发起本地拖拽");
 }
 
 /// 构建最小交互测试 App（主窗 + 透视相机 + 方向光 + 相机与日光控制系统）。
@@ -313,4 +349,85 @@ fn local_activity_suppresses_remote_drag_until_cooldown_expires() {
         .unwrap()
         .yaw;
     assert_eq!(yaw_blocked, yaw_remote, "本地活跃期间 Remote 拖拽应被压制");
+}
+
+/// 失焦时同步复位 `ButtonInput<MouseButton>` 与 `RemoteMouseFeed::held`，回窗后 Remote 不会因脱同步被永久锁死。
+#[test]
+fn focus_loss_clears_remote_held_and_button_input_without_locking_remote() {
+    let mut app = test_interaction_app();
+    app.world_mut()
+        .resource_mut::<CameraMotionSettings>()
+        .local_hold_secs = 0.0;
+    app.update();
+
+    let win_entity = app
+        .world_mut()
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(app.world())
+        .unwrap();
+
+    // 1. Remote 虚拟按下左键（模拟 remote/edit/mouse 同时写 WindowEvent → ButtonInput 与 RemoteMouseFeed）
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_move(bevy::math::DVec2::new(200.0, 200.0));
+        feed.record_button(MouseButton::Left, true);
+        feed.record_move(bevy::math::DVec2::new(260.0, 200.0));
+    }
+    app.update();
+    let yaw_after_first_remote = app
+        .world_mut()
+        .query::<&CameraOrbit>()
+        .single(app.world())
+        .unwrap()
+        .yaw;
+    assert!(yaw_after_first_remote.abs() > 0.05);
+
+    // 2. 失焦事件（Remote 尚未发 release）
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .clear_just_pressed(MouseButton::Left);
+    app.world_mut().write_message(WindowFocused {
+        window: win_entity,
+        focused: false,
+    });
+    app.update();
+
+    // 3. 回窗：ButtonInput 不应残留按住态，仲裁器不应被永久锁定为 Local
+    app.update();
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Left),
+        "失焦同步复位后 ButtonInput 不得残留左键按住态"
+    );
+    assert!(
+        app.world()
+            .resource::<CameraInputArbiter>()
+            .allow_remote_this_frame,
+        "回窗后不得永久锁死 Remote"
+    );
+
+    // 4. Remote 发起新一轮虚拟拖拽应立即生效
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_button(MouseButton::Left, true);
+        feed.record_move(bevy::math::DVec2::new(380.0, 200.0));
+    }
+    app.update();
+    let yaw_after_second_remote = app
+        .world_mut()
+        .query::<&CameraOrbit>()
+        .single(app.world())
+        .unwrap()
+        .yaw;
+    assert!(
+        (yaw_after_second_remote - yaw_after_first_remote).abs() > 0.1,
+        "回窗后 Remote 拖拽应恢复正常，实际 {yaw_after_first_remote} -> {yaw_after_second_remote}"
+    );
 }

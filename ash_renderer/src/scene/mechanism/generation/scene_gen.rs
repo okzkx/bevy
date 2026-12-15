@@ -71,11 +71,11 @@ pub fn generate_instances(
     })
 }
 
-/// 布局参数校验：spacing 须为正、jitter 不得为负。
+/// 布局参数校验：spacing 须为有限正数、jitter 须为有限非负数。
 fn check_layout(spacing: f32, jitter: f32) -> Result<(), ObjectOpError> {
-    if spacing <= 0.0 || jitter < 0.0 {
+    if !spacing.is_finite() || spacing <= 0.0 || !jitter.is_finite() || jitter < 0.0 {
         return Err(ObjectOpError::InvalidParams(format!(
-            "spacing({spacing}) 须 > 0、jitter({jitter}) 须 ≥ 0"
+            "spacing({spacing}) 须为有限正数、jitter({jitter}) 须为有限非负数"
         )));
     }
     Ok(())
@@ -200,12 +200,24 @@ pub fn generate_chunks(
             p.chunk_grid, p.instances_per_chunk
         )));
     };
+    // 编号接续既有在场 chunk 最大 id + 1，避免重复调用产生重号 SceneChunk.id。
+    let id_base = world
+        .query::<&SceneChunk>()
+        .iter(world)
+        .map(|chunk| chunk.id)
+        .max()
+        .map_or(0, |max_id| max_id.saturating_add(1));
+    if id_base.checked_add(total_chunks).is_none() {
+        return Err(ObjectOpError::InvalidParams(format!(
+            "chunk 编号溢出 u32（起始 {id_base}，新增 {total_chunks}）"
+        )));
+    }
     let mut flat = 0u32; // 跨块平坦计数（抖动散列的 index）
     let mut first_root = None;
     let mut last_root = None;
     for cz in 0..p.chunk_grid {
         for cx in 0..p.chunk_grid {
-            let id = cz * p.chunk_grid + cx;
+            let id = id_base + cz * p.chunk_grid + cx;
             let origin = Vec3::new(cx as f32 * extent, 0.0, cz as f32 * extent);
             let root = world
                 .spawn((
@@ -223,15 +235,13 @@ pub fn generate_chunks(
                 let mut transform = base;
                 // 坑：块原点由父级传播，子实体 translation 必须保持块内坐标。
                 transform.translation = local;
-                let child = world
-                    .spawn((
-                        mesh.clone(),
-                        material.clone(),
-                        transform,
-                        Name::new(format!("chunk{id}/inst{flat:05}")),
-                    ))
-                    .id();
-                world.entity_mut(root).add_child(child);
+                world.spawn((
+                    mesh.clone(),
+                    material.clone(),
+                    transform,
+                    Name::new(format!("chunk{id}/inst{flat:05}")),
+                    ChildOf(root),
+                ));
             }
         }
     }
@@ -301,4 +311,44 @@ pub fn despawn_chunk(world: &mut World, id: u32) -> Result<Entity, ObjectOpError
         .try_despawn(root)
         .map_err(|e| ObjectOpError::InvalidParams(format!("chunk {id} despawn 失败：{e}")))?;
     Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_layout_rejects_nan_and_infinity() {
+        assert!(check_layout(f32::NAN, 0.0).is_err());
+        assert!(check_layout(f32::INFINITY, 0.0).is_err());
+        assert!(check_layout(1.0, f32::NAN).is_err());
+        assert!(check_layout(1.0, f32::INFINITY).is_err());
+        assert!(check_layout(1.0, 0.0).is_ok());
+    }
+
+    #[test]
+    fn repeated_generate_chunks_assigns_unique_ids_and_attaches_children() {
+        let mut world = World::new();
+        let src = world
+            .spawn((
+                Mesh3d(Handle::<Mesh>::default()),
+                MeshMaterial3d(Handle::<StandardMaterial>::default()),
+                Transform::IDENTITY,
+            ))
+            .id();
+        let params = ChunkGenParams {
+            source: src,
+            chunk_grid: 2,
+            instances_per_chunk: 2,
+            spacing: 2.0,
+            seed: 42,
+            jitter: 0.0,
+        };
+        generate_chunks(&mut world, params.clone()).expect("首批 chunk 生成应成功");
+        generate_chunks(&mut world, params).expect("二次 chunk 生成应成功");
+        let rows = chunk_census(&mut world);
+        let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert!(rows.iter().all(|r| r.members == 2));
+    }
 }

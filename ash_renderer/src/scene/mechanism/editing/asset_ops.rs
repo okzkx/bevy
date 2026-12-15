@@ -89,7 +89,10 @@ pub fn mutate_asset(
     {
         return Err(AssetOpError::NothingToDo);
     }
-    // PBR 标量域校验（[0,1]；shader 端也有 clamp，这里把误用挡在入口）
+    // 数值域与有限性预校验（全部先于写入，失败零副作用）
+    if p.base_color.is_some_and(|c| !c.iter().all(|v| v.is_finite())) {
+        return Err(AssetOpError::InvalidParams("base_color 分量须为有限数"));
+    }
     if p.metallic.is_some_and(|m| !(0.0..=1.0).contains(&m))
         || p.perceptual_roughness
             .is_some_and(|r| !(0.0..=1.0).contains(&r))
@@ -97,6 +100,21 @@ pub fn mutate_asset(
         return Err(AssetOpError::InvalidParams(
             "metallic / perceptual_roughness 须在 [0,1]",
         ));
+    }
+    if p.mesh_vertex_scale.is_some_and(|s| !s.is_finite()) {
+        return Err(AssetOpError::InvalidParams("mesh_vertex_scale 须为有限数"));
+    }
+    if p.image_tint.is_some_and(|t| !t.iter().all(|v| v.is_finite())) {
+        return Err(AssetOpError::InvalidParams("image_tint 分量须为有限数"));
+    }
+
+    // 预校验目标材质在容器内（任一材质变更字段存在时先验证，避免只写了一半再报错）
+    let mutates_material = p.base_color.is_some()
+        || p.metallic.is_some()
+        || p.perceptual_roughness.is_some()
+        || p.slot_base_color_from.is_some();
+    if mutates_material {
+        let _ = asset_ref(world, &material_handle, MATERIAL)?;
     }
 
     // 预校验并解析换槽和 tint 的目标柄。
@@ -145,33 +163,23 @@ pub fn mutate_asset(
         return Err(AssetOpError::MeshPositionsUnsupported);
     }
 
-    // 全部校验通过后才写入资产并触发修改事件。
+    // 全部校验通过后才写入资产并触发修改事件；材质多项改动合并为一次 `write_asset`。
     let mut readback = AssetOpReadback::default();
 
-    if let Some([r, g, b, a]) = p.base_color {
+    if mutates_material {
         write_asset(world, &material_handle, MATERIAL, |material| {
-            material.base_color = Color::LinearRgba(LinearRgba::new(r, g, b, a));
-            Ok(())
-        })?;
-        readback.material = Some(material_handle.id());
-    }
-
-    if p.metallic.is_some() || p.perceptual_roughness.is_some() {
-        write_asset(world, &material_handle, MATERIAL, |material| {
+            if let Some([r, g, b, a]) = p.base_color {
+                material.base_color = Color::LinearRgba(LinearRgba::new(r, g, b, a));
+            }
             if let Some(m) = p.metallic {
                 material.metallic = m;
             }
             if let Some(r) = p.perceptual_roughness {
                 material.perceptual_roughness = r;
             }
-            Ok(())
-        })?;
-        readback.material = Some(material_handle.id());
-    }
-
-    if let Some(source_slot) = &new_slot {
-        write_asset(world, &material_handle, MATERIAL, |material| {
-            material.base_color_texture = source_slot.clone();
+            if let Some(source_slot) = &new_slot {
+                material.base_color_texture = source_slot.clone();
+            }
             Ok(())
         })?;
         readback.material = Some(material_handle.id());
@@ -180,16 +188,16 @@ pub fn mutate_asset(
     if let Some(scale) = p.mesh_vertex_scale {
         write_asset(world, &mesh_handle, MESH, |mesh| {
             let VertexAttributeValues::Float32x3(positions) = mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .attribute_mut(Mesh::ATTRIBUTE_POSITION)
                 .ok_or(AssetOpError::MeshPositionsUnsupported)?
             else {
                 return Err(AssetOpError::MeshPositionsUnsupported);
             };
-            let scaled: Vec<[f32; 3]> = positions
-                .iter()
-                .map(|p| [p[0] * scale, p[1] * scale, p[2] * scale])
-                .collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, scaled);
+            for pos in positions.iter_mut() {
+                pos[0] *= scale;
+                pos[1] *= scale;
+                pos[2] *= scale;
+            }
             Ok(())
         })?;
         readback.mesh = Some(mesh_handle.id());
@@ -265,15 +273,11 @@ fn check_tint_rgba8(image: &Image) -> Result<(), AssetOpError> {
     Ok(())
 }
 
-/// tint 支持的像素格式。
+/// tint 支持的无符号 4 字节 RGBA 格式（拒绝有符号 Snorm/Sint，避免字节按 u8 误乘破坏符号位）。
 fn tint_format_supported(format: TextureFormat) -> bool {
     matches!(
         format,
-        TextureFormat::Rgba8Unorm
-            | TextureFormat::Rgba8UnormSrgb
-            | TextureFormat::Rgba8Snorm
-            | TextureFormat::Rgba8Uint
-            | TextureFormat::Rgba8Sint
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Uint
     )
 }
 
@@ -293,14 +297,94 @@ fn tint_rgba8(image: &mut Image, tint: [f32; 3]) -> Result<(), AssetOpError> {
 
 #[cfg(test)]
 mod tests {
-    use super::tint_format_supported;
+    use super::{mutate_asset, tint_format_supported, AssetOpError, MutateAsset};
+    use bevy::{mesh::VertexAttributeValues, pbr::StandardMaterial, prelude::*};
     use wgpu_types::TextureFormat;
 
     #[test]
     fn tint_support_matches_rgba_byte_order() {
         assert!(tint_format_supported(TextureFormat::Rgba8Unorm));
         assert!(tint_format_supported(TextureFormat::Rgba8UnormSrgb));
+        assert!(tint_format_supported(TextureFormat::Rgba8Uint));
+        assert!(!tint_format_supported(TextureFormat::Rgba8Snorm));
+        assert!(!tint_format_supported(TextureFormat::Rgba8Sint));
         assert!(!tint_format_supported(TextureFormat::Bgra8Unorm));
         assert!(!tint_format_supported(TextureFormat::Bgra8UnormSrgb));
+    }
+
+    #[test]
+    fn mutate_asset_rejects_non_finite_and_scales_mesh_in_place() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::new(2.0, 2.0, 2.0)));
+        let mat = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let entity = world
+            .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+            .id();
+
+        assert!(matches!(
+            mutate_asset(
+                &mut world,
+                entity,
+                MutateAsset {
+                    base_color: Some([f32::NAN, 1.0, 1.0, 1.0]),
+                    ..Default::default()
+                },
+            ),
+            Err(AssetOpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            mutate_asset(
+                &mut world,
+                entity,
+                MutateAsset {
+                    mesh_vertex_scale: Some(f32::INFINITY),
+                    ..Default::default()
+                },
+            ),
+            Err(AssetOpError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            mutate_asset(
+                &mut world,
+                entity,
+                MutateAsset {
+                    image_tint: Some([1.0, f32::NAN, 1.0]),
+                    ..Default::default()
+                },
+            ),
+            Err(AssetOpError::InvalidParams(_))
+        ));
+
+        let readback = mutate_asset(
+            &mut world,
+            entity,
+            MutateAsset {
+                base_color: Some([0.2, 0.4, 0.6, 1.0]),
+                metallic: Some(0.8),
+                perceptual_roughness: Some(0.25),
+                mesh_vertex_scale: Some(2.0),
+                ..Default::default()
+            },
+        )
+        .expect("合法组合 mutate 应成功");
+        assert_eq!(readback.material, Some(mat.id()));
+        assert_eq!(readback.mesh, Some(mesh.id()));
+
+        let m = world.resource::<Assets<StandardMaterial>>().get(&mat).unwrap();
+        assert_eq!(m.metallic, 0.8);
+        assert_eq!(m.perceptual_roughness, 0.25);
+        let scaled_mesh = world.resource::<Assets<Mesh>>().get(&mesh).unwrap();
+        let Some(VertexAttributeValues::Float32x3(pos)) =
+            scaled_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("mesh 必须有 Float32x3 POSITION");
+        };
+        assert!(pos.iter().all(|p| p[0].abs() == 2.0 && p[1].abs() == 2.0 && p[2].abs() == 2.0));
     }
 }

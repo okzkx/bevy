@@ -27,6 +27,8 @@ pub enum ObjectOpError {
     InvalidParams(String),
     /// chunk id 不在场（整块操作按生成期编号寻址）。
     ChunkMissing(u32),
+    /// 必需的 World 资源缺席（如 `AssetServer`/`Assets<Mesh>`/`Assets<StandardMaterial>`）。
+    ResourceMissing(&'static str),
 }
 
 #[derive(Debug, Default)]
@@ -102,7 +104,8 @@ pub fn spawn_primitive_clone(
     Ok(spawned.id())
 }
 
-/// 将源实体的 mesh/material 句柄写入目标；目标与源共享资产。至少提供一个来源实体。
+/// 将源实体的 mesh/material 句柄原子写入目标；目标与源共享资产。至少提供一个来源实体。
+/// 先全量预校验所有源与目标组件，任一缺失则零写入返回错误。
 ///
 /// # Errors
 /// 目标/源实体缺席、源非 primitive、目标缺对应组件。
@@ -116,23 +119,41 @@ pub fn replace_handles(
     if mesh_from.is_none() && material_from.is_none() {
         return Err(ObjectOpError::NothingToDo);
     }
+    let next_mesh = match mesh_from {
+        None => None,
+        Some(source) => {
+            let handle = world
+                .get::<Mesh3d>(source)
+                .map(|m| m.0.clone())
+                .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
+            if world.get::<Mesh3d>(target).is_none() {
+                return Err(ObjectOpError::ComponentMissing("Mesh3d", target));
+            }
+            Some(handle)
+        }
+    };
+    let next_material = match material_from {
+        None => None,
+        Some(source) => {
+            let handle = world
+                .get::<MeshMaterial3d<StandardMaterial>>(source)
+                .map(|m| m.0.clone())
+                .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
+            if world.get::<MeshMaterial3d<StandardMaterial>>(target).is_none() {
+                return Err(ObjectOpError::ComponentMissing("MeshMaterial3d", target));
+            }
+            Some(handle)
+        }
+    };
     let mut readback = HandleSwapReadback::default();
-    if let Some(source) = mesh_from {
-        let handle = world
-            .get::<Mesh3d>(source)
-            .map(|m| m.0.clone())
-            .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
+    if let Some(handle) = next_mesh {
         let mut slot = world
             .get_mut::<Mesh3d>(target)
             .ok_or(ObjectOpError::ComponentMissing("Mesh3d", target))?;
         readback.mesh = Some(handle.id());
         slot.0 = handle;
     }
-    if let Some(source) = material_from {
-        let handle = world
-            .get::<MeshMaterial3d<StandardMaterial>>(source)
-            .map(|m| m.0.clone())
-            .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
+    if let Some(handle) = next_material {
         let mut slot = world
             .get_mut::<MeshMaterial3d<StandardMaterial>>(target)
             .ok_or(ObjectOpError::ComponentMissing("MeshMaterial3d", target))?;
@@ -142,13 +163,19 @@ pub fn replace_handles(
     Ok(readback)
 }
 
-/// 发起异步加载并把加载中句柄写进 `entity` 的 `Mesh3d`。
+/// 发起异步加载并把加载中句柄写进 `entity` 的 `Mesh3d`（先校验组件与 `AssetServer` 资源）。
 fn bind_loaded_mesh(
     world: &mut World,
     entity: Entity,
     path: AssetPath<'static>,
 ) -> Result<LoadedMeshReadback, ObjectOpError> {
-    let handle: Handle<Mesh> = world.resource::<AssetServer>().load(path);
+    if world.get::<Mesh3d>(entity).is_none() {
+        return Err(ObjectOpError::ComponentMissing("Mesh3d", entity));
+    }
+    let handle: Handle<Mesh> = world
+        .get_resource::<AssetServer>()
+        .ok_or(ObjectOpError::ResourceMissing("AssetServer"))?
+        .load(path);
     let mut slot = world
         .get_mut::<Mesh3d>(entity)
         .ok_or(ObjectOpError::ComponentMissing("Mesh3d", entity))?;
@@ -160,7 +187,7 @@ fn bind_loaded_mesh(
 /// 异步加载 mesh 并换绑到既有实体；立即写入加载中句柄，路径先经 [`parse_asset_path`] 校验。
 ///
 /// # Errors
-/// 目标实体缺席、路径非法或缺 `Mesh3d`。
+/// 目标实体缺席、路径非法、缺 `Mesh3d` 或缺 `AssetServer`。
 pub fn load_mesh_rebind(
     world: &mut World,
     target: Entity,
@@ -176,7 +203,7 @@ pub fn load_mesh_rebind(
 /// 账本立即入行、画面在到货帧出现新对象。失败语义同 [`load_mesh_rebind`]。
 ///
 /// # Errors
-/// 源实体缺席、非 primitive 或缺 `Transform`（经克隆封装上抛）。
+/// 源实体缺席、非 primitive、缺 `Transform` 或缺 `AssetServer`。
 pub fn spawn_with_loaded_mesh(
     world: &mut World,
     source: Entity,
@@ -185,15 +212,19 @@ pub fn spawn_with_loaded_mesh(
     name_suffix: &str,
 ) -> Result<LoadedMeshReadback, ObjectOpError> {
     let path = parse_asset_path(path)?;
+    if !world.contains_resource::<AssetServer>() {
+        return Err(ObjectOpError::ResourceMissing("AssetServer"));
+    }
     let entity = spawn_primitive_clone(world, source, offset, name_suffix)?;
     bind_loaded_mesh(world, entity, path)
 }
 
 /// 异步加载贴图并写入目标材质的 base_color_texture 槽；资产事件通知读侧。
+/// 先校验目标组件、材质资产与 `AssetServer` 资源，再发起加载，避免失败留下无主加载请求。
 /// 坑：材质是原位修改，共享该材质的实体都会受影响。
 ///
 /// # Errors
-/// 目标实体缺席、路径非法、非 primitive、缺 `MeshMaterial3d`，或材质资产不在容器。
+/// 目标实体缺席、路径非法、非 primitive、缺 `MeshMaterial3d`、资源缺席或材质资产不在容器。
 pub fn load_image_slot(
     world: &mut World,
     target: Entity,
@@ -205,11 +236,78 @@ pub fn load_image_slot(
         .map(|m| m.0.clone())
         .ok_or(ObjectOpError::ComponentMissing("MeshMaterial3d", target))?;
     let path = parse_asset_path(path)?;
-    let handle = world.resource::<AssetServer>().load(path);
-    let mut assets = world.resource_mut::<Assets<StandardMaterial>>();
+    if !world.contains_resource::<AssetServer>() {
+        return Err(ObjectOpError::ResourceMissing("AssetServer"));
+    }
+    let material_exists = world
+        .get_resource::<Assets<StandardMaterial>>()
+        .ok_or(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"))?
+        .get(&material)
+        .is_some();
+    if !material_exists {
+        return Err(ObjectOpError::MaterialAssetMissing(target));
+    }
+    let handle = world
+        .get_resource::<AssetServer>()
+        .ok_or(ObjectOpError::ResourceMissing("AssetServer"))?
+        .load(path);
+    let mut assets = world
+        .get_resource_mut::<Assets<StandardMaterial>>()
+        .ok_or(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"))?;
     let mut asset = assets
         .get_mut(&material)
         .ok_or(ObjectOpError::MaterialAssetMissing(target))?;
     asset.base_color_texture = Some(handle.clone());
     Ok(handle.id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_handles_is_atomic_on_second_source_failure() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let m1 = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Sphere::new(0.5)));
+        let m2 = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
+        let mat1 = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+
+        let target = world.spawn((Mesh3d(m1.clone()), MeshMaterial3d(mat1))).id();
+        let src_mesh = world.spawn(Mesh3d(m2)).id();
+        let bad_mat_src = world.spawn_empty().id();
+
+        let err = replace_handles(&mut world, target, Some(src_mesh), Some(bad_mat_src));
+        assert!(matches!(err, Err(ObjectOpError::SourceNotPrimitive(_))));
+        // 目标 Mesh3d 必须保持原值，不可半写入
+        assert_eq!(world.get::<Mesh3d>(target).unwrap().0.id(), m1.id());
+    }
+
+    #[test]
+    fn load_ops_return_error_instead_of_panicking_when_resources_missing() {
+        let mut world = World::new();
+        let entity = world
+            .spawn((
+                Mesh3d(Handle::<Mesh>::default()),
+                MeshMaterial3d(Handle::<StandardMaterial>::default()),
+                Transform::IDENTITY,
+            ))
+            .id();
+
+        assert!(matches!(
+            load_mesh_rebind(&mut world, entity, "foo.gltf#Mesh0/Primitive0"),
+            Err(ObjectOpError::ResourceMissing("AssetServer"))
+        ));
+        assert!(matches!(
+            load_image_slot(&mut world, entity, "foo.png"),
+            Err(ObjectOpError::ResourceMissing("AssetServer"))
+        ));
+    }
 }

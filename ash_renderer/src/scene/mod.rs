@@ -37,7 +37,8 @@ pub(crate) use mechanism::{
 // mechanism/generation
 pub use mechanism::{
     chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_test_shape,
-    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, WorkloadSettings,
+    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, TestShapeParams,
+    WorkloadSettings,
 };
 
 // mechanism/host

@@ -4,6 +4,7 @@
 
 use bevy::{
     camera::{Camera, Projection},
+    ecs::system::SystemParam,
     input::{
         keyboard::KeyCode,
         mouse::{
@@ -15,6 +16,8 @@ use bevy::{
     prelude::*,
     window::{PrimaryWindow, Window, WindowFocused},
 };
+
+use crate::common::error_syntax::OnceLog;
 
 use super::camera_motion::{
     apply_roam_wheel_speed, clamp_dt, effective_move_speed, pan_world_offset, shift_held,
@@ -80,6 +83,16 @@ impl CameraOrbit {
     }
 }
 
+/// 单帧拖拽会话推进所需的只读指针上下文（消除多参签名，集中表达焦点/UI/仲裁门控）。
+pub(super) struct FramePointerContext<'a> {
+    pub mouse: &'a ButtonInput<MouseButton>,
+    pub remote: &'a RemoteFrameInput,
+    pub focused: bool,
+    pub over_ui: bool,
+    pub allow_remote: bool,
+    pub local_motion: Vec2,
+}
+
 /// 基于原始增量的跨帧拖拽会话：记录激活源与起点门结果，不依赖光标位置帧差。
 /// 相机与日光控制共用；拖出窗口或滑过 UI 面板时不中断，松键或失焦即归零。
 #[derive(Default, Debug, Clone, Copy)]
@@ -103,40 +116,37 @@ impl DragSession {
         self.source = CameraInputSource::Idle;
     }
 
-    /// 按“本地优先于 Remote”推进会话起止；只在按下瞬间检查 `!over_ui` 与 `allowed`。
-    #[allow(clippy::too_many_arguments)]
+    /// 按“本地优先于 Remote”推进会话起止；只在按下瞬间检查 `!over_ui` 与 `allowed`，
+    /// 且本地按下必须受 `ctx.focused` 门控（未聚焦窗口不得发起本地拖拽）。
     pub(super) fn track(
         &mut self,
-        mouse: &ButtonInput<MouseButton>,
-        remote: &RemoteFrameInput,
+        ctx: &FramePointerContext<'_>,
         button: MouseButton,
-        over_ui: bool,
-        allow_remote: bool,
         allowed: bool,
     ) {
-        let remote_jp = remote.just_pressed(button);
-        let remote_jr = remote.just_released(button);
-        let local_jp = mouse.just_pressed(button) && !remote_jp;
-        let local_jr = mouse.just_released(button) && !remote_jr;
+        let remote_jp = ctx.remote.just_pressed(button);
+        let remote_jr = ctx.remote.just_released(button);
+        let local_jp = ctx.focused && ctx.mouse.just_pressed(button) && !remote_jp;
+        let local_jr = ctx.mouse.just_released(button) && !remote_jr;
 
-        // 本地按下具有最高优先级：若不在 UI 上且通过归属许可，直接覆盖任何 Remote 会话。
-        if local_jp && !over_ui && allowed {
+        // 本地按下具有最高优先级：若窗口聚焦、不在 UI 上且通过归属许可，直接覆盖任何 Remote 会话。
+        if local_jp && !ctx.over_ui && allowed {
             self.source = CameraInputSource::Local;
             return;
         }
-        if allow_remote && !self.is_local() && remote_jp && !over_ui && allowed {
+        if ctx.allow_remote && !self.is_local() && remote_jp && !ctx.over_ui && allowed {
             self.source = CameraInputSource::Remote;
             return;
         }
 
         match self.source {
             CameraInputSource::Local => {
-                if local_jr || !mouse.pressed(button) {
+                if !ctx.focused || local_jr || !ctx.mouse.pressed(button) {
                     self.reset();
                 }
             }
             CameraInputSource::Remote => {
-                if !allow_remote || remote_jr || !remote.pressed(button) {
+                if !ctx.allow_remote || remote_jr || !ctx.remote.pressed(button) {
                     self.reset();
                 }
             }
@@ -147,24 +157,21 @@ impl DragSession {
     /// 若会话活跃且对应源按键仍按住，返回本帧原始物理像素增量。
     pub(super) fn drag_delta(
         &mut self,
-        mouse: &ButtonInput<MouseButton>,
-        remote: &RemoteFrameInput,
+        ctx: &FramePointerContext<'_>,
         button: MouseButton,
-        local_motion: Vec2,
-        allow_remote: bool,
     ) -> Option<Vec2> {
         match self.source {
             CameraInputSource::Local => {
-                if mouse.pressed(button) {
-                    Some(local_motion)
+                if ctx.focused && ctx.mouse.pressed(button) {
+                    Some(ctx.local_motion)
                 } else {
                     self.reset();
                     None
                 }
             }
             CameraInputSource::Remote => {
-                if allow_remote && remote.pressed(button) {
-                    Some(remote.motion)
+                if ctx.allow_remote && ctx.remote.pressed(button) {
+                    Some(ctx.remote.motion)
                 } else {
                     self.reset();
                     None
@@ -392,120 +399,161 @@ fn vertical_fov(projection: &Projection) -> f32 {
     }
 }
 
+/// 相机控制消费的窗口与硬件输入参数束。
+#[derive(SystemParam)]
+struct CameraHardwareInput<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    focus_events: MessageReader<'w, 's, WindowFocused>,
+    mouse: ResMut<'w, ButtonInput<MouseButton>>,
+    raw_motion: Res<'w, AccumulatedMouseMotion>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    scroll: Res<'w, AccumulatedMouseScroll>,
+    pixels_per_line: Res<'w, MouseScrollPixelsPerLine>,
+    time: Res<'w, Time>,
+}
+
+/// 相机控制消费的仲裁与设置状态参数束。
+#[derive(SystemParam)]
+struct CameraControlState<'w> {
+    capture: Res<'w, PointerCapture>,
+    settings: ResMut<'w, CameraMotionSettings>,
+    remote_feed: ResMut<'w, RemoteMouseFeed>,
+    arbiter: ResMut<'w, CameraInputArbiter>,
+}
+
+/// 失焦或窗口不可交互时同步复位鼠标主三键的 `ButtonInput` 态与虚拟通道，
+/// 防止 `RemoteMouseFeed::held` 清空后残留的 `ButtonInput::pressed` 被误判为持续本地按住而永久锁死 Remote。
+fn clear_focus_lost_state(
+    mouse: &mut ButtonInput<MouseButton>,
+    sessions: &mut CameraSessions,
+    remote_feed: &mut RemoteMouseFeed,
+    arbiter: &mut CameraInputArbiter,
+) {
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        mouse.reset(button);
+    }
+    sessions.reset_all();
+    remote_feed.clear_transient();
+    arbiter.reset_sessions();
+}
+
 /// Update 中执行双源仲裁（键鼠 > Remote）与查看/漫游双模式相机控制。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bevy 系统的参数表即依赖注入清单：窗口/焦点/鼠标/原始增量/键盘/滚轮/时间/仲裁/设置/相机查询/会话"
-)]
 #[system]
 fn camera_control(
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut focus_events: MessageReader<WindowFocused>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    raw_motion: Res<AccumulatedMouseMotion>,
-    keys: Res<ButtonInput<KeyCode>>,
-    scroll: Res<AccumulatedMouseScroll>,
-    pixels_per_line: Res<MouseScrollPixelsPerLine>,
-    time: Res<Time>,
-    capture: Res<PointerCapture>,
-    mut settings: ResMut<CameraMotionSettings>,
-    mut remote_feed: ResMut<RemoteMouseFeed>,
-    mut arbiter: ResMut<CameraInputArbiter>,
+    mut hw: CameraHardwareInput,
+    mut state: CameraControlState,
     mut cameras: Query<(&mut Transform, &mut CameraOrbit, &Projection), With<Camera>>,
     mut sessions: Local<CameraSessions>,
-    mut engaged: Local<bool>,
+    mut engaged: Local<OnceLog>,
 ) {
     let mut focus_lost = false;
-    for ev in focus_events.read() {
+    for ev in hw.focus_events.read() {
         if !ev.focused {
             focus_lost = true;
         }
     }
 
-    // 主窗口缺席、最小化或刚失焦：清空全部会话与虚拟瞬态，避免回窗跳变或残留移动。
-    let Some(window) = active_window(&windows) else {
-        sessions.reset_all();
-        remote_feed.clear_transient();
-        arbiter.reset_sessions();
+    // 主窗口缺席、最小化或刚失焦：清空全部会话、虚拟瞬态与按钮按住态，避免回窗跳变或锁死 Remote。
+    let Some(window) = active_window(&hw.windows) else {
+        clear_focus_lost_state(
+            &mut hw.mouse,
+            &mut sessions,
+            &mut state.remote_feed,
+            &mut state.arbiter,
+        );
         return;
     };
     if focus_lost {
-        sessions.reset_all();
-        remote_feed.clear_transient();
-        arbiter.reset_sessions();
+        clear_focus_lost_state(
+            &mut hw.mouse,
+            &mut sessions,
+            &mut state.remote_feed,
+            &mut state.arbiter,
+        );
         return;
     }
 
-    let raw_dt = time.delta_secs();
-    let dt = clamp_dt(raw_dt, settings.max_dt);
-    let remote = remote_feed.take_frame();
-    let ui_wants = capture.over_ui;
+    let focused = window.focused;
+    let raw_dt = hw.time.delta_secs();
+    let dt = clamp_dt(raw_dt, state.settings.max_dt);
+    let remote = state.remote_feed.take_frame();
+    let ui_wants = state.capture.over_ui;
 
     // 分离本地真实硬件输入与 Remote 虚拟输入。
-    let total_scroll_lines = scroll.to_lines(&pixels_per_line).delta.y;
+    let total_scroll_lines = hw.scroll.to_lines(&hw.pixels_per_line).delta.y;
     let local_scroll_lines = total_scroll_lines - remote.scroll_lines;
-    let local_motion = if window.focused {
-        raw_motion.delta
+    let local_motion = if focused {
+        hw.raw_motion.delta
     } else {
         Vec2::ZERO
     };
     let local_fly_pressed =
-        window.focused && !capture.wants_keyboard && any_fly_key_pressed(&keys);
-    let local_button_activity = window.focused && has_local_mouse_button_activity(&mouse, &remote);
-    let local_scroll_activity = window.focused && local_scroll_lines.abs() > 1e-4;
+        focused && !state.capture.wants_keyboard && any_fly_key_pressed(&hw.keys);
+    let local_button_activity = focused && has_local_mouse_button_activity(&hw.mouse, &remote);
+    let local_scroll_activity = focused && local_scroll_lines.abs() > 1e-4;
     let local_activity = local_fly_pressed
         || local_button_activity
         || local_scroll_activity
         || local_motion != Vec2::ZERO;
 
-    arbiter.advance(
+    state.arbiter.advance(
         raw_dt,
         local_activity,
         sessions.any_local_active(),
         remote.has_activity(),
-        settings.local_hold_secs,
+        state.settings.local_hold_secs,
     );
-    arbiter.frame_remote = remote;
-    let allow_remote = arbiter.allow_remote_this_frame;
+    state.arbiter.frame_remote = remote;
+
+    let mut pointer_ctx = FramePointerContext {
+        mouse: &hw.mouse,
+        remote: &remote,
+        focused,
+        over_ui: ui_wants,
+        allow_remote: state.arbiter.allow_remote_this_frame,
+        local_motion,
+    };
 
     // 中键按下瞬间锁死归属：Shift+MMB 归相机平移，裸中键留给日光控制。
-    let shift = shift_held(&keys);
+    let shift = shift_held(&hw.keys);
     let middle_jp_local =
-        window.focused && mouse.just_pressed(MouseButton::Middle) && !remote.just_pressed(MouseButton::Middle);
-    let middle_jp_remote = allow_remote && remote.just_pressed(MouseButton::Middle);
+        focused && hw.mouse.just_pressed(MouseButton::Middle) && !remote.just_pressed(MouseButton::Middle);
+    let middle_jp_remote = pointer_ctx.allow_remote && remote.just_pressed(MouseButton::Middle);
     if (middle_jp_local || middle_jp_remote) && !ui_wants && shift {
-        arbiter.middle_owner = Some(MiddleButtonOwner::CameraPan);
+        state.arbiter.middle_owner = Some(MiddleButtonOwner::CameraPan);
     }
 
-    let pan_allowed = arbiter.middle_owner == Some(MiddleButtonOwner::CameraPan);
-    sessions.left.track(&mouse, &remote, MouseButton::Left, ui_wants, allow_remote, true);
-    sessions.right.track(&mouse, &remote, MouseButton::Right, ui_wants, allow_remote, true);
-    sessions.pan.track(&mouse, &remote, MouseButton::Middle, ui_wants, allow_remote, pan_allowed);
+    let pan_allowed = state.arbiter.middle_owner == Some(MiddleButtonOwner::CameraPan);
+    sessions.left.track(&pointer_ctx, MouseButton::Left, true);
+    sessions.right.track(&pointer_ctx, MouseButton::Right, true);
+    sessions.pan.track(&pointer_ctx, MouseButton::Middle, pan_allowed);
 
-    if arbiter.middle_owner == Some(MiddleButtonOwner::CameraPan) && !sessions.pan.is_active() {
-        arbiter.middle_owner = None;
+    if state.arbiter.middle_owner == Some(MiddleButtonOwner::CameraPan) && !sessions.pan.is_active()
+    {
+        state.arbiter.middle_owner = None;
     }
 
-    // 二次刷新拖拽态（含本帧刚刚开始的本地拖拽）。
+    // 二次刷新拖拽态（含本帧刚刚开始的本地拖拽），并同步刷新本帧 `pointer_ctx.allow_remote`。
     if sessions.any_local_active() {
-        arbiter.local_dragging = true;
-        arbiter.local_hold_remaining = settings.local_hold_secs;
-        arbiter.active_source = CameraInputSource::Local;
-        arbiter.allow_remote_this_frame = false;
+        state.arbiter.local_dragging = true;
+        state.arbiter.local_hold_remaining = state.settings.local_hold_secs;
+        state.arbiter.active_source = CameraInputSource::Local;
+        state.arbiter.allow_remote_this_frame = false;
     } else {
-        arbiter.local_dragging = false;
+        state.arbiter.local_dragging = false;
     }
-    arbiter.dragging_kind = sessions.dragging_kind(settings.mode);
+    pointer_ctx.allow_remote = state.arbiter.allow_remote_this_frame;
+    state.arbiter.dragging_kind = sessions.dragging_kind(state.settings.mode);
 
-    let mode = settings.mode;
+    let mode = state.settings.mode;
     let mut dirty = false;
 
     // 滚轮输入：非 UI 悬停时按源仲裁取值。
-    // - 查看模式未按右键：指数缩放 radius（保留 3.9 既有语义）。
+    // - 查看模式未按右键：指数缩放观察半径 radius。
     // - 漫游模式（或查看模式按住右键环视时）：指数实时微调漫游速度 roam_speed。
     let scroll_lines = if local_scroll_activity {
         local_scroll_lines
-    } else if allow_remote {
+    } else if pointer_ctx.allow_remote {
         remote.scroll_lines
     } else {
         0.0
@@ -513,13 +561,14 @@ fn camera_control(
     if scroll_lines.abs() > 1e-4 && !ui_wants {
         let adjust_speed = mode == CameraControlMode::Roam || sessions.right.is_active();
         if adjust_speed {
-            let next_speed = apply_roam_wheel_speed(settings.roam_speed, scroll_lines, &settings);
-            if (next_speed - settings.roam_speed).abs() > 1e-5 {
-                settings.roam_speed = next_speed;
+            let next_speed =
+                apply_roam_wheel_speed(state.settings.roam_speed, scroll_lines, &state.settings);
+            if (next_speed - state.settings.roam_speed).abs() > 1e-5 {
+                state.settings.roam_speed = next_speed;
             }
         } else {
             for (_, mut orbit, _) in &mut cameras {
-                orbit.radius = (orbit.radius * ops::powf(settings.zoom_step, scroll_lines))
+                orbit.radius = (orbit.radius * ops::powf(state.settings.zoom_step, scroll_lines))
                     .clamp(MIN_ORBIT_RADIUS, MAX_ORBIT_RADIUS);
                 dirty = true;
             }
@@ -527,15 +576,10 @@ fn camera_control(
     }
 
     // 左键拖拽：查看模式 = 围绕 target 轨道环绕；漫游模式 = 原地转向环视。
-    if let Some(delta) = sessions.left.drag_delta(
-        &mouse,
-        &remote,
-        MouseButton::Left,
-        local_motion,
-        allow_remote,
-    ) && delta != Vec2::ZERO
+    if let Some(delta) = sessions.left.drag_delta(&pointer_ctx, MouseButton::Left)
+        && delta != Vec2::ZERO
     {
-        let angle = turn_radians(delta, settings.look_sensitivity);
+        let angle = turn_radians(delta, state.settings.look_sensitivity);
         for (_, mut orbit, _) in &mut cameras {
             match mode {
                 CameraControlMode::Inspect => {
@@ -550,15 +594,10 @@ fn camera_control(
     }
 
     // 右键拖拽：双模式下均保持原地环视（相机位置钉住，pivot 跟随）。
-    if let Some(delta) = sessions.right.drag_delta(
-        &mouse,
-        &remote,
-        MouseButton::Right,
-        local_motion,
-        allow_remote,
-    ) && delta != Vec2::ZERO
+    if let Some(delta) = sessions.right.drag_delta(&pointer_ctx, MouseButton::Right)
+        && delta != Vec2::ZERO
     {
-        let angle = turn_radians(delta, settings.look_sensitivity);
+        let angle = turn_radians(delta, state.settings.look_sensitivity);
         for (_, mut orbit, _) in &mut cameras {
             look_rotate(&mut orbit, angle);
         }
@@ -567,13 +606,8 @@ fn camera_control(
     }
 
     // Shift+中键拖拽：1:1 屏幕像素抓取平移（只改 target，yaw/pitch/radius 逐位不变）。
-    if let Some(delta) = sessions.pan.drag_delta(
-        &mouse,
-        &remote,
-        MouseButton::Middle,
-        local_motion,
-        allow_remote,
-    ) && delta != Vec2::ZERO
+    if let Some(delta) = sessions.pan.drag_delta(&pointer_ctx, MouseButton::Middle)
+        && delta != Vec2::ZERO
     {
         let viewport_h_px = window.physical_height().max(1) as f32;
         for (transform, mut orbit, projection) in &mut cameras {
@@ -597,11 +631,11 @@ fn camera_control(
     // - 漫游模式：恒定基础速度 roam_speed（与 radius 解耦），Shift 加速 / Ctrl 慢速。
     let mut step_delta = Vec3::ZERO;
     if local_fly_pressed {
-        let mult = speed_multiplier(&keys, &settings);
+        let mult = speed_multiplier(&hw.keys, &state.settings);
         for (_, orbit, _) in &cameras {
-            let v = fly_vector(-orbit.offset().normalize_or_zero(), &keys);
+            let v = fly_vector(-orbit.offset().normalize_or_zero(), &hw.keys);
             if v != Vec3::ZERO {
-                let speed = effective_move_speed(mode, orbit.radius, &settings, mult);
+                let speed = effective_move_speed(mode, orbit.radius, &state.settings, mult);
                 step_delta = v.normalize_or_zero() * (speed * dt);
                 break;
             }
@@ -609,7 +643,7 @@ fn camera_control(
     }
 
     if step_delta != Vec3::ZERO {
-        if settings.smoothing > 0.0 {
+        if state.settings.smoothing > 0.0 {
             if let Ok((_, orbit, _)) = cameras.single() {
                 let base = sessions.smooth_desired_target.unwrap_or(orbit.target);
                 sessions.smooth_desired_target = Some(base + step_delta);
@@ -623,16 +657,16 @@ fn camera_control(
         }
     }
 
-    // 可选平滑：带死区 snap，收敛后清空 desired 停止每帧写脏 Transform（保护 11.8.6）。
+    // 可选平滑：带死区 snap，收敛后清空 desired 停止每帧写脏 Transform（保护静态收敛）。
     if let Some(desired) = sessions.smooth_desired_target {
-        if settings.smoothing <= 0.0 {
+        if state.settings.smoothing <= 0.0 {
             for (_, mut orbit, _) in &mut cameras {
                 orbit.target = desired;
             }
             sessions.smooth_desired_target = None;
             dirty = true;
         } else if let Ok((_, mut orbit, _)) = cameras.single_mut() {
-            let next = step_smoothed_target(orbit.target, desired, settings.smoothing, dt);
+            let next = step_smoothed_target(orbit.target, desired, state.settings.smoothing, dt);
             if next != orbit.target {
                 orbit.target = next;
                 dirty = true;
@@ -649,15 +683,16 @@ fn camera_control(
     for (mut transform, orbit, _) in &mut cameras {
         orbit.write_transform(&mut transform);
     }
-    if !*engaged && let Ok((_, orbit, _)) = cameras.single() {
-        *engaged = true;
-        info!(
-            "相机控制首次接管：mode={} yaw {:.3} rad / pitch {:.3} rad / radius {:.3}（键鼠优先 + 双模式已生效）",
-            settings.mode.as_str(),
-            orbit.yaw,
-            orbit.pitch,
-            orbit.radius,
-        );
+    if let Ok((_, orbit, _)) = cameras.single() {
+        engaged.log(|| {
+            info!(
+                "相机控制首次接管：mode={} yaw {:.3} rad / pitch {:.3} rad / radius {:.3}（键鼠优先 + 双模式已生效）",
+                state.settings.mode.as_str(),
+                orbit.yaw,
+                orbit.pitch,
+                orbit.radius,
+            );
+        });
     }
 }
 

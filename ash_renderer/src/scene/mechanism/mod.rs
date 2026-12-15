@@ -35,7 +35,8 @@ pub(crate) use editing::{
 };
 pub use generation::{
     chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_test_shape,
-    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, WorkloadSettings,
+    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, TestShapeParams,
+    WorkloadSettings,
 };
 pub use host::{
     AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin, AshVisibilityExemptPlugin,
