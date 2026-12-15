@@ -198,10 +198,10 @@ mod tests {
             .collect();
         let mut load_calls = 0usize;
         let results =
-            probe_entries_with_loader(&vp, [1280.0, 720.0], 11, &entries, |level| {
+            probe_entries_with_loader(&vp, [1280.0, 720.0], 10, &entries, |level| {
                 load_calls += 1;
-                let w = (1280u32 >> level).max(1);
-                let h = (720u32 >> level).max(1);
+                let w = ((1280u32 / 2) >> level).max(1);
+                let h = ((720u32 / 2) >> level).max(1);
                 Ok((w, h, vec![0.9f32; (w * h) as usize]))
             })
             .expect("probe should succeed");

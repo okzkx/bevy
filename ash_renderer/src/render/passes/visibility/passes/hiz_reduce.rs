@@ -66,7 +66,8 @@ impl HizReducePass {
             )
             .with_range(0, levels, 0, 1)
             .record(device, cb);
-            for level in 1..levels {
+            // 金字塔从半分辨率 mip 0 起建：level 0 归约全分辨率深度附件，level ≥ 1 归约上一级。
+            for level in 0..levels {
                 reduction.bind(device, cb, &[pyramid.reduce_set(slot, level)]);
                 let (w, h) = pyramid.level_dims(level);
                 device.cmd_dispatch(cb, w.div_ceil(8), h.div_ceil(8), 1);

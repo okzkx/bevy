@@ -1,7 +1,7 @@
 // Hi-Z 深度金字塔归约（compute 单入口）：把源图逐 2×2 取 MIN 缩半写进目标级。每次
-// dispatch 只做一级，由 Rust 侧 HizPyramid::record_reduction 按 mip 链串行录制。
-// 目标 level 1 的源 = 深度附件，L≥2 的源 = 金字塔 L-1 级（都是单级采样视图）；level 0
-// 不派发。
+// dispatch 只做一级，由 Rust 侧 HizReducePass 按 mip 链串行录制。
+// 金字塔从半分辨率 mip 0（max(screen/2, 1)）起建：目标 level 0 的源 = 全分辨率深度附件，
+// L≥1 的源 = 金字塔 L-1 级（都是单级采样视图），全链每一级都真实写入，无死 mip 0。
 //
 // 方向：本仓深度 reverse-Z（近 1、远 0，clear 0），值越小 = 越远。tile 的保守遮挡上界 =
 // tile 内最远的已缓冲表面 = 值最小者 → 归约取 MIN。坑：正向 Z 的同类写法是 MAX，取错 =

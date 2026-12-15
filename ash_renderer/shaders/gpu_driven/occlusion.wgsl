@@ -37,7 +37,7 @@ var<immediate> push: PushOcclusion;
 struct PushOcclusion {
     // 本帧相机 view_proj（列主序，与帧 UBO 同一矩阵约定）。
     view_proj: mat4x4f,
-    // 屏幕像素尺寸（= 金字塔 level 0 尺寸 = swapchain extent）。
+    // 屏幕像素尺寸（swapchain extent，金字塔 mip 0 为半分辨率 max(screen/2, 1)）。
     screen: vec2<f32>,
     // dispatch 上界 = 实例槽 bump bound。
     bound: u32,
@@ -79,12 +79,13 @@ fn occlusion_verdict(slot: u32) -> u32 {
     // —— 矩形 clamp 到屏内（离屏部分不渲染，不参与判定）
     px_min = clamp(px_min, vec2f(0.0), push.screen);
     px_max = clamp(px_max, vec2f(0.0), push.screen);
-    // —— mip 层选择（max 1.0 兜底 log2(0)）：下限 1，level 0 不派发、无内容，可查层
-    // 从 1 起（2px tile）
+    // —— mip 层选择：金字塔从半分辨率（2px tile）起建，mip 0 即原全分辨率 mip 1，
+    //    因此对 ceil(log2(max(max_px, 1.0))) 统一减 1 并 clamp 到 [0, levels - 1]。
     let levels = u32(textureNumLevels(hiz));
     let max_px = max(px_max.x - px_min.x, px_max.y - px_min.y);
     let wanted = u32(ceil(log2(max(max_px, 1.0))));
-    let level = select(0u, clamp(wanted, 1u, levels - 1u), levels > 1u);
+    let shifted = select(0u, wanted - 1u, wanted > 0u);
+    let level = min(shifted, levels - 1u);
     let level_i = i32(level);
     let dims_l = max(vec2<u32>(textureDimensions(hiz, level_i)), vec2<u32>(1u, 1u));
     // —— 覆盖 AABB 左上角的 2×2 tile（每轴至多跨 2 tile，见头注），坐标 clamp 进本级

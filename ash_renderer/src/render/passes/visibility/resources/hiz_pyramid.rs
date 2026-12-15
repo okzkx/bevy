@@ -47,15 +47,25 @@ pub fn occluded_reverse_z(obj_closest_ndc: f32, tile_min: f32) -> bool {
     obj_closest_ndc < tile_min
 }
 
-/// mip 层选择：`ceil(log2(AABB 像素最大边))`。下限 1（level 0 不派发），clamp 进级数。
+/// 全分辨率屏幕尺寸 → 半分辨率金字塔基级尺寸（`max(w/2, 1) × max(h/2, 1)`）。
+/// 金字塔 mip 0 直接承接全分辨率深度附件 2×2 MIN 归约，彻底消除未写入的全分辨率 mip 0（省 75% VRAM）。
+pub fn half_res_extent(screen: vk::Extent2D) -> vk::Extent2D {
+    vk::Extent2D {
+        width: (screen.width / 2).max(1),
+        height: (screen.height / 2).max(1),
+    }
+}
+
+/// mip 层选择：金字塔从半分辨率（2px tile）起建，因此相比全分辨率公式 `ceil(log2(max_px))`
+/// 统一偏移 `-1`，`clamp` 进 `[0, levels - 1]`（mip 0 即原全分辨率 mip 1）。
 #[must_use]
 pub fn occlusion_mip_level(px_w: f32, px_h: f32, levels: u32) -> u32 {
-    let max_dim = px_w.max(px_h).max(1.0);
-    let wanted = bevy::math::ops::log2(max_dim).ceil() as u32;
-    if levels <= 1 {
+    if levels == 0 {
         return 0;
     }
-    wanted.clamp(1, levels - 1)
+    let max_dim = px_w.max(px_h).max(1.0);
+    let wanted = bevy::math::ops::log2(max_dim).ceil() as u32;
+    wanted.saturating_sub(1).min(levels - 1)
 }
 
 /// 一帧槽的金字塔 image + dedicated memory（DEVICE_LOCAL）。
@@ -155,9 +165,11 @@ impl HizPyramid {
                 "Hi-Z 格式 {HIZ_FORMAT:?} 的 optimal tiling features {features:?} 不含所需 {required:?}，金字塔无法按该使用角色建立"
             )));
         }
-        let levels = full_mip_chain(extent.width, extent.height);
+        let base_extent = half_res_extent(extent);
+        let levels = full_mip_chain(base_extent.width, base_extent.height);
         info!(
-            "Hi-Z 格式能力实测: {HIZ_FORMAT:?} optimal features 含 STORAGE_IMAGE | SAMPLED_IMAGE | TRANSFER_SRC（{levels} 级）"
+            "Hi-Z 格式能力实测: {HIZ_FORMAT:?} optimal features 含 STORAGE_IMAGE | SAMPLED_IMAGE | TRANSFER_SRC（半分辨率 {}x{} 起建，{levels} 级）",
+            base_extent.width, base_extent.height,
         );
         let mut this = Self {
             device: ctx.device.clone(),
@@ -167,7 +179,7 @@ impl HizPyramid {
             warmup: MAX_FRAMES_IN_FLIGHT as u32,
             levels,
             screen_extent: extent,
-            extent,
+            extent: base_extent,
             reduction: ReductionDescriptors {
                 set_layout: vk::DescriptorSetLayout::null(),
                 pool: vk::DescriptorPool::null(),
@@ -183,7 +195,9 @@ impl HizPyramid {
         this.write_reduction_sets(ctx)?;
         this.build_occlusion_sets(ctx)?;
         info!(
-            "Hi-Z 金字塔就绪: {HIZ_FORMAT:?} {}x{} ×{levels} 级 ×{MAX} 帧槽（重建 warmup {MAX} 帧）",
+            "Hi-Z 金字塔就绪: {HIZ_FORMAT:?} 半分辨率 {}x{}（屏幕 {}x{}）×{levels} 级 ×{MAX} 帧槽（重建 warmup {MAX} 帧）",
+            base_extent.width,
+            base_extent.height,
             extent.width,
             extent.height,
             MAX = MAX_FRAMES_IN_FLIGHT,
@@ -270,17 +284,23 @@ impl HizPyramid {
         }
         unsafe { ctx.device.device_wait_idle() }?;
         self.drop_resources();
+        let base_extent = half_res_extent(extent);
         self.screen_extent = extent;
-        self.extent = extent;
-        self.levels = full_mip_chain(extent.width, extent.height);
+        self.extent = base_extent;
+        self.levels = full_mip_chain(base_extent.width, base_extent.height);
         self.initialized = [false; MAX_FRAMES_IN_FLIGHT];
         self.warmup = MAX_FRAMES_IN_FLIGHT as u32;
         self.build_images_and_views(ctx, depth_images)?;
         self.write_reduction_sets(ctx)?;
         self.build_occlusion_sets(ctx)?;
         debug!(
-            "Hi-Z 金字塔随 swapchain 重建: {}x{} ×{} 级（{} 帧槽，warmup 重置）",
-            extent.width, extent.height, self.levels, MAX_FRAMES_IN_FLIGHT,
+            "Hi-Z 金字塔随 swapchain 重建: 半分辨率 {}x{}（屏幕 {}x{}）×{} 级（{} 帧槽，warmup 重置）",
+            base_extent.width,
+            base_extent.height,
+            extent.width,
+            extent.height,
+            self.levels,
+            MAX_FRAMES_IN_FLIGHT,
         );
         Ok(())
     }
@@ -432,7 +452,8 @@ impl HizPyramid {
                 current.storage.push(unsafe {
                     create_view(device, image, HIZ_FORMAT, color_range(level, 1))
                 }?);
-                let source = if level <= 1 {
+                // level 0 的源 = 全分辨率深度附件（D32，DEPTH aspect）；L≥1 的源 = 金字塔 L-1 级。
+                let source = if level == 0 {
                     let depth = vk::ImageSubresourceRange::default()
                         .aspect_mask(vk::ImageAspectFlags::DEPTH)
                         .level_count(1)
@@ -492,7 +513,7 @@ impl HizPyramid {
                     .image(
                         0,
                         self.views[slot].src[level],
-                        if level <= 1 {
+                        if level == 0 {
                             vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL
                         } else {
                             vk::ImageLayout::GENERAL
@@ -601,7 +622,9 @@ unsafe fn create_view(
 
 #[cfg(test)]
 mod tests {
-    use super::{occluded_reverse_z, occlusion_mip_level};
+    use super::{half_res_extent, occluded_reverse_z, occlusion_mip_level};
+    use crate::render::core::asset::image_spec::full_mip_chain;
+    use ash::vk;
 
     /// reverse-Z tile 归约取 MIN（仅作 CPU 参照单测辅助）。
     fn reduce_tile_reverse_z(a: f32, b: f32, c: f32, d: f32) -> f32 {
@@ -682,11 +705,63 @@ mod tests {
 
     #[test]
     fn mip_level_selection() {
-        assert_eq!(occlusion_mip_level(1.0, 1.0, 11), 1);
-        assert_eq!(occlusion_mip_level(128.0, 64.0, 11), 7);
-        assert_eq!(occlusion_mip_level(64.0, 128.0, 11), 7);
-        assert_eq!(occlusion_mip_level(100.0, 100.0, 11), 7);
-        assert_eq!(occlusion_mip_level(4096.0, 4096.0, 11), 10);
-        assert_eq!(occlusion_mip_level(0.0, 0.0, 11), 1);
+        // 半分辨率起建（1600×900 → 基级 800×450，10 级）：所有层号较全分辨率偏移 -1。
+        assert_eq!(occlusion_mip_level(1.0, 1.0, 10), 0);
+        assert_eq!(occlusion_mip_level(2.0, 2.0, 10), 0);
+        assert_eq!(occlusion_mip_level(4.0, 2.0, 10), 1);
+        assert_eq!(occlusion_mip_level(128.0, 64.0, 10), 6);
+        assert_eq!(occlusion_mip_level(64.0, 128.0, 10), 6);
+        assert_eq!(occlusion_mip_level(100.0, 100.0, 10), 6);
+        assert_eq!(occlusion_mip_level(4096.0, 4096.0, 10), 9);
+        assert_eq!(occlusion_mip_level(0.0, 0.0, 10), 0);
+    }
+
+    /// 半分辨率起建的任意合法分辨率与 AABB 尺寸 `[0..=4096]`，选出的 mip 实际维度必须与旧全分辨率
+    /// `mip 1..` 逐像素完全等价（确保 75% 省显存不引入任何保守性误差）。
+    #[test]
+    fn half_res_mip_mapping_matches_full_res_levels_across_range() {
+        let screens = [
+            (2u32, 2u32),
+            (3, 3),
+            (1280, 720),
+            (1583, 853),
+            (1600, 900),
+            (1920, 1080),
+            (3840, 2160),
+            (4096, 4096),
+        ];
+        for (w, h) in screens {
+            let full_levels = full_mip_chain(w, h);
+            let half = half_res_extent(vk::Extent2D {
+                width: w,
+                height: h,
+            });
+            let half_levels = full_mip_chain(half.width, half.height);
+            assert_eq!(half_levels + 1, full_levels, "屏幕 {w}x{h} 应恰少 1 级死 mip 0");
+
+            for size_px in [0, 1, 2, 3, 4, 7, 15, 31, 64, 100, 128, 255, 512, 1024, 2048, 4096] {
+                let wanted = bevy::math::ops::log2((size_px as f32).max(1.0)).ceil() as u32;
+                let old_level = wanted.clamp(1, full_levels - 1);
+                let new_level = occlusion_mip_level(size_px as f32, size_px as f32, half_levels);
+                assert_eq!(new_level + 1, old_level, "screen={w}x{h} size={size_px}");
+                assert_eq!(
+                    (half.width >> new_level).max(1),
+                    (w >> old_level).max(1),
+                    "width mismatch at {w}x{h} size={size_px}"
+                );
+                assert_eq!(
+                    (half.height >> new_level).max(1),
+                    (h >> old_level).max(1),
+                    "height mismatch at {w}x{h} size={size_px}"
+                );
+            }
+        }
+        // 1×1 极端屏幕也合法不越界
+        let tiny = half_res_extent(vk::Extent2D {
+            width: 1,
+            height: 1,
+        });
+        assert_eq!((tiny.width, tiny.height), (1, 1));
+        assert_eq!(occlusion_mip_level(1.0, 1.0, 1), 0);
     }
 }
