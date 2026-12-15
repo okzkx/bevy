@@ -6,7 +6,7 @@ use std::time::Instant;
 use bevy::ecs::error::BevyError;
 
 use crate::common::error_syntax::ResultTierExt;
-use crate::render::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger};
+use crate::render::{FrameSample, GiGpuTimings, GpuTimer, PerfLedger, ShadowGpuTimings};
 
 /// 帧秒表（`frame_body` 的局部）：CPU 六段计时 + GPU 九段读数，帧末一次入账。
 ///
@@ -33,6 +33,8 @@ pub(in crate::driver) struct FrameStopwatch {
     gpu_rt_sections: [f32; 2],
     /// 表面缓存总计与五段子计时（毫秒；GI 关/冻结恒 0）。
     gpu_gi: GiGpuTimings,
+    /// 阴影六段子计时（毫秒）。
+    gpu_shadow: ShadowGpuTimings,
 }
 
 impl FrameStopwatch {
@@ -54,6 +56,7 @@ impl FrameStopwatch {
             gpu_sections: [0.0; 11],
             gpu_rt_sections: [0.0; 2],
             gpu_gi: GiGpuTimings::default(),
+            gpu_shadow: ShadowGpuTimings::default(),
         }
     }
 
@@ -75,6 +78,10 @@ impl FrameStopwatch {
         self.gpu_gi = timer
             .fetch_gi_breakdown(slot)
             .or_fatal("GPU 表面缓存段计时取回失败，渲染链无法继续")?
+            .unwrap_or_default();
+        self.gpu_shadow = timer
+            .fetch_shadow_breakdown(slot)
+            .or_fatal("GPU 阴影段计时取回失败，渲染链无法继续")?
             .unwrap_or_default();
         Ok(())
     }
@@ -151,6 +158,12 @@ impl FrameStopwatch {
             cpu_total_ms,
             gpu_compute_ms: self.gpu_sections[0],
             gpu_shadow_ms: self.gpu_sections[1],
+            gpu_shadow_build_ms: self.gpu_shadow.build_ms,
+            gpu_shadow_c0_ms: self.gpu_shadow.c0_ms,
+            gpu_shadow_c1_ms: self.gpu_shadow.c1_ms,
+            gpu_shadow_c2_ms: self.gpu_shadow.c2_ms,
+            gpu_shadow_c3_ms: self.gpu_shadow.c3_ms,
+            gpu_shadow_eval_ms: self.gpu_shadow.eval_ms,
             gpu_gbuffer_ms: self.gpu_sections[2],
             gpu_lighting_ms: self.gpu_sections[3],
             gpu_hiz_ms: self.gpu_sections[4],

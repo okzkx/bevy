@@ -25,6 +25,6 @@ pub mod shadow_port;
 
 pub use self::shadow_gpu::{ShadowGpu, ShadowStage};
 pub use self::shadow_port::{
-    apply_shadow_compact, apply_shadow_enabled, read_shadow_stats, ShadowCascadeStats,
-    ShadowSlotStats, ShadowStatsSnapshot,
+    apply_shadow_compact, apply_shadow_enabled, apply_shadow_settings, read_shadow_stats,
+    ShadowCascadeStats, ShadowSetParams, ShadowSetResult, ShadowSlotStats, ShadowStatsSnapshot,
 };

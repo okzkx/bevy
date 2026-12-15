@@ -7,18 +7,42 @@ use ash_macros::system;
 use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
-use crate::remote::common::params::{parse_enabled, port_err, res};
+use crate::remote::common::params::{invalid_params, parse_enabled, parse_params, port_err, res};
 use crate::render::{
-    apply_shadow_compact, apply_shadow_enabled, conservative_world_aabb, read_shadow_stats,
-    MeshPool,
+    apply_shadow_compact, apply_shadow_settings, conservative_world_aabb, read_shadow_stats,
+    MeshPool, ShadowSetParams,
 };
 use crate::scene::InstanceLedger;
 
+#[derive(serde::Deserialize)]
+struct ShadowSetRequest {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    force_update: Option<bool>,
+}
+
 #[system]
 pub(crate) fn shadow_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let enabled = parse_enabled(params)?;
-    let previous = apply_shadow_enabled(world, enabled).map_err(port_err)?;
-    Ok(json!({ "enabled": enabled, "previous": previous }))
+    let req: ShadowSetRequest =
+        parse_params(params, "params 缺失：需要 enabled 或 force_update")?;
+    if req.enabled.is_none() && req.force_update.is_none() {
+        return Err(invalid_params("至少提供 enabled 或 force_update 之一"));
+    }
+    let res = apply_shadow_settings(
+        world,
+        ShadowSetParams {
+            enabled: req.enabled,
+            force_update: req.force_update,
+        },
+    )
+    .map_err(port_err)?;
+    Ok(json!({
+        "enabled": res.enabled,
+        "previous": res.previous,
+        "force_update": res.force_update,
+        "previous_force_update": res.previous_force_update,
+    }))
 }
 
 #[system]
@@ -78,9 +102,21 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
             })
         })
         .collect();
+    let t = snapshot.timings_ms;
     Ok(json!({
         "enabled": snapshot.enabled,
+        "force_update": snapshot.force_update,
         "bound": snapshot.bound,
+        "timings_ms": {
+            "build": t.build_ms,
+            "c0": t.c0_ms,
+            "c1": t.c1_ms,
+            "c2": t.c2_ms,
+            "c3": t.c3_ms,
+            "depth_total": t.depth_total_ms,
+            "eval": t.eval_ms,
+            "total": t.build_ms + t.depth_total_ms + t.eval_ms,
+        },
         "slots": slot_reports,
         "note": "读数 = 各帧槽最近一次 compute 输出（陈旧 ≤2 帧）；槽 s 的标记与槽 s 的 UBO 同帧同源",
     }))

@@ -190,7 +190,9 @@ impl FramePool {
             indirect.record(device, cb, res.instance_set);
         }
 
+        mark.mark(TimestampPoint::ShadowBuildStart);
         feature.shadow.record_build(device, cb, res.instance_set);
+        mark.mark(TimestampPoint::ShadowBuildEnd);
 
         feature.cluster.record_build(device, cb);
 
@@ -218,7 +220,7 @@ impl FramePool {
 
         // ---- ③ shadow depth：进场 → 逐级联 indirect draw → 出场 ----
         // 进出屏障每帧都录（合成 pass 的 shadow 描述符总是绑定）。
-        feature.shadow.record_depth(device, cb);
+        feature.shadow.record_depth(device, cb, &mark);
 
         mark.mark(TimestampPoint::Shadow);
 
@@ -309,6 +311,7 @@ impl FramePool {
             ssao.record(device, cb);
         }
         mark.mark(TimestampPoint::Ssao);
+        mark.mark(TimestampPoint::ShadowEval);
 
         // 合成 pass（全屏，无深度附件）：读 G-buffer 算光照写 HDR 目标；depth==0（reverse-Z
         // 远平面）的像素当背景。set0 帧 UBO（与场景管线 set1 同一 layout）、set1 G-buffer 采样集、

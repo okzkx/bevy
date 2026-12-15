@@ -21,6 +21,7 @@ use crate::render::core::record::graphics::{
 use crate::render::passes::shadow::shadow_cascades::{
     SHADOW_CASCADES, SHADOW_FAR_MAP_SIZE, SHADOW_MAP_SIZE, SHADOW_UBO_SIZE,
 };
+use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
 
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -543,7 +544,13 @@ impl ShadowWriteDraw {
     /// 逐级联一次动态渲染 + 两次 indirect draw（不透明无 FS / MASK 片元裁切；reverse-Z，clear 0）。
     /// 布局屏障由调用方
     /// [`ShadowFrameDraw::record_depth`](super::shadow_frame::ShadowFrameDraw::record_depth) 恒录。
-    pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, shadow_set: DescSet) {
+    pub(crate) fn record(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        shadow_set: DescSet,
+        mark: &FrameMark<'_>,
+    ) {
         unsafe {
             for (c, map_view) in self.views.iter().enumerate() {
                 let map_size = if c == SHADOW_CASCADES - 1 {
@@ -646,6 +653,12 @@ impl ShadowWriteDraw {
                     }
                 }
                 device.cmd_end_rendering(cb);
+                match c {
+                    0 => mark.mark(TimestampPoint::ShadowC0),
+                    1 => mark.mark(TimestampPoint::ShadowC1),
+                    2 => mark.mark(TimestampPoint::ShadowC2),
+                    _ => {}
+                }
             }
         }
     }

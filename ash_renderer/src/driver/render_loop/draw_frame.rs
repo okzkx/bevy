@@ -637,6 +637,7 @@ pub(crate) fn draw_frame(
         frame_trace.set_ms(SegmentId::RayTracingTlas, sample.gpu_ray_tracing_tlas_ms);
         frame_trace.set_ms(SegmentId::RayTracingDebug, sample.gpu_ray_tracing_rays_ms);
         frame_trace.set_ms(SegmentId::ComputeTotal, sample.gpu_compute_ms);
+        frame_trace.set_ms(SegmentId::ShadowCommands, sample.gpu_shadow_build_ms);
         frame_trace.set_ms(SegmentId::ShadowDepth, sample.gpu_shadow_ms);
         frame_trace.set_ms(SegmentId::GBuffer, sample.gpu_gbuffer_ms);
         frame_trace.set_ms(SegmentId::Scgi, sample.gpu_gi_ms);

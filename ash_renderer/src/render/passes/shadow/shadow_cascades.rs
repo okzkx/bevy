@@ -285,11 +285,16 @@ pub fn pack_shadow_uniforms(d: &ShadowUniformsData) -> [u8; SHADOW_UBO_SIZE as u
 #[derive(Resource)]
 pub struct ShadowSettings {
     pub enabled: bool,
+    /// 强制每帧全量更新（性能测试开关：绕过静态跳过与远级联缓存分帧）。
+    pub force_update: bool,
 }
 
 impl Default for ShadowSettings {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            force_update: false,
+        }
     }
 }
 

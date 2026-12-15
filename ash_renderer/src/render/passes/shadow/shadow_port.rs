@@ -10,6 +10,7 @@ use crate::render::core::port_error::{
     port_res_mut as res_mut, port_u32_at as u32_at, PortError,
 };
 use crate::render::resident::tables::instance_table::{InstanceTable, OBJECT_TABLE_CAPACITY};
+use crate::render::stats::perf_ledger::{PerfLedger, ShadowGpuTimings};
 
 use super::shadow_cascades::{ShadowSettings, SHADOW_CASCADES, SHADOW_UBO_SIZE};
 use super::shadow_gpu::ShadowGpu;
@@ -57,14 +58,54 @@ pub struct ShadowSlotStats {
 /// `shadow_stats` 的纯数据快照（零 GPU 句柄）。
 pub struct ShadowStatsSnapshot {
     pub enabled: bool,
+    pub force_update: bool,
     pub bound: u32,
+    pub timings_ms: ShadowGpuTimings,
     pub slots: Vec<ShadowSlotStats>,
+}
+
+/// `shadow_set` 请求参数（增量更新，`enabled` / `force_update` 均可选）。
+#[derive(Default, Clone, Copy)]
+pub struct ShadowSetParams {
+    pub enabled: Option<bool>,
+    pub force_update: Option<bool>,
+}
+
+/// `shadow_set` 写后返回快照。
+#[derive(Clone, Copy)]
+pub struct ShadowSetResult {
+    pub enabled: bool,
+    pub previous: bool,
+    pub force_update: bool,
+    pub previous_force_update: bool,
 }
 
 /// 设置阴影总开关，返回修改前的值。
 pub fn apply_shadow_enabled(world: &mut World, enabled: bool) -> Result<bool, PortError> {
     let mut settings = res_mut::<ShadowSettings>(world)?;
     Ok(std::mem::replace(&mut settings.enabled, enabled))
+}
+
+/// 应用 `shadow_set` 参数（开关与强制每帧更新），返回前后值。
+pub fn apply_shadow_settings(
+    world: &mut World,
+    params: ShadowSetParams,
+) -> Result<ShadowSetResult, PortError> {
+    let mut settings = res_mut::<ShadowSettings>(world)?;
+    let previous = settings.enabled;
+    let previous_force_update = settings.force_update;
+    if let Some(enabled) = params.enabled {
+        settings.enabled = enabled;
+    }
+    if let Some(force_update) = params.force_update {
+        settings.force_update = force_update;
+    }
+    Ok(ShadowSetResult {
+        enabled: settings.enabled,
+        previous,
+        force_update: settings.force_update,
+        previous_force_update,
+    })
 }
 
 /// 切换阴影命令环压缩路径，返回修改前的值。
@@ -85,7 +126,23 @@ pub fn read_shadow_stats(
     world: &mut World,
     boxes: &[(u32, WorldAabb)],
 ) -> Result<ShadowStatsSnapshot, PortError> {
-    let enabled = res::<ShadowSettings>(world)?.enabled;
+    let (enabled, force_update) = {
+        let s = res::<ShadowSettings>(world)?;
+        (s.enabled, s.force_update)
+    };
+    let timings_ms = world
+        .get_resource::<PerfLedger>()
+        .and_then(|p| p.latest())
+        .map(|s| ShadowGpuTimings {
+            depth_total_ms: s.gpu_shadow_ms,
+            build_ms: s.gpu_shadow_build_ms,
+            c0_ms: s.gpu_shadow_c0_ms,
+            c1_ms: s.gpu_shadow_c1_ms,
+            c2_ms: s.gpu_shadow_c2_ms,
+            c3_ms: s.gpu_shadow_c3_ms,
+            eval_ms: s.gpu_shadow_eval_ms,
+        })
+        .unwrap_or_default();
     let bound = res::<InstanceTable>(world)?.used_object_slots();
     let mut slots = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
 
@@ -180,7 +237,9 @@ pub fn read_shadow_stats(
 
     Ok(ShadowStatsSnapshot {
         enabled,
+        force_update,
         bound,
+        timings_ms,
         slots,
     })
 }

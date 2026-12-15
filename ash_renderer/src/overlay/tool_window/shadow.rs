@@ -28,6 +28,8 @@ impl ShadowPage<'_> {
         ui.separator();
         ui.checkbox(&mut shadow.enabled, "阴影（cascade CSM）");
         ui.small("关 = ② 不组阴影命令、③ 不录 depth pass，合成不采样阴影。");
+        ui.checkbox(&mut shadow.force_update, "强制每帧更新（性能测试）");
+        ui.small("开 = 绕过静态跳过与远级联缓存分帧，用于实测全量重绘成本。");
         ui.separator();
         ui.strong("BRP 通道");
         ui.monospace("ash_renderer/shadow_set / shadow_compact_set / shadow_stats");

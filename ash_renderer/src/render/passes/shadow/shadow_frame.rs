@@ -7,6 +7,7 @@ use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::passes::shadow::shadow_build::ShadowBuildDraw;
 use crate::render::passes::shadow::shadow_cascades::SHADOW_CASCADES;
 use crate::render::passes::shadow::shadow_map::ShadowWriteDraw;
+use crate::render::stats::perf_ledger::{FrameMark, TimestampPoint};
 
 /// 一帧 shadow 的录制输入（draw_frame 组装，`record_frame` 消费）。
 pub struct ShadowFrameDraw {
@@ -35,7 +36,12 @@ impl ShadowFrameDraw {
     /// ③ 段：进场屏障 → 逐级联 depth 绘制 → 出场屏障。进出屏障每帧都录，pass 跳过也一样：
     /// 合成 pass 的 shadow 描述符总是绑定，布局必须始终是 SHADER_READ_ONLY。UNDEFINED 作
     /// oldLayout 从任何状态都合法（每帧 CLEAR 重写）。
-    pub fn record_depth(&self, device: &Device, cb: vk::CommandBuffer) {
+    pub(crate) fn record_depth(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        mark: &FrameMark<'_>,
+    ) {
         unsafe {
             // 进场：→ DEPTH_ATTACHMENT。深度图跨帧共享（不分帧槽）：等上一帧的片元
             // 采样读完再覆写（WAR）。compute（estimation）也采样级联图，
@@ -49,7 +55,12 @@ impl ShadowFrameDraw {
                 .record(device, cb);
             }
             if let Some(passes) = &self.passes {
-                passes.write.record(device, cb, self.set);
+                passes.write.record(device, cb, self.set, mark);
+            } else {
+                // 跳过绘制时仍写齐逐级联查询位，避免整槽 NOT_READY。
+                mark.mark(TimestampPoint::ShadowC0);
+                mark.mark(TimestampPoint::ShadowC1);
+                mark.mark(TimestampPoint::ShadowC2);
             }
             // 出场：→ SHADER_READ_ONLY 供合成采样（同样每帧都录）
             for &image in &self.images {
