@@ -153,9 +153,10 @@ impl ColorGradingSettings {
         }
     }
 
-    /// 校色参数是否全中性（含 EV）：中性时 shader 整段旁路。
+    /// 校色参数是否全中性（含 EV 与自动白平衡增益）：中性时 shader 整段旁路。
     #[must_use]
-    pub fn is_neutral(&self, effective: &EffectiveGrading) -> bool {
+    pub fn is_neutral(&self, effective: &EffectiveGrading, auto_wb_gain: [f32; 3]) -> bool {
+        let auto_wb_neutral = auto_wb_gain.iter().all(|&g| (g - 1.0).abs() < 1e-5);
         self.strength <= 0.0
             || (effective.ev_abs() < 1e-6
                 && effective.temperature_k.abs() < 1e-3
@@ -164,7 +165,8 @@ impl ColorGradingSettings {
                 && (effective.saturation - 1.0).abs() < 1e-6
                 && self.lift == [0.0; 3]
                 && self.gamma == [1.0; 3]
-                && self.gain == [1.0; 3])
+                && self.gain == [1.0; 3]
+                && auto_wb_neutral)
     }
 }
 
@@ -305,7 +307,7 @@ pub fn build_params(
     normalize_luma(&mut wb);
     let lgg_active =
         settings.lift != [0.0; 3] || settings.gamma != [1.0; 3] || settings.gain != [1.0; 3];
-    let neutral = settings.is_neutral(effective);
+    let neutral = settings.is_neutral(effective, auto_wb_gain);
     let active = if settings.enabled && !neutral {
         1.0
     } else {
@@ -832,10 +834,35 @@ mod tests {
             ..ColorGradingSettings::default()
         };
         let e = resolve_effective(&s, &TodGradeState::default());
-        assert!(s.is_neutral(&e), "手动参数全中性");
+        assert!(s.is_neutral(&e, [1.0; 3]), "手动参数全中性且无 AutoWB 偏置");
         let p = build_params(&s, &e, [1.0; 3]);
-        assert_eq!(p.active, 0.0, "总开关关：shader 必须整段旁路");
+        assert_eq!(p.active, 0.0, "全中性：shader 必须整段旁路");
         assert_eq!(grade_display([0.1, 0.5, 0.9], &p), [0.1, 0.5, 0.9]);
+    }
+
+    #[test]
+    fn manual_neutral_with_auto_wb_gain_is_not_bypassed() {
+        let mut s = ColorGradingSettings {
+            enabled: true,
+            tod: TodGradeSettings {
+                enabled: false,
+                ..ColorGradingSettings::default().tod
+            },
+            ..ColorGradingSettings::default()
+        };
+        let e = resolve_effective(&s, &TodGradeState::default());
+        let auto_wb = [1.15, 1.0, 0.85];
+        assert!(
+            !s.is_neutral(&e, auto_wb),
+            "手动归零但 AutoWB 有非单位增益时不得判中性旁路"
+        );
+        let p = build_params(&s, &e, auto_wb);
+        assert_eq!(p.active, 1.0, "AutoWB 增益必须激活校色阶段");
+        let out = grade_display([0.5, 0.5, 0.5], &p);
+        assert!(out[0] > out[2], "暖向 AutoWB 增益应使灰阶 R > B：{out:?}");
+
+        s.strength = 0.0;
+        assert!(s.is_neutral(&e, auto_wb), "strength=0 仍须整体旁路");
     }
 
     #[test]
@@ -1090,7 +1117,7 @@ mod tests {
         assert_eq!(p.saturation, 0.72, "TOD 饱和必须接管 UBO");
         assert_eq!(p.ev_log2, 0.12);
         assert!((p.wb_gain[0] - 1.0).abs() < 1e-4, "6500K 换算偏置为 0");
-        assert!(!s.is_neutral(&e), "TOD 的对比/饱和非中性时必须判非中性");
+        assert!(!s.is_neutral(&e, [1.0; 3]), "TOD 的对比/饱和非中性时必须判非中性");
     }
     #[test]
     fn manual_touch_takes_control_from_tod() {
