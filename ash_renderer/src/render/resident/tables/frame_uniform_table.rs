@@ -106,7 +106,7 @@ pub struct FrameUniformsData {
     pub ibl_intensity: f32,
     /// 常量天空自检开关：xyz = 辐亮度；w = 1 开 / 0 关（开时忽略太阳与大气参数）。
     pub sky_uniform: [f32; 4],
-    /// SCGI 注入开关与质量档：x = 开关（0 关 / 1 开）；y = 预留质量档；zw 保留。
+    /// SCGI 合成参数：x = 开关（0/1）；y = `gi_intensity.to_bits()`；z = 有效高光遮蔽强度 `to_bits()`；w = 保留。
     pub scgi: [u32; 4],
 }
 
@@ -215,7 +215,7 @@ fn identity_frame_uniforms() -> FrameUniformsData {
         ibl_mode: 0,
         ibl_intensity: 0.0,
         sky_uniform: [0.0; 4],
-        scgi: [0; 4],
+        scgi: [0, 1.0_f32.to_bits(), 1.0_f32.to_bits(), 0],
     }
 }
 

@@ -13,8 +13,10 @@ struct BounceRequest {
     normal: vec4f,
 }
 
-// 每帧请求上限（与 Rust 的 GI_BOUNCE_REQUEST_CAPACITY 同值）。
+// 每帧请求缓冲容量（与 Rust 的 GI_BOUNCE_REQUEST_CAPACITY 同值）。
 const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096u;
+// 单帧有效 bounce 分配上限：平滑首帧分配尖峰，同时避免远距粗级联爆池（读写两端共守）。
+const GI_BOUNCE_REQUEST_FRAME_CAP: u32 = 1024u;
 // 计数缓冲里的槽位（与 Rust 的 COUNTER_* 常量同值）。
 const GI_COUNTER_BOUNCE_REQUESTS: u32 = 11u;
 const GI_COUNTER_BOUNCE_HITS: u32 = 8u;

@@ -16,9 +16,14 @@ const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 // 级联数上限（GI UBO 的级联偏移数组长度）。
 const MAX_CASCADES: u32 = 8u;
-// 深度不连续剔除门限：窗口深度相对差（reverse-Z 下窗口深度近似线性于 1/z，相对差
-// 即视深相对差）；前景/背景交界处的差分法线由它剔除。
+// 深度不连续剔除门限：与 Rust 镜像 `volume::DEPTH_EDGE_RELATIVE` 严格一致。
 const DEPTH_EDGE_RELATIVE: f32 = 0.015;
+// 体素微偏置比例：沿表面法线推出 0.1 个体素边长，消除整数坐标建筑墙/地面的体素 Z-fighting。
+const VOXEL_WARP_SCALE: f32 = 0.1;
+// 屏幕 RGBA16F 目标的稳态预曝光缩放（0.01 = 1/100）：将 [0.006 lx .. 6,550,000 lx] 全部压入
+// FP16 正规数区，100,000 lx 户外直光零 Inf/NaN 且 L=1 常量天空保持全 10-bit 尾数精度。
+const GI_PRE_EXPOSURE: f32 = 0.01;
+const GI_INV_PRE_EXPOSURE: f32 = 100.0;
 // 判定线用的位置偏离阈值（体素倍数，离面垂直距离）：视图 7 以此为绿/黄/红分界。
 const PATCH_DEVIATION_GREEN: f32 = 0.1;
 const PATCH_DEVIATION_RED: f32 = 0.5;
@@ -93,11 +98,21 @@ fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     return voxel_min * exp2(f32(cascade));
 }
 
-// 球判据：位置落在该级内 = 到 Volume 中心距离 < voxel·(res/2 − 0.5)。
+// 级联球判据半径：配合 2-体素对齐滚动步长与 0.1 体素法线偏置，留足 1.5 体素安全余量防越界钳位。
+fn cascade_radius(voxel: f32, res: u32) -> f32 {
+    return voxel * max(f32(res) * 0.5 - 1.5, 0.5);
+}
+
+// 球判据：位置落在该级内 = 到 Volume 中心距离 < cascade_radius。
 fn is_inside_cascade(center: vec3f, p: vec3f, voxel: f32, res: u32) -> bool {
-    let radius = voxel * (f32(res) * 0.5 - 0.5);
+    let radius = cascade_radius(voxel, res);
     let d = p - center;
     return dot(d, d) < radius * radius;
+}
+
+// 表面法线微偏置（GetVoxelWarpOffset）：避免位于整数/半米网格面上的墙/地面在相邻体素间抖动。
+fn voxel_warp_position(p: vec3f, n: vec3f, voxel: f32) -> vec3f {
+    return p + n * (voxel * VOXEL_WARP_SCALE);
 }
 
 // 从最细级起找第一个满足球判据的级联；都不满足返回 INVALID_PATCH。
@@ -252,13 +267,15 @@ fn bucket_color(bucket: u32) -> vec3f {
     return abs(dir) * 0.75 + hash_color(bucket * 2654435761u) * 0.25;
 }
 
-// 级联四色（粗级更暖）。
+// 级联六色（覆盖 1..6 级，粗级更暖）。
 fn cascade_color(cascade: u32) -> vec3f {
     switch cascade {
         case 0u: { return vec3f(0.20, 0.75, 0.95); }
         case 1u: { return vec3f(0.30, 0.90, 0.35); }
         case 2u: { return vec3f(0.95, 0.80, 0.20); }
-        default: { return vec3f(0.95, 0.35, 0.20); }
+        case 3u: { return vec3f(0.95, 0.45, 0.20); }
+        case 4u: { return vec3f(0.85, 0.25, 0.65); }
+        default: { return vec3f(0.60, 0.30, 0.95); }
     }
 }
 

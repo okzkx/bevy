@@ -31,6 +31,8 @@
 @group(1) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(1) @binding(9) var<uniform> gi: GiUniforms;
 @group(1) @binding(14) var<storage, read_write> filtered_irradiance0: array<PatchIrradiance>;
+@group(1) @binding(18) var<storage, read> active_patches: array<u32>;
+@group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 
 // push 布局与 `src/render/passes/gi/filtering.rs` 的 `pack_spatial_filter_push` 一一对应。
 struct PushSpatialFilter {
@@ -66,53 +68,53 @@ fn patch_irradiance_at(slot: u32) -> PatchIrradiance {
     return patch_irradiance0[slot];
 }
 
-// 切平面抖动 taps：自身权重 1，邻居按 `1 − |jitter|/√2` 加权；一个邻居都没查到就原样返回。
-fn spatial_filter(slot: u32, source: PatchIrradiance) -> PatchIrradiance {
+// 几何感知切平面抖动滤波：仅在同级联内搜索邻居，并施加对称切平面距离、法线点积
+// 与距离衰减三重联合拒止，根治薄墙/拐角/屋檐跨面漏光；RNG 绑定稳定 cell_id。
+fn spatial_filter(slot: u32, cell: u32, source: PatchIrradiance) -> PatchIrradiance {
     let geometry = patch_geometry[slot];
     let normal_raw = geometry.normal.xyz;
     let len_normal = length(normal_raw);
     if (len_normal <= 0.0) {
         return source;
     }
-    // 滤波按**着色法线**建切平面（世界缓存也是按它分桶），不拿 G-buffer 平面法线
     let normal = normal_raw / len_normal;
     let position = geometry.position.xyz;
-    // 半径以该 patch 所在级联的体素边长为单位：粗级联上的采样半径自然放大
-    let cascade = cell_cascade(patch_cell[slot], u32(gi.volume.y));
-    let voxel = voxel_size(gi.volume.x, cascade);
-    let radius = push.radius_cells * voxel;
-    let basis = gi_tangent_basis(normal);
-    let center = gi.target_pos.xyz;
     let res = u32(gi.volume.y);
-    let cascades = u32(gi.volume.z);
+    let cascade = cell_cascade(cell, res);
+    let voxel = voxel_size(gi.volume.x, cascade);
+    let radius = clamp(push.radius_cells, 0.0, 2.0) * voxel;
+    if (radius <= 0.0) {
+        return source;
+    }
+    let basis = gi_tangent_basis(normal);
+    let max_plane_dist = voxel * 0.35;
+    let plane_sigma = max(voxel * 0.15, 1e-3);
 
-    // 自身先按权重 1 计入：查不到邻居时输出与输入逐位一致，也避免整块能量漂移
     var acc_l0 = source.l0.xyz;
     var acc_l1x = source.l1x.xyz;
     var acc_l1y = source.l1y.xyz;
     var acc_l1z = source.l1z.xyz;
     var weight_sum = 1.0;
 
-    var rng = gi_r2_init(low_bias_hash_32(slot), push.frame_index * 64u);
+    // 绑定稳定 cell_id 的确定性切平面采样核（不随 frame_index 随机换邻居，杜绝明暗边界体素 60 Hz 闪跳）。
+    var rng = gi_r2_init(low_bias_hash_32(cell), 0u);
     let taps = clamp(push.taps, 1u, 8u);
     for (var i = 0u; i < taps; i = i + 1u) {
         let jitter = gi_r2_sample2(rng, i) * 2.0 - vec2f(1.0);
         gi_r2_next(&rng);
-        // 切平面内偏移：basis 的列是 (t, b, n)，local z = 0 即落在切平面里
         let offset = basis * vec3f(jitter.x, jitter.y, 0.0);
         let tap_position = position + offset * radius;
-        let key = lookup_cell_key(
-            tap_position,
-            normal,
-            center,
-            gi.volume.x,
-            res,
-            cascades,
-            gi.cascade_offsets,
-        );
-        if (key.cascade == INVALID_PATCH) {
+        if (!is_inside_cascade(gi.target_pos.xyz, tap_position, voxel, res)) {
             continue;
         }
+        let key = lookup_cell_key_at_cascade(
+            tap_position,
+            normal,
+            cascade,
+            gi.volume.x,
+            res,
+            gi.cascade_offsets,
+        );
         let neighbor_slot = cell_patch[key.cell];
         if (neighbor_slot == INVALID_PATCH || neighbor_slot == slot) {
             continue;
@@ -120,8 +122,27 @@ fn spatial_filter(slot: u32, source: PatchIrradiance) -> PatchIrradiance {
         if (!neighbor_usable(patch_statistics[neighbor_slot])) {
             continue;
         }
-        let weight = 1.0 - length(jitter) / SPATIAL_JITTER_MAX;
-        if (weight <= 0.0) {
+        let n_geo = patch_geometry[neighbor_slot];
+        let n_raw = n_geo.normal.xyz;
+        let n_len = length(n_raw);
+        if (n_len <= 0.0) {
+            continue;
+        }
+        let n_normal = n_raw / n_len;
+        let n_dot = dot(normal, n_normal);
+        if (n_dot < 0.75) {
+            continue;
+        }
+        let delta = n_geo.position.xyz - position;
+        let plane_dist = max(abs(dot(delta, normal)), abs(dot(delta, n_normal)));
+        if (plane_dist > max_plane_dist) {
+            continue;
+        }
+        let w_spatial = max(1.0 - length(jitter) / SPATIAL_JITTER_MAX, 0.0);
+        let w_plane = exp(-plane_dist / plane_sigma);
+        let w_normal = pow(n_dot, 8.0);
+        let weight = w_spatial * w_plane * w_normal;
+        if (weight <= 1e-4) {
             continue;
         }
         let neighbor = patch_irradiance_at(neighbor_slot);
@@ -142,19 +163,23 @@ fn spatial_filter(slot: u32, source: PatchIrradiance) -> PatchIrradiance {
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
-    let slot = gid.x;
+    let active_count = min(dispatch_args[3], push.capacity);
+    if (gid.x >= active_count) {
+        return;
+    }
+    let slot = active_patches[gid.x];
     if (slot >= push.capacity) {
         return;
     }
-    // 活跃判据与 estimation 一致：patch→cell 反向指针为 INVALID = 空槽
-    if (patch_cell[slot] == INVALID_PATCH) {
+    let cell = patch_cell[slot];
+    if (cell == INVALID_PATCH || cell_patch[cell] != slot) {
         return;
     }
     let source = patch_irradiance_at(slot);
     var out: PatchIrradiance = source;
     let statistics = patch_statistics[slot];
     if (push.enabled != 0u && neighbor_usable(statistics)) {
-        out = spatial_filter(slot, source);
+        out = spatial_filter(slot, cell, source);
     }
     filtered_irradiance0[slot] = out;
 }

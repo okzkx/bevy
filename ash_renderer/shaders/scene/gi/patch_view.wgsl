@@ -36,7 +36,7 @@
 @group(3) @binding(0) var scgi_irradiance: texture_2d<f32>;
 @group(2) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(2) @binding(7) var<storage, read> ring: array<u32, 12>;
-@group(2) @binding(8) var<storage, read> counters: array<u32, 16>;
+@group(2) @binding(8) var<storage, read> counters: array<u32, 24>;
 @group(2) @binding(9) var<uniform> gi: GiUniforms;
 
 struct PushView {
@@ -91,6 +91,9 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
             p, uv, texel, depth, d_left, d_right, d_down, d_up,
             frame.inv_view_proj, frame.camera_pos.xyz,
         );
+        if (dot(n, n) < 1e-8) {
+            n = textureLoad(normal_tex, pixel, 0).xyz;
+        }
     }
     if (dot(n, n) < 1e-8) {
         return hit;
@@ -108,7 +111,8 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
     }
     let voxel = voxel_size(gi.volume.x, cascade);
     let offset = gi.cascade_offsets[cascade].xyz;
-    let pv = volume_position(p, voxel, offset, i32(res));
+    let p_warped = voxel_warp_position(p, hit.normal, voxel);
+    let pv = volume_position(p_warped, voxel, offset, i32(res));
     let storage = volume_to_storage(pv, offset, i32(res));
     let bucket = direction_to_bucket_index(hit.normal, BUCKET_RESOLUTION);
     hit.cascade = cascade;
@@ -183,9 +187,8 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
     if (push.view == 14u || push.view == 15u) {
         let irr = textureLoad(scgi_irradiance, pixel, 0);
         if (push.view == 14u) {
-            // 0.25 的色阶系数：常量天空 L=1 时 E ≈ π，乘 EXPOSURE 后 0.25 仍在线性可读区间
-            // 10.7 R4：曝光后加 4× 增益并 Reinhard，室内 E≈300 也能读出层次。
-            let c = irr.rgb * EXPOSURE * 4.0;
+            // 还原预曝光域辐照度后再乘 EXPOSURE 并 Reinhard 显示。
+            let c = irr.rgb * GI_INV_PRE_EXPOSURE * EXPOSURE * 4.0;
             return vec4f(c / (vec3f(1.0) + c), 1.0);
         }
         return vec4f(vec3f(clamp(irr.a, 0.0, 1.0)), 1.0);

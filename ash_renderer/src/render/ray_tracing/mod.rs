@@ -23,7 +23,7 @@ use crate::render::core::device::ray_tracing_support::RayTracingSupport;
 use crate::render::resident::assets::mesh_pool::MeshSlot;
 
 pub use blas_registry::BlasRegistry;
-pub use tlas::TlasFrame;
+pub use tlas::{TlasBuildMode, TlasFrame};
 
 /// 光线求交总开关（BRP `ray_tracing_set`）：feature 门之上再一层，供 A/B 与降级验证。`false` 时
 /// 一切 光线求交命令不录、调试图不写——画面与不启用光线求交时逐位一致。
@@ -162,6 +162,16 @@ impl RayScene {
         self.blas.generation()
     }
 
+    #[must_use]
+    pub fn blas_pending_count(&self) -> usize {
+        self.blas.pending_count()
+    }
+
+    #[must_use]
+    pub fn tlas_generation(&self) -> u64 {
+        self.tlas.generation()
+    }
+
     /// 本帧 TLAS 容量保证（不够时等全部在飞帧后重建）。
     ///
     /// # Errors
@@ -189,9 +199,10 @@ impl RayScene {
         slot: usize,
         instance_buffer_address: vk::DeviceAddress,
         instance_count: u32,
+        mode: TlasBuildMode,
     ) {
         self.tlas
-            .record_build(cb, slot, instance_buffer_address, instance_count);
+            .record_build(cb, slot, instance_buffer_address, instance_count, mode);
     }
 
     /// ACCELERATION_STRUCTURE 描述符写入要走 ash 的 loader，这里借出（passes/ray_tracing 建集用）。
@@ -300,11 +311,11 @@ mod tests {
 
     #[test]
     fn gi_restart_cannot_reuse_frozen_counter_history() {
-        let source = include_str!("../../driver/render_loop/prepare/gi.rs");
+        let source = include_str!("../passes/gi/passes/scheduler.rs");
         let capture = source
-            .find("let history_contiguous = local.was_enabled;")
+            .find("let history_contiguous = state.was_enabled;")
             .unwrap();
-        let enable = source.find("local.was_enabled = true;").unwrap();
+        let enable = source.find("state.was_enabled = true;").unwrap();
         assert!(capture < enable);
         assert!(source.contains("settings.temporal_filter && history_contiguous"));
         for (requested, previous_gi, consecutive_stamp, expected) in [
@@ -378,18 +389,17 @@ mod tests {
 
     #[test]
     fn screen_guide_identity_is_independent_of_sample_phase() {
-        let source = include_str!("../../../shaders/scene/gi/screen_gather.wgsl");
+        let guide = include_str!("../../../shaders/scene/gi/screen_guide.wgsl");
+        let gather = include_str!("../../../shaders/scene/gi/screen_gather.wgsl");
         assert!(
-            source.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);")
+            guide.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);")
         );
-        assert!(source.contains("guide_offset = pixel - low * 4u;"));
-        assert!(!source.contains("let reference = gather_one(seed_pixel"));
-        // 参考几何即覆盖率来源：必须在有效几何之后按固定次序找"有缓存"的子像素。
-        assert!(source.contains("if (reference.surface_valid && !reference.usable)"));
-        assert!(source.contains("if (candidate.surface_valid && candidate.usable)"));
-        // 覆盖率不得再回到抖动样本的加权占比（那会随采样相位在 0.005 与 1.0 间整块翻转）。
-        assert!(!source.contains("covered_weight"));
-        assert!(!source.contains("attempted_weight"));
+        assert!(guide.contains("guide_offset = pixel - low * 4u;"));
+        assert!(guide.contains("@compute @workgroup_size(8, 8)"));
+        assert!(gather.contains("@compute @workgroup_size(8, 8)"));
+        assert!(!gather.contains("for (var phase = 0u; phase < 16u;"));
+        assert!(!gather.contains("covered_weight"));
+        assert!(!gather.contains("attempted_weight"));
         let choose = |valid: [bool; 16]| {
             if valid[5] {
                 Some(5)
@@ -418,13 +428,11 @@ mod tests {
     #[test]
     fn screen_gather_color_does_not_depend_on_sample_phase() {
         let source = include_str!("../../../shaders/scene/gi/screen_gather.wgsl");
-        // 累加必须以确定性参考样本打底，抖动样本只作细化：否则样本全落在未估计的格子上时
-        // weight_sum = 0，块被写成纯黑而覆盖率仍是 1，合成端在正常 E 与黑洞之间闪。
         assert!(source.contains("var acc_l0 = reference.l0;"));
         assert!(source.contains("var weight_sum = 1.0;"));
         assert!(!source.contains("var weight_sum = 0.0;"));
-        assert!(source.contains("let coverage = select(0.0, 1.0, reference.usable);"));
-        // 未估计过的参考不能注入（退回 IBL），否则会用播种值冒充辐照度。
+        assert!(source.contains("let coverage = select(0.0, edge_fade, reference.usable);"));
+        assert!(source.contains("l1_encode_rgb("));
         assert!(!source.contains("let coverage = 1.0;"));
     }
 

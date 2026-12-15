@@ -29,9 +29,9 @@ use ash_macros::system;
 use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
-        gi_gate_config, step_gi_gate, ClusterFrameDraw, GiEnvKey, GiSettingsKey, GiStaticSignals,
-        HizFrameDraw, IblBakeDraw, IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures,
-        RenderMode, SceneResources, SegmentId, TraceState, UiDraw, UploadWait,
+        ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeDraw,
+        IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures, RenderMode, SceneResources,
+        SegmentId, TraceState, UiDraw, UploadWait,
     },
     scene::InstanceLedger,
 };
@@ -40,8 +40,8 @@ use super::frame_input::{FrameInput, PassFrame};
 use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
-    exposure_draw, prepare_gi, prepare_ray_tracing, prepare_reflection, shadow_frame_draw,
-    smaa_draws, transparent_draw, EmissiveIncrement,
+    exposure_draw, prepare_ray_tracing, prepare_reflection, shadow_frame_draw, smaa_draws,
+    transparent_draw, TlasDirtyHint,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -113,6 +113,10 @@ pub(crate) fn draw_frame(
     gpu.frames.wait_for_slot()?;
     let slot = gpu.frames.current_index();
     watch.wait_slot_done(&mut timing.timer, slot)?;
+    // 本帧槽 fence 已等完：无阻塞收割上一轮 GPU 拷回的 144B `ring + counters` 异步快照。
+    gi.gpu
+        .on_slot_ready(slot)
+        .or_fatal("GI 帧槽统计收割失败，渲染链无法继续")?;
 
     // —— acquire：OUT_OF_DATE = 这个 swapchain 已不可用（最小化/恢复/独占模式切换等），
     // 必须立即重建，等不得下一帧
@@ -184,49 +188,13 @@ pub(crate) fn draw_frame(
     watch.rings_cluster_done();
     transparent.clear_slot_count(slot)?;
 
-    // —— 表面缓存：Volume 跟随 → 写 GI UBO / 清计数 → 组装 ④.5 段束。
-    // GI 关/无相机返回 None（整段跳过，帧路径与无 GI 时逐位一致）。视图画在 LDR 目标上，
-    // 句柄取自后链资源（同一次 swapchain 尺寸）。
-    //
-    // —— 静态收敛门控（11.8）：先推状态机拿快照，再把快照交给 `prepare_gi` 决定录不录。
-    // 相机静止按 `view_proj` 逐位比（不做容差：帧内矩阵只要有一个 bit 变了就不是静止）；
-    // 环境项指纹取本帧 `FrameLight` 的三组量 + IBL 是否需要重烘；场景侧取账本静止布尔。
-    // 历史可用 = SCGI 全分辨率辐照度图真的被上一次全量帧写过（resize/重建后为假，立即解冻）。
-    let gate_config = *gi_local.gate_config.get_or_insert_with(gi_gate_config);
-    let gate_signals = GiStaticSignals {
-        scene_clean: ledger_quiescent && !parity_pending,
-        light_writes_total: cluster.gpu.clusters().light_dirty_writes_total(),
-        env_key: GiEnvKey::new(light.dir_to_light, light.light_color, light.ambient_color),
-        env_bake: !ibl_plan.is_empty(),
-        // 设置指纹（11.8.5）：本帧 `GiSettings` 逐字段位模式。面板直改与 BRP `gi_set`
-        // 两条路径都会落到同一个资源上，比对指纹即可覆盖，无需在写方法里埋计数器。
-        settings_key: GiSettingsKey::new(&gi.settings),
-    };
-    let camera_static = view.view_proj == gi_local.prev_view_proj && gi_local.was_enabled;
-    // 先取值再借 `gate`：`step_gi_gate` 要可变借 `gi_local.gate`，同时再读同结构的
-    // 其它字段会被借用检查拒绝（这两个值在调用前后都不变）。
-    let history_ready = gi_local.was_enabled && gi.gpu.scgi_initialized();
-    let frame_index = gi_local.frame_index;
-    let gate = step_gi_gate(
-        &mut gi_local.gate,
-        gate_config,
-        gate_signals,
-        camera_static,
-        history_ready,
-        gi.settings.view > 0 || gi.settings.voxel_wire,
-        frame_index,
-    );
-    gi.gpu.publish_gate(gate);
     let gbuffer_sampled_set = post.gbuffer.sampled_set(slot);
     let ldr_target = (
         post.gpu.smaa().ldr_view(slot),
         post.gpu.smaa().ldr_image(slot),
         post.gpu.smaa().ldr_extent(),
     );
-    // estimation 的六集之一：光线求交集（复用光线求交的 per-slot 集；光线求交关时没有集）。
-    // 描述符集没写过的帧不绑（emerald 场景头几帧网格池/TLAS 未就绪，`ensure_bindings`
-    // 返回 false 且整段光线求交不录；硬绑未更新的集会触发 validation 报
-    // "descriptor ... has never been updated"）。
+    // estimation 的光线求交集：描述符集没写过的帧不绑（避免未更新描述符校验报错）。
     let gi_ray_set = ray_tracing
         .settings
         .as_ref()
@@ -234,10 +202,6 @@ pub(crate) fn draw_frame(
         .and_then(|_| ray_tracing.gpu.as_ref()?.ready_set(slot));
     // 在场实例行数（= TLAS 实例数）：0 实例帧不录 estimation（未构建的 TLAS 不能打射线）
     let indirect_count = assembly.slots.len() as u32;
-    // 1/4 屏幕目标随 swapchain 尺寸懒重建（布局与描述符池只建一次）
-    gi.gpu
-        .ensure_scgi(&gpu.ctx, extent)
-        .or_fatal("SCGI 1/4 目标重建失败，渲染链无法继续")?;
     // SSAO 自治备料：确保目标尺寸、推进 IGN 帧号、产出录制束 + 自报追踪 + 合成第 7 集。
     let (ssao_prepared, ssao_set) = ssao
         .gpu
@@ -274,41 +238,68 @@ pub(crate) fn draw_frame(
     );
     let reflection_outcome = reflection_prepared.outcome;
     let reflection_draw = reflection_prepared.draw;
-    let gi_prepared = prepare_gi(
-        gi,
-        gi_local,
-        &gate,
-        slot,
-        extent,
-        &view,
-        gpu.frame_uniform_table.frame_set(slot),
-        gbuffer_sampled_set,
-        scene.ibl_env.frame_set(),
-        ldr_target,
-        scene.instance_table.frame_set(slot),
-        shadow.gpu.frame_set(slot),
-        gpu.tables.descriptor_set(),
-        gi_ray_set,
-        indirect_count,
-        cluster.gpu.clusters(),
-        EmissiveIncrement {
-            slots: &emissive_changed_slots,
-            model_only,
-            lod_pending,
-        },
-    )?;
-    let gi_outcome = gi_prepared.outcome;
-    let gi_draw = gi_prepared.draw;
-    // 消费开关以本帧实际的全分辨率生产者为准：GI / estimation / 求交器停机或无实例时
-    // 不录上采样，合成必须回 IBL，不能读取上一帧或 resize 后尚未写过的目标。
-    // 唯一的例外是静态收敛冻结帧：本帧没录，但上一全量帧写下的辐照度图仍然有效
-    // （单缓冲持久图、布局恒 GENERAL），合成必须继续读它——否则冻结帧会闪回 IBL 基线。
-    // UBO 写入仍在本槽 fence 之后、提交之前；prepare_gi 只组装命令，不在 CPU 上读它。
-    let scgi_this_frame = scgi_consumer_enabled(
-        gi.settings.scgi,
-        gi_draw.as_ref().is_some_and(|draw| draw.upsample.is_some()),
-        gate.frozen && gi.settings.enabled && gate.history_ready,
-    );
+    let scene_diag = scene_aabb.map_or(0.0, |(mn, mx)| (mx - mn).length());
+    let gi_scene_clean = ledger_quiescent && !parity_pending;
+    if gi
+        .gpu
+        .maybe_adapt_volume(
+            &gpu.ctx,
+            &mut gi.settings,
+            scene_diag,
+            indirect_count,
+            gi_scene_clean,
+        )
+        .or_fatal("GI 自适应 Volume 表重建失败")?
+    {
+        gi_local.on_table_rebuilt();
+    }
+    // 表面缓存 GI 自治备料：尺寸对齐 → 门控推进 → UBO/光源写入 → 录制束 + 本帧双缓冲辐照度采样集。
+    let gi_prepared = gi
+        .gpu
+        .prepare(GiPrepareContext {
+            ctx: &gpu.ctx,
+            slot,
+            extent,
+            settings: &gi.settings,
+            state: gi_local,
+            camera_pos: view.camera.map(|c| c.pos),
+            view_proj: view.view_proj,
+            scene_clean: gi_scene_clean,
+            env_bake: !ibl_plan.is_empty(),
+            dir_to_light: light.dir_to_light,
+            light_color: light.light_color,
+            ambient_color: light.ambient_color,
+            frame_set: gpu.frame_uniform_table.frame_set(slot),
+            gbuffer_set: gbuffer_sampled_set,
+            ibl_set: scene.ibl_env.frame_set(),
+            ldr: ldr_target,
+            instance_set: scene.instance_table.frame_set(slot),
+            texture_set: gpu.tables.descriptor_set(),
+            ray_set: gi_ray_set,
+            instance_count: indirect_count,
+            lights: cluster.gpu.clusters(),
+            emissive_increment: GiEmissiveIncrement {
+                slots: &emissive_changed_slots,
+                model_only,
+                lod_pending,
+            },
+        })
+        .or_fatal("GI 帧准备失败，渲染链无法继续")?;
+    let gi_outcome = gi_prepared.prepared.outcome;
+    let gi_draw = gi_prepared.prepared.draw;
+    let scgi_set = gi_prepared.scgi_set;
+    let scgi_this_frame = gi_prepared.scgi_consumer;
+    let so_strength = if gi.settings.specular_occlusion {
+        gi.settings.specular_occlusion_strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let scgi_pack = [
+        u32::from(scgi_this_frame),
+        gi.settings.gi_intensity.clamp(0.0, 4.0).to_bits(),
+        so_strength.to_bits(),
+        0,
+    ];
     gpu.frame_uniform_table.write_frame_ubo(
         slot,
         &view,
@@ -316,7 +307,7 @@ pub(crate) fn draw_frame(
         render_mode,
         &scene.sky,
         &scene.ibl_settings,
-        scgi_this_frame,
+        scgi_pack,
     )?;
     watch.rings_prepare_gi_done();
 
@@ -425,6 +416,12 @@ pub(crate) fn draw_frame(
         &scene.pool,
         &scene.lod_groups,
         &dirty.model,
+        TlasDirtyHint {
+            scene_clean: ledger_quiescent && !parity_pending,
+            model_only,
+            lod_pending,
+            mask_alpha_test: gi.settings.mask_alpha_test,
+        },
         slot,
         indirect_count,
         extent,
@@ -507,8 +504,6 @@ pub(crate) fn draw_frame(
         gbuffer: post.gbuffer.targets(),
         composite: cluster.gpu.composite_rec(),
     };
-    // 合成 pass 第 6 集恒绑 SCGI 辐照度（SCGI 关时着色器不读它）
-    let scgi_set = gi.gpu.scgi_sample_set();
     let has_gi = gi_draw.is_some();
     let has_estimation = gi_draw
         .as_ref()
@@ -660,32 +655,20 @@ pub(crate) fn draw_frame(
     }
 }
 
-/// 用户开关只表达请求；只有本帧真的写全分辨率辐照度，合成才能消费这张图。
-///
-/// `frozen_with_valid_history` 是 11.8 静态收敛冻结帧的例外：本帧没录上采样，但上一
-/// 全量帧写下的辐照度图仍在（单缓冲持久图、布局恒 GENERAL、`mark_written` 早已置位），
-/// 合成继续读它才不会闪回 IBL 基线。`requested` 仍是硬闸：GI 关时这一位不能放行。
-fn scgi_consumer_enabled(
-    requested: bool,
-    has_upsample: bool,
-    frozen_with_valid_history: bool,
-) -> bool {
-    requested && (has_upsample || frozen_with_valid_history)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::scgi_consumer_enabled;
-
     #[test]
     fn scgi_initialization_is_published_only_after_successful_submission() {
         let source = include_str!("draw_frame.rs");
         let submit = source.find("gpu.frames.record_frame(&target").unwrap();
         let published = source.find("gi.gpu.on_submitted(").unwrap();
         assert!(published > submit);
-        assert!(!include_str!("prepare/gi.rs").contains("mark_written()"));
         assert!(
-            include_str!("../../render/passes/gi/gi_gpu.rs").contains("self.scgi.mark_written();")
+            !include_str!("../../render/passes/gi/passes/scheduler.rs").contains("mark_written(")
+        );
+        assert!(
+            include_str!("../../render/passes/gi/gi_gpu.rs")
+                .contains("self.scgi.mark_written(slot);")
         );
     }
 
@@ -705,32 +688,17 @@ mod tests {
             source.find("gi.gpu.on_submitted(").unwrap()
                 > source.find("gpu.frames.record_frame(&target").unwrap()
         );
-        let probe = include_str!("../../render/passes/gi/gi_port.rs");
+        let probe = include_str!("../../render/passes/gi/port/estimate_probe.rs");
         assert!(probe.contains("pixel_input(world, slot, pixel, submitted.normal_source)"));
         assert!(probe.contains("!submitted.has_estimation"));
         assert!(!probe.contains("pixel_input(world, slot, pixel, settings.normal_source)"));
     }
 
     #[test]
-    fn scgi_consumer_requires_current_frame_upsample() {
-        // 无冻结（11.8 之前的全部帧）：只有本帧真录了上采样才消费。
-        assert!(!scgi_consumer_enabled(false, false, false));
-        assert!(!scgi_consumer_enabled(false, true, false));
-        assert!(!scgi_consumer_enabled(true, false, false));
-        assert!(scgi_consumer_enabled(true, true, false));
-        // 冻结且有有效历史：本帧没录也继续消费上一全量帧的辐照度图。
-        assert!(scgi_consumer_enabled(true, false, true));
-        assert!(scgi_consumer_enabled(true, true, true));
-        // `requested` 是硬闸：GI 关时冻结位不能放行（否则会读死图/未写过图）。
-        assert!(!scgi_consumer_enabled(false, false, true));
-    }
-
-    #[test]
     fn frozen_frames_are_traced_as_auto_skipped_not_unknown() {
-        // 冻结帧整链不录，由 `prepare_gi` 直接自报 `Prepared::skipped("静态收敛冻结")`，
-        // `draw_frame` 经 `frame_trace.apply(SegmentId::Scgi, gi_outcome)` 落为 AutoSkipped。
-        let prep = include_str!("prepare/gi.rs");
-        assert!(prep.contains("if gate.frozen {\n        return Ok(Prepared::skipped(\"静态收敛冻结\"));"));
+        let sched = include_str!("../../render/passes/gi/passes/scheduler.rs");
+        assert!(sched.contains("if gate.frozen {"));
+        assert!(sched.contains("Prepared::skipped(\"静态收敛冻结\")"));
         let draw = include_str!("draw_frame.rs");
         assert!(draw.contains("frame_trace.apply(SegmentId::Scgi, gi_outcome);"));
     }

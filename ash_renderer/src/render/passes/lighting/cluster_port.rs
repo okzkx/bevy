@@ -11,14 +11,14 @@ use crate::render::core::port_error::{
 use crate::render::passes::lighting::cluster::{cluster_reference, ClusterGrid};
 use crate::render::passes::lighting::lighting_gpu::LightingGpu;
 use crate::render::resident::tables::light_record::{
-    LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT,
+    LightRecord, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT, LIGHT_TYPE_SHIFT, LIGHT_TYPE_SPOT,
 };
 
 fn invalid_params(msg: impl Into<String>) -> PortError {
     PortError::invalid_params(msg)
 }
 
-/// 光源注入公共参数（spawn 全量必填；update 全量可选——逐项合并）。
+/// 光源注入公共参数（spawn 全量必填；update 全量可选——逐项合并；支持点光/聚光）。
 #[derive(serde::Deserialize)]
 pub struct LightParams {
     pos: Option<[f32; 3]>,
@@ -27,6 +27,15 @@ pub struct LightParams {
     intensity: Option<f32>,
     /// shadow 标志位（写入灯表 flags）。
     shadow: Option<bool>,
+    /// 光源类型："point"（默认）或 "spot"。
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    /// 聚光照射方向（世界向量，自动归一化）。
+    dir: Option<[f32; 3]>,
+    /// 聚光内锥角（度）。
+    inner_angle_deg: Option<f32>,
+    /// 聚光外锥角（度）。
+    outer_angle_deg: Option<f32>,
 }
 
 impl LightParams {
@@ -47,6 +56,29 @@ impl LightParams {
             Some(true) => record.flags |= LIGHT_FLAG_SHADOW,
             Some(false) => record.flags &= !LIGHT_FLAG_SHADOW,
             None => {}
+        }
+        if let Some(kind) = self.kind.as_deref() {
+            let code = if kind.eq_ignore_ascii_case("spot") {
+                LIGHT_TYPE_SPOT
+            } else {
+                LIGHT_TYPE_POINT
+            };
+            record.flags = (record.flags & !(0xFF << LIGHT_TYPE_SHIFT)) | (code << LIGHT_TYPE_SHIFT);
+        }
+        if let Some(d) = self.dir {
+            let v = Vec3::from_array(d).normalize_or(Vec3::NEG_Y);
+            record.dir = [v.x, v.y, v.z, 0.0];
+        }
+        if let Some(outer_deg) = self.outer_angle_deg {
+            let outer = outer_deg.to_radians().clamp(0.01, std::f32::consts::FRAC_PI_2 - 0.01);
+            record.cos_outer = bevy::math::ops::cos(outer);
+            if record.cos_inner < record.cos_outer {
+                record.cos_inner = record.cos_outer;
+            }
+        }
+        if let Some(inner_deg) = self.inner_angle_deg {
+            let inner = inner_deg.to_radians().clamp(0.0, std::f32::consts::FRAC_PI_2 - 0.01);
+            record.cos_inner = bevy::math::ops::cos(inner).max(record.cos_outer);
         }
     }
 }
@@ -72,10 +104,16 @@ pub fn spawn_light_port(p: LightParams, world: &mut World) -> Result<Value, Port
             "radius {radius} 非正——作用半径必须大于 0"
         )));
     }
-    let mut record = LightRecord {
-        pos_radius: [pos[0], pos[1], pos[2], radius],
-        color_intensity: [color[0], color[1], color[2], intensity],
-        flags: LIGHT_TYPE_POINT << 8, // 类型字段在 flags 的 bit 8 起
+    let mut record = if p.kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("spot")) {
+        let dir = p
+            .dir
+            .map(|d| Vec3::from_array(d).normalize_or(Vec3::NEG_Y))
+            .unwrap_or(Vec3::NEG_Y);
+        let outer = p.outer_angle_deg.unwrap_or(35.0).to_radians();
+        let inner = p.inner_angle_deg.unwrap_or(20.0).to_radians();
+        LightRecord::spot(pos, radius, color, intensity, dir.to_array(), inner, outer, false)
+    } else {
+        LightRecord::point(pos, radius, color, intensity, false)
     };
     // 其余项已写入，这里只为合并 shadow 标志
     p.merge_onto(&mut record);

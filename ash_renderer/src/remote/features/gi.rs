@@ -11,11 +11,12 @@ use serde_json::Value;
 use crate::remote::common::params::{
     invalid_params, parse_params, parse_params_or_default, port_err,
 };
-use crate::render::{
+use crate::render::gi_port::{
     apply_gi_settings, read_gi_census, read_gi_estimate_probe, read_gi_stats, read_scgi_low_probe,
-    read_scgi_stats, GiCensusParams, GiEstimateProbeParams, GiSetParams, GiSettings,
-    ScgiLowProbeParams, ScgiStatsParams,
+    read_scgi_stats, GiCensusParams, GiEstimateProbeParams, GiSetParams, ScgiLowProbeParams,
+    ScgiStatsParams,
 };
+use crate::render::GiSettings;
 
 /// `gi_dump` 参数：`path` 必填；`slot` 可选（帧槽 0/1）。
 #[derive(serde::Deserialize)]

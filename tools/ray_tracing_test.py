@@ -369,9 +369,15 @@ def main():
         # ---- ④ 降级路径：调试图 / 光线求交开关都不改 LDR 画面 ----
         # 手动曝光：auto 眼适应每帧仍在收敛，跨状态稳定帧会差 1 LSB（改前基线即如此）；
         # manual 旁路曝光后同机位帧逐字节可复现，开关 A/B 才有硬判定意义。
+        # 逐字节比对前钉死所有时间性/消费 RT 的后段（曝光/自动白平衡/SSR/SSAO/SCGI），
+        # 验证光线求交基础设施及调试图本身开关不改变纯主渲染 LDR 输出。
         exposure_before = rpc("ash_renderer/exposure_get")
         rpc("ash_renderer/exposure_set", {"mode": "manual"})
-        settle(2.0)
+        rpc("ash_renderer/color_grading_set", {"auto_wb": {"enabled": False}})
+        rpc("ash_renderer/ssr_set", {"enabled": False})
+        rpc("ash_renderer/ssao_set", {"enabled": False})
+        rpc("ash_renderer/gi_set", {"scgi": False})
+        settle(1.5)
         # 曝光/时序收敛需要数秒：先取连续两帧逐字节一致的稳定基线，再做开关 A/B。
         rpc("ash_renderer/ray_tracing_set", {"enabled": True, "debug": True})
         on_path, on_bytes = stable_frame_dump("frame_on")
@@ -412,6 +418,10 @@ def main():
         rejected = ray_tracing_dump(os.path.join(TMP, "ray_tracing_test_should_fail.ppm"), expect_error=True)
         check("④ 关档 ray_tracing_dump 被拒（无调试图可读）", "rejected" in rejected)
         rpc("ash_renderer/ray_tracing_set", {"enabled": True, "debug": False})
+        rpc("ash_renderer/gi_set", {"scgi": True})
+        rpc("ash_renderer/ssao_set", {"enabled": True})
+        rpc("ash_renderer/ssr_set", {"enabled": True})
+        rpc("ash_renderer/color_grading_set", {"auto_wb": {"enabled": True}})
         rpc("ash_renderer/exposure_set", {"mode": exposure_before["mode"]})
     finally:
         if proc is not None and not args.no_close:

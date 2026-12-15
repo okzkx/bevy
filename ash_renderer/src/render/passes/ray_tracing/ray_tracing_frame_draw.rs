@@ -4,7 +4,7 @@ use crate::common::bytes::put_u32s;
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
-use crate::render::ray_tracing::{BlasRegistry, TlasFrame};
+use crate::render::ray_tracing::{BlasRegistry, TlasBuildMode, TlasFrame};
 
 use super::ray_tracing_pipelines::{RAY_DEBUG_PUSH_SIZE, TLAS_BUILD_PUSH_SIZE};
 
@@ -12,13 +12,15 @@ use super::ray_tracing_pipelines::{RAY_DEBUG_PUSH_SIZE, TLAS_BUILD_PUSH_SIZE};
 #[derive(Clone, Copy)]
 pub struct TlasBuildDraw {
     pub pass: ComputeHandles,
-    /// 4B push：在场行数。
+    /// 8B push：在场行数 + MASK 透光开关。
     pub push: [u8; TLAS_BUILD_PUSH_SIZE as usize],
     /// dispatch 组数 = ceil(在场行数 / 64)。
     pub groups: u32,
     /// 实例数组的设备地址（`InstanceTable` 现取）。
     pub instance_buffer_address: vk::DeviceAddress,
     pub instance_count: u32,
+    /// 全量重建或动态实例原地 refit 更新。
+    pub mode: TlasBuildMode,
 }
 
 /// 调试图 dispatch 的录制输入。
@@ -96,6 +98,7 @@ impl RayTracingFrameDraw<'_> {
                 slot,
                 build.instance_buffer_address,
                 build.instance_count,
+                build.mode,
             );
         }
     }
@@ -142,18 +145,21 @@ pub fn tlas_build_draw(
     pass: ComputeHandles,
     instance_count: u32,
     instance_buffer_address: vk::DeviceAddress,
+    mask_alpha_test: bool,
+    mode: TlasBuildMode,
 ) -> Option<TlasBuildDraw> {
     if instance_count == 0 {
         return None;
     }
     let mut push = [0u8; TLAS_BUILD_PUSH_SIZE as usize];
-    push[..4].copy_from_slice(&instance_count.to_le_bytes());
+    put_u32s(&mut push, 0, &[instance_count, u32::from(mask_alpha_test)]);
     Some(TlasBuildDraw {
         pass,
         push,
         groups: instance_count.div_ceil(64),
         instance_buffer_address,
         instance_count,
+        mode,
     })
 }
 

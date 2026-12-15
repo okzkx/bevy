@@ -24,10 +24,11 @@
 @group(0) @binding(5) var<storage, read_write> patch_statistics: array<PatchStatistics>;
 @group(0) @binding(6) var<storage, read_write> patch_cell: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
-@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 16>;
+@group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(13) var<storage, read> bounce_requests: array<BounceRequest>;
 @group(0) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
+@group(0) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
@@ -35,7 +36,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (index >= GI_BOUNCE_REQUEST_CAPACITY) {
         return;
     }
-    let count = min(atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]), GI_BOUNCE_REQUEST_CAPACITY);
+    let cap = min(GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_FRAME_CAP);
+    let count = min(atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]), cap);
     if (index >= count) {
         return;
     }
@@ -57,6 +59,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let capacity = u32(gi.volume.w);
+    let next_rank = clamp(request.cell.y, 1u, 2u);
+    if (next_rank >= 2u && atomicLoad(&ring[1]) >= min(capacity / 2u, 24576u)) {
+        atomicStore(&cell_marks[cell], 0u);
+        return;
+    }
     let slot = ring_append(capacity);
     if (slot == INVALID_PATCH) {
         // 池满：归还标签允许后续帧重试，失败计数与播种共用同一个槽位
@@ -77,13 +84,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     filtered_irradiance1[slot] = empty_irradiance;
     patch_statistics[slot].mean = vec4f(0.0);
     patch_statistics[slot].variance = vec4f(0.0);
-    // rank = 1（state 低 8 位）：bounce 出来的 patch 不参与再分配、也不享受预热
-    patch_statistics[slot].state = 1u;
+    // rank = 1（一跳离屏）或 2（二跳离屏，受活跃上限约束防自激膨胀）；均不享受屏幕预热
+    patch_statistics[slot].state = next_rank;
     patch_statistics[slot].request = 0u;
     patch_statistics[slot].update_count = 0u;
     patch_statistics[slot].heartbeat = gi.frame.x & 0xFFFFu;
     patch_cell[slot] = cell;
     cell_patch[cell] = slot;
+    let flip = atomicLoad(&ring[0]);
+    let rc = atomicLoad(&ring[4u + flip * 4u + 1u]);
+    atomicMax(&dispatch_args[4], (rc + 63u) / 64u);
     atomicAdd(&counters[0], 1u);
     let active_count = atomicAdd(&ring[1], 1u) + 1u;
     atomicMax(&ring[2], active_count);

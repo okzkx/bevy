@@ -20,12 +20,29 @@ struct LookupKey {
     bucket: u32,
 }
 
-// 体积中心 / 最细体素边长 / res / 级联数 / 各级体素偏移都由调用方从 GI UBO 显式传入：
-// 公共片段不碰 uniform，避免"这段算术隐式要求 GI UBO 在某个 bind 上"。
-//
-// 算术与 9.5 播种、9.6 cache_evaluate 完全同源：球判据选级联 → 该级体素边长 → 体积坐标
-// → 存储槽 → 方向桶 → cell 索引。`center` 必须来自 GI UBO 的 `target_pos`（不是帧 UBO
-// 的 `camera_pos`：今天同值，但那是巧合，不是契约）。
+// 在指定级联下定位 cell（支持向上粗级联回退与边界平滑过渡）。
+fn lookup_cell_key_at_cascade(
+    p: vec3f,
+    n: vec3f,
+    cascade: u32,
+    voxel_min: f32,
+    res: u32,
+    offsets: array<vec4i, MAX_CASCADES>,
+) -> LookupKey {
+    var key: LookupKey;
+    key.cascade = cascade;
+    let voxel = voxel_size(voxel_min, cascade);
+    let offset = offsets[cascade].xyz;
+    let p_warped = voxel_warp_position(p, n, voxel);
+    let pv = volume_position(p_warped, voxel, offset, i32(res));
+    let storage = volume_to_storage(pv, offset, i32(res));
+    let bucket = direction_to_bucket_index(n, BUCKET_RESOLUTION);
+    key.bucket = bucket;
+    key.cell = cell_index(cascade, storage, bucket, res);
+    return key;
+}
+
+// 定位链：球判据选最细级联 → 法线体素微偏置 → 体积坐标 → 存储槽 → 旋转八面体方向桶 → cell。
 fn lookup_cell_key(
     p: vec3f,
     n: vec3f,
@@ -37,20 +54,58 @@ fn lookup_cell_key(
 ) -> LookupKey {
     var key: LookupKey;
     let cascade = resolve_cascade(center, p, voxel_min, res, cascades);
-    key.cascade = cascade;
     if (cascade == INVALID_PATCH) {
+        key.cascade = INVALID_PATCH;
         key.cell = INVALID_PATCH;
         key.bucket = INVALID_PATCH;
         return key;
     }
-    let voxel = voxel_size(voxel_min, cascade);
-    let offset = offsets[cascade].xyz;
-    let pv = volume_position(p, voxel, offset, i32(res));
-    let storage = volume_to_storage(pv, offset, i32(res));
-    let bucket = direction_to_bucket_index(n, BUCKET_RESOLUTION);
-    key.bucket = bucket;
-    key.cell = cell_index(cascade, storage, bucket, res);
-    return key;
+    return lookup_cell_key_at_cascade(p, n, cascade, voxel_min, res, offsets);
+}
+
+// 屏幕时空蓝噪声近似（Interleaved Gradient Noise，Jimenez 2014），范围 [0, 1)。
+fn gi_ign(pixel: vec2f, frame_index: u32) -> f32 {
+    let shift = f32(frame_index & 63u) * 5.588238;
+    let p = pixel + vec2f(shift, shift * 0.618034);
+    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+}
+
+// 带边界窄带抖动的级联解析：在级联外缘 [0.88R, 1.0R] 内按蓝噪声平滑过渡至次粗级联，消同心接缝。
+fn resolve_cascade_dithered(
+    center: vec3f,
+    p: vec3f,
+    voxel_min: f32,
+    res: u32,
+    cascades: u32,
+    dither: f32,
+) -> u32 {
+    let dist = length(p - center);
+    for (var i = 0u; i < cascades; i = i + 1u) {
+        let r = cascade_radius(voxel_size(voxel_min, i), res);
+        if (dist < r) {
+            if (i + 1u < cascades) {
+                let band_start = r * 0.88;
+                if (dist > band_start) {
+                    let t = (dist - band_start) / max(r - band_start, 1e-4);
+                    if (dither < t) {
+                        return i + 1u;
+                    }
+                }
+            }
+            return i;
+        }
+    }
+    return INVALID_PATCH;
+}
+
+// Volume 最外层 10% 半径平滑淡出系数 [0, 1]，在体积边界柔和过渡回 IBL 消除硬悬崖。
+fn outer_volume_fade(center: vec3f, p: vec3f, voxel_min: f32, res: u32, cascades: u32) -> f32 {
+    if (cascades == 0u) {
+        return 0.0;
+    }
+    let outer_r = cascade_radius(voxel_size(voxel_min, cascades - 1u), res);
+    let dist = length(p - center);
+    return 1.0 - smoothstep(outer_r * 0.90, outer_r, dist);
 }
 
 // 查到的 patch 辐照度按法线求值：E(n) = l0 + l1·n。

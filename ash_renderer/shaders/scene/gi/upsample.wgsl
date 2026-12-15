@@ -1,6 +1,9 @@
-// 全分辨率上采样：L1.a 定位参考几何，RGBL1 系数按有效覆盖同权重混合。
-// 无有效贡献时 alpha=0 回 IBL；不能用邻居最大 alpha 为被拒绝的零 RGB 宣称完全覆盖。
-// 求值法线与 IBL 一致，翻到视向半球；仅在此处把系数求值成物理辐照度。
+// 全分辨率双边上采样 v2（2D 8×8 workgroup）：
+// - 中心像素仅执行 1 次 world_from_depth，4 个 1/4 邻居直接复用 guide_pos / guide_norm，
+//   将旧版每像素 25× mat4 反投影压至 1×；
+// - 完整解码全彩 3×RGBA8_UNORM L1（l1x/l1y/l1z）并在着色法线方向求值辐照度；
+// - 边缘双边权重坍缩时回退 2×2 中法线与平面距离最相近的有效邻居，彻底消除门窗/檐口
+//   因骤然退回未遮挡 IBL 产生的亮蓝光晕。
 // #import frame
 // #import gi_cell
 // #import gi_compression
@@ -8,9 +11,13 @@
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
-@group(2) @binding(0) var scgi_l0_in: texture_storage_2d<rgba16float, read>;
-@group(2) @binding(1) var scgi_l1_in: texture_storage_2d<rgba8unorm, read>;
-@group(2) @binding(4) var scgi_irradiance_out: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(0) var scgi_l0_in: texture_2d<f32>;
+@group(2) @binding(1) var scgi_l1x_in: texture_2d<f32>;
+@group(2) @binding(2) var scgi_l1y_in: texture_2d<f32>;
+@group(2) @binding(3) var scgi_l1z_in: texture_2d<f32>;
+@group(2) @binding(12) var guide_pos_in: texture_storage_2d<rgba32float, read>;
+@group(2) @binding(13) var guide_norm_in: texture_storage_2d<rgba16float, read>;
+@group(2) @binding(16) var scgi_irradiance_out: texture_storage_2d<rgba16float, write>;
 
 struct PushUpsample {
     low_w: u32,
@@ -26,29 +33,23 @@ fn low_texel_coord(low: vec2i) -> vec2i {
     return clamp(low, vec2i(0), vec2i(i32(push.low_w) - 1, i32(push.low_h) - 1));
 }
 
-fn guide_position(pixel: vec2i, depth: f32) -> vec3f {
-    let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(f32(push.full_w), f32(push.full_h));
-    return world_from_depth(uv, depth, frame.inv_view_proj);
-}
-
-@compute @workgroup_size(64)
+@compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
-    if (gid.x >= push.full_w * push.full_h) {
+    if (gid.x >= push.full_w || gid.y >= push.full_h) {
         return;
     }
-    let pixel = vec2i(i32(gid.x % push.full_w), i32(gid.x / push.full_w));
+    let pixel = vec2i(gid.xy);
     let depth = textureLoad(depth_tex, pixel, 0).r;
     let normal_raw = textureLoad(normal_tex, pixel, 0).xyz;
     if (depth <= 0.0 || dot(normal_raw, normal_raw) < 1e-8) {
         textureStore(scgi_irradiance_out, pixel, vec4f(0.0));
         return;
     }
-    let position = guide_position(pixel, depth);
+    let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(f32(push.full_w), f32(push.full_h));
+    let position = world_from_depth(uv, depth, frame.inv_view_proj);
     let normal = scgi_face_normal(normal_raw, position, frame.camera_pos.xyz);
-    let geometric_normal = scgi_stable_guide_normal(
-        depth_tex, pixel, vec2u(push.full_w, push.full_h), position, depth,
-        normal_raw, frame.inv_view_proj, frame.camera_pos.xyz,
-    );
+    let cam_dist = length(frame.camera_pos.xyz - position);
+
     let low_pos = (vec2f(pixel) + vec2f(0.5)) * 0.25 - vec2f(0.5);
     let base = vec2i(floor(low_pos));
     let frac = low_pos - vec2f(base);
@@ -59,52 +60,86 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         (1.0 - frac.x) * frac.y,
         frac.x * frac.y,
     );
+
     var acc_l0 = vec3f(0.0);
     var acc_l1x = vec3f(0.0);
     var acc_l1y = vec3f(0.0);
     var acc_l1z = vec3f(0.0);
     var valid_weight_sum = 0.0;
     var attempted_weight = 0.0;
+
+    // 边缘最近有效邻居兜底（防止细几何/掠射边双边权重坍缩时闪回未遮挡蓝天 IBL 产生光晕）。
+    var best_score = 0.0;
+    var best_l0 = vec3f(0.0);
+    var best_l1x = vec3f(0.0);
+    var best_l1y = vec3f(0.0);
+    var best_l1z = vec3f(0.0);
+    var best_cov = 0.0;
+    let fallback_plane_limit = max(cam_dist * 0.15, 0.5);
+
     for (var i = 0u; i < 4u; i = i + 1u) {
         let low = low_texel_coord(base + texel_of[i]);
-        let sample_l0 = textureLoad(scgi_l0_in, low);
-        let sample_l1 = textureLoad(scgi_l1_in, low);
-        let neighbor_pixel = clamp(low * 4 + scgi_guide_offset(sample_l1.w), vec2i(0), vec2i(i32(push.full_w) - 1, i32(push.full_h) - 1));
-        let neighbor_depth = textureLoad(depth_tex, neighbor_pixel, 0).r;
-        let neighbor_normal_raw = textureLoad(normal_tex, neighbor_pixel, 0).xyz;
-        if (neighbor_depth <= 0.0 || dot(neighbor_normal_raw, neighbor_normal_raw) < 1e-8) {
+        let nb_gpos = textureLoad(guide_pos_in, low);
+        if (!(nb_gpos.w > 0.0)) {
             continue;
         }
-        let neighbor_position = guide_position(neighbor_pixel, neighbor_depth);
-        let neighbor_normal = scgi_stable_guide_normal(
-            depth_tex, neighbor_pixel, vec2u(push.full_w, push.full_h), neighbor_position, neighbor_depth,
-            neighbor_normal_raw, frame.inv_view_proj, frame.camera_pos.xyz,
-        );
-        var weight = bilinear[i];
+        let nb_norm = textureLoad(guide_norm_in, low).xyz;
+        let sample_l0 = textureLoad(scgi_l0_in, low, 0);
+        let cov = clamp(sample_l0.w, 0.0, 1.0);
+        var geom_w = 1.0;
         if (push.mode == 0u) {
-            weight = weight * scgi_geometry_weight(position, geometric_normal, neighbor_position, neighbor_normal, frame.camera_pos.xyz);
+            geom_w = scgi_geometry_weight(position, normal, nb_gpos.xyz, nb_norm, frame.camera_pos.xyz);
         }
-        // 同几何 a=0 保留分母，被双边拒绝的其他表面不降低本表面的覆盖。
-        attempted_weight = attempted_weight + weight;
-        weight = weight * clamp(sample_l0.w, 0.0, 1.0);
+        let bw = bilinear[i] * geom_w;
+        attempted_weight = attempted_weight + bw;
+        let weight = bw * cov;
+
+        if (cov > 0.001) {
+            let n_dot = dot(normal, nb_norm);
+            let delta = nb_gpos.xyz - position;
+            let plane = max(abs(dot(delta, normal)), abs(dot(delta, nb_norm)));
+            let dist = length(delta);
+            var score = 0.0;
+            if (n_dot > 0.25 && plane < fallback_plane_limit) {
+                score = (1.0 + n_dot) * cov / (1.0 + plane * 4.0);
+            } else if (dist < max(cam_dist * 0.35, 1.5)) {
+                score = (0.05 + max(n_dot, 0.0) * 0.25) * cov / (1.0 + dist * 2.0);
+            }
+            if (score > best_score) {
+                best_score = score;
+                best_l0 = sample_l0.xyz;
+                best_l1x = l1_decode_rgb(textureLoad(scgi_l1x_in, low, 0).xyz, sample_l0.xyz);
+                best_l1y = l1_decode_rgb(textureLoad(scgi_l1y_in, low, 0).xyz, sample_l0.xyz);
+                best_l1z = l1_decode_rgb(textureLoad(scgi_l1z_in, low, 0).xyz, sample_l0.xyz);
+                best_cov = cov;
+            }
+        }
+
         if (weight <= 0.0) {
             continue;
         }
+        let sample_l1x = textureLoad(scgi_l1x_in, low, 0).xyz;
+        let sample_l1y = textureLoad(scgi_l1y_in, low, 0).xyz;
+        let sample_l1z = textureLoad(scgi_l1z_in, low, 0).xyz;
         acc_l0 = acc_l0 + sample_l0.xyz * weight;
-        acc_l1x = acc_l1x + l1_decode_axis(sample_l1.x, sample_l0.xyz) * weight;
-        acc_l1y = acc_l1y + l1_decode_axis(sample_l1.y, sample_l0.xyz) * weight;
-        acc_l1z = acc_l1z + l1_decode_axis(sample_l1.z, sample_l0.xyz) * weight;
+        acc_l1x = acc_l1x + l1_decode_rgb(sample_l1x, sample_l0.xyz) * weight;
+        acc_l1y = acc_l1y + l1_decode_rgb(sample_l1y, sample_l0.xyz) * weight;
+        acc_l1z = acc_l1z + l1_decode_rgb(sample_l1z, sample_l0.xyz) * weight;
         valid_weight_sum = valid_weight_sum + weight;
     }
+
     var irradiance = vec3f(0.0);
     var coverage = 0.0;
-    if (valid_weight_sum > 0.0) {
+    if (valid_weight_sum > 1e-4) {
         let l0 = acc_l0 / valid_weight_sum;
         let l1x = acc_l1x / valid_weight_sum;
         let l1y = acc_l1y / valid_weight_sum;
         let l1z = acc_l1z / valid_weight_sum;
         irradiance = max(scgi_evaluate(l0, l1x, l1y, l1z, normal), vec3f(0.0));
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
+    } else if (best_score > 0.0) {
+        irradiance = max(scgi_evaluate(best_l0, best_l1x, best_l1y, best_l1z, normal), vec3f(0.0));
+        coverage = best_cov;
     }
     textureStore(scgi_irradiance_out, pixel, vec4f(irradiance, coverage));
 }

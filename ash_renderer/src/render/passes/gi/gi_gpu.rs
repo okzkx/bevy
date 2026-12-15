@@ -1,19 +1,41 @@
 //! 表面缓存 GI 运行时自治包：收拢 `GiPipelines` + `SurfaceCacheTable` + `ScgiTargets` +
-//! `GiSetLayout`，统一两阶段初始化、1/4 屏幕目标 resize、帧首 provenance 清理与提交后发布。
+//! `GiSetLayout`，统一两阶段初始化、帧槽统计收割、统一帧准备与提交后发布。
 
 use ash::vk;
+use bevy::log::info;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
-use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
-use super::screen_gather::ScgiTargets;
-use super::table::{GiSetLayout, SurfaceCacheTable};
-use super::volume::SurfaceCacheConfig;
-use super::{GiGateSnapshot, GiPipelines};
+use super::config::volume::auto_config_for_diagonal;
+use super::config::{GiSettings, SurfaceCacheConfig};
+use super::passes::scheduler::{prepare_gi_frame, GiPrepareContext, GiPreparedFrame};
+use super::resources::{
+    GiPipelines, GiSetLayout, ScgiTargets, SurfaceCacheTable, COUNTER_EST_BOUNCE_HITS,
+    COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_STAT_ACTIVE,
+    COUNTER_STAT_CONVERGED, GI_EMISSIVE_CAPACITY, RING_ACTIVE,
+};
 
-/// GI 初始化阶段 A 产物：建好 layout、常驻表与 1/4 屏幕目标，交出 3 个 set 布局。
+/// 供 egui 面板只读展示的 GI 异步统计快照（与 BRP `gi_stats` 同源，零额外 GPU 回读）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiUiSnapshot {
+    pub active_patches: u32,
+    pub capacity: u32,
+    pub active_checked: u32,
+    pub converged_patches: u32,
+    pub est_patches: u32,
+    pub est_rays: u32,
+    pub bounce_hits: u32,
+    pub bounce_misses: u32,
+    pub emissive_triangles: u32,
+    pub emissive_capacity: u32,
+    pub emissive_overflow: bool,
+    pub gate_frozen: bool,
+}
+
+/// GI 初始化阶段 A 产物：建好 layout、常驻表与双缓冲 SCGI 目标，交出 3 个 set 布局。
 pub struct GiStage {
     set_layout: GiSetLayout,
     tables: SurfaceCacheTable,
@@ -63,7 +85,7 @@ impl GiStage {
 
 /// 表面缓存 GI 自治 GPU 运行时资源。
 ///
-/// 字段声明顺序即 `Drop` 顺序：先拆管线，再拆表与 1/4 屏幕目标，最后拆 `GiSetLayout`。
+/// 字段声明顺序即 `Drop` 顺序：先拆管线，再拆表与 SCGI 目标，最后拆 `GiSetLayout`。
 #[derive(Resource)]
 pub struct GiGpu {
     pipelines: GiPipelines,
@@ -78,29 +100,53 @@ impl GiGpu {
         self.tables.invalidate_frame_submission();
     }
 
-    /// 确保 1/4 屏幕目标与当前 swapchain 尺寸对齐（幂等）。
-    pub fn ensure_scgi(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.scgi.ensure(ctx, extent)
+    /// 本帧槽 fence 等完后调用：收割上一轮 GPU 拷回的 144B `ring + counters` 异步统计快照。
+    pub fn on_slot_ready(&mut self, slot: usize) -> Result<()> {
+        self.tables.harvest_slot_stats(slot)
     }
 
-    /// 合成 pass 第 6 集（全分辨率 SCGI 辐照度采样集，恒绑）。
-    #[must_use]
-    pub fn scgi_sample_set(&self) -> DescSet {
-        self.scgi.sample_set()
+    /// 户外大场景自适应 Volume 覆盖：场景稳定就绪后按世界包围盒对角线扩展级联（Sponza 保持 4 级 128 m，
+    /// Emerald Square 等大型街区自动扩展到 5～6 级 256～512 m）。返回 `true` 表示重建了常驻表。
+    pub fn maybe_adapt_volume(
+        &mut self,
+        ctx: &Context,
+        settings: &mut GiSettings,
+        scene_diag: f32,
+        instance_count: u32,
+        scene_clean: bool,
+    ) -> Result<bool> {
+        if !settings.enabled
+            || !settings.auto_volume
+            || instance_count == 0
+            || !scene_clean
+            || !(scene_diag.is_finite() && scene_diag > 1.0)
+        {
+            return Ok(false);
+        }
+        let desired = auto_config_for_diagonal(settings.config, scene_diag);
+        if desired.cascades == self.tables.config().cascades {
+            return Ok(false);
+        }
+        unsafe { ctx.device.device_wait_idle()? };
+        self.rebuild_table(ctx, desired)?;
+        self.scgi.reset_history();
+        settings.config = desired;
+        info!(
+            "GI 户外自适应 Volume：场景对角线 {:.1} m → {} 级联（覆盖 {:.0} m，最细体素 {:.2} m）",
+            scene_diag,
+            desired.cascades,
+            desired.size(),
+            desired.voxel_min,
+        );
+        Ok(true)
     }
 
-    /// SCGI 全分辨率辐照度图是否已被至少一次全量帧写过（冻结帧历史有效判据）。
-    #[must_use]
-    pub fn scgi_initialized(&self) -> bool {
-        self.scgi.initialized()
+    /// 统一帧准备：尺寸对齐 → 门控推进 → UBO/光源写入 → 录制束与合成采样集组装。
+    pub fn prepare(&mut self, req: GiPrepareContext<'_>) -> Result<GiPreparedFrame> {
+        prepare_gi_frame(&mut self.tables, &self.pipelines, &mut self.scgi, req)
     }
 
-    /// 发布本帧门控快照（供 `gi_stats` 只读展示）。
-    pub fn publish_gate(&mut self, gate: GiGateSnapshot) {
-        self.tables.publish_gate(gate);
-    }
-
-    /// `queue_submit` 成功后发布本帧实际生产者与全分辨率辐照度写完标志。
+    /// `queue_submit` 成功后发布本帧实际生产者与全分辨率辐照度槽位写完标志。
     pub fn on_submitted(
         &mut self,
         slot: usize,
@@ -119,15 +165,8 @@ impl GiGpu {
             extent,
         );
         if has_scgi {
-            self.scgi.mark_written();
+            self.scgi.mark_written(slot);
         }
-    }
-
-    /// 帧备料期内部拆字段借用（只对 crate 内帧编排可见）。
-    pub(crate) fn prepare_parts_mut(
-        &mut self,
-    ) -> (&mut SurfaceCacheTable, &GiPipelines, &mut ScgiTargets) {
-        (&mut self.tables, &self.pipelines, &mut self.scgi)
     }
 
     /// 控制面关态按新规格重建常驻表（复用同一 `GiSetLayout`，管线无需重建）。
@@ -139,6 +178,29 @@ impl GiGpu {
         let new_table = SurfaceCacheTable::new(ctx, config, self.set_layout.raw())?;
         self.tables = new_table;
         Ok(())
+    }
+
+    /// 读取当前异步收割的池水位/收敛率/多跳命中/自发光/门控快照（供 egui 面板与 BRP 同源展示）。
+    #[must_use]
+    pub fn ui_snapshot(&self) -> GiUiSnapshot {
+        let ring = self.tables.cached_ring();
+        let counters = self.tables.cached_counters();
+        let emissive_meta = self.tables.cached_emissive_meta();
+        let emissive_raw = emissive_meta[0];
+        GiUiSnapshot {
+            active_patches: ring[RING_ACTIVE],
+            capacity: self.tables.config().capacity,
+            active_checked: counters[COUNTER_STAT_ACTIVE],
+            converged_patches: counters[COUNTER_STAT_CONVERGED],
+            est_patches: counters[COUNTER_EST_PATCHES],
+            est_rays: counters[COUNTER_EST_RAYS],
+            bounce_hits: counters[COUNTER_EST_BOUNCE_HITS],
+            bounce_misses: counters[COUNTER_EST_BOUNCE_MISSES],
+            emissive_triangles: emissive_raw.min(GI_EMISSIVE_CAPACITY),
+            emissive_capacity: GI_EMISSIVE_CAPACITY,
+            emissive_overflow: emissive_raw > GI_EMISSIVE_CAPACITY,
+            gate_frozen: self.tables.gate().frozen,
+        }
     }
 
     pub(super) fn tables(&self) -> &SurfaceCacheTable {

@@ -60,6 +60,7 @@ impl ResidentBuffer {
     ///
     /// # Errors
     /// 同 [`GpuBuffer::write`]。
+    #[allow(dead_code)]
     pub fn write_init(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
         self.buffer.write(offset, bytes)
     }

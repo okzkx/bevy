@@ -3,14 +3,14 @@
 // enable 不能进片段），并声明本片段引用的全局名（名字即契约）：
 //   scene_tlas: acceleration_structure —— 本帧槽 TLAS
 //   objects: array<ObjectRecord>       —— 对象表（记录定义在 common/instance.wgsl）
-//   vertices: array<f32>               —— 顶点池（32B 交错 = 8×f32/顶点）
+//   vertices: array<f32>               —— 顶点池（36B 交错 = 9×f32/顶点：pos3+norm3+uv2+color1）
 //   indices: array<u32>                —— 索引池
 //
 // 命中只回"三角形编号"：顶点属性一律回池取（BLAS 不是几何副本）。对象记录的
-// first_index 是索引池下标、vertex_base 是 32B 单位，与宿主 MeshSlot 同语义。
+// first_index 是索引池下标、vertex_base 是 36B 单位，与宿主 MeshSlot 同语义。
 
-// 顶点步长的 f32 数（宿主 VERTEX_STRIDE = 32B，位置 3 + 法线 3 + UV 2）。
-const RAY_VERTEX_STRIDE_F32: u32 = 8u;
+// 顶点步长的 f32 数（宿主 VERTEX_STRIDE = 36B，位置 3 + 法线 3 + UV 2 + 顶点色 1）。
+const RAY_VERTEX_STRIDE_F32: u32 = 9u;
 
 // 一条射线的命中结果。未命中时 hit = false，其余字段无意义。
 struct SceneHit {
@@ -35,6 +35,8 @@ struct HitGeometry {
     // 三角形几何面法线（模型局部空间、未归一化、未定向）：缓存查表用，与屏幕播种的平面法线同源。
     face_normal: vec3f,
     uv: vec2f,
+    // 顶点色线性乘子（COLOR_0，unorm8x4 解包；缺席为白 1,1,1,1）。
+    color: vec4f,
     // 对象记录的材质环下标。
     material_index: u32,
 }
@@ -79,6 +81,9 @@ fn hit_geometry(instance_slot: u32, primitive: u32, bary: vec2f) -> HitGeometry 
     let uv0 = vec2f(vertices[o0 + 6u], vertices[o0 + 7u]);
     let uv1 = vec2f(vertices[o1 + 6u], vertices[o1 + 7u]);
     let uv2 = vec2f(vertices[o2 + 6u], vertices[o2 + 7u]);
+    let c0 = unpack4x8unorm(bitcast<u32>(vertices[o0 + 8u]));
+    let c1 = unpack4x8unorm(bitcast<u32>(vertices[o1 + 8u]));
+    let c2 = unpack4x8unorm(bitcast<u32>(vertices[o2 + 8u]));
     var g: HitGeometry;
     // OpRayQueryGetIntersectionBarycentricsKHR 原样返回顶点 1/2 的权重；位置、法线与 UV
     // 必须共用 (1-x-y, x, y)。错位会让阴影与多跳查表访问同一三角形上的另一个位置。
@@ -87,8 +92,19 @@ fn hit_geometry(instance_slot: u32, primitive: u32, bary: vec2f) -> HitGeometry 
     g.normal = n0 * w + n1 * bary.x + n2 * bary.y;
     g.face_normal = cross(p1 - p0, p2 - p0);
     g.uv = uv0 * w + uv1 * bary.x + uv2 * bary.y;
+    g.color = c0 * w + c1 * bary.x + c2 * bary.y;
     g.material_index = rec.material_index;
     return g;
+}
+
+// 非均匀缩放安全的余子式矩阵（det 符号校正，等价 transpose(inverse(M)) 的方向保真版）。
+fn ray_cofactor_matrix(m: mat4x3f) -> mat3x3f {
+    let c0 = cross(m[1], m[2]);
+    let c1 = cross(m[2], m[0]);
+    let c2 = cross(m[0], m[1]);
+    let det = dot(m[0], c0);
+    let s = select(1.0, -1.0, det < 0.0);
+    return mat3x3f(c0 * s, c1 * s, c2 * s);
 }
 
 // 命中点世界位置：局部插值位置经实例变换。

@@ -39,6 +39,7 @@ pub use self::ray_tracing_readback::readback_debug_image;
 mod tests {
     use super::tlas_build_draw;
     use crate::render::core::record::compute::ComputeHandles;
+    use crate::render::ray_tracing::TlasBuildMode;
     use ash::vk;
 
     fn dummy_pass() -> ComputeHandles {
@@ -52,11 +53,15 @@ mod tests {
     /// 空场景（0 实例）不产生 TLAS 组装 dispatch；非空按 64 线程/组向上取整。
     #[test]
     fn tlas_build_skips_empty_scene() {
-        assert!(tlas_build_draw(dummy_pass(), 0, 0).is_none());
-        let one = tlas_build_draw(dummy_pass(), 1, 0x1000).expect("1 实例必须录 dispatch");
+        assert!(tlas_build_draw(dummy_pass(), 0, 0, true, TlasBuildMode::Build).is_none());
+        let one = tlas_build_draw(dummy_pass(), 1, 0x1000, true, TlasBuildMode::Build)
+            .expect("1 实例必须录 dispatch");
         assert_eq!(one.groups, 1);
         assert_eq!(one.instance_count, 1);
-        let sixty_five = tlas_build_draw(dummy_pass(), 65, 0).expect("65 实例必须录 dispatch");
+        assert_eq!(one.mode, TlasBuildMode::Build);
+        let sixty_five = tlas_build_draw(dummy_pass(), 65, 0, false, TlasBuildMode::Update)
+            .expect("65 实例必须录 dispatch");
         assert_eq!(sixty_five.groups, 2, "65 线程 = 2 组（64 线程/组）");
+        assert_eq!(sixty_five.mode, TlasBuildMode::Update);
     }
 }

@@ -5,15 +5,16 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, FrustumCullInput, GiFrameLocal, GiInput, IndirectInput, LodInput, OcclusionGate,
+    ClusterInput, FrustumCullInput, GiInput, IndirectInput, LodInput, OcclusionGate,
     OcclusionInput, OverlayInput, PostInput, RayTracingFrameLocal, ReflectionInput, ShadowInput,
     SsaoInput, TransparentInput,
 };
 use crate::{
     driver::{diagnostics::FrameLogs, resize::ResizeGate, view::SceneInput},
     render::{
-        BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GpuTimer,
-        PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader, VisibilityGpu,
+        BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GiFrameState,
+        GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
+        VisibilityGpu,
     },
     scene::GapSnapshot,
 };
@@ -63,7 +64,7 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) lod: LodInput<'w>,
     pub(in crate::driver::render_loop) shadow: ShadowInput<'w>,
     pub(in crate::driver::render_loop) post: PostInput<'w>,
-    pub(in crate::driver::render_loop) cluster: ClusterInput<'w>,
+    pub(in crate::driver::render_loop) cluster: ClusterInput<'w, 's>,
     pub(in crate::driver::render_loop) transparent: TransparentInput<'w>,
     /// GPU 缺口快照：帧起在 fence 保护内读缺口标记环的结果，驻留管理器 tick（Last，帧
     /// 提交后）与 BRP census 经此消费，不直读环。
@@ -75,9 +76,9 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 求交器：光线求交资源族 + 总开关；设备不支持时 ray/targets/pipelines 全缺席。
     pub(in crate::driver::render_loop) ray_tracing: RayTracingInput<'w>,
     pub(in crate::driver::render_loop) ray_tracing_local: Local<'s, RayTracingFrameLocal>,
-    /// 表面缓存：设置 + 常驻表 + 六条管线。
+    /// 表面缓存：设置 + 自治 GPU 运行时包 + 跨帧状态。
     pub(in crate::driver::render_loop) gi: GiInput<'w>,
-    pub(in crate::driver::render_loop) gi_local: Local<'s, GiFrameLocal>,
+    pub(in crate::driver::render_loop) gi_local: Local<'s, GiFrameState>,
     /// 环境光遮蔽：设置 + 自治 GPU 运行时包（含目标/管线/帧号）。
     pub(in crate::driver::render_loop) ssao: SsaoInput<'w>,
     /// 屏幕空间反射：设置 + 自治 GPU 运行时包（含目标与三条管线）。

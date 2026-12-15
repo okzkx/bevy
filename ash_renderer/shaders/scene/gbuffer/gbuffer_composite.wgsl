@@ -99,6 +99,7 @@ fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
 struct IblTerms {
     diffuse: vec3f,
     specular: vec3f,
+    irradiance: vec3f,
 }
 
 fn ibl_environmental(
@@ -129,8 +130,9 @@ fn ibl_environmental(
             probe_buckets[base + 3u].xyz);
     }
     // E(n) 已含余弦卷积与基函数常数，Lambert BRDF 只再乘 1/π
-    terms.diffuse = pixel.diffuseColor * Fd_Lambert() * irradiance
-        * frame.ibl_intensity;
+    let phys_irradiance = irradiance * frame.ibl_intensity;
+    terms.irradiance = phys_irradiance;
+    terms.diffuse = pixel.diffuseColor * Fd_Lambert() * phys_irradiance;
     // 坑：粗糙度必须用 perceptualRoughness（matparam.b），pixel.roughness 是 α = p²，
     // 直接喂 mip 会把粗糙面算得过锐。
     // 10.3：抽成 `ibl_specular_from`（common/ibl.wgsl）与 SSR 合成 pass 共用，式子逐字节不变。
@@ -238,26 +240,47 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // 坐标必须按贴图尺寸钳制：关档绑的是 1×1 白图，`textureLoad` 越界读回 0（不是钳边），
     // 会让整屏环境项乘 0 变黑。正常全分辨率 AO 上钳制是恒等，不引入额外分支。
     let ao = ssao_at(vec2i(i32(in.clip.x), i32(in.clip.y)));
-    // 9.7.6 SCGI 注入：只换 IBL 的**漫反射**项，高光原样；`a == 0`（Volume 外 / 无命中 /
-    // SCGI 关）逐像素回 IBL 基线——`mix` 两边都已算好，不存在"把 IBL 一侧写成 0 再混"的整屏变暗。
-    // 缓存 E 已是绝对辐照度：天空入口已乘 ibl_intensity，直接光与自发光弹射也不能再被它缩放。
-    // SSAO 乘在 IBL 一侧、不乘 replacement：SCGI 缓存自带遮挡，双计会与 9.10 标定冲突。
+    // SCGI 融合：以世界空间表面缓存替换 Volume 内漫反射，同时利用 SCGI/IBL 辐照度比值推导
+    // 低频环境可见度，结合粗糙度与视线夹角做 Lagarde 间接高光遮蔽（消除背阴墙面/室内泛灰塑料反光）。
+    // `frame.scgi.x == 0` 或 `a == 0` 时逐像素平滑回退至纯 IBL 基线（关态逐位一致）。
     var scgi_diffuse = ibl.diffuse * ao;
+    var scgi_specular = ibl.specular;
     if (frame.scgi.x != 0u && frame.ibl_enabled != 0u) {
         let irr = textureLoad(
             scgi_irradiance,
             vec2i(i32(in.clip.x), i32(in.clip.y)),
             0,
         );
-        // 10.7 R2：缓存体素 0.5m 级，丢失缝隙/接触阴影；补乘材质 AO 与七成 SSAO。
-        let micro_ao = min(occlusion, mix(1.0, ao, 0.7));
-        let replacement = pixel.diffuseColor * Fd_Lambert() * irr.rgb * micro_ao;
-        scgi_diffuse = mix(ibl.diffuse * ao, replacement, clamp(irr.a, 0.0, 1.0));
+        let cov = clamp(irr.a, 0.0, 1.0);
+        let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
+        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+        // SCGI 已自带体素级大中尺度遮挡，此处仅补轻度微表面接触遮蔽（0.35 权重），
+        // 避免与已有遮挡叠乘造成室内暗角发闷压死；完全开阔处 occlusion=ao=1 严格保持 1.0。
+        let micro_ao = mix(1.0, min(occlusion, ao), 0.35);
+        let irr_raw = irr.rgb * 100.0;
+        let replacement = pixel.diffuseColor * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
+        scgi_diffuse = mix(ibl.diffuse * ao, replacement, cov);
+
+        if (so_strength > 0.0 && cov > 0.0) {
+            let scgi_luma = dot(irr_raw, vec3f(0.2126, 0.7152, 0.0722));
+            let ibl_luma = max(dot(ibl.irradiance, vec3f(0.2126, 0.7152, 0.0722)), 1e-3);
+            let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
+            let ao_macro = max(sqrt(gi_vis), 0.16);
+            let ao_eff = min(ao_macro, mix(1.0, min(occlusion, ao), 0.6));
+            let p_rough = clamp(matparam.b, 0.04, 1.0);
+            let spec_occ_raw = clamp(
+                pow(NoV + ao_eff, exp2(-16.0 * p_rough - 1.0)) - 1.0 + ao_eff,
+                0.0,
+                1.0,
+            );
+            let spec_occ = mix(1.0, max(spec_occ_raw, 0.14), cov * so_strength);
+            scgi_specular = ibl.specular * spec_occ;
+        }
     }
     let ambient = albedo.rgb * frame.ambient_color.rgb * ao;
     let environment = select(
         ambient,
-        scgi_diffuse + ibl.specular,
+        scgi_diffuse + scgi_specular,
         frame.ibl_enabled != 0u,
     );
     // 自发光：不受光照/阴影/AO 影响，直接加进 HDR。Bevy StandardMaterial 默认

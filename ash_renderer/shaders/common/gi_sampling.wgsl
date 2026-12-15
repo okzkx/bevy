@@ -30,7 +30,14 @@ const GI_FOLD_L0: f32 = 0.8862269254527581;
 const GI_FOLD_L1: f32 = 1.0233267079464885;
 // 均匀半球密度 1/(2π)：`ProjectAndAccumulate` 的 1/pdf 乘数就是它的倒数（= 2π）。
 const GI_UNIFORM_HEMISPHERE_DENSITY: f32 = 0.15915494309189535;
+const GI_PI: f32 = 3.141592653589793;
 const GI_TWO_PI: f32 = 6.283185307179586;
+// 余弦加权辐照度 SH 投影系数（a = b = 0.6）：
+// - 常量天空 L=1 下 E[l0] = 0.6π、E[l1] = 0.4π·n，E(n) = l0 + l1·n = πL 严格守恒；
+// - 任意方向满足 |l1| ≤ l0，零负瓣振铃；
+// - 余弦加权采样 pdf = cosθ/π 与被积 cosθ 精确相消，零地平线 1/cos 方差爆炸。
+const GI_COS_SH_WEIGHT: f32 = 0.6;
+const GI_COS_HEMI_SCALE: f32 = GI_COS_SH_WEIGHT * GI_PI;
 // Kronecker 序列下标周期（Unity 同值）：超过它数值精度会掉，届时换序列。
 const GI_R2_PERIOD: u32 = 1048576u;
 // 浮点 1 − ε（Unity 的 `FLOAT_ONE_MINUS_EPSILON`，1 − 2⁻²⁴）。
@@ -156,6 +163,37 @@ fn gi_rgbl1_zero() -> GiRgbl1 {
     out.l1y = vec3f(0.0);
     out.l1z = vec3f(0.0);
     return out;
+}
+
+// 余弦加权半球样本直接投影进已折叠辐照度 SH（cosθ 与 pdf = cosθ/π 精确相消）。
+fn gi_project_cosine_hemi(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f) {
+    let w = radiance * GI_COS_HEMI_SCALE;
+    (*acc).l0 += w;
+    (*acc).l1x += w * direction.x;
+    (*acc).l1y += w * direction.y;
+    (*acc).l1z += w * direction.z;
+}
+
+// 显式光源/自发光 NEE 样本投影进同一辐照度 SH（与半球路共享同一被积函数，保证 MIS 无偏）。
+fn gi_project_nee(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f, cos_n: f32) {
+    let w = radiance * (GI_COS_SH_WEIGHT * cos_n);
+    (*acc).l0 += w;
+    (*acc).l1x += w * direction.x;
+    (*acc).l1y += w * direction.y;
+    (*acc).l1z += w * direction.z;
+}
+
+// 保色萤火虫上限：抑制单样本极端尖峰并阻断 NaN/Inf 扩散进时域缓存。
+fn gi_clamp_radiance(c: vec3f, max_peak: f32) -> vec3f {
+    if (any(c != c)) {
+        return vec3f(0.0);
+    }
+    let clean = max(c, vec3f(0.0));
+    let peak = max(clean.r, max(clean.g, clean.b));
+    if (peak > max_peak) {
+        return clean * (max_peak / peak);
+    }
+    return clean;
 }
 
 // 把一条样本的辐射亮度按方向累加进 SH（`ProjectAndAccumulate`）。

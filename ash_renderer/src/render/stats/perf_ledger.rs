@@ -1,5 +1,5 @@
-//! GPU timestamp 计时与帧样本账。每帧槽一只 TIMESTAMP query pool（[`QUERIES_PER_FRAME`] = 15 位），
-//! 帧内写 15 个 timestamp（T0–T14），下一轮该槽 fence 等完后取回。池位宽必须等于实际写入数：
+//! GPU timestamp 计时与帧样本账。每帧槽一只 TIMESTAMP query pool（[`QUERIES_PER_FRAME`] = 18 位），
+//! 帧内写 18 个 timestamp（T0–T17），下一轮该槽 fence 等完后取回。池位宽必须等于实际写入数：
 //! reset 过但没写的查询位会让 `get_query_pool_results` 报 NOT_READY，整槽读数全丢（踩过）。
 //!
 //! 采样阶段：T0 用 TOP_OF_PIPE；其余用 BOTTOM_OF_PIPE，等记录序之前的命令全部走完才写。
@@ -23,6 +23,9 @@
 //! | T12 | 屏幕空间环境光遮蔽 dispatch 后 | SSAO（T5→T12 单列，`fetch` 第 10 维） |
 //! | T13 | 合成 pass（不含透明层）后 | 合成（T5→T13，供 SSR 段独立成段） |
 //! | T14 | 屏幕空间反射（拷贝 + 步进 + 反光合成）后 | SSR（T13→T14 单列，`fetch` 第 11 维） |
+//! | T15 | ④.5 GI 世界侧准备（滚动/淘汰/整理/播种/自发光/光源）后 | GI 世界准备（T4→T15） |
+//! | T16 | ④.5 GI 辐射估计 + bounce 申请后 | GI 辐射估计（T15→T16） |
+//! | T17 | ④.5 GI 世界侧空间/时域滤波后 | GI 世界滤波（T16→T17）；屏幕链取 T17→T5 |
 //!
 //! timestamp 只用于诊断：队列族 `timestamp_valid_bits == 0` 时降级停用（warn 一次），不阻断渲染。
 //!
@@ -43,8 +46,8 @@ fn wrapping_timestamp_delta(start: u64, end: u64, mask: u64) -> u64 {
     end.wrapping_sub(start) & mask
 }
 
-/// 每帧槽查询位数（= 实际写入的 T0..T12 数；见模块注释的位宽约束）。
-pub(crate) const QUERIES_PER_FRAME: u32 = 15;
+/// 每帧槽查询位数（= 实际写入的 T0..T17 数；见模块注释的位宽约束）。
+pub(crate) const QUERIES_PER_FRAME: u32 = 18;
 
 /// timestamp 采样点位：变体名 = 该点收尾的段，数值 = query pool 内槽位号。
 /// 各点位在录制体里的落位见模块注释表。
@@ -80,6 +83,24 @@ pub enum TimestampPoint {
     Composite = 13,
     /// 屏幕空间反射（HDR 拷贝 + 半分辨率步进 + 反光合成）结束；SSR 关的帧 ≈ Composite。
     Ssr = 14,
+    /// ④.5 GI 世界侧准备（滚动/淘汰/整理/播种/自发光/光源）结束；GI 关/冻结 ≈ GBuffer。
+    GiWorldPrep = 15,
+    /// ④.5 GI 辐射估计 + bounce 申请结束；不估的帧 ≈ GiWorldPrep。
+    GiEstimate = 16,
+    /// ④.5 GI 世界侧空间/时域滤波结束；不滤波的帧 ≈ GiEstimate；屏幕链 = GiWorldFilter→SurfaceCache。
+    GiWorldFilter = 17,
+}
+
+/// GI 五段 GPU 计时（毫秒）：前四段首尾相接之和等于 `total_ms`（GBuffer → SurfaceCache），
+/// `tlas_ms` 独立归因 ② 段光线求交 TLAS 更新耗时。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiGpuTimings {
+    pub total_ms: f32,
+    pub world_prep_ms: f32,
+    pub estimate_ms: f32,
+    pub world_filter_ms: f32,
+    pub screen_ms: f32,
+    pub tlas_ms: f32,
 }
 
 /// 一帧的计量样本：CPU 分段 + GPU 区间 + 规模读数，全部毫秒。
@@ -117,8 +138,18 @@ pub struct FrameSample {
     pub gpu_lighting_ms: f32,
     /// Hi-Z 金字塔构建。
     pub gpu_hiz_ms: f32,
-    /// ④.5 段表面缓存（滚动/淘汰/整理/播种）；GI 关的帧 ≈ 0。
+    /// ④.5 段表面缓存总计（GBuffer→SurfaceCache）；GI 关/冻结 ≈ 0。
     pub gpu_gi_ms: f32,
+    /// ④.5 GI 世界侧准备（滚动/淘汰/整理/播种/自发光/光源）。
+    pub gpu_gi_world_prep_ms: f32,
+    /// ④.5 GI 辐射估计 + bounce 申请。
+    pub gpu_gi_estimate_ms: f32,
+    /// ④.5 GI 世界侧空间/时域滤波。
+    pub gpu_gi_world_filter_ms: f32,
+    /// ④.5 GI 屏幕消费链（gather/去噪/上采样）。
+    pub gpu_gi_screen_ms: f32,
+    /// ② 段 TLAS 更新耗时（GI 侧独立归因，与 `gpu_ray_tracing_tlas_ms` 同源）。
+    pub gpu_gi_tlas_ms: f32,
     /// 屏幕空间环境光遮蔽两 dispatch；SSAO 关的帧 ≈ 0。
     pub gpu_ssao_ms: f32,
     /// 屏幕空间反射（HDR 拷贝 + 步进 + 反光合成）；SSR 关的帧 ≈ 0。
@@ -252,6 +283,8 @@ pub struct GpuTimer {
     recorded: [AtomicBool; crate::render::MAX_FRAMES_IN_FLIGHT],
     /// false = 队列族不支持 timestamp，GPU 计时整体停用。
     pub enabled: bool,
+    /// 最近一次完整取回的 GI 五段计时缓存：高负载下偶发 NOT_READY 时不向控制面回吐 0.0。
+    last_gi_breakdown: Option<GiGpuTimings>,
 }
 
 impl GpuTimer {
@@ -313,6 +346,7 @@ impl GpuTimer {
             timestamp_mask,
             recorded: std::array::from_fn(|_| AtomicBool::new(false)),
             enabled,
+            last_gi_breakdown: None,
         })
     }
 
@@ -353,22 +387,16 @@ impl GpuTimer {
         }
     }
 
-    /// 取本槽上一轮的时间戳，换算成 7 段（T0→T2 … T8→T9）+ 全帧 T0→T9 + IBL 捕获
-    /// （T0→T1）+ SSAO（T5→T12）+ SSR（T13→T14），共 11 项毫秒。表面缓存段（T4→T5）单列在
-    /// [`Self::fetch_gi`]。须在本槽 fence 等完后调用（`wait_for_slot` 之后）。
-    /// 停用、该槽没录过或结果未就绪返回 None。
+    /// 读取本槽全部原始 timestamp；停用、未录过、NOT_READY 或全 0 返回 None。
     ///
-    /// # Errors
-    /// 取结果失败（如设备丢失）。
-    pub fn fetch(&mut self, slot: usize) -> Result<Option<[f32; 11]>> {
+    /// 坑：不加 QUERY_RESULT_WAIT——对 reset 过但没执行的查询它会永久阻塞（曾因此挂死）。
+    /// fence 已保证上轮结果写完；NOT_READY 按无读数处理。
+    fn fetch_raw(&self, slot: usize) -> Result<Option<[u64; QUERIES_PER_FRAME as usize]>> {
         if !self.enabled || !self.recorded[slot].load(Ordering::Relaxed) {
             return Ok(None);
         }
-        // 坑：不加 QUERY_RESULT_WAIT——对 reset 过但没执行的查询它会永久阻塞（曾因此挂死）。
-        // fence 已保证上轮结果写完；NOT_READY 按无读数处理。
         let mut raw = [0u64; QUERIES_PER_FRAME as usize];
         unsafe {
-            // 查询数由 raw 的长度决定
             match self.device.get_query_pool_results(
                 self.pools[slot],
                 0,
@@ -380,16 +408,30 @@ impl GpuTimer {
                 Err(e) => return Err(e.into()),
             }
         }
-        // 全 0 = 该槽从没真正执行过 timestamp，不是有效读数
         if raw.iter().all(|&t| t == 0) {
             return Ok(None);
         }
-        let ticks_to_ms = |a: u64, b: u64| {
-            wrapping_timestamp_delta(a, b, self.timestamp_mask) as f32 * self.period_ns / 1.0e6
+        Ok(Some(raw))
+    }
+
+    fn span_ms(&self, raw: &[u64; QUERIES_PER_FRAME as usize], a: TimestampPoint, b: TimestampPoint) -> f32 {
+        wrapping_timestamp_delta(raw[a as usize], raw[b as usize], self.timestamp_mask) as f32
+            * self.period_ns
+            / 1.0e6
+    }
+
+    /// 取本槽上一轮的时间戳，换算成 7 段（T0→T2 … T8→T9）+ 全帧 T0→T9 + IBL 捕获
+    /// （T0→T1）+ SSAO（T5→T12）+ SSR（T13→T14），共 11 项毫秒。表面缓存段（T4→T5）及
+    /// 五段子计时在 [`Self::fetch_gi_breakdown`]。须在本槽 fence 等完后调用。
+    ///
+    /// # Errors
+    /// 取结果失败（如设备丢失）。
+    pub fn fetch(&mut self, slot: usize) -> Result<Option<[f32; 11]>> {
+        let Some(raw) = self.fetch_raw(slot)? else {
+            return Ok(None);
         };
         use TimestampPoint::*;
-        let seg =
-            |a: TimestampPoint, b: TimestampPoint| ticks_to_ms(raw[a as usize], raw[b as usize]);
+        let seg = |a: TimestampPoint, b: TimestampPoint| self.span_ms(&raw, a, b);
         Ok(Some([
             seg(FrameStart, Compute),
             seg(Compute, Shadow),
@@ -405,76 +447,50 @@ impl GpuTimer {
         ]))
     }
 
-    /// 取本槽的表面缓存段毫秒（GBuffer→SurfaceCache）。停用、该槽没录过或结果未就绪
-    /// 返回 None。与 [`Self::fetch`] 同一次 fence 证据，只多读一位查询。
+    /// 取本槽 GI 总计与五段子计时（毫秒）。停用或从未录制过返回 None；高负载下若本槽偶发
+    /// NOT_READY，回退至最近一次完整取回的缓存值避免读数瞬掉为 0。
+    ///
+    /// # Errors
+    /// 取结果失败（如设备丢失）。
+    pub fn fetch_gi_breakdown(&mut self, slot: usize) -> Result<Option<GiGpuTimings>> {
+        let Some(raw) = self.fetch_raw(slot)? else {
+            return Ok(self.last_gi_breakdown);
+        };
+        use TimestampPoint::*;
+        let seg = |a: TimestampPoint, b: TimestampPoint| self.span_ms(&raw, a, b);
+        let timings = GiGpuTimings {
+            total_ms: seg(GBuffer, SurfaceCache),
+            world_prep_ms: seg(GBuffer, GiWorldPrep),
+            estimate_ms: seg(GiWorldPrep, GiEstimate),
+            world_filter_ms: seg(GiEstimate, GiWorldFilter),
+            screen_ms: seg(GiWorldFilter, SurfaceCache),
+            tlas_ms: seg(IblCapture, RayTracingTlas),
+        };
+        self.last_gi_breakdown = Some(timings);
+        Ok(Some(timings))
+    }
+
+    /// 取本槽的表面缓存总计毫秒（GBuffer→SurfaceCache）。停用、该槽没录过或结果未就绪
+    /// 返回 None。
     ///
     /// # Errors
     /// 取结果失败（如设备丢失）。
     pub fn fetch_gi(&mut self, slot: usize) -> Result<Option<f32>> {
-        if !self.enabled || !self.recorded[slot].load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        let mut raw = [0u64; QUERIES_PER_FRAME as usize];
-        unsafe {
-            match self.device.get_query_pool_results(
-                self.pools[slot],
-                0,
-                &mut raw,
-                vk::QueryResultFlags::TYPE_64,
-            ) {
-                Ok(()) => {}
-                Err(vk::Result::NOT_READY) => return Ok(None),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        if raw.iter().all(|&t| t == 0) {
-            return Ok(None);
-        }
-        let start = raw[TimestampPoint::GBuffer as usize];
-        let end = raw[TimestampPoint::SurfaceCache as usize];
-        Ok(Some(
-            wrapping_timestamp_delta(start, end, self.timestamp_mask) as f32 * self.period_ns
-                / 1.0e6,
-        ))
+        Ok(self.fetch_gi_breakdown(slot)?.map(|t| t.total_ms))
     }
 
-    /// 取本槽的 光线求交两段毫秒（T1→T9 TLAS、T9→T10 调试图）。停用、该槽没录过或结果
-    /// 未就绪返回 None。与 [`Self::fetch`] 同一次 fence 证据，只多读两位查询。
+    /// 取本槽的光线求交两段毫秒（IblCapture→RayTracingTlas、RayTracingTlas→RayTracingRays）。
     ///
     /// # Errors
     /// 取结果失败（如设备丢失）。
     pub fn fetch_ray_tracing(&mut self, slot: usize) -> Result<Option<[f32; 2]>> {
-        if !self.enabled || !self.recorded[slot].load(Ordering::Relaxed) {
+        let Some(raw) = self.fetch_raw(slot)? else {
             return Ok(None);
-        }
-        let mut raw = [0u64; QUERIES_PER_FRAME as usize];
-        unsafe {
-            match self.device.get_query_pool_results(
-                self.pools[slot],
-                0,
-                &mut raw,
-                vk::QueryResultFlags::TYPE_64,
-            ) {
-                Ok(()) => {}
-                Err(vk::Result::NOT_READY) => return Ok(None),
-                Err(e) => return Err(e.into()),
-            }
-        }
-        if raw.iter().all(|&t| t == 0) {
-            return Ok(None);
-        }
-        let ticks_to_ms = |a: u64, b: u64| {
-            wrapping_timestamp_delta(a, b, self.timestamp_mask) as f32 * self.period_ns / 1.0e6
         };
+        use TimestampPoint::*;
         Ok(Some([
-            ticks_to_ms(
-                raw[TimestampPoint::IblCapture as usize],
-                raw[TimestampPoint::RayTracingTlas as usize],
-            ),
-            ticks_to_ms(
-                raw[TimestampPoint::RayTracingTlas as usize],
-                raw[TimestampPoint::RayTracingRays as usize],
-            ),
+            self.span_ms(&raw, IblCapture, RayTracingTlas),
+            self.span_ms(&raw, RayTracingTlas, RayTracingRays),
         ]))
     }
 }

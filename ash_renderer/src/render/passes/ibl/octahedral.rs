@@ -5,6 +5,25 @@
 //! shader 端供投影与着色，宿主端供 `ibl_stats` 的六方向摘要与单元测试。
 //! 改一处必须同步另一处。
 
+/// 与 `shaders/common/octahedral.wgsl` 逐位一致的正交旋转矩阵，避免六轴法线落到八面体缝线。
+fn oct_rotate(n: [f32; 3]) -> [f32; 3] {
+    [
+        0.219_658_57 * n[0] + 0.952_496_2 * n[1] - 0.210_952_83 * n[2],
+        -0.941_514_13 * n[0] + 0.263_613_77 * n[1] + 0.209_902_18 * n[2],
+        0.255_541_1 * n[0] + 0.152_508_25 * n[1] + 0.954_693_7 * n[2],
+    ]
+}
+
+fn oct_unrotate(n: [f32; 3]) -> [f32; 3] {
+    let r = [
+        0.219_658_57 * n[0] - 0.941_514_13 * n[1] + 0.255_541_1 * n[2],
+        0.952_496_2 * n[0] + 0.263_613_77 * n[1] + 0.152_508_25 * n[2],
+        -0.210_952_83 * n[0] + 0.209_902_18 * n[1] + 0.954_693_7 * n[2],
+    ];
+    let len = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt().max(1e-20);
+    [r[0] / len, r[1] / len, r[2] / len]
+}
+
 /// `oct_wrap`：下半球折叠用的副对角线翻转（Unity `OctWrap` 同式）。
 fn oct_wrap(v: [f32; 2]) -> [f32; 2] {
     [
@@ -36,23 +55,21 @@ pub(crate) fn square_to_sphere(f: [f32; 2]) -> [f32; 3] {
     [n[0] / length, n[1] / length, n[2] / length]
 }
 
-/// 方向 → 桶索引（行主序 `y * res + x`）。与 Unity 同式：方图坐标先乘 `res`、截断，
-/// 再钳到 `res−1`——乘 `res−1` 会把桶边界压歪，方向与桶不再互逆。
+/// 方向 → 桶索引（先施加固定正交旋转，再按行主序 `y * res + x` 落桶）。
 pub(crate) fn direction_to_bucket(n: [f32; 3], res: u32) -> u32 {
-    let s = sphere_to_square(n);
+    let s = sphere_to_square(oct_rotate(n));
     let scale = res as f32;
     let x = ((s[0] * scale) as u32).min(res - 1);
     let y = ((s[1] * scale) as u32).min(res - 1);
     y * res + x
 }
 
-/// 桶索引 → 桶中心方向（`(x+0.5, y+0.5) / res` 反投影）。与 shader 的
-/// `bucket_index_to_direction` 同式；`ibl_census` 的桶取证回显桶中心。
+/// 桶索引 → 桶中心方向（反投影后乘逆旋转回到世界空间）。
 pub(crate) fn bucket_to_direction(index: u32, res: u32) -> [f32; 3] {
     let x = (index % res) as f32;
     let y = (index / res) as f32;
     let scale = res as f32;
-    square_to_sphere([(x + 0.5) / scale, (y + 0.5) / scale])
+    oct_unrotate(square_to_sphere([(x + 0.5) / scale, (y + 0.5) / scale]))
 }
 
 /// 一个桶的 RGBL1 求值：`E(n) = l0 + l1x·n.x + l1y·n.y + l1z·n.z`。存储系数已折
@@ -92,16 +109,35 @@ mod tests {
             .collect()
     }
 
-    /// 六轴落桶与 Unity 同式（对照 `GlobalProbe.hlsl`）。
+    /// 六轴方向均落入各自独立的桶安全区，±3° 微扰下不跨桶翻跳。
     #[test]
-    fn six_axes_hit_expected_buckets() {
+    fn six_axes_hit_expected_buckets_and_resist_jitter() {
         let res = IBL_PROBE_RESOLUTION;
-        assert_eq!(direction_to_bucket([1.0, 0.0, 0.0], res), 11);
-        assert_eq!(direction_to_bucket([-1.0, 0.0, 0.0], res), 8);
-        assert_eq!(direction_to_bucket([0.0, 1.0, 0.0], res), 14);
-        assert_eq!(direction_to_bucket([0.0, -1.0, 0.0], res), 2);
-        assert_eq!(direction_to_bucket([0.0, 0.0, 1.0], res), 10);
-        assert_eq!(direction_to_bucket([0.0, 0.0, -1.0], res), 15);
+        let axes = [
+            ([1.0, 0.0, 0.0], 2u32),
+            ([-1.0, 0.0, 0.0], 13),
+            ([0.0, 1.0, 0.0], 11),
+            ([0.0, -1.0, 0.0], 4),
+            ([0.0, 0.0, 1.0], 9),
+            ([0.0, 0.0, -1.0], 3),
+        ];
+        for (axis, expected) in axes {
+            assert_eq!(direction_to_bucket(axis, res), expected);
+            for dx in [-0.05f32, 0.0, 0.05] {
+                for dy in [-0.05f32, 0.0, 0.05] {
+                    for dz in [-0.05f32, 0.0, 0.05] {
+                        let p = [axis[0] + dx, axis[1] + dy, axis[2] + dz];
+                        let len = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                        let pn = [p[0] / len, p[1] / len, p[2] / len];
+                        assert_eq!(
+                            direction_to_bucket(pn, res),
+                            expected,
+                            "轴对齐法线 {axis:?} 在微扰 {pn:?} 下发生了跨桶翻跳"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// 球→方→球往返：方向一致（含下半球四个折角）。

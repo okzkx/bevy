@@ -293,7 +293,12 @@ impl FramePool {
         // 回收三件（滚动/淘汰/整理）→ 屏幕播种；GI 关 = None 整段跳过（零命令、零屏障，
         // 画面不变）。段末的 compute→片元屏障在 GiFrameDraw::record 内。
         if let Some(gi) = feature.gi.as_ref() {
-            gi.record(device, cb);
+            gi.record(device, cb, &mark);
+        } else {
+            // 坑：池位宽必须等于实际写入数，跳过 GI 时也要写齐子段位，避免整槽 NOT_READY。
+            mark.mark(TimestampPoint::GiWorldPrep);
+            mark.mark(TimestampPoint::GiEstimate);
+            mark.mark(TimestampPoint::GiWorldFilter);
         }
         mark.mark(TimestampPoint::SurfaceCache);
 
