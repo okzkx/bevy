@@ -3,6 +3,7 @@
 
 mod cluster;
 mod gi;
+mod ibl;
 mod overlay;
 mod post;
 mod ray_tracing;
@@ -14,6 +15,7 @@ mod visibility;
 
 pub(in crate::driver) use self::cluster::{create_cluster_build_draw, ClusterInput};
 pub(in crate::driver) use self::gi::GiInput;
+pub(in crate::driver) use self::ibl::IblInput;
 pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput};
 pub(in crate::driver) use self::post::{
     bloom_draw, color_scope_draw, exposure_draw, smaa_draws, PostInput,

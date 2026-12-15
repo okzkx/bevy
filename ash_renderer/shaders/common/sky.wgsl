@@ -4,12 +4,12 @@
 // 空中透视与低海拔地平线平滑过渡带（避免低空几何切线 1px 硬切）。
 //
 // 不声明绑定：导入方须声明全局 `frame: FrameUniforms`（参数全在帧 UBO）。
-// include_sun：可见天空传 true；9.2 环境 cubemap 捕获传 false——只排除太阳圆盘，
+// include_sun：可见天空传 true；环境 cubemap 捕获传 false——只排除太阳圆盘，
 // 太阳附近的米氏前向散射仍留在捕获里（HDRP 的 cubemap 烘焙同口径）。
 // #import frame
 // #import brdf
 
-// 主视线积分步数（HDRP 的 SkyView LUT 也用 16 步）。逐步成本见施工记录。
+// 主视线积分步数（HDRP 的 SkyView LUT 也用 16 步）。
 const SKY_STEPS: u32 = 16u;
 // 高空地面射线的空中透视步数（低空近距 < 5 km 走 1 步解析积分，省去无谓步进）
 const SKY_GROUND_STEPS_FAR: u32 = 4u;
@@ -65,7 +65,7 @@ fn sky_intersect_sphere(sphere_radius: f32, cos_chi: f32, r: f32) -> vec2f {
 
 // 球求交的稳定形式：k = (r² − S²)/r² 由调用方用**高度差**算成小量，判别式直接
 // `c² − k`；上面那个 "ratio² − (1−c²)" 在近切线时是两个近 1 数相减，d 的符号会逐
-// 像素抖翻——地平线以下整片椒盐噪点就是这么来的（见 9.2.8 施工记录）。
+// 像素抖翻，导致地平线以下出现椒盐噪点。
 // 返回 (近交点, 远交点)；无交返回负值。
 fn sky_intersect_k(cos_chi: f32, r: f32, k: f32) -> vec2f {
     let d = saturate(cos_chi * cos_chi) - k;
@@ -142,29 +142,19 @@ fn sky_ozone_optical_depth(r: f32, cos_theta: f32, dist_along_ray: f32) -> f32 {
 }
 
 // 到大气顶的光学深度（RGB）：瑞利/米氏走 Chapman 解析，臭氧走样本积分。
-// above_horizon=false 表示射线被地面截断（只积到地面遮挡点）。
-fn sky_optical_depth(r: f32, cos_theta: f32, above_horizon: bool) -> vec3f {
+fn sky_optical_depth(r: f32, cos_theta: f32) -> vec3f {
     let planet_r = frame.sky_geo.x;
     let h_r = max(frame.sky_rayleigh.w, 1.0);
     let h_m = max(frame.sky_mie.y, 1.0);
     let z = vec2f(r / h_r, r / h_m);
     let z0 = vec2f(planet_r / h_r, planet_r / h_m);
-    let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
     var ch = vec2f(
         sky_chapman_upper(z.x, abs(cos_theta)) * exp(z0.x - z.x),
         sky_chapman_upper(z.y, abs(cos_theta)) * exp(z0.y - z.y),
     );
-    if (!above_horizon) {
-        // 视线落地：从地面遮挡点起算
-        let sin_gamma = (r / planet_r) * sin_theta;
-        let cos_gamma = sqrt(saturate(1.0 - sin_gamma * sin_gamma));
-        let ch2 = vec2f(
-            sky_chapman_upper(z0.x, cos_gamma),
-            sky_chapman_upper(z0.y, cos_gamma),
-        );
-        ch = ch2 - ch;
-    } else if (cos_theta < 0.0) {
+    if (cos_theta < 0.0) {
         // 太阳在该点地平线附近/以下：走下半球公式（HDRP 同式）
+        let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
         let zc = z * sin_theta;
         let b = exp(z0 - zc);
         let a = 2.0 * vec2f(sky_chapman_horizontal(zc.x), sky_chapman_horizontal(zc.y));
@@ -216,7 +206,7 @@ fn sky_integrate_atmosphere(
         let medium = sky_sample_medium(height);
         let seg_t = exp(-medium.extinction * dt);
         let cos_sun = dot(n, sun_dir);
-        let t_sun = exp(-sky_optical_depth(r, cos_sun, true));
+        let t_sun = exp(-sky_optical_depth(r, cos_sun));
         let phase = p_rayleigh * medium.rayleigh + p_mie * medium.mie;
         // 多次散射近似：各向同性散射，抬亮高光学厚度地平线与背光暗部，暮光平滑收暗
         let ms_vis = smoothstep(-0.18, 0.25, cos_sun);
@@ -230,7 +220,7 @@ fn sky_integrate_atmosphere(
 }
 
 fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
-    // 常量天空（9.2.0 自检开关）：可见天空与捕获同时变成常量 L，于是 E(n)=πL 是解析
+    // 常量天空（自检开关）：可见天空与捕获同时变成常量 L，于是 E(n)=πL 是解析
     // 真值。不受 sky_intensity 影响——自检锚点必须是精确的 L；生产路径 w=0 走下面。
     if (frame.sky_uniform.w > 0.5) {
         return frame.sky_uniform.rgb;
@@ -238,7 +228,7 @@ fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
     let planet_r = max(frame.sky_geo.x, 1.0);
     let atmos_h = max(frame.sky_geo.y - planet_r, 1.0);
     // 海拔约定：海平面 = 世界 y = 0。地下按 1 m 兜底——r0 与行星半径重合时地面球求交
-    // 在近切线处退化，地平线以下会整片变成逐像素明暗噪点（9.2.8 实测的地下机位）。
+    // 在近切线处退化，地平线以下会出现逐像素明暗噪点。
     let altitude = max(frame.camera_pos.y, 1.0);
     let r0 = planet_r + altitude;
     let up = vec3f(0.0, 1.0, 0.0);
@@ -264,7 +254,7 @@ fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
     // 高空参考太阳透射率（每像素仅 1 次 Chapman），驱动多次散射与天空照地近似
     let h_r = max(frame.sky_rayleigh.w, 1.0);
     let cos_ms = clamp(sun_dir.y * 0.5 + 0.5, 0.08, 1.0);
-    let t_sun_ms = exp(-sky_optical_depth(planet_r + h_r, cos_ms, true));
+    let t_sun_ms = exp(-sky_optical_depth(planet_r + h_r, cos_ms));
     let ms_irrad = vec3f(0.55, 0.68, 0.86) * t_sun_ms;
 
     var radiance = vec3f(0.0);
@@ -277,7 +267,7 @@ fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
         let cos_sun = dot(n, sun_dir);
         var direct = vec3f(0.0);
         if (cos_sun > 0.0) {
-            let t_sun_g = exp(-sky_optical_depth(planet_r, cos_sun, true));
+            let t_sun_g = exp(-sky_optical_depth(planet_r, cos_sun));
             direct = t_sun_g * cos_sun;
         }
         let sky_hemi_vis = smoothstep(-0.18, 0.25, cos_sun);

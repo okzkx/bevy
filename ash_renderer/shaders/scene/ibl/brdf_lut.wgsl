@@ -8,7 +8,6 @@
 // #import brdf
 // #import ibl
 
-const DFG_SIZE: f32 = 128.0;
 const DFG_SAMPLES: u32 = 256u;
 
 @group(0) @binding(0) var dst: texture_storage_2d<rgba16float, write>;
@@ -19,8 +18,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= dims.x || gid.y >= dims.y) {
         return;
     }
-    let no_v = (f32(gid.x) + 0.5) / DFG_SIZE;
-    let p = (f32(gid.y) + 0.5) / DFG_SIZE;
+    let size = vec2f(dims);
+    let no_v = (f32(gid.x) + 0.5) / size.x;
+    let p = (f32(gid.y) + 0.5) / size.y;
     let a = p * p;
     let v = vec3f(sqrt(max(1.0 - no_v * no_v, 0.0)), 0.0, no_v);
     let n = vec3f(0.0, 0.0, 1.0);
@@ -35,9 +35,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let vo_h = max(dot(v, h), 0.0);
             // G_Vis = G · VoH / (NoH · NoV)，其中 G = 4·NoL·NoV·V（brdf.wgsl 给的是
             // 可见性形态 V，已含 1/(4·NoL·NoV)）。坑：直接把 V 当 G 用会多除一次
-            // 4·NoL·NoV，掠射端按 1/NoV³ 发散——9.2.8 之前的 DFG 就是这个错，钳 1
-            // 只是压住了 Inf，却在地平线附近留下一段陡变：8bit 法线的 NoV 抖动经它
-            // 放大，就是帘布/石墙上的高光火花。
+            // 4·NoL·NoV，掠射端按 1/NoV³ 发散；仅靠钳 1 会留下掠射陡变，使 8bit 法线的
+            // NoV 抖动被放大成高光火花。
             let g = 4.0 * no_l * no_v * V_SmithGGXCorrelated(a, no_v, no_l);
             let g_vis = g * vo_h / max(no_h * no_v, 1e-6);
             let fc = pow5(1.0 - vo_h);

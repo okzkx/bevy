@@ -1,7 +1,7 @@
 // SH-L2 投影（compute 单入口，第一段）：N=1024 个球面均匀方向逐样本求环境辐亮度，
 // 累积 9 系数 × RGB 的未缩放和，并把每个方向的 L 存进 radiance 缓存（自检用）。
-// 每线程 SH_PER_THREAD 个方向，写 27 个浮点的 partial 行；归约与两条自检在
-// sh_reduce.wgsl（同一次录制里紧接本 pass）。
+// 每线程 SH_PER_THREAD 个方向，写 27 个浮点的 partial 行；归约在 sh_reduce.wgsl，
+// 两条自检在 sh_check.wgsl（同一次录制里紧接本 pass）。
 //
 // 接口：b0 = mip0 cube 采样（只用 mip0；显式级 0，锐利源）、b1 = 采样器、
 // b2 = radiance 缓存（vec4/方向，w 未用）、b3 = partial 表（27×线程数）。

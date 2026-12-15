@@ -17,7 +17,7 @@ use crate::{
     common::error_syntax::ResultTierExt,
     render::{
         AtlasGpu, BindlessTextureTable, Context, FramePool, FrameUniformTable, GBufferGpu,
-        GBufferStage, GiGpu, GiStage, GpuTimer, IblEnvironment, ImageCache, InstanceTable,
+        GBufferStage, GiGpu, GiStage, GpuTimer, IblGpu, IblStage, ImageCache, InstanceTable,
         LightingGpu, LightingStage, MeshPool, OverlayPipeline, PostGpu, PostStage, RayTracingGpu,
         RayTracingSettings, RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu,
         ShadowStage, SsaoGpu, SsaoStage, Swapchain, TransparentGpu, TransparentStage, UiVertexRing,
@@ -111,9 +111,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         .map(|s| frame_pool.depth_image(s))
         .collect();
     let visibility_stage = VisibilityStage::new(&ctx, swapchain.extent, &depth_images)?;
-    // 环境光照资源族（进程级，不随 swapchain 重建）：捕获 set 直接绑帧 UBO，所以要在
-    // 帧 UBO 表之后建
-    let ibl_environment = IblEnvironment::new(&ctx, &frame_uniform_table)?;
+    // 环境光照阶段 A（进程级，不随 swapchain 重建）：捕获 set 直接绑帧 UBO，须在帧 UBO 表之后建
+    let ibl_stage = IblStage::new(&ctx, &frame_uniform_table)?;
 
     // ---- 管线：各布局登记进 SetLayouts 后由各功能阶段 B 装配自治 GPU 包 ----
     let ssao_stage = SsaoStage::new(&ctx, swapchain.extent)?;
@@ -127,7 +126,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             lighting_stage.set_layout(),
             transparent_stage.set_layout(),
             visibility_stage.occlusion_layout(),
-            ibl_environment.set_layout(),
+            ibl_stage.set_layout(),
         ];
         list.extend_from_slice(&shadow_stage.layouts());
         list.extend_from_slice(&post_stage.layouts());
@@ -142,6 +141,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     };
     set_layouts.name_all(&ctx);
     // 阶段 B：各功能接入 SetLayouts 完成自治 GPU 包
+    let ibl_gpu = ibl_stage.finish(&ctx)?;
     let gbuffer_gpu = gbuffer_stage.finish(&ctx, &set_layouts)?;
     let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
     let transparent_gpu = transparent_stage.finish(&ctx, &set_layouts)?;
@@ -170,7 +170,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             bindless_texture_table,
             instance_table,
             visibility_gpu,
-            ibl_environment,
+            ibl_gpu,
             gbuffer_gpu,
             shadow_gpu,
             transparent_gpu,
@@ -234,7 +234,6 @@ macro_rules! init_chain {
 // 拆除顺序规则：谁用了别人的东西（layout、视图等），谁就先拆；Context 最后拆。
 init_chain! {
     VisibilityGpu => visibility_gpu,
-    IblEnvironment => ibl_environment,
     LightingGpu => lighting_gpu,
     SsaoGpu => ssao_gpu,
     ReflectionGpu => reflection_gpu,
@@ -242,6 +241,7 @@ init_chain! {
     TransparentGpu => transparent_gpu,
     GiGpu => gi_gpu,
     GBufferGpu => gbuffer_gpu,
+    IblGpu => ibl_gpu,
     FramePool => frame_pool,
     UiVertexRing => ui_vertex_ring,
     Swapchain => swapchain,

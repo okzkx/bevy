@@ -23,7 +23,7 @@ use crate::render::passes::gi::resources::{
     GI_EMISSIVE_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, RING_ACTIVE,
     RING_CONFIGS, RING_FLIP, RING_WATERMARK,
 };
-use crate::render::passes::ibl::half_to_f32;
+use crate::common::bytes::half_to_f32;
 use crate::render::stats::perf_ledger::GpuTimer;
 
 use super::commands::settings_json;
