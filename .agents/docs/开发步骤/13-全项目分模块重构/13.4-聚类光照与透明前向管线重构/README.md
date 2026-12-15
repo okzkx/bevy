@@ -4,21 +4,21 @@
 
 **一句话说明**：本段按四层标杆重构屏幕空间聚类光照（`passes/lighting/` 5 文件 + `driver/prepare/cluster.rs` + 4 `.wgsl`）与透明前向层（`passes/transparent/` 5 文件 + `driver/prepare/transparent.rs` + 5 `.wgsl`）：拆解 577 行 `cluster.rs` 并把 `light_store.rs` 归位、将 `lighting` 与 `transparent` 的 `counts` 缓冲均迁入 `DeviceStorage`（退出 PCIe 写/原子争用）、去除 `cluster_port.rs` 的 `serde_json` 并修槽 0 无排空竞争、消除 `driver/prepare/cluster.rs` 3 处 `let _ =` 吞错；在透明层修复 `collect→sort` 缺失 `SHADER_WRITE` 的 WAW 同步隐患、补齐 `transparent_port`、消除每帧 840B `sort_passes.clone()`、落地无透明材质行真正跳过全部 105 趟 bitonic sort 与空前向 pass 的门控，并重构 `gbuffer_composite.wgsl` 提前调试早退与抽取 `common/ibl.wgsl`；本段不改变 PBR BRDF、点/聚光分簇与透明混合算法。
 
-**当前状态：⬜ 已立案（2026-12-15，纯文档未开工）**
+**当前状态：✅ 收官（2026-12-15，四组提交已验通过并入主干；259 单测与 clippy 全绿，Sponza 0 透明 `gpu_compute_ms` 降 73%、`AlphaBlendModeTest` 与 Emerald 透明排序全绿，三场景 0 VUID/SYNC）**
 
 ## 前置闸门
 
-- [ ] `13.1 公共底座` 与 `13.2 常驻资源池` 已收官（依赖 `LightLedger` 修复、`36B` 管线模板、`OnceLog`）。
-- [ ] 已确认 [总纲 D3 / D7](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 拍板结论。
+- [x] `13.1 公共底座` 与 `13.2 常驻资源池` 已收官（依赖 `LightLedger` 修复、`36B` 管线模板、`OnceLog`）。
+- [x] 已确认 [总纲 D3 / D7](../施工计划：全项目分模块重构总纲.md#4-跨段待用户拍板事项d1d8开工前确认) 拍板结论。
 
 ## 任务清单
 
 | 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |
 |---|---|---|---|---|
-| 13.4.1 | `passes/lighting/` 四层拆解、`light_store.rs` 归位与 `counts` 迁显存 | `passes/lighting/`(5)、`resident/tables/light_store.rs`、`driver/prepare/cluster.rs` | 577 行 `cluster.rs` 拆入 `config/resources/passes/port`，`light_store.rs` 归位 `lighting/resources/`，`counts`（261 KiB–1 MiB/槽）迁 `DeviceStorage`，`LightingGpu::prepare` 收回 `write_slot` 并消除 3 处 `let _ =` 吞错（换 `OnceLog` warn） | 待施工 |
-| 13.4.2 | `cluster_port` 强类型化与 `gbuffer_composite.wgsl` + `common/ibl.wgsl` 重构 | `passes/lighting/port/`、4 个光照 `.wgsl` | 依 D7 剥离 `cluster_port.rs` `serde_json`、修 `:234` 硬编码槽 0 无排空读、`:197` 魔数 `256` 换 `LIGHT_STORE_CAPACITY`、删哑元 `struct P`；`gbuffer_composite.wgsl` 将 `MODE_IBL_*`/`MODE_PROBE_BUCKETS` 早退提前到直接光/阴影循环前，抽 `common/ibl.wgsl` 与透明前向共享，提取 `apply_scgi`、用 `safe_normalize`、清 20 处步号注释 | 待施工 |
-| 13.4.3 | `passes/transparent/` 四层重构、WAW 同步修复与无透明真跳过门控 | `passes/transparent/`(5)、`driver/prepare/transparent.rs`、5 个透明 `.wgsl` | 修 `transparent_passes.rs:231` `collect→sort` `Handoff::ComputeRead→ComputeReadWrite`（补 WAW 屏障）、`counts` 迁 `DeviceStorage` + `cmd_fill_buffer(0)`、消每帧 840B `sort_passes.clone()`、追踪 `has_transparent_material` 在 0 透明场景跳过全部 105 趟 sort + 108 屏障 + 空前向 pass、封装 `TransparentFrame::record_*`、复用 36B 管线模板、清 3 处死 `Resource` | 待施工 |
-| 13.4.4 | 抽出 `passes/transparent/port/transparent_port.rs` | `transparent_gpu.rs:89-125` → `port/transparent_port.rs` | 将诊断回读与统计抽入强类型 `transparent_port.rs`，修复硬编码槽 0 无同步读取 | 待施工 |
+| 13.4.1 | `passes/lighting/` 四层拆解、`light_store.rs` 归位与 `counts` 迁显存 | `passes/lighting/`、`resident/tables/light_store.rs`、`driver/prepare/cluster.rs` | 577L `cluster.rs` 拆四层、`light_store` 归位、`counts` 迁 `DeviceStorage`、`LightingGpu::write_slot`/`on_submitted`、消 3 处 `let _ =` 吞错 | ✅ 完成（[`9bb1d6273`](13.4.1-聚类光照四层拆解与counts迁显存.md)） |
+| 13.4.2 | 强类型 `lighting/port/` 与 `gbuffer_composite` + `common/ibl.wgsl` 重构 | `passes/lighting/port/`、`remote/features/cluster.rs`、3 个 `.wgsl` | 依 D7 零 `serde_json`、修槽 0 竞态与魔数 256、`MODE_PROBE_BUCKETS`/`MODE_IBL_*` 提前早退、`ibl_compose_terms` 共享、`apply_scgi` + `safe_normalize` | ✅ 完成（[`d97316985`](13.4.2-强类型光照控制面与WGSL重构.md)） |
+| 13.4.3 | `passes/transparent/` 四层重构、WAW 修复、`counts` 迁显存与抽出 `port` | `passes/transparent/`、`record_frame.rs`、`prepare/transparent.rs` | `collect→sort` 升 `ComputeReadWrite`、`counts` 迁显存 + GPU `cmd_fill_buffer(0)`、消 840B 克隆、`TransparentFrame::record_*`、抽出 `port/transparent_port.rs` | ✅ 完成（[`3b6404770`](13.4.3-透明层四层重构与WAW同步修复及port抽出.md)） |
+| 13.4.4 | 0 透明材质真跳过门控（D3 独立可回退提交） | `drawlist/instance_rings.rs`、`passes/transparent/`、`draw_frame.rs` | `write_material_ring` 实时聚合 `has_transparent_material`，0 透明跳过 105 sort + 108 屏障 + 空前向 pass，`0→1→0` 单测与三场景实测全过 | ✅ 完成（[`c55ac7e25`](13.4.4-0透明真跳过门控与三场景终验.md)） |
 
 ## 判定线草案摘要
 
