@@ -176,7 +176,14 @@ impl SsaoTargets {
         // 迁到 GENERAL 并清成 1.0：关档时 AO 乘 1.0，与没接 AO 逐字节一致。
         let raw = image.image;
         self.dummy = Some(image);
-        self.transition_from_undefined(ctx, &[raw], Some(raw))
+        crate::render::core::device::one_shot_image::init_images_from_undefined(
+            ctx,
+            &[crate::render::core::device::one_shot_image::ImageInitOp::color(
+                raw,
+                vk::ImageLayout::GENERAL,
+            )
+            .with_clear([1.0, 1.0, 1.0, 1.0])],
+        )
     }
 
     /// 尺寸变了就重建全部 AO 图并重写描述符集；同尺寸空操作。

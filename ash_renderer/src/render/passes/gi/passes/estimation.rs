@@ -3,7 +3,7 @@
 use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::compute::{ComputeHandles, Handoff};
+use crate::render::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
 
 /// 每条样本最坏要打几条射线：半球 1 + 重连接 0/1 + 自发光阴影 0/1。
 pub const RAYS_PER_SAMPLE_WORST: u32 = 3;
@@ -35,8 +35,7 @@ impl GiEstimationDraw {
                 self.texture_set,
             ],
             &[],
-            self.dispatch_args_buf,
-            0,
+            IndirectSlice::new(self.dispatch_args_buf, 0),
             Handoff::ComputeReadWrite,
         );
     }

@@ -73,19 +73,7 @@ pub fn warning(msg: impl Into<Cow<'static, str>>) -> BevyError {
     BevyError::new(Severity::Warning, msg.into())
 }
 
-/// 一次性日志：首次 [`OnceLog::log`] 执行 `f` 并置位，此后静默。代替"未置位则置位
-/// 并打日志"三行样板。
-#[derive(Default)]
-pub struct OnceLog(bool);
-
-impl OnceLog {
-    pub fn log(&mut self, f: impl FnOnce()) {
-        if !self.0 {
-            self.0 = true;
-            f();
-        }
-    }
-}
+pub use crate::common::once_log::OnceLog;
 
 /// Option 为 None → `return`（缺省返回 `Default::default()`）。
 #[macro_export]

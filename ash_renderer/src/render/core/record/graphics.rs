@@ -118,7 +118,37 @@ pub(crate) unsafe fn set_viewport_scissor(
     }
 }
 
-/// 绑图形管线，并从 set 0 起依次绑定 `sets`（无动态偏移）。
+/// 栈上描述符集绑定上限（热路径覆盖全部管线，零堆分配；超限平滑回退堆分配）。
+pub(super) const STACK_DESCRIPTOR_SET_CAP: usize = 8;
+
+/// 将 `DescSet` 切片零堆分配地绑定到管线（≤8 集走栈数组，>8 集安全回退）。
+///
+/// # Safety
+/// `cb` 处于录制状态，句柄合法且寿命覆盖执行期。
+pub(super) unsafe fn bind_descriptor_sets_zero_alloc(
+    device: &Device,
+    cb: vk::CommandBuffer,
+    bind_point: vk::PipelineBindPoint,
+    layout: vk::PipelineLayout,
+    sets: &[DescSet],
+) {
+    if sets.len() <= STACK_DESCRIPTOR_SET_CAP {
+        let mut raw = [vk::DescriptorSet::null(); STACK_DESCRIPTOR_SET_CAP];
+        for (dst, src) in raw.iter_mut().zip(sets.iter()) {
+            *dst = src.raw();
+        }
+        unsafe {
+            device.cmd_bind_descriptor_sets(cb, bind_point, layout, 0, &raw[..sets.len()], &[]);
+        }
+    } else {
+        let raw: Vec<vk::DescriptorSet> = sets.iter().map(|s| s.raw()).collect();
+        unsafe {
+            device.cmd_bind_descriptor_sets(cb, bind_point, layout, 0, &raw, &[]);
+        }
+    }
+}
+
+/// 绑图形管线，并从 set 0 起依次绑定 `sets`（无动态偏移，热路径零堆分配）。
 ///
 /// # Safety
 /// 见模块注释。
@@ -129,16 +159,14 @@ pub(crate) unsafe fn bind_graphics(
     sets: &[DescSet],
 ) {
     assert_set_sequence(pipeline.sets, sets);
-    let raw: Vec<vk::DescriptorSet> = sets.iter().map(|s| s.raw()).collect();
     unsafe {
         device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.pipeline);
-        device.cmd_bind_descriptor_sets(
+        bind_descriptor_sets_zero_alloc(
+            device,
             cb,
             vk::PipelineBindPoint::GRAPHICS,
             pipeline.layout,
-            0,
-            &raw,
-            &[],
+            sets,
         );
     }
 }

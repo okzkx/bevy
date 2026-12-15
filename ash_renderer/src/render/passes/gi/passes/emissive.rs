@@ -4,7 +4,7 @@ use ash::{vk, Device};
 
 use crate::common::bytes::put_u32s;
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::core::record::compute::{ComputeHandles, Handoff};
+use crate::render::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
 
 pub const GI_LIGHT_SAMPLING_PUSH_SIZE: u32 = 8;
 pub const GI_EMISSIVE_PLAN_PUSH_SIZE: u32 = 56;
@@ -101,8 +101,7 @@ impl GiEmissiveBuildDraw {
                 self.texture_set,
             ],
             &[],
-            self.dispatch_args_buf,
-            32,
+            IndirectSlice::new(self.dispatch_args_buf, 32),
             Handoff::ComputeReadWrite,
         );
     }

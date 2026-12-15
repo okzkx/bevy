@@ -6,6 +6,22 @@ use ash::{vk, Device};
 use crate::render::core::binding::set_layout::{assert_set_sequence, DescSet, SetLayoutDesc};
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 
+use super::graphics::bind_descriptor_sets_zero_alloc;
+
+/// GPU-driven Indirect Dispatch 的参数缓冲切片（`buffer` + 字节偏移 `offset`）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IndirectSlice {
+    pub buffer: vk::Buffer,
+    pub offset: u64,
+}
+
+impl IndirectSlice {
+    #[must_use]
+    pub(crate) const fn new(buffer: vk::Buffer, offset: u64) -> Self {
+        Self { buffer, offset }
+    }
+}
+
 /// compute 管线的录制句柄（Copy）：Draw 输入束带它进录制层，录制不需要
 /// 持有方 Resource。
 #[derive(Clone, Copy)]
@@ -70,19 +86,17 @@ impl Handoff {
 }
 
 impl ComputeHandles {
-    /// 绑 compute 管线 + 从 set 0 起连续绑 `sets`（绑定序过配方校验）。
+    /// 绑 compute 管线 + 从 set 0 起连续绑 `sets`（绑定序过配方校验，热路径零堆分配）。
     pub(crate) fn bind(&self, device: &Device, cb: vk::CommandBuffer, sets: &[DescSet]) {
         assert_set_sequence(self.sets, sets);
-        let raw: Vec<vk::DescriptorSet> = sets.iter().map(|s| s.raw()).collect();
         unsafe {
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipeline);
-            device.cmd_bind_descriptor_sets(
+            bind_descriptor_sets_zero_alloc(
+                device,
                 cb,
                 vk::PipelineBindPoint::COMPUTE,
                 self.layout,
-                0,
-                &raw,
-                &[],
+                sets,
             );
         }
     }
@@ -151,32 +165,29 @@ impl ComputeHandles {
         device: &Device,
         cb: vk::CommandBuffer,
         push: &[u8],
-        indirect_buf: vk::Buffer,
-        offset: u64,
+        indirect: IndirectSlice,
         handoff: Handoff,
     ) {
         unsafe {
             if !push.is_empty() {
                 device.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
             }
-            device.cmd_dispatch_indirect(cb, indirect_buf, offset);
+            device.cmd_dispatch_indirect(cb, indirect.buffer, indirect.offset);
             handoff.barrier().record(device, cb);
         }
     }
 
     /// GPU-driven Indirect Dispatch 的完整录制：[`Self::bind`] + [`Self::dispatch_indirect`]。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_indirect(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
         sets: &[DescSet],
         push: &[u8],
-        indirect_buf: vk::Buffer,
-        offset: u64,
+        indirect: IndirectSlice,
         handoff: Handoff,
     ) {
         self.bind(device, cb, sets);
-        self.dispatch_indirect(device, cb, push, indirect_buf, offset, handoff);
+        self.dispatch_indirect(device, cb, push, indirect, handoff);
     }
 }
