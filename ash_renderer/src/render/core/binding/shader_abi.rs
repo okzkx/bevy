@@ -27,12 +27,14 @@ pub(crate) struct ResourceUse {
     pub array: ArrayShape,
 }
 
-/// 一个入口点：名字、阶段、push（`var<immediate>`）字节数（0 = 不用 push）、用到的资源。
+/// 一个入口点：名字、阶段、push（`var<immediate>`）字节数（0 = 不用 push）、
+/// 片段着色器 `@location` 输出数（非片段阶段恒 0）、用到的资源。
 #[derive(Debug)]
 pub(crate) struct EntryAbi {
     pub name: &'static str,
     pub stage: vk::ShaderStageFlags,
     pub immediate_size: u32,
+    pub color_outputs: u32,
     pub resources: &'static [ResourceUse],
 }
 

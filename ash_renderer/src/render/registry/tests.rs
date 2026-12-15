@@ -20,7 +20,8 @@ use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPEL
 use crate::render::passes::overlay::overlay_pipeline::OVERLAY_PIPELINE;
 use crate::render::passes::post::bloom::BLOOM_UP_SET_DESC;
 use crate::render::passes::post::present_tonemap_pipeline::PRESENT_TONEMAP_PIPELINE;
-use crate::render::passes::shadow::passes::SHADOW_WRITE_PIPELINE;
+use crate::render::passes::ray_tracing::RAY_TRACING_SET_DESC;
+use crate::render::passes::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 use crate::render::passes::shadow::resources::{SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC};
 use crate::render::passes::transparent::TRANSPARENT_SET_DESC;
 use crate::render::passes::visibility::cull::CULL_PIPELINE;
@@ -58,7 +59,19 @@ fn assert_rejected(problems: &[String], needle: &str) {
 
 #[test]
 fn every_pipeline_matches_shader_abi() {
-    for desc in ALL_PIPELINES {
+    for (i, desc) in ALL_PIPELINES.iter().enumerate() {
+        assert!(
+            ALL_PIPELINES[..i].iter().all(|prev| prev.label != desc.label),
+            "ALL_PIPELINES 标签重名：{}",
+            desc.label
+        );
+        assert!(
+            ALL_PIPELINES[..i]
+                .iter()
+                .all(|prev| !std::ptr::eq(*prev, *desc)),
+            "ALL_PIPELINES 重复登记同一静态配方：{}",
+            desc.label
+        );
         if let Err(e) = desc.check() {
             panic!("{e}");
         }
@@ -77,6 +90,11 @@ fn every_set_declaration_is_valid_and_uniquely_named() {
         assert!(
             ALL_SETS[..i].iter().all(|d| d.name != desc.name),
             "{} 重名",
+            desc.name
+        );
+        assert!(
+            ALL_SETS[..i].iter().all(|d| !std::ptr::eq(*d, *desc)),
+            "{} 重复登记同一静态声明",
             desc.name
         );
     }
@@ -259,18 +277,110 @@ fn rejects_bad_push_range() {
         &variant(&SHADOW_WRITE_PIPELINE, |d| d.push = Some(wrong_stage)),
         "不含 VERTEX",
     );
+    let zero = PushRange {
+        stages: vk::ShaderStageFlags::COMPUTE,
+        size: 0,
+    };
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.push = Some(zero)),
+        "push 范围大小不能为 0",
+    );
+    let unaligned = PushRange {
+        stages: vk::ShaderStageFlags::COMPUTE,
+        size: 114,
+    };
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.push = Some(unaligned)),
+        "未按 4 字节对齐",
+    );
+    let oversized = PushRange {
+        stages: vk::ShaderStageFlags::COMPUTE,
+        size: 132,
+    };
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.push = Some(oversized)),
+        "超过 Vulkan 最低保证 128B",
+    );
+    let empty_stage = PushRange {
+        stages: vk::ShaderStageFlags::empty(),
+        size: 112,
+    };
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.push = Some(empty_stage)),
+        "push 范围缺少可见阶段",
+    );
 }
 
 #[test]
-fn rejects_unknown_entry() {
+fn rejects_unknown_entry_and_bad_entries() {
     assert_rejected(
         &variant(&CULL_PIPELINE, |d| d.entries = &[c"main"]),
         "cull 里没有入口 main",
+    );
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.entries = &[]),
+        "管线没有声明任何 shader 入口",
+    );
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.entries = &[c""]),
+        "管线包含空的 shader 入口名",
+    );
+    assert_rejected(
+        &variant(&GBUFFER_WRITE_PIPELINE, |d| {
+            d.entries = &[c"vs_main", c"vs_main", c"fs_main"];
+        }),
+        "管线重复声明阶段 VERTEX",
+    );
+}
+
+#[test]
+fn rejects_bad_attachments_and_fragment_output_mismatch() {
+    // Compute 管线误挂 color 或 depth 附件
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| {
+            d.color_formats = &[vk::Format::R8G8B8A8_UNORM];
+        }),
+        "compute 管线不该声明附件格式",
+    );
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| {
+            d.depth_format = Some(vk::Format::D32_SFLOAT);
+        }),
+        "compute 管线不该声明附件格式",
+    );
+    // Graphics 管线既无 color 又无 depth
+    assert_rejected(
+        &variant(&GBUFFER_WRITE_PIPELINE, |d| {
+            d.color_formats = &[];
+            d.depth_format = None;
+        }),
+        "图形管线没声明任何附件格式",
+    );
+    // 片段着色器 @location 输出数与 color_formats.len() 不匹配（MRT 少报 / 单目标多报 / 深度裁切 FS 误报 color）
+    assert_rejected(
+        &variant(&GBUFFER_WRITE_PIPELINE, |d| {
+            d.color_formats = &[vk::Format::R8G8B8A8_UNORM, vk::Format::R16G16B16A16_SFLOAT];
+        }),
+        "fs_main 片段着色器输出 4 个 @location，但管线声明了 2 个 color_formats",
+    );
+    assert_rejected(
+        &variant(&PRESENT_TONEMAP_PIPELINE, |d| {
+            d.color_formats = &[vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_UNORM];
+        }),
+        "fs_main 片段着色器输出 1 个 @location，但管线声明了 2 个 color_formats",
+    );
+    assert_rejected(
+        &variant(&SHADOW_WRITE_MASK_PIPELINE, |d| {
+            d.color_formats = &[vk::Format::R8G8B8A8_UNORM];
+        }),
+        "fs_main 片段着色器输出 0 个 @location，但管线声明了 1 个 color_formats",
     );
 }
 
 #[test]
 fn rejects_bad_set_declarations() {
+    static EMPTY_SET_DESC: SetLayoutDesc = SetLayoutDesc::new("empty_set", &[]);
+    assert_rejected(&EMPTY_SET_DESC.problems(), "没有任何 binding");
     static UAB_WITHOUT_POOL_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         "uab_without_pool",
         &[BindingDesc::new(0, DescKind::SampledImage, ALL_STAGES)
@@ -417,6 +527,24 @@ fn writer_validates_writes_against_declaration() {
         vk::ImageView::from_raw(1),
         vk::ImageLayout::GENERAL,
     );
+    assert!(w.check().is_err());
+
+    // AS 误写：往 AS 槽写 buffer / 往 UBO 槽写 AS / 传空采样器
+    let mut w = DescriptorWriter::new(&RAY_TRACING_SET_DESC, set);
+    w.buffer(0, buf(1), 0, 64);
+    let e = w.check().unwrap_err().to_string();
+    assert!(e.contains("AccelerationStructure"), "{e}");
+
+    let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
+    w.acceleration_structure(
+        SHADOW_BINDING_UNIFORM,
+        vk::AccelerationStructureKHR::from_raw(1),
+    );
+    let e = w.check().unwrap_err().to_string();
+    assert!(e.contains("不能按 acceleration_structure 写"), "{e}");
+
+    let mut w = DescriptorWriter::new(&SHADOW_SET_DESC, set);
+    w.sampler(2, vk::Sampler::null());
     assert!(w.check().is_err());
 }
 
