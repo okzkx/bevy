@@ -7,15 +7,15 @@
 //! 读数时点：GapSnapshot 由帧循环在本帧槽 fence 等待后采样（两帧前 compute 的
 //! 输出），handler 读的是这份快照，不直读环，避免与在飞 compute 的写竞争。
 
-use std::collections::HashSet;
-
 use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::visibility_port::decode_lod_gap_bits;
-use crate::scene::{GapMode, GapSnapshot, InstanceLedger, ResidencySettings, ResidencyStats};
+use crate::scene::{
+    apply_gap_mode, collect_gap_census, GapSnapshot, InstanceLedger, ResidencySettings,
+    ResidencyStats,
+};
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};
 
@@ -44,20 +44,16 @@ pub(crate) fn gap_stats(In(_params): In<Option<Value>>, world: &mut World) -> Br
 /// 合并时按 gap_stale 丢弃）。
 #[system]
 pub(crate) fn gap_census(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let row_slots: HashSet<u32> = res::<InstanceLedger>(world)?
-        .rows()
-        .filter_map(|(_, row)| row.instance_slot)
-        .collect();
     let snapshot = res::<GapSnapshot>(world)?;
-    let slots: Vec<Value> = snapshot
-        .bits
-        .iter()
-        .enumerate()
-        .filter(|(_, bits)| **bits != 0)
-        .map(|(slot, bits)| {
-            let levels = decode_lod_gap_bits(*bits);
-            let row = row_slots.contains(&(slot as u32));
-            json!({ "slot": slot, "bits": bits, "levels": levels, "row": row })
+    let slots: Vec<Value> = collect_gap_census(res::<InstanceLedger>(world)?, snapshot)
+        .into_iter()
+        .map(|row| {
+            json!({
+                "slot": row.slot,
+                "bits": row.bits,
+                "levels": row.levels,
+                "row": row.has_row,
+            })
         })
         .collect();
     Ok(json!({
@@ -82,8 +78,6 @@ struct GapSetParams {
 pub(crate) fn gap_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: GapSetParams = parse_params(params, "params 缺失：需要对象（mode 可选）")?;
     let mut settings = res_mut::<ResidencySettings>(world)?;
-    if let Some(mode) = &p.mode {
-        settings.gap_mode = GapMode::parse(mode).map_err(invalid_params)?;
-    }
-    Ok(json!({ "mode": settings.gap_mode.as_str() }))
+    let mode = apply_gap_mode(&mut settings, p.mode.as_deref()).map_err(invalid_params)?;
+    Ok(json!({ "mode": mode.as_str() }))
 }

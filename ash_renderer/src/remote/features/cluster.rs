@@ -13,7 +13,6 @@ use crate::remote::common::{
     params::{parse_params, port_err, res},
 };
 use crate::render::{
-    conservative_world_aabb,
     instance_abi::material_is_transparent,
     lighting_port::{
         read_cluster_census, read_light_stats, remove_light_port, spawn_light_port,
@@ -22,7 +21,7 @@ use crate::render::{
     transparent_port::{read_transparent_row_count, read_transparent_sort_snapshot},
     MeshPool,
 };
-use crate::scene::InstanceLedger;
+use crate::scene::{collect_resident_instances, InstanceLedger};
 
 #[system]
 pub(crate) fn light_spawn(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
@@ -108,25 +107,19 @@ pub(crate) fn transparent_sort_check(
     let mut cpu_rows: Vec<(u32, f32)> = Vec::new();
     {
         let pool = res::<MeshPool>(world)?;
+        let ledger = res::<InstanceLedger>(world)?;
         let std_materials = res::<Assets<StandardMaterial>>(world)?;
-        for (_, row) in res::<InstanceLedger>(world)?.rows() {
-            let Some(slot) = row.instance_slot else {
-                continue;
-            };
-            let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
-                continue;
-            };
-            let Some(material) = std_materials.get(&row.material) else {
+        for inst in collect_resident_instances(ledger, pool) {
+            let Some(material) = std_materials.get(inst.material_id) else {
                 continue;
             };
             if !material_is_transparent(material) {
                 continue;
             }
-            let (wmin, wmax) =
-                conservative_world_aabb(&row.model, mesh_slot.local_aabb.0, mesh_slot.local_aabb.1);
+            let (wmin, wmax) = inst.world_aabb();
             let center: [f32; 3] = std::array::from_fn(|k| (wmin[k] + wmax[k]) * 0.5);
             let clip = view_proj * Vec4::new(center[0], center[1], center[2], 1.0);
-            cpu_rows.push((slot, clip.w));
+            cpu_rows.push((inst.slot, clip.w));
         }
     }
     cpu_rows.sort_by(|a, b| a.1.total_cmp(&b.1));

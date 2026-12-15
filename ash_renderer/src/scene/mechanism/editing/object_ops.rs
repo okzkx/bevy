@@ -240,6 +240,52 @@ pub fn load_image_slot(
     Ok(handle.id())
 }
 
+/// 触发指定资产路径的重载：统一先经 [`parse_asset_path`] 预校验，防止非法路径 panic。
+///
+/// # Errors
+/// 路径非法或 `AssetServer` 资源缺席。
+pub fn reload_asset_path(world: &World, path: &str) -> Result<(), ObjectOpError> {
+    let parsed = parse_asset_path(path)?;
+    world
+        .get_resource::<AssetServer>()
+        .ok_or(ObjectOpError::ResourceMissing("AssetServer"))?
+        .reload(parsed);
+    Ok(())
+}
+
+/// 整场景动态进场：加载 `.gltf`/`.glb` 的 `Scene(0)` 并 spawn `WorldAssetRoot`。
+///
+/// # Errors
+/// 路径非法或 `AssetServer` 资源缺席。
+pub fn load_world_scene(world: &mut World, path: &str) -> Result<Entity, ObjectOpError> {
+    let parsed = parse_asset_path(path)?;
+    let handle = world
+        .get_resource::<AssetServer>()
+        .ok_or(ObjectOpError::ResourceMissing("AssetServer"))?
+        .load(bevy::gltf::GltfAssetLabel::Scene(0).from_asset(parsed));
+    Ok(world
+        .spawn(bevy::world_serialization::WorldAssetRoot(handle))
+        .id())
+}
+
+/// 解析场景生成源实体：显式给定则直接返回，缺省取场景中首个可渲染 primitive。
+///
+/// # Errors
+/// 未传 `source` 且场景中不存在带 `Mesh3d` + `MeshMaterial3d<StandardMaterial>` 的实体。
+pub fn resolve_primitive_source(
+    world: &mut World,
+    source: Option<Entity>,
+) -> Result<Entity, ObjectOpError> {
+    if let Some(entity) = source {
+        return Ok(entity);
+    }
+    world
+        .query_filtered::<Entity, (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>()
+        .iter(world)
+        .next()
+        .ok_or_else(|| ObjectOpError::InvalidParams("场景无可渲染 primitive，source 不能缺省".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +334,18 @@ mod tests {
             load_image_slot(&mut world, entity, "foo.png"),
             Err(ObjectOpError::ResourceMissing("AssetServer"))
         ));
+        assert!(matches!(
+            reload_asset_path(&world, "foo.png"),
+            Err(ObjectOpError::ResourceMissing("AssetServer"))
+        ));
+        assert!(matches!(
+            load_world_scene(&mut world, "foo.glb"),
+            Err(ObjectOpError::ResourceMissing("AssetServer"))
+        ));
+        assert!(matches!(
+            reload_asset_path(&world, "bad.gltf#"),
+            Err(ObjectOpError::InvalidAssetPath(_))
+        ));
+        assert_eq!(resolve_primitive_source(&mut world, None).ok(), Some(entity));
     }
 }

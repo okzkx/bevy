@@ -8,13 +8,12 @@ use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_enabled, parse_params, port_err, res};
 use crate::render::{
-    conservative_world_aabb,
     shadow_port::{
         apply_shadow_compact, apply_shadow_settings, read_shadow_stats, ShadowSetParams,
     },
     MeshPool, ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings,
 };
-use crate::scene::InstanceLedger;
+use crate::scene::{collect_resident_instances, InstanceLedger};
 
 #[derive(serde::Deserialize)]
 struct ShadowSetRequest {
@@ -165,22 +164,11 @@ pub(crate) fn shadow_compact_set(In(params): In<Option<Value>>, world: &mut Worl
 
 #[system]
 pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let mut boxes = Vec::new();
-    {
-        let pool = res::<MeshPool>(world)?;
-        for (_entity, row) in res::<InstanceLedger>(world)?.rows() {
-            let Some(slot) = row.instance_slot else {
-                continue;
-            };
-            let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
-                continue;
-            };
-            boxes.push((
-                slot,
-                conservative_world_aabb(&row.model, mesh_slot.local_aabb.0, mesh_slot.local_aabb.1),
-            ));
-        }
-    }
+    let boxes: Vec<_> =
+        collect_resident_instances(res::<InstanceLedger>(world)?, res::<MeshPool>(world)?)
+            .into_iter()
+            .map(|inst| (inst.slot, inst.world_aabb()))
+            .collect();
     let snapshot = read_shadow_stats(world, &boxes).map_err(port_err)?;
     let slot_reports: Vec<Value> = snapshot
         .slots

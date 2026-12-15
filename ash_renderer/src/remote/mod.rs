@@ -17,7 +17,8 @@
 //! | [`features::lod`] | LOD：lod_census 档位对照、开关与判据参数 |
 //! | [`features::cluster`] | cluster 光照与透明层：灯表增删改读、cluster/透明排序对照 |
 //! | [`features::shadow`] | 阴影：开关 + 逐 cascade 标记对照 |
-//! | [`features::render_settings`] | 画面设置：Bloom/tonemap、SMAA、着色调试模式 |
+//! | [`features::render_settings`] | 画面设置：Bloom/tonemap、SMAA、曝光与着色调试模式 |
+//! | [`features::grading`] | 校色与白平衡：基础调色、TOD 关键帧、AutoWB 与预设清单 |
 //! | [`features::color_scope`] | 颜色校验：三域直方图开关/单帧采样（`color_scope_set`）与 bins 快照读数（`color_scope_get`） |
 //! | [`features::sky`] | 程序化天空：参数读写（`sky_set`/`sky_stats`）与常量天空自检开关（`sky_uniform`） |
 //! | [`features::ibl`] | 环境光照：开关/强度/漫反射编码（`ibl_set`）、SH-L2/自检/GlobalProbe 读数（`ibl_stats`）与 cubemap/DFG/桶全量读回（`ibl_census`） |
@@ -37,10 +38,10 @@
 //! 分组目录：`edit`（场景编辑写通道，操作本体在 scene 机制层）/ `features`
 //! （渲染功能读数与开关）/ `census`（全帧对账与监控）/ `common`（公共标准件）。
 //!
-//! 公共件收在 [`common`]：`params`（参数解析与协议错误）、`readback`（GPU 读回
-//! 与字节解析）、`cpu_reference`（CPU 参照用相机矩阵与投屏钳制）。
+//! 公共件收在 [`common`]：`params`（参数解析、端口错误映射与协议错误）、
+//! `cpu_reference`（CPU 参照用相机矩阵）。GPU 读回与类型化解码全部收归 `render` 各控制面。
 //!
-//! 机制与边界（详见 `.agents/docs/笔记/Bevy/bevy_remote：BRP远程协议与自定义方法.md`）：
+//! 机制与边界（详见 `.agents/docs/笔记/宿主与场景/bevy_remote BRP协议.md`）：
 //! handler 本身是 Bevy system，跑在 `RemoteLast`（Last 之后）按帧节拍执行——写值
 //! 下一帧生效，参数即请求 `params` 的 JSON、返回值即响应。协议层错误一律回
 //! `BrpError`，不 panic。安全边界：只绑 loopback、无鉴权，仅限本机调试。
@@ -109,107 +110,135 @@ use self::{
 /// 惯例只 `add_plugins`，方法注册收在本插件内（协议面注册单点）。
 pub struct AshRemotePlugin;
 
+/// 场景编辑与输入注入方法族（25 个）。
+fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
+    plugin
+        .with_method_main("ash_renderer/scene_tree", scene_tree)
+        .with_method_main("ash_renderer/set_transform", set_transform)
+        .with_method_main("ash_renderer/set_camera", set_camera)
+        .with_method_main("ash_renderer/camera_get", camera_get)
+        .with_method_main("ash_renderer/camera_motion_set", camera_motion_set)
+        .with_method_main("ash_renderer/sun_get", sun_get)
+        .with_method_main("ash_renderer/sun_set", sun_set)
+        .with_method_main("ash_renderer/spawn_primitive", spawn_primitive)
+        .with_method_main("ash_renderer/spawn_shape", spawn_shape)
+        .with_method_main("ash_renderer/spawn_lod", spawn_lod)
+        .with_method_main("ash_renderer/generate_scene", generate_scene)
+        .with_method_main("ash_renderer/generate_chunks", generate_chunks_cmd)
+        .with_method_main("ash_renderer/chunk_census", chunk_census)
+        .with_method_main("ash_renderer/chunk_despawn", chunk_despawn)
+        .with_method_main("ash_renderer/replace_handles", replace_handles)
+        .with_method_main("ash_renderer/mutate_asset", mutate_asset_cmd)
+        .with_method_main("ash_renderer/load_mesh", load_mesh_cmd)
+        .with_method_main("ash_renderer/load_image", load_image_cmd)
+        .with_method_main("ash_renderer/load_world", load_world_cmd)
+        .with_method_main("ash_renderer/reload_asset", reload_asset_cmd)
+        .with_method_main("ash_renderer/increment_stats", increment_stats)
+        .with_method_main("ash_renderer/mouse_move", mouse_move)
+        .with_method_main("ash_renderer/mouse_button", mouse_button)
+        .with_method_main("ash_renderer/mouse_wheel", mouse_wheel)
+        .with_method_main("ash_renderer/mouse_status", mouse_status)
+}
+
+/// 可见性、驻留、灯光与阴影方法族（24 个）。
+fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugin {
+    plugin
+        .with_method_main("ash_renderer/cull_stats", cull_stats)
+        .with_method_main("ash_renderer/hiz_census", hiz_census)
+        .with_method_main("ash_renderer/occlusion_probe", occlusion_probe)
+        .with_method_main("ash_renderer/occlusion_set_enabled", occlusion_set_enabled)
+        .with_method_main("ash_renderer/cull_set_enabled", cull_set_enabled)
+        .with_method_main("ash_renderer/lod_census", lod_census)
+        .with_method_main("ash_renderer/lod_set_enabled", lod_set_enabled)
+        .with_method_main("ash_renderer/lod_set_params", lod_set_params)
+        .with_method_main("ash_renderer/draw_stats", draw_stats)
+        .with_method_main("ash_renderer/drawlist_verify_set", drawlist_verify_set)
+        .with_method_main("ash_renderer/residency_stats", residency_stats)
+        .with_method_main("ash_renderer/residency_set", residency_set)
+        .with_method_main("ash_renderer/gap_stats", gap_stats)
+        .with_method_main("ash_renderer/gap_census", gap_census)
+        .with_method_main("ash_renderer/gap_set", gap_set)
+        .with_method_main("ash_renderer/light_spawn", light_spawn)
+        .with_method_main("ash_renderer/light_update", light_update)
+        .with_method_main("ash_renderer/light_remove", light_remove)
+        .with_method_main("ash_renderer/light_stats", light_stats)
+        .with_method_main("ash_renderer/cluster_census", cluster_census)
+        .with_method_main(
+            "ash_renderer/transparent_sort_check",
+            transparent_sort_check,
+        )
+        .with_method_main("ash_renderer/shadow_set", shadow_set)
+        .with_method_main("ash_renderer/shadow_compact_set", shadow_compact_set)
+        .with_method_main("ash_renderer/shadow_stats", shadow_stats)
+}
+
+/// 天空、IBL、求交器、GI、SSAO 与 SSR 方法族（22 个）。
+fn register_environment_and_gi_methods(plugin: RemotePlugin) -> RemotePlugin {
+    plugin
+        .with_method_main("ash_renderer/sky_set", sky_set)
+        .with_method_main("ash_renderer/sky_stats", sky_stats)
+        .with_method_main("ash_renderer/sky_uniform", sky_uniform)
+        .with_method_main("ash_renderer/ibl_set", ibl_set)
+        .with_method_main("ash_renderer/ibl_stats", ibl_stats)
+        .with_method_main("ash_renderer/ibl_census", ibl_census)
+        .with_method_main("ash_renderer/ray_tracing_set", ray_tracing_set)
+        .with_method_main("ash_renderer/ray_tracing_stats", ray_tracing_stats)
+        .with_method_main("ash_renderer/ray_tracing_dump", ray_tracing_dump)
+        .with_method_main("ash_renderer/ray_tracing_census", ray_tracing_census)
+        .with_method_main("ash_renderer/gi_set", gi_set)
+        .with_method_main("ash_renderer/gi_stats", gi_stats)
+        .with_method_main("ash_renderer/gi_dump", gi_dump)
+        .with_method_main("ash_renderer/gi_census", gi_census)
+        .with_method_main("ash_renderer/scgi_stats", scgi_stats)
+        .with_method_main("ash_renderer/scgi_low_probe", scgi_low_probe)
+        .with_method_main("ash_renderer/gi_estimate_probe", gi_estimate_probe)
+        .with_method_main("ash_renderer/ssao_set", ssao_set)
+        .with_method_main("ash_renderer/ssao_stats", ssao_stats)
+        .with_method_main("ash_renderer/ssao_dump", ssao_dump)
+        .with_method_main("ash_renderer/ssr_set", ssr_set)
+        .with_method_main("ash_renderer/ssr_stats", ssr_stats)
+}
+
+/// 后处理、校色、示波器与全帧盘点监控方法族（22 个）。
+fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
+    plugin
+        .with_method_main("ash_renderer/set_render_mode", set_render_mode)
+        .with_method_main("ash_renderer/bloom_set", bloom_set)
+        .with_method_main("ash_renderer/smaa_set", smaa_set)
+        .with_method_main("ash_renderer/exposure_set", exposure_set)
+        .with_method_main("ash_renderer/exposure_get", exposure_get)
+        .with_method_main("ash_renderer/color_grading_get", color_grading_get)
+        .with_method_main("ash_renderer/color_grading_set", color_grading_set)
+        .with_method_main("ash_renderer/tod_grade_get", tod_grade_get)
+        .with_method_main("ash_renderer/tod_grade_set", tod_grade_set)
+        .with_method_main("ash_renderer/auto_wb_get", auto_wb_get)
+        .with_method_main("ash_renderer/auto_wb_set", auto_wb_set)
+        .with_method_main("ash_renderer/grading_presets_list", grading_presets_list)
+        .with_method_main("ash_renderer/color_scope_set", color_scope_set)
+        .with_method_main("ash_renderer/color_scope_get", color_scope_get)
+        .with_method_main("ash_renderer/perf_stats", perf_stats)
+        .with_method_main("ash_renderer/perf_samples", perf_samples)
+        .with_method_main("ash_renderer/workload", workload)
+        .with_method_main("ash_renderer/monitor_stats", monitor_stats)
+        .with_method_main("ash_renderer/frame_sync", frame_sync_cmd)
+        .with_method_main("ash_renderer/ring_census", ring_census)
+        .with_method_main("ash_renderer/frame_dump", frame_dump)
+        .with_method_main("ash_renderer/layout_contract", layout_contract)
+}
+
+fn build_remote_plugin() -> RemotePlugin {
+    let plugin = RemotePlugin::default();
+    let plugin = register_edit_methods(plugin);
+    let plugin = register_visibility_and_lighting_methods(plugin);
+    let plugin = register_environment_and_gi_methods(plugin);
+    register_post_and_census_methods(plugin)
+}
+
 impl Plugin for AshRemotePlugin {
     fn build(&self, app: &mut App) {
         let port = brp_port();
         app.add_plugins((
-            RemotePlugin::default()
-                .with_method_main("ash_renderer/scene_tree", scene_tree)
-                .with_method_main("ash_renderer/set_transform", set_transform)
-                .with_method_main("ash_renderer/set_camera", set_camera)
-                .with_method_main("ash_renderer/camera_get", camera_get)
-                .with_method_main("ash_renderer/camera_motion_set", camera_motion_set)
-                .with_method_main("ash_renderer/spawn_primitive", spawn_primitive)
-                .with_method_main("ash_renderer/spawn_shape", spawn_shape)
-                .with_method_main("ash_renderer/spawn_lod", spawn_lod)
-                .with_method_main("ash_renderer/generate_scene", generate_scene)
-                .with_method_main("ash_renderer/generate_chunks", generate_chunks_cmd)
-                .with_method_main("ash_renderer/chunk_census", chunk_census)
-                .with_method_main("ash_renderer/chunk_despawn", chunk_despawn)
-                .with_method_main("ash_renderer/replace_handles", replace_handles)
-                .with_method_main("ash_renderer/mutate_asset", mutate_asset_cmd)
-                .with_method_main("ash_renderer/load_mesh", load_mesh_cmd)
-                .with_method_main("ash_renderer/load_image", load_image_cmd)
-                .with_method_main("ash_renderer/load_world", load_world_cmd)
-                .with_method_main("ash_renderer/reload_asset", reload_asset_cmd)
-                .with_method_main("ash_renderer/increment_stats", increment_stats)
-                .with_method_main("ash_renderer/mouse_move", mouse_move)
-                .with_method_main("ash_renderer/mouse_button", mouse_button)
-                .with_method_main("ash_renderer/mouse_wheel", mouse_wheel)
-                .with_method_main("ash_renderer/mouse_status", mouse_status)
-                .with_method_main("ash_renderer/cull_stats", cull_stats)
-                .with_method_main("ash_renderer/light_spawn", light_spawn)
-                .with_method_main("ash_renderer/light_update", light_update)
-                .with_method_main("ash_renderer/light_remove", light_remove)
-                .with_method_main("ash_renderer/light_stats", light_stats)
-                .with_method_main("ash_renderer/sun_get", sun_get)
-                .with_method_main("ash_renderer/sun_set", sun_set)
-                .with_method_main("ash_renderer/cluster_census", cluster_census)
-                .with_method_main(
-                    "ash_renderer/transparent_sort_check",
-                    transparent_sort_check,
-                )
-                .with_method_main("ash_renderer/hiz_census", hiz_census)
-                .with_method_main("ash_renderer/occlusion_probe", occlusion_probe)
-                .with_method_main("ash_renderer/occlusion_set_enabled", occlusion_set_enabled)
-                .with_method_main("ash_renderer/cull_set_enabled", cull_set_enabled)
-                .with_method_main("ash_renderer/lod_census", lod_census)
-                .with_method_main("ash_renderer/lod_set_enabled", lod_set_enabled)
-                .with_method_main("ash_renderer/lod_set_params", lod_set_params)
-                .with_method_main("ash_renderer/draw_stats", draw_stats)
-                .with_method_main("ash_renderer/drawlist_verify_set", drawlist_verify_set)
-                .with_method_main("ash_renderer/residency_stats", residency_stats)
-                .with_method_main("ash_renderer/residency_set", residency_set)
-                .with_method_main("ash_renderer/gap_stats", gap_stats)
-                .with_method_main("ash_renderer/gap_census", gap_census)
-                .with_method_main("ash_renderer/gap_set", gap_set)
-                .with_method_main("ash_renderer/perf_stats", perf_stats)
-                .with_method_main("ash_renderer/perf_samples", perf_samples)
-                .with_method_main("ash_renderer/workload", workload)
-                .with_method_main("ash_renderer/monitor_stats", monitor_stats)
-                .with_method_main("ash_renderer/frame_sync", frame_sync_cmd)
-                .with_method_main("ash_renderer/set_render_mode", set_render_mode)
-                .with_method_main("ash_renderer/ring_census", ring_census)
-                .with_method_main("ash_renderer/shadow_set", shadow_set)
-                .with_method_main("ash_renderer/shadow_compact_set", shadow_compact_set)
-                .with_method_main("ash_renderer/bloom_set", bloom_set)
-                .with_method_main("ash_renderer/smaa_set", smaa_set)
-                .with_method_main("ash_renderer/exposure_set", exposure_set)
-                .with_method_main("ash_renderer/exposure_get", exposure_get)
-                .with_method_main("ash_renderer/color_grading_get", color_grading_get)
-                .with_method_main("ash_renderer/color_grading_set", color_grading_set)
-                .with_method_main("ash_renderer/tod_grade_get", tod_grade_get)
-                .with_method_main("ash_renderer/tod_grade_set", tod_grade_set)
-                .with_method_main("ash_renderer/auto_wb_get", auto_wb_get)
-                .with_method_main("ash_renderer/auto_wb_set", auto_wb_set)
-                .with_method_main("ash_renderer/grading_presets_list", grading_presets_list)
-                .with_method_main("ash_renderer/color_scope_set", color_scope_set)
-                .with_method_main("ash_renderer/color_scope_get", color_scope_get)
-                .with_method_main("ash_renderer/shadow_stats", shadow_stats)
-                .with_method_main("ash_renderer/sky_set", sky_set)
-                .with_method_main("ash_renderer/sky_stats", sky_stats)
-                .with_method_main("ash_renderer/sky_uniform", sky_uniform)
-                .with_method_main("ash_renderer/ibl_set", ibl_set)
-                .with_method_main("ash_renderer/ibl_stats", ibl_stats)
-                .with_method_main("ash_renderer/ibl_census", ibl_census)
-                .with_method_main("ash_renderer/ray_tracing_set", ray_tracing_set)
-                .with_method_main("ash_renderer/ray_tracing_stats", ray_tracing_stats)
-                .with_method_main("ash_renderer/ray_tracing_dump", ray_tracing_dump)
-                .with_method_main("ash_renderer/ray_tracing_census", ray_tracing_census)
-                .with_method_main("ash_renderer/gi_set", gi_set)
-                .with_method_main("ash_renderer/ssao_set", ssao_set)
-                .with_method_main("ash_renderer/ssao_stats", ssao_stats)
-                .with_method_main("ash_renderer/ssao_dump", ssao_dump)
-                .with_method_main("ash_renderer/ssr_set", ssr_set)
-                .with_method_main("ash_renderer/ssr_stats", ssr_stats)
-                .with_method_main("ash_renderer/gi_stats", gi_stats)
-                .with_method_main("ash_renderer/gi_dump", gi_dump)
-                .with_method_main("ash_renderer/gi_census", gi_census)
-                .with_method_main("ash_renderer/scgi_stats", scgi_stats)
-                .with_method_main("ash_renderer/scgi_low_probe", scgi_low_probe)
-                .with_method_main("ash_renderer/gi_estimate_probe", gi_estimate_probe)
-                .with_method_main("ash_renderer/frame_dump", frame_dump)
-                .with_method_main("ash_renderer/layout_contract", layout_contract),
+            build_remote_plugin(),
             RemoteHttpPlugin::default().with_port(port),
         ));
         // render subapp 的 BRP 端口跟随主端口 +1（build 时机早于 RenderStartup，
@@ -268,4 +297,23 @@ fn is_dev_instance() -> bool {
         return false;
     };
     exe.starts_with(profile_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::remote::RemoteMethods;
+
+    #[test]
+    fn registers_all_93_custom_brp_methods() {
+        let mut app = App::new();
+        app.add_plugins(build_remote_plugin());
+        let methods = app.world().resource::<RemoteMethods>();
+        let custom_count = methods
+            .methods()
+            .into_iter()
+            .filter(|name| name.starts_with("ash_renderer/"))
+            .count();
+        assert_eq!(custom_count, 93, "BRP 自定义方法总数必须严格保持 93 项");
+    }
 }

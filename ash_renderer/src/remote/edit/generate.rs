@@ -7,37 +7,18 @@
 //! 只是协议薄壳。写操作是场景编辑意图（与 set_transform/spawn 同类），不涉及读数
 //! 回灌绘制决策。
 
-use bevy::{
-    pbr::StandardMaterial,
-    prelude::*,
-    remote::{BrpError, BrpResult},
-};
+use bevy::{prelude::*, remote::BrpResult};
 use serde_json::{json, Value};
 
 use ash_macros::system;
 
 use crate::scene::{
     chunk_census as chunk_census_rows, despawn_chunk, generate_chunks, generate_instances,
-    ChunkGenParams, SceneGenParams,
+    resolve_primitive_source, ChunkGenParams, SceneGenParams,
 };
 
 use super::objects::object_op_error;
-use crate::remote::common::params::{invalid_params, parse_params};
-
-/// 生成源实体：显式给定直接用，缺省取场景里第一个可渲染 primitive。
-fn source_or_first_primitive(
-    world: &mut World,
-    source: Option<Entity>,
-) -> Result<Entity, BrpError> {
-    if let Some(source) = source {
-        return Ok(source);
-    }
-    world
-        .query_filtered::<Entity, (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>()
-        .iter(world)
-        .next()
-        .ok_or_else(|| invalid_params("场景无可渲染 primitive，source 不能缺省"))
-}
+use crate::remote::common::params::parse_params;
 
 /// `ash_renderer/generate_scene` 的请求参数：源实体缺省 = 场景里第一个
 /// 可渲染 primitive（省去先查再铺的两步）；其余全显式——复现的前提是
@@ -61,7 +42,7 @@ struct GenerateSceneParams {
 pub(crate) fn generate_scene(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: GenerateSceneParams =
         parse_params(params, "params 缺失：需要 count/columns/spacing/seed")?;
-    let source = source_or_first_primitive(world, p.source)?;
+    let source = resolve_primitive_source(world, p.source).map_err(object_op_error)?;
     let readback = generate_instances(
         world,
         SceneGenParams {
@@ -106,7 +87,7 @@ pub(crate) fn generate_chunks_cmd(In(params): In<Option<Value>>, world: &mut Wor
         params,
         "params 缺失：需要 chunk_grid/instances_per_chunk/spacing/seed",
     )?;
-    let source = source_or_first_primitive(world, p.source)?;
+    let source = resolve_primitive_source(world, p.source).map_err(object_op_error)?;
     let readback = generate_chunks(
         world,
         ChunkGenParams {

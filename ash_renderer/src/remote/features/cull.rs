@@ -9,14 +9,13 @@ use ash_macros::system;
 
 use crate::{
     render::{
-        conservative_world_aabb,
         visibility_port::{
             aabb_visible, frustum_planes, probe_occlusion_entries, read_cull_and_occlusion_marks,
             read_hiz_census, OcclusionProbeInput, OcclusionProbeOutput,
         },
         CullSettings, MeshPool, OcclusionSettings,
     },
-    scene::InstanceLedger,
+    scene::{collect_resident_instances, InstanceLedger},
 };
 
 use crate::remote::common::{
@@ -31,20 +30,15 @@ pub(crate) fn cull_stats(In(_params): In<Option<Value>>, world: &mut World) -> B
     let view_proj = brp_view_proj(world, "CPU 参照无法提取视锥")?;
     let planes = frustum_planes(&view_proj);
 
-    let pool = res::<MeshPool>(world)?;
-    let mut reference: Vec<(Entity, u32, bool)> = Vec::new();
-    for (entity, row) in res::<InstanceLedger>(world)?.rows() {
-        let Some(slot) = row.instance_slot else {
-            continue;
-        };
-        let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
-            continue;
-        };
-        let (wmin, wmax) =
-            conservative_world_aabb(&row.model, mesh_slot.local_aabb.0, mesh_slot.local_aabb.1);
-        let visible = aabb_visible(&planes, wmin.into(), wmax.into());
-        reference.push((entity, slot, visible));
-    }
+    let instances = collect_resident_instances(res::<InstanceLedger>(world)?, res::<MeshPool>(world)?);
+    let reference: Vec<(Entity, u32, bool)> = instances
+        .into_iter()
+        .map(|inst| {
+            let (wmin, wmax) = inst.world_aabb();
+            let visible = aabb_visible(&planes, wmin.into(), wmax.into());
+            (inst.entity, inst.slot, visible)
+        })
+        .collect();
     let slots: Vec<u32> = reference.iter().map(|(_, slot, _)| *slot).collect();
     let snap = read_cull_and_occlusion_marks(world, &slots).map_err(port_err)?;
 
@@ -154,23 +148,17 @@ pub(crate) fn occlusion_probe(In(params): In<Option<Value>>, world: &mut World) 
     let view_proj = brp_view_proj(world, "投屏参照无法计算")?;
     let slot = p.slot.unwrap_or(0) as usize;
 
-    let pool = res::<MeshPool>(world)?;
+    let instances = collect_resident_instances(res::<InstanceLedger>(world)?, res::<MeshPool>(world)?);
     let mut meta: Vec<(Entity, u32)> = Vec::new();
     let mut inputs: Vec<OcclusionProbeInput> = Vec::new();
-    for (entity, row) in res::<InstanceLedger>(world)?.rows() {
-        if p.entity.is_some_and(|want| entity != want) {
+    for inst in instances {
+        if p.entity.is_some_and(|want| inst.entity != want) {
             continue;
         }
-        let Some(instance_slot) = row.instance_slot else {
-            continue;
-        };
-        let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
-            continue;
-        };
-        meta.push((entity, instance_slot));
+        meta.push((inst.entity, inst.slot));
         inputs.push(OcclusionProbeInput {
-            model: row.model,
-            local_aabb: mesh_slot.local_aabb,
+            model: inst.model,
+            local_aabb: inst.local_aabb,
         });
     }
 

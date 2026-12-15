@@ -41,7 +41,7 @@ pub(crate) fn dump_ldr_frame(world: &mut World, path: &str, slot: usize) -> BrpR
     let frame = readback_ldr_frame(world, slot).map_err(port_err)?;
     let ppm = encode_rgba8_ppm(frame.width, frame.height, &frame.rgba)
         .map_err(internal_err("编码 PPM 失败"))?;
-    std::fs::write(path, &ppm).map_err(|e| internal_err("写 PPM 失败")(e))?;
+    std::fs::write(path, &ppm).map_err(internal_err("写 PPM 失败"))?;
     Ok(json!({
         "path": path,
         "width": frame.width as usize,
