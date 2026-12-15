@@ -1,7 +1,7 @@
 # 施工计划：可见性链与 GBuffer 几何管线重构
 
 > 所属步骤：[步骤 13：全项目分模块重构](../README.md) ｜ 段入口：[13.3 README](README.md) ｜ 总纲：[施工计划：全项目分模块重构总纲](../施工计划：全项目分模块重构总纲.md)
-> 状态：⬜ 已立案（2026-12-15，纯文档，零代码改动）
+> 状态：✅ 收官（2026-12-15，四组代码提交与双场景验收全部完成，详见 [13.3 README](README.md) 与 `13.3.1`～`13.3.4` 施工记录）
 
 **一句话说明**：本计划规划按四层标杆重构 `passes/visibility/`（9 文件 + 4 `.wgsl`）与轻量主几何 `passes/gbuffer/`（4 文件 + 2 `.wgsl`），并由 `VisibilityGpu::prepare` 收回 `driver/prepare/{culling,lod,indirect}` 约 420 行下沉逻辑：解剖 847 行 `hiz.rs`、依 D3 从半分辨率起建 Hi-Z 金字塔消除 75% 死显存与 `read_hiz_census` 垃圾回读、修复 `OcclusionVerdict` 优先级反转与关闭面板每帧 1.2 MiB 扫描、优化 `probe_occlusion_entries` 为按 mip 缓存回读、收窄 3 处冗余 `VERTEX_SHADER` 屏障，同时令 `gbuffer` 复用 36B 顶点模板、升级静态采样器、提供 `GBufferFrameDraw` 并清除失真 `32B` 注释；本段完整保留全部 GPU-Driven 算法语义与对 `Shadow` 的 `frustum_planes`/`aabb_visible` 契约。
 
