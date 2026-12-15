@@ -127,7 +127,10 @@ pub use passes::transparent::{
 };
 
 // ---- passes::sky / ibl ----
-pub use passes::sky::{apply_sky_settings, apply_sky_uniform, read_sky_stats, SkySettings};
+pub use passes::sky::{
+    apply_sky_settings, apply_sky_uniform, read_sky_stats, SkyParamRanges, SkySetParams,
+    SkySettings, SkySettingsSnapshot, SkyUniformParams, SKY_PARAM_RANGES,
+};
 pub use passes::ibl::{
     apply_ibl_settings, read_ibl_census, read_ibl_stats, IblBakeDraw, IblBakeInput,
     IblCensusParams, IblCensusSnapshot, IblFrameDraw, IblGpu, IblParamRanges, IblSetParams,

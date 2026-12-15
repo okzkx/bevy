@@ -618,7 +618,7 @@ pub(crate) fn draw_frame(
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::Ibl,
-        ibl.settings.trace_outcome(trace_ibl_bake),
+        ibl.settings.trace_outcome(scene.sky.enabled, trace_ibl_bake),
     );
     frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
     frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
@@ -643,7 +643,7 @@ pub(crate) fn draw_frame(
     frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::SubSky,
-        scene.sky.trace_outcome(ibl.settings.enabled),
+        scene.sky.trace_outcome(render_mode == RenderMode::Lambert),
     );
     frame_trace.apply(SegmentId::SubExposure, exposure_outcome);
     frame_trace.apply(SegmentId::SubColorScope, color_scope_outcome);

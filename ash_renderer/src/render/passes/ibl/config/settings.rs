@@ -43,11 +43,16 @@ impl IblSettings {
         }
     }
 
-    /// 自报本帧 IBL 追踪结论（开关关 → Disabled；开且无待烘焙 → RecordedNote）。
+    /// 自报本帧 IBL 追踪结论（开关关 → Disabled；天空关 → AutoSkipped；开且无待烘焙 → RecordedNote）。
+    ///
+    /// 天空是 IBL 的上游：天空关掉时 UBO 侧 `ibl_enabled = 0`（回退常量环境光），即使
+    /// `IblSettings.enabled == true` 也不会捕获或注入 IBL。
     #[must_use]
-    pub fn trace_outcome(&self, has_bake: bool) -> SegmentOutcome {
+    pub fn trace_outcome(&self, sky_enabled: bool, has_bake: bool) -> SegmentOutcome {
         if !self.enabled {
             SegmentOutcome::Disabled("IblSettings.enabled=false")
+        } else if !sky_enabled {
+            SegmentOutcome::AutoSkipped("天空关（回退常量环境光）")
         } else if has_bake {
             SegmentOutcome::Recorded
         } else {
@@ -64,5 +69,39 @@ impl Default for IblSettings {
             intensity: 1.0,
             mode: IBL_MODE_SH_L2,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ibl_trace_outcome_covers_every_upstream_and_bake_branch() {
+        let mut ibl = IblSettings::default();
+        assert_eq!(ibl.trace_outcome(true, true), SegmentOutcome::Recorded);
+        assert_eq!(
+            ibl.trace_outcome(true, false),
+            SegmentOutcome::RecordedNote("本帧仅应用（无待烘焙）")
+        );
+        // 天空关闭时 IBL 被上游自动跳过（优先于 has_bake）
+        assert_eq!(
+            ibl.trace_outcome(false, true),
+            SegmentOutcome::AutoSkipped("天空关（回退常量环境光）")
+        );
+        assert_eq!(
+            ibl.trace_outcome(false, false),
+            SegmentOutcome::AutoSkipped("天空关（回退常量环境光）")
+        );
+
+        ibl.enabled = false;
+        assert_eq!(
+            ibl.trace_outcome(true, true),
+            SegmentOutcome::Disabled("IblSettings.enabled=false")
+        );
+        assert_eq!(
+            ibl.trace_outcome(false, false),
+            SegmentOutcome::Disabled("IblSettings.enabled=false")
+        );
     }
 }
