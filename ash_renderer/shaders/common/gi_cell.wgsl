@@ -2,7 +2,7 @@
 // 只放纯函数与跨端结构定义，不声明任何 @group/@binding；播种（patch_alloc）、
 // 回收三件（scrolling/eviction/defrag）与调试视图（patch_view）共用同一份算术。
 //
-// 口径（见 9.5 施工计划 §0.1、§0.5 与讲解《patch 池与格子系统讲解》）：
+// 表面缓存格子/体素定位口径（纯函数与跨端结构定义）：
 // - 一条 patch 的身份 = (级联, 世界体素, 方向桶)；世界体素 → 存储槽的映射与相机位置无关
 //   （级联偏移在代数上被消掉，见 volume_to_storage 注释）。
 // - 级联归属用球判据（距离 < voxel·(res/2−0.5)），存储是立方体，角落 cell 判出界不分配。
@@ -36,7 +36,7 @@ struct PatchGeometry {
     normal: vec4f,
 }
 
-// patch 辐照度：RGBL1 四系数（l0 / l1x / l1y / l1z，分量序 x/y/z，与 9.3 一致）。
+// patch 辐照度：RGBL1 四系数（l0 / l1x / l1y / l1z，分量序 x/y/z，与 IBL 探针一致）。
 struct PatchIrradiance {
     l0: vec4f,
     l1x: vec4f,
@@ -44,13 +44,13 @@ struct PatchIrradiance {
     l1z: vec4f,
 }
 
-// patch 统计：均值/方差 + 状态/请求/更新计数/心跳（48B，见施工记录的口径说明）。
+// patch 统计：均值/方差 + 状态/请求/更新计数/心跳（48B）。
 struct PatchStatistics {
     mean: vec4f,
     variance: vec4f,
-    // state 低 8 位 = rank（9.5 恒 0；9.6 的 bounce 请求会抬到 1）。
+    // state 低 8 位 = rank（屏幕播种为 0，bounce 分配请求抬至 1）。
     state: u32,
-    // 9.6 的分配请求状态位（9.5 恒 0）。
+    // 分配请求状态位（防并发重复请求）。
     request: u32,
     // 已更新次数（9.5 恒 0，种子未参与时域混合）。
     update_count: u32,
@@ -60,7 +60,7 @@ struct PatchStatistics {
 
 // 每帧 GI 参数（宿主每帧整份写；304B，偏移见 surface_cache.rs 的静态断言表）。
 struct GiUniforms {
-    // 上一帧 view_proj（9.6 的种子重投影用；9.5 只写入不使用）。
+    // 上一帧 view_proj（历史种子重投影用）。
     prev_view_proj: mat4x4f,
     // xyz = Volume 焦点（= 主相机世界位置）。
     target_pos: vec4f,
@@ -69,18 +69,18 @@ struct GiUniforms {
     // 各级整数体素偏移（xyz；w 留用）。
     cascade_offsets: array<vec4i, MAX_CASCADES>,
     // x = 本帧整理的波数；y = 法线来源（0 平面 / 1 着色）；
-    // z = 播种位域（bit0 分配/种子总开关、bit1 历史屏幕辐照度种子 10.8.1）；
-    // w = bounce 申请开关（10.8.3：0 = 只读多跳不申请 bounce patch）。
+    // z = 播种位域（bit0 分配/种子总开关、bit1 历史屏幕辐照度种子）；
+    // w = bounce 申请开关（0 = 只读多跳不申请 bounce patch）。
     ring: vec4u,
-    // x = 帧号；y = 淘汰年龄门限（帧）；z = bounce 开关；w = updateMax（9.6 用）。
+    // x = 帧号；y = 淘汰年龄门限（帧）；z = bounce 开关；w = updateMax。
     frame: vec4u,
-    // 9.6 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w = 光源清单长度。
+    // 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w = 光源清单长度。
     estimation: vec4u,
-    // 9.6 估计参数（f32 组）：x = 短时滞后；y = 自发光强度倍数；zw 保留。
+    // 估计参数（f32 组）：x = 短时滞后；y = 自发光强度倍数；zw 保留。
     estimation_f: vec4f,
-    // 9.6.2 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；zw 保留。
+    // 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；z = 轮转步长；w 保留。
     estimation_l: vec4u,
-    // 11.8.7 场景增量重估：x = 开关（1 = 只重估脏盒邻域）；y = 收敛门限；
+    // 场景增量重估与光照响应门控：x = 开关（1 = 只重估脏盒邻域）；y = 收敛门限；
     // z = 本帧脏盒条数（读 `patch_dirty[0..z]`，最多 12 条）；w 保留。
     scene_gate: vec4u,
 }
@@ -302,7 +302,7 @@ fn deviation_color(deviation: f32) -> vec3f {
     return vec3f(0.90, 0.12, 0.10);
 }
 
-// —— 9.6 估计子视图的输入（覆盖图与方片共用）——
+// —— 估计子视图的输入（覆盖图与方片共用）——
 // 这些量按 patch 取，覆盖图在解析出 patch 之后填，方片直接按实例号填。
 struct EstimateViewInput {
     // 本格是否有 patch（名字不用 active：WGSL 保留字）。
@@ -342,7 +342,7 @@ fn estimate_sample_color(samples: u32, stride: u32, skipped: bool) -> vec3f {
 // 4（拱廊深处）～100（正对天光的墙）之间，所以让 E ≈ 1.4 落到 0、E ≈ 128 落到 1——
 // 一开始用 `log2(E*4)/4`（E≈4 就饱和），整屏发白，什么层次都没有。
 fn irradiance_color(e: f32) -> vec3f {
-    // 10.7 R4：太阳 20000 lx 量纲下 E 落在 16～8192，按此区间映射，不再整屏饱和。
+    // 太阳 20000 lx 量纲下 E 落在 16～8192，按此区间映射，避免整屏饱和。
     let t = clamp((log2(max(e, 1e-3)) - 4.0) / 9.0, 0.0, 1.0);
     return mix(vec3f(0.05, 0.05, 0.12), vec3f(0.95, 0.95, 0.85), t)
         + vec3f(0.15, 0.05, 0.0) * smoothstep(0.6, 1.0, t);

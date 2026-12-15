@@ -1,4 +1,4 @@
-// 9.7.3 patch 级时域后滤波（compute）：把 9.7.2 的空间滤波输出（b14）与**上一帧**的时域
+// patch 级时域后滤波（compute）：把空间滤波输出（b14）与**上一帧**的时域
 // 输出（b15）做指数混合，结果仍写 b15。公式与 Unity 的 `TemporalFiltering` 同形：
 //   w = lerp(0.9, 0.95, temporal_smoothing)，B = lerp(A, B_prev, w)
 // 即 B 主要保留上一帧（权重 0.9～0.95），只吸收 5%～10% 的本帧新值。

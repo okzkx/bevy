@@ -1,4 +1,4 @@
-// 9.6.2 光源侧采样清单的记录定义（跨端契约）：生产者在
+// 光源侧采样清单的记录定义（跨端契约）：生产者在
 // `scene/gi/light_sampling.wgsl`，消费者是 `scene/gi/estimation.wgsl` 的重连接取样。
 // Rust 镜像见 `resident/tables/surface_cache.rs` 的 `GI_LIGHT_SAMPLE_SIZE`（64B）。
 // 只放结构定义与常量，不声明任何 @group/@binding。

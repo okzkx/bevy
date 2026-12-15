@@ -274,20 +274,22 @@ impl FramePool {
                 t.record_forward(
                     device,
                     cb,
-                    extent,
-                    res.gbuffer.hdr_view(slot),
-                    frame.depth.image,
-                    frame.depth.view,
-                    vertex_buffer,
-                    index_buffer,
-                    [
-                        res.bindless_set,
-                        res.frame_set,
-                        res.instance_set,
-                        feature.cluster.set,
-                        feature.ibl.set,
-                        feature.shadow.set,
-                    ],
+                    crate::render::passes::transparent::TransparentForwardTargets {
+                        extent,
+                        hdr_view: res.gbuffer.hdr_view(slot),
+                        depth_image: frame.depth.image,
+                        depth_view: frame.depth.view,
+                        vertex_buffer,
+                        index_buffer,
+                        sets: [
+                            res.bindless_set,
+                            res.frame_set,
+                            res.instance_set,
+                            feature.cluster.set,
+                            feature.ibl.set,
+                            feature.shadow.set,
+                        ],
+                    },
                 );
             }
         }

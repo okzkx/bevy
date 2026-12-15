@@ -1,4 +1,4 @@
-//! GI 着色器与调度器的不变量契约单测（原错放在 `render/ray_tracing/mod.rs`，13.2 迁回本模块）。
+//! GI 着色器与调度器的不变量契约单测。
 
 use bevy::math::Vec3;
 

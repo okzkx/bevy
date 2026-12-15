@@ -1,7 +1,7 @@
-// 9.5 patch 调试视图（两种形态，只读缓存表与 G-buffer，不改缓存）：
+// patch 调试视图（两种形态，只读缓存表与 G-buffer，不改缓存）：
 // - 形态 A `fs_cover`（主）：全屏 pass，每个像素按自己的深度与平面法线算
 //   `级联 → 体素 → 桶 → cell → patch`，把缓存数据直接铺在可见网格表面上——覆盖空洞、
-//   位置偏离、桶条纹、池水位都以颜色直出。与 9.7 的查表端是同一组 gi_cell 函数。
+//   位置偏离、桶条纹、池水位都以颜色直出。与屏幕查表端共用同一组 gi_cell 函数。
 // - 形态 B `vs_marker`/`fs_marker`：一次实例化 draw，每个池槽一个小方片（位置取 patch、
 //   朝向取法线、边长 = 该级体素 1/4），未用/陈旧槽输出退化三角形。深度用人工测试：
 //   片段窗口深度 vs 场景深度（reverse-Z 下更大 = 更近），方片沿法线朝相机一侧偏移
@@ -9,11 +9,9 @@
 //
 // 视图号（push.view）：0 关 / 1 覆盖 / 2 级联 / 3 桶 / 4 rank / 5 心跳 /
 // 6 池水位与失败计数（屏幕顶部 5% 条）/ 7 位置偏离（判定线 ① 的阈值视图）/ 8 cell 归属 /
-// 9 样本档与稀释 / 10 辐照度 E(n) / 11 方差 / 12 更新次数 / 13 rank 分布（9.6 的估计视图）/
+// 9 样本档与稀释 / 10 辐照度 E(n) / 11 方差 / 12 更新次数 / 13 rank 分布（估计视图）/
 // 14 屏幕辐照度 / 15 覆盖率 / 16 cell 分类（命中 rank0 / 命中 rank1 / Volume 内无 patch / 背景）。
-// 视图 16 是 9.7 顺延项的核销：9.7 当初记"拒绝率聚合需要新计数槽，16 字已满"，
-// 但按语义拆开不需要聚合——逐像素看"这一格到底有没有 patch、是哪一级"，正是定位
-// "Volume 内某块没有 diffuse 注入"的判据（见 9.10 审计报告 §9.7）。
+// 视图 16 逐像素四色直读（rank0 / rank1 / Volume 内空洞 / Volume 外），不占计数器，直接定位未注入区。
 // 只读不写：调试件不得改变被测状态（不刷心跳、不分配）。
 //
 // 接口：set0 帧 UBO / set1 G-buffer（b1 normal、b3 depth）/ set2 GI 表 + UBO；
@@ -32,7 +30,7 @@
 @group(2) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(2) @binding(2) var<storage, read> patch_geometry: array<PatchGeometry>;
 @group(2) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
-// 9.7.7 视图 14/15：SCGI 全分辨率辐照度（rgb = E(n)，a = 覆盖率）。与合成 pass 同一个集。
+// 视图 14/15：SCGI 全分辨率辐照度（rgb = E(n)，a = 覆盖率）。与合成 pass 同一个集。
 @group(3) @binding(0) var scgi_irradiance: texture_2d<f32>;
 @group(2) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(2) @binding(7) var<storage, read> ring: array<u32, 12>;

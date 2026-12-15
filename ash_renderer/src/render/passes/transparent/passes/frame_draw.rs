@@ -37,6 +37,17 @@ pub struct TransparentFrame<'a> {
     pub command_count: u32,
 }
 
+/// ⑤.5 透明前向绘制所需的目标附件、几何缓冲与 6 套描述符集。
+pub(crate) struct TransparentForwardTargets {
+    pub(crate) extent: vk::Extent2D,
+    pub(crate) hdr_view: vk::ImageView,
+    pub(crate) depth_image: vk::Image,
+    pub(crate) depth_view: vk::ImageView,
+    pub(crate) vertex_buffer: BufferHandle,
+    pub(crate) index_buffer: BufferHandle,
+    pub(crate) sets: [DescSet; 6],
+}
+
 impl TransparentFrame<'_> {
     /// ① 帧首预填：在 GPU 侧把 `t_keys` 填 `-inf` 且把 `t_count` 清 `0`，一次屏障交接给 ② compute。
     ///
@@ -82,19 +93,21 @@ impl TransparentFrame<'_> {
     ///
     /// # Safety
     /// `cb` 须处于录制态，且深度当前处于 `DEPTH_STENCIL_READ_ONLY_OPTIMAL`、HDR 处于 `COLOR_ATTACHMENT_OPTIMAL`。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn record_forward(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
-        extent: vk::Extent2D,
-        hdr_view: vk::ImageView,
-        depth_image: vk::Image,
-        depth_view: vk::ImageView,
-        vertex_buffer: BufferHandle,
-        index_buffer: BufferHandle,
-        sets: [DescSet; 6],
+        targets: TransparentForwardTargets,
     ) {
+        let TransparentForwardTargets {
+            extent,
+            hdr_view,
+            depth_image,
+            depth_view,
+            vertex_buffer,
+            index_buffer,
+            sets,
+        } = targets;
         unsafe {
             ImageBarrier::depth_read_only_to_attachment(depth_image).record_with_memory(
                 device,

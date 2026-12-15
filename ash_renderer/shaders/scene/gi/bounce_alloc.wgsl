@@ -1,4 +1,4 @@
-// 9.6.3 bounce 分配（compute）：消费同帧 estimation 写下的分配请求，为"命中点所在
+// bounce 分配（compute）：消费同帧 estimation 写下的分配请求，为"命中点所在
 // cell 还没有 patch"的地方补一条 patch（rank = 1）。
 //
 // 与屏幕播种的关系（照 Unity `PatchAllocationRequest` 的形状）：

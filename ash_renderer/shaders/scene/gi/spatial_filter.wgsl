@@ -1,5 +1,5 @@
-// 9.7.2 patch 级空间滤波（compute）：每活跃 patch 在本帧估计出的辐照度上，沿切平面按
-// `radius_cells × 体素边长` 投若干抖动样本，用 9.7.1 的只读查表取邻居 patch 的辐照度，
+// patch 级空间滤波（compute）：每活跃 patch 在本帧估计出的辐照度上，沿切平面按
+// `radius_cells × 体素边长` 投若干抖动样本，用只读查表取邻居 patch 的辐照度，
 // 按 `1 − |jitter|/√2` 归一化混合后写 `filtered_irradiance0`（b14）。
 //
 // 三条硬口径：
@@ -54,8 +54,7 @@ var<immediate> push: PushSpatialFilter;
 // 抖动幅度上限：jitter 在 [-1,1]² 内，|jitter| ∈ [0, √2]。
 const SPATIAL_JITTER_MAX: f32 = 1.41421356;
 
-// 邻居样本被接受的门槛：已估计过即可。10.7 R1 放行 rank 1（bounce patch）——它们只靠
-// 逐帧 2 条射线，不参与空间滤波时方差极高，多跳查到的能量会剧烈抖动。
+// 邻居样本被接受的门槛：已估计过即可（放行 rank 1 bounce patch 参与空间滤波，避免多跳抖动）。
 fn neighbor_usable(statistics: PatchStatistics) -> bool {
     return statistics.update_count >= 1u;
 }

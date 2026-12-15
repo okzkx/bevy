@@ -36,20 +36,34 @@ pub(in crate::driver) struct ShadowPlan {
     pub(in crate::driver) c0_layer: u32,
 }
 
+/// `ShadowInput::prepare_ubo` 输入束。
+pub(in crate::driver) struct ShadowUboArgs<'a> {
+    pub(in crate::driver) ctx: &'a Context,
+    pub(in crate::driver) extent: vk::Extent2D,
+    pub(in crate::driver) slot: usize,
+    pub(in crate::driver) view: &'a FrameView,
+    pub(in crate::driver) light: &'a FrameLight,
+    pub(in crate::driver) scene_aabb: Option<(Vec3, Vec3)>,
+    pub(in crate::driver) scene_clean: bool,
+    pub(in crate::driver) count: u32,
+}
+
 impl ShadowInput<'_> {
     /// 对齐深度数组/遮罩尺寸、计算稳定级联拟合、推进缓存/错帧调度并写入本帧槽 800B shadow UBO。
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::driver) fn prepare_ubo(
         &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        slot: usize,
-        view: &FrameView,
-        light: &FrameLight,
-        scene_aabb: Option<(Vec3, Vec3)>,
-        scene_clean: bool,
-        count: u32,
+        args: ShadowUboArgs<'_>,
     ) -> Result<ShadowPlan, BevyError> {
+        let ShadowUboArgs {
+            ctx,
+            extent,
+            slot,
+            view,
+            light,
+            scene_aabb,
+            scene_clean,
+            count,
+        } = args;
         let preset = self.settings.preset();
         self.gpu
             .ensure_targets(ctx, extent, preset.map_size)
@@ -168,21 +182,37 @@ impl ShadowInput<'_> {
     }
 }
 
+/// `shadow_frame_draw` 输入束。
+pub(in crate::driver) struct ShadowDrawArgs<'a> {
+    pub(in crate::driver) plan: ShadowPlan,
+    pub(in crate::driver) instances: &'a InstanceTable,
+    pub(in crate::driver) pool: &'a MeshPool,
+    pub(in crate::driver) frame_set: DescSet,
+    pub(in crate::driver) gbuffer_set: DescSet,
+    pub(in crate::driver) bindless_set: DescSet,
+    pub(in crate::driver) ray_set: Option<DescSet>,
+    pub(in crate::driver) extent: vk::Extent2D,
+    pub(in crate::driver) slot: usize,
+    pub(in crate::driver) count: u32,
+}
+
 /// 一帧 shadow 录制束 + 自报追踪（命令组装 + 深度光栅化 + 独立 ScreenShadow 遮罩或可选 RT 后端）。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::driver) fn shadow_frame_draw(
     shadow: &mut ShadowInput,
-    plan: ShadowPlan,
-    instances: &InstanceTable,
-    pool: &MeshPool,
-    frame_set: DescSet,
-    gbuffer_set: DescSet,
-    bindless_set: DescSet,
-    ray_set: Option<DescSet>,
-    extent: vk::Extent2D,
-    slot: usize,
-    count: u32,
+    args: ShadowDrawArgs<'_>,
 ) -> Result<(ShadowFrameDraw, SegmentOutcome), BevyError> {
+    let ShadowDrawArgs {
+        plan,
+        instances,
+        pool,
+        frame_set,
+        gbuffer_set,
+        bindless_set,
+        ray_set,
+        extent,
+        slot,
+        count,
+    } = args;
     let want_rt = shadow.settings.enabled
         && count > 0
         && shadow.settings.backend == ShadowBackend::RayTraced;
