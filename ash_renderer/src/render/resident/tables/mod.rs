@@ -19,3 +19,4 @@ pub(crate) mod frame_uniforms;
 pub(crate) mod instance_records;
 pub(crate) mod instance_table;
 pub(crate) mod light_record;
+pub mod ring_census_port;

@@ -26,11 +26,8 @@ pub use self::core::asset::image_spec::{image_spec, ImageSpec};
 pub(crate) use self::core::asset::image_spec::full_mip_chain;
 pub use self::core::asset::mesh_convert::{convert_mesh, ConvertedMesh};
 pub use self::core::binding::set_layout::{DescSet, SetLayouts};
-pub use self::core::device::buffer::{
-    take_buffer_alloc_summary, BufferHandle, GpuBuffer, HostRead,
-};
+pub use self::core::device::buffer::{take_buffer_alloc_summary, BufferHandle, GpuBuffer};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
-pub(crate) use self::core::device::one_shot_readback::readback_buffer;
 pub use self::core::device::sampler::sampler_key;
 pub use self::core::device::swapchain::Swapchain;
 pub use self::core::device::transfer::Uploader;
@@ -51,6 +48,7 @@ pub use resident::tables::instance_table::{
     conservative_world_aabb, InstanceTable, VisibilityRingOps, MAX_LOD_LEVELS,
 };
 pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
+pub use resident::tables::ring_census_port;
 
 // ---- frame / stats / registry：帧编排与只读追踪 ----
 pub use frame::feature_settings::register_feature_settings;
