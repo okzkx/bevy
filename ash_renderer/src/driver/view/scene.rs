@@ -14,7 +14,7 @@ use crate::{
     common::error_syntax::ResultTierExt,
     render::{
         conservative_world_aabb, pack_frame_uniforms, FrameUniformTable, FrameUniformsData,
-        IblEnvironment, IblSettings, ImageCache, InstanceTable, MeshPool, RenderMode, SkySettings,
+        IblSettings, ImageCache, InstanceTable, MeshPool, RenderMode, SkySettings,
     },
     scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings},
 };
@@ -57,10 +57,6 @@ pub(in crate::driver) struct SceneInput<'w, 's> {
     pub(in crate::driver) render_mode: Res<'w, RenderMode>,
     /// 程序化天空参数（AshDriverPlugin 恒插入；天空面板与 BRP sky_set 写）。
     pub(in crate::driver) sky: Res<'w, SkySettings>,
-    /// 环境光照设置（AshDriverPlugin 恒插入；BRP ibl_set 写）。
-    pub(in crate::driver) ibl_settings: Res<'w, IblSettings>,
-    /// 环境光照 GPU 资源族（init_vulkan 插入；`prepare` 在这里更新捕获账本）。
-    pub(in crate::driver) ibl_env: ResMut<'w, IblEnvironment>,
 }
 
 /// 非透视投影的 near 兜底：级联的 near/d 视深换算只对透视投影成立，正交下

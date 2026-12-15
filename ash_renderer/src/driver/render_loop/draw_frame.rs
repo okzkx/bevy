@@ -29,9 +29,9 @@ use ash_macros::system;
 use crate::{
     common::error_syntax::{fatal, ResultTierExt},
     render::{
-        ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeDraw,
-        IblBakeInput, IblFrameDraw, PostChainDraw, RenderFeatures, RenderMode, SceneResources,
-        SegmentId, TraceState, UiDraw, UploadWait, VisibilityRingOps,
+        ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeInput,
+        PostChainDraw, RenderFeatures, RenderMode, SceneResources, SegmentId, TraceState, UiDraw,
+        UploadWait, VisibilityRingOps,
     },
     scene::InstanceLedger,
 };
@@ -68,6 +68,7 @@ pub(crate) fn draw_frame(
         timing,
         frame_trace,
         scene,
+        ibl,
         visibility,
         shadow,
         post,
@@ -168,12 +169,12 @@ pub(crate) fn draw_frame(
     // ibl_enabled=false 时只可能带"布局初始化"一次。判定只在这里做，录制层照单执行。
     // 天空是环境光的上游：天空关掉时不捕获、环境项回退常量 ambient
     //（与 UBO 里 ibl_enabled 的合成口径一致）。
-    let ibl_plan = scene.ibl_env.prepare(&IblBakeInput {
+    let ibl_plan = ibl.gpu.prepare(&IblBakeInput {
         sky: &scene.sky,
         dir_to_light: light.dir_to_light,
         light_color: light.light_color,
         altitude: view.camera.map_or(0.0, |c| c.pos.y),
-        enabled: scene.ibl_settings.enabled && scene.sky.enabled,
+        enabled: ibl.settings.enabled && scene.sky.enabled,
     });
     let scene_clean = ledger_quiescent && !parity_pending;
     let scene_aabb = scene_aabb_cache.get_or_update(
@@ -249,7 +250,7 @@ pub(crate) fn draw_frame(
         post.gbuffer.hdr_view(slot),
         gpu.frame_uniform_table.frame_set(slot),
         gbuffer_sampled_set,
-        scene.ibl_env.frame_set(),
+        ibl.gpu.frame_set(),
     );
     let reflection_outcome = reflection_prepared.outcome;
     let reflection_draw = reflection_prepared.draw;
@@ -286,7 +287,7 @@ pub(crate) fn draw_frame(
             ambient_color: light.ambient_color,
             frame_set: gpu.frame_uniform_table.frame_set(slot),
             gbuffer_set: gbuffer_sampled_set,
-            ibl_set: scene.ibl_env.frame_set(),
+            ibl_set: ibl.gpu.frame_set(),
             ldr: ldr_target,
             instance_set: scene.instance_table.frame_set(slot),
             texture_set: gpu.tables.descriptor_set(),
@@ -321,7 +322,7 @@ pub(crate) fn draw_frame(
         &light,
         render_mode,
         &scene.sky,
-        &scene.ibl_settings,
+        &ibl.settings,
         scgi_pack,
     )?;
     watch.rings_prepare_gi_done();
@@ -542,15 +543,7 @@ pub(crate) fn draw_frame(
         },
         transparent: transparent_frame,
         scgi_set,
-        ibl: IblFrameDraw {
-            bake: Some(ibl_plan)
-                .filter(|plan| !plan.is_empty())
-                .map(|plan| IblBakeDraw {
-                    env: &scene.ibl_env,
-                    plan,
-                }),
-            set: scene.ibl_env.frame_set(),
-        },
+        ibl: ibl.gpu.frame_draw(ibl_plan),
         // —— ② compute 前置：求交器（BLAS 待建 / TLAS / 调试图）
         ray_tracing: ray_tracing_draw,
         // —— ④.5 表面缓存：回收三件 + 播种 + ⑧ 段视图（GI 关 = None）
@@ -587,6 +580,7 @@ pub(crate) fn draw_frame(
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();
     drop(feature);
+    ibl.gpu.on_submitted(ibl_plan);
     cluster.gpu.on_submitted(slot, has_cluster_build);
     transparent.gpu.on_submitted(slot, has_transparent);
     if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
@@ -624,7 +618,7 @@ pub(crate) fn draw_frame(
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::Ibl,
-        scene.ibl_settings.trace_outcome(trace_ibl_bake),
+        ibl.settings.trace_outcome(trace_ibl_bake),
     );
     frame_trace.apply(SegmentId::RayTracingTlas, rt_tlas_outcome);
     frame_trace.apply(SegmentId::RayTracingDebug, rt_debug_outcome);
@@ -649,7 +643,7 @@ pub(crate) fn draw_frame(
     frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::SubSky,
-        scene.sky.trace_outcome(scene.ibl_settings.enabled),
+        scene.sky.trace_outcome(ibl.settings.enabled),
     );
     frame_trace.apply(SegmentId::SubExposure, exposure_outcome);
     frame_trace.apply(SegmentId::SubColorScope, color_scope_outcome);

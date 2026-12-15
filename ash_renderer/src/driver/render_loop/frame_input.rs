@@ -5,8 +5,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, GiInput, OverlayInput, PostInput, ReflectionInput, ShadowInput, SsaoInput,
-    TransparentInput, VisibilityInput,
+    ClusterInput, GiInput, IblInput, OverlayInput, PostInput, ReflectionInput, ShadowInput,
+    SsaoInput, TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -58,6 +58,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
     pub(in crate::driver::render_loop) frame_trace: ResMut<'w, FrameTrace>,
     pub(in crate::driver::render_loop) scene: SceneInput<'w, 's>,
+    /// 环境光照取用束（设置 + 自治 GPU 运行时包）。
+    pub(in crate::driver::render_loop) ibl: IblInput<'w>,
     /// 可见性链取用束（自治 GPU 包 + 视锥/遮挡/LOD/indirect 设置与诊断账面）。
     pub(in crate::driver::render_loop) visibility: VisibilityInput<'w>,
     pub(in crate::driver::render_loop) shadow: ShadowInput<'w>,

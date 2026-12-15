@@ -130,7 +130,8 @@ pub use passes::transparent::{
 pub use passes::sky::{apply_sky_settings, apply_sky_uniform, read_sky_stats, SkySettings};
 pub use passes::ibl::{
     apply_ibl_settings, read_ibl_census, read_ibl_stats, IblBakeDraw, IblBakeInput,
-    IblCensusParams, IblEnvironment, IblFrameDraw, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    IblCensusParams, IblFrameDraw, IblGpu, IblParamRanges, IblSettings, IblStage,
+    IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
 };
 
 // ---- passes::ssao / reflection / ray_tracing / gi ----

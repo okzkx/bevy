@@ -13,7 +13,7 @@ use crate::render::passes::ibl::octahedral::{
     bucket_to_direction, direction_to_bucket, eval_probe_bucket,
 };
 use crate::render::passes::ibl::{
-    IblEnvironment, IblSettings, IBL_CUBE_MIPS, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    IblGpu, IblSettings, IBL_CUBE_MIPS, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
     IBL_PROBE_BUCKETS, IBL_PROBE_BUFFER_SIZE, IBL_PROBE_RESOLUTION, IBL_SH_BUFFER_SIZE,
     IBL_STATS_BUFFER_SIZE, IBL_STATS_FLOATS,
 };
@@ -76,7 +76,7 @@ pub fn read_ibl_stats(world: &mut World) -> Result<Value, PortError> {
     let settings = current(res::<IblSettings>(world)?);
     let (Some(ctx), Some(env)) = (
         world.get_resource::<Context>(),
-        world.get_resource::<IblEnvironment>(),
+        world.get_resource::<IblGpu>(),
     ) else {
         return Ok(json!({ "settings": settings, "gpu": "Vulkan 资源缺席" }));
     };
@@ -234,7 +234,7 @@ pub fn read_ibl_census(p: IblCensusParams, world: &mut World) -> Result<Value, P
     }
     let (Some(ctx), Some(env)) = (
         world.get_resource::<Context>(),
-        world.get_resource::<IblEnvironment>(),
+        world.get_resource::<IblGpu>(),
     ) else {
         return Err(invalid_params("Vulkan 资源缺席——IBL 未初始化"));
     };
