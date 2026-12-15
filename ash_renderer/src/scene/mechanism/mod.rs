@@ -18,10 +18,10 @@ mod host;
 mod interaction;
 
 pub use assets::{
-    anchor_level, spawn_lod_ladder, AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin,
-    AshResidencyPlugin, AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify,
-    GapMode, GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet,
-    ResidencySettings, ResidencyStats,
+    anchor_level, AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin, AshResidencyPlugin,
+    AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify, GapMode, GapSnapshot,
+    InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet, ResidencySettings,
+    ResidencyStats,
 };
 pub(crate) use assets::{material_texture_slots, update_ledger};
 pub use editing::{
@@ -34,9 +34,9 @@ pub(crate) use editing::{
     ObjectOpError, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH,
 };
 pub use generation::{
-    chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_test_shape,
-    AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape, TestShapeParams,
-    WorkloadSettings,
+    chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_lod_ladder,
+    spawn_test_shape, AshWorkloadPlugin, ChunkGenParams, SceneChunk, SceneGenParams, TestShape,
+    TestShapeParams, WorkloadSettings,
 };
 pub use host::{
     AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin, AshVisibilityExemptPlugin,

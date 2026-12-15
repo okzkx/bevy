@@ -13,12 +13,7 @@ pub struct TransformEdit {
     pub scale: Option<Vec3>,
 }
 
-/// 编辑被拒的原因：目标实体不在 World，或实体上没有 Transform。
-#[derive(Debug)]
-pub enum TransformEditError {
-    EntityMissing,
-    TransformMissing,
-}
+use super::scene_op_error::TransformEditError;
 
 /// egui pass 生成、[`apply_transform_edits`] 消费的编辑队列。
 #[derive(Resource, Default)]

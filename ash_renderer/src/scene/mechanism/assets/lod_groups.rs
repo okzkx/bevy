@@ -3,34 +3,25 @@
 //! 资产，BRP `lod_census` 按它报组信息。纯 CPU 侧账本，零 Vulkan 代码
 //!（池槽位现查 [`MeshPool`](crate::render::MeshPool)，与"GPU 足迹不进账本"同纪律）。
 //!
-//! 形状口径：LOD 阶梯仅支持 sphere（ico 细分参数面
-//! 4/3/2/1 四档）——其余四形状无细分参数，扩形状 = 加 builder 参数映射，
-//! 无结构代价。基准档（level 0）复用测试体的形状缓存柄（同参零新资产），
-//! level 1.. 按形状缓存进本资源——重复 spawn 阶梯共享柄零重传。
-//!
-//! 异步边界：阶梯档位是程序化网格、随实体首次盘点同步进容器即时上传；
-//! "请求 → 上传"由驻留管理器（[`super::residency`]）账面驱动，本登记处只
-//! 供查表。
+//! 测试阶梯实体生成在 `scene::mechanism::generation::lod_ladder`，本登记处只负责
+//! 纯查表映射，不反向依赖 `generation/` 或 `editing/`。
 
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 
 use crate::render::MAX_LOD_LEVELS;
-use crate::scene::mechanism::{spawn_test_shape, ObjectOpError, TestShape, TestShapeParams};
 
 /// LOD 组登记处：基准 mesh 身份 → 各档变体柄（level 0 = 基准自身），加
-/// level → base 反查（档位资产到货时重挂引用行 LOD 脏标用）与变体网格
-/// 缓存（形状 × 档位 → 柄，同参共享零新资产）。
+/// level → base 反查（档位资产到货时重挂引用行 LOD 脏标用）。
 ///
-/// 换代号：每次 `register` 递增——DrawList 组装的锚解析以
+/// 换代号：每次 `register` 发生实质变化时递增——DrawList 组装的锚解析以
 /// `levels_of` 为输入，换组 = 锚解析变，组装缓存凭换代号触发全量重建
 ///（消费端 [`crate::scene::InstanceLedger`] 比对上次组装的换代号）。
 #[derive(Resource, Default)]
 pub struct LodGroups {
     by_base: HashMap<AssetId<Mesh>, [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize]>,
     level_to_base: HashMap<AssetId<Mesh>, AssetId<Mesh>>,
-    variants: HashMap<(TestShape, u32), Handle<Mesh>>,
     generation: u64,
 }
 
@@ -89,133 +80,8 @@ impl LodGroups {
     pub fn base_of(&self, id: AssetId<Mesh>) -> Option<AssetId<Mesh>> {
         self.level_to_base.get(&id).copied()
     }
-
-    /// 变体缓存命中（查缓存只读借用，构 mesh 与登记各自独占借用——World
-    /// 借用不并存）。
-    #[must_use]
-    pub fn cached_variant(&self, shape: TestShape, level: u32) -> Option<Handle<Mesh>> {
-        self.variants.get(&(shape, level)).cloned()
-    }
-
-    /// 登记档位变体缓存（构造后调用；同键覆盖以新柄为准）。
-    pub fn insert_variant(&mut self, shape: TestShape, level: u32, handle: Handle<Mesh>) {
-        self.variants.insert((shape, level), handle);
-    }
 }
 
-/// LOD 阶梯读回：实体号与各档资产身份（对账锚点，BRP `spawn_lod` 返回值）。
-#[derive(Debug)]
-pub struct LodLadderReadback {
-    pub entity: Entity,
-    /// 各档 mesh 资产身份（level 0 = 基准，与实体 Mesh3d 同身份）。
-    pub levels: Vec<AssetId<Mesh>>,
-}
-
-/// 档位细分阶梯：sphere = ico 细分 4/3/2/1（三角形数约
-/// 1280/320/80/20，四档覆盖"近清远粗"的可观测跨度）。level 0 与测试体
-/// 形状缓存同参数（ico 4）——基准柄复用零重复资产。
-fn build_lod_mesh(shape: TestShape, level: u32) -> Result<Mesh, ObjectOpError> {
-    match shape {
-        TestShape::Sphere => {
-            let subdivisions = match level {
-                0 => 4,
-                1 => 3,
-                2 => 2,
-                3 => 1,
-                _ => {
-                    return Err(ObjectOpError::InvalidParams(format!(
-                        "LOD 档位 {level} 越界（0..{MAX_LOD_LEVELS}）"
-                    )))
-                }
-            };
-            Sphere::new(0.5).mesh().ico(subdivisions).map_err(|e| {
-                ObjectOpError::InvalidParams(format!("球体细分 {subdivisions} 失败：{e}"))
-            })
-        }
-        _ => Err(ObjectOpError::InvalidParams(
-            "LOD 阶梯仅支持 sphere（ico 细分参数面）；其余形状无细分参数，扩形状 = 加 builder 映射"
-                .into(),
-        )),
-    }
-}
-
-/// spawn 一个 LOD 阶梯测试体：基准档走 [`spawn_test_shape`]（复用形状/
-/// 材质缓存），level 1.. 档位网格按形状缓存构造并登记进 [`LodGroups`]。
-/// 账本经 Added 通道自动入行；档位资产随该行首次盘点一并上传（upload
-/// 链的 LOD 组盘点段）。
-///
-/// # Errors
-/// 形状不支持阶梯 / mesh 构造失败（细分越限——单位口径下实际不可达）。
-pub fn spawn_lod_ladder(
-    world: &mut World,
-    shape: TestShape,
-    color: [f32; 3],
-    translation: Option<Vec3>,
-    scale: Option<Vec3>,
-    name: Option<&str>,
-    unique: bool,
-) -> Result<LodLadderReadback, ObjectOpError> {
-    if shape != TestShape::Sphere {
-        return Err(ObjectOpError::InvalidParams(
-            "LOD 阶梯仅支持 sphere（ico 细分参数面 4/3/2/1）".into(),
-        ));
-    }
-    if !world.contains_resource::<LodGroups>() {
-        return Err(ObjectOpError::ResourceMissing("LodGroups"));
-    }
-    let readback = spawn_test_shape(
-        world,
-        TestShapeParams {
-            translation,
-            scale,
-            name,
-            unique,
-            ..TestShapeParams::new(shape, color)
-        },
-    )?;
-    let base_handle = world
-        .get::<Mesh3d>(readback.entity)
-        .map(|m| m.0.clone())
-        .ok_or_else(|| ObjectOpError::InvalidParams("spawn 返回实体缺 Mesh3d——状态矛盾".into()))?;
-    let mut levels: [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize] = Default::default();
-    levels[0] = Some(base_handle);
-    for level in 1..MAX_LOD_LEVELS {
-        // 借用逐段独占：查缓存（只读）→ 构造 + 入容器（Assets 独占）→
-        // 登记缓存（LodGroups 独占）——World 双可变借用不并存
-        // unique：变体同样绕缓存直造（每阶梯独立四档资产，流送压测前提）
-        let cached = world
-            .get_resource::<LodGroups>()
-            .ok_or(ObjectOpError::ResourceMissing("LodGroups"))?
-            .cached_variant(shape, level);
-        let handle = match cached {
-            Some(handle) if !unique => handle,
-            _ => {
-                let mesh = build_lod_mesh(shape, level)?;
-                let handle = world
-                    .get_resource_mut::<Assets<Mesh>>()
-                    .ok_or(ObjectOpError::ResourceMissing("Assets<Mesh>"))?
-                    .add(mesh);
-                if !unique {
-                    world
-                        .get_resource_mut::<LodGroups>()
-                        .ok_or(ObjectOpError::ResourceMissing("LodGroups"))?
-                        .insert_variant(shape, level, handle.clone());
-                }
-                handle
-            }
-        };
-        levels[level as usize] = Some(handle);
-    }
-    let registered: Vec<AssetId<Mesh>> = levels.iter().flatten().map(Handle::id).collect();
-    world
-        .get_resource_mut::<LodGroups>()
-        .ok_or(ObjectOpError::ResourceMissing("LodGroups"))?
-        .register(levels);
-    Ok(LodLadderReadback {
-        entity: readback.entity,
-        levels: registered,
-    })
-}
 #[cfg(test)]
 mod tests {
     use super::{LodGroups, MAX_LOD_LEVELS};

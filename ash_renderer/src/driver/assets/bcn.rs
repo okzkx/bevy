@@ -38,22 +38,59 @@ pub(in crate::driver) enum TextureRole {
     Emissive,
 }
 
+/// 封闭 BCn 编码器后端（由 [`TextureRole::target_spec`] 编译期配对，消除生产 `unreachable!`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BcnEncoder {
+    Bc1,
+    Bc3,
+    Bc4,
+    Bc5,
+    Bc7,
+}
+
+impl BcnEncoder {
+    /// 对应的 `texpresso` 压缩配置（`Bc7` 返回 `None`，走 `texture-compressor`）。
+    fn texpresso_route(self) -> Option<(texpresso::Format, texpresso::Params)> {
+        let format = match self {
+            Self::Bc1 => texpresso::Format::Bc1,
+            Self::Bc3 => texpresso::Format::Bc3,
+            Self::Bc4 => texpresso::Format::Bc4,
+            Self::Bc5 => texpresso::Format::Bc5,
+            Self::Bc7 => return None,
+        };
+        // RangeFit 快摄合：运行时烘焙的时长/质量取舍（1024² 单张 ~16ms）
+        Some((
+            format,
+            texpresso::Params {
+                algorithm: texpresso::Algorithm::RangeFit,
+                ..texpresso::Params::default()
+            },
+        ))
+    }
+}
+
 impl TextureRole {
+    /// 角色 → `(vk::Format, BcnEncoder)`（sRGB 语义随角色定：颜色类 sRGB、数据类线性）。
+    #[must_use]
+    fn target_spec(self, has_alpha: bool) -> Option<(vk::Format, BcnEncoder)> {
+        match self {
+            Self::Normal => Some((vk::Format::BC5_UNORM_BLOCK, BcnEncoder::Bc5)),
+            Self::Occlusion => Some((vk::Format::BC4_UNORM_BLOCK, BcnEncoder::Bc4)),
+            // roughness/metallic 是线性数据，必须 UNORM 而非 SRGB 变体
+            Self::MetallicRoughness => Some((vk::Format::BC7_UNORM_BLOCK, BcnEncoder::Bc7)),
+            Self::BaseColor | Self::Emissive => Some(if has_alpha {
+                (vk::Format::BC3_SRGB_BLOCK, BcnEncoder::Bc3)
+            } else {
+                (vk::Format::BC1_RGB_SRGB_BLOCK, BcnEncoder::Bc1)
+            }),
+        }
+    }
+
     /// 角色 → BCn 目标格式（sRGB 语义随角色定：颜色类 sRGB、数据类线性）。
     /// `None` = 该角色不压缩，调用方走 RGBA8 现行路径。
     #[must_use]
     pub(in crate::driver) fn target_format(self, has_alpha: bool) -> Option<vk::Format> {
-        match self {
-            Self::Normal => Some(vk::Format::BC5_UNORM_BLOCK),
-            Self::Occlusion => Some(vk::Format::BC4_UNORM_BLOCK),
-            // roughness/metallic 是线性数据，必须 UNORM 而非 SRGB 变体
-            Self::MetallicRoughness => Some(vk::Format::BC7_UNORM_BLOCK),
-            Self::BaseColor | Self::Emissive => Some(if has_alpha {
-                vk::Format::BC3_SRGB_BLOCK
-            } else {
-                vk::Format::BC1_RGB_SRGB_BLOCK
-            }),
-        }
+        self.target_spec(has_alpha).map(|(format, _)| format)
     }
 }
 
@@ -62,6 +99,8 @@ impl TextureRole {
 pub(in crate::driver) enum BakeError {
     #[error("角色 {0:?} 不压缩，不应进烘焙")]
     NotCompressible(TextureRole),
+    #[error("贴图维度非法（不得为 0）：{width}×{height}")]
+    ZeroDimensions { width: u32, height: u32 },
     #[error("贴图像素数据不足：需要 {need}B，实际 {got}B")]
     NotEnoughPixels { need: usize, got: usize },
     #[error("BC7 编码失败：{0}")]
@@ -120,7 +159,10 @@ pub(in crate::driver) fn bake_with_alpha(
     alpha: bool,
 ) -> Result<BakedBcn, BakeError> {
     let started = std::time::Instant::now();
-    let Some(format) = role.target_format(alpha) else {
+    if width == 0 || height == 0 {
+        return Err(BakeError::ZeroDimensions { width, height });
+    }
+    let Some((format, encoder)) = role.target_spec(alpha) else {
         return Err(BakeError::NotCompressible(role));
     };
     let need = usize::checked_mul(width as usize, height as usize)
@@ -140,12 +182,8 @@ pub(in crate::driver) fn bake_with_alpha(
     let mip_levels = full_mip_chain(w, h);
     // level-0 尺寸先钉住：循环里 w/h 会一路减到末级
     let (level0_w, level0_h) = (w, h);
-    // 编码器按目标格式分流：BC7 走 texture-compressor，其余走 texpresso
-    let bc7_target = matches!(
-        format,
-        vk::Format::BC7_UNORM_BLOCK | vk::Format::BC7_SRGB_BLOCK
-    );
-    let texpresso_route = (!bc7_target).then(|| encoder_for(format));
+    // 编码器由封闭枚举 BcnEncoder 决定：BC7 走 texture-compressor，BC1/BC3/BC4/BC5 走 texpresso
+    let texpresso_route = encoder.texpresso_route();
     let bc7_settings = texture_compressor::Settings::new(
         texture_compressor::Format::Bc7,
         // Fast：运行时烘焙的时长/质量取舍，与 texpresso RangeFit 同档
@@ -153,7 +191,7 @@ pub(in crate::driver) fn bake_with_alpha(
     );
     let mut out = Vec::with_capacity(
         (0..mip_levels)
-            .map(|l| level_bytes(format, w >> l, h >> l))
+            .map(|l| level_bytes(format, (w >> l).max(1), (h >> l).max(1)))
             .sum::<u64>() as usize,
     );
     for level in 0..mip_levels {
@@ -194,7 +232,7 @@ pub(in crate::driver) fn bake_with_alpha(
 /// 烘焙便捷入口：内部探测 `has_alpha(rgba)` 后委派给 [`bake_with_alpha`]。
 ///
 /// # Errors
-/// 角色不压缩、像素数据不足或 BC7 编码失败。
+/// 角色不压缩、维度为 0、像素数据不足或 BC7 编码失败。
 #[cfg(test)]
 pub(in crate::driver) fn bake(
     role: TextureRole,
@@ -203,32 +241,6 @@ pub(in crate::driver) fn bake(
     height: u32,
 ) -> Result<BakedBcn, BakeError> {
     bake_with_alpha(role, rgba, width, height, has_alpha(rgba))
-}
-
-/// texpresso 的编码格式与参数（vk 格式 → texpresso 格式；仅 BC1~BC5）。
-/// 算法用 RangeFit（快摄合档）：实测 1024² 单张 16ms vs ClusterFit 的 2.8s，
-/// 运行时烘焙承受不了离线级质量档的时长；质量即 stb_dxt 档，为游戏行业
-/// 广泛使用的基线。主角材质渐变条带风险由截图验收把关。
-fn encoder_for(format: vk::Format) -> (texpresso::Format, texpresso::Params) {
-    let enc = match format {
-        vk::Format::BC1_RGB_UNORM_BLOCK
-        | vk::Format::BC1_RGB_SRGB_BLOCK
-        | vk::Format::BC1_RGBA_UNORM_BLOCK
-        | vk::Format::BC1_RGBA_SRGB_BLOCK => texpresso::Format::Bc1,
-        vk::Format::BC2_UNORM_BLOCK | vk::Format::BC2_SRGB_BLOCK => texpresso::Format::Bc2,
-        vk::Format::BC3_UNORM_BLOCK | vk::Format::BC3_SRGB_BLOCK => texpresso::Format::Bc3,
-        vk::Format::BC4_UNORM_BLOCK => texpresso::Format::Bc4,
-        vk::Format::BC5_UNORM_BLOCK => texpresso::Format::Bc5,
-        _ => unreachable!("只允许对 texpresso 的 BC1~BC5 格式调用；BC7 走 texture-compressor"),
-    };
-    // RangeFit 快摄合：运行时烘焙的时长/质量取舍，见函数头注释
-    (
-        enc,
-        texpresso::Params {
-            algorithm: texpresso::Algorithm::RangeFit,
-            ..texpresso::Params::default()
-        },
-    )
 }
 
 /// 边缘扩展到 4 的倍数（Vulkan 压缩格式 level-0 宽高红线）。UV 0..1 语义随补边
@@ -391,6 +403,18 @@ mod tests {
         let baked = bake(TextureRole::MetallicRoughness, &rgba, 4, 4).unwrap();
         assert_eq!(baked.format, vk::Format::BC7_UNORM_BLOCK);
         assert_eq!(baked.data.len() as u64, baked.total_bytes());
+    }
+
+    #[test]
+    fn bake_rejects_zero_dimensions() {
+        assert!(matches!(
+            bake(TextureRole::BaseColor, &[], 0, 4),
+            Err(BakeError::ZeroDimensions { width: 0, height: 4 })
+        ));
+        assert!(matches!(
+            bake(TextureRole::Normal, &[], 4, 0),
+            Err(BakeError::ZeroDimensions { width: 4, height: 0 })
+        ));
     }
 
     fn solid(width: u32, height: u32, r: u8, g: u8, b: u8) -> Vec<u8> {

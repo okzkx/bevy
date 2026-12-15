@@ -14,6 +14,7 @@ use ash::vk;
 use bevy::log::warn;
 
 use super::bcn::{BakedBcn, TextureRole, BAKE_VERSION};
+use crate::common::bytes::{read_i32_le, read_u32_le};
 use crate::render::full_mip_chain;
 use crate::render::{block_bytes, level_bytes};
 
@@ -76,14 +77,20 @@ impl BcnCache {
         }
     }
 
-    /// 写缓存：temp + rename 半截文件；失败只 warn（缓存是优化不是正确性）。
+    /// 写缓存：temp + rename 防半截文件；写盘或重命名失败时自动清理残留 `.tmp`。
     ///
     /// # Errors
-    /// 目录写失败。
+    /// 目录写失败或重命名失败。
     pub(in crate::driver) fn store(&self, key: u64, baked: &BakedBcn) -> io::Result<()> {
         let tmp = self.dir.join(format!("{key:016x}.tmp"));
-        std::fs::write(&tmp, cache_to_bytes(baked))?;
-        std::fs::rename(&tmp, self.file_path(key))?;
+        if let Err(err) = std::fs::write(&tmp, cache_to_bytes(baked)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&tmp, self.file_path(key)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
         Ok(())
     }
 }
@@ -109,23 +116,34 @@ fn cache_from_bytes(bytes: &[u8]) -> Result<BakedBcn, String> {
     if &bytes[..8] != MAGIC {
         return Err("魔数不符".into());
     }
-    let version = u32::from_le_bytes(bytes[8..12].try_into().expect("4B"));
+    let version = read_u32_le(bytes, 8).ok_or_else(|| "头部版本字段截断".to_string())?;
     if version != BAKE_VERSION {
         return Err(format!("烘焙版本 {version} ≠ 当前 {BAKE_VERSION}"));
     }
-    let format = vk::Format::from_raw(i32::from_le_bytes(bytes[12..16].try_into().expect("4B")));
-    let width = u32::from_le_bytes(bytes[16..20].try_into().expect("4B"));
-    let height = u32::from_le_bytes(bytes[20..24].try_into().expect("4B"));
-    let mip_levels = u32::from_le_bytes(bytes[24..28].try_into().expect("4B"));
-    // 头部语义校验：格式必须是烘焙会产出的 BCn、尺寸与级数有界。损坏头若不拦，
-    // 后续会 shift 溢出（debug panic）或长出非法 GpuImage 走到致命退出。
+    let raw_format = read_i32_le(bytes, 12).ok_or_else(|| "头部格式字段截断".to_string())?;
+    let format = vk::Format::from_raw(raw_format);
+    let width = read_u32_le(bytes, 16).ok_or_else(|| "头部宽度字段截断".to_string())?;
+    let height = read_u32_le(bytes, 20).ok_or_else(|| "头部高度字段截断".to_string())?;
+    let mip_levels = read_u32_le(bytes, 24).ok_or_else(|| "头部级数字段截断".to_string())?;
+    // 头部语义校验：格式必须是烘焙会产出的 BCn、宽高须为正且 4 像素块对齐、级数有界。
+    // 损坏头若不拦，后续会 shift 溢出或长出非法 GpuImage 走到致命退出。
     if block_bytes(format) == 0 {
         return Err(format!("非 BCn 格式 {format:?}"));
     }
-    if width == 0 || height == 0 || mip_levels == 0 || mip_levels > full_mip_chain(width, height) {
+    if width == 0
+        || height == 0
+        || !width.is_multiple_of(4)
+        || !height.is_multiple_of(4)
+        || mip_levels == 0
+        || mip_levels > full_mip_chain(width, height)
+    {
         return Err(format!(
-            "头部尺寸非法: {width}×{height}, {mip_levels} 级（全链 {}）",
-            full_mip_chain(width, height)
+            "头部尺寸非法: {width}×{height}（须非零且为 4 的倍数）, {mip_levels} 级（全链 {}）",
+            if width > 0 && height > 0 {
+                full_mip_chain(width, height)
+            } else {
+                0
+            }
         ));
     }
     let data = &bytes[HEADER_LEN..];
@@ -177,6 +195,28 @@ mod tests {
         let mut foreign = bytes;
         foreign[8] = 0xFF; // 版本字段改写 → 版本不符
         assert!(cache_from_bytes(&foreign).is_err());
+    }
+
+    #[test]
+    fn cache_rejects_corrupted_header_and_unaligned_dimensions_without_panic() {
+        // 全长度截断边界（0..HEADER_LEN）均不得 panic
+        for len in 0..HEADER_LEN {
+            assert!(cache_from_bytes(&vec![0u8; len]).is_err());
+        }
+        // 非 4 的倍数宽高必须拒绝
+        let mut unaligned = cache_to_bytes(&baked_4x4());
+        unaligned[16..20].copy_from_slice(&6u32.to_le_bytes());
+        assert!(cache_from_bytes(&unaligned).is_err());
+
+        // 0 宽高必须拒绝
+        let mut zero_dim = cache_to_bytes(&baked_4x4());
+        zero_dim[20..24].copy_from_slice(&0u32.to_le_bytes());
+        assert!(cache_from_bytes(&zero_dim).is_err());
+
+        // 非 BCn 格式必须拒绝
+        let mut bad_fmt = cache_to_bytes(&baked_4x4());
+        bad_fmt[12..16].copy_from_slice(&vk::Format::R8G8B8A8_UNORM.as_raw().to_le_bytes());
+        assert!(cache_from_bytes(&bad_fmt).is_err());
     }
 
     #[test]
