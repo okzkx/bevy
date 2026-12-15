@@ -217,6 +217,14 @@ pub struct GapSnapshot {
     pub bits: Vec<u32>,
 }
 
+impl GapSnapshot {
+    /// 快照中是否存在非零缺口位图。
+    #[must_use]
+    pub fn has_gaps(&self) -> bool {
+        self.bits.iter().any(|&b| b != 0)
+    }
+}
+
 /// 缺口位图 → 请求身份集（纯函数）：逐置位档位映射到该组对应档位资产身份
 ///（level 0 = 基准；越界位忽略——环内容异常不放大）。调用方做驻留复核/
 /// 冷却/裁决。
@@ -236,11 +244,56 @@ fn gap_asset_ids(
     out
 }
 
+/// 淘汰排序（纯函数）：视锥外（`in_frustum == false`）优先，同状态按距离由远到近。
+fn sort_eviction_candidates<T>(candidates: &mut [(T, bool, f32, u64)]) {
+    candidates.sort_by(|a, b| a.1.cmp(&b.1).then(b.2.total_cmp(&a.2)));
+}
+
+/// 逐档驻留与缺席判定（纯函数，同时服务 `lod_pass` 与单测）：
+/// - `resident_variants`：level 1..LEVELS 中所有已驻留变体条数（不依赖 `needed`，细粒度关也如实计数）；
+/// - `any_needed_ready`：是否存在 `needed[level] == true`、未驻留且不在冷却窗内的档位（涵盖 level 0..LEVELS）。
+fn evaluate_lod_levels(
+    needed: &[bool; LEVELS],
+    group_levels: &[Option<Handle<Mesh>>; LEVELS],
+    is_resident: impl Fn(AssetId<Mesh>) -> bool,
+    is_cooling: impl Fn(AssetId<Mesh>) -> bool,
+) -> (usize, bool) {
+    let mut resident_variants = 0usize;
+    let mut any_needed_ready = false;
+    for (level, handle) in group_levels.iter().enumerate() {
+        let Some(handle) = handle else {
+            continue;
+        };
+        let level_id = handle.id();
+        let resident = is_resident(level_id);
+        if resident && level != 0 {
+            resident_variants += 1;
+        }
+        if needed[level] && !resident && !is_cooling(level_id) {
+            any_needed_ready = true;
+        }
+    }
+    (resident_variants, any_needed_ready)
+}
+
+/// 缺口请求就绪判定（纯函数）：缺口点名的档位中是否存在未驻留且不在冷却窗内的身份。
+fn has_ready_gap_asset(
+    bits: u32,
+    levels: &[Option<Handle<Mesh>>; LEVELS],
+    base: AssetId<Mesh>,
+    is_resident: impl Fn(AssetId<Mesh>) -> bool,
+    is_cooling: impl Fn(AssetId<Mesh>) -> bool,
+) -> bool {
+    gap_asset_ids(bits, levels, base)
+        .into_iter()
+        .any(|id| !is_resident(id) && !is_cooling(id))
+}
+
 /// 全静早退的判定键：tick 输出的全部决定量——机位/投影（view_proj 一并覆盖
-/// FOV/宽高比变化）、屏尺寸、LOD 判据、管理器预算/半径/开关。浮点量按位比较
-///（NaN 永不相等，非数参数不会早退）。键全同 ∧ 账本无脏 ∧ 缺口全零 = 本 tick
-/// 输出与上 tick 逐字段相同。
-#[derive(Clone, PartialEq)]
+/// FOV/宽高比变化）、屏尺寸、LOD 判据、管理器预算/半径/开关、当前驻留字节、
+/// 账本变换/删行累计与 LOD 组代际。浮点量按位比较（NaN 永不相等，非数参数不会早退）。
+/// 键全同 ∧ 账本无脏 ∧ 缺口全零 ∧ 冷却为空 = 本 tick 输出与上 tick 逐字段相同。
+#[derive(Clone, Debug, PartialEq)]
 struct TickGateKey {
     view_proj: Mat4,
     extent: [u32; 2],
@@ -248,10 +301,15 @@ struct TickGateKey {
     hysteresis_bits: u32,
     budget_mesh_bytes: u64,
     budget_image_bytes: u64,
+    used_mesh_bytes: u64,
+    used_image_bytes: u64,
     request_radius_bits: u32,
     fine_grained: bool,
     floor_anchor: bool,
     gap_mode: GapMode,
+    transform_updates_total: u64,
+    removed_rows_total: u64,
+    lod_generation: u64,
 }
 
 /// 按 mesh 与贴图身份分别记录剩余冷却帧数。
@@ -293,7 +351,7 @@ struct TickResources<'w> {
 )]
 #[system]
 fn residency_tick(
-    settings: ResMut<ResidencySettings>,
+    settings: Res<ResidencySettings>,
     mut stats: ResMut<ResidencyStats>,
     mut cooldown: ResMut<EjectCooldown>,
     mut ledger: ResMut<InstanceLedger>,
@@ -381,12 +439,17 @@ fn residency_tick(
         hysteresis_bits: lod_settings.hysteresis.to_bits(),
         budget_mesh_bytes: settings.budget_mesh_bytes,
         budget_image_bytes: settings.budget_image_bytes,
+        used_mesh_bytes: used,
+        used_image_bytes: used_image,
         request_radius_bits: settings.request_radius.to_bits(),
         fine_grained: settings.fine_grained,
         floor_anchor: settings.floor_anchor,
         gap_mode: settings.gap_mode,
+        transform_updates_total: ledger.stats.transform_updates_total,
+        removed_rows_total: ledger.stats.removed_rows_total,
+        lod_generation: lod_groups.generation(),
     });
-    let gap_quiet = settings.gap_mode == GapMode::Off || snapshot.bits.iter().all(|&b| b == 0);
+    let gap_quiet = settings.gap_mode == GapMode::Off || !snapshot.has_gaps();
     if was_active
         && prev_cam_key.is_some()
         && *prev_cam_key == cam_key
@@ -565,13 +628,13 @@ impl FullPass<'_> {
             let Some(levels) = self.lod_groups.levels_of(*base_id) else {
                 continue;
             };
-            if self.cooldown.meshes.contains_key(base_id) {
-                continue;
-            }
-            let any_missing = gap_asset_ids(*bits, levels, *base_id)
-                .iter()
-                .any(|id| self.pool.resident(*id).is_none());
-            if any_missing {
+            if has_ready_gap_asset(
+                *bits,
+                levels,
+                *base_id,
+                |id| self.pool.resident(id).is_some(),
+                |id| self.cooldown.meshes.contains_key(&id),
+            ) {
                 self.stats.gap_assets_last += 1;
                 gap_rows.extend(g.rows.iter().copied());
             }
@@ -610,22 +673,17 @@ impl FullPass<'_> {
         let budget = self.settings.budget_mesh_bytes;
         self.stats.over_budget = false;
         if budget > 0 && used > budget {
-            let mut candidates: Vec<(AssetId<Mesh>, f32, u64)> = groups
+            let mut candidates: Vec<(AssetId<Mesh>, bool, f32, u64)> = groups
                 .iter()
                 .filter(|(_, g)| g.resident)
                 .filter_map(|(id, g)| {
                     let slot = self.pool.resident(*id)?;
-                    Some((*id, g.min_dist, slot.vertex.size + slot.index.size))
+                    Some((*id, g.in_frustum, g.min_dist, slot.vertex.size + slot.index.size))
                 })
                 .collect();
-            // 排序键：(视锥内, 距离)——视锥外的先淘汰、同状态距离远的先淘汰。
-            // in_frustum 取反进键，sort 升序 = 视锥外(false=0) 在前、距离大在前。
-            candidates.sort_by(|a, b| {
-                let fa = groups[&a.0].in_frustum;
-                let fb = groups[&b.0].in_frustum;
-                fb.cmp(&fa).then(b.1.total_cmp(&a.1))
-            });
-            for (id, _dist, bytes) in candidates {
+            // 视锥外（false）优先于视锥内（true），同状态距离远的先淘汰。
+            sort_eviction_candidates(&mut candidates);
+            for (id, _in_frustum, _dist, bytes) in candidates {
                 if used <= budget {
                     break;
                 }
@@ -686,11 +744,21 @@ impl FullPass<'_> {
             for (level, merged_l) in merged.iter_mut().enumerate() {
                 *merged_l |= gap_mask >> level & 1 == 1;
             }
-            // 需求位图发布：缺口点名的档位由此获得上传通道
+            // 需求位图发布：缺口点名的档位由此获得上传通道；非锚且处于冷却窗的缺失档暂不置位，
+            // 防止同行因其他原因置脏时顺带拉回刚淘汰的档位。
             if settings.floor_anchor {
+                let anchor = anchor_level(true, group_levels[FLOOR_LEVEL].is_some()) as usize;
                 let mut mask = 0u32;
                 for (level, needed_l) in merged.iter().enumerate() {
-                    if *needed_l {
+                    if !*needed_l {
+                        continue;
+                    }
+                    let cooling_missing = level != anchor
+                        && group_levels[level].as_ref().is_some_and(|h| {
+                            let id = h.id();
+                            pool.resident(id).is_none() && self.cooldown.meshes.contains_key(&id)
+                        });
+                    if !cooling_missing {
                         mask |= 1 << level;
                     }
                 }
@@ -702,27 +770,18 @@ impl FullPass<'_> {
             {
                 self.stats.floor_groups_resident += 1;
             }
-            // 请求合并：需求档未驻留 → 一次行置脏（盘点收集全部未驻留档）。全档
-            // 检查含 level 0（基准可被淘汰，见模块文档坑点）；驻留计数只计变体档
-            let mut any_needed_missing = false;
-            for (level, needed_l) in needed.iter().enumerate() {
-                if !*needed_l {
-                    continue;
-                }
-                let Some(handle) = &group_levels[level] else {
-                    continue;
-                };
-                if pool.resident(handle.id()).is_none() {
-                    any_needed_missing = true;
-                } else if level != 0 {
-                    lod_levels_resident += 1;
-                }
-            }
+            // 全档驻留计数（不依赖 needed）+ 需求缺席且未在冷却窗的逐档请求判定
+            let (resident_variants, any_needed_ready) = evaluate_lod_levels(
+                &needed,
+                group_levels,
+                |id| pool.resident(id).is_some(),
+                |id| self.cooldown.meshes.contains_key(&id),
+            );
+            lod_levels_resident += resident_variants;
             if fine
                 && settings.gap_mode != GapMode::GpuOnly
-                && any_needed_missing
+                && any_needed_ready
                 && g.min_dist <= settings.request_radius
-                && !self.cooldown.meshes.contains_key(base_id)
             {
                 request_rows.extend(g.rows.iter().copied());
             }
@@ -828,10 +887,15 @@ impl FullPass<'_> {
     ) {
         let settings = self.settings;
         let budget = settings.budget_image_bytes;
+        self.stats.over_budget_image = false;
+        self.stats.used_image_bytes = used_image;
+        if budget == 0 {
+            return;
+        }
         let image_groups = image_groups(self.ledger, std_materials, cam_pos);
         let mut over_budget_image = false;
         let mut image_request: Vec<Entity> = Vec::new();
-        if budget > 0 && used_image > budget {
+        if used_image > budget {
             let mut candidates: Vec<(AssetId<Image>, f32, u64)> = image_groups
                 .iter()
                 .filter_map(|(id, (dist, _))| {
@@ -865,7 +929,7 @@ impl FullPass<'_> {
                 //——eject 当帧不排队（同帧重传 = 自我拉锯，used 恒定全量）
             }
             over_budget_image = used_image > budget;
-        } else if budget > 0 {
+        } else {
             // 预算内：半径内缺席贴图照常请求（与 mesh 请求同拍）
             for (id, (dist, rows)) in &image_groups {
                 if *dist <= settings.request_radius
@@ -936,7 +1000,10 @@ impl Plugin for AshResidencyPlugin {
                 residency_tick
                     .in_set(ResidencySet)
                     .run_if(resource_exists::<MeshPool>)
-                    .run_if(resource_exists::<crate::render::BindlessTextureTable>)
+                    .run_if(resource_exists::<ImageCache>)
+                    .run_if(resource_exists::<InstanceLedger>)
+                    .run_if(resource_exists::<LodGroups>)
+                    .run_if(resource_exists::<Assets<StandardMaterial>>)
                     .run_if(resource_exists::<AssetRetirements>)
                     .run_if(resource_exists::<Swapchain>)
                     .run_if(resource_exists::<LodSettings>),
@@ -946,8 +1013,31 @@ impl Plugin for AshResidencyPlugin {
 
 #[cfg(test)]
 mod tests {
-    use super::{anchor_level, gap_asset_ids, GapMode, TickGateKey, MAX_LOD_LEVELS};
+    use super::{
+        anchor_level, evaluate_lod_levels, gap_asset_ids, has_ready_gap_asset,
+        sort_eviction_candidates, GapMode, GapSnapshot, TickGateKey, LEVELS, MAX_LOD_LEVELS,
+    };
     use bevy::prelude::*;
+
+    fn sample_gate_key(gap_mode: GapMode) -> TickGateKey {
+        TickGateKey {
+            view_proj: bevy::math::Mat4::IDENTITY,
+            extent: [1280, 720],
+            threshold_bits: 64.0_f32.to_bits(),
+            hysteresis_bits: 0.25_f32.to_bits(),
+            budget_mesh_bytes: 1_000_000,
+            budget_image_bytes: 0,
+            used_mesh_bytes: 500_000,
+            used_image_bytes: 0,
+            request_radius_bits: 40.0_f32.to_bits(),
+            fine_grained: true,
+            floor_anchor: false,
+            gap_mode,
+            transform_updates_total: 0,
+            removed_rows_total: 0,
+            lod_generation: 0,
+        }
+    }
 
     /// 可绘锚档位（三处共用纯函数）：关闭 = 基准；开启 = 保底档（最粗变体）；
     /// 组尾档缺席（登记不完整）退回基准。
@@ -997,20 +1087,96 @@ mod tests {
 
     #[test]
     fn gap_modes_have_distinct_gate_keys() {
-        let key = |gap_mode| TickGateKey {
-            view_proj: bevy::math::Mat4::IDENTITY,
-            extent: [1280, 720],
-            threshold_bits: 64.0_f32.to_bits(),
-            hysteresis_bits: 0.25_f32.to_bits(),
-            budget_mesh_bytes: 1_000_000,
-            budget_image_bytes: 0,
-            request_radius_bits: 40.0_f32.to_bits(),
-            fine_grained: true,
-            floor_anchor: false,
-            gap_mode,
-        };
-        assert!(key(GapMode::GpuOnly) != key(GapMode::Merged));
-        assert!(key(GapMode::Off) != key(GapMode::GpuOnly));
+        assert!(sample_gate_key(GapMode::GpuOnly) != sample_gate_key(GapMode::Merged));
+        assert!(sample_gate_key(GapMode::Off) != sample_gate_key(GapMode::GpuOnly));
+    }
+
+    /// S4-4：驻留字节、变换更新、删行与 LOD 组代际变化均必须打破全静早退门控。
+    #[test]
+    fn tick_gate_key_reacts_to_residency_ledger_and_lod_changes() {
+        let base = sample_gate_key(GapMode::Off);
+        assert_ne!(base, TickGateKey { used_mesh_bytes: base.used_mesh_bytes + 1, ..base.clone() });
+        assert_ne!(base, TickGateKey { used_image_bytes: 128, ..base.clone() });
+        assert_ne!(base, TickGateKey { transform_updates_total: 1, ..base.clone() });
+        assert_ne!(base, TickGateKey { removed_rows_total: 1, ..base.clone() });
+        assert_ne!(base, TickGateKey { lod_generation: 1, ..base.clone() });
+    }
+
+    /// S4-2：超预算淘汰必须视锥外优先于视锥内，同状态按距离由远到近。
+    #[test]
+    fn eviction_sort_prefers_off_frustum_then_farthest() {
+        let mut items = vec![
+            ("near_in", true, 5.0_f32, 100),
+            ("far_in", true, 50.0, 100),
+            ("near_out", false, 8.0, 100),
+            ("far_out", false, 80.0, 100),
+        ];
+        sort_eviction_candidates(&mut items);
+        let order: Vec<&str> = items.into_iter().map(|x| x.0).collect();
+        assert_eq!(order, vec!["far_out", "near_out", "far_in", "near_in"]);
+    }
+
+    /// S4-3 & S4-4：LOD 1..3 逐档冷却阻止立即重请求，且 `lod_levels_resident` 不受 `needed` 过滤。
+    #[test]
+    fn lod_levels_respect_per_variant_cooldown_and_count_all_resident_variants() {
+        let mut meshes = Assets::<Mesh>::default();
+        let sphere = || Sphere::new(0.5).mesh().ico(1).expect("细分上限内不失败");
+        let handles: Vec<Handle<Mesh>> = (0..LEVELS).map(|_| meshes.add(sphere())).collect();
+        let mut levels: [Option<Handle<Mesh>>; LEVELS] = Default::default();
+        for (i, h) in handles.iter().enumerate() {
+            levels[i] = Some(h.clone());
+        }
+        let l0 = handles[0].id();
+        let l1 = handles[1].id();
+        let l2 = handles[2].id();
+        let l3 = handles[3].id();
+
+        // l0/l1/l3 驻留，l2 缺失且刚被淘汰（在冷却窗内），仅需 l0 与 l2
+        let needed = [true, false, true, false];
+        let (resident_variants, any_needed_ready) = evaluate_lod_levels(
+            &needed,
+            &levels,
+            |id| id == l0 || id == l1 || id == l3,
+            |id| id == l2,
+        );
+        // l1 与 l3 虽不在 needed，但都已驻留，必须计为 2
+        assert_eq!(resident_variants, 2);
+        // l2 在冷却窗内，不可绕过冷却重请求
+        assert!(!any_needed_ready);
+        // 缺口位图只点了冷却中的 l2，同样必须拦住
+        assert!(!has_ready_gap_asset(
+            1 << 2,
+            &levels,
+            l0,
+            |id| id == l0 || id == l1 || id == l3,
+            |id| id == l2,
+        ));
+
+        // 冷却到期后：立即允许重请求
+        let (_, ready_after_cooldown) = evaluate_lod_levels(
+            &needed,
+            &levels,
+            |id| id == l0 || id == l1 || id == l3,
+            |_| false,
+        );
+        assert!(ready_after_cooldown);
+        assert!(has_ready_gap_asset(
+            1 << 2,
+            &levels,
+            l0,
+            |id| id == l0 || id == l1 || id == l3,
+            |_| false,
+        ));
+    }
+
+    #[test]
+    fn gap_snapshot_has_gaps_detects_nonzero_slot() {
+        let mut snap = GapSnapshot::default();
+        assert!(!snap.has_gaps());
+        snap.bits = vec![0, 0, 0];
+        assert!(!snap.has_gaps());
+        snap.bits[2] = 0b10;
+        assert!(snap.has_gaps());
     }
 
     /// GapMode 字符串往返与默认（BRP 通道的解析纪律：未知形态报错不猜）。

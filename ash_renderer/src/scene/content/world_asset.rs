@@ -5,6 +5,7 @@
 
 use bevy::{
     asset::AssetPath,
+    ecs::system::SystemParam,
     gltf::GltfAssetLabel,
     image::Image,
     pbr::{MeshMaterial3d, StandardMaterial},
@@ -36,29 +37,60 @@ fn scene_override() -> Option<String> {
     }
 }
 
+/// 解析 `--scene` 参数：无效路径回退默认 Sponza，并返回是否真的偏离了默认场景，
+/// 以及（可选的）解析错误说明供调用方打 warn。
+fn resolve_scene_path(
+    raw: Option<String>,
+) -> (String, Option<AssetPath<'static>>, bool, Option<String>) {
+    let Some(raw) = raw else {
+        return (SPONZA.to_string(), None, false, None);
+    };
+    match AssetPath::try_parse(&raw).map(AssetPath::into_owned) {
+        Ok(asset_path) => {
+            let overridden = raw != SPONZA;
+            (raw, Some(asset_path), overridden, None)
+        }
+        Err(e) => (SPONZA.to_string(), None, false, Some(format!("{raw}: {e}"))),
+    }
+}
+
+/// 进场实际生效的场景覆盖标记（供 `report_scene_arrival` 与实际请求口径一致）。
+#[derive(Resource)]
+pub(super) struct LoadedSceneState {
+    overridden: bool,
+}
+
 /// 场景进场请求（Startup）：`load` 立即返回占位 Handle、数据异步到货；
 /// [`WorldAssetRoot`] 组件到货后由 bevy_world_serialization 的
 /// `world_instance_spawner` 轮询系统（Changed 触发，非组件 Add hook）
 /// 把整棵实体树反射展开进主 World——这里只发"进场请求"，不等数据。
 #[system]
 pub(super) fn load_scene(mut commands: Commands, server: Res<AssetServer>) {
-    let path = scene_override().unwrap_or_else(|| SPONZA.to_string());
     // 坑：String → AssetPath 的 From 解析失败会 panic（`AssetPath::parse` 内部 unwrap），
     // --scene 是用户输入，必须 try_parse；非法路径按"缺值回退"同一策略回默认 Sponza。
-    let scene = match AssetPath::try_parse(&path).map(|p| p.into_owned()) {
-        Ok(asset_path) => server.load(GltfAssetLabel::Scene(0).from_asset(asset_path)),
-        Err(e) => {
-            warn!("--scene 路径非法（{path}: {e}），回退默认 Sponza");
-            server.load(GltfAssetLabel::Scene(0).from_asset(SPONZA))
-        }
+    let (path, parsed, overridden, err) = resolve_scene_path(scene_override());
+    if let Some(detail) = err {
+        warn!("--scene 路径非法（{detail}），回退默认 Sponza");
+    }
+    let scene = match parsed {
+        Some(asset_path) => server.load(GltfAssetLabel::Scene(0).from_asset(asset_path)),
+        None => server.load(GltfAssetLabel::Scene(0).from_asset(SPONZA)),
     };
-    let overridden = path != SPONZA;
+    commands.insert_resource(LoadedSceneState { overridden });
     commands.spawn(WorldAssetRoot(scene));
     if overridden {
         // 非默认场景：实体到齐后按包围盒自动取景（默认机位是按 Sponza 中庭反解的）。
         commands.insert_resource(super::camera::SceneAutoFrame::request());
     }
     info!("[scene] 场景进场：已请求 {path}#Scene0，实体树待依赖就绪后异步展开");
+}
+
+/// 到货统计读取的资产容器组。
+#[derive(SystemParam)]
+pub(super) struct ArrivalAssets<'w> {
+    meshes: Res<'w, Assets<Mesh>>,
+    std_materials: Res<'w, Assets<StandardMaterial>>,
+    images: Res<'w, Assets<Image>>,
 }
 
 /// 到货报告（Update，报一次即歇）：primitive 实体出现 = 实体树已展开，
@@ -68,9 +100,8 @@ pub(super) fn load_scene(mut commands: Commands, server: Res<AssetServer>) {
 pub(super) fn report_scene_arrival(
     mut state: Local<PendingReport>,
     time: Res<Time>,
-    meshes: Res<Assets<Mesh>>,
-    std_materials: Res<Assets<StandardMaterial>>,
-    images: Res<Assets<Image>>,
+    loaded: Option<Res<LoadedSceneState>>,
+    assets: ArrivalAssets,
     primitives: Query<(), With<Mesh3d>>,
     with_material: Query<(), (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>,
 ) {
@@ -85,20 +116,48 @@ pub(super) fn report_scene_arrival(
         return;
     }
     let with_material = with_material.iter().count();
-    if scene_override().is_some() {
+    if loaded.is_some_and(|s| s.overridden) {
         info!(
             "[scene] 场景进场到货（--scene 自定义，无期望值）：primitive 实体 {total}，带 MeshMaterial3d {with_material}/{total}；容器——Mesh {}、StandardMaterial {}、Image {}",
-            meshes.len(),
-            std_materials.len(),
-            images.len(),
+            assets.meshes.len(),
+            assets.std_materials.len(),
+            assets.images.len(),
         );
     } else {
         info!(
             "[scene] 场景进场到货：primitive 实体 {total}（期望 103），带 MeshMaterial3d {with_material}/{total}（期望 103/103）；容器——Mesh {}（期望 103 = 每 primitive 一份）、StandardMaterial {}（期望 25 = 每材质一份，兜底 DefaultMaterial 无人持柄不驻留）、Image {}（期望 71 = 内置 2 + 文件 69）",
-            meshes.len(),
-            std_materials.len(),
-            images.len(),
+            assets.meshes.len(),
+            assets.std_materials.len(),
+            assets.images.len(),
         );
     }
     state.done = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_scene_path, SPONZA};
+
+    /// S4-7：非法 `--scene` 参数必须把路径回退为默认 SPONZA 且 overridden=false。
+    #[test]
+    fn invalid_scene_override_falls_back_to_sponza() {
+        let (path, parsed, overridden, err) = resolve_scene_path(Some("file.gltf#".into()));
+        assert_eq!(path, SPONZA);
+        assert!(parsed.is_none());
+        assert!(!overridden);
+        assert!(err.is_some());
+
+        let (valid_path, valid_parsed, valid_overridden, valid_err) =
+            resolve_scene_path(Some("emerald_square/EmeraldSquare.gltf".into()));
+        assert_eq!(valid_path, "emerald_square/EmeraldSquare.gltf");
+        assert!(valid_parsed.is_some());
+        assert!(valid_overridden);
+        assert!(valid_err.is_none());
+
+        let (default_path, _, default_overridden, default_err) =
+            resolve_scene_path(Some(SPONZA.into()));
+        assert_eq!(default_path, SPONZA);
+        assert!(!default_overridden);
+        assert!(default_err.is_none());
+    }
 }

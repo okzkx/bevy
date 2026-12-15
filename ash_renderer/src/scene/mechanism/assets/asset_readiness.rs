@@ -66,8 +66,11 @@ impl AssetReadiness {
         self.failed_materials.contains(&id)
     }
 
-    /// 加载失败记账（失败读侧调用）：进 failed 集（幂等），计量按事件数累计。
+    /// 加载失败记账（失败读侧调用）：进 failed 集（幂等）并同步清除 pending 记录，
+    /// 避免帧末 `reconcile` 把失败资产误计为取消；计量按事件数累计。
     pub fn note_failure_mesh(&mut self, id: AssetId<Mesh>) {
+        self.pending_meshes.remove(&id);
+        self.stats.pending_meshes = self.pending_meshes.len();
         self.failed_meshes.insert(id);
         self.stats.failures_total += 1;
         self.stats.failures_frame += 1;
@@ -75,6 +78,8 @@ impl AssetReadiness {
 
     /// 贴图加载失败记账（语义同 [`Self::note_failure_mesh`]）。
     pub fn note_failure_image(&mut self, id: AssetId<Image>) {
+        self.pending_images.remove(&id);
+        self.stats.pending_images = self.pending_images.len();
         self.failed_images.insert(id);
         self.stats.failures_total += 1;
         self.stats.failures_frame += 1;
@@ -207,5 +212,39 @@ pub struct AshReadinessPlugin;
 impl Plugin for AshReadinessPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AssetReadiness>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AssetReadiness;
+    use bevy::prelude::*;
+    use std::collections::HashSet;
+
+    /// S4-7：pending 资产加载失败时必须从 pending 集移除，帧末 reconcile 不得误计为取消。
+    #[test]
+    fn note_failure_clears_pending_without_counting_cancellation() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut images = Assets::<Image>::default();
+        let mesh_id = meshes.add(Mesh::from(Sphere::new(0.5))).id();
+        let img_id = images.add(Image::default()).id();
+
+        let mut readiness = AssetReadiness::default();
+        readiness.mark_pending_mesh(mesh_id);
+        readiness.mark_pending_image(img_id);
+        readiness.note_failure_mesh(mesh_id);
+        readiness.note_failure_image(img_id);
+
+        assert!(readiness.mesh_failed(mesh_id));
+        assert!(readiness.image_failed(img_id));
+        assert_eq!(readiness.stats.pending_meshes, 0);
+        assert_eq!(readiness.stats.pending_images, 0);
+
+        readiness.reconcile(&HashSet::new(), &HashSet::new());
+        assert_eq!(
+            readiness.stats.cancelled_total, 0,
+            "失败资产不得在 reconcile 中被误计为取消"
+        );
+        assert_eq!(readiness.stats.failures_total, 2);
     }
 }

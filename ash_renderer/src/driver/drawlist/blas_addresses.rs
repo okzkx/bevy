@@ -1,7 +1,8 @@
 //! BLAS 地址表写入：每槽的锚档资产地址，光线求交实例引用它。
 //!
-//! 两条写入路径：模型脏行的增量写（[`write_blas_address_rows`]）与 BLAS 集合变化时的
-//! 整表重写（[`write_blas_addresses_all`]）。锚档解析见 [`blas_asset_id`]。
+//! 两条写入路径：模型脏行的增量写（[`write_blas_address_rows`]）与 BLAS/LOD 集合变化时的
+//! 当前帧槽整表重写（[`write_blas_addresses_slot`]）。只写 fence 确认空闲的本帧槽，绝不碰
+//! 在飞帧槽，避免跨帧写读竞态。锚档解析见 [`blas_asset_id`]。
 //!
 //! 同 [`super::instance_rings`]：driver 层写入用例，`InstanceTable` 只作落点，写成自由
 //! 函数以保持 `driver → render` 的依赖方向。
@@ -10,7 +11,7 @@ use bevy::asset::AssetId;
 use bevy::prelude::*;
 
 use crate::common::error_syntax::ResultTierExt;
-use crate::render::{InstanceTable, MeshPool, RayScene, BLAS_ADDRESS_SIZE, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{InstanceTable, MeshPool, RayScene, BLAS_ADDRESS_SIZE};
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
 /// 账本行及其实例槽。行已清/槽未落 = None：槽位在回收途中或从未分配，环内容无人
@@ -75,33 +76,28 @@ pub(crate) fn write_blas_address_rows(
     Ok(())
 }
 
-/// 整表重写 BLAS 地址表（BLAS 集合变化时）：全部有槽行写两个帧槽——地址取决于
-/// (槽, 锚档资产) 而锚档会随 LOD 变体到货/退场切换，增量集追不上，整表最稳。
+/// 整表重写当前帧槽的 BLAS 地址表（BLAS/LOD 集合变化时）：只写 fence 已确认空闲的
+/// `frame` 槽位，不触碰另一在飞帧槽；另一槽在下一帧 fence 就绪后按各自代际自行补写。
 /// 光线求交关时零写入。
-pub(crate) fn write_blas_addresses_all(
+pub(crate) fn write_blas_addresses_slot(
     table: &mut InstanceTable,
     ledger: &InstanceLedger,
     pool: &MeshPool,
     lod_groups: &LodGroups,
     ray: &RayScene,
+    frame: usize,
 ) -> Result<(), BevyError> {
-    let rows: Vec<(u32, AssetId<Mesh>)> = ledger
-        .rows()
-        .filter_map(|(_, row)| Some((row.instance_slot?, row.mesh.id())))
-        .collect();
-    let mut addresses = Vec::with_capacity(rows.len());
-    for (slot, mesh_id) in rows {
-        let id = blas_asset_id(pool, lod_groups, mesh_id);
-        addresses.push((slot, ray.blas_address(id).unwrap_or(0)));
-    }
-    for frame in 0..MAX_FRAMES_IN_FLIGHT {
-        let Some(ring) = table.blas_address_ring(frame) else {
+    let Some(ring) = table.blas_address_ring(frame) else {
+        return Ok(());
+    };
+    for (_, row) in ledger.rows() {
+        let Some(slot) = row.instance_slot else {
             continue;
         };
-        for (slot, address) in &addresses {
-            ring.write(u64::from(*slot) * BLAS_ADDRESS_SIZE, &address.to_le_bytes())
-                .or_fatal("BLAS 地址表整表重写失败，渲染链无法继续")?;
-        }
+        let id = blas_asset_id(pool, lod_groups, row.mesh.id());
+        let address = ray.blas_address(id).unwrap_or(0);
+        ring.write(u64::from(slot) * BLAS_ADDRESS_SIZE, &address.to_le_bytes())
+            .or_fatal("BLAS 地址表整表重写失败，渲染链无法继续")?;
     }
     Ok(())
 }

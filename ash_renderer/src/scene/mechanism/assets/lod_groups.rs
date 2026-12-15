@@ -43,11 +43,26 @@ impl LodGroups {
 
     /// 登记一组 LOD：`levels[0]` = 基准柄自身（与实体 Mesh3d 同柄），
     /// `levels[1..]` = 渐粗变体；不足 [`MAX_LOD_LEVELS`] 的尾档留 None
-    ///（哨兵，消费端向更细档回退）。同基准重复登记以新组为准（换组语义）。
+    ///（哨兵，消费端向更细档回退）。同基准重复登记时：映射身份完全未变则幂等跳过
+    ///（不递增 `generation`），映射有变时先清理旧组的 `level_to_base` 反查再覆盖。
     pub fn register(&mut self, levels: [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize]) {
         let Some(base) = levels[0].as_ref().map(Handle::id) else {
             return; // 无基准 = 空组，不登记（调用方保证 level 0 必有）
         };
+        let new_ids: [Option<AssetId<Mesh>>; MAX_LOD_LEVELS as usize] =
+            std::array::from_fn(|i| levels[i].as_ref().map(Handle::id));
+        if let Some(existing) = self.by_base.get(&base) {
+            let old_ids: [Option<AssetId<Mesh>>; MAX_LOD_LEVELS as usize] =
+                std::array::from_fn(|i| existing[i].as_ref().map(Handle::id));
+            if old_ids == new_ids {
+                return;
+            }
+            for old_id in old_ids.into_iter().flatten() {
+                if self.level_to_base.get(&old_id) == Some(&base) {
+                    self.level_to_base.remove(&old_id);
+                }
+            }
+        }
         let mut group: [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize] = Default::default();
         for (level, handle) in levels.into_iter().enumerate() {
             if let Some(handle) = handle {
@@ -227,5 +242,37 @@ mod tests {
         let other = meshes.add(sphere(4));
         assert!(groups.levels_of(other.id()).is_none());
         assert!(groups.base_of(other.id()).is_none());
+    }
+
+    /// S4-7：相同组重复登记不得盲增 generation；换组必须清理旧档位的 `level_to_base` 反查。
+    #[test]
+    fn register_skips_unchanged_and_cleans_stale_reverse_entries() {
+        let mut meshes = Assets::<Mesh>::default();
+        let sphere = || Sphere::new(0.5).mesh().ico(1).expect("细分上限内不失败");
+        let base = meshes.add(sphere());
+        let old_l1 = meshes.add(sphere());
+        let new_l1 = meshes.add(sphere());
+
+        let mut groups = LodGroups::default();
+        let make_arr = |l1: Handle<Mesh>| {
+            let mut arr: [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize] = Default::default();
+            arr[0] = Some(base.clone());
+            arr[1] = Some(l1);
+            arr
+        };
+
+        groups.register(make_arr(old_l1.clone()));
+        assert_eq!(groups.generation(), 1);
+        assert_eq!(groups.base_of(old_l1.id()), Some(base.id()));
+
+        // 相同映射重复登记：generation 不得递增
+        groups.register(make_arr(old_l1.clone()));
+        assert_eq!(groups.generation(), 1);
+
+        // 替换 l1：旧反查必须清掉，新反查生效且 generation +1
+        groups.register(make_arr(new_l1.clone()));
+        assert_eq!(groups.generation(), 2);
+        assert_eq!(groups.base_of(old_l1.id()), None);
+        assert_eq!(groups.base_of(new_l1.id()), Some(base.id()));
     }
 }

@@ -107,18 +107,20 @@ pub(in crate::driver) fn has_alpha(rgba: &[u8]) -> bool {
     rgba.iter().skip(3).step_by(4).any(|&a| a != 255)
 }
 
-/// 烘焙：alpha 探测 → 选格式 → 源图补到 4 的倍数 → box-filter 逐级减半并逐级编码。
+/// 烘焙：由调用方传入已探测的 `alpha`（避免重复扫像素）→ 选格式 → 源图补到 4 的倍数 →
+/// box-filter 逐级减半并逐级编码。
 ///
 /// # Errors
-/// 角色不压缩、像素数据不足。
-pub(in crate::driver) fn bake(
+/// 角色不压缩、像素数据不足或 BC7 编码失败。
+pub(in crate::driver) fn bake_with_alpha(
     role: TextureRole,
     rgba: &[u8],
     width: u32,
     height: u32,
+    alpha: bool,
 ) -> Result<BakedBcn, BakeError> {
     let started = std::time::Instant::now();
-    let Some(format) = role.target_format(has_alpha(rgba)) else {
+    let Some(format) = role.target_format(alpha) else {
         return Err(BakeError::NotCompressible(role));
     };
     let need = usize::checked_mul(width as usize, height as usize)
@@ -187,6 +189,20 @@ pub(in crate::driver) fn bake(
         mip_levels,
         data: out,
     })
+}
+
+/// 烘焙便捷入口：内部探测 `has_alpha(rgba)` 后委派给 [`bake_with_alpha`]。
+///
+/// # Errors
+/// 角色不压缩、像素数据不足或 BC7 编码失败。
+#[cfg(test)]
+pub(in crate::driver) fn bake(
+    role: TextureRole,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<BakedBcn, BakeError> {
+    bake_with_alpha(role, rgba, width, height, has_alpha(rgba))
 }
 
 /// texpresso 的编码格式与参数（vk 格式 → texpresso 格式；仅 BC1~BC5）。

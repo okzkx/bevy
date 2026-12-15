@@ -86,14 +86,22 @@ pub(super) struct RowScan {
     pub(super) image_roles: HashMap<AssetId<Image>, TextureRole>,
     /// 待写对象记录:(实例槽, 记录),排批时并入 staging。
     pub(super) staged_records: Vec<(u32, [u8; OBJECT_RECORD_SIZE as usize])>,
-    seen: HashSet<AssetId<Mesh>>,
-    /// LOD 组档位身份去重集。
-    lod_seen: HashSet<AssetId<Mesh>>,
+    /// 统一 mesh 身份去重集（锚腿、LOD 变体腿、基准高档腿共用，避免同一资产重复入批）。
+    mesh_seen: HashSet<AssetId<Mesh>>,
     img_seen: HashSet<AssetId<Image>>,
     pub(super) materials_pending: usize,
     /// 失败腿出队的行数(防僵尸重试;mesh 未驻留时 DrawList 本就暂缓该行,失败贴图用
     /// fallback 白图照画)。
     pub(super) failed_settled_rows: usize,
+}
+
+impl RowScan {
+    /// 跨腿统一去重入队 mesh（锚/LOD 变体/基准高档共用 `mesh_seen`）。
+    fn enqueue_mesh(&mut self, id: AssetId<Mesh>, handle: Handle<Mesh>, replace: bool) {
+        if self.mesh_seen.insert(id) {
+            self.fresh_meshes.push((id, handle, replace));
+        }
+    }
 }
 
 /// 脏行盘点(上传清单 = 账本脏行):每行查各腿资产的驻留状态,未驻留或持失效凭据的
@@ -191,16 +199,12 @@ fn scan_mesh_legs(
             continue; // 非需求档不盘点
         }
         // 完成档跳过;失败档不再重试
-        if MeshLeg::of(level_id, pool, invalidations, readiness) == MeshLeg::Pending
-            && scan.lod_seen.insert(level_id)
-        {
-            scan.fresh_meshes
-                .push((level_id, handle.clone(), pool.resident(level_id).is_some()));
+        if MeshLeg::of(level_id, pool, invalidations, readiness) == MeshLeg::Pending {
+            scan.enqueue_mesh(level_id, handle.clone(), pool.resident(level_id).is_some());
         }
     }
-    if legs.tally(anchor_leg) && scan.seen.insert(anchor_id) {
-        scan.fresh_meshes
-            .push((anchor_id, anchor_handle, pool.resident(anchor_id).is_some()));
+    if legs.tally(anchor_leg) {
+        scan.enqueue_mesh(anchor_id, anchor_handle, pool.resident(anchor_id).is_some());
     }
     // 基准高档腿:位图点名才进本批;未点名不算 pending(行可绘性由锚腿承载,期望档位
     // 变化时会重新置脏)
@@ -209,9 +213,8 @@ fn scan_mesh_legs(
         && bits & 1 != 0
     {
         let base_leg = MeshLeg::of(mesh_id, pool, invalidations, readiness);
-        if legs.tally(base_leg) && scan.seen.insert(mesh_id) {
-            scan.fresh_meshes
-                .push((mesh_id, row.mesh.clone(), pool.resident(mesh_id).is_some()));
+        if legs.tally(base_leg) {
+            scan.enqueue_mesh(mesh_id, row.mesh.clone(), pool.resident(mesh_id).is_some());
         }
     }
     (anchor_id, anchor_leg)
@@ -320,4 +323,28 @@ fn ensure_object_record(
     ledger.mark_model_dirty(entity);
     ledger.mark_lod_dirty(entity);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RowScan;
+    use bevy::prelude::*;
+
+    /// S4-6：同一 mesh 同时被某行作 LOD 变体与另一行作锚/基准引用时，只能入队一次。
+    #[test]
+    fn enqueue_mesh_deduplicates_across_all_legs() {
+        let mut meshes = Assets::<Mesh>::default();
+        let shared = meshes.add(Mesh::from(Sphere::new(0.5)));
+        let other = meshes.add(Mesh::from(Sphere::new(0.25)));
+
+        let mut scan = RowScan::default();
+        scan.enqueue_mesh(shared.id(), shared.clone(), false);
+        scan.enqueue_mesh(shared.id(), shared.clone(), false);
+        scan.enqueue_mesh(other.id(), other.clone(), true);
+        scan.enqueue_mesh(shared.id(), shared.clone(), true);
+
+        assert_eq!(scan.fresh_meshes.len(), 2);
+        assert_eq!(scan.fresh_meshes[0].0, shared.id());
+        assert_eq!(scan.fresh_meshes[1].0, other.id());
+    }
 }

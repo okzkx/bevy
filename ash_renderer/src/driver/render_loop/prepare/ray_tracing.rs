@@ -5,7 +5,7 @@ use bevy::ecs::error::BevyError;
 use bevy::prelude::*;
 
 use crate::common::error_syntax::ResultTierExt;
-use crate::driver::drawlist::{write_blas_address_rows, write_blas_addresses_all};
+use crate::driver::drawlist::{write_blas_address_rows, write_blas_addresses_slot};
 use crate::driver::render_loop::frame_input::RayTracingInput;
 use crate::render::{
     Context, FramePool, InstanceTable, MeshPool, RayTracingFrameDraw, RayTracingPrepareInput,
@@ -56,25 +56,28 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
         return Ok((None, tlas_off, debug_off));
     };
     if settings.enabled {
-        if gpu.blas_addresses_stale() {
-            write_blas_addresses_all(
+        let lod_gen = args.lod_groups.generation();
+        if gpu.blas_addresses_stale(args.slot, lod_gen) {
+            write_blas_addresses_slot(
                 instance_table,
                 args.ledger,
                 args.pool,
                 args.lod_groups,
                 gpu.ray_scene(),
+                args.slot,
             )?;
-            gpu.mark_blas_addresses_synced();
+            gpu.mark_blas_addresses_synced(args.slot, lod_gen);
+        } else {
+            write_blas_address_rows(
+                instance_table,
+                args.ledger,
+                args.pool,
+                args.lod_groups,
+                gpu.ray_scene(),
+                args.dirty_models,
+                args.slot,
+            )?;
         }
-        write_blas_address_rows(
-            instance_table,
-            args.ledger,
-            args.pool,
-            args.lod_groups,
-            gpu.ray_scene(),
-            args.dirty_models,
-            args.slot,
-        )?;
     }
     gpu.prepare(
         RayTracingPrepareInput {

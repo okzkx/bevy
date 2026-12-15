@@ -63,12 +63,13 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
         ray,
         ..
     } = data;
-    let mut reclaimed = 0u64;
+    let mut mesh_reclaimed = 0u64;
+    let mut image_reclaimed = 0u64;
     for id in retirements.take_meshes() {
         if pool.retire(id).is_some() {
-            reclaimed += 1;
+            mesh_reclaimed += 1;
         }
-        // BLAS 跟着资产退场：进停尸房（下轮 drain 等帧侧用完再拆），地址表整表重写
+        // BLAS 跟着资产退场：进停尸房（下轮 drain 等帧侧用完再拆），地址表按槽重扫
         if let Some(ray) = ray.as_mut() {
             ray.ray_mut().retire_blas(id);
         }
@@ -85,17 +86,18 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
     }
     for id in retirements.take_images() {
         if image_cache.retire(id, tables) {
-            reclaimed += 1;
+            image_reclaimed += 1;
         }
         invalidations.consume_image(id);
     }
+    let reclaimed = mesh_reclaimed + image_reclaimed;
     retirements.stats.resident_reclaimed_total += reclaimed;
     retirements.stats.slots_reclaimed_total += drained_slots as u64;
     if reclaimed > 0 || drained_slots > 0 {
         debug!(
-            "卸载回收完成:驻留条目 {reclaimed} 个(mesh+image,区间/旧图进待回收队列下帧排空),\
+            "卸载回收完成:驻留条目 {reclaimed} 个(mesh {mesh_reclaimed} + image {image_reclaimed},区间/旧图进待回收队列下帧排空),\
              描述符槽归还 {drained_slots} 条"
         );
     }
-    reclaimed > 0 || drained_slots > 0
+    mesh_reclaimed > 0
 }
