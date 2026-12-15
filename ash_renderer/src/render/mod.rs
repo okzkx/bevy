@@ -139,9 +139,9 @@ pub use passes::ibl::{
 
 // ---- passes::ssao / reflection / ray_tracing / gi ----
 pub use passes::ssao::{
-    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoDumpData, SsaoFrameDraw, SsaoGpu,
-    SsaoSettings, SsaoSettingsPatch, SsaoStage, SsaoStatsSnapshot, SSAO_STEPS_RANGE,
-    SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
+    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoFrameDraw, SsaoGpu, SsaoParamRanges,
+    SsaoPrepareInput, SsaoSettings, SsaoSettingsPatch, SsaoStage, SSAO_PARAM_RANGES,
+    SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
 };
 pub use passes::reflection::{
     apply_ssr_settings, read_ssr_stats, ReflectionFrameDraw, ReflectionGpu, ReflectionPrepareInput,

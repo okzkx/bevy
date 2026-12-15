@@ -7,31 +7,27 @@
 //! - **关档策略**：`SsaoSettings::enabled == false` 时不录任何 dispatch 与屏障，合成改绑 1×1
 //!   白 dummy（值 1.0），管线布局恒定且画面逐字节等价。
 //!
-//! | 文件 | 职责 |
+//! | 模块 | 职责 |
 //! |---|---|
-//! | `mod.rs` | 模块名片与门面重出口 |
-//! | `ssao_settings.rs` | `SsaoSettings`、合法/UI 范围常量、`apply_patch` 单一校验源 |
-//! | `ssao_gpu.rs` | `SsaoStage` / `SsaoGpu` 运行时自治包（初始化 / resize / prepare / on_submitted） |
-//! | `ssao_port.rs` | 对外窄控制面（设置应用 / 1/16 抽样统计 / 全图回读） |
-//! | `ssao_pipelines.rs` | 两条 compute 管线（`SSAO_PIPELINE` / `SSAO_UPSAMPLE_PIPELINE`） |
-//! | `ssao_frame_draw.rs` | 一帧的 SSAO 录制束 |
-//! | `ssao_targets.rs` | 半/全分辨率 AO 图、1×1 白 dummy 与描述符集 |
+//! | `config/` | `SsaoSettings`、`SSAO_PARAM_RANGES` 与原子补丁校验 |
+//! | `resources/` | `SsaoTargets`（复用 `ColorTarget` + `one_shot_image`）与两条 compute 管线 |
+//! | `passes/` | `SsaoFrameDraw` 与帧备料调度 |
+//! | `ssao_gpu.rs` | `SsaoStage` / `SsaoGpu` 两阶段自治包与 `on_submitted` |
+//! | `port/` | 对外强类型窄控制面（设置写 / 带槽位与新鲜度守卫的统计与导出） |
 
-mod ssao_frame_draw;
+mod config;
+mod passes;
+mod port;
+mod resources;
 mod ssao_gpu;
-mod ssao_pipelines;
-mod ssao_port;
-mod ssao_settings;
-pub(crate) mod ssao_targets;
 
-pub use self::ssao_frame_draw::SsaoFrameDraw;
+pub use self::config::{
+    SsaoParamRanges, SsaoSettings, SsaoSettingsPatch, SSAO_PARAM_RANGES, SSAO_STEPS_RANGE,
+    SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
+};
+pub use self::passes::{SsaoFrameDraw, SsaoPrepareInput};
+pub use self::port::{apply_ssao_settings, read_ssao_dump, read_ssao_stats};
 pub use self::ssao_gpu::{SsaoGpu, SsaoStage};
-pub use self::ssao_port::{
-    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoDumpData, SsaoStatsSnapshot,
+pub(crate) use self::resources::{
+    SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,
 };
-pub use self::ssao_settings::{
-    SsaoSettings, SsaoSettingsPatch, SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE,
-    SSAO_UI_RADIUS_RANGE,
-};
-
-pub(crate) use self::ssao_pipelines::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};

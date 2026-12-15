@@ -31,7 +31,7 @@ use crate::{
     render::{
         ClusterFrameDraw, GiEmissiveIncrement, GiPrepareContext, HizFrameDraw, IblBakeInput,
         PostChainDraw, ReflectionPrepareInput, RenderFeatures, RenderMode, SceneResources,
-        SegmentId, TraceState, UiDraw, UploadWait, VisibilityRingOps,
+        SegmentId, SsaoPrepareInput, TraceState, UiDraw, UploadWait, VisibilityRingOps,
     },
     scene::InstanceLedger,
 };
@@ -217,11 +217,13 @@ pub(crate) fn draw_frame(
         .gpu
         .prepare(
             &gpu.ctx,
-            extent,
-            &ssao.settings,
-            slot,
-            gpu.frame_uniform_table.frame_set(slot),
-            gbuffer_sampled_set,
+            SsaoPrepareInput {
+                extent,
+                settings: &ssao.settings,
+                slot,
+                frame_set: gpu.frame_uniform_table.frame_set(slot),
+                gbuffer_set: gbuffer_sampled_set,
+            },
         )
         .or_fatal("SSAO 目标重建失败，渲染链无法继续")?;
     let ssao_outcome = ssao_prepared.outcome;

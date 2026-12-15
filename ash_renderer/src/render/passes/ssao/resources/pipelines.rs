@@ -1,16 +1,18 @@
+//! SSAO 两条 compute 管线配方与非 `Resource` 进程级封装。
+
 use ash::vk;
-use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::ssao::ssao_targets::SSAO_STORAGE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
-use crate::render::Context;
+
+use super::targets::SSAO_STORAGE_SET_DESC;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
@@ -50,9 +52,8 @@ pub(crate) static SSAO_UPSAMPLE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 两条 SSAO compute 管线（进程级：布局与 shader 都不随 resize 变）。
-#[derive(Resource)]
-pub struct SsaoPipelines {
+/// 两条 SSAO compute 管线（进程级，由 `SsaoGpu` 持有，先于 `targets` 销毁）。
+pub(crate) struct SsaoPipelines {
     ssao: ComputePipeline,
     upsample: ComputePipeline,
 }
@@ -60,22 +61,20 @@ pub struct SsaoPipelines {
 impl SsaoPipelines {
     /// # Errors
     /// 管线布局对账或管线创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         Ok(Self {
             ssao: ComputePipeline::new(ctx, &SSAO_PIPELINE, layouts)?,
             upsample: ComputePipeline::new(ctx, &SSAO_UPSAMPLE_PIPELINE, layouts)?,
         })
     }
 
-    /// SSAO 半分辨率 compute 的录制句柄。
     #[must_use]
-    pub fn ssao(&self) -> ComputeHandles {
+    pub(crate) fn ssao(&self) -> ComputeHandles {
         self.ssao.handles()
     }
 
-    /// 上采样 compute 的录制句柄。
     #[must_use]
-    pub fn upsample(&self) -> ComputeHandles {
+    pub(crate) fn upsample(&self) -> ComputeHandles {
         self.upsample.handles()
     }
 }
