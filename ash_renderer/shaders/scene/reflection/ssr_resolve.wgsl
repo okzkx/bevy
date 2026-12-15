@@ -12,14 +12,13 @@
 // 由命中面视距门控（hd.y vs key）负责，那是另一条判据。
 //
 // 夹取只在 sim < 1（历史置信度已因几何变化下降）时启用：静止且完全命中时，历史是同批
-// 颜色的时域平均，把它夹回单帧邻域范围等于把平滑结果重新拽回单帧噪声——实测静止相邻帧
-// 差从 ~0.9k px 涨到 ~5.6k px；限制在低置信度帧后回到 ~0.4–0.9k px，去鬼影不受影响。
+// 颜色的时域平均，把它夹回单帧邻域范围等于把平滑结果重新拽回单帧噪声。
 //
 // 历史有效性两条：
 //   r 通道 = 本像素看见的表面点视距：挡相机移动 / 遮挡变化；
 //   g 通道 = 命中面视距的钥匙对比：挡反射里物体的移动。
 // 只有本帧有命中（w > 0）时才夹取历史色；w = 0 的 texel 只让权重按 tw 衰减，颜色保持，
-// 避免「未命中帧把颜色按 (1-tw) 拉向 0」——那正是边界梳齿的成因。
+// 避免「未命中帧把颜色按 (1-tw) 拉向 0」造成边界梳齿。
 
 // #import frame
 
@@ -61,10 +60,6 @@ fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
     return world.xyz / world.w;
 }
 
-fn clip_w(clip: vec4f) -> f32 {
-    return clip.w;
-}
-
 @compute @workgroup_size(8, 8, 1)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let half = vec2u(max(push.half_w, 1u), max(push.half_h, 1u));
@@ -98,19 +93,26 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
     }
 
-    // 时域锚点：本像素看见的表面点（不含抖动，屏幕位置逐帧对齐）。
+    // 时域锚点：本像素看见的表面点（不含抖动，屏幕位置逐帧对齐，复用 surf_c 避免二次反投影）。
     let uv_c = (vec2f(gid.xy) + vec2f(0.5)) / half_f;
     let pix_c = vec2i(clamp(uv_c * full, vec2f(0.0), full - vec2f(1.0)));
     let depth_c = textureLoad(depth_tex, pix_c, 0).r;
+    var surf_c = vec3f(0.0);
     var prim_w = 0.0;
     if (depth_c > 1e-6) {
-        let surf_c = world_from_depth(uv_c, depth_c);
-        prim_w = clip_w(frame.view_proj * vec4f(surf_c, 1.0));
+        surf_c = world_from_depth(uv_c, depth_c);
+        let row_w = vec4f(
+            frame.view_proj[0].w,
+            frame.view_proj[1].w,
+            frame.view_proj[2].w,
+            frame.view_proj[3].w,
+        );
+        prim_w = dot(row_w, vec4f(surf_c, 1.0));
     }
 
     let tw_in = clamp(push.temporal_weight, 0.0, 0.995);
     if (tw_in > 0.0 && prim_w > 0.0) {
-        let pc = push.prev_view_proj * vec4f(world_from_depth(uv_c, depth_c), 1.0);
+        let pc = push.prev_view_proj * vec4f(surf_c, 1.0);
         if (pc.w > 1e-4) {
             let puv = vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
             if (puv.x >= 0.0 && puv.x <= 1.0 && puv.y >= 0.0 && puv.y <= 1.0) {
@@ -130,14 +132,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     }
                     let tw = tw_in * sim;
                     var hc = textureLoad(hist_color_tex, hp, 0);
-                    // 邻域夹取只在历史置信度下降时启用（物体/光照变化、重投影边缘）：静止且
-                    // 完全命中时历史是同一批颜色的时域平均，把它夹回单帧邻域范围反而会把
-                    // 平均后的平滑色重新拽回单帧噪声（实测静止噪声 5.6k→0.9k px）。
                     if (w > 1e-4 && any_hit && sim < 0.999) {
                         hc = vec4f(clamp(hc.rgb, mn, mx), hc.a);
                     }
-                    // 质量加权平均（不是逐帧 mix）：m 收敛成该 texel 的命中率，
-                    // 边界由 m 平滑过渡，不出现 0 与有色之间的逐帧跳变。
+                    // 质量加权平均：m 收敛成该 texel 的命中率，边界由 m 平滑过渡。
                     let m = tw * hc.a + (1.0 - tw) * w;
                     let csum = tw * hc.rgb * hc.a + (1.0 - tw) * color * w;
                     color = csum / max(m, 1e-6);

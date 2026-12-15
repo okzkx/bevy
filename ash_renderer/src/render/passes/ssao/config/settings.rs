@@ -19,8 +19,30 @@ pub const SSAO_UI_RADIUS_RANGE: RangeInclusive<f32> = 0.05..=2.0;
 pub const SSAO_UI_BIAS_RANGE: RangeInclusive<f32> = 0.0..=0.2;
 pub const SSAO_UI_INTENSITY_RANGE: RangeInclusive<f32> = 0.0..=2.0;
 
+/// SSAO 参数范围唯一真源（聚合结构，与 `GI_PARAM_RANGES`/`SSR_PARAM_RANGES` 同范式）。
+pub struct SsaoParamRanges {
+    pub radius_max: f32,
+    pub radius_ui: RangeInclusive<f32>,
+    pub bias_valid: RangeInclusive<f32>,
+    pub bias_ui: RangeInclusive<f32>,
+    pub intensity_valid: RangeInclusive<f32>,
+    pub intensity_ui: RangeInclusive<f32>,
+    pub steps: RangeInclusive<u32>,
+}
+
+/// SSAO 参数范围常量表。
+pub const SSAO_PARAM_RANGES: SsaoParamRanges = SsaoParamRanges {
+    radius_max: SSAO_RADIUS_MAX,
+    radius_ui: SSAO_UI_RADIUS_RANGE,
+    bias_valid: SSAO_BIAS_RANGE,
+    bias_ui: SSAO_UI_BIAS_RANGE,
+    intensity_valid: SSAO_INTENSITY_RANGE,
+    intensity_ui: SSAO_UI_INTENSITY_RANGE,
+    steps: SSAO_STEPS_RANGE,
+};
+
 /// SSAO 设置（BRP `ssao_set` 与 overlay 面板共用同一份）。
-#[derive(Resource, Clone, Copy, Debug)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct SsaoSettings {
     /// 总开关。默认开；关档时画面与没接 SSAO 逐字节一致。
     pub enabled: bool,
@@ -88,23 +110,24 @@ impl SsaoSettings {
                 "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation 之一",
             );
         }
+        let r = &SSAO_PARAM_RANGES;
         if let Some(v) = patch.radius_m
-            && !(v.is_finite() && v > 0.0 && v <= SSAO_RADIUS_MAX)
+            && !(v.is_finite() && v > 0.0 && v <= r.radius_max)
         {
             return Err("radius_m 需在 (0, 10] 米内");
         }
         if let Some(v) = patch.bias
-            && !(v.is_finite() && SSAO_BIAS_RANGE.contains(&v))
+            && !(v.is_finite() && r.bias_valid.contains(&v))
         {
             return Err("bias 需在 [0, 1] 米内");
         }
         if let Some(v) = patch.intensity
-            && !(v.is_finite() && SSAO_INTENSITY_RANGE.contains(&v))
+            && !(v.is_finite() && r.intensity_valid.contains(&v))
         {
             return Err("intensity 需在 [0, 4] 内");
         }
         if let Some(v) = patch.steps
-            && !SSAO_STEPS_RANGE.contains(&v)
+            && !r.steps.contains(&v)
         {
             return Err("steps 需在 [1, 16] 内");
         }
@@ -153,11 +176,12 @@ mod tests {
 
     #[test]
     fn ui_ranges_stay_inside_valid_bounds() {
-        assert!(*SSAO_UI_RADIUS_RANGE.start() > 0.0);
-        assert!(*SSAO_UI_RADIUS_RANGE.end() <= SSAO_RADIUS_MAX);
-        assert!(SSAO_BIAS_RANGE.contains(SSAO_UI_BIAS_RANGE.start()));
-        assert!(SSAO_BIAS_RANGE.contains(SSAO_UI_BIAS_RANGE.end()));
-        assert!(SSAO_INTENSITY_RANGE.contains(SSAO_UI_INTENSITY_RANGE.start()));
-        assert!(SSAO_INTENSITY_RANGE.contains(SSAO_UI_INTENSITY_RANGE.end()));
+        let r = &SSAO_PARAM_RANGES;
+        assert!(*r.radius_ui.start() > 0.0);
+        assert!(*r.radius_ui.end() <= r.radius_max);
+        assert!(r.bias_valid.contains(r.bias_ui.start()));
+        assert!(r.bias_valid.contains(r.bias_ui.end()));
+        assert!(r.intensity_valid.contains(r.intensity_ui.start()));
+        assert!(r.intensity_valid.contains(r.intensity_ui.end()));
     }
 }

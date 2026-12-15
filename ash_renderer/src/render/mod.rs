@@ -139,15 +139,14 @@ pub use passes::ibl::{
 
 // ---- passes::ssao / reflection / ray_tracing / gi ----
 pub use passes::ssao::{
-    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoDumpData, SsaoFrameDraw, SsaoGpu,
-    SsaoSettings, SsaoSettingsPatch, SsaoStage, SsaoStatsSnapshot, SSAO_STEPS_RANGE,
-    SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
+    apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoFrameDraw, SsaoGpu, SsaoParamRanges,
+    SsaoPrepareInput, SsaoSettings, SsaoSettingsPatch, SsaoStage, SSAO_PARAM_RANGES,
+    SSAO_STEPS_RANGE, SSAO_UI_BIAS_RANGE, SSAO_UI_INTENSITY_RANGE, SSAO_UI_RADIUS_RANGE,
 };
-pub use passes::reflection::reflection_frame_draw::ReflectionFrameDraw;
-pub use passes::reflection::reflection_ssr_pass::SsrFrameDraw;
 pub use passes::reflection::{
-    apply_ssr_settings, read_ssr_stats, ReflectionGpu, ReflectionSettings, ReflectionStage,
-    SsrSetParams, SsrStatsParams,
+    apply_ssr_settings, read_ssr_stats, ReflectionFrameDraw, ReflectionGpu, ReflectionPrepareInput,
+    ReflectionSettings, ReflectionStage, SsrParamRanges, SsrSetParams, SsrStatsParams,
+    SSR_PARAM_RANGES,
 };
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,

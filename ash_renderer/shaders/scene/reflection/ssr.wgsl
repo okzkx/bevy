@@ -1,6 +1,6 @@
-// 屏幕空间反射步进（10.3，半分辨率 compute）。
+// 屏幕空间反射步进（半分辨率 compute）。
 //
-// 口径（与施工计划 §1 一致）：
+// 口径：
 // - **世界空间步进**：`P(t) = origin + dir·t`，每步用 `frame.view_proj` 投影回屏幕取 uv 与
 //   视深（`clip.w`，与 SSAO/调试图 MODE_DEPTH 同口径），不引入视图矩阵（UBO 无 view 矩阵，
 //   352B 契约不动）。
@@ -26,7 +26,6 @@
 // #import ibl
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
-@group(1) @binding(0) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
 @group(1) @binding(2) var hdr_tex: texture_2d<f32>;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
@@ -35,7 +34,7 @@
 @group(2) @binding(0) var raw_out: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var key_out: texture_storage_2d<r32float, write>;
 
-// push（128 B）布局与 `ssr_pass.rs::SSR_PUSH_BYTES` / `reflection.rs::reflection_push` 一一对应：
+// push（128 B）布局与 `passes/reflection/resources/pipelines.rs::SSR_PUSH_BYTES` 一一对应：
 // 0..24 尺寸与步数、24..44 五个 f32 参数、48..112 上一帧 view_proj、112..120 抖动、
 // 120..124 时域权重（0 = 关闭）。
 struct PushSsr {
@@ -78,9 +77,8 @@ fn clip_w(clip: vec4f) -> f32 {
     return dot(row, clip);
 }
 
-// 世界点 → 屏幕 uv；返回 false 表示在相机背后或屏幕外。
-fn project_uv(p: vec3f) -> vec2f {
-    let clip = frame.view_proj * vec4f(p, 1.0);
+// 裁剪空间坐标 → 屏幕 uv（调用方复用已算好的 clip，避免步进与二分循环重复 mat4×vec4）。
+fn clip_to_uv(clip: vec4f) -> vec2f {
     let ndc = clip.xy / clip.w;
     return vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 }
@@ -102,7 +100,7 @@ fn none_hit() -> SsrHit {
     return SsrHit(vec3f(0.0), 0.0, 0.0, 0u);
 }
 
-// 半分辨率 compute 下的 Toksvig 屏幕空间法线方差粗糙度撑开（10.6.1，与合成端 `ibl_roughness` 同口径）：
+// 半分辨率 compute 下的 Toksvig 屏幕空间法线方差粗糙度撑开（与合成端 `ibl_roughness` 同口径）：
 // compute 无硬件 `dpdx/dpdy`，用本全分辨率像素与右、下邻像素的法线差分近似导数方差，
 // 把枝叶/帘布刺绣等高频凹凸表面的局部低粗糙度纹素撑开，避免在粗糙面上打出散射噪点。
 fn ssr_roughness_2x2(pix: vec2i, full_max: vec2i, n: vec3f, v: vec3f, raw_roughness: f32) -> f32 {
@@ -155,12 +153,11 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     // 取反哨兵会让「第一步就落在几何后面」的像素（掠射、轮廓内侧）在 i=0 直接判命中，
     // 表现为物体边上的一圈假反射外壳。
     var prev_delta = -1.0;
-    // 上一个「明确在几何之前」的采样点（delta < 0）。命中细化必须从这对前后夹逼开始，
+    // 上一个「明确在几何之前」的采样点（reverse-Z 下 delta > 0）。命中细化必须从这对前后夹逼开始，
     // 否则 bracket 落在几何内部，二分收敛到错误的交点，表现为掠射处一圈圈台阶带。
     var front_t = t_min;
     var has_front = false;
     var hit_t = t_min;
-    var hit_uv = uv;
     var found = false;
     var i = 0u;
     loop {
@@ -176,7 +173,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         if (clip.w <= 0.0) {
             break;
         }
-        let suv = project_uv(p);
+        let suv = clip_to_uv(clip);
         if (inside(suv)) {
             let spix = vec2i(clamp(suv * full, vec2f(0.0), full - vec2f(1.0)));
             let sd = textureLoad(depth_tex, spix, 0).r;
@@ -190,7 +187,6 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
                 let hit_n = normalize(textureLoad(normal_tex, spix, 0).xyz);
                 if (delta < 0.0 && prev_delta > 0.0 && dot(hit_n, dir) < -0.05) {
                     hit_t = t;
-                    hit_uv = suv;
                     found = true;
                     break;
                 }
@@ -205,13 +201,13 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         i = i + 1u;
     }
     if (!found) {
-        // 10.6.1：步进未命中屏幕几何时直接返回 none_hit()（w = 0），保留原本由 G-buffer 合成写进
+        // 步进未命中屏幕几何时直接返回 none_hit()（w = 0），保留原本由 G-buffer 合成写进
         // HDR 的 IBL 预滤波高光，禁止在无室内遮挡判据下回退到室外全亮度解析天空。
         return none_hit();
     }
 
     // 二分细化：t0 在几何前面、t1 在后面，4 次把命中点收敛到像素级。
-    // t0 取「最后一个 delta < 0 的采样点」而不是上一个采样点——掠射时上一个采样点往往
+    // t0 取「最后一个 delta > 0 的采样点」而不是上一个采样点——掠射时上一个采样点往往
     // 已经在几何内部，那样二分区间不含真实交点。
     var t0 = select(max(prev_t, t_min), front_t, has_front);
     var t1 = hit_t;
@@ -222,7 +218,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         if (clip.w <= 0.0) {
             break;
         }
-        let suv = project_uv(p);
+        let suv = clip_to_uv(clip);
         if (!inside(suv)) {
             break;
         }
@@ -239,7 +235,11 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         }
     }
 
-    let final_uv = project_uv(origin + dir * t1);
+    let final_clip = frame.view_proj * vec4f(origin + dir * t1, 1.0);
+    if (final_clip.w <= 0.0) {
+        return none_hit();
+    }
+    let final_uv = clip_to_uv(final_clip);
     if (!inside(final_uv)) {
         return none_hit();
     }

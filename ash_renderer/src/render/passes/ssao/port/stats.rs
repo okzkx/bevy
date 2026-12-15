@@ -1,20 +1,17 @@
-//! SSAO 控制面：收口设置应用、AO 图 1/16 抽样统计与全图原始回读，对外只暴露纯数据快照，
-//! 协议层（`remote/features/ssao.rs`）不再接触 `Context`/`SsaoTargets`/`readback_*`。
+//! SSAO 统计回读与全图导出控制面：带 `slot` 边界守卫与 `written == None` 拦截，杜绝越界 panic 与未写垃圾读回。
 
 use ash::vk;
 use bevy::prelude::World;
 
-use crate::render::core::device::context::Context;
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::one_shot_readback::readback_image_region;
-use crate::render::core::port_error::{port_internal, port_res, port_res_mut, PortError};
+use crate::render::core::port_error::{port_internal, port_res, PortError};
+use crate::render::passes::ssao::config::SsaoSettings;
+use crate::render::passes::ssao::ssao_gpu::SsaoGpu;
 use crate::render::stats::perf_ledger::PerfLedger;
 
-use super::ssao_gpu::SsaoGpu;
-use super::ssao_settings::{SsaoSettings, SsaoSettingsPatch};
-
-/// 抽样步长（纹素）：每行取 `1 / READBACK_STRIDE` 行、行内每 4 个取 1 个。
+/// 抽样步长（纹素）：2D 4×4 均匀抽样（1/16）。
 const READBACK_STRIDE: u32 = 4;
-
 /// 「暗部」阈值：`ao` 低于它算接触阴影覆盖像素。
 const DARK_AO: f32 = 0.8;
 
@@ -45,24 +42,36 @@ pub struct SsaoDumpData {
     pub written: Option<usize>,
 }
 
-/// 应用 SSAO 参数补丁并返回生效后的完整设置。
-pub fn apply_ssao_settings(
-    world: &mut World,
-    patch: SsaoSettingsPatch,
-) -> Result<SsaoSettings, PortError> {
-    if patch.is_empty() {
-        return Err(PortError::invalid_params(
-            "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation 之一",
-        ));
+/// 校验并解析帧槽号：越界 `slot` 返回 `PortError::InvalidParams`，绝不越界 panic。
+fn resolve_slot(requested: Option<u32>, written: Option<usize>) -> Result<usize, PortError> {
+    match requested {
+        Some(s) => {
+            let slot = s as usize;
+            if slot >= MAX_FRAMES_IN_FLIGHT {
+                return Err(PortError::invalid_params(format!(
+                    "slot {s} 越界（有效范围 0..{MAX_FRAMES_IN_FLIGHT}）"
+                )));
+            }
+            Ok(slot)
+        }
+        None => Ok(written.unwrap_or(0)),
     }
-    let mut settings = port_res_mut::<SsaoSettings>(world)?;
-    settings
-        .apply_patch(patch)
-        .map_err(PortError::invalid_params)?;
-    Ok(*settings)
 }
 
-/// 读取 SSAO 参数、`ssao_ms` 与全分辨率 AO 图抽样统计；关档或尺寸为零时不触发 GPU 回读。
+/// 导出前守卫：若从未有有效 SSAO 帧提交（`written == None`），拒绝回读未初始化显存。
+fn ensure_dump_ready(written: Option<usize>) -> Result<(), PortError> {
+    if written.is_none() {
+        return Err(PortError::internal(
+            "SSAO 尚未完成任何有效帧写入，暂不可导出（请等待首帧开启渲染后重试）",
+        ));
+    }
+    Ok(())
+}
+
+/// 读取 SSAO 参数、`ssao_ms` 与全分辨率 AO 图抽样统计；关档、尺寸为零或尚未写入时不触发 GPU 回读。
+///
+/// # Errors
+/// `slot` 越界、资源缺席或回读失败。
 pub fn read_ssao_stats(
     world: &World,
     slot: Option<u32>,
@@ -73,13 +82,14 @@ pub fn read_ssao_stats(
     let targets = gpu.targets();
     let extent = targets.full_extent();
     let written = targets.written_slot();
-    let slot = slot.map_or_else(|| written.unwrap_or(0), |s| s as usize);
+    let slot = resolve_slot(slot, written)?;
     let ssao_ms = port_res::<PerfLedger>(world)?
         .percentile(0.5, |s| s.gpu_ssao_ms)
         .map(f64::from);
     let (rx, ry, rw, rh) = stats_region(rect, extent);
 
-    if !settings.enabled || extent.width == 0 || extent.height == 0 {
+    // 关档、尺寸为零或尚未有任何有效写入时不触发回读，杜绝读回未初始化垃圾
+    if !settings.enabled || extent.width == 0 || extent.height == 0 || written.is_none() {
         return Ok(SsaoStatsSnapshot {
             settings,
             ssao_ms,
@@ -100,7 +110,9 @@ pub fn read_ssao_stats(
         Vec::new()
     } else {
         let ctx = port_res::<Context>(world)?;
-        let image = targets.full_image(slot);
+        let image = targets
+            .full_image_checked(slot)
+            .ok_or_else(|| PortError::internal(format!("SSAO 帧槽 {slot} AO 图尚未建立")))?;
         readback_image_region(
             ctx,
             image,
@@ -148,6 +160,9 @@ pub fn read_ssao_stats(
 }
 
 /// 回读全分辨率 AO 图原始小端 `f32` 字节流（供 `ssao_dump` 写盘取证）。
+///
+/// # Errors
+/// `slot` 越界、目标未建、尚无有效写入（`written == None`）或回读失败。
 pub fn read_ssao_dump(world: &World, slot: Option<u32>) -> Result<SsaoDumpData, PortError> {
     let gpu = port_res::<SsaoGpu>(world)?;
     let targets = gpu.targets();
@@ -156,11 +171,15 @@ pub fn read_ssao_dump(world: &World, slot: Option<u32>) -> Result<SsaoDumpData, 
         return Err(port_internal("SSAO 目标尚未建立")("extent 为 0"));
     }
     let written = targets.written_slot();
-    let slot = slot.map_or_else(|| written.unwrap_or(0), |s| s as usize);
+    let slot = resolve_slot(slot, written)?;
+    ensure_dump_ready(written)?;
+    let image = targets
+        .full_image_checked(slot)
+        .ok_or_else(|| PortError::internal(format!("SSAO 帧槽 {slot} AO 图尚未建立")))?;
     let ctx = port_res::<Context>(world)?;
     let bytes = readback_image_region(
         ctx,
-        targets.full_image(slot),
+        image,
         vk::ImageAspectFlags::COLOR,
         vk::ImageLayout::GENERAL,
         vk::Offset2D { x: 0, y: 0 },
@@ -189,7 +208,7 @@ fn stats_region(rect: Option<[u32; 4]>, extent: vk::Extent2D) -> (u32, u32, u32,
     (x, y, w, h)
 }
 
-/// 按 [`READBACK_STRIDE`] 抽行/抽纹素统计 AO：返回（和、暗部数、样本数、最小、最大）。
+/// 按 [`READBACK_STRIDE`] 2D 4×4 抽行/抽纹素统计 AO：返回（和、暗部数、样本数、最小、最大）。
 fn ao_histogram(bytes: &[u8], width: u32) -> (f64, u64, u64, f32, f32) {
     let stride = READBACK_STRIDE as usize;
     let width = width as usize;
@@ -225,6 +244,22 @@ fn ao_histogram(bytes: &[u8], width: u32) -> (f64, u64, u64, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_slot_and_dump_guard_reject_invalid_states() {
+        assert_eq!(resolve_slot(None, None).unwrap(), 0);
+        assert_eq!(resolve_slot(None, Some(1)).unwrap(), 1);
+        assert_eq!(resolve_slot(Some(0), None).unwrap(), 0);
+        assert!(matches!(
+            resolve_slot(Some(MAX_FRAMES_IN_FLIGHT as u32), Some(0)),
+            Err(PortError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            ensure_dump_ready(None),
+            Err(PortError::Internal(_))
+        ));
+        assert!(ensure_dump_ready(Some(0)).is_ok());
+    }
 
     #[test]
     fn histogram_samples_every_fourth_texel_and_row() {

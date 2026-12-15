@@ -16,8 +16,9 @@ use crate::render::passes::gi::resources::{
     SCREEN_TEMPORAL_PIPELINE, SCROLLING_PIPELINE, SPATIAL_FILTER_PIPELINE,
     TEMPORAL_FILTER_PIPELINE, UPSAMPLE_PIPELINE, VOXEL_WIRE_PIPELINE,
 };
-use crate::render::passes::ssao::ssao_targets::{SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC};
-use crate::render::passes::ssao::{SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};
+use crate::render::passes::ssao::{
+    SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,
+};
 
 use crate::render::passes::ibl::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC,
@@ -45,11 +46,9 @@ use crate::render::passes::post::smaa::{
 use crate::render::passes::ray_tracing::{
     RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
-use crate::render::passes::reflection::reflection_composite_pipeline::REFLECTION_COMPOSITE_PIPELINE;
-use crate::render::passes::reflection::reflection_copy_pipeline::REFLECTION_COPY_PIPELINE;
-use crate::render::passes::reflection::reflection_ssr_pass::{SSR_PIPELINE, SSR_RESOLVE_PIPELINE};
-use crate::render::passes::reflection::reflection_targets::{
-    MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC,
+use crate::render::passes::reflection::{
+    MARCH_SET_DESC, REFLECTION_COMPOSITE_PIPELINE, REFLECTION_COPY_PIPELINE,
+    REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC, SSR_PIPELINE, SSR_RESOLVE_PIPELINE,
 };
 use crate::render::passes::shadow::passes::{
     SCREEN_SHADOW_PIPELINE, SCREEN_SHADOW_RT_PIPELINE, SHADOW_BUILD_PIPELINE,
