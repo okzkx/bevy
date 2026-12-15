@@ -1,8 +1,8 @@
-// 环境 cubemap 捕获（compute 单入口）：把 9.1 物理天空逐面求值写进 cubemap mip0。
+// 环境 cubemap 捕获（compute 单入口）：把物理天空逐面求值写进 cubemap mip0。
 //
 // 只排除**太阳圆盘**（`include_sun = false`）；太阳附近的米氏前向峰（散射亮区）仍
 // 留在捕获里——HDRP 的 cubemap 烘焙同口径。金属上出现"第二个圆盘"才说明太阳没排干净，
-// 宽亮区是允许的（见段施工计划 §0.2）。
+// 宽亮区是允许的。
 //
 // 接口：set0 b0 = mip0 的 2D-array storage 视图（6 层），b1 = 帧 UBO（天空参数与
 // 相机海拔）。dispatch = (面宽/8, 面宽/8, 6)：z = 面号，一层一面；面内像素中心 →

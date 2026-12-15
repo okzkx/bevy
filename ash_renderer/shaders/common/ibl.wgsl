@@ -2,7 +2,7 @@
 // 与 split-sum 高光求值。不声明绑定：纹理/采样器/系数数组都由调用方作为参数传入，
 // 导入方自己声明 `@group/@binding` 全局量。
 //
-// 口径（见 `.agents/docs/开发步骤/9-表面缓存全局光照/9.2-天空盒IBL/施工计划：天空盒IBL.md`）：
+// 口径：
 // - 立方体面序按 Vulkan 约定：0=+X 1=-X 2=+Y 3=-Y 4=+Z 5=-Z；面内 u 向右、v 向下。
 //   捕获（写面）与硬件 `textureSampleLevel(texture_cube)`（读面）必须同一约定，接缝
 //   对不上就是这里写反了。
@@ -13,7 +13,7 @@
 // #import brdf
 // #import octahedral
 
-// 预滤波 mip 上界 = 级数 − 1（与 `environment.rs` 的 IBL_MAX_MIP 同源；改级数两边一起改）
+// 预滤波 mip 上界 = 级数 − 1（与 `passes/ibl/resources/targets.rs` 的 IBL_MAX_MIP 同源）
 const IBL_MAX_MIP: f32 = 8.0;
 
 // ---- 立方体面 ↔ 方向 ----
