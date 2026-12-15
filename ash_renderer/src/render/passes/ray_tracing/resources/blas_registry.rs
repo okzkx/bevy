@@ -1,12 +1,14 @@
 //! BLAS 注册表：按 mesh 资产身份缓存加速结构，构建输入直接指 `MeshPool` 的顶点/索引区间
 //!（不复制几何）。生命周期由驻留事件驱动——`ensure_build` 在资产锚定某行的记录写入时排建，
-//! `retire` 在资产退场/换内容时排销毁；销毁要等在飞帧用完（[`BlasRegistry::drain`]）。
+//! `retire` 在资产退场/换内容时排销毁（含未录制的 `pending` 立即取消）；已建成对象的销毁
+//! 要等在飞帧用完（[`BlasRegistry::drain`]）。
 //!
 //! 首版每个 BLAS 一条独立 storage buffer + AS 对象 + scratch buffer，offset 恒 0
 //!（AS 存储 offset 必须 256 倍数，VUID-03734 天然满足）。合并构建：一次
 //! `cmd_build_acceleration_structures` 带本帧全部待建条目，每条独立 scratch（不得共用同一段）。
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use ash::{vk, Device};
 use bevy::asset::AssetId;
@@ -14,11 +16,39 @@ use bevy::log::{debug, info};
 use bevy::mesh::Mesh;
 
 use crate::common::error::{Result, VulkanError};
-
 use crate::render::core::device::buffer::{align_up, BufferHandle, BufferRole, GpuBuffer};
 use crate::render::core::device::context::Context;
 use crate::render::core::device::ray_tracing_support::RayTracingProperties;
 use crate::render::resident::assets::mesh_pool::MeshSlot;
+
+/// 构造期间保护刚创建的 AS 句柄：若后续分配/校验失败，确保在 `storage` Drop 之前先销毁 AS。
+struct AsGuard<'a> {
+    accel: &'a ash::khr::acceleration_structure::Device,
+    handle: vk::AccelerationStructureKHR,
+}
+
+impl<'a> AsGuard<'a> {
+    fn new(
+        accel: &'a ash::khr::acceleration_structure::Device,
+        handle: vk::AccelerationStructureKHR,
+    ) -> Self {
+        Self { accel, handle }
+    }
+
+    fn take(mut self) -> vk::AccelerationStructureKHR {
+        let handle = self.handle;
+        self.handle = vk::AccelerationStructureKHR::null();
+        handle
+    }
+}
+
+impl Drop for AsGuard<'_> {
+    fn drop(&mut self) {
+        if self.handle != vk::AccelerationStructureKHR::null() {
+            unsafe { self.accel.destroy_acceleration_structure(self.handle, None) };
+        }
+    }
+}
 
 /// 一个已建成的 BLAS：AS 对象、它引用的存储 buffer（保活）与设备地址。
 struct BlasEntry {
@@ -43,6 +73,26 @@ struct PendingBuild {
     index_offset: u64,
     vertex_count: u32,
     primitive_count: u32,
+}
+
+/// 从已建成缓存与待建队列同步摘除指定身份（纯逻辑提取，便于无设备单测退场清理）。
+fn retire_from_queues<K: Eq + Hash, E, P>(
+    entries: &mut HashMap<K, E>,
+    pending: &mut Vec<P>,
+    id: &K,
+    pending_id: impl Fn(&P) -> &K,
+) -> (Option<E>, Vec<P>) {
+    let entry = entries.remove(id);
+    let mut cancelled = Vec::new();
+    let mut i = 0;
+    while i < pending.len() {
+        if pending_id(&pending[i]) == id {
+            cancelled.push(pending.swap_remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    (entry, cancelled)
 }
 
 /// BLAS 注册表。`generation` 在建成/销毁时递增，地址表据此决定要不要整表重写。
@@ -128,23 +178,27 @@ impl BlasRegistry {
                 "BLAS 构建尺寸为 0（{id:?}，{primitive_count} 三角形）——几何区间形状可疑"
             )));
         }
+        // 声明顺序锁定回滚析构序：storage 先于 as_guard 声明，出错时先拆 AS 再放 storage。
         let storage = GpuBuffer::create(
             &self.device,
             ctx.memory_contract(),
             sizes.acceleration_structure_size,
             BufferRole::AccelerationStructureStorage,
         )?;
-        let as_ = unsafe {
-            self.accel.create_acceleration_structure(
-                &vk::AccelerationStructureCreateInfoKHR::default()
-                    .buffer(storage.buffer().raw())
-                    .offset(0)
-                    .size(sizes.acceleration_structure_size)
-                    .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),
-                None,
-            )
-        }
-        .map_err(|e| VulkanError::Init(format!("创建 BLAS 对象失败（{id:?}）: {e}")))?;
+        let as_guard = AsGuard::new(
+            &self.accel,
+            unsafe {
+                self.accel.create_acceleration_structure(
+                    &vk::AccelerationStructureCreateInfoKHR::default()
+                        .buffer(storage.buffer().raw())
+                        .offset(0)
+                        .size(sizes.acceleration_structure_size)
+                        .ty(vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL),
+                    None,
+                )
+            }
+            .map_err(|e| VulkanError::Init(format!("创建 BLAS 对象失败（{id:?}）: {e}")))?,
+        );
         // scratch 多分配一个对齐窗口：偏移必须满足 minScratchOffsetAlignment（VUID-03708），
         // 缓冲基地址不保证满足，按取整后的地址切一段
         let scratch_align =
@@ -159,11 +213,11 @@ impl BlasRegistry {
         let scratch_address = align_up(base, scratch_align) as vk::DeviceAddress;
         let scratch_offset = scratch_address - base;
         if scratch_offset + sizes.build_scratch_size > scratch.allocation_size() {
-            unsafe { self.accel.destroy_acceleration_structure(as_, None) };
             return Err(VulkanError::Contract(
                 "AS scratch 对齐窗口越界（分配大小不足）".into(),
             ));
         }
+        let as_ = as_guard.take();
         debug!(
             "BLAS 排建: {id:?} {primitive_count} 三角形，storage {}B + scratch {}B（build_scratch {}B）",
             sizes.acceleration_structure_size,
@@ -281,14 +335,27 @@ impl BlasRegistry {
         count
     }
 
-    /// 排销毁（资产退场/换内容）：AS 与 storage 进停尸房，等 `drain` 的帧侧等待后拆。
+    /// 排销毁（资产退场/换内容）：
+    /// - 已建成条目进停尸房，等 `drain` 的帧侧等待后拆；
+    /// - 仍在 `pending` 队列、从未录进命令缓冲的条目直接销毁其 AS 与 storage/scratch，
+    ///   防止资产热替换/退场时已作废的网格区间仍被后续帧录进构建命令。
     pub(crate) fn retire(&mut self, id: AssetId<Mesh>) -> bool {
-        let Some(entry) = self.entries.remove(&id) else {
-            return false;
-        };
-        self.retired.push((entry.as_, entry.storage));
-        self.generation += 1;
-        true
+        let (entry, cancelled) =
+            retire_from_queues(&mut self.entries, &mut self.pending, &id, |p| &p.id);
+        let mut removed = false;
+        if let Some(entry) = entry {
+            self.retired.push((entry.as_, entry.storage));
+            self.generation += 1;
+            removed = true;
+        }
+        for pending in cancelled {
+            // 未录制的 pending 从未被 GPU 引用：先拆 AS 再释放 storage 与 scratch。
+            unsafe { self.accel.destroy_acceleration_structure(pending.as_, None) };
+            drop(pending.storage);
+            drop(pending.scratch);
+            removed = true;
+        }
+        removed
     }
 
     /// 停尸房排空：先等全部在飞帧（GPU 用完旧 AS/scratch），再拆 AS/buffer。
@@ -312,7 +379,7 @@ impl BlasRegistry {
         self.scratch_graveyard.clear();
         if retired_count > 0 || scratch_count > 0 {
             debug!(
-                "BLAS 停尸房排空:拆 AS/storage {retired_count} 组，释放 scratch {scratch_count} 条（帧侧等待已过）"
+                "BLAS 停尸房排空: 拆 AS/storage {retired_count} 组，释放 scratch {scratch_count} 条（帧侧等待已过）"
             );
         }
         Ok(())
@@ -354,14 +421,58 @@ impl BlasRegistry {
 impl Drop for BlasRegistry {
     fn drop(&mut self) {
         // 不等 GPU：退出时 teardown_vulkan 已先 device_wait_idle
-        for (as_, _) in self.retired.drain(..) {
+        for (as_, storage) in self.retired.drain(..) {
             unsafe { self.accel.destroy_acceleration_structure(as_, None) };
+            drop(storage);
         }
         for p in self.pending.drain(..) {
             unsafe { self.accel.destroy_acceleration_structure(p.as_, None) };
+            drop(p.storage);
+            drop(p.scratch);
         }
         for (_, entry) in self.entries.drain() {
             unsafe { self.accel.destroy_acceleration_structure(entry.as_, None) };
+            drop(entry.storage);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::retire_from_queues;
+
+    /// 退场必须同时清理已建成条目与尚未录制的 pending 条目，避免作废网格区间残留。
+    #[test]
+    fn retire_removes_built_and_pending_entries_cleanly() {
+        let mut entries: HashMap<u32, &'static str> = HashMap::from([(1, "built_a"), (2, "built_b")]);
+        let mut pending: Vec<(u32, &'static str)> = vec![(3, "pending_c"), (4, "pending_d")];
+
+        // 仅在 pending 中的资产：必须被摘除取消，不影响其它条目
+        let (built, cancelled) = retire_from_queues(&mut entries, &mut pending, &3, |p| &p.0);
+        assert!(built.is_none());
+        assert_eq!(cancelled, vec![(3, "pending_c")]);
+        assert_eq!(pending, vec![(4, "pending_d")]);
+        assert_eq!(entries.len(), 2);
+
+        // 仅在 entries 中的资产：摘除进 retired 队列，pending 不动
+        let (built, cancelled) = retire_from_queues(&mut entries, &mut pending, &1, |p| &p.0);
+        assert_eq!(built, Some("built_a"));
+        assert!(cancelled.is_empty());
+        assert!(!entries.contains_key(&1));
+        assert_eq!(pending.len(), 1);
+
+        // 同时出现（异常双态）时两侧都彻底清掉
+        pending.push((2, "stale_pending_b"));
+        let (built, cancelled) = retire_from_queues(&mut entries, &mut pending, &2, |p| &p.0);
+        assert_eq!(built, Some("built_b"));
+        assert_eq!(cancelled, vec![(2, "stale_pending_b")]);
+        assert!(entries.is_empty());
+
+        // 不存在的身份返回空
+        let (built, cancelled) = retire_from_queues(&mut entries, &mut pending, &99, |p| &p.0);
+        assert!(built.is_none());
+        assert!(cancelled.is_empty());
     }
 }

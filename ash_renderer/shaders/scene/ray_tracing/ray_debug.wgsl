@@ -5,8 +5,8 @@
 // 接口：
 // - set0 b0 对象表（命中重建读记录；48B ObjectRecord）
 // - set1 b0 每帧 UBO（FrameUniforms：inv_view_proj / camera_pos）
-// - set2 b0 TLAS（acceleration_structure）/ b1 顶点池 / b2 索引池 /
-//   b3 调试图（rgba16float storage）/ b4 统计（atomic u32：0=射线数 1=命中数）
+// - set2 b0 TLAS（acceleration_structure）/ b1 顶点池 / b2 索引池（RAY_SCENE_SET_DESC）
+// - set3 b0 调试图（rgba16float storage）/ b1 统计（atomic u32：0=射线数 1=命中数，RAY_DEBUG_SET_DESC）
 // - push：width / height / view（0 距离色阶 / 1 世界法线 / 2 实例槽 hash）
 //
 // 主射线：像素 → uv → NDC（y 翻转与合成 pass 的 world_from_depth 同式）→ reverse-Z
@@ -21,8 +21,8 @@ enable wgpu_ray_query;
 @group(2) @binding(0) var scene_tlas: acceleration_structure;
 @group(2) @binding(1) var<storage, read> vertices: array<f32>;
 @group(2) @binding(2) var<storage, read> indices: array<u32>;
-@group(2) @binding(3) var debug_out: texture_storage_2d<rgba16float, write>;
-@group(2) @binding(4) var<storage, read_write> stats: array<atomic<u32>>;
+@group(3) @binding(0) var debug_out: texture_storage_2d<rgba16float, write>;
+@group(3) @binding(1) var<storage, read_write> stats: array<atomic<u32>>;
 
 // 未命中背景色（与 GI 无关，只为读图区分）。
 const MISS_COLOR: vec3f = vec3f(0.05, 0.08, 0.12);

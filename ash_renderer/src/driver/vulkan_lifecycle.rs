@@ -134,9 +134,9 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         list.extend_from_slice(&gi_stage.layouts());
         list.extend_from_slice(&ssao_stage.layouts());
         list.extend_from_slice(&reflection_stage.layouts());
-        // 光线求交集布局只在光线求交支持时存在
+        // 光线求交两套布局（场景常驻集 + 调试懒分配集）只在设备支持时登记
         if let Some(stage) = &ray_tracing_stage {
-            list.push(stage.set_layout());
+            list.extend_from_slice(&stage.layouts());
         }
         SetLayouts::new(list)?
     };

@@ -1,8 +1,8 @@
 //! 每帧 TLAS：按帧槽各一份 AS + 实例 buffer 的构建尺寸 + scratch。实例数组本体住在
 //! `InstanceTable`（set2 b11，compute 每帧写），本模块只管加速结构对象与构建命令。
 //!
-//! 更新策略：**每帧全量重建**（动态场景是前提），容量按在场 high-water
-//! 向上取整、不足时重建（先等全部在飞帧）。实例引用 0 合法（VUID-12281），缺席槽不造句化 BLAS。
+//! 更新策略：静态帧跳过、纯变换原地 `UPDATE`、拓扑/材质/LOD/流送变更全量 `BUILD`；
+//! 容量按在场 high-water 向上取整、不足时等全部在飞帧后重建。实例引用 0 合法（VUID-12281）。
 
 use ash::{vk, Device};
 
@@ -13,8 +13,66 @@ use crate::render::core::device::context::Context;
 use crate::render::core::device::ray_tracing_support::RayTracingProperties;
 use crate::render::MAX_FRAMES_IN_FLIGHT;
 
-/// 首建容量：即使空场景也要给 光线求交描述符集一个合法 TLAS 句柄（0 实例的 AS 不合法）。
+/// 首建容量：即使空场景也要给光线求交描述符集一个合法 TLAS 句柄（0 实例的 AS 不合法）。
 const INITIAL_CAPACITY: u32 = 1024;
+
+/// 保护单条刚建成的 TLAS 句柄，构造中途失败时确保先拆 AS 再释放 storage。
+struct AsGuard<'a> {
+    accel: &'a ash::khr::acceleration_structure::Device,
+    handle: vk::AccelerationStructureKHR,
+}
+
+impl<'a> AsGuard<'a> {
+    fn new(
+        accel: &'a ash::khr::acceleration_structure::Device,
+        handle: vk::AccelerationStructureKHR,
+    ) -> Self {
+        Self { accel, handle }
+    }
+
+    fn take(mut self) -> vk::AccelerationStructureKHR {
+        let handle = self.handle;
+        self.handle = vk::AccelerationStructureKHR::null();
+        handle
+    }
+}
+
+impl Drop for AsGuard<'_> {
+    fn drop(&mut self) {
+        if self.handle != vk::AccelerationStructureKHR::null() {
+            unsafe { self.accel.destroy_acceleration_structure(self.handle, None) };
+        }
+    }
+}
+
+/// 保护 `ensure_capacity` 批量新建的槽位列表：若第 `k` 槽建失败，先拆前 `k` 槽的 AS 再放 buffer。
+struct FreshSlotsGuard<'a> {
+    accel: &'a ash::khr::acceleration_structure::Device,
+    slots: Vec<TlasSlot>,
+}
+
+impl<'a> FreshSlotsGuard<'a> {
+    fn new(accel: &'a ash::khr::acceleration_structure::Device, cap: usize) -> Self {
+        Self {
+            accel,
+            slots: Vec::with_capacity(cap),
+        }
+    }
+
+    fn take(mut self) -> Vec<TlasSlot> {
+        std::mem::take(&mut self.slots)
+    }
+}
+
+impl Drop for FreshSlotsGuard<'_> {
+    fn drop(&mut self) {
+        for slot in self.slots.drain(..) {
+            unsafe { self.accel.destroy_acceleration_structure(slot.as_, None) };
+            drop(slot.storage);
+            drop(slot.scratch);
+        }
+    }
+}
 
 struct TlasSlot {
     as_: vk::AccelerationStructureKHR,
@@ -103,23 +161,27 @@ impl TlasFrame {
                 "TLAS 构建尺寸为 0（容量 {capacity} 实例）——设备属性异常"
             )));
         }
+        // storage 先于 as_guard 声明：失败时按逆序先拆 AS 再释放 storage。
         let storage = GpuBuffer::create(
             &self.device,
             ctx.memory_contract(),
             sizes.acceleration_structure_size,
             BufferRole::AccelerationStructureStorage,
         )?;
-        let as_ = unsafe {
-            self.accel.create_acceleration_structure(
-                &vk::AccelerationStructureCreateInfoKHR::default()
-                    .buffer(storage.buffer().raw())
-                    .offset(0)
-                    .size(sizes.acceleration_structure_size)
-                    .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL),
-                None,
-            )
-        }
-        .map_err(|e| VulkanError::Init(format!("创建 TLAS 对象失败: {e}")))?;
+        let as_guard = AsGuard::new(
+            &self.accel,
+            unsafe {
+                self.accel.create_acceleration_structure(
+                    &vk::AccelerationStructureCreateInfoKHR::default()
+                        .buffer(storage.buffer().raw())
+                        .offset(0)
+                        .size(sizes.acceleration_structure_size)
+                        .ty(vk::AccelerationStructureTypeKHR::TOP_LEVEL),
+                    None,
+                )
+            }
+            .map_err(|e| VulkanError::Init(format!("创建 TLAS 对象失败: {e}")))?,
+        );
         let scratch_align =
             u64::from(properties.min_acceleration_structure_scratch_offset_alignment).max(1);
         let scratch_needed = sizes.build_scratch_size.max(sizes.update_scratch_size);
@@ -132,13 +194,12 @@ impl TlasFrame {
         let base = ctx.buffer_address(scratch.buffer());
         let scratch_address = align_up(base, scratch_align) as vk::DeviceAddress;
         if scratch_address - base + scratch_needed > scratch.allocation_size() {
-            unsafe { self.accel.destroy_acceleration_structure(as_, None) };
             return Err(VulkanError::Contract(
                 "TLAS scratch 对齐窗口越界（分配大小不足）".into(),
             ));
         }
         Ok(TlasSlot {
-            as_,
+            as_: as_guard.take(),
             storage,
             scratch,
             scratch_address,
@@ -150,7 +211,7 @@ impl TlasFrame {
     /// TLAS（两帧槽各自 build/读，一帧的改写不能掀翻另一帧正在读的结构）。
     ///
     /// # Errors
-    /// 重建失败（旧结构保持不变，调用方随之致命退出）。
+    /// 重建失败（旧结构保持不变，半建新槽自动回收，零 AS 句柄泄漏）。
     pub(crate) fn ensure_capacity(
         &mut self,
         ctx: &Context,
@@ -163,11 +224,14 @@ impl TlasFrame {
         }
         let capacity = next_capacity(needed);
         wait()?;
-        // 先全部建好再换：create_slot 只借 &self，换绑循环里不回调它
-        let mut fresh = Vec::with_capacity(self.slots.len());
+        // 先全部建好再换：任一槽失败时 FreshSlotsGuard 自动销毁已建新槽的 AS + storage。
+        let mut fresh_guard = FreshSlotsGuard::new(&self.accel, self.slots.len());
         for _ in 0..self.slots.len() {
-            fresh.push(self.create_slot(ctx, properties, capacity)?);
+            fresh_guard
+                .slots
+                .push(self.create_slot(ctx, properties, capacity)?);
         }
+        let fresh = fresh_guard.take();
         for (slot, new_slot) in self.slots.iter_mut().zip(fresh) {
             let old = std::mem::replace(slot, new_slot);
             // 先销毁 AS 再释放它引用的 buffer
@@ -184,7 +248,7 @@ impl TlasFrame {
         self.generation
     }
 
-    /// 第 `slot` 帧槽的 TLAS 句柄（光线求交描述符集 b0）。
+    /// 第 `slot` 帧槽的 TLAS 句柄（`RAY_SCENE_SET_DESC` b0）。
     #[must_use]
     pub(crate) fn handle(&self, slot: usize) -> vk::AccelerationStructureKHR {
         self.slots[slot].as_
@@ -195,14 +259,14 @@ impl TlasFrame {
         self.slots[slot].capacity
     }
 
-    /// 两帧槽 TLAS 的 storage 字节合计（BRP 读数）。
+    /// 全部帧槽 TLAS 的 storage 字节合计（BRP 读数）。
     #[must_use]
     pub(crate) fn bytes(&self) -> u64 {
         self.slots.iter().map(|s| s.storage.allocation_size()).sum()
     }
 
-    /// 录 TLAS 构建命令：实例数组（compute 本帧写）→ 屏障 → `cmd_build_acceleration_structures`
-    /// → 屏障（构建写 → compute/ray query 读）。
+    /// 录 TLAS 构建命令：实例数组（compute 本帧写）+ 同帧 BLAS 构建 → 单道屏障 →
+    /// `cmd_build_acceleration_structures` → 屏障（构建写 → compute/片元 ray query 读）。
     pub(crate) fn record_build(
         &self,
         cb: vk::CommandBuffer,
@@ -216,7 +280,7 @@ impl TlasFrame {
             instance_count <= slot_state.capacity,
             "TLAS 容量保证未先执行（实例数超容量）"
         );
-        // 同帧新建 BLAS（AS 构建写）与 compute 写实例数组 → TLAS 构建读，均需在本道屏障收口
+        // 同帧新建 BLAS（AS 构建写）与 compute 写实例数组 → TLAS 构建读，统一在本道屏障收口。
         unsafe {
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::COMPUTE_SHADER
@@ -262,12 +326,13 @@ impl TlasFrame {
                 &[std::slice::from_ref(&range)],
             );
         }
-        // 构建写 → 后续 compute 的 ray query 读
+        // 构建写 → 后续 compute（调试图/GI）与 fragment（RT 屏幕阴影）的 ray query 读。
         unsafe {
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::ACCELERATION_STRUCTURE_BUILD_KHR,
                 src_access: vk::AccessFlags::ACCELERATION_STRUCTURE_WRITE_KHR,
-                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
+                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
                 dst_access: vk::AccessFlags::ACCELERATION_STRUCTURE_READ_KHR
                     | vk::AccessFlags::SHADER_READ,
             }
@@ -283,6 +348,8 @@ impl Drop for TlasFrame {
             unsafe {
                 self.accel.destroy_acceleration_structure(slot.as_, None);
             }
+            drop(slot.storage);
+            drop(slot.scratch);
         }
     }
 }

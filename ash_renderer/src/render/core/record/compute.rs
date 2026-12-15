@@ -131,6 +131,24 @@ impl ComputeHandles {
         }
     }
 
+    /// 绑定 + push + 一维 dispatch，但不追加交接屏障（由紧随其后的合并屏障或帧末 fence 兜底）。
+    pub(crate) fn record_no_barrier(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        sets: &[DescSet],
+        push: &[u8],
+        groups: u32,
+    ) {
+        self.bind(device, cb, sets);
+        unsafe {
+            if !push.is_empty() {
+                device.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
+            }
+            device.cmd_dispatch(cb, groups, 1, 1);
+        }
+    }
+
     /// 单次 dispatch 的完整录制：[`Self::bind`] + [`Self::dispatch`]。
     pub(crate) fn record(
         &self,

@@ -41,7 +41,7 @@ use super::prepare::{
     bloom_draw, color_scope_draw, create_cluster_build_draw, create_frustum_cull_draw,
     create_indirect_draw, create_lod_draw, create_occlusion_draw, create_overlay_draw,
     exposure_draw, prepare_ray_tracing, prepare_reflection, shadow_frame_draw, smaa_draws,
-    transparent_draw, TlasDirtyHint,
+    transparent_draw, RayTracingFrameArgs,
 };
 use crate::driver::{
     diagnostics::FrameStopwatch,
@@ -85,7 +85,6 @@ pub(crate) fn draw_frame(
         scene_aabb_cache,
         occlusion_gate,
         ray_tracing,
-        ray_tracing_local,
         gi,
         gi_local,
         ssao,
@@ -429,23 +428,24 @@ pub(crate) fn draw_frame(
     // 为 None（整段跳过，画面与无光线求交时逐位一致）。容量增长会等全部在飞帧（低频）。
     let (ray_tracing_draw, rt_tlas_outcome, rt_debug_outcome) = prepare_ray_tracing(
         ray_tracing,
-        ray_tracing_local,
         &gpu.ctx,
         &mut gpu.frames,
         &mut scene.instance_table,
-        ledger,
-        &scene.pool,
-        &scene.lod_groups,
-        &dirty.model,
-        TlasDirtyHint {
-            scene_clean: ledger_quiescent && !parity_pending,
-            model_only,
-            lod_pending,
-            mask_alpha_test: gi.settings.mask_alpha_test,
+        RayTracingFrameArgs {
+            ledger,
+            pool: &scene.pool,
+            lod_groups: &scene.lod_groups,
+            dirty_models: &dirty.model,
+            dirty_hint: crate::render::TlasDirtyHint {
+                scene_clean: ledger_quiescent && !parity_pending,
+                model_only,
+                lod_pending,
+                mask_alpha_test: gi.settings.mask_alpha_test,
+            },
+            slot,
+            instance_count: indirect_count,
+            extent,
         },
-        slot,
-        indirect_count,
-        extent,
     )?;
 
     // —— overlay 绘制：图集整传（可能多一张 transfer 票据，本帧 upload_wait 快照必须在此后取，
@@ -546,6 +546,9 @@ pub(crate) fn draw_frame(
         gbuffer: post.gbuffer.targets(),
         composite: cluster.gpu.composite_rec(),
     };
+    let has_rt_debug = ray_tracing_draw
+        .as_ref()
+        .is_some_and(|draw| draw.debug.is_some());
     let has_gi = gi_draw.is_some();
     let has_estimation = gi_draw
         .as_ref()
@@ -612,6 +615,12 @@ pub(crate) fn draw_frame(
         upload_wait: UploadWait::snapshot(&gpu.uploader),
     };
     gpu.frames.record_frame(&target, &mut feature, &res)?;
+    let has_ssao = feature.ssao.is_some();
+    let has_reflection = feature.reflection.is_some();
+    drop(feature);
+    if let Some(rt_gpu) = ray_tracing.gpu.as_deref_mut() {
+        rt_gpu.on_submitted(slot, has_rt_debug);
+    }
     scene.instance_table.on_diag_submitted(slot, pass_frame.bound);
     // queueSubmit 成功后发布本次实际生产者、push 参数与 SCGI 写完标志；失败/让路保持资格为空。
     gi.gpu.on_submitted(
@@ -623,9 +632,9 @@ pub(crate) fn draw_frame(
         extent,
     );
     // SSAO 同样只在提交成功后发布"本槽 AO 已写完"，ssao_stats 据此判读回新鲜度。
-    ssao.gpu.on_submitted(slot, feature.ssao.is_some());
+    ssao.gpu.on_submitted(slot, has_ssao);
     // 反射图同样只在提交成功后发布"本槽已写完"，ssr_stats 据此判读回新鲜度。
-    reflection.gpu.on_submitted(slot, feature.reflection.is_some());
+    reflection.gpu.on_submitted(slot, has_reflection);
     watch.record_done();
 
     // —— present：OUT_OF_DATE 已在 present_digest 内标过时（下个帧首重建）；真失败

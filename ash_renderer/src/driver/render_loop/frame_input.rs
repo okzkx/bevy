@@ -6,8 +6,8 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
     ClusterInput, FrustumCullInput, GiInput, IndirectInput, LodInput, OcclusionGate,
-    OcclusionInput, OverlayInput, PostInput, RayTracingFrameLocal, ReflectionInput, ShadowInput,
-    SsaoInput, TransparentInput,
+    OcclusionInput, OverlayInput, PostInput, ReflectionInput, ShadowInput, SsaoInput,
+    TransparentInput,
 };
 use crate::{
     driver::{
@@ -48,7 +48,7 @@ pub(super) struct FrameTimingInput<'w> {
 pub(in crate::driver) struct RayTracingInput<'w> {
     /// 光线求交总开关（BRP ray_tracing_set 写；由统一设置入口注册）。
     pub(crate) settings: Option<Res<'w, RayTracingSettings>>,
-    /// 求交器自治 GPU 运行时包（含 RayScene + RayTracingTargets + RayTracingPipelines）。
+    /// 求交器自治 GPU 运行时包（含 RayScene + RaySceneSet + 懒分配 RayDebugTargets + 管线 + 跨帧状态机）。
     pub(crate) gpu: Option<ResMut<'w, RayTracingGpu>>,
 }
 
@@ -79,9 +79,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
     pub(in crate::driver::render_loop) scene_aabb_cache: Local<'s, SceneAabbCache>,
     pub(in crate::driver::render_loop) occlusion_gate: Local<'s, OcclusionGate>,
-    /// 求交器：光线求交资源族 + 总开关；设备不支持时 ray/targets/pipelines 全缺席。
+    /// 求交器：光线求交资源族 + 总开关；设备不支持时 `gpu` 缺席。
     pub(in crate::driver::render_loop) ray_tracing: RayTracingInput<'w>,
-    pub(in crate::driver::render_loop) ray_tracing_local: Local<'s, RayTracingFrameLocal>,
     /// 表面缓存：设置 + 自治 GPU 运行时包 + 跨帧状态。
     pub(in crate::driver::render_loop) gi: GiInput<'w>,
     pub(in crate::driver::render_loop) gi_local: Local<'s, GiFrameState>,

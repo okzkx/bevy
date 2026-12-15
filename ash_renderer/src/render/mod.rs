@@ -1,13 +1,12 @@
-//! Vulkan 渲染层，分七个目录。底下三层依赖只朝下：`core` ← `resident` ← `passes`；
-//! `frame` 在最上面把各 pass 串成一帧；`stats` 只做读数，谁都可以写它；`ray_tracing`
-//! 是求交器注册表；`registry` 是布局契约登记表。
+//! Vulkan 渲染层，分六个目录。底下三层依赖只朝下：`core` ← `resident` ← `passes`；
+//! `frame` 在最上面把各 pass 串成一帧；`stats` 只做读数，谁都可以写它；
+//! `registry` 是布局契约登记表。
 //!
 //! | 目录 | 内容 |
 //! |---|---|
 //! | `core` | `device`：context、swapchain、内存与 buffer、诊断回读、队列传输与 timeline ticket；`target`：颜色/深度附件；`binding`：set 布局声明、shader ABI 表、管线布局配方；`pipeline`：图形/compute/全屏管线骨架；`record`：绑定、屏障、dispatch、全屏 pass 的录制助手 |
 //! | `resident` | 常驻 GPU 数据：mesh 大池、贴图缓存、bindless 描述符表、每帧 UBO、实例表、光源表 |
-//! | `passes` | 渲染功能，一个功能一个自治包（`<Feature>Stage`/`<Feature>Gpu` + `*_port.rs` 控制面）：visibility、gbuffer、shadow、lighting、transparent、post、sky、ibl、ssao、reflection、gi、ray_tracing、overlay |
-//! | `ray_tracing` | 求交器注册表：BLAS/TLAS 的生命周期与地址表 |
+//! | `passes` | 渲染功能，一个功能一个自治包（`<Feature>Stage`/`<Feature>Gpu` + `port/` 控制面）：visibility、gbuffer、shadow、lighting、transparent、post、sky、ibl、ssao、reflection、gi、ray_tracing、overlay |
 //! | `frame` | 帧槽与同步、整帧录制编排、统一设置注册、帧率同步设置、着色调试模式 |
 //! | `stats` | GPU 计时、帧样本账、管线逐段追踪（`Prepared`/`SegmentOutcome`）、监控历史、egui pass 计时 |
 //! | `registry` | 布局契约登记表：全部管线/set 声明清单与契约测试 |
@@ -25,7 +24,6 @@
 mod core;
 mod frame;
 mod passes;
-mod ray_tracing;
 mod registry;
 mod resident;
 mod stats;
@@ -150,11 +148,12 @@ pub use passes::reflection::{
     apply_ssr_settings, read_ssr_stats, ReflectionGpu, ReflectionSettings, ReflectionStage,
     SsrSetParams, SsrStatsParams,
 };
-pub use self::ray_tracing::{RayScene, RayTracingSettings, TlasBuildMode};
 pub use passes::ray_tracing::{
     apply_ray_tracing_settings, ray_debug_draw, read_ray_tracing_census, read_ray_tracing_dump,
-    read_ray_tracing_stats, tlas_build_draw, RayTracingCensusParams, RayTracingDumpParams,
-    RayTracingFrameDraw, RayTracingGpu, RayTracingSetParams, RayTracingStage,
+    read_ray_tracing_stats, tlas_build_draw, RayScene, RayTracingCensusParams,
+    RayTracingCensusSnapshot, RayTracingDumpParams, RayTracingDumpResult, RayTracingFrameDraw,
+    RayTracingGpu, RayTracingPrepareInput, RayTracingSetParams, RayTracingSetResult,
+    RayTracingSettings, RayTracingStage, RayTracingStatsSnapshot, TlasBuildMode, TlasDirtyHint,
 };
 pub use passes::gi::{
     gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality, GiSettings,
