@@ -111,7 +111,7 @@
 4. **b1 托管权内收**：`git grep "ring_buffer("` 在 `driver/`、`remote/` 下零命中；`LightClusterTable::new` / `rebuild` 签名里不再有 `&[vk::Buffer]`；`init.rs` 里不再出现 `light_ring_buffers`。
 5. **ECS 单一资源**：`git grep "LightStore"` 在 `driver/`、`remote/`、`render/mod.rs` 下零命中（`render` 内部实现文件除外）；`init.rs` 只注册一个资源。
 6. **BRP 契约不变**：`ash_renderer/light_spawn` / `light_update` / `light_remove` / `light_stats` / `cluster_census` 的方法名、参数键、返回 JSON 字段名逐条比对标基线；运行期读一组 `light_spawn → light_stats → cluster_census` 的 JSON，与施工前基线结构一致（数值可因 spawn 而不同，结构必须相同）。
-7. **零渲染行为变化**：不改 WGSL、不改帧 UBO、不改 cluster 求交公式；`cluster_census` 的 `match` 仍为 `true`（有灯场景）。本段改动若能在运行实例上验证（见《[测试规范与方式](../../../rules/测试规范与方式.md)》三级：Remote 首选），按 Remote 读数核对；不能在运行实例上验证时如实说明未测与原因。
+7. **零渲染行为变化**：不改 WGSL、不改帧 UBO、不改 cluster 求交公式；`cluster_census` 的 `match` 仍为 `true`（有灯场景）。本段改动若能在运行实例上验证（见《[测试规范与方式](../../../../rules/测试规范与方式.md)》三级：Remote 首选），按 Remote 读数核对；不能在运行实例上验证时如实说明未测与原因。
 
 ---
 
