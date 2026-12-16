@@ -1,37 +1,37 @@
-# 施工 3.1：ECS 侧取数——材质缝接线与场景进场（零 Vulkan 代码）
+# 3.1 ECS 侧取数
 
-对应 [施工计划 §3](../施工计划：Bindless起步五段拆解.md)。本文件夹存放本段施工的讲解与记录文档。
+> 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)
 
-**目的**：先让数据在 ECS 里看得见——这是"取数链路"的取数半边，Vulkan 半边全部后置到施工 3.2 / 3.4。
+## 计划
 
-**一句话说明**：这一段做渲染数据的"取数"半边——材质缝接、glTF 场景进场、相机灯光引擎层自建、PostUpdate 采集快照，让场景先在 ECS 里看得见。全程零 Vulkan 代码，GPU 半边留给 3.2 和 3.4。
+先完全不写 Vulkan 代码，把模型、材质、相机和灯光在 Bevy 引擎侧接通并采集出来，打通渲染取数链路的前半截。
 
-**状态：✅ 已完成（2026-09-22）——3.1.1~3.1.4 全部收官；ECS 侧"数据看得见"落地，GPU 半边自施工 3.2 起步。段级收官总结见[《3.1-ECS侧取数总结》](3.1-ECS侧取数总结.md)**
+- **接通材质转换钩子**：关掉引擎自带渲染后，glTF 加载流程默认不再生成标准材质；需要自写轻量挂钩，把模型里的材质信息转成标准材质并挂到对应的网格实体上。
+- **让测试模型顺利进场**：加载 FlightHelmet 模型进场景，逐个补齐关掉自带渲染后缺失的基础设置，让所有网格、材质和贴图真正加载到位。
+- **自建相机与灯光**：手动创建与官方示例机位一致的相机、方向光和环境光，补上跟随窗口更新相机宽高比的逻辑，为 3.5 的同屏对照打底。
+- **写出帧末采集系统**：在每帧父子变换传播完成之后，读取带网格、全局变换和材质的实体，产出供后续上传与绘制消费的场景快照，并容忍资源异步加载期间的空帧。
+- **明确不碰什么**：本段全程零 Vulkan 代码，不做任何显存上传、描述符绑定或屏幕绘制，同时保证步骤 2 的清屏循环行为零回退。
 
-## 任务清单
+## 结果
 
-- [x] **3.1.1 材质缝接线**（步骤 2 遗留）：`init_asset::<StandardMaterial>()` 注册容器；官方 `GltfExtensionHandlerPbr` 是 `pub(crate)` 拿不到，但转换函数 `standard_material_from_gltf_material` 是 pub——自写 AshMaterialHook 实现三钩子（on_root 兜底材质 / on_material 转换 / on_spawn_mesh_and_material 插 `MeshMaterial3d`），注册进 `GltfExtensionHandlers`；✅ 2026-09-22，见[《材质缝接线：自写AshMaterialHook三钩子》](3.1.1-材质缝接线：自写AshMaterialHook三钩子.md)（hook 实际触发验证随 3.1.2 场景进场兑现）
-- [x] **3.1.2 场景进场**：Startup 里 `asset_server.load` FlightHelmet + spawn `WorldAssetRoot`；✅ 2026-09-22，见[《场景进场：一个load请求与三个禁渲染补位》](3.1.2-场景进场：一个load请求与三个禁渲染补位.md)（3.1.1 遗留的"hook 实际触发"已兑现：primitive 实体 6/6 带 MeshMaterial3d、6 材质 15 贴图入库）
-- [x] **3.1.3 相机与灯光**：手动 spawn 相机（`Camera` + `Projection` + `Transform`）与方向光/环境光（无 RenderPlugin，没人替我们建）；✅ 2026-09-22，见[《相机与灯光：引擎层自建与宽高比第四补位》](3.1.3-相机与灯光：引擎层自建与宽高比第四补位.md)（朝向偏差 0.0000°、宽高比 1.7778 跟随主窗口、GlobalAmbientLight 在位；环境光真身订正为 GlobalAmbientLight 资源——AmbientLight 在 0.20 已是相机组件）
-- [x] **3.1.4 采集系统 `collect_scene`**：挂 PostUpdate、`.after(TransformSystems::Propagate)`（0.20.0-dev 实名，旧文写的 `TransformPropagate` 已订正）；Query 采集 `Mesh3d`/`GlobalTransform`/`MeshMaterial3d`，`Assets::get` 容忍空帧（异步到货），产 `CollectedScene` 拓扑快照（3.2 上传 / 3.4 DrawList 的种子），日志报实体数/顶点数/材质数；✅ 2026-09-22，见[《采集系统：PostUpdate帧末直读与CollectedScene快照》](3.1.4-采集系统：PostUpdate帧末直读与CollectedScene快照.md)（primitive 6/6 带父链 6/6、顶点合计 55392 / 索引 284166、6 材质贴图槽 24 去重 15、传播契约 0.0000°）
+四项任务全部收官，测试模型的几何、材质和贴图在引擎侧已完整可读，可直接对接 3.2 的显存上传：
 
-## 验证（本段完成标准）
+- **测试场景完整进场**：FlightHelmet 全部 6 个网格部件（共 55,392 个顶点、284,166 个索引）、6 套标准材质和 15 张去重贴图全部正确入库，每个部件都带有完整的父子层级链，材质转换钩子实际触发通过验证。
+- **四个禁渲染缺口全部补齐**：依次补上了资产根路径配置、图片加载器注册、材质组件反射注册和相机宽高比随窗口更新这四项被禁渲染带走的基础功能。
+- **相机灯光对齐官方取景**：相机朝向误差为零，宽高比随主窗口实时同步，并订正了全局环境光与相机环境光组件在新版 Bevy 中的分工，与官方示例取景条件保持同源。
+- **运行稳定、结构整理同步跟进**：异步到货前的空帧被正常容忍、全程无崩溃，步骤 2 清屏循环无回退；任务间顺手把场景与底层代码按职责拆成子目录。本段产出的每帧场景快照属于静态阶段过渡方案，后来在步骤 4 已替换为跨帧增量账本。
 
-1. 日志稳定报出 FlightHelmet 的实体数、每 primitive 顶点数、6 材质 15 贴图（文件 15 张 png 全被引用；容器 Image 17 = 内置 2 + 15）；
-2. 无 panic，两 Tier 纪律（容忍空帧是正常态不是失败）；
-3. 清屏循环不受影响（步骤 2 行为零回退）。
+## 任务与记录
 
-## 材料清单
+| 编号 | 打算做什么 | 结果 | 记录 |
+|---|---|---|---|
+| 3.1.1 | 注册标准材质容器并自写 glTF 材质转换钩子 | 三段转换钩子落地，材质挂接能力就绪并随 3.1.2 实测兑现 | [施工记录](3.1.1-材质缝接线：自写AshMaterialHook三钩子.md) |
+| 3.1.2 | 加载 FlightHelmet 场景并补齐禁渲染带来的加载缺口 | 补齐根路径、图片加载与反射注册三处缺口，6 部件 6 材质 15 贴图全部入库 | [施工记录](3.1.2-场景进场：一个load请求与三个禁渲染补位.md) |
+| 3.1.3 | 引擎层手动搭建相机、方向光与环境光并对齐官方机位 | 相机与灯光就位、朝向零偏差，补齐第四处宽高比同步缺口 | [施工记录](3.1.3-相机与灯光：引擎层自建与宽高比第四补位.md) |
+| 3.1.4 | 在变换传播之后直读场景实体并输出采集快照 | 6 个部件拓扑、顶点索引与贴图引用全部核对吻合，空帧容忍正常 | [施工记录](3.1.4-采集系统：PostUpdate帧末直读与CollectedScene快照.md) |
 
-- **《[3.1-ECS侧取数总结.md](3.1-ECS侧取数总结.md)》——段级收官总结（2026-09-23）**：终态数据链与模块落点、四任务精要、合并坑表、段内定案（快照拓扑契约 / 解耦成组 / WorldAsset 术语 / 同帧 relay）、实测证据汇总、给 3.2 的接口
-- 《[材质交接面：StandardMaterial与GltfExtensionHandlerPbr.md](材质交接面：StandardMaterial与GltfExtensionHandlerPbr.md)》——任务 3.1.1 机制讲解篇（2026-09-22）：两层拆分的原因（bevy_gltf 故意不产渲染语义）、三钩子分工表、对项目的四个帮助（白嫖转换/采集查询目标/容器生命周期/A-B 同源）、为什么自写复刻、数据半边与 GPU 半边的边界
-- 《[3.1.1-材质缝接线：自写AshMaterialHook三钩子.md](3.1.1-材质缝接线：自写AshMaterialHook三钩子.md)》——任务 3.1.1 小节记录（2026-09-22）：缝在哪里断（容器 + handler 双失守）、loader 侧调用契约（标签 `{label}/std`、on_root 兜底）、代码落点与 `gltf::` 名字歧义坑、验证证据、顺手清掉的 步骤 2 存量 clippy
-- 《[3.1.2-场景进场：一个load请求与三个禁渲染补位.md](3.1.2-场景进场：一个load请求与三个禁渲染补位.md)》——任务 3.1.2 小节记录（2026-09-22）：进场链路与到货统计（兑现 3.1.1 hook 触发验证）、三个禁渲染补位（资产根路径 / ImageLoader 永久 Pending 卡死贴图加载 / MeshMaterial3d 反射注册 panic）、兜底材质不驻留容器的机制
-- 《[场景三层含义：glTF scene、WorldAsset与引擎World.md](场景三层含义：glTF scene、WorldAsset与引擎World.md)》——术语澄清篇（2026-09-22，3.1.2 中用户提出"glTF 只是资源集合，与引擎里各元素堆砌的场景会不会混"）：三层 scene 对照表（glTF scenes[] / WorldAsset / 引擎 World + Unity 映射）、SceneRoot→WorldAssetRoot 改名证据（源码注释：scene 术语让给 bevy_scene）、本项目行文口径与速查判定
-- 《[3.1.3-相机与灯光：引擎层自建与宽高比第四补位.md](3.1.3-相机与灯光：引擎层自建与宽高比第四补位.md)》——任务 3.1.3 小节记录（2026-09-22）：引擎搭台不代建演员（Camera/DirectionalLight 实体从来是场景代码的事）、裸 Camera 不用 Camera3d 的理由、环境光真身订正（GlobalAmbientLight 资源 vs AmbientLight 组件）、第四补位宽高比（camera_system 在渲染族，禁后归我们）、官方示例同源取景为 3.5 对照打底
-- 《[3.1.4-采集系统：PostUpdate帧末直读与CollectedScene快照.md](3.1.4-采集系统：PostUpdate帧末直读与CollectedScene快照.md)》——任务 3.1.4 小节记录，3.1 段收官篇（2026-09-22）：官方 Extract 缺位与帧末直读时机（PostUpdate、传播链之后；TransformSystems::Propagate / to_matrix 两处 API 订正）、快照只带拓扑不带内容的取舍、空帧容忍与传播契约（FlightHelmet 全恒等的诚实边界；贴图槽 24 去重 15 与容器 Image 17 互证）、代码落点与验证证据
-- 《[代码结构整理：scene拆组与src分层.md](../材料/代码结构整理：scene拆组与src分层.md)》——3.1.3 收尾整理（2026-09-22，3.1.4 之前）：scene.rs 按职责五拆成 scene/ 子模块（mod.rs = 组清单 + 重出口，含相机/灯光解耦成组的代码追平）、vulkan 三件归拢 vulkan/（context/swapchain/frames）；main 与宿主桥不动；3.1.4 collect 照子模块落位
+## 详细材料
 
-## 待决问题
-
-- ~~相机位姿与朝向~~：已按官方 FlightHelmet 示例取景——(0.7, 0.7, 1.0) 看向 (0, 0.3, 0)，方向光 ZYX 欧拉 (0, -0.15π, -0.15π)、20000 lx（见 3.1.3 §2，3.5 同屏对照同源复用）
+- **段级收官总结**：[3.1 ECS 侧取数总结](3.1-ECS侧取数总结.md)
+- **原理与术语**：[材质交接面：StandardMaterial 与 GltfExtensionHandlerPbr](材质交接面：StandardMaterial与GltfExtensionHandlerPbr.md) ｜ [场景三层含义：glTF scene、WorldAsset 与引擎 World](场景三层含义：glTF%20scene、WorldAsset与引擎World.md)
+- **结构整理与计划**：[代码结构整理：scene 拆组与 src 分层](../材料/代码结构整理：scene拆组与src分层.md) ｜ [施工计划：Bindless 起步五段拆解](../施工计划：Bindless起步五段拆解.md) ｜ [代码阅读路线](../../../阅读路线/路线.md)
