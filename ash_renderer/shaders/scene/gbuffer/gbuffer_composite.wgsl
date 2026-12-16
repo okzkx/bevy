@@ -186,17 +186,16 @@ fn apply_scgi(
             let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
             // 宏观天空可见度：取消旧硬下限，密闭室内低可见度区平滑压降至 0，半室外至户外顺滑恢复。
             let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis);
-            // 局部微表面与屏幕空间高光遮蔽（Lagarde）：独立调制近景缝隙反射，不与宏观围合混写。
-            let ao_local = mix(1.0, min(occlusion, ao), 0.6);
-            let p_rough = clamp(perceptual_roughness, 0.04, 1.0);
-            let local_spec_occ = clamp(
-                pow(NoV + ao_local, exp2(-16.0 * p_rough - 1.0)) - 1.0 + ao_local,
-                0.0,
-                1.0,
-            );
-            let sky_spec_occ = sky_macro * local_spec_occ;
-            spec_occ = mix(1.0, sky_spec_occ, cov * so_strength);
-            scgi_specular = ibl.specular * spec_occ;
+            // 局部微表面与屏幕空间高光遮蔽（Lagarde）：同时调制室外残余高光与室内低频高光基底。
+            let local_spec_occ = ibl_local_specular_occlusion(NoV, perceptual_roughness, occlusion, ao);
+            let blend = cov * so_strength;
+            let sky_mix = mix(1.0, sky_macro, blend);
+            let eff_local = mix(1.0, local_spec_occ, blend);
+            spec_occ = sky_mix * eff_local;
+            // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底，保住暗部金属轮廓。
+            let indoor_weight = max(eff_local - spec_occ, 0.0);
+            let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, ibl.f_env, indoor_weight);
+            scgi_specular = ibl.specular * spec_occ + indoor_spec;
         }
     }
     return ScgiEnv(scgi_diffuse + scgi_specular, spec_occ);
