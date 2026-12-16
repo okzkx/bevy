@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.11"
+step: 3
+title: egui 实体编辑
+status: completed
+status_label: 收官
+summary: 把 3.10 的选中详情区升级为真正可用的实体属性面板，让选中对象不仅能看清挂了哪些组件和数值，还能直接在面板里拖改位置、旋转和缩放
+research_docs:
+  - title: bevy_remote BRP 协议调研
+    path: ../../../笔记/宿主与场景/bevy_remote BRP协议.md
+---
+
 # 3.11 egui 实体编辑
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

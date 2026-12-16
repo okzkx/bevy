@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "5.5"
+step: 5
+title: 分档压测
+status: completed
+status_label: 收官
+summary: 给步骤 5 做客观收尾：按路线图统一性能测量标准，把 1 万、5 万、10 万三档实例规模配上零变化、少量变化和全动态三种工作负载全部实测一遍，用真实数字回答“这套 GPU 驱动渲染器现在能扛多大、瓶颈到底在哪”
+---
+
 # 5.5 分档压测
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 5：GPU 驱动与常驻大场景](../README.md)

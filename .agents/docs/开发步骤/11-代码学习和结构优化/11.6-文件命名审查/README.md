@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.6"
+step: 11
+title: 文件命名审查
+status: completed
+status_label: 收官
+summary: 把整个渲染器全部 285 个 Rust 源码文件名逐个过一遍，让每个文件“没打开之前光看名字就知道是干什么的”，扫清名不符实和简写过头的旧名字
+---
+
 # 11.6 文件命名审查
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

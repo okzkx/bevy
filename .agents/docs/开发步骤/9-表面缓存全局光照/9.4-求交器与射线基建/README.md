@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.4"
+step: 9
+title: 求交器与射线基建
+status: completed
+status_label: 收官
+summary: 把“射线怎么发射、撞到什么三角形、命中后怎么取回法线和贴图坐标”做成一套与全局光照完全解耦的通用基础设施，为后面的表面缓存采样打好底子
+---
+
 # 9.4 求交器与射线基建
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

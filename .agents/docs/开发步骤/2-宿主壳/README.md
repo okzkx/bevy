@@ -1,3 +1,63 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 2
+title: 宿主壳
+milestone: M1
+status: completed
+status_label: 已收官
+summary: 禁用官方渲染栈，打通 Bevy + Win32 原生窗口 + 自建 ash Vulkan 双帧清屏循环
+docs:
+  designs:
+    - title: 步骤 2 宿主壳搭建记录
+      path: 2-宿主壳搭建记录.md
+    - title: 帧流程：一帧之内各 Vulkan 对象如何接力
+      path: 材料/帧流程：一帧之内各Vulkan对象如何接力.md
+    - title: 错误处理体系：两 Tier 思想与优雅退出
+      path: ../../错误处理/错误处理体系：两Tier思想与优雅退出.md
+    - title: Context与Swapchain分家：按生命周期拆分
+      path: 材料/Context与Swapchain分家：按生命周期拆分.md
+    - title: PipelineStage：屏障与信号量的共同语言
+      path: 材料/PipelineStage：屏障与信号量的共同语言.md
+    - title: VulkanContext字段释义：从Entry到Swapchain
+      path: 材料/VulkanContext字段释义：从Entry到Swapchain.md
+    - title: 三者关系：Context、Swapchain与FramePool
+      path: 材料/三者关系：Context、Swapchain与FramePool.md
+    - title: 窗口闸门：最小化死锁与resize卡顿的实测与修复
+      path: 材料/窗口闸门：最小化死锁与resize卡顿的实测与修复.md
+  research:
+    - title: 窗口链路侦察：WinitPlugin、RawHandleWrapper与事件进ECS
+      path: 材料/窗口链路侦察：WinitPlugin、RawHandleWrapper与事件进ECS.md
+  reports:
+    - title: 已实现缺陷与修复验收（3.2 前置闭环）
+      path: ../3-静态取数链路/3.2-buffer侧上传/已实现缺陷与修复验收.md
+segments:
+  - id: "2.1"
+    title: 确定工程位置
+    status: completed
+    status_label: 收官
+    summary: 定下自研渲染器在仓库中的落点与依赖方式
+    result_summary: 定为仓库根目录独立成员工程，直接复用本仓 Bevy 依赖
+  - id: "2.2"
+    title: 组装禁渲染壳
+    status: completed
+    status_label: 收官
+    summary: 关闭自带渲染插件并解决连带报错，确认无原后端介入
+    result_summary: 禁用 8 个渲染插件与连带物理渲染插件，启动干净且无原后端初始化
+  - id: "2.3"
+    title: 接通窗口句柄链
+    status: completed
+    status_label: 收官
+    summary: 经原生窗口句柄建通设备、队列与交换链
+    result_summary: 手写 Windows 表面对接，实机成功建通设备与交换链
+  - id: "2.4"
+    title: 跑通清屏帧循环
+    status: completed
+    status_label: 收官
+    summary: 跑通双帧清屏、窗口缩放重建与优雅退出
+    result_summary: 清屏、缩放与有序退出跑通，并补修最小化死锁与缩放卡顿；初版同步缺陷已于 3.2 前关闭
+---
+
 # 步骤 2：宿主壳（禁渲染 Bevy 与 Vulkan 清屏循环）
 
 > 状态：**✅ 已收官**（历史实跑通过；后续复核查出的帧同步与退出缺陷已于步骤 3.2 关闭）｜ 对应[执行路线图](../学习目标实现步骤.md)

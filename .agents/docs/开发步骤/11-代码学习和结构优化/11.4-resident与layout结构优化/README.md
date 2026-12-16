@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.4"
+step: 11
+title: resident 与 layout 结构优化
+status: completed
+status_label: 收官
+summary: 把渲染底层设备目录和常驻资源目录按“谁依赖谁”的层次重新整理干净，让目录本身就能说明哪些是纯底层工具、哪些是通用常驻资源、哪些属于具体渲染或上传业务
+---
+
 # 11.4 resident 与 layout 结构优化
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

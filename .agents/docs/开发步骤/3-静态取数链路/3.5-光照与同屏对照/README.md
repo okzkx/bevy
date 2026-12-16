@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.5"
+step: 3
+title: 光照与同屏对照
+status: completed
+status_label: 收官
+summary: 把相机和灯光数据正式接入着色器，用受控的分项对比证明几何、贴图色彩和光照方向都画对了，为步骤 3 的静态渲染主链收官
+---
+
 # 3.5 光照与同屏对照
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

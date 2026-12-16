@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.1"
+step: 11
+title: GPUBuffer 封装
+status: completed
+status_label: 收官
+summary: 把显卡缓冲按“物理上放几份”分成两种一看就懂的类型，让读代码的人扫一眼字段就知道一块缓冲是“每帧各自一份、轮流使用”，还是“全局只放一份、长期常驻”
+research_docs:
+  - title: CPU 与 GPU 异步访问：三种存储与更新策略
+    path: ../../../笔记/资源更新与流送/CPU与GPU异步访问：三种存储与更新策略.md
+---
+
 # 11.1 GPUBuffer 封装
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

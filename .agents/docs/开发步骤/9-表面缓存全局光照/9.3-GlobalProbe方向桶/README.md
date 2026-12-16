@@ -1,3 +1,21 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.3"
+step: 9
+title: GlobalProbe 方向桶
+status: completed
+status_label: 收官
+summary: 基于 9.2 捕获好的同一张天空环境贴图，再生成一份按 16 个方向分桶存储的全局环境探针（GlobalProbe），让它既能与二阶球谐环境光做画质对照，也能提前定好后续表面缓存全局光照在覆盖范围之外的统一兜底数据格式
+research_docs:
+  - title: SH 与光照探针
+    path: ../../../笔记/光照与材质/SH与光照探针.md
+  - title: Unity SCGI 实现
+    path: ../../../笔记/光照与材质/Unity SCGI 实现.md
+  - title: Unity SCGI 调研
+    path: ../../../笔记/光照与材质/Unity SCGI 调研.md
+---
+
 # 9.3 GlobalProbe 方向桶
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

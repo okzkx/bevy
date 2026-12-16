@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.3"
+step: 4
+title: 异步就绪
+status: completed
+status_label: 收官
+summary: 把“资产发出加载请求但还没到货”的整条异步时间线管起来，避免没加载完就去读空显存，也避免加载失败的资产每帧无限空转重试
+---
+
 # 4.3 异步就绪
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

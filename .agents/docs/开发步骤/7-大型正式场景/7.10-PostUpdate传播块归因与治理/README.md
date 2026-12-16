@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.10"
+step: 7
+title: PostUpdate 传播块归因与治理
+status: completed
+status_label: 收官
+summary: 作为帧耗时治理四段的第三段，本段要搞清楚 zero_day 大场景下，Bevy 引擎的帧后更新阶段（PostUpdate）每帧为什么会吃掉约 8 ms，以及多核线程池为何反复满载
+---
+
 # 7.10 PostUpdate 传播块归因与治理
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

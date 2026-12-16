@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.5"
+step: 4
+title: 缺陷修复
+status: completed
+status_label: 收官
+summary: 把步骤 4 验收复核与全量审查汇总出来的 21 项问题（F1～F21）一口气修扎实，并按明确的关闭标准逐条核实，让增量链路真正能当步骤 5 的可靠底座
+---
+
 # 4.5 缺陷修复
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

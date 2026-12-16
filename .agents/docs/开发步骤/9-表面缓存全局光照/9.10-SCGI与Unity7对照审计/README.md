@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.10"
+step: 9
+title: SCGI 与 Unity 7 对照审计
+status: completed
+status_label: 收官
+summary: 拿本仓库已经跑通的表面缓存全局光照（SCGI）整条链路，与参照源 Unity 7 URP 的全部 40 个源文件逐一对齐复查，搞清楚哪里漏了、哪里多余、哪里写错了，把能小改修掉的高危缺陷当场解决，大改项整理清楚留给后续单独立项
+---
+
 # 9.10 SCGI 与 Unity 7 对照审计
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.6"
+step: 7
+title: 帧率与刷新率同步
+status: completed
+status_label: 收官
+summary: 7.5 修完掉帧后帧率一直停在 60.0 FPS，其实是因为程序启动时把窗口循环写死了每秒 60 次节流，并不是显卡只能跑这么快
+---
+
 # 7.6 帧率与刷新率同步
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

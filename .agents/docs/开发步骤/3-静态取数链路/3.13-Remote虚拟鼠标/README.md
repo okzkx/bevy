@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.13"
+step: 3
+title: Remote 虚拟鼠标
+status: completed
+status_label: 收官
+summary: 给远程脚本和 AI 配一只不依赖操作系统窗口的虚拟鼠标，通过本地远程协议把鼠标移动、按键和滚轮事件直接送进引擎内部事件缓冲，在不抢占用户真实光标和窗口焦点的前提下，就能像真人一样拖相机、点调试面板
+---
+
 # 3.13 Remote 虚拟鼠标
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

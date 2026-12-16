@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.2"
+step: 4
+title: 资产增量
+status: completed
+status_label: 收官
+summary: 解决 4.1 还没覆盖的另一条变化通道：物体引用的资产句柄本身没换，但资产里面的网格顶点、贴图像素或材质参数被改了，原先“显存里已经有一份就跳过”的逻辑会完全察觉不到
+---
+
 # 4.2 资产增量
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

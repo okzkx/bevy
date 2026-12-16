@@ -1,3 +1,26 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 7
+title: 大型正式场景
+milestone: M6
+status: completed
+status_label: 全段收官
+summary: 接入 Sponza / zero_day / Poly Haven 正式资产，并治理帧率同步、egui 重建与 CPU 瓶颈
+docs:
+  designs:
+    - title: 功能流程导读：三场景资产加载链路全景
+      path: 功能流程导读：三场景资产加载链路全景.md
+  research:
+    - title: 测试场景资产获取与处理
+      path: ../../笔记/宿主与场景/测试场景资产获取与处理.md
+    - title: 渲染性能归因方法
+      path: ../../笔记/工程方法/渲染性能归因方法.md
+  reports:
+    - title: 7-步骤7验收复核
+      path: 7-步骤7验收复核.md
+---
+
 # 步骤 7：大型正式场景
 
 > 状态：**✅ 全段收官**（`7.1`～`7.4` 完成步骤级验收归档，追加的性能治理与体验完善段 `7.5`～`7.12` 全部收官）｜ 对应[执行路线图](../学习目标实现步骤.md)

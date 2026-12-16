@@ -1,3 +1,23 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 6
+title: 高级剔除、LOD 与流送
+milestone: M5
+status: completed
+status_label: 全段收官
+summary: Hi-Z 遮挡剔除、GPU LOD 选档与迟滞、低保真常驻与 GPU 需求驱动细粒度显存流送
+docs:
+  designs:
+    - title: 功能流程导读：剔除LOD与流送全景
+      path: 功能流程导读：剔除LOD与流送全景.md
+  research:
+    - title: Hi-Z 遮挡
+      path: ../../笔记/可见性与GPU驱动/Hi-Z遮挡.md
+    - title: GPU LOD 与流送
+      path: ../../笔记/资源更新与流送/GPU LOD与流送.md
+---
+
 # 步骤 6：高级剔除、LOD 与流送
 
 > 状态：**✅ 全段收官**（`6.1`～`6.6` 共 6 段全部收官，步骤级统一验收归档未做）｜ 对应[执行路线图](../学习目标实现步骤.md)

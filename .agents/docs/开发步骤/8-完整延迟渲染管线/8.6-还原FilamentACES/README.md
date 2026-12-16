@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "8.6"
+step: 8
+title: 还原 Filament 完整 ACES
+status: completed
+status_label: 收官
+summary: "8.4 接入的简化版 ACES 色调曲线在实拍中暴露出明显的“画面发灰”问题：Sponza 受光地面在纯色视图下有约 24% 色彩饱和度，一打开光照却跌到接近 1% 的灰白色"
+research_docs:
+  - title: Filament 色调映射与 Color Grading 源码参考
+    path: ../../../笔记/光照与材质/Filament 色调映射参考.md
+---
+
 # 8.6 还原 Filament 完整 ACES
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 8：完整延迟渲染管线](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.2"
+step: 3
+title: buffer 侧上传
+status: completed
+status_label: 收官
+summary: 把 3.1 采集到的网格资产去重搬进显存大池，打通合批上传、时间线信号量（用递增数字跟踪 GPU 完成进度的同步对象）和跨队列依赖，并把前序遗留的同步缺陷先彻底修干净
+---
+
 # 3.2 buffer 侧上传
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

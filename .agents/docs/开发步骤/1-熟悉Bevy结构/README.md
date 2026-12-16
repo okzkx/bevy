@@ -1,3 +1,86 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 1
+title: 熟悉 Bevy 结构
+milestone: M1 前置
+status: completed
+status_label: 已收官
+summary: 摸清 Bevy 宿主框架、调度循环、插件禁用清单、数据/事件层与 glTF 加载链路
+docs:
+  designs:
+    - title: Bevy 结构笔记（主产出）
+      path: Bevy结构笔记.md
+    - title: DefaultPlugins分类
+      path: 材料/DefaultPlugins分类.md
+    - title: Plugin与PluginGroup机制
+      path: 材料/Plugin与PluginGroup机制.md
+    - title: SubApp机制与取舍
+      path: 材料/SubApp机制与取舍.md
+    - title: System与调度DSL
+      path: 材料/System与调度DSL.md
+    - title: System参数与数据访问
+      path: 材料/System参数与数据访问.md
+    - title: glTF加载链路：从磁盘到Mesh3d
+      path: 材料/glTF加载链路：从磁盘到Mesh3d.md
+    - title: 事件系统全景：Message队列与Observer回调
+      path: 材料/事件系统全景：Message队列与Observer回调.md
+    - title: 关系与层级：ChildOf、Children与变换传播
+      path: 材料/关系与层级：ChildOf、Children与变换传播.md
+    - title: 实体写路径：Bundle、Commands与Query改值
+      path: 材料/实体写路径：Bundle、Commands与Query改值.md
+    - title: 数据层全景：World、Entity、Resource与Asset
+      path: 材料/数据层全景：World、Entity、Resource与Asset.md
+  research:
+    - title: Bevy 编辑器路线与代码热重载
+      path: 材料/Bevy编辑器路线与代码热重载.md
+    - title: BSN 场景语法与 Unity 场景对比
+      path: 材料/BSN场景语法与Unity场景对比.md
+segments:
+  - id: "1.1"
+    title: 应用骨架与帧循环
+    status: completed
+    status_label: 收官
+    summary: 梳理应用启动、插件组装、子应用与每帧推进顺序
+    result_summary: 完整回答帧循环与调度顺序问题，产出主笔记、时序图与 Unity 对照
+  - id: "1.2"
+    title: 默认插件分类
+    status: completed
+    status_label: 收官
+    summary: 将默认插件分为宿主、渲染与无关三类，拉出禁用名单
+    result_summary: 明确禁用 8 个渲染插件的方案，确认数据层与渲染层解耦
+  - id: "1.3"
+    title: 数据层与读写路径
+    status: completed
+    status_label: 收官
+    summary: 弄清世界、实体、资源、资产以及系统参数和写入方式
+    result_summary: 整理出数据层全景、参数访问规则与实体写入选型
+  - id: "1.4"
+    title: 调度、事件与层级
+    status: completed
+    status_label: 收官
+    summary: 梳理系统排序、消息队列、观察者回调与父子变换传播
+    result_summary: 全部沉淀为专题笔记，厘清同步点与变换传播机制
+  - id: "1.5"
+    title: 场景与 glTF 加载
+    status: completed
+    status_label: 收官
+    summary: 了解 Bevy 场景语法以及 glTF 文件变成网格实体的链路
+    result_summary: 完成场景语法对照与 glTF 从磁盘到场景的五步链路梳理
+  - id: "1.6"
+    title: 编辑器与热重载
+    status: completed
+    status_label: 收官
+    summary: 了解 Bevy 编辑器演进方向及 Rust 热重载边界
+    result_summary: 厘清远程协议基建与热重载限制，确定不押注代码热重载
+  - id: "1.7"
+    title: 状态机与固定步长
+    status: deferred
+    status_label: 延后
+    summary: 了解游戏状态切换与固定时间步调度
+    result_summary: 大世界阶段再按需补学，按计划延后
+---
+
 # 步骤 1：熟悉 Bevy 的结构
 
 > 状态：**✅ 已收官** ｜ 对应[执行路线图](../学习目标实现步骤.md)

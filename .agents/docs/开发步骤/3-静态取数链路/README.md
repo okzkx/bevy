@@ -1,3 +1,36 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 3
+title: 静态取数链路
+milestone: M2
+status: completed
+status_label: 全段收官
+summary: 静态 glTF 进场、批量显存上传、Bindless 绘制，并补齐 egui 调试界面、BRP 远程控制与虚拟鼠标
+docs:
+  plans:
+    - title: 施工计划：Bindless起步五段拆解
+      path: 施工计划：Bindless起步五段拆解.md
+  designs:
+    - title: 功能流程导读：静态取数链路全景
+      path: 功能流程导读：静态取数链路全景.md
+    - title: 代码结构整理：main只做统筹（宿主桥分家）
+      path: 材料/代码结构整理：main只做统筹（宿主桥分家）.md
+    - title: 代码结构整理：scene拆组与src分层
+      path: 材料/代码结构整理：scene拆组与src分层.md
+    - title: 开放世界流送设计：滑动窗口驻留、淘汰与预算环
+      path: 材料/开放世界流送设计：滑动窗口驻留、淘汰与预算环.md
+  research:
+    - title: Bevy GUI 实现研究
+      path: ../../笔记/宿主与场景/Bevy GUI 实现研究.md
+    - title: bevy_remote BRP 协议
+      path: ../../笔记/宿主与场景/bevy_remote BRP协议.md
+    - title: naga 与 WGSL 工具链
+      path: ../../笔记/管线与计算/naga与WGSL工具链.md
+    - title: bindless 描述符语义
+      path: ../../笔记/显存与资源/bindless描述符语义.md
+---
+
 # 步骤 3：静态取数链路（从 glTF 模型画出画面与调试工具链）
 
 > 状态：**✅ 全段收官**（核心主链 `3.1`～`3.5` 与追加工具链 `3.6`～`3.13` 共 13 段全部完成）｜ 对应[执行路线图](../学习目标实现步骤.md)

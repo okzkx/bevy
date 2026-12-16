@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.4"
+step: 3
+title: 管线与绘制
+status: completed
+status_label: 收官
+summary: 把步骤 2 搭好的清屏循环真正升级成三维绘制循环，串起正式着色器、图形管线、深度缓冲和场景绘制列表，首次把完整的 FlightHelmet 模型画到屏幕上
+---
+
 # 3.4 管线与绘制
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

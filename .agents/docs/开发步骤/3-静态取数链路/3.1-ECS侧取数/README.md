@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.1"
+step: 3
+title: ECS 侧取数
+status: completed
+status_label: 收官
+summary: 先完全不写 Vulkan 代码，把模型、材质、相机和灯光在 Bevy 引擎侧接通并采集出来，打通渲染取数链路的前半截
+---
+
 # 3.1 ECS 侧取数
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

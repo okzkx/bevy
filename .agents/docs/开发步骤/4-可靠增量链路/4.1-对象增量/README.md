@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.1"
+step: 4
+title: 对象增量
+status: completed
+status_label: 收官
+summary: 把前面“每帧把场景从头扫一遍”的笨办法，升级成长期可运行的增量同步链路：只关心真正发生变化的物体，没动的时候就不向显卡传数据
+---
+
 # 4.1 对象增量
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

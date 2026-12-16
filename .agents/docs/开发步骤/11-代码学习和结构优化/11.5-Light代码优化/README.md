@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.5"
+step: 11
+title: Light 代码优化
+status: completed
+status_label: 收官
+summary: 理顺点光和聚光的管理边界：原来光源存储单独作为一个资源挂在宿主里，分簇光照表却要从外面借它的显存缓冲句柄，初始化、缩放窗口和远程控制都要同时盯两份资源
+---
+
 # 11.5 Light 代码优化
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

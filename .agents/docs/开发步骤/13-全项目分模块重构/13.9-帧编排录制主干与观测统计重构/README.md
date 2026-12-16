@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.9"
+step: 13
+title: 帧编排录制主干与观测统计重构
+status: completed
+status_label: 收官
+summary: 把串联整个渲染器的“总调度主干”——每帧编排、命令录制、窗口缩放重建、GPU 计时统计以及渲染层对外大门——一次整理利索
+---
+
 # 13.9 帧编排录制主干与观测统计重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

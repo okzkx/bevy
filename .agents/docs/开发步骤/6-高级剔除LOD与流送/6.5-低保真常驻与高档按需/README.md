@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "6.5"
+step: 6
+title: 低保真常驻与高档按需
+status: completed
+status_label: 收官
+summary: 修补 6.4 留下来的核心保底缺口：之前把最细的基准档当成“能不能画”的唯一门槛，显存一紧张把基准档淘汰掉，远处的物体就会从画面上凭空消失
+---
+
 # 6.5 低保真常驻与高档按需
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 6：高级剔除、LOD 与流送](../README.md)

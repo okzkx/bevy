@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.0"
+step: 13
+title: 基线冻结与契约加固
+status: completed
+status_label: 收官
+summary: 动工改全仓代码之前，先立好两样东西：一把客观的“前后对比尺子”，和一张编译期“防改错安全网”
+---
+
 # 13.0 基线冻结与契约加固
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

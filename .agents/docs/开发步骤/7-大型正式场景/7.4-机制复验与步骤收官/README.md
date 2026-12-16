@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.4"
+step: 7
+title: 机制复验与步骤收官
+status: completed
+status_label: 收官
+summary: 把步骤 7 前三段留下的收尾事项全部处理完：修掉真实场景暴露的相机冲突，排查大场景掉帧的猜测，跑完所有回归脚本，并完成步骤 7 的正式验收归档，给步骤 8 放行
+---
+
 # 7.4 机制复验与步骤收官
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

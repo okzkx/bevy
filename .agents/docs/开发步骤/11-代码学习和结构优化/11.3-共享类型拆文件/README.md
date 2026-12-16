@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.3"
+step: 11
+title: 共享类型拆文件
+status: completed
+status_label: 收官
+summary: 把“一个对外共享类型单独占一个文件”的代码规范落到已有代码里，把挤在同一个文件里的多个共享类型拆成独立文件，方便以后按名字直接找到定义
+---
+
 # 11.3 共享类型拆文件
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

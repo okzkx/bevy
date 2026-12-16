@@ -1,3 +1,38 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 9
+title: 表面缓存全局光照
+milestone: M8
+status: completed
+status_label: 阶段收尾（已闭环）
+summary: 程序化物理天空、IBL 环境光、硬件光追表面缓存全局光照（SCGI）首版、颜色校验与对照审计（结构重写已由 12.3 闭环）
+docs:
+  plans:
+    - title: 施工计划：天空盒、IBL 与表面缓存全局光照八段拆解
+      path: 施工计划：天空盒、IBL 与表面缓存全局光照八段拆解.md
+  research:
+    - title: Unity SCGI 调研
+      path: ../../笔记/光照与材质/Unity SCGI 调研.md
+    - title: Unity SCGI 实现
+      path: ../../笔记/光照与材质/Unity SCGI 实现.md
+    - title: 全局光照谱系调研
+      path: ../../笔记/光照与材质/全局光照谱系调研.md
+    - title: IBL 与无限远环境
+      path: ../../笔记/光照与材质/IBL与无限远环境.md
+    - title: SH 与光照探针
+      path: ../../笔记/光照与材质/SH与光照探针.md
+    - title: 程序化物理天空与地平线融合
+      path: ../../笔记/光照与材质/程序化物理天空与地平线融合.md
+  reports:
+    - title: 四档场景与实例组压测报告
+      path: 9.8-动态验收与压测/压测报告：四档场景与实例组读数.md
+    - title: SCGI 已知局限对照自检
+      path: 9.8-动态验收与压测/局限自检：SCGI已知局限对照.md
+    - title: SCGI 与 Unity 7 审计报告
+      path: 9.10-SCGI与Unity7对照审计/审计报告.md
+---
+
 # 步骤 9：天空盒、IBL 与表面缓存全局光照
 
 > 状态：**🚧 阶段收尾**（`9.1`～`9.10` 全部落地；9.10 审计留下的结构性改进后续已转入 [12.3 SCGI 全量优化](../12-架构解耦与体验性能优化/12.3-SCGI全量优化/README.md)）｜ 对应[执行路线图](../学习目标实现步骤.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.7"
+step: 7
+title: egui 重建裁剪优化
+status: completed
+status_label: 收官
+summary: 调试用的实体层级树窗口原本采用每帧全量重建全部节点行的做法，在 zero_day 这类七千多个物体、上万实体的大场景里，哪怕屏幕上只能看到几十行，CPU 每帧也要把上万行全部算一遍
+---
+
 # 7.7 egui 重建裁剪优化
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

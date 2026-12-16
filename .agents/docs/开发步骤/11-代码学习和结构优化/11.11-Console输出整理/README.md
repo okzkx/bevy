@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.11"
+step: 11
+title: Console 输出整理
+status: completed
+status_label: 收官
+summary: 把运行程序时杂乱刷屏的控制台日志整理成“重点一眼看见、明细按需展开、过滤精准可控”的清晰输出，不再让启动阶段一口气吐出将近 900 行信息淹没真正的问题
+---
+
 # 11.11 Console 输出整理
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

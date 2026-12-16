@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "12.3"
+step: 12
+title: SCGI 全量优化
+status: completed
+status_label: 收官
+summary: 保留“世界空间级联表面缓存 + 硬件光线查询多跳”的大方向，对表面缓存全局光照（SCGI，利用世界空间表面缓存计算的间接光照）来一次从底到顶的彻底重写，系统解决户外大场景下耗时近 10 ms 导致 GPU 满载、相机一动就闪烁、换
+---
+
 # 12.3 SCGI 全量优化
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 12：架构解耦与体验性能优化](../README.md)

@@ -1,3 +1,30 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 8
+title: 完整延迟渲染管线
+milestone: M7
+status: completed
+status_label: 全段收官
+summary: G-buffer 延迟管线、3D 分簇透明前向、Filament PBR、4 级 CSM/PCSS、HDR/ACES 与 SMAA
+docs:
+  plans:
+    - title: 施工计划：完整延迟渲染管线五段拆解
+      path: 施工计划：完整延迟渲染管线五段拆解.md
+  designs:
+    - title: 功能流程导读：完整延迟渲染管线一帧全景
+      path: 功能流程导读：完整延迟渲染管线一帧全景.md
+  research:
+    - title: Unity PBR 调研
+      path: ../../笔记/光照与材质/Unity PBR 调研.md
+    - title: Filament BRDF 源码参考
+      path: ../../笔记/光照与材质/Filament BRDF参考.md
+    - title: Filament 色调映射参考
+      path: ../../笔记/光照与材质/Filament 色调映射参考.md
+    - title: 体素渲染与 3D 光源分簇调研
+      path: ../../笔记/光照与材质/体素渲染调研.md
+---
+
 # 步骤 8：完整延迟渲染管线
 
 > 状态：**✅ 全段收官**（`8.1`～`8.6` 六段全部完成施工，步骤级验收归档待补）｜ 对应[执行路线图](../学习目标实现步骤.md)

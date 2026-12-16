@@ -1,3 +1,21 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.2"
+step: 9
+title: 天空盒 IBL
+status: completed
+status_label: 收官
+summary: 把 9.1 画出的物理天空真正变成能照亮物体的环境光源，也就是基于图像的环境光照（IBL），替换掉之前写死的常量环境光，给后续所有全局光照阶段建立可靠基线
+research_docs:
+  - title: Filament BRDF 参考
+    path: ../../../笔记/光照与材质/Filament BRDF参考.md
+  - title: Unity SCGI 实现
+    path: ../../../笔记/光照与材质/Unity SCGI 实现.md
+  - title: SH 与光照探针
+    path: ../../../笔记/光照与材质/SH与光照探针.md
+---
+
 # 9.2 天空盒 IBL
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

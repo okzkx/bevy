@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.4"
+step: 4
+title: 回收与热重载
+status: completed
+status_label: 收官
+summary: 完成步骤 4 主链的最后一环：资产不用以后能安全释放显存并复用腾出的空间，磁盘文件改动后能自动热重载上屏，加载失败的文件修好后也能自动恢复
+---
+
 # 4.4 回收与热重载
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

@@ -1,3 +1,19 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "8.2"
+step: 8
+title: Filament BRDF 与多光源
+status: completed
+status_label: 收官
+summary: 本段是步骤 8 真正让画面拥有物理质感的着色主体段：把原来简陋的漫反射着色替换成谷歌 Filament 引擎的标准物理光照模型（BRDF，描述光线照射到不同金属度和粗糙度表面时怎么反射），并把光源做成常驻显卡的数据表，让全屏光照合
+research_docs:
+  - title: Filament BRDF 源码参考
+    path: ../../../笔记/光照与材质/Filament BRDF参考.md
+  - title: Unity PBR 调研
+    path: ../../../笔记/光照与材质/Unity PBR 调研.md
+---
+
 # 8.2 Filament BRDF 与多光源
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 8：完整延迟渲染管线](../README.md)

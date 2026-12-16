@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.8"
+step: 7
+title: egui 按需求值
+status: completed
+status_label: 收官
+summary: 作为大场景帧耗时治理四段（7.8～7.11）的第一段，本段专门解决调试界面“明明内容半秒才变一次，却每帧都在重算整套界面和文本排版”的问题
+---
+
 # 7.8 egui 按需求值
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

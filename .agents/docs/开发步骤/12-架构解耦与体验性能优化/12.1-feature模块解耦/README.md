@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "12.1"
+step: 12
+title: feature 模块解耦
+status: completed
+status_label: 收官
+summary: 把各个渲染功能散落在驱动层、渲染层、调试界面和远程控制层之间的跨层粘连代码理顺，让每个功能自己管好自己的显卡资源、状态回报和对外控制入口，读代码和改功能不再满仓库跳着找
+---
+
 # 12.1 feature 模块解耦
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 12：架构解耦与体验性能优化](../README.md)

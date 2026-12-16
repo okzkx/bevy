@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "6.6"
+step: 6
+title: GPU 需求驱动细粒度流送
+status: completed
+status_label: 收官
+summary: 在 6.5 已经保证“缺高模也能画低模”的前提下，把流送的判断依据再往前推一步：过去全靠 CPU 自己猜哪些档位可能要用，本段让真正在现场做遮挡和选档的 GPU 直接把“我本帧命中了但显存里缺席的档位”记成一份紧凑的缺口清单，隔帧
+---
+
 # 6.6 GPU 需求驱动细粒度流送
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 6：高级剔除、LOD 与流送](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.6"
+step: 3
+title: 代码全量整理
+status: completed
+status_label: 收官
+summary: 3.5 主链跑通后，把全部源码通读盘点一遍，在零行为变化的前提下做一次轻度整理，让目录分工清楚、注释和代码说得一致，给紧接着要做的调试界面和增量更新打好底子
+---
+
 # 3.6 代码全量整理
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

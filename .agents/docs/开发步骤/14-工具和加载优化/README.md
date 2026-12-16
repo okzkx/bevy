@@ -1,3 +1,46 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 14
+title: 工具和加载优化
+status: planned
+status_label: 已立案待开工
+summary: 虚拟鼠标 2D 光标、WGSL 着色器热重载、大场景分批流式进场与渐进式 Mipmap 流送（VT/VSM 已调研拍板暂不上）
+updated_at: 2026-12-16
+docs:
+  plans:
+    - title: 施工计划：工具和加载优化三段拆解
+      path: 施工计划：工具和加载优化三段拆解.md
+  research:
+    - title: 虚拟纹理（VT）调研与本仓适配评估
+      path: ../../笔记/显存与资源/虚拟纹理调研.md
+    - title: 虚拟阴影贴图（VSM）调研与本仓适配评估
+      path: ../../笔记/光照与材质/虚拟阴影贴图调研.md
+    - title: naga 与 WGSL 工具链
+      path: ../../笔记/管线与计算/naga与WGSL工具链.md
+    - title: 显存纹理压缩（BCn 与磁盘缓存）
+      path: ../../笔记/显存与资源/显存纹理压缩.md
+segments:
+  - id: "14.1"
+    title: 虚拟鼠标2D光标
+    status: planned
+    status_label: 待开工
+    summary: 在渲染画面上叠加显示远程虚拟鼠标 2D 光标，实时反映注入落点与按键态，不碰输入通路
+    plan_doc: 施工计划：工具和加载优化三段拆解.md
+  - id: "14.2"
+    title: 着色器热重载
+    status: planned
+    status_label: 待开工
+    summary: 共用 WGSL 编译与反射模块，运行期监听着色器保存后自动重编并重建同接口管线，缺目录自动回退内置
+    plan_doc: 施工计划：工具和加载优化三段拆解.md
+  - id: "14.3"
+    title: 大场景分批流式进场与Mipmap流送
+    status: planned
+    status_label: 待开工
+    summary: 绕开整包加载秒出骨架、后台按偏移分批建网格与 BCn 烘焙、主线程分帧预算提交，叠加 .ashbcn 渐进式 Mipmap 流送（低清常驻消灭白图、近处高清化）
+    plan_doc: 施工计划：工具和加载优化三段拆解.md
+---
+
 # 步骤 14：工具和加载优化
 
 > 状态：**⬜ 未开工**（`14.1`～`14.3` 已立案；原候选的完整虚拟纹理 VT 与虚拟阴影贴图 VSM 已完成适配调研并拍板暂不实施，其中贴图流送收益改由 `14.3` 的渐进式 Mipmap 流送承接）｜ 对应[执行路线图](../学习目标实现步骤.md)

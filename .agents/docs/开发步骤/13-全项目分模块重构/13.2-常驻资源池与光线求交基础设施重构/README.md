@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.2"
+step: 13
+title: 常驻资源池与光线求交基础设施重构
+status: completed
+status_label: 收官
+summary: 把显卡里的常驻数据池和硬件光追底座彻底理顺，既省显存又修掉跨帧和切窗口时的隐患
+---
+
 # 13.2 常驻资源池与光线求交基础设施重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

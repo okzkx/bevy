@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "6.3"
+step: 6
+title: 粗粒度流送
+status: completed
+status_label: 收官
+summary: 前面两段解决了“少画点”，本段解决“显存装不下怎么办”：把资源从“开机全量常驻显存”改成“按显存预算动态换进换出”，让总资产大于显存预算的场景也能一边漫游一边稳定运行
+---
+
 # 6.3 粗粒度流送
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 6：高级剔除、LOD 与流送](../README.md)

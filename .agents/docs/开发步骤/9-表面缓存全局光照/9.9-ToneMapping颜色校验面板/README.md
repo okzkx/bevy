@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.9"
+step: 9
+title: ToneMapping 颜色校验面板
+status: completed
+status_label: 收官
+summary: 在后处理链路上加装一套“看得见颜色分布、不拖慢平时帧率”的 GPU 直方图观测工具，顺手补齐曝光与校色曲线控件，并把室内和纯室外天空两边的默认曝光重新标定到同一套合理参数上
+---
+
 # 9.9 ToneMapping 颜色校验面板
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

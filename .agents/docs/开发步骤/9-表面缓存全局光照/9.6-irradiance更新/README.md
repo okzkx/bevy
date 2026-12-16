@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.6"
+step: 9
+title: irradiance 更新
+status: completed
+status_label: 收官
+summary: 给 9.5 建好的每个活跃表面缓存块算上真实的间接光照：让每个缓存块每帧在法线半球内发出少量射线，汇总直射光、自发光和二次反弹光，并做成带方差引导的时域平滑更新
+research_docs:
+  - title: Unity SCGI 实现
+    path: ../../../笔记/光照与材质/Unity SCGI 实现.md
+---
+
 # 9.6 irradiance 更新
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

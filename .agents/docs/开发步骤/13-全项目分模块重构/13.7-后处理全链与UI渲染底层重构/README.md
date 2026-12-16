@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.7"
+step: 13
+title: 后处理全链与 UI 渲染底层重构
+status: completed
+status_label: 收官
+summary: "把全仓最庞杂、堆了 4,600 多行的后处理目录彻底拆清，顺手把零散的 UI 渲染底层收成一个整体，把调试界面里的 Vulkan 代码剥离干净"
+---
+
 # 13.7 后处理全链与 UI 渲染底层重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "5.2"
+step: 5
+title: GPU 视锥剔除
+status: completed
+status_label: 收官
+summary: 把“哪些物体在相机视野里”的判断交给 GPU 计算着色器来做，这是 GPU 驱动闭环的第二环：先用头盔小场景把算出来的结果验准，再交给 5.3 去真正控制绘制
+---
+
 # 5.2 GPU 视锥剔除
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 5：GPU 驱动与常驻大场景](../README.md)

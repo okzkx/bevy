@@ -1,3 +1,54 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 15
+title: 自然环境与氛围
+status: planned
+status_label: 已立案待开工
+summary: 大气透视与 Froxel 体积雾、真正夜空与夜间光照、昼夜解耦天气状态机、2D/3D 云层、雨雪湿雪与太阳光晕
+updated_at: 2026-12-16
+docs:
+  plans:
+    - title: 施工计划：自然环境与氛围五段拆解
+      path: 施工计划：自然环境与氛围五段拆解.md
+  research:
+    - title: 多天气系统调研（云雾雨雪与光照联动）
+      path: ../../笔记/光照与材质/多天气系统调研.md
+    - title: 程序化物理天空与地平线融合
+      path: ../../笔记/光照与材质/程序化物理天空与地平线融合.md
+segments:
+  - id: "15.1"
+    title: 大气透视与体积雾
+    status: planned
+    status_label: 待开工
+    summary: 落地远景大气透视与近中景视锥体素（Froxel）体积雾，接入阴影与局部灯分簇产出真实光柱
+    plan_doc: 施工计划：自然环境与氛围五段拆解.md
+  - id: "15.2"
+    title: 夜晚与夜空系统
+    status: planned
+    status_label: 待开工
+    summary: 解耦太阳/月亮/主阴影光并放开负仰角，落地月相星空银河气辉、夜景曝光直方图、暗视觉与人工灯对齐
+    plan_doc: 施工计划：自然环境与氛围五段拆解.md
+  - id: "15.3"
+    title: 天气中枢2D云层与太阳光晕
+    status: planned
+    status_label: 待开工
+    summary: 建昼夜解耦天气状态机与全局风场，落地 2D 多层云穹、云影、环境光联动及多层次太阳光晕与眩光
+    plan_doc: 施工计划：自然环境与氛围五段拆解.md
+  - id: "15.4"
+    title: 雨雪降水与地表湿雪
+    status: planned
+    status_label: 待开工
+    summary: 落地顶部降水遮蔽图、GPU 环绕盒雨雪粒子、G-buffer 湿润积水（联动 SSR）与朝上积雪冰晶微光
+    plan_doc: 施工计划：自然环境与氛围五段拆解.md
+  - id: "15.5"
+    title: 3D体积云与全天候联动
+    status: planned
+    status_label: 待开工
+    summary: 升级 1/4 分辨率时域 3D 体积云，补局部天气区、雷暴闪电、雨后彩虹并与夜空月光完成全天候联调
+    plan_doc: 施工计划：自然环境与氛围五段拆解.md
+---
+
 # 步骤 15：自然环境与氛围
 
 > 状态：**⬜ 未开工**（`15.1`～`15.5` 已立案，承接原外置拓展需求“自然环境与氛围”全部三项）｜ 对应[执行路线图](../学习目标实现步骤.md)

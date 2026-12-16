@@ -1,3 +1,19 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.1"
+step: 9
+title: 程序化天空盒
+status: completed
+status_label: 收官
+summary: 把场景里原本单调的纯色清屏背景换成能随太阳方向和高度实时变化的程序化天空，同时给下一段环境光照（IBL）提供统一的天空光源计算函数
+research_docs:
+  - title: Filament BRDF 参考
+    path: ../../../笔记/光照与材质/Filament BRDF参考.md
+  - title: Unity SCGI 实现
+    path: ../../../笔记/光照与材质/Unity SCGI 实现.md
+---
+
 # 9.1 程序化天空盒
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

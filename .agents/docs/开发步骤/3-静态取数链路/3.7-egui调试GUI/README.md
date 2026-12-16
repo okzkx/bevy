@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.7"
+step: 3
+title: egui 调试 GUI
+status: completed
+status_label: 收官
+summary: 在禁渲染宿主上从零把 egui 界面直接接到自研 Vulkan 渲染器里，让帧率和渲染参数能在窗口内实时看到、随时点选，为后续所有调试面板打好底座
+---
+
 # 3.7 egui 调试 GUI
 
 > 状态：**✅ 收官**（含收官后高缩放点击偏移修复 `3.7.5`）｜ 上级：[步骤 3：静态取数链路](../README.md)

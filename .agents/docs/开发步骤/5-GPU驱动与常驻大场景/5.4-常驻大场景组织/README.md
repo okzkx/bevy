@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "5.4"
+step: 5
+title: 常驻大场景组织
+status: completed
+status_label: 收官
+summary: 把前面一直在头盔小场景里跑的 GPU 驱动链路，放大到由大量共享资产实例组成的大场景，给下一段的三档性能压测铺出可重复复现的场景底座
+---
+
 # 5.4 常驻大场景组织
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 5：GPU 驱动与常驻大场景](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "6.1"
+step: 6
+title: Hi-Z 遮挡
+status: completed
+status_label: 收官
+summary: 在 5.2 视锥剔除的基础上再加第二道筛选：判断视野里的物体是不是已经被前面的大物体完全挡住了
+---
+
 # 6.1 Hi-Z 遮挡
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 6：高级剔除、LOD 与流送](../README.md)

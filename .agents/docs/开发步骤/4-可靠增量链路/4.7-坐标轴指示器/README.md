@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.7"
+step: 4
+title: 坐标轴指示器
+status: completed
+status_label: 收官
+summary: 在主窗口右上角加一个类似 Unity 场景视图的三色坐标轴朝向指示器，帮助在旋转和观察 3D 场景时一眼看清当前相机的朝向
+---
+
 # 4.7 坐标轴指示器
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

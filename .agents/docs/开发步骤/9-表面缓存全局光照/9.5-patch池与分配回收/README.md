@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.5"
+step: 9
+title: patch 池与分配回收
+status: completed
+status_label: 收官
+summary: 把相机周围的三维世界划分成多级级联空间格子，每个格子按 16 个朝向分桶，用来挂载贴合场景表面的光照缓存块（patch），并把整套“屏幕播种分配 → 跟随相机滚动 → 过期淘汰 → 碎片整理”的生命周期跑稳
+---
+
 # 9.5 patch 池与分配回收
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

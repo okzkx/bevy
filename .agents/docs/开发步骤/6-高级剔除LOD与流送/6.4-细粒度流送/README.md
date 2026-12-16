@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "6.4"
+step: 6
+title: 细粒度流送
+status: completed
+status_label: 收官
+summary: 把 6.2 的多档模型细节（LOD）和 6.3 的显存预算流送合到一起：不再只能把一整份网格全部装进来或全部踢出去，而是按需要只保留当前用得上的 LOD 变体档，同时加上贴图字节预算和缺图保底机制
+---
+
 # 6.4 细粒度流送
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 6：高级剔除、LOD 与流送](../README.md)

@@ -1,3 +1,21 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 11
+title: 代码学习和结构优化
+status: completed
+status_label: 全段收官
+summary: 缓冲封装、分层命名治理、SCGI 静态跳过、ColorGrading/TOD 昼夜预设与控制台日志规整
+docs:
+  research:
+    - title: Buffer 形态总表
+      path: ../../笔记/资源更新与流送/Buffer形态总表.md
+    - title: 全屏颜色链与校色顺序
+      path: ../../笔记/光照与材质/全屏颜色链与校色顺序.md
+    - title: src 顶层目录依赖分层
+      path: ../../笔记/参考索引/src 顶层目录依赖分层.md
+---
+
 # 步骤 11：代码学习和结构优化
 
 > 状态：**✅ 全段收官**（`11.1`～`11.11` 共 11 段全部完成）｜ 对应[执行路线图](../学习目标实现步骤.md)

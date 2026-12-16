@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.3"
+step: 3
+title: 贴图与 bindless 描述符
+status: completed
+status_label: 收官
+summary: 把模型贴图传进显存并发布到常驻无绑定（bindless，不用逐个物体重绑就能靠编号挑贴图）描述符表，打通着色器按编号自由采样的基础能力
+---
+
 # 3.3 贴图与 bindless 描述符
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

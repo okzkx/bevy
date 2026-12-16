@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.2"
+step: 11
+title: 注释版本号清理
+status: completed
+status_label: 收官
+summary: 把整个渲染器 Rust 源码里的历史演进注释清干净，让注释只说清楚“现在这段代码做什么、为什么这样写、有哪些容易踩的坑”，不再出现容易过时的步骤号和改动流水账
+---
+
 # 11.2 注释版本号清理
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

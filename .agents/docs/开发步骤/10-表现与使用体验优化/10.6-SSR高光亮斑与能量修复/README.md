@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "10.6"
+step: 10
+title: SSR 高光亮斑与能量修复
+status: completed
+status_label: 收官
+summary: 把 10.5 默认全开所有画质特性后，在 Sponza 走廊里立刻暴露出来的三类刺眼反射异常彻底治好——花盆叶片像撒了一层纯白雪点、帷幕金色徽章整块泛白发灰、帷幕下摆冒出连续白亮边
+---
+
 # 10.6 SSR 高光亮斑与能量修复
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 10：表现与使用体验优化](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "5.3"
+step: 5
+title: 间接绘制闭环
+status: completed
+status_label: 收官
+summary: 完成最小 GPU 驱动闭环的最后一步：由 GPU 自己读取对象表和本帧可见标记，直接生成整批间接绘制（indirect draw）命令，CPU 不再写逐对象绘制循环，每帧只提交一次绘制指令
+---
+
 # 5.3 间接绘制闭环
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 5：GPU 驱动与常驻大场景](../README.md)

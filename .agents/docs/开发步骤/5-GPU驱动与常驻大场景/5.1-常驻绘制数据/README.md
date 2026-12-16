@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "5.1"
+step: 5
+title: 常驻绘制数据
+status: completed
+status_label: 收官
+summary: 为整个 GPU 驱动管线打下数据地基：过去每画一个物体，CPU 都要推送 96 字节的变换和材质参数；本段把这些绘制信息长期放到 GPU 显存表里，让着色器直接按实例编号去查表，给后续 GPU 剔除和间接绘制铺路
+---
+
 # 5.1 常驻绘制数据
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 5：GPU 驱动与常驻大场景](../README.md)

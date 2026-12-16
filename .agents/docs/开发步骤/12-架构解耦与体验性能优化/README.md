@@ -1,3 +1,29 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 12
+title: 架构解耦与体验性能优化
+status: completed
+status_label: 全步收官
+summary: "功能模块自治解耦、双模式相机、SCGI v2 全量重写（提速 75.6%）与 Shadow v2 重构（省显存 41.7 MiB）"
+docs:
+  designs:
+    - title: SCGI v2 六篇实现导读总入口
+      path: ../../笔记/SCGI/README.md
+    - title: Shadow v2 方向光级联阴影与接触阴影
+      path: ../../笔记/光照与材质/Shadow_v2方向光级联阴影与接触阴影.md
+  research:
+    - title: SCGI 六大症状全量诊断报告
+      path: 12.3-SCGI全量优化/全量诊断报告：SCGI六大症状根因与逐文件审计.md
+    - title: 阴影五大症状全量诊断报告
+      path: 12.4-阴影全量优化/全量诊断报告：阴影五大症状根因与逐文件审计.md
+  reports:
+    - title: 12.3.8 SCGI 判定线核销与压测报告
+      path: 12.3-SCGI全量优化/12.3.8-判定线核销与压测报告.md
+    - title: 12.4.6 阴影判定线核销与压测报告
+      path: 12.4-阴影全量优化/12.4.6-判定线核销与压测报告.md
+---
+
 # 步骤 12：架构解耦与体验性能优化
 
 > 状态：**✅ 全步收官**（`12.1`～`12.4` 共 4 段全部完成；原 `12.5` 升格转为[步骤 13](../13-全项目分模块重构/README.md)并已收官）｜ 对应[执行路线图](../学习目标实现步骤.md)

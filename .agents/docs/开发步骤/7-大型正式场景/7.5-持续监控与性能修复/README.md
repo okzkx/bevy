@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.5"
+step: 7
+title: 持续监控与性能修复
+status: completed
+status_label: 收官
+summary: 日常使用中发现默认 Sponza 场景跑着跑着帧率会越来越低，但原有的调试读数只能看瞬间快照，抓不到随时间变慢的趋势
+---
+
 # 7.5 持续监控与性能修复
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

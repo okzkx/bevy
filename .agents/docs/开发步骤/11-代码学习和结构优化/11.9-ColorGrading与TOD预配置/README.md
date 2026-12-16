@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.9"
+step: 11
+title: ColorGrading 与 TOD 预配置
+status: completed
+status_label: 收官
+summary: 解决画面发灰发白、不同太阳高度下缺乏自然氛围的问题：给后处理链补上专门的校色环节，并让色温、曝光偏移、对比和饱和度随太阳仰角自动平滑切换，做到日出、正午、日落都自然好看
+---
+
 # 11.9 ColorGrading 与 TOD 预配置
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

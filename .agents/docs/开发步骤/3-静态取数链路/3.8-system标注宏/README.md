@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.8"
+step: 3
+title: system 标注宏
+status: completed
+status_label: 收官
+summary: 给 Bevy 系统函数加上醒目的阅读标识，同时在编译期拦住最容易误写的一类签名错误，完全不改变代码原本的运行逻辑
+---
+
 # 3.8 system 标注宏
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

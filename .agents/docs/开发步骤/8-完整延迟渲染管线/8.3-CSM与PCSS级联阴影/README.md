@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "8.3"
+step: 8
+title: CSM 与 PCSS 级联阴影
+status: completed
+status_label: 收官
+summary: 给方向光补上逼真的实时软阴影：把相机从近到远的视野切成 4 段，近处给高密度阴影贴图、远处覆盖大范围（即级联阴影贴图 CSM），在算光照时再根据遮挡距离自动决定阴影边缘是锐利还是柔和（即接触硬化软阴影 PCSS）
+---
+
 # 8.3 CSM 与 PCSS 级联阴影
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 8：完整延迟渲染管线](../README.md)

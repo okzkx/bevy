@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.12"
+step: 3
+title: CLI 直控
+status: completed
+status_label: 收官
+summary: 给渲染器接通免界面的本地远程控制通道，让脚本和 AI 不点窗口按钮也能查询场景结构、查看组件、修改实体变换和控制相机，为步骤 4 起的自动化回归铺路
+research_docs:
+  - title: bevy_remote BRP 协议调研
+    path: ../../../笔记/宿主与场景/bevy_remote BRP协议.md
+---
+
 # 3.12 CLI 直控
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

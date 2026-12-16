@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.10"
+step: 13
+title: 调试界面与 BRP 远程通道重构
+status: completed
+status_label: 收官
+summary: 把最顶层的两个“操作入口”——游戏内调试界面（egui）和 93 个远程控制接口（BRP）——全面清理收口，让界面不再乱卡、参数不再各写各的、远程层不再越界碰显卡底层
+---
+
 # 13.10 调试界面与 BRP 远程通道重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

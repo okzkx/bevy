@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.9"
+step: 3
+title: 鼠标摄像机控制
+status: completed
+status_label: 收官
+summary: 给刚做好的调试界面补上最基础的三维模型检视交互，让用户可以用鼠标随意绕着模型看、拉近拉远，同时不和调试面板抢输入
+---
+
 # 3.9 鼠标摄像机控制
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

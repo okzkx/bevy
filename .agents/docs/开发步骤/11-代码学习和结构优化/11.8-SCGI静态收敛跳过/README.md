@@ -1,3 +1,19 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.8"
+step: 11
+title: SCGI 静态收敛跳过
+status: completed
+status_label: 收官
+summary: 把表面缓存全局光照（SCGI，利用世界空间表面缓存计算的间接光照）从“不管画面动不动都每帧全量重算”改造成按画面变化粒度分档更新，在保证画质不变的前提下省回大量 GPU 耗时
+research_docs:
+  - title: Unity SCGI 实现
+    path: ../../../笔记/光照与材质/Unity SCGI 实现.md
+  - title: Unity SCGI 调研
+    path: ../../../笔记/光照与材质/Unity SCGI 调研.md
+---
+
 # 11.8 SCGI 静态收敛跳过
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)

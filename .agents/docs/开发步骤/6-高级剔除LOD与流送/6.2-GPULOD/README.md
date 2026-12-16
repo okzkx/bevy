@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "6.2"
+step: 6
+title: GPU LOD
+status: completed
+status_label: 收官
+summary: 在视锥剔除和遮挡剔除之后补上第三道减负：让 GPU 根据物体在屏幕上占多大一块地方，自动挑选合适的模型精细度（LOD），近处画高模、远处画低模，同时为后续的逐档显存流送预留好“某档还没进显存时如何安全回退”的消费逻辑
+---
+
 # 6.2 GPU LOD
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 6：高级剔除、LOD 与流送](../README.md)

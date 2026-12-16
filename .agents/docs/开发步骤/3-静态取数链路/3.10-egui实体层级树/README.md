@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "3.10"
+step: 3
+title: egui 实体层级树
+status: completed
+status_label: 收官
+summary: 给调试界面补上“查看场景里有哪些对象”的能力，把场景实体按父子关系递归展开成一棵树，支持点选并查看基本详情，把选中目标交给下一段做属性编辑
+---
+
 # 3.10 egui 实体层级树
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 3：静态取数链路](../README.md)

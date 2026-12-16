@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "12.4"
+step: 12
+title: 阴影全量优化
+status: completed
+status_label: 收官
+summary: 保留“GPU 驱动级联方向光阴影”的大方向，把方向光阴影彻底重构为第二代阴影（Shadow v2），系统根治大场景下静止也重画三千多实例吃掉近 10 ms、转镜头阴影边缘爬行、树冠阴影中距离突然变实心黑块（F29）、级联接缝硬切与
+research_docs:
+  - title: Shadow v2 方向光级联阴影与接触阴影技术笔记
+    path: ../../../笔记/光照与材质/Shadow_v2方向光级联阴影与接触阴影.md
+---
+
 # 12.4 阴影全量优化
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 12：架构解耦与体验性能优化](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.5"
+step: 13
+title: 程序化天空与 IBL 环境光照重构
+status: completed
+status_label: 收官
+summary: "把全仓最胖的 1,452 行环境光巨无霸文件彻底拆顺，根除里面的运行时崩溃点和半建泄漏，同时把天空模块和 10 个相关着色器一并打扫干净"
+---
+
 # 13.5 程序化天空与 IBL 环境光照重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

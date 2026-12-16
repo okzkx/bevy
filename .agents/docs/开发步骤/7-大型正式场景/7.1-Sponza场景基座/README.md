@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.1"
+step: 7
+title: Sponza 场景基座
+status: completed
+status_label: 收官
+summary: 把经典的室内建筑场景 Sponza 接入现有渲染器，建立一个长期可用的日常验收场，并产出一套准确的物体、材质和贴图基准数据供后续段落对照
+---
+
 # 7.1 Sponza 场景基座
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

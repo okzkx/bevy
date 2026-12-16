@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "8.5"
+step: 8
+title: SMAA 抗锯齿
+status: completed
+status_label: 收官
+summary: 延迟渲染管线天然不适合直接开启传统多重采样抗锯齿（MSAA），因此本段作为步骤 8 原定五段的收官段，在色调映射之后、画面最终上屏之前接入高画质档纯空间抗锯齿算法 SMAA（通过分析画面边缘走向做局部平滑），既消掉建筑拱门、旗帜轮
+---
+
 # 8.5 SMAA 抗锯齿
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 8：完整延迟渲染管线](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.12"
+step: 7
+title: 资产加载指示弹窗
+status: completed
+status_label: 收官
+summary: 像 zero_day 这样 500 MB 的大场景，启动加载要花三四十秒，期间画面没有任何动静，用户很容易以为程序卡死了
+---
+
 # 7.12 资产加载指示弹窗
 
 > 状态：**✅ 收官**（机制与回归全过，像素级截图验证受运行环境遮挡待补测）｜ 上级：[步骤 7：大型正式场景](../README.md)

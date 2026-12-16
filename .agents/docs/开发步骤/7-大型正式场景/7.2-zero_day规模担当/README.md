@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.2"
+step: 7
+title: zero_day 规模担当
+status: completed
+status_label: 收官
+summary: 把 500 MB 级别的真实大型科幻走廊场景 zero_day 灌进渲染器，实测大文件加载、显存占用和预算受限下的持续漫游表现，同时把步骤 6 留下的“用真实资产复验保底锚点和缺口合并策略”收尾
+---
+
 # 7.2 zero_day 规模担当
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

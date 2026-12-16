@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "4.6"
+step: 4
+title: 实测缺陷修复
+status: completed
+status_label: 收官
+summary: 把步骤 4 主链收官后在日常实测中暴露出的两项毛病（F23 和 F24）分别修干净并独立提交，不扩大范围
+---
+
 # 4.6 实测缺陷修复
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 4：可靠增量链路](../README.md)

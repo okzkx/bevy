@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.9"
+step: 7
+title: DrawList 组装与双环增量
+status: completed
+status_label: 收官
+summary: 作为帧耗时治理四段的第二段，本段专攻 CPU 渲染路径上最大的一块耗时：每帧组装绘制列表（DrawList）时，程序都会把场景里所有物体从头到尾扫描一遍、检查哪些可画并去重材质
+---
+
 # 7.9 DrawList 组装与双环增量
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

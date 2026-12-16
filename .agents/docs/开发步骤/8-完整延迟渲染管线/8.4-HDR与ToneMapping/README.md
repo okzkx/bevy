@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "8.4"
+step: 8
+title: HDR 与 ToneMapping
+status: completed
+status_label: 收官
+summary: 此前光照合成虽然已经按物理公式计算亮度，但因为没有高动态范围（HDR）后处理，超出显示器亮度的受光面会被直接截成一片死白
+---
+
 # 8.4 HDR 与 ToneMapping
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 8：完整延迟渲染管线](../README.md)

@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "7.3"
+step: 7
+title: Poly Haven 材质多样性补充
+status: completed
+status_label: 收官
+summary: 从开源免费素材站 Poly Haven 挑选一组质感各异的精细模型，把包含漫反射、法线、金属度和粗糙度等完整物理材质（PBR）贴图的资产接入渲染器，既用来补齐 7.2 未测到的贴图字节预算裁剪，也为步骤 8 的材质着色验收准备好标
+---
+
 # 7.3 Poly Haven 材质多样性补充
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 7：大型正式场景](../README.md)

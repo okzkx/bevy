@@ -1,3 +1,17 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "8.1"
+step: 8
+title: G-buffer 与不透明几何
+status: completed
+status_label: 收官
+summary: 作为步骤 8 的底座段，本段先把渲染源码整理到清晰的新目录，再把不透明物体的绘制从“直接算颜色输出”改成“先写入几何缓冲贴图（G-buffer），再全屏合成”，同时把半透明物体单独拆出来走带 3D 光源分簇和显卡排序的前向渲染通道
+research_docs:
+  - title: 体素渲染与 3D 光源分簇调研
+    path: ../../../笔记/光照与材质/体素渲染调研.md
+---
+
 # 8.1 G-buffer 与不透明几何
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 8：完整延迟渲染管线](../README.md)

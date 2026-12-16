@@ -1,3 +1,31 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 5
+title: GPU 驱动与常驻大场景
+milestone: M4
+status: completed
+status_label: 全段收官
+summary: 常驻绘制表、GPU 视锥剔除、单次间接绘制闭环与 1 万 / 5 万 / 10 万实例三档压测
+docs:
+  plans:
+    - title: 施工计划：最小GPU驱动闭环与常驻大场景五段拆解
+      path: 施工计划：最小GPU驱动闭环与常驻大场景五段拆解.md
+  designs:
+    - title: 功能流程导读：GPU驱动闭环全景
+      path: 功能流程导读：GPU驱动闭环全景.md
+  research:
+    - title: GPU-Driven 本质
+      path: ../../笔记/可见性与GPU驱动/GPU-Driven 本质.md
+    - title: 为什么没有全上 GPU 驱动
+      path: ../../笔记/可见性与GPU驱动/为什么没有全上 GPU 驱动.md
+    - title: 常驻绘制数据组织
+      path: ../../笔记/显存与资源/常驻绘制数据组织.md
+  reports:
+    - title: 三档压测性能记录与瓶颈归因
+      path: 5.5-分档压测/分档性能记录：三档压测读数与瓶颈归因.md
+---
+
 # 步骤 5：GPU 驱动与常驻大场景
 
 > 状态：**✅ 全段收官**（`5.1`～`5.5` 共 5 段全部收官，步骤级统一验收归档未做）｜ 对应[执行路线图](../学习目标实现步骤.md)

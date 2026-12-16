@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.1"
+step: 13
+title: 公共底座与 Vulkan 核心设施重构
+status: completed
+status_label: 收官
+summary: 把整个渲染器最底层的公共工具和 Vulkan 基础设施先修结实，给后面十段上层重构提供靠谱地基
+---
+
 # 13.1 公共底座与 Vulkan 核心设施重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

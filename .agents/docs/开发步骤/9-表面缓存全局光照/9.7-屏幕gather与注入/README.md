@@ -1,3 +1,19 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "9.7"
+step: 9
+title: 屏幕 gather 与注入
+status: completed
+status_label: 主体收官
+summary: 把 9.6 算好的世界空间表面缓存真正画到最终屏幕上：在屏幕侧按四分之一分辨率查表、滤波去噪并双边上采样到全屏，用它替换掉覆盖范围内不透明物体的环境光漫反射，同时保留完整回退链路
+research_docs:
+  - title: Unity SCGI 实现
+    path: ../../../笔记/光照与材质/Unity SCGI 实现.md
+  - title: SCGI 间接光注入端
+    path: ../../../笔记/光照与材质/SCGI间接光注入端.md
+---
+
 # 9.7 屏幕 gather 与注入
 
 > 状态：**✅ 主体收官**（闪烁缺陷已修复，自动曝光独立落地，原顺延 6 项已由 `9.10` 逐项核对关闭）｜ 上级：[步骤 9：天空盒、IBL 与表面缓存全局光照](../README.md)

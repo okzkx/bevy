@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.3"
+step: 13
+title: 可见性链与 GBuffer 几何管线重构
+status: completed
+status_label: 收官
+summary: 把“哪些物体需要画（视锥剔除、Hi-Z 遮挡、LOD 选档、间接绘制）”和“把物体几何画进 G-Buffer”两块主干整理清楚，顺便砍掉没必要的显存浪费和无效读回
+---
+
 # 13.3 可见性链与 GBuffer 几何管线重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

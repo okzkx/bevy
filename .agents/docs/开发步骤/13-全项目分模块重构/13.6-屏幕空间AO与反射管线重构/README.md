@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "13.6"
+step: 13
+title: 屏幕空间 AO 与反射管线重构
+status: completed
+status_label: 收官
+summary: 先把屏幕空间反射（SSR）里一个严重漏显存的 Bug 彻底挖根，再把 SSR 和屏幕空间环境光遮蔽（SSAO）两个模块理顺并修掉着色器里的算力浪费与精度错误
+---
+
 # 13.6 屏幕空间 AO 与反射管线重构
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 13：全项目分模块重构](../README.md)

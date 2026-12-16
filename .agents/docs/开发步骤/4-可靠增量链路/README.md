@@ -1,3 +1,28 @@
+---
+schema: agy-steps/v1
+kind: step
+id: 4
+title: 可靠增量链路
+milestone: M3
+status: completed
+status_label: 验收归档
+summary: 对象与资产增量更新、异步就绪追踪、在飞资源延迟回收、热重载与缺陷集中闭环
+docs:
+  designs:
+    - title: 功能流程导读：可靠增量链路全景
+      path: 功能流程导读：可靠增量链路全景.md
+  research:
+    - title: 变更检测与资产事件
+      path: ../../笔记/资源更新与流送/变更检测与资产事件.md
+    - title: CPU 与 GPU 异步访问：三种存储与更新策略
+      path: ../../笔记/资源更新与流送/CPU与GPU异步访问：三种存储与更新策略.md
+    - title: World 与场景生命周期
+      path: ../../笔记/资源更新与流送/World与场景生命周期.md
+  reports:
+    - title: 4-验收复核
+      path: 4-验收复核.md
+---
+
 # 步骤 4：可靠增量链路
 
 > 状态：**✅ 验收归档**（`4.1`～`4.7` 共 7 段全部收官，并完成步骤级验收复核）｜ 对应[执行路线图](../学习目标实现步骤.md)

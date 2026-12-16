@@ -1,3 +1,14 @@
+---
+schema: agy-steps/v1
+kind: segment
+id: "11.10"
+step: 11
+title: 直接光方向的 UI
+status: completed
+status_label: 收官
+summary: 给方向光补上一套看得见、调得准的界面控件，让测试昼夜氛围预设或复现固定光位截图时，不用再拿鼠标中键盲拖或者去敲远程命令
+---
+
 # 11.10 直接光方向的 UI
 
 > 状态：**✅ 收官** ｜ 上级：[步骤 11：代码学习和结构优化](../README.md)
