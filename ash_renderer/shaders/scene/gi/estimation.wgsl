@@ -9,7 +9,7 @@
 //
 // 接口：
 // - set0 b0：帧 UBO；
-// - set1：GI 表（b0/b2..b6/b8..b13/b17..b19）；
+// - set1：GI 表（b0/b2..b6/b8..b13/b17..b20）；
 // - set2：实例表（b0 对象记录 / b2 材质环）；
 // - set3：光线求交集（b0 TLAS / b1 顶点池 / b2 索引池）；
 // - set4：IBL 环境集（b0 env_cube / b1 ibl_sampler）；
@@ -45,6 +45,7 @@ enable wgpu_binding_array;
 @group(1) @binding(17) var<storage, read> patch_dirty: array<vec4f>;
 @group(1) @binding(18) var<storage, read> active_patches: array<u32>;
 @group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
+@group(1) @binding(20) var<storage, read> emissive_cdf: array<f32>;
 @group(2) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(2) @binding(2) var<storage, read> materials: array<MaterialRecord>;
 @group(3) @binding(0) var scene_tlas: acceleration_structure;
@@ -159,6 +160,7 @@ fn hit_radiance(
     patch_normal: vec3f,
     light_dir: vec3f,
     emissive_count: u32,
+    total_flux: f32,
     write_second: bool,
     can_allocate: bool,
     next_rank: u32,
@@ -226,16 +228,20 @@ fn hit_radiance(
                 mip,
             ).rgb;
         }
-        if (max(em.r, max(em.g, em.b)) > 1e-4) {
-            let hit_emissive = min(em * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE))
-                * emissive_intensity;
+        let clean_em = max(em, vec3f(0.0));
+        if (max(clean_em.r, max(clean_em.g, clean_em.b)) > 1e-4) {
+            let hit_physical = min(clean_em * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
+            let hit_emissive = hit_physical * emissive_intensity;
             var mis_w = 1.0;
-            if (emissive_count > 0u && tri_area > 1e-6) {
+            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；使用与 NEE 同源的功率概率密度。
+            if (emissive_count > 0u && total_flux > 1e-6 && tri_area > 1e-6) {
                 let cos_n = max(dot(patch_normal, incident_dir), 1e-4);
                 let cos_tri = max(abs(dot(face_normal, incident_dir)), 1e-4);
                 let pdf_hemi = cos_n / GI_PI;
-                let pdf_nee = max(hit.t * hit.t, EMISSIVE_MIN_DIST_SQ)
-                    / max(f32(emissive_count) * tri_area * cos_tri, 1e-8);
+                let flux_hit = emissive_triangle_flux(tri_area, hit_physical);
+                let p_tri_hit = flux_hit / total_flux;
+                let pdf_nee = p_tri_hit * max(hit.t * hit.t, EMISSIVE_MIN_DIST_SQ)
+                    / max(tri_area * cos_tri, 1e-8);
                 mis_w = power_heuristic(pdf_hemi, pdf_nee);
             }
             radiance = radiance + hit_emissive * mis_w;
@@ -305,10 +311,26 @@ fn punctual_bounce_sample(
     return NeeSample(gi_clamp_radiance(contribution, HIT_RADIANCE_MAX), direction, cos_n, 0.0);
 }
 
-// 自发光面积采样（NEE）：均匀重心采样三角形 + 背面预剔除 + 硬件阴影射线，带立体角 PDF 供 MIS。
+// 在单调递增包含前缀和 CDF 上二分查找首个 `emissive_cdf[idx] > flux_goal` 的三角形下标。
+fn emissive_cdf_sample(u: f32, emissive_count: u32, total_flux: f32) -> u32 {
+    let flux_goal = clamp(u, 0.0, GI_ONE_MINUS_EPSILON) * total_flux;
+    var lo = 0u;
+    var hi = emissive_count - 1u;
+    while (lo < hi) {
+        let mid = lo + ((hi - lo) >> 1u);
+        if (emissive_cdf[mid] <= flux_goal) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// 自发光面积采样（NEE）：按功率概率 p_tri 选中三角形后均匀重心采样 + 硬件阴影射线，带立体角 PDF 供 MIS。
 fn emissive_area_sample(
     record: EmissiveTriangle,
-    emissive_count: u32,
+    p_tri: f32,
     u_primary: vec2f,
     u_secondary: vec2f,
     origin: vec3f,
@@ -344,7 +366,7 @@ fn emissive_area_sample(
         return empty;
     }
     let denom = max(distance_squared, EMISSIVE_MIN_DIST_SQ);
-    let pdf_nee = denom / max(f32(emissive_count) * record.p0.w * cos_triangle, 1e-8);
+    let pdf_nee = p_tri * denom / max(record.p0.w * cos_triangle, 1e-8);
     return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
@@ -450,6 +472,13 @@ fn estimate_patch(gid_x: u32) {
     let can_allocate = gi.frame.z != 0u && gi.ring.w != 0u && rank <= 1u;
     let next_rank = min(rank + 1u, 2u);
     let emissive_count = min(dispatch_args[12], GI_EMISSIVE_CAPACITY);
+    var total_flux = 0.0;
+    if (emissive_count > 0u) {
+        let raw_total = emissive_cdf[emissive_count - 1u];
+        if (raw_total > 1e-6 && raw_total < 1e30) {
+            total_flux = raw_total;
+        }
+    }
 
     var accumulator = gi_rgbl1_zero();
     var local_hits = 0u;
@@ -466,6 +495,7 @@ fn estimate_patch(gid_x: u32) {
                 normal,
                 light_dir,
                 emissive_count,
+                total_flux,
                 write_second,
                 can_allocate,
                 next_rank,
@@ -508,24 +538,29 @@ fn estimate_patch(gid_x: u32) {
         gi_rgbl1_add_scaled(&estimate, punctual, 1.0 / f32(sample_count));
     }
 
-    // 第三路（自发光面积 NEE + Veach MIS）。
+    // 第三路（自发光功率重要性采样 NEE + Veach MIS）。
     let emissive_intensity = gi.estimation_f.y;
-    if (emissive_count > 0u && emissive_intensity > 0.0) {
+    if (emissive_count > 0u && total_flux > 1e-6 && emissive_intensity > 0.0) {
         var emissive_rng = gi_r2_init(cell_seed ^ 0x2545F491u, sample_offset);
         var emissive_acc = gi_rgbl1_zero();
         for (var i = 0u; i < sample_count; i = i + 1u) {
             let primary = gi_r2_sample2(emissive_rng, 0u);
             let secondary = gi_r2_sample2(emissive_rng, 1u);
             gi_r2_next(&emissive_rng);
-            let pick = min(u32(primary.x * f32(emissive_count)), emissive_count - 1u);
+            let pick = emissive_cdf_sample(primary.x, emissive_count, total_flux);
             let record = emissive_triangles[pick];
-            let s = emissive_area_sample(record, emissive_count, primary, secondary, origin, normal);
+            let flux = record.emissive.w;
+            if (!(flux > 0.0)) {
+                continue;
+            }
+            let p_tri = flux / total_flux;
+            let s = emissive_area_sample(record, p_tri, primary, secondary, origin, normal);
             if (s.cos_n <= 0.0 || all(s.radiance == vec3f(0.0))) {
                 continue;
             }
             let pdf_hemi = s.cos_n / GI_PI;
             let mis_w = power_heuristic(s.pdf_nee, pdf_hemi);
-            let weight = f32(emissive_count) * record.p0.w * emissive_intensity * mis_w;
+            let weight = (record.p0.w / p_tri) * emissive_intensity * mis_w;
             let contrib = gi_clamp_radiance(s.radiance * weight, EMISSIVE_NEE_MAX_CONTRIB);
             gi_project_nee(&emissive_acc, contrib, s.direction, s.cos_n);
         }
