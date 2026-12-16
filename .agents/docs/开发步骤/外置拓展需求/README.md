@@ -1,3 +1,12 @@
+---
+schema: agy-steps/v1
+kind: registry
+registry_type: extensions
+title: 外置拓展需求
+ledger_doc: 外置拓展需求.md
+updated_at: "2026-12-16"
+---
+
 # 外置拓展需求 · 材料目录
 
 这个目录用来收“以后想做、但眼下还没排进正式步骤”的拓展需求。**每条需求的痛点、做法、什么时候值得做以及边界，全部用大白话写在正本 [外置拓展需求.md](外置拓展需求.md) 里**，这份 README 只当分组速查表。
