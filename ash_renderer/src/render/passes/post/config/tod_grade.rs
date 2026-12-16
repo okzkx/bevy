@@ -3,10 +3,20 @@
 //! 量纲契约：`TodKeyframe.temperature_k` 与 `TodGradeOutput.temperature_k` 均为**绝对开尔文 K**
 //! （D65 中性基准 = `6500K`），经唯一换算口 [`TodGradeOutput::to_effective`] 转为相对偏移量。
 
+use bevy::math::ops;
 use bevy::prelude::Resource;
 
 use super::auto_wb::REFERENCE_WHITE_KELVIN;
 use super::color_grading::EffectiveGrading;
+
+/// 室内外昼夜校色权重映射下限：相机上半球天空开放度低于该值（64 射线最多 2 条从细门缝逸出）
+/// 判定为全密闭室内，权重收至 0（回到 D65 中性白平衡，不受室外太阳高度强偏色）。
+pub const TOD_INDOOR_SKY_LOW: f32 = 0.035;
+/// 室内外昼夜校色权重映射上限：天空开放度达到该值（约 6/64 及以上，涵盖半室内中庭天井与露天街区）时
+/// 权重升至 1，100% 保留原有室外昼夜氛围。
+pub const TOD_INDOOR_SKY_HIGH: f32 = 0.09;
+/// 进出室内门洞时室外权重的指数低通平滑速率（1/s），抑制色温突变闪跳。
+pub const TOD_OUTDOOR_SMOOTH_RATE: f32 = 2.5;
 
 /// 一条 TOD 关键帧（仰角单位：度；色温单位：绝对开尔文 K；EV 乘在曝光倍数上）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +131,35 @@ impl TodGradeOutput {
             saturation: self.saturation,
         }
     }
+
+    /// 按室外权重 `weight ∈ [0, 1]` 向 D65 中性 `(6500K, 0EV, 1.0, 1.0)` 线性衰减：
+    /// `weight = 1` 原样返回，`weight = 0` 返回完全中性。
+    #[must_use]
+    pub fn blend_toward_neutral(self, weight: f32) -> Self {
+        let w = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let neutral = Self::default();
+        Self {
+            temperature_k: neutral.temperature_k + (self.temperature_k - neutral.temperature_k) * w,
+            ev: neutral.ev + (self.ev - neutral.ev) * w,
+            contrast: neutral.contrast + (self.contrast - neutral.contrast) * w,
+            saturation: neutral.saturation + (self.saturation - neutral.saturation) * w,
+        }
+    }
+}
+
+/// 将相机上半球纯几何天空开放度（0..1）经平滑三次曲线映射为目标室外权重（0..1）。
+#[must_use]
+pub fn sky_openness_to_outdoor_target(sky_openness: f32) -> f32 {
+    if !sky_openness.is_finite() {
+        return 1.0;
+    }
+    let span = (TOD_INDOOR_SKY_HIGH - TOD_INDOOR_SKY_LOW).max(1e-6);
+    let t = ((sky_openness - TOD_INDOOR_SKY_LOW) / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl TodGradeSettings {
@@ -166,23 +205,72 @@ fn to_output(k: TodKeyframe) -> TodGradeOutput {
 }
 
 /// 帧侧状态（`update_tod_grade` 写；校色备料读）。
-#[derive(Debug, Clone, Default, Resource)]
+#[derive(Debug, Clone, Resource)]
 pub struct TodGradeState {
-    /// 本帧插值结果（`enabled=false` 时为 D65 中性）。
+    /// 本帧插值结果（`enabled=false` 时为 D65 中性；封闭室内按 `outdoor_factor` 平滑回中性）。
     pub output: TodGradeOutput,
     /// 本帧仰角（度，调试/BRP 读数）。
     pub elevation_deg: f32,
+    /// 当前平滑后的室外可见权重（`0` = 封闭无窗室内回中性，`1` = 露天全额生效）。
+    pub outdoor_factor: f32,
+    /// 是否已完成首帧天空开放度观测（首帧直接吸附，避免启动瞬间暖色闪烁）。
+    pub outdoor_primed: bool,
+}
+
+impl Default for TodGradeState {
+    fn default() -> Self {
+        Self {
+            output: TodGradeOutput::default(),
+            elevation_deg: 0.0,
+            outdoor_factor: 1.0,
+            outdoor_primed: false,
+        }
+    }
 }
 
 impl TodGradeState {
-    /// 由设置 + 仰角重算（`enabled=false` → D65 中性）。
+    /// 由设置 + 仰角重算（沿用当前 `outdoor_factor`，`enabled=false` → D65 中性）。
     pub fn refresh(&mut self, settings: &TodGradeSettings, elevation_deg: f32) {
         self.elevation_deg = elevation_deg;
         self.output = if settings.enabled {
-            settings.evaluate(elevation_deg)
+            settings
+                .evaluate(elevation_deg)
+                .blend_toward_neutral(self.outdoor_factor)
         } else {
             TodGradeOutput::default()
         };
+    }
+
+    /// 结合相机天空开放度观测与帧间隔 `dt_secs` 平滑更新室外权重，再重算本帧 TOD 输出。
+    ///
+    /// - `sky_openness = Some(v)`：首帧直接吸附目标权重，后续按指数低通平滑防门洞闪跳；
+    /// - `sky_openness = None`：保持当前权重不变（兼容静态收敛跳过帧或无 RT 兜底场景）。
+    pub fn refresh_with_outdoor(
+        &mut self,
+        settings: &TodGradeSettings,
+        elevation_deg: f32,
+        sky_openness: Option<f32>,
+        dt_secs: f32,
+    ) {
+        if let Some(openness) = sky_openness {
+            let target = sky_openness_to_outdoor_target(openness);
+            if !self.outdoor_primed {
+                self.outdoor_factor = target;
+                self.outdoor_primed = true;
+            } else {
+                let dt = if dt_secs.is_finite() {
+                    dt_secs.clamp(0.0, 0.1)
+                } else {
+                    0.0
+                };
+                let alpha = (1.0 - ops::exp(-TOD_OUTDOOR_SMOOTH_RATE * dt)).clamp(0.0, 1.0);
+                self.outdoor_factor += (target - self.outdoor_factor) * alpha;
+                if (self.outdoor_factor - target).abs() < 1e-4 {
+                    self.outdoor_factor = target;
+                }
+            }
+        }
+        self.refresh(settings, elevation_deg);
     }
 }
 
@@ -272,5 +360,71 @@ mod tests {
         let s = TodGradeSettings::default();
         assert!((s.evaluate(90.0).to_effective().temperature_k - (-500.0)).abs() < 1e-3);
         assert!((s.evaluate(-6.0).to_effective().temperature_k - 3900.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sky_openness_maps_indoor_to_zero_and_outdoor_to_one() {
+        assert_eq!(sky_openness_to_outdoor_target(0.0), 0.0);
+        assert_eq!(sky_openness_to_outdoor_target(TOD_INDOOR_SKY_LOW), 0.0);
+        assert_eq!(sky_openness_to_outdoor_target(TOD_INDOOR_SKY_HIGH), 1.0);
+        assert_eq!(sky_openness_to_outdoor_target(1.0), 1.0);
+        let mid = sky_openness_to_outdoor_target(0.5 * (TOD_INDOOR_SKY_LOW + TOD_INDOOR_SKY_HIGH));
+        assert!((mid - 0.5).abs() < 1e-5);
+        assert_eq!(sky_openness_to_outdoor_target(f32::NAN), 1.0);
+        assert_eq!(sky_openness_to_outdoor_target(f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn enclosed_indoor_stays_d65_neutral_across_all_sun_elevations() {
+        let s = TodGradeSettings::default();
+        let mut indoor = TodGradeState::default();
+        let mut outdoor = TodGradeState::default();
+        for elev in [-90.0_f32, -15.0, -6.0, 0.0, 6.0, 30.0, 60.0, 90.0] {
+            indoor.refresh_with_outdoor(&s, elev, Some(0.0), 1.0 / 60.0);
+            assert!(
+                indoor.output.is_neutral(),
+                "封闭室内在仰角 {elev}° 应保持 D65 中性，实际 {:?}",
+                indoor.output
+            );
+            assert_eq!(indoor.outdoor_factor, 0.0);
+
+            outdoor.refresh_with_outdoor(&s, elev, Some(0.6), 1.0 / 60.0);
+            assert_eq!(outdoor.outdoor_factor, 1.0);
+            assert_eq!(outdoor.output, s.evaluate(elev));
+        }
+    }
+
+    #[test]
+    fn doorway_transition_smooths_without_step_flicker_and_holds_on_none() {
+        let s = TodGradeSettings::default();
+        let mut st = TodGradeState::default();
+        // 首帧在露天立即吸附 1.0（负仰角保持 1600K/+1.5EV 室外氛围）
+        st.refresh_with_outdoor(&s, -15.0, Some(0.8), 1.0 / 60.0);
+        assert_eq!(st.outdoor_factor, 1.0);
+        assert!(st.output.temperature_k < 2600.0);
+
+        // 走入封闭室内：单帧变化平滑有界，不发生色温一步跳变
+        let mut prev_factor = st.outdoor_factor;
+        let mut prev_temp = st.output.temperature_k;
+        for _ in 0..10 {
+            st.refresh_with_outdoor(&s, -15.0, Some(0.0), 1.0 / 60.0);
+            let step = prev_factor - st.outdoor_factor;
+            assert!(step > 0.0 && step < 0.06, "单帧权重跳变过大: {step}");
+            assert!(st.output.temperature_k > prev_temp);
+            prev_factor = st.outdoor_factor;
+            prev_temp = st.output.temperature_k;
+        }
+
+        // 静态收敛帧无新探针（None）时保持当前权重，不回弹到 1.0
+        let held = st.outdoor_factor;
+        st.refresh_with_outdoor(&s, -15.0, None, 1.0 / 60.0);
+        assert_eq!(st.outdoor_factor, held);
+
+        // 持续约 3.5 秒后完全收敛到 0.0（D65 中性）
+        for _ in 0..220 {
+            st.refresh_with_outdoor(&s, -15.0, Some(0.0), 1.0 / 60.0);
+        }
+        assert_eq!(st.outdoor_factor, 0.0);
+        assert!(st.output.is_neutral());
     }
 }

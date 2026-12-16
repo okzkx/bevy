@@ -100,8 +100,9 @@ pub(super) fn show_tod(
     tod: &TodGradeState,
 ) {
     ui.monospace(format!(
-        "仰角 {:.1}°  →  色温 {:.0}K / EV {:+.2} / 对比 {:.2} / 饱和 {:.2}",
+        "仰角 {:.1}° · 室外权重 {:.2} → 色温 {:.0}K / EV {:+.2} / 对比 {:.2} / 饱和 {:.2}",
         tod.elevation_deg,
+        tod.outdoor_factor,
         tod.output.temperature_k,
         tod.output.ev,
         tod.output.contrast,

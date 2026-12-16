@@ -117,6 +117,9 @@ pub const COUNTER_STAT_ACTIVE: usize = 16;
 pub const COUNTER_STAT_CONVERGED: usize = 17;
 pub const COUNTER_STAT_ESTIMATED: usize = 18;
 pub const COUNTER_STAT_VARIANCE_Q10: usize = 19;
+/// 相机上半球纯几何天空开放度探针：逃逸到天空的射线数与总射线数。
+pub const COUNTER_SKY_OPEN_HITS: usize = 20;
+pub const COUNTER_SKY_OPEN_TOTAL: usize = 21;
 
 pub(super) const fn patch_table_bytes(capacity: u64) -> u64 {
     capacity * (PATCH_GEOMETRY_SIZE + PATCH_IRRADIANCE_SIZE * 4 + PATCH_STATISTICS_SIZE + 4)
