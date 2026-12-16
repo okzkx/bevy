@@ -177,18 +177,25 @@ fn apply_scgi(
         scgi_diffuse = mix(ibl.diffuse * ao, replacement, cov);
 
         if (so_strength > 0.0 && cov > 0.0) {
-            let scgi_luma = dot(irr_raw, vec3f(0.2126, 0.7152, 0.0722));
-            let ibl_luma = max(dot(ibl.irradiance, vec3f(0.2126, 0.7152, 0.0722)), 1e-3);
+            let luma_w = vec3f(0.2126, 0.7152, 0.0722);
+            let scgi_luma = dot(irr_raw, luma_w);
+            // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面（天花板/管道底面）因地面半球
+            // IBL 偏暗而虚高 gi_vis，把室内辐射误判为高天空可见度。
+            let ibl_iso = sh_coeffs[0].rgb * 0.28209479 * frame.ibl_intensity;
+            let ibl_luma = max(max(dot(ibl.irradiance, luma_w), dot(ibl_iso, luma_w)), 1e-3);
             let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-            let ao_macro = max(sqrt(gi_vis), 0.26);
-            let ao_eff = min(ao_macro, mix(1.0, min(occlusion, ao), 0.6));
+            // 宏观天空可见度：取消旧硬下限，密闭室内低可见度区平滑压降至 0，半室外至户外顺滑恢复。
+            let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis);
+            // 局部微表面与屏幕空间高光遮蔽（Lagarde）：独立调制近景缝隙反射，不与宏观围合混写。
+            let ao_local = mix(1.0, min(occlusion, ao), 0.6);
             let p_rough = clamp(perceptual_roughness, 0.04, 1.0);
-            let spec_occ_raw = clamp(
-                pow(NoV + ao_eff, exp2(-16.0 * p_rough - 1.0)) - 1.0 + ao_eff,
+            let local_spec_occ = clamp(
+                pow(NoV + ao_local, exp2(-16.0 * p_rough - 1.0)) - 1.0 + ao_local,
                 0.0,
                 1.0,
             );
-            spec_occ = mix(1.0, max(spec_occ_raw, 0.24), cov * so_strength);
+            let sky_spec_occ = sky_macro * local_spec_occ;
+            spec_occ = mix(1.0, sky_spec_occ, cov * so_strength);
             scgi_specular = ibl.specular * spec_occ;
         }
     }
