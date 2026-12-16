@@ -1,330 +1,315 @@
 # Bevy GUI 实现研究：布局、渲染、交互三层链路
 
-`examples/ui/styling/gradients.rs` 里的 GUI 很小：一个 flex 布局（像 CSS flexbox 那样按行或列自动排布子元素）的渐变画廊、一排按钮、几行文字，加上悬停和点击。示例自己没有处理鼠标，也没有排字，交互却照常工作——布局、绘制、命中三条链路一条都没少。
+打开 Bevy 仓库里的示例 `examples/ui/styling/gradients.rs`，你会看到一个很轻巧的界面：一个按行列自动排布的渐变色画廊、一排切换按钮、几行说明文字，还带鼠标悬停高亮和点击响应。有意思的是，示例本身既没有手写鼠标坐标判断，也没有自己算文字换行，整套交互却能正常运转。这说明在看不见的地方，布局、绘制、点击命中三条链路已经被引擎默默接通了。
 
-顺着这个示例往里查，看到的是 retained mode（保留模式）：UI 元素作为实体长期存在，样式是 `Node` 组件，布局结果和绘制序号是另一些组件，布局系统只重算变化的部分；egui 那种每帧重新声明所有控件的即时模式是另一条路线。**Bevy 原生 GUI 是 retained mode 的实体树：样式、布局、绘制、命中都是 ECS 数据与系统，不是即时模式。** 0.20 把这套 UI 拆成三个 crate——`bevy_ui`（样式 + taffy 布局 + 语义）、`bevy_ui_render`（RenderApp 侧全部 GPU 工作）、`bevy_ui_widgets`（无样式控件 + `Activate`/`ValueChange` 事件）；`bevy_text`、`bevy_picking`、`bevy_input_focus` 分别提供文字排版、命中管线与键盘焦点。
+这篇笔记顺着这个示例往下拆，回答一个核心问题：Bevy 0.20 的原生 GUI 到底是怎么把“写样式 → 算布局 → 画到屏幕 → 响应点击和键盘”串起来的，以及它对我们自研 `ash_renderer` 有哪些可借鉴之处。
 
-## 按主题查
+**Bevy 原生 GUI 是一套基于 ECS 实体树的保留模式（retained mode）界面系统：样式、布局结果、绘制顺序和点击命中全都是 ECS 组件，由各阶段系统按需更新，而不是像 egui 那样每帧从头重建整套界面声明。**
 
-| 想查什么 | 去哪节 |
-|---|---|
-| retained mode 与六个 crate 的分工 | §1.1 |
-| 一帧内 UI 系统的时间线 | §1.2 |
-| Node 样式组件与它的随从组件 | §2 |
-| taffy 布局同步与 measure 回调 | §3 |
-| UiStack 绘制顺序 | §3.4 |
-| UI subview、CPU 裁剪、SDF 圆角、渐变与阴影 | §4 |
-| parley/swash 文字栈与字形图集 | §5 |
-| picking 命中链与 Button 的 Activate | §6 |
-| 控件层与 bsn! 场景语法 | §7 |
-| 调试 UI 与 egui 接入 | §8 |
-| gradients.rs 全链路回看 | §9 |
-| Unity/UE 对照 | §10 |
-| 本项目的关系与定案 | §11 |
+在 Bevy 0.20 中，这套 UI 被拆成了三个核心 crate（Rust 的代码包）：`bevy_ui` 负责样式与布局计算，`bevy_ui_render` 负责渲染线程里的全部 GPU 工作，`bevy_ui_widgets` 负责无样式交互控件；再加上 `bevy_text`（文字排版）、`bevy_picking`（统一命中管线）和 `bevy_input_focus`（键盘焦点），共同组成完整体系。
 
-## §1 全景：六个 crate 与一帧的时间线
+## 1. 六个 crate 如何分工，以及一帧内的执行顺序
 
-侦察对象是本仓库 bevy 0.20.0-dev 源码的 `crates/bevy_ui*`、`bevy_text`、`bevy_picking`、`bevy_input_focus`。
+以下源码位置均核对自本仓库 Bevy 0.20.0-dev 的 `crates/bevy_ui*`、`bevy_text`、`bevy_picking` 和 `bevy_input_focus`。
 
-### 1.1 crate 分工
+### 1.1 六个 crate 的职责与单向依赖
 
-0.20 把这套 UI 拆成三个主 crate，另有三个分别提供文字、命中与焦点能力的 crate，依赖方向如下：
-
-| crate | 职责 | 关键依赖 |
+| crate | 核心职责 | 关键依赖 |
 |---|---|---|
-| `bevy_ui` | `Node` 样式组件、taffy 布局桥、`ComputedNode`/`UiStack`/`CalculatedClip` 等计算组件、`Text`/`ImageNode` 等 widget、UI picking 后端、accesskit 同步 | taffy 0.14（纯 Rust 的 flexbox/grid 布局引擎）、bevy_text；**无 bevy_render** |
-| `bevy_ui_render` | RenderApp 侧 extract/queue/prepare/draw、五套渲染管线（Ui/Gradient/BoxShadow/TextureSlice/UiMaterial）、CPU 裁剪、批处理 | bevy_ui + bevy_text + bevy_sprite_render/bevy_render |
-| `bevy_ui_widgets` | 17 个**无样式**控件（Button/Slider/Checkbox/TextInput…），全局 observer + `Activate`/`ValueChange` | bevy_ui + bevy_picking + bevy_input_focus + bevy_a11y |
-| `bevy_text` | parley 排版、swash 光栅化、字形图集、`TextLayoutInfo` 输出 | parley 0.11、swash 0.2.6；**无 bevy_ui/bevy_render** |
-| `bevy_picking` | 统一命中管线：指针实体、后端协议、hover、17 类指针事件 | 独立；UI 通过 feature 接入 |
-| `bevy_input_focus` | `InputFocus` 资源、`FocusedInput<M>` 冒泡分发、Tab 导航 | 独立 |
+| `bevy_ui` | 定义 `Node` 样式组件、对接 taffy 布局引擎、维护 `ComputedNode` / `UiStack` / `CalculatedClip` 等计算结果、提供 `Text` / `ImageNode` 基础节点、实现 UI 命中后端和 AccessKit 无障碍同步 | `taffy` 0.14（纯 Rust 的 flexbox/grid 布局引擎）、`bevy_text`；**不依赖 `bevy_render`** |
+| `bevy_ui_render` | 承担 RenderApp 里的提取（extract）、排队（queue）、准备顶点（prepare）与绘制（draw），包含五套渲染管线（普通 UI、渐变、阴影、九宫格、自定义材质）、CPU 裁剪与合批 | `bevy_ui`、`bevy_text`、`bevy_sprite_render` / `bevy_render` |
+| `bevy_ui_widgets` | 提供 17 个**不带外观样式**的交互控件（按钮、滑条、复选框、输入框等），用全局观察者（observer）把点击转为 `Activate` / `ValueChange` 事件 | `bevy_ui`、`bevy_picking`、`bevy_input_focus`、`bevy_a11y` |
+| `bevy_text` | 用 `parley` 排版、用 `swash` 把字形光栅化成位图、管理动态字形图集，输出 `TextLayoutInfo` | `parley` 0.11、`swash` 0.2.6；**不依赖 `bevy_ui` 和 `bevy_render`** |
+| `bevy_picking` | 统一命中测试框架：管理指针实体、定义后端接入协议、计算悬停表，并发出 17 类指针事件 | 独立 crate；UI 通过 feature 接入 |
+| `bevy_input_focus` | 维护 `InputFocus` 资源、沿层级冒泡分发 `FocusedInput<M>` 键盘事件，支持 Tab 键导航 | 独立 crate |
 
-依赖方向单向：`bevy_ui_widgets → bevy_ui → bevy_text`，渲染层 `bevy_ui_render` 只被 app 侧引用。用户什么都不用手动注册——`DefaultPlugins` 已含 `UiWidgetsPlugins`（bevy_internal/src/default_plugins.rs:100）与 picking 插件，gradients.rs 没手动挂任何 picking 插件却收得到 `PointerOver`，即为实证。
+它们的依赖方向非常干净：`bevy_ui_widgets` 依赖 `bevy_ui`，`bevy_ui` 依赖 `bevy_text`；负责画图的 `bevy_ui_render` 独立在渲染侧，只被应用层装配进来。平时写游戏不需要手动注册这些插件，`DefaultPlugins` 已经把 `UiWidgetsPlugins`（`bevy_internal/src/default_plugins.rs:100`）和 `bevy_picking` 插件默认装好了，这也是 `gradients.rs` 没写一行 picking 注册代码却能收到 `PointerOver` 的原因。
 
-### 1.2 一帧时间线（UI 相关）
+### 1.2 一帧内 UI 系统的时间线
 
+```text
+First        picking::input   读取 WindowEvent，转为 PointerInput 写给指针实体
+PreUpdate    InputFocus       dispatch_focused_input 把键盘输入包成 FocusedInput<M> 向上冒泡
+             ProcessInput     PointerInput::receive 更新指针位置和按键状态
+             Backend          bevy_ui::ui_picking 算命中，输出 PointerHits（读上一帧布局）
+             Hover            generate_hovermap → pointer_events
+                              发出 PointerOver / Click / Drag 等事件（同时走 observer 和消息队列）
+Update → PostUpdate 之间
+             SpawnScene       解析并实例化 bsn! 声明式场景
+PostUpdate   UiSystems 链（bevy_ui/src/lib.rs:157-168）：
+             Prepare          propagate_ui_target_cameras 解析目标相机、缩放与视口
+             → Propagate      层级传播 ComputedUiTargetCamera 与 RenderTargetInfo
+             → Content        measure_text_system 在文本变化时生成尺寸测量器
+             → Layout         ui_layout_system：同步 Node 到 taffy → 计算布局 → 写回组件
+             → Clipping       update_clipping_system 传播溢出裁剪矩形
+             → PostLayout     text_system 生成最终字形列表，同步无障碍信息
+             UiSystems::Stack ui_stack_system 计算全局绘制顺序 UiStack
+RenderApp    15 个变更驱动的 Extract 系统 → queue_uinodes → 排序
+             → prepare_uinodes（CPU 裁剪、生成顶点、合批）→ ui_pass（Core2d / Core3d）
 ```
-First        picking::input  读 WindowEvent → PointerInput（指针实体收动作）
-PreUpdate    InputFocus      dispatch_focused_input → FocusedInput<M> 冒泡 trigger
-             ProcessInput    PointerInput::receive 写指针位置
-             Backend         bevy_ui::ui_picking → PointerHits   ← 用上一帧布局
-             Hover           generate_hovermap → pointer_events
-                             trigger PointerOver/Click/Drag…（observer + 消息双通道）
-Update→PostUpdate 之间       SpawnScene schedule：bsn! 场景 resolve + 排队实例化
-PostUpdate   UiSystems 链（chain_weak，bevy_ui/lib.rs:157-168）：
-             Prepare(propagate_ui_target_cameras：解析相机/缩放/视口)
-             → Propagate(ComputedUiTargetCamera/RenderTargetInfo 层级传播)
-             → Content(measure_text_system：文本变化 → 生成 measure)
-             → Layout(ui_layout_system：Node↔taffy 同步 + 计算 + 写回)
-             → Clipping(update_clipping_system：裁剪矩形传播)
-             → PostLayout(text_system(产出最终 glyph)、a11y)
-             UiSystems::Stack(ui_stack_system)：独立 set，产出 UiStack 排序
-RenderApp    Extract 链 15 个系统（变更驱动）→ queue_uinodes → sort
-             → prepare_uinodes(裁剪+顶点+批次) → ui_pass(Core2d/3d)
-```
 
-两处时间差值得注意：**交互（PreUpdate）读上一帧布局**——`ui_picking` 跑在 PreUpdate，读的是上一帧 PostUpdate 算好的 `ComputedNode`/`UiStack`，同帧改布局当帧点击会有一次旧几何判定（通常无感，但机制上要知道）；**渲染（RenderApp extract）读本帧布局**——布局在 PostUpdate 刚算完，RenderApp 接着抽，所以画面不滞后。
+这条时间线里有两处时序差需要留意：
 
-## §2 数据侧：Node 与它的十三件随从
+- **交互命中读的是上一帧布局**：`ui_picking` 运行在 `PreUpdate`，读取的是上一帧 `PostUpdate` 算好的 `ComputedNode` 和 `UiStack`。如果同一帧里刚挪动了按钮位置，当帧点击还会按旧位置判断（绝大多数时候人眼感觉不到，但排查边界问题时要知道）。
+- **画面渲染读的是本帧布局**：布局在 `PostUpdate` 刚算完，紧接着 `RenderApp` 就把数据抽走去画，所以画面本身不会慢一拍。
 
-### 2.1 Node：样式即组件
+## 2. 数据结构：Node 样式组件与它自动附带的 13 个组件
 
-`Node`（ui_node.rs:462-544）就是一份 CSS 属性清单：`display`、`position_type`、`left/right/top/bottom`、`width/height/min/max`、`aspect_ratio`、`align_items/justify_content`、`flex_*` 全家、`grid_*` 全家、`margin/padding/border`、`border_radius`、`row_gap/column_gap`、`overflow`、`direction`。字段全部是 CSS 对应物，配合 `Val` 单位（geometry.rs:32：Px/Percent/Vw/Vh/VMin/VMax/Em/Rem）。
+### 2.1 Node 就是一张 CSS 样式表
 
-它用 `#[require(...)]` 挂了 13 个隐式组件（ui_node.rs:463-477）——spawn 一个 Node 自动获得全套：
+`Node`（`bevy_ui/src/ui_node.rs:462-544`）基本照着 CSS Flexbox / Grid（弹性盒与网格布局）的字段来设计：`display`、`position_type`、`left / right / top / bottom`、`width / height / min / max`、`aspect_ratio`、`align_items / justify_content`、全套 `flex_*` 和 `grid_*`、`margin / padding / border`、`border_radius`、`row_gap / column_gap`、`overflow`、`direction`。长度值由 `Val` 枚举表示（`geometry.rs:32`），支持 `Px`、`Percent`、`Vw`、`Vh`、`VMin`、`VMax`、`Em`、`Rem`。
 
-| 组件 | 职责 |
+创建 UI 节点时，只要给实体挂上 `Node`，Bevy 会通过 `#[require(...)]`（`ui_node.rs:463-477`）自动补齐 13 个配套组件：
+
+| 组件 | 作用 |
 |---|---|
-| `ComputedNode` | 布局计算结果（size/content_size/border/padding/scroll_position…，ui_node.rs:33-71）。**注意位置不在里面**，在 `UiGlobalTransform` |
-| `ComputedStackIndex` | UiStack 中的绘制序号（渲染与命中排序用） |
-| `UiTransform`（require `UiGlobalTransform`） | UI 专属 2D 仿射（translation 支持响应式 Val2），布局系统自顶向下累乘 |
-| `ContentSize` | 装可选 measure 闭包，让 taffy 反推叶子大小（见 §3.3） |
-| `BackgroundColor`/`BorderColor` | 填充色/四边独立边框色；`Outline` 外围描边不占布局 |
-| `FocusPolicy` | 旧命中体系的 Block/Pass（新体系用 `Pickable`，见 §6） |
-| `ScrollPosition` | overflow=Scroll 时的逻辑像素滚动偏移 |
-| `Visibility` | 不可见节点不参与命中与渲染 |
-| `ZIndex` | 兄弟间局部排序（`GlobalZIndex` 不是 require，需手动加） |
-| `EmSize` | 解析 Val::Em 用，文本节点由 `sync_font_size_to_em_size` 维护 |
-| `ComputedUiTargetCamera`/`ComputedUiRenderTargetInfo` | 归属相机 + 渲染目标的 scale_factor/物理尺寸（层级传播） |
+| `ComputedNode` | 存放布局算出来的宽、高、内容尺寸、边框、内边距、滚动偏移等（`ui_node.rs:33-71`）。**注意：节点在屏幕上的坐标不在这里**，而在 `UiGlobalTransform` 里 |
+| `ComputedStackIndex` | 该节点在全局绘制序列 `UiStack` 中的序号，供渲染排序和命中排序共用 |
+| `UiTransform`（自动附带 `UiGlobalTransform`） | UI 专用的二维仿射变换，平移支持 `Val2` 响应式单位；布局系统从根节点往下逐层累乘 |
+| `ContentSize` | 挂一个可选的测量回调（measure），让 taffy 在算布局时反推文本或图片这类叶子节点有多大 |
+| `BackgroundColor` / `BorderColor` | 背景填充色和四条边各自的边框色；`Outline` 是外围描边，不占布局空间 |
+| `FocusPolicy` | 旧版命中机制里的阻挡策略（`Block` / `Pass`）；新版交互改用 `Pickable` |
+| `ScrollPosition` | 当 `overflow` 设为滚动时，记录逻辑像素单位的滚动偏移 |
+| `Visibility` | 隐藏的节点既不画也不参与点击命中 |
+| `ZIndex` | 同一父节点下兄弟之间的局部层级排序（全局跨树排序 `GlobalZIndex` 不是默认附带的，需要手动加） |
+| `EmSize` | 解析 `Val::Em` 单位的基准字号，文本节点由 `sync_font_size_to_em_size` 自动维护 |
+| `ComputedUiTargetCamera` / `ComputedUiRenderTargetInfo` | 当前节点归属哪个相机，以及对应渲染目标的缩放系数（`scale_factor`）和物理分辨率，沿父子层级向下传播 |
 
-`UiTransform`/`UiGlobalTransform` 是原点左上、y 向下的 2D 仿射，与 3D 场景图的 `bevy_transform` 是两套东西（ui_transform.rs:144/:227）。
+`UiTransform` / `UiGlobalTransform` 采用**左上角为原点、Y 轴向下**的 2D 坐标系，和 3D 场景用的 `bevy_transform` 是完全独立的两套变换组件（`ui_transform.rs:144`、`227`）。
 
-还有几个重要的非 require 组件：`UiTargetCamera`（ui_node.rs:3408，根节点手动指定相机）、`FixedNode`（:3539，无视父级、直接相对视口定位——做 HUD 用）、`CalculatedClip`（:2776，继承的裁剪矩形链）、`OverrideClip`（:2846，丢弃继承裁剪）、`Pickable`（bevy_picking 提供，控制挡不挡下层）。
+另外还有几个常用但不会自动附带的组件：`UiTargetCamera`（手动给根节点指定渲染到哪个相机）、`FixedNode`（忽略父节点位置，直接相对视口定位，适合做常驻 HUD）、`CalculatedClip`（沿父级继承下来的裁剪矩形链）、`OverrideClip`（打断并丢弃继承的裁剪矩形）、`Pickable`（由 `bevy_picking` 提供，控制这个节点是否挡住下层点击）。
 
-### 2.2 渐变组件
+### 2.2 渐变色组件
 
-`BackgroundGradient`/`BorderGradient`（gradients.rs:544/:552）装 `Vec<Gradient>`，`Gradient` 三态 Linear（角度+stops）/Radial（形状+位置）/Conic（起始角+stops），每个 stop 是 `ColorStop{color, position: Option<Val>}`，插值色彩空间 `InterpolationColorSpace`（11 种：Oklaba/Oklcha/Srgba/Hsla/Okhsla 及 Long 变体等）由渐变自带、可在运行时切换——gradients.rs 的按钮切的就是它。
+`BackgroundGradient` 和 `BorderGradient`（`gradients.rs:544`、`552`）内部存着 `Vec<Gradient>`，支持线性（`Linear`）、径向（`Radial`）和圆锥（`Conic`）三种渐变。每个色标 `ColorStop` 包含颜色和可选的 `Val` 位置，渐变自身还带着 `InterpolationColorSpace`（支持 11 种插值色彩空间，如 `Oklaba`、`Oklcha`、`Srgba`、`Hsla`、`Okhsla` 等），运行时可以直接切换。`gradients.rs` 里点按钮切的就是这个字段。
 
-## §3 布局：ECS↔taffy 双向桥
+## 3. 布局计算：ECS 与 taffy 布局树如何双向同步
 
-### 3.1 UiSurface：一个资源包住整棵 taffy 树
+### 3.1 UiSurface：包住整棵 taffy 影子树的资源
 
-`UiSurface`（layout/ui_surface.rs:67-75）持三样东西：`entity_to_taffy: EntityHashMap<LayoutNode>`（实体→taffy 节点映射）、`TaffyTree<NodeMeasure>`（taffy 树本体，node context 装可选 measure）、根实体→隐式视口节点的映射。**ECS 是唯一真相源，taffy 树是布局系统每帧按需同步的影子**：`upsert_node`（:116-147）对已存在实体只 `set_style`（Node 的每个字段经 `convert::from_node`（layout/convert.rs:93-175）翻译成 taffy::Style，Px 乘 scale_factor、Percent 除 100、Vw/Vh 用视口物理尺寸），新实体则 `new_leaf`。
+`UiSurface`（`layout/ui_surface.rs:67-75`）是一个全局资源，里面放着三样东西：实体到 taffy 节点的映射表 `entity_to_taffy`、taffy 树本体 `TaffyTree<NodeMeasure>`，以及每个 UI 根节点对应的隐式视口节点映射。
 
-细节：每个 UI 根下面会垫一个**隐式视口节点**（Display::Grid、宽高 100%，ui_surface.rs:192-223），让根节点的百分比尺寸有参照。
+这里的数据归属很明确：**ECS 组件是唯一数据源，taffy 树只是布局系统每帧按需同步出来的计算副本。** 调用 `upsert_node`（`ui_surface.rs:116-147`）时，已有实体只更新样式（`convert::from_node` 把 `Node` 翻译成 `taffy::Style`，其中 `Px` 乘以缩放系数、`Percent` 除以 100、`Vw / Vh` 按视口物理尺寸换算），新实体才新建叶子节点。每个 UI 根节点外面还会自动包一层宽高 100% 的隐式 Grid 视口节点（`ui_surface.rs:192-223`），这样根节点写百分比宽高时才有参照物。
 
-### 3.2 ui_layout_system 四步（layout/mod.rs:104-293）
+### 3.2 ui_layout_system 的四个步骤
 
-1. **同步**：遍历 `(Ref<Node>, Ref<EmSize>, Ref<ContentSize>, …)`，任一变化（配合渲染目标信息构造 `LayoutContext`）就 upsert；删除实体走 `RemovedComponents` 清 taffy 节点。注意变更检测的粒度——只有 Node/EmSize/ContentSize/目标信息变化才碰 taffy，`BackgroundColor`/渐变变化不触发布局重算。
-2. **层级**：从 `UiRootNodes` 递归 `update_children`，同步父子关系到 taffy。
-3. **计算**：每个根调 `ui_surface.compute_layout(root, 物理尺寸)`（:272-277），以渲染目标尺寸为 `AvailableSpace::Definite`，taffy 内部回调 measure 闭包（见 §3.3）。
-4. **写回**：`update_uinode_geometry_recursive`（:296-522）递归把 taffy 结果写回组件——`ComputedNode` 的 size/content_size/border/padding/em_size/滚动 clamp，以及 `UiGlobalTransform`：`inherited *= (local_affine 平移到中心)`（:399-412），局部平移 = 布局位置 − 父滚动 + 居中修正。
+`ui_layout_system`（`layout/mod.rs:104-293`）每帧按顺序做四件事：
 
-### 3.3 测量回调：文本/图片怎么反推自己的大小
+1. **按变更同步节点**：只检查 `Node`、`EmSize`、`ContentSize` 或渲染目标信息发生变化的实体，把变动同步给 taffy；已删除的实体通过 `RemovedComponents` 从 taffy 树里清掉。变更粒度很细——只改 `BackgroundColor` 或渐变角度不会触发 taffy 重新算布局。
+2. **同步父子层级**：从 `UiRootNodes` 出发递归调用 `update_children`，把 ECS 的父子关系对齐到 taffy。
+3. **执行布局求解**：对每个根节点调用 `ui_surface.compute_layout`，传入渲染目标的物理像素宽高作为约束，期间遇到文本或图片叶子时回调 `measure` 函数。
+4. **写回计算结果**：`update_uinode_geometry_recursive`（`layout/mod.rs:296-522`）递归把 taffy 算出的尺寸、边框、内边距和滚动限幅写回 `ComputedNode`，同时把“布局坐标 − 父节点滚动偏移 + 中心点修正”累乘出每个节点的 `UiGlobalTransform`。
 
-flexbox 里文字节点"由内容决定大小"是反向问题：taffy 算到该叶子时不知道文字多宽。解法是 measure 回调：
+### 3.3 文本和图片怎么反推自己的宽高
 
-- `ContentSize`（measurement.rs:139-145）装 `Option<NodeMeasure>`，枚举 `Fixed/Text/Image/Custom(Box<dyn Measure>)`（:106-111）避免装箱常用类型。
-- `measure_text_system`（widget/text.rs:288-359）在文本/字体变化时调 bevy_text 的 `TextPipeline::create_text_measure` 生成 `TextMeasureInfo`，写进 ContentSize；`update_image_content_size_system`（widget/image.rs:372-420）同理装图片尺寸。
-- `ui_layout_system` 把 measure 作为 **leaf context** 交给 taffy；`compute_layout_with_measure` 回调里（ui_surface.rs:249-283）`TextMeasure::measure`（widget/text.rs:204-276）按 BorderBox 扣掉 padding/border，在 Definite/MinContent/MaxContent 三种约束下让 parley `break_all_lines` 试排，返回 clamp 后的尺寸。
+在 Flexbox 布局里，文字节点往往没写固定宽高，而是“内容有多大、框就撑多大”。taffy 算到这片叶子时并不知道字有多宽，解决办法是传入测量回调（measure）：
 
-这就是文本参与布局的唯一通道——**布局阶段文本只算尺寸，不产出字形**；最终 glyph 在 PostLayout 的 `text_system` 才生成（bevy_ui/lib.rs:252/:265）。
+- `ContentSize`（`measurement.rs:139-145`）持有一个 `Option<NodeMeasure>`，用 `Fixed / Text / Image / Custom(Box<dyn Measure>)` 枚举区分常见类型，省掉不必要的堆装箱。
+- 文本或字体改动时，`measure_text_system`（`widget/text.rs:288-359`）调用 `bevy_text` 生成 `TextMeasureInfo` 放进 `ContentSize`；图片节点同理，由 `update_image_content_size_system` 写入图片尺寸。
+- taffy 求解过程中回调 `TextMeasure::measure`（`widget/text.rs:204-276`），扣除边框和内边距后，按给定约束让 `parley` 试排一遍断行，返回最终占用的宽高。
 
-### 3.4 UiStack：绘制顺序的权威
+注意：**布局阶段文本只算宽高，不生成最终字形**；真正用来画的字形数据要等到 `PostLayout` 阶段的 `text_system` 才会产出（`bevy_ui/src/lib.rs:252`、`265`）。
 
-`ui_stack_system`（stack.rs:52-135）产出资源 `UiStack{ uinodes: back-to-front 全序, partition: 按目标相机切片 }`（:30-35），并给每个节点写 `ComputedStackIndex`。算法：收集"栈根"（无父 UI 根 + 任意带 `GlobalZIndex` 的节点）→ 按 `{GlobalZIndex, ZIndex, 新增, 变更}` 排序 → 递归子树内按 `ZIndex` 稳定排序（同 ZIndex 后加的在上）。**渲染正序消费、命中逆序消费**（最上层先测）——一份数据两个方向用。
+### 3.4 UiStack：一份排序同时给渲染和点击用
 
-## §4 渲染：从组件到顶点缓冲
+`ui_stack_system`（`stack.rs:52-135`）生成全局资源 `UiStack`，里面存着从底到顶（back-to-front）排好序的所有 UI 节点列表，并按目标相机分好区间，同时给每个节点写上 `ComputedStackIndex`。
 
-### 4.1 视图：每相机一个 UI subview
+排序规则是：先把“栈根”（没有父节点的 UI 根，以及任意挂了 `GlobalZIndex` 的节点）收集起来，按 `GlobalZIndex`、`ZIndex` 和变更次序排序，再对每棵子树按兄弟间的 `ZIndex` 做稳定排序（相同层级下后创建的在上面）。生成好以后，**渲染器从前往后读（先画底层再画顶层），点击命中系统从后往前读（先测最上层挡不挡鼠标）**——一份数据正反两用，天然保证“看见谁就点到谁”。
 
-`extract_ui_camera_view`（bevy_ui_render/lib.rs:1247-1382）给每个 Camera2d/3d 配第二个 `ExtractedView`：`RetainedViewEntity` 的 subview 固定为 `UI_CAMERA_SUBVIEW=1`（:1211-1216），投影是左上原点正交 `orthographic(0, w, h, 0, 0, 0, FAR)`（:1286-1294）——所以 UI 坐标系就是"像素坐标系"。主相机 render entity 挂 `UiCameraView(ui视图)`、UI 视图挂 `UiViewTarget(主相机)`，一对组件互链（:1313-1329）。`ui_pass` 挂在 Core2d/Core3d 的 PostProcess 之后、upscaling 之前，无深度模板附件（render_pass.rs:52-63）——UI 永远画在场景之上、不参与深度测试。
+## 4. 界面渲染：从 UI 组件变成 GPU 顶点和圆角矩形
 
-### 4.2 Extract：变更驱动，不是全量重抽
+### 4.1 每个相机配一个像素坐标的 UI 子视图
 
-`ExtractedUiNodes`（lib.rs:407-417）是"主世界实体 → 该实体的渲染子项 map"两级结构 + 本帧变更集。`extract_uinode_changes`（:578-710）先用变更检测收集要更新的实体（背景色/图片/边框/文本/渐变/阴影/viewport…各一个 extract 系统，只遍历变更集），渲染世界每实体一个 `commands.spawn_empty()` 的临时 render entity 存子项。**这是"World 状态 → 渲染世界快照"的标准 extract 模式，与 3.1 学过的官方 Extract 同构，但粒度到组件级变更。**
+`extract_ui_camera_view`（`bevy_ui_render/src/lib.rs:1247-1382`）会给每个 2D 或 3D 相机额外配一个子视图（`UI_CAMERA_SUBVIEW = 1`），使用左上角为原点的正交投影 `orthographic(0, w, h, 0, 0, 0, FAR)`，所以 UI 着色器里直接按像素坐标画图。主相机和 UI 子视图用 `UiCameraView` / `UiViewTarget` 互相指着。
 
-### 4.3 Queue 与排序：z 偏移表
+绘制阶段 `ui_pass` 挂在 `Core2d` / `Core3d` 的后处理（PostProcess）之后、画面上采样（upscaling）之前，**直接借用主相机的颜色附件，不带深度模板附件**（`render_pass.rs:52-63`），因此 UI 永远盖在 3D 画面最上面，不参与深度测试。
 
-`queue_uinodes`（:2047-2109）把每个子项按 `stack_index + z_offset` 塞进对应相机的 `TransparentUi` phase。z_offset 表（lib.rs:117-130）是理解"一个节点怎么拆着画"的钥匙：
+### 4.2 变更驱动提取与微偏移排序
 
-```
-BOX_SHADOW -0.1 → BACKGROUND 0 → BORDER 0.01 → GRADIENT 0.02
-→ BORDER_GRADIENT 0.03 → IMAGE 0.04 → MATERIAL 0.05 → TEXT_SELECTION 0.055
-→ TEXT 0.06 → TEXT_STRIKETHROUGH 0.07 → TEXT_CURSOR 0.08 → INLINE_IMAGE 0.09
-```
+`ExtractedUiNodes`（`bevy_ui_render/src/lib.rs:407-417`）不是每帧把所有 UI 节点重抽一遍，而是记录“主世界实体 → 该实体的渲染子项”以及本帧变更集合。背景色、图片、边框、文本、渐变、阴影各自有独立的 extract 系统，只处理发生变化的实体。
 
-同一节点的背景、边框、渐变、文字不是一次画完，而是拆成多个 phase item 按微偏移排序——**顺序靠排序不靠 draw 顺序约定**。
+到了 `queue_uinodes`（`lib.rs:2047-2109`），同一节点的不同视觉层会被拆成多个渲染项，靠 `stack_index + z_offset` 放进 `TransparentUi` 队列排序：
 
-### 4.4 Prepare：裁剪 + 顶点 + 批次
-
-`prepare_uinodes`（:2116-2428）把每个子项变成四边形顶点写入全局 `UiMeta`（`vertices` + `indices` 两条 `RawBufferVec`，:1997-2012），按贴图 AssetId 分批（同贴图连续顶点区间一个 batch）。两个关键动作：
-
-- **CPU 裁剪**：`clip_polygon`（clipping.rs:16-66）用 Sutherland–Hodgman 把四边形对 `CalculatedClip` 链里每个 `CalculatedClipRect`（带 `world_to_clip_local: Affine2`，支持旋转裁剪）的四条边做凸裁剪、线性插值属性，输出三角扇。裁掉全部就整项跳过。`CalculatedClip` 本身在主世界由 `update_clipping_system`（bevy_ui/layout/clipping.rs:13-117）递归传播（overflow 节点把自身 rect 变换后压进继承链）。**GPU 端无 scissor、shader 无 clip。**
-- **顶点布局**（pipeline.rs:58-80）：position(3) + uv(2) + color(4) + flags(1u32) + **radius_x(4) + radius_y(4) + border(4) + size(2) + point(2)**——后五个是 SDF 参数，普通四边形也随身带，圆角矩形画法见下。
-
-### 4.5 ui.wesl：SDF 圆角矩形是主角
-
-fragment 的核心是带椭圆角的 SDF：`sd_rounded_box`（ui.wesl:102-121）按 point 象限选角，直线区用 `max(corner_to_point.x, .y)`，角区用 Taubin 近似 `distance_to_ellipse_approx`；边框 = `max(外SDF, −内SDF)`（`sd_inset_rounded_box` 内缩求内缘，:123-162）；抗锯齿就一行 `antialias(d) = saturate(0.5 - d)`（:186-189），由管线特殊化 def `ANTI_ALIAS` 开关。四边 `BorderColor` 独立着色的实现很实在：每条非透明边**单独抽成一个节点**（BORDER_FLAGS 合并同色边，bevy_ui_render/lib.rs:1107-1159），shader 里 `nearest_border_active` 判断最近的边该上哪条颜色（ui.wesl:164-183）。
-
-管线本身极简：group(0)=ViewUniform、group(1)=纹理+filtering sampler（pipeline.rs:22-39），特殊化维度只有 `target_format` 和 `anti_alias`（:48-52）。`UiPipelineKey` 这么小，是因为所有花活（渐变/阴影/九宫格）都拆成了独立管线插件。
-
-### 4.6 渐变与阴影：参数走顶点属性，不走 uniform
-
-- **Gradient**（gradient.rs）是内建专属管线（`GradientPlugin`，:44-72），不是 ui_material 机制。CPU 在 extract 阶段把 LinearGradient/Radial/Conic 解析成 `ResolvedGradient`（起止点/中心/方向，:506-670），stop 的 Val 位置、隐式 stop 插值、排序全在 CPU 完成；prepare 时**每对相邻 stop 生成一段独立三角形**，颜色预先转换到目标色彩空间（:792-833）。GPU 参数（`g_start/g_dir/两端颜色/端点距离/hint`）全在顶点属性里（:773-790，15 个属性），唯一 bind group 是 view uniform。色彩空间是**管线特殊化维度**（`IN_OKLAB/IN_HSV…` 编译期分支，gradient.wesl:171-226）——gradients.rs 那 11 种空间 = 11 条管线变体，示例故意这么演示。渐变复用 ui 包的 SDF 画边框，所以渐变节点同样有圆角。
-- **BoxShadow**（box_shadow.rs）同为内建管线：fragment 用解析法——沿 y 采样 `SHADOW_SAMPLES`（shader def，默认 4，lib.rs:198-206）条高斯积分线，erf 多项式近似（box_shadow.wesl:27-70）。**不批处理**，每项独立 batch（box_shadow.rs:570-572 注释）。
-
-### 4.7 文本渲染与自定义材质
-
-- 文本走同一个 UiPipeline：glyph 是 **TEXTURED 四边形**，纹理是字形图集 Image；extract 按图集纹理分组（lib.rs:1585-1607）、prepare 出顶点（:2345-2415）。阴影=换色重发 glyph，下划线/删除线=从 `RunGeometry` 的度量出矩形。
-- `UiMaterial` trait（ui_material.rs:103-126）是自定义 UI 材质扩展点：`AsBindGroup` 资产 + 可覆写 shader/`stack_z_offset`/`specialize`，`MaterialNode<M>` 组件 `#[require(Node)]` 挂任意节点。**无批处理**——每个材质节点独立 draw（ui_material_pipeline.rs:110-117），适合少量特效节点，不适合大规模。
-
-## §5 文字：parley + swash + 动态图集
-
-0.20 的 bevy_text 已与早期版本（cosmic-text 时代）完全不同栈（bevy_text/Cargo.toml:44-45）：
-
-- **排版 = parley 0.11**（Linebender）：`TextPipeline::update_buffer`（pipeline.rs:72-295）把所有 span 文本喂给 parley ranged_builder，样式（FontFamily/字号/行高/字距/字重/特性）作为 StyleProperty 逐段压入，`break_all_lines` 断行 + align。字体数据库是 parley 的 fontique：`Font` 资产 = `fontique::Blob`（font.rs:29-45），加载时以"家族名 + `asset_id:{id}` 别名"双名字注册进全局 Collection（font.rs:81-99）。
-- **光栅化 = swash**：`update_text_layout_info`（pipeline.rs:343-476）遍历 parley 排版结果，按 run 组 `FontAtlasKey`（字体数据 id+字号+变体哈希+平滑模式），swash `Scaler` 出字形轮廓，`FontAtlas`（font_atlas.rs:32-41）用 `DynamicTextureAtlasBuilder` 光栅进 RGBA8 动态图集（2px padding，放不下开新 pow2≥512 图集）；alpha mask 转白色+alpha（可 tint），彩色 emoji 直通（font_atlas.rs:215-259）。
-- **组件结构**：`Text` 在 bevy_ui（widget/text.rs:114-128，require 9 件），子实体 `TextSpan`（bevy_text/text.rs:191-201）带自己的 TextFont/TextColor；`TextFont.font` 是 `FontSource`——句柄、家族名、CSS 风格家族列表都行（text.rs:283-304），`FontSize` 支持 Px/Vw/Rem 等（:782-796）。三个上下文资源 FontCx/LayoutCx/ScaleCx（parley_context.rs:36-171）由 TextPlugin 初始化。
-- **给布局的接口**：`create_text_measure`（pipeline.rs:298-340）→ `TextMeasureInfo::compute_size`（:600-613）——就是 §3.3 那个 measure 回调的后半截。`TextLayoutInfo`（:483-507）是最终产物：glyphs + run_geometry（下划线/删除线度量）+ 光标 + 选区矩形 + inline_boxes。
-- **给命中的接口**：`TextLayoutInfo.run_geometry.bounds` 让 `ui_picking` 能按字形 run 命中到具体 span 实体（bevy_ui/picking_backend.rs:278-297）。
-
-整条链的产物是一张位图字形图集，不是 SDF——字形以 TEXTURED 四边形走普通 UiPipeline（对照 TextMeshPro 的 SDF 图集）。
-
-## §6 交互：从 winit 到 Activate
-
-### 6.1 指针全链
-
-```
-winit WindowEvent(CursorMoved/MouseInput)
-  → bevy_winit 转成 bevy WindowEvent 消息（bevy_winit/state.rs:207+）
-  → bevy_picking::input（First）转成 PointerAction 写指针实体（input.rs:121-201；
-      鼠标指针是 Startup 就 spawn 的实体，触摸每个触点一个）
-  → ProcessInput：PointerInput::receive 更新位置/按键（pointer.rs:326）
-  → Backend：bevy_ui::ui_picking 命中测试（picking_backend.rs:102-276）
-  → Hover：generate_hovermap（按后端 order/depth 排序 + Pickable 阻挡规则 + 指针捕获）
-  → pointer_events（events.rs:816+）：hover 差量 → Over/Out/Enter/Leave；
-      Press/Release/Move → Press/Click/Drag 系列；每类事件**同时 trigger（observer）
-      与写消息（MessageReader）双通道**
-  → 控件全局 observer → Activate/ValueChange → 用户 observer
+```text
+BOX_SHADOW (-0.1) → BACKGROUND (0) → BORDER (0.01) → GRADIENT (0.02)
+→ BORDER_GRADIENT (0.03) → IMAGE (0.04) → MATERIAL (0.05) → TEXT_SELECTION (0.055)
+→ TEXT (0.06) → TEXT_STRIKETHROUGH (0.07) → TEXT_CURSOR (0.08) → INLINE_IMAGE (0.09)
 ```
 
-`bevy_picking` 的核心设计：**后端没有 trait，"写 `PointerHits` 消息的系统"就是后端**（lib.rs:122-134）。3D mesh 是一个后端、UI 是一个后端（`order = camera.order + 0.5` 保证 UI 压在 mesh 上，picking_backend.rs:268-274）、窗口兜底是一个后端，hover 阶段统一合并排序。UI 后端的命中测试：按 `UiStack` 逆序（最上层先）+ `ComputedNode::contains_point`（圆角矩形 SDF 同款判定，ui_node.rs:211-234）+ clip 判定，遇到 `Pickable.should_block_lower` 就停。
+这样一来，背景、边框、渐变、文字的叠放顺序完全由排序键保证，不需要靠手写绘制顺序硬撑。
 
-### 6.2 Button 的 Activate 触发链（ui_widgets/button.rs）
+### 4.3 准备阶段：CPU 多边形裁剪与带 SDF 参数的顶点
 
-1. picking 发 `PointerPress` → 全局 observer `button_on_pointer_down`（:78-100）插入 `Pressed` 组件；
-2. 松开产生 `PointerClick` → `button_on_pointer_click`（:60-76）校验 `pressed && !disabled` → `commands.trigger(Activate { entity })`；
-3. 用户侧 `entity.observe(|_ev: On<Activate>| …)` 或 `add_observer` 收到（examples/ui/widgets/button.rs:63-71）。
-4. 键盘路径：`On<FocusedInput<KeyboardInput>>`（:39-58）——焦点实体上 Enter/Space 同样发 Activate。
+`prepare_uinodes`（`lib.rs:2116-2428`）把每个渲染项展开成顶点，写进全局缓冲 `UiMeta`，并按贴图 ID 把相邻使用同一张贴图的项合并成同一个绘制批次。这里有两个很有特色的设计：
 
-### 6.3 键盘焦点与无障碍
+- **裁剪全在 CPU 上做**：`clip_polygon`（`clipping.rs:16-66`）用经典的 Sutherland–Hodgman 凸多边形裁剪算法，把节点四边形依次对着 `CalculatedClip` 链里的每个裁剪矩形（带 `Affine2`，连旋转后的裁剪盒都支持）切一遍，插值出新顶点属性，输出三角扇；如果整块都被裁掉了就直接跳过。**GPU 端不需要为每个控件切换 scissor（裁剪框），着色器里也没有裁剪分支。**
+- **顶点随身带着 SDF 参数**：除了常规的 `position(3)`、`uv(2)`、`color(4)`、`flags(1 u32)`，每个顶点还带着 `radius_x(4)`、`radius_y(4)`、`border(4)`、`size(2)`、`point(2)`（`pipeline.rs:58-80`），直接把圆角和边框的几何信息交给片元着色器去算。
 
-- `bevy_input_focus`：`InputFocus` 资源记录焦点实体，`dispatch_focused_input`（lib.rs:394-436）把原始键盘消息包成 `FocusedInput<M>` 沿 `ChildOf` 链**从焦点实体向上冒泡 trigger**；`PointerFocusPlugin` 的 `click_to_focus`（pointer_focus.rs:37-64）在点击时迁移焦点。控件用 `TabGroup`/`TabIndex` 参与 Tab 导航。
-- 无障碍三层：控件自带 `AccessibilityNode(Role::…)`（require）；bevy_ui 的 `AccessibilityPlugin` 把几何/标签/状态同步进 accesskit（accessibility.rs:53-190）；bevy_winit 的桥把树更新推给系统级 API（accesskit 0.25）。
-- **旧体系并存**：`ui_focus_system`（bevy_ui/focus.rs:172-365）仍默认注册在 PreUpdate 维护 `Interaction`/`RelativeCursorPosition`；`Interaction` 已弃用（focus.rs:61-66），函数本身未标弃用，0.20 注释明说待删——新代码一律走 picking + `Hovered`/`Pressed` 组件。
+### 4.4 用 SDF 画圆角矩形和四色独立边框
 
-## §7 控件层与 bsn! 场景语法
+普通 UI 的着色器 `ui.wesl` 核心是一个带椭圆角的有向距离场（SDF，Signed Distance Field，用像素到图形边缘的距离直接算出形状）：`sd_rounded_box`（`ui.wesl:102-121`）根据当前像素所在象限选中对应的圆角，直边区直接取轴对齐距离，圆角区用 Taubin 椭圆近似求距离；边框区域就是“外圆角距离”和“负的内圆角距离”取较大值；边缘抗锯齿只需要一行 `saturate(0.5 - d)`，由编译宏 `ANTI_ALIAS` 控制开关。
 
-### 7.1 bevy_ui_widgets：无样式受控组件
+四条边设不同颜色的做法也很务实：提取阶段会把同色边合并，不同色的非透明边各自生成一个渲染项（`bevy_ui_render/src/lib.rs:1107-1159`），着色器里用 `nearest_border_active` 判断像素离哪条边最近就上哪条边的颜色。
 
-设计宣言在 crate 文档（lib.rs:5-48）：**控件不持有业务状态（MVC 的 V），发 `ValueChange<T>` 事件由 app 决定写不写状态**——即 React 的受控组件模式；例外是 Button（无状态只发 `Activate`）和 TextInput（自管编辑状态）。17 个控件（button/checkbox/slider/scrollbar/scrollarea/text_input/list/menu/dialog/modal/radio/tabs/tree/popover/numeric/split_pane/drag_proxy）全部是"状态组件 + `#[require]` 几何/角色组件 + 全局 observer"的组合，零样式——样式由用户给 Node，或上 `bevy_feathers` 主题层（FeathersPlugins，见 examples/ui/widgets/feathers_*.rs）。
+因为渐变、阴影、九宫格都拆成了独立管线，普通 `UiPipeline` 极其精简：只有 `group(0)`（视图 Uniform）和 `group(1)`（纹理和采样器），管线变体键 `UiPipelineKey` 只有目标格式和是否抗锯齿两个维度。
 
-全局 observer 是这套控件的统一手法：插件 `add_observer` 注册一次，observer 内部用 `Query<…, With<Button>>` 过滤实体，`event.propagate(false)` 显式消费冒泡（"consume what you use"）。
+### 4.5 渐变、盒阴影、文字与自定义材质
 
-### 7.2 bsn!：场景即代码
+- **渐变（`GradientPlugin`）**：是内建专用管线。CPU 在提取阶段就把线性/径向/圆锥渐变的色标位置和排序全部算好，准备阶段**为每对相邻色标生成一段独立三角形**，并把两端颜色提前转换到目标色彩空间。渐变起止点、方向、颜色和插值提示等 15 个字段全放在顶点属性里，不占额外 Uniform 缓冲。11 种插值色彩空间则对应 11 种编译期管线变体（`IN_OKLAB`、`IN_HSV` 等），渐变边框同样复用 `ui.wesl` 的圆角 SDF。
+- **盒阴影（`BoxShadow`）**：同样是内建管线，片元着色器沿 Y 轴采样若干条解析高斯积分线（默认 `SHADOW_SAMPLES = 4`，用 `erf` 多项式近似）。阴影项**不做合批**，每个阴影独立一次绘制。
+- **文字**：直接复用普通 `UiPipeline`，每个字形就是一张采样字形图集的四边形；文字阴影等于换个颜色再发一遍字形，下划线和删除线按排版度量生成细长矩形。
+- **自定义材质（`UiMaterial`）**：允许用户通过 `AsBindGroup` 和 `MaterialNode<M>` 挂载自定义着色器并指定 `stack_z_offset`。同样**不做合批**，每个节点独立绘制，适合少量特效控件，不适合大面积铺开。
 
-`bsn!` 是 proc-macro（bevy_scene/macros/src/lib.rs:176-179），展开成 `impl Scene` 的构造代码；`Scene` trait（bevy_scene/scene.rs:49-70）只有 `resolve` 一个核心方法，可组合（元组即组合）。`Commands::spawn_scene` 把 resolve+spawn 排队，由 **SpawnScene schedule（位于 Update 与 PostUpdate 之间）** 统一执行（bevy_scene/lib.rs:931-945）。语法要点（macros/src/lib.rs:26-155）：组件 patch（只写字段覆盖默认值）、`template(|ctx|)` 动态组件（可读 Resource）、`@scene()` 嵌套场景、`#Name` 实体引用、`on(|ev: On<E>|)` 内联观察者、`Children [ a -- b ]` 子实体表。本质上是**声明式的 Prefab**——对照 Unity 的 Prefab/UXML。
+## 5. 文字系统：parley 排版、swash 光栅化与动态字形图集
 
-## §8 调试 UI：Bevy 自家全狗粮，生态接 egui
+Bevy 0.20 的 `bevy_text` 已经从早期的 `cosmic-text` 全面切换到了 Linebender 生态的 `parley` + `swash`（`bevy_text/Cargo.toml:44-45`）：
 
-### 8.1 核心的调试 UI 没有独立通道
+- **排版交给 `parley` 0.11**：`TextPipeline::update_buffer`（`pipeline.rs:72-295`）把所有文本片段（`TextSpan`）及对应的字体、字号、行高、字距、字重喂给 `parley`，做完断行和对齐。字体库底层是 `parley` 自带的 `fontique`，每个 `Font` 资产加载后都会按家族名和 `asset_id:{id}` 别名注册进全局字体集合。
+- **光栅化交给 `swash`**：`update_text_layout_info`（`pipeline.rs:343-476`）遍历排版结果，按“字体 ID + 字号 + 变体 + 平滑模式”组成 `FontAtlasKey`，让 `swash` 画出字形位图，再通过 `DynamicTextureAtlasBuilder` 塞进 RGBA8 动态图集（带 2 像素边距，装满就新开一张边长不小于 512 的 2 的幂次图集）。单色字形把透明度写成“白底 + Alpha”以便着色器自由染色，彩色 emoji 直接保留原色。
+- **组件与对外接口**：界面文字由根上的 `Text` 组件和子实体上的 `TextSpan` 拼起来，`FontSource` 支持资产句柄、字体家族名和 CSS 风格回退列表。布局阶段调用 `create_text_measure` 估算宽高，布局完成后输出最终的 `TextLayoutInfo`（包含字形列表、下划线/删除线度量、光标和选区矩形），其中 `run_geometry.bounds` 还顺带提供给 `ui_picking`，让点击能精确命中到某一段 `TextSpan`。
 
-Bevy 上游 crates/examples grep 零 egui/imgui/dear 依赖——Bevy 核心不内置任何外部 GUI 框架，调试 UI 全部走自家渲染设施（吃狗粮立场：调试 UI 也是 UI，正好当 bevy_ui 的实弹测试）。0.20 的调试工具集在 `bevy_dev_tools`：
+需要注意：整套链路产出的是**位图字形图集**，而不是像 Unity TextMeshPro 那样的 SDF 矢量图集，因此极大倍数缩放时边缘会发糊。
 
-| 调试工具 | 绘制手段 |
+## 6. 鼠标与键盘交互：从窗口事件到按钮触发
+
+### 6.1 指针事件的完整流向
+
+```text
+winit WindowEvent（光标移动 / 鼠标按键）
+  → bevy_winit 转为 Bevy 的 WindowEvent 消息
+  → bevy_picking::input（First）转为 PointerAction 发给指针实体
+    （鼠标指针在启动时建好，触摸屏每个触点对应一个实体）
+  → ProcessInput：PointerInput::receive 更新指针坐标与按键状态
+  → Backend：bevy_ui::ui_picking 做命中测试，写出 PointerHits
+  → Hover：generate_hovermap 按后端优先级和深度排序，结合 Pickable 阻挡规则算悬停表
+  → pointer_events：比较前后帧悬停差量，生成 Over / Out / Enter / Leave；
+    根据按下/松开/移动生成 Press / Click / Drag 系列事件
+    （每类事件同时触发 observer 回调并写入 Message 队列）
+  → 控件的全局 observer 响应后发出 Activate / ValueChange → 用户自己的 observer 收到
+```
+
+`bevy_picking` 的扩展设计非常轻：**后端不需要实现任何 trait，只要写一个往 `PointerHits` 发消息的系统就算一个后端**（`bevy_picking/src/lib.rs:122-134`）。3D 网格、UI 面板、窗口兜底各自都是一个后端，其中 UI 后端把顺序设为 `camera.order + 0.5`，保证永远压在 3D 物体前面。UI 命中测试按 `UiStack` 逆序从最顶层往下找，用和圆角 SDF 同款的 `ComputedNode::contains_point` 加上裁剪盒判断，碰到 `Pickable.should_block_lower` 为真就立刻停止向下穿透。
+
+### 6.2 按钮怎么发出 Activate 事件
+
+以 `bevy_ui_widgets/src/button.rs` 为例，一次点击的流转很直白：
+
+1. `bevy_picking` 发出 `PointerPress`，全局观察者 `button_on_pointer_down` 给按钮实体插入 `Pressed` 组件。
+2. 鼠标松开产生 `PointerClick`，`button_on_pointer_click` 检查按钮正处于按下且未禁用状态，触发 `Activate { entity }` 事件。
+3. 业务代码通过 `entity.observe(|_ev: On<Activate>| ...)` 或全局 `add_observer` 接到通知。
+4. 键盘操作走同一套出口：焦点在按钮上时按下 Enter 或 Space，`On<FocusedInput<KeyboardInput>>` 同样会发出 `Activate`。
+
+### 6.3 键盘焦点、无障碍与正在退场的旧体系
+
+- **键盘焦点**：`bevy_input_focus` 用 `InputFocus` 资源记录当前获得焦点的实体，`dispatch_focused_input` 把键盘消息包成 `FocusedInput<M>`，沿着 `ChildOf` 父子链从焦点实体一路向上冒泡。点击时由 `click_to_focus` 切换焦点，Tab 键导航则由 `TabGroup` 和 `TabIndex` 控制。
+- **无障碍（Accessibility）**：控件自带 `AccessibilityNode`，`bevy_ui` 的 `AccessibilityPlugin` 把位置、文字和状态同步到 `AccessKit`，最后由 `bevy_winit` 桥接给操作系统的读屏与辅助功能 API。
+- **旧版交互仍在共存**：`ui_focus_system`（`bevy_ui/src/focus.rs:172-365`）目前仍默认跑在 `PreUpdate` 维护旧的 `Interaction` 组件，但 `Interaction` 已经标了弃用，注释写明等待移除。新代码统一走 `bevy_picking` 加上 `Hovered` / `Pressed` 组件。
+
+## 7. 无样式受控控件与 bsn! 声明式场景语法
+
+### 7.1 bevy_ui_widgets：把交互逻辑和外观拆开
+
+`bevy_ui_widgets` 在文档里把立场说得很清楚：**控件本身不私藏业务状态，只负责把用户操作翻译成 `ValueChange<T>` 事件，由应用决定要不要改状态**——和前端 React 的受控组件思路一致（只有无状态的 `Button` 和自管光标编辑态的 `TextInput` 是例外）。
+
+这 17 个控件（按钮、复选框、滑条、滚动条、滚动区、输入框、列表、菜单、对话框、模态框、单选、标签页、树、气泡、数字框、分栏、拖拽代理）全都是“状态组件 + 默认附带的几何与无障碍组件 + 全局观察者”，本身不带任何配色和圆角。外观要么由开发者自己写 `Node` 样式，要么直接套官方主题层 `bevy_feathers`。所有全局观察者都会在消费掉事件后调用 `event.propagate(false)` 阻止继续向上冒泡。
+
+### 7.2 bsn!：用 Rust 代码写声明式 Prefab
+
+`bsn!` 是一个过程宏（`bevy_scene/macros/src/lib.rs:176-179`），展开后生成实现 `Scene` trait 的构造逻辑，支持组件字段局部覆写、读取 `Resource` 的动态模板 `template(|ctx|)`、嵌套场景 `@scene()`、内联观察者 `on(|ev: On<E>|)` 以及 `Children [ ... ]` 子树写法。调用 `Commands::spawn_scene` 后，实例化任务会排队到位于 `Update` 和 `PostUpdate` 之间的 `SpawnScene` 调度阶段统一执行。从用法上看，它就是 Rust 版的声明式 Prefab（类似于 Unity 的 Prefab / UXML）。
+
+## 8. 调试界面怎么选：Bevy 自研体系与生态的 egui
+
+### 8.1 Bevy 核心自带的调试工具不用外部 GUI
+
+在整个 Bevy 上游仓库里搜索，没有任何 `egui` 或 `Dear ImGui` 依赖。Bevy 核心的调试面板全部建在自家渲染设施上（放在 `bevy_dev_tools` 里），正好用来实战检验 `bevy_ui`：
+
+| 调试工具 | 实现方式 |
 |---|---|
-| FPS 覆盖层（fps_overlay.rs:21-26） | **bevy_ui 实体**：Node + Text + GlobalZIndex，还用了 `MaterialNode` 自定义 UI 材质 |
-| picking 调试（picking_debug.rs:1-14） | bevy_ui Text 画指针事件流覆盖层 |
-| 指针可视化（bevy_picking/cursor.rs） | 自绘 mesh 指针 |
-| UI 布局调试（bevy_ui_render/debug_overlay.rs:41） | `UiDebugOptions` 线框，画在 ui_pass 内部 |
-| render_debug | 自建专用管线读纹理做渲染图可视化 |
+| FPS 覆盖层（`fps_overlay.rs`） | 普通 `bevy_ui` 实体（`Node` + `Text` + `GlobalZIndex`），还用到了 `MaterialNode` 自定义材质 |
+| picking 调试（`picking_debug.rs`） | 用 `bevy_ui` 的 `Text` 在屏幕上打印指针事件流 |
+| 指针可视化（`bevy_picking/cursor.rs`） | 自绘网格指针 |
+| UI 布局线框（`bevy_ui_render/debug_overlay.rs`） | `UiDebugOptions` 线框，直接画在 `ui_pass` 里 |
+| 渲染图调试（`render_debug`） | 独立管线直接读纹理做可视化 |
 
-### 8.2 生态的调试 UI：bevy_egui，接入形状与 frenderer 接 Dear ImGui 同构
+### 8.2 社区为什么常用 bevy_egui 做调试面板
 
-`bevy_egui`（第三方，Bevy 核心零依赖）的模式就是"即时模式 GUI 引擎 + 宿主渲染器适配层"，三段式：
+第三方库 `bevy_egui` 采用的是经典的“立即模式 GUI + 宿主渲染适配”三步结构：
 
+```text
+Update 阶段   从 EguiContexts 取出上下文 → 运行 UI 闭包 → 产出 FullOutput
+输入桥        把 WindowEvent 转成 egui RawInput；若 egui 正在占用指针或键盘，就拦截游戏输入
+RenderApp     加一个 render graph 节点：拿 epaint 的裁剪三角形列表 → 写顶点/索引缓冲
+              → 用专用管线和字体图集画在主画面之上
 ```
-Update 阶段   EguiContexts 拿上下文 → egui_ctx.run(...) 闭包声明控件 → egui 出 FullOutput
-输入桥        bevy WindowEvent → egui raw_input；focus 仲裁：
-              egui 想要鼠标/键盘时（wants_pointer_input）挡掉游戏输入
-RenderApp     一个 render graph 节点：抽 epaint 的 ClippedPrimitive（clipped 三角形列表）
-              → 顶点/索引缓冲 → 一个管线 + 字体图集 → 画在主 pass 之后
-```
 
-这与 frenderer 接 Dear ImGui 的结构（NewFrame → build → 顶点缓冲 → 自己的 Vulkan 管线画出来）一模一样——这一层 egui 和 imgui 没有本质区别，差异在数据模型归属。
+这和裸渲染器接 `Dear ImGui` 的结构基本一致，差别只在接口语言和状态归属。
 
-### 8.3 问答：为什么 Bevy 核心不用现成 GUI 框架（2026-09-29 问答落档）
+### 8.3 为什么 Bevy 核心坚持自己做保留模式 UI
 
-- **拒绝的不是现成库，是外来框架替它定义 retained 数据模型**。"UI=实体"是 bevy_ui 的价值主张：能 Query、能变更检测、能进 scene（bsn!）、能接动画、能挂 observer、能出 AccessKit 树——即时模式给不了任何一样。
-- **零件全买的现成**：taffy（布局算法）、parley+swash（文字栈）、AccessKit（无障碍）、winit（窗口输入）。准确说法是"买了发动机变速箱轮胎，没买整车"——整车（数据模型+集成）正是引擎要自己拥有的。
-- **生态自发形成分界线：运行时产品 UI 用 bevy_ui，调试工具用 egui**——与 Unity 同构（Editor 里全是 IMGUI，运行时产品 UI 是 UITK retained+flexbox）。
-- **代价客观说**：bevy_ui 长期是 Bevy 公认短板，被 egui 压着打了好几个版本；0.20 三 crate 拆分 + 文本换 parley 就是重注补课。
+很多人会问，既然社区的 `egui` 这么好用，Bevy 官方为什么还要花大力气重写 `bevy_ui`？其实 Bevy 并不是拒绝现成库——底层最难啃的零件它全买了现成的：`taffy` 算布局、`parley + swash` 排字和画字形、`AccessKit` 做无障碍、`winit` 接窗口输入。它唯一不想外包的，是**数据模型归属**。
 
-## §9 回看 gradients.rs：一个示例走全链路
+如果界面不是 ECS 实体，就无法用 `Query` 查、无法做细粒度变更检测、无法进 `bsn!` 场景、无法直接挂动画系统和观察者。因此生态里自然形成了分工：**游戏运行时产品 UI 用 `bevy_ui`，开发期调试工具用 `egui`**——这和 Unity 里“游戏画面用 UI Toolkit、编辑器面板用 IMGUI”的格局如出一辙。客观地说，`bevy_ui` 过去几个版本一直是短板，体验常被 `egui` 压着打，0.20 把它拆成三个 crate 并把文字栈换成 `parley`，正是为了把这块短板补齐。
+
+## 9. 回到 gradients.rs：把全链路串起来看
+
+重新看一眼触发这篇研究的 `examples/ui/styling/gradients.rs`，前面讲的每一层都在里面对上了号：
 
 ```rust
-commands.spawn(Node { flex_direction: Column, row_gap: px(20), … })   // §2：样式组件
-    .with_children(|c| c.spawn((Node{…}, BackgroundGradient::from(LinearGradient{angle, stops}), …)))
-commands.spawn_scene(buttons_scene())                                 // §7.2：bsn 场景排队实例化
+commands.spawn(Node { flex_direction: Column, row_gap: px(20), ..default() })
+    .with_children(|c| {
+        c.spawn((Node { ..default() }, BackgroundGradient::from(LinearGradient { angle, stops })));
+    });
+commands.spawn_scene(buttons_scene());
 ```
 
-- **布局**：Node 树每帧 PostUpdate 进 taffy（§3），`px()/percent()` 是 Val 语法糖；`aspect_ratio: Some(1.)` 参与约束求解。
-- **动画渐变**：`update` 系统每帧 `*angle += 0.5 * dt`——只改 `BackgroundGradient`，不碰 Node，所以**不触发 taffy 重算**，只走 extract 渐变系统 → 每帧重新解析 + 重铺 stop 三角形（§4.6）。这正是 0.20 变更检测分层的好处：布局与外观各自独立的失效域。
-- **按钮**：bsn 里 `Button`（ui_widgets）+ Node 样式 + `on(|ev: On<PointerOver>|…)` 悬停换 `BorderColor`（§6 链路）；`add_observer(on_activate_change_space)` 收 `Activate` 后按 `Has<PreviousButton>/Has<NextButton>` 区分按钮，改所有 `BackgroundGradient` 的 `InterpolationColorSpace`——**色彩空间是管线特殊化维度，切换瞬间换 pipeline 变体**（§4.6）。
-- **label**：`template(|ctx|)` 读 `AppSettings` 资源生成初始 `Text`，后续由 observer 直接改 `Text.0`——文本变更 → measure 重算 → 布局重排 → PostLayout 重新光栅（§5），一条完整的响应链。
+- **布局**：`Node` 树每帧在 `PostUpdate` 同步给 `taffy`，`px()` 和 `percent()` 只是构造 `Val` 的快捷函数，`aspect_ratio: Some(1.0)` 直接参与正方形约束求解。
+- **旋转渐变不触发布局重算**：`update` 系统每帧旋转 `angle`，只改了 `BackgroundGradient` 而没碰 `Node`，所以不会触发 `taffy` 重算，只触发渐变提取系统重新生成色标三角形。这就是组件级变更检测带来的好处：布局和外观互不干扰。
+- **按钮切色彩空间**：`bsn!` 里给按钮挂了 `Button` 和悬停观察者，按下后 `Activate` 观察者修改所有 `BackgroundGradient` 的 `InterpolationColorSpace`。因为色彩空间是管线编译变体键，点击瞬间就会切换到对应的着色器管线变体。
+- **说明文字联动**：点击按钮改掉 `Text.0` 后，依次触发 `measure_text_system` 重新测宽高 → `ui_layout_system` 重排 → `PostLayout` 重新生成字形 → 渲染层重新提交四边形，整条响应链闭环。
 
-## §10 Unity/UE 对照
+## 10. 与 Unity 界面体系的逐项对照
 
 | 概念 | Bevy 0.20 | Unity |
 |---|---|---|
-| retained UI + flexbox | bevy_ui 实体树 + taffy | **UI Toolkit**（UXML/USS + 内置 flexbox 布局引擎）——Bevy 这套整体上最接近 UITK |
-| 即时模式 | egui（第三方） | IMGUI（OnGUI） |
-| 样式 | `Node` 组件字段（无样式表，全代码/bsn） | USS 样式表 / UXML |
-| 挂到哪 | 每相机一个 UI subview，借主相机颜色附件，PostProcess 后画 | Screen Space-Overlay / Screen Space-Camera / World Space |
-| 命中 | bevy_picking 统一管线，UI 是一个后端（mesh/窗口也是） | UGUI：EventSystem + GraphicRaycaster；UITK：PanelEventHandler |
-| 事件 | trigger 指针事件 + observer（可冒泡、一对多、消息/观察者双通道） | C# 委托回调（onClick 一对一注册）；EventSystem 接口 |
-| 控件 | bevy_ui_widgets 无样式 + bevy_feathers 主题 | UITK 控件 + 主题样式表 |
-| 状态管理 | 受控组件：控件发 ValueChange，app 写状态 | UITK 同款思路（binding/SetValue）；UGUI 常直接改控件 |
-| 文字 | parley+swash，**位图字形图集**（放大会糊） | TextMeshPro **SDF 图集**（无级缩放）——这点 Unity 更强 |
-| 圆角/边框 | shader SDF，顶点带参数，运行时零开销改圆角 | UITK 9-slice/UGUI Image sprite（贴图驱动） |
-| 场景描述 | bsn! 宏（代码即 Prefab） | Prefab / UXML |
-| z 顺序 | UiStack：ZIndex/GlobalZIndex + 兄弟序，渲染排序实现 | sibling index / sorting order |
+| 保留模式 + Flexbox | `bevy_ui` 实体树 + `taffy` | **UI Toolkit**（UXML / USS + 内置 Flexbox 引擎），整体最接近 |
+| 立即模式 | `egui`（第三方） | IMGUI（`OnGUI`） |
+| 样式写法 | `Node` 组件字段（Rust 代码或 `bsn!`） | USS 样式表 / UXML |
+| 挂载到画面 | 每相机一个 UI 子视图，借主相机颜色附件，在后处理后绘制 | Screen Space Overlay / Camera / World Space |
+| 点击命中 | `bevy_picking` 统一管线，UI 只是其中一个后端 | UGUI 用 EventSystem + GraphicRaycaster；UITK 用 PanelEventHandler |
+| 事件机制 | 触发事件 + 观察者（支持冒泡、一对多、消息与观察者双通道） | C# 委托回调（`onClick` 一对一注册）或 EventSystem 接口 |
+| 控件与主题 | `bevy_ui_widgets` 无样式控件 + `bevy_feathers` 主题 | UITK 控件 + 主题样式表 |
+| 状态管理 | 受控组件：控件发 `ValueChange`，由应用改数据 | UITK 类似（绑定 / `SetValue`）；UGUI 常直接修改控件属性 |
+| 文字渲染 | `parley + swash` **位图字形图集**（放大会发糊） | TextMeshPro **SDF 图集**（无级缩放更清晰） |
+| 圆角与边框 | 片元着色器 SDF，顶点带参数，改圆角零额外贴图开销 | UITK 9-slice 或 UGUI 贴图精灵 |
+| 场景描述 | `bsn!` 宏（代码即 Prefab） | Prefab / UXML |
+| 层级顺序 | `UiStack` 统一计算排序键 | Sibling Index / Sorting Order |
 
-最大的架构差异一句话：**Unity 的 UI 事件是"注册回调"，Bevy 是"事件总线上挂观察者"**——后者天然支持一对多、冒泡拦截（tooltip、对话框吞事件）、观察者复用，代价是数据流不如回调直观。
+两者最核心的架构差异在于事件流向：**Unity 习惯“给控件注册回调函数”，Bevy 习惯“往事件系统上挂观察者”**。后者天生方便做一对多监听、向上冒泡拦截（比如弹窗或提示框吞掉点击）和逻辑复用，代价是看代码时数据流不如直接回调直观。
 
-## §11 与本项目的关系
+## 11. 对 ash_renderer 的借鉴与现行方案
 
-当前路线（3.4 管线绘制、3.5 光照）没有运行时 UI，因此只做机制侦察，不做运行时落地计划。两条线：
+### 11.1 三条值得借鉴的 UI 渲染设计
 
-### 11.1 三条可抄的渲染决策
+1. **独立的叠加 pass，直接借主画面颜色附件且不挂深度附件**：把 UI 叠画在最终画面之上，完全不需要改动主渲染管线（`render_pass.rs:52-63`）。
+2. **用顶点自带 SDF 参数画圆角矩形和边框**：一次绘制就能画完带圆角和边框的实心块，省去了九宫格贴图资产和额外采样开销。
+3. **CPU 侧做凸多边形裁剪替代动态 scissor**：面对嵌套滚动裁切时，不必频繁切换 GPU 裁剪状态，也不依赖额外硬件特性。
 
-1. **独立 UI pass + 借主 pass 颜色附件、无深度附件**——最小侵入地把 UI 叠在已有渲染输出上，不用改主管线（render_pass.rs:52-63）。
-2. **顶点随身带 SDF 参数画圆角矩形/边框**——一个 draw 画完带圆角边框的实心块，比贴图 9-slice 省资产省采样器；这套顶点布局（radius/border/size/point）可以整段搬。
-3. **CPU 侧 Sutherland–Hodgman 多边形裁剪替代 scissor**——嵌套滚动裁剪不需要 per-item 动态 scissor，也不吃 GPU 特性。
+### 11.2 ash_renderer 的实际选择：调试面板用 egui 裸接，运行时 UI 不做
 
-### 11.2 调试 UI 定案（2026-09-29 用户拍板：egui）
+`ash_renderer` 是专注底层 Vulkan 渲染技术的学习工程，没有游戏内产品 UI 需求，但强依赖开发期调试工具。因为我们禁用了 `bevy_render`，依赖官方渲染图的 `bevy_egui` 和 `bevy_ui_render` 都挂不上，所以项目采取了两条互补的调试路线：
 
-本项目（练习项目）明确不需要运行时 UI，但**窗口内调试 UI 要做**；BRP web console 是另一条线（见《bevy_remote：BRP远程协议与自定义方法》），两线互补——**egui=窗口内 overlay（帧统计、实时调渲染参数），console=进程外状态检查器（World 全量查询、渲染器内部状态）**。
+- **窗口内实时调试面板用 `egui` 直接对接自研 Vulkan 渲染器**：如今这套集成已经完整落地，并且按分层原则拆得非常干净——CPU 侧逻辑在 `ash_renderer/src/overlay/`（完全不含 `ash::vk` 底层类型），负责把 Bevy 窗口事件转成 `egui::RawInput`、运行 egui pass 并缓存顶点流；GPU 侧资源统一封装在 `ash_renderer/src/render/passes/overlay/` 里的 `OverlayGpu`（管线、动态顶点/索引环、字体和用户贴图图集），最后在后处理完成后叠画到 swapchain 颜色附件上。完整原理与踩坑记录见[《egui 立即模式与裸 GPU 集成》](./egui立即模式与裸GPU集成.md)。
+- **进程外自动化查询与控制用 BRP（Bevy Remote Protocol）**：集中在 `ash_renderer/src/remote/`，对外提供 93 个自定义远程方法，既方便脚本压测，也能从外部无界面地读写场景和渲染参数。详见[《bevy_remote：BRP 远程协议与自定义方法》](./bevy_remote%20BRP协议.md)。
 
-- **路线：egui 裸接 ash**。宿主禁 bevy_render，`bevy_egui` 挂不上（必须挂在 bevy_render 的 render graph 上）；egui 官方后端只有 wgpu/glow，Vulkan 集成要自己写，但工作量是一小块：消费 epaint 的 `ClippedPrimitive`（顶点 pos/uv/color + 裁剪矩形）→ 一个管线 + 字体图集纹理 → blend → 画在场景之后（swapchain image 以 LOAD 模式接画，同 §4.1 bevy ui_pass 借附件的形状）。
-- **接入点**（对齐现有宿主结构）：build 在 Update；输入桥落 bevy_winit→WindowEvent 消息处，一个系统翻译成 egui raw_input（bevy_egui 同款做法，或在维护中的 bevy_winit fork 里直接喂 egui-winit）；绘制在 draw_frame 末尾。字体图集上传复用 3.2/3.3 已有的 flush_uploads/GpuImage 链。
-- **定位：3.4 管线绘制落地后的验收题**——管线、顶点缓冲、描述符、blend、纹理图集全用上，与已做的字形图集思路同构。
-- **blend 判据**：epaint 输出的混合约定（是否预乘 alpha）不拍脑袋，以 egui 官方 wgpu 后端的 render pass 源码为准。
-- **对照与胜出理由**：Dear ImGui（frenderer 已接）是备选——imgui-rs 是 C 绑定、状态在闭包；egui 全 Rust，且自己写的集成段恰好覆盖 3.4 全部知识点，故选 egui。
-- **订正记录**：本节旧文写"egui 走 egui-wgpu"是错的——egui-wgpu 是 wgpu 后端，本项目是裸 ash，须自己消费 epaint 顶点写 ash 管线。2026-09-29 订正。
+## 附：官方示例地图与源码说明
 
-## 附：示例地图（examples/ui/）
+如果想亲自运行 Bevy 0.20 的原生 UI 能力，可以直接从 `examples/ui/` 挑着看：
 
-- 布局 `layout/`：flex_layout、grid、z_index、fixed_node、ghost_nodes
-- 样式 `styling/`：borders、box_shadow、**gradients**（触发示例）、stacked_gradients
-- 滚动 `scroll_and_overflow/`：scroll、scrollbars、overflow 系列
-- 文本 `text/`：text_input、ime_support、font_*
-- 控件 `widgets/`：button、standard_widgets、feathers_*（主题层）、tab_navigation
-- 交互 `../picking/`：低层 picking 演示；`ui_drag_and_drop.rs`、`window_fallthrough.rs`
+- 布局 `layout/`：`flex_layout`、`grid`、`z_index`、`fixed_node`、`ghost_nodes`
+- 样式 `styling/`：`borders`、`box_shadow`、**`gradients`**（本文切入示例）、`stacked_gradients`
+- 滚动 `scroll_and_overflow/`：`scroll`、`scrollbars`、`overflow` 系列
+- 文本 `text/`：`text_input`、`ime_support`、`font_*`
+- 控件 `widgets/`：`button`、`standard_widgets`、`feathers_*`（主题层）、`tab_navigation`
+- 交互 `../picking/`：底层 picking 演示、`ui_drag_and_drop.rs`、`window_fallthrough.rs`
 
-## 附：行号与阅读约定
-
-行号基于 Bevy 0.20.0-dev 本地快照（2026-10 时点），上游提交后可能漂移，以符号名为准。
-
-文中未加前缀的 `lib.rs`/`ui_node.rs` 等均指对应 crate 的 `src/` 下文件；断言均带 file:line。
+> 源码说明：文中行号基于本仓库 Bevy 0.20.0-dev 快照（2026-10 时点），上游更新后行号可能偏移，查阅时请以符号名为准；未加目录前缀的文件名（如 `lib.rs`、`ui_node.rs`）均指对应 crate 的 `src/` 目录下的文件。

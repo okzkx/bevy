@@ -1,131 +1,159 @@
-# Timeline 信号量：等一个值就是等前 N 批全部完成
+# 时间线信号量：等一个数值，就是等前 N 批全部完成
 
-上传第 3 批时，它复用 0 号 staging 槽，只需要等 1 号完成；2 号那批可能还在跑，但它用的是 1 号槽，跟这次覆写无关。换到同一个计数器的另一面：槽 1 的拷贝可能比槽 0 先跑完，计数器却不会先到 2，非要等 0 号槽那批也结束。timeline 信号量是一根 64 位单调计数器，每次提交领一个号，完成时把计数器推到该号；等待方等的不是某一次提交，而是到这个号为止的全部批次。
+在异步上传场景资源时，经常会同时遇到两个同步需求：一方面，中转缓冲（staging buffer，CPU 能直接写入、专门用来中转数据到纯显存的缓冲）按双槽轮流复用，提交第 3 批复用 0 号槽时，CPU 只需要确认第 1 批已经拷完，第 2 批还在用 1 号槽并不冲突；另一方面，图形队列画这一帧时，必须等此前所有已经提交的上传批次全部拷进显存，却又不能让 CPU 停下来傻等。
 
-**等到值 N，就等于前 N 批全部完成——值不是单次提交的完成通知，而是累计进度。**
+如果只用传统的二值信号量（binary semaphore）或者栅栏（fence），这两件事很难同时做干净。Vulkan 1.2 引入的时间线信号量（timeline semaphore）把信号量从简单的“触发/未触发”开关，升级成了一根 64 位单调递增的进度计数器：每批上传领一个递增编号，完成时把计数器推进到这个编号。
 
-## 1. 机制：把 binary 的"亮/不亮"升级成单调计数器
+**时间线信号量记录的是累计进度而不是单次事件：等到计数器达到数值 `N`，就等价于编号 `1` 到 `N` 的全部提交都已经完成。**
 
-binary 信号量只有"亮/不亮"一位。timeline 换成 64 位单调递增计数器：signal 时指定值（必须大于当前值），wait 时也带值（到达即通过）。它不是为 CPU 回读设计的——CPU 可读只是值语义的免费副产品；真正的用处是让一根信号量用值序列表达进度，让"等一个值"等于"等前 N 批全部完成"。
+## 1. 工作机制：把二值开关升级成 64 位递增计数器
 
-- 创建时带初值：`SemaphoreTypeCreateInfo { TIMELINE, initial_value: 0 }`；
-- signal 必须带值，且严格大于当前值（驱动执法，违者 VUID）；
-- wait 也带值："等到计数器 ≥ v 为止"，到达 v 隐含所有 signal 值 ≤ v 的提交都已执行完；
-- CPU 三个用法：`vkGetSemaphoreCounterValue` 读值（读的是驱动维护的计数器，不冲刷流水线、不拷数据、纳秒级——不是显存回读）、`vkWaitSemaphores` 阻塞等值、`vkSignalSemaphore` 由 CPU 发令。
+![时间线信号量 (Timeline Semaphore) 跨队列异步接力](../_assets/timeline-semaphore-upload.png)
 
-值由 CPU 分配、随提交参数下发，GPU 只兑现不递增。每批提交前 CPU 取号，把号显式写进 `signal_semaphore_values`；GPU 收到提交后把计数器推到该声明值，不做任何自动 +1。
+普通的二值信号量（binary semaphore）只有“未触发”和“已触发”两种状态，而且发一次必须被等一次，CPU 也无法查看它的状态。时间线信号量（timeline semaphore）把状态换成了一个 64 位无符号整数计数器，只允许单调递增，规则非常清晰：
 
-这也决定了 timeline 管的是"等的人什么时候被放行"，不管"干的人什么时候开工"。同队列的批次按提交顺序被队列消费（批间没有隐含同步、内部工作可以重叠），signal 只是进度报告，不是发令枪；被值拦住的只有跨队列的等待方。
+- **创建时指定初值**：通过 `VkSemaphoreTypeCreateInfo` 设置类型为 `TIMELINE`，`initial_value` 通常设为 `0`。
+- **发出信号（signal）必须带新值，且严格大于当前值**：例如当前是 `1`，下一批只能推进到 `2`、`3` 或更大的数，不能重复发 `1`，也不能往回退，违反规则会直接触发验证层报错。
+- **等待（wait）带目标值**：等待条件是“直到计数器大于等于目标值 `v`”。一旦计数器到达 `v`，就意味着所有目标值小于等于 `v` 的提交都已经执行完毕。
+- **CPU 可以直接参与查询、等待和发信号**：
+  - `vkGetSemaphoreCounterValue`：读取当前已完成的计数。它读的是驱动在内存里维护的计数器值，是纳秒级的普通查询，不会冲刷 GPU 流水线，也不是显存回读。
+  - `vkWaitSemaphores`：让 CPU 阻塞等待计数器达到某个目标值。
+  - `vkSignalSemaphore`：允许 CPU 主动把计数器推到一个更大的值。
 
-可以这样记：binary 是一张用完必须被 wait 掉的凭证，timeline 是取号机加叫号屏——每个批次取一个新号，提交时声明"完成后叫我的号"；等待方拿着号等叫，CPU 还能随时看屏。
+有一点要特别分清：**编号是由 CPU 预先分配并随提交参数下发的，GPU 只负责在任务完成后把计数器推进到指定编号，不会自己做加一操作。**
 
-## 2. 为什么非得是 timeline：binary 与 fence 各缺一块
+这也决定了时间线信号量约束的是“等待方什么时候能开始”，而不是“同一条队列里的上游任务什么时候开工”。同一条队列里的上传批次按提交顺序被队列消费，批次内部的拷贝工作依然可以硬件重叠，发信号只是汇报累计进度；真正会被数值拦住的，是跨队列的等待方（比如图形队列）或主动调用 `vkWaitSemaphores` 的 CPU。
 
-把 timeline 拿掉，用 binary 或 fence 重写上传链，各缺一块：
+## 2. 为什么上传链非它不可：二值信号量、栅栏和屏障各缺一块
 
-**每批一只 binary。** 图形帧要等"备料前所有批次"，等待列表变成逐帧不同长度的 `Vec<vk::Semaphore>`；binary 不可复用（signal 后必须 wait 掉），两帧在飞 × 动态批数要建信号量池按帧槽回收；CPU 想查"批 3 完成没有"无门，槽位复用还得每批再配一只 fence——对象 2N，两份记录。
+试着把时间线信号量拿掉，改用其他三种同步工具重写一遍上传链，马上就能看出各自卡在哪里：
 
-**改用 fence。** fence 挂不进 `queue_submit` 的 wait（排队提交的等待只有信号量能挂），图形帧想等上传只能 CPU 先 `waitForFence` 阻塞——上传与渲染串行化，多帧在飞报废，transfer 队列失去存在意义。
+- **如果改用每批一只二值信号量**：图形帧需要等待“备料前发出的全部上传批次”，提交等待列表会变成每帧长度不固定的 `Vec<vk::Semaphore>`；二值信号量触发后必须被等待一次才能复用，面对两帧在飞加上动态批数，还得自己维护信号量回收池；更麻烦的是 CPU 无法查询二值信号量的状态，想安全复用中转缓冲槽，还得给每一批再配一只栅栏——同步对象瞬间翻倍，维护两套状态。
+- **如果改用栅栏（fence）**：栅栏只能给 CPU 等，挂不进 `vkQueueSubmit` 的等待列表。图形帧如果想等上传完成，只能让 CPU 先阻塞在 `vkWaitForFences` 上等传输队列跑完，再提交渲染——结果上传和渲染彻底串行，多帧并发直接报废，独立的传输队列（transfer queue）也失去了意义。
+- **如果改用屏障（barrier）**：屏障只能约束**同一条命令缓冲内部**的先后顺序（注意甚至不是同一次提交内——一次提交包含多条命令缓冲时，命令缓冲之间没有隐式屏障）。跨提交、跨队列的等待只能靠信号量表达；哪怕用了跨队列所有权转移屏障，真正让对面队列停下来等住的依然是信号量，而不是屏障本身。
 
-timeline 把这两笔开销都压掉：
+换成一根时间线信号量后，整个问题收敛得极其干净：
 
 ```text
-// 等待列表恒定 1 项，"等最新进度"是一个数字
-semaphores: [ticket_semaphore], values: [snapshot]   // snapshot = 备料时刻的最高号
+// 图形帧提交的上传等待项永远只有 1 项，一个 64 位数字代表所有在先上传
+wait_semaphores: [ticket_semaphore], wait_values: [snapshot]   // snapshot = 备料时刻发出的最高编号
 ```
 
-同步对象数：一根信号量走完全程，批次数任意；语义：等一个值等于等它之前的全部批次。只有三个条件全中，才非 timeline 不可：批次数运行期动态、完成通知同时被 GPU 侧与 CPU 侧消费、需要"前 N 批都完成"这种累计语义。
+全工程只需**一根**时间线信号量，就能应对任意动态数量的上传批次，同时兼顾 GPU 侧非阻塞等待和 CPU 侧随时查询/等待。
 
-什么时候该升级？递接两端有一方要 CPU 观测，才从 binary 升到 timeline。两端都在 GPU，用 binary；只等 CPU，用 fence；两端都要，且要区分"第几批"，用 timeline。
+总结选型判据也很直接：
 
-### barrier 为什么替代不了它
+- 等待的两端都在 GPU 队列、且一一对应（比如交换链的 acquire 与 present），用**二值信号量**；
+- 只需要 CPU 等 GPU 某次提交完成（比如帧槽复用），用**栅栏**；
+- 既要跨队列在 GPU 侧等待，又要 CPU 随时查询进度或按需等待，而且批次数在运行期动态变化，就用**时间线信号量**。
 
-barrier 活在一条 command buffer 内部——注意不是"一次 submit 内"：一次 submit 可含多个 command buffer，command buffer 之间只有提交序、没有隐含依赖，屏障插不进去。跨提交、跨队列只有信号量能表达；跨队列所有权屏障（release/acquire）也只是登记换手，真正让对面提交等住的仍是信号量。
+（三种同步工具的完整语义对比见《[同步模型](同步模型.md)》，全工程三类信号量的清点见《[信号量设计缘由](信号量设计缘由.md)》。）
 
-屏障、信号量、fence 这三样同步原语怎么分工，见《[同步模型](同步模型.md)》；全工程三类信号量的清点见《[信号量设计缘由](信号量设计缘由.md)》。
+## 3. 在 ash_renderer 里的完整流转路径
 
-## 3. 工程落点：一根信号量走完上传链
+`ash_renderer` 全进程只有一根时间线信号量 `uploader.ticket_semaphore`（初值为 `0`），串联起上传和渲染的五个环节：
 
-全工程一根 `uploader.ticket_semaphore`（timeline 型，初值 0），四处落点：
-
-| 环节 | 代码 | 动作 |
+| 环节 | 源码位置 | 具体动作 |
 |---|---|---|
-| 创建 | `uploader.rs` | `TIMELINE` + `initial_value: 0` |
-| 取号+发出 | `uploader.rs` `submit_batch` | CPU 取 `next_ticket`，写 staging、录拷贝，transfer 队列 signal 该值，不挂 fence；提交成功才登记 `slot.in_flight` |
-| 消费①图形帧 | `render/frame/frame_pool.rs`（`UploadWait`）+ `render/frame/record.rs`（提交）+ `driver/host/frame.rs`（调用） | 备料点 `UploadWait::snapshot` 记 `last_issued_ticket`，帧尾提交 `ALL_COMMANDS` 阶段等该值，CPU 不阻塞 |
-| 消费②CPU | `uploader.rs` `wait_until` | 先 `get_semaphore_counter_value` 查值（快路径零开销），未完成才 `vkWaitSemaphores` 阻塞（5s 超时） |
-| 消费③mip 续批 | `uploader/image.rs` | 图形队列 wait T → signal T+1，同一根线链式接力 |
+| 创建 | `ash_renderer/src/render/core/device/transfer/uploader.rs` | 在 `Uploader::new` 里创建 `TIMELINE` 类型信号量，初值设为 `0` |
+| 取号与提交 | `uploader.rs` 的 `submit_batch` | CPU 取出 `next_ticket`，写入中转缓冲并录制拷贝命令，交给传输队列执行、完成时把计数器推进到该编号（不挂 fence）；提交成功后才登记该槽的 `in_flight` 编号 |
+| 消费① 图形帧等待 | `render/frame/frame_pool.rs`（`UploadWait`）+ `render/frame/record_frame.rs` + `driver/render_loop/submit_stage.rs` | 备料完成后调用 `UploadWait::snapshot` 记下当前最高编号，帧尾提交在 `ALL_COMMANDS` 阶段等待该数值，全程不阻塞 CPU |
+| 消费② CPU 查询/等待 | `uploader.rs` 的 `completed_ticket` / `wait_until` | 先查 `get_semaphore_counter_value`，已经达到目标值就直接返回；未达到才调用 `vkWaitSemaphores` 阻塞等待（5 秒超时） |
+| 消费③ mip 链续批 | `ash_renderer/src/render/core/device/transfer/image_upload.rs` | 需要生成 mip 链的未压缩贴图，由图形队列等待传输编号 `T`，执行逐级 `blit`（缩放拷贝）后再把同一根信号量推进到 `T + 1` |
 
-一帧的号怎么流转：
+把一帧里编号的流转画成时间线：
 
 ```text
-CPU:  submit_batch(批A) ── submit_batch(批B) ── snapshot(=B) ── 组帧 ── queue_submit(帧)
-                                                        │                  │
-transfer队列:  [拷贝A] signal 1                          │                  │
-                       [拷贝B] signal 2                  │                  │
-                                                              ▼            ▼ ALL_COMMANDS 等 2
-graphics队列:            [mip blit] wait 2→signal 3（若有链式图像）    [整帧渲染] ← image_available
+CPU 侧:        submit_batch(批 A) ── submit_batch(批 B) ── 拍快照 snapshot(=2) ── 录制整帧 ── queue_submit(帧)
+                                                                 │                             │
+transfer 队列: [拷贝批 A] signal 1                                │                             │
+                             [拷贝批 B] signal 2                  │                             │
+                                                                 ▼                             ▼ ALL_COMMANDS 等 2
+graphics 队列:                 [若有 mip 续批] wait 2 → signal 3                        [整帧渲染] ← image_available
 
-CPU(择机):   completed_ticket() 查值 → staging 槽可复用判定
+CPU 侧(按需):  completed_ticket() 查询当前已完成值 → 判断中转槽能否直接复用
 ```
 
-关键在 `snapshot(=B)`：它把"图形帧该等多远"从每帧流转的动态事实压缩成一个 64 位数字，随 DrawInput 走到帧尾提交才真正挂上等待——等待条件在备料时刻定格，之后再有新批次发出也不影响本帧。
+整个设计里最巧妙的一步就是 `UploadWait::snapshot`：它把“本帧渲染依赖哪些上传”这件事，在备料结束的那一刻凝固成一个 64 位整数。即便之后主线程又发出了新的异步上传批次，也不会拖慢当前这一帧。
 
-## 4. staging 双槽：一根信号量管多个槽
+## 4. 一根信号量如何管好两个中转缓冲槽
 
-信号量的只数与 staging 槽数无关。`Uploader` 全工程只有一份（`init.rs` 构造，槽数写死 2、每槽 staging 初始 1MB 按需扩容不回缩）；每个 `RingSlot` 自带 staging、transfer 命令缓冲、blit 命令缓冲和 `in_flight`（该槽最后一次提交拿到的号）。槽按 `cursor` 轮换，与帧槽的"2"互不相干——上传槽跟批次走，帧槽跟帧走。
+时间线信号量的数量和中转缓冲槽的数量没有关系。在 `ash_renderer/src/driver/vulkan_lifecycle.rs` 里，程序全局创建一个 `Uploader`（固定 2 个槽，每个槽初始 1 MB 中转缓冲，空间不够时按需扩容、不回缩）。每个 `RingSlot` 各自持有自己的中转缓冲、传输命令缓冲、`blit` 命令缓冲，以及该槽上一次提交拿到的编号 `in_flight`。
 
-复用只等本槽上一批。`submit_batch` 选中槽后，若 `in_flight` 号大于已完成值，就 `wait_until` 该号——因为 CPU 马上要覆写这块映射内存，上一批的拷贝可能还在读。号 N 的批次要等的是号 N−2（同槽上一次），不是 N−1：
+注意：上传器的“2 个槽”是按上传批次轮换的，和渲染帧槽的“2 组”完全独立，彼此互不干涉。
 
-| 批次 | 号 | 槽 | 提交前 |
+每次 `submit_batch` 轮到某个槽时，先看它记录的 `in_flight` 编号是否大于 `completed_ticket()`：只有上一轮还没拷完时，CPU 才调用 `wait_until` 等那个编号，防止覆写正在被 GPU 读取的中转内存。换句话说，第 `N` 批要等的只是同槽的上一批 `N - 2`，和隔壁槽的 `N - 1` 无关：
+
+| 上传批次 | 分配编号 | 使用槽位 | 提交前的等待判断 |
 |---|---|---|---|
-| A | 1 | 0 | 不等（槽空） |
-| B | 2 | 1 | 不等（槽空），A 可能仍在跑 |
-| C | 3 | 0 | 等号 1；B 在不在跑无关 |
+| 批 A | `1` | 槽 0 | 不等（槽空闲） |
+| 批 B | `2` | 槽 1 | 不等（槽空闲，此时批 A 可能仍在拷贝） |
+| 批 C | `3` | 槽 0 | 只等编号 `1` 完成；批 B 跑完没有与本次无关 |
 
-所以 transfer 队列上最多两批同时在飞，第三批才可能卡 CPU。加载期日志 `staging 槽位 … 复用:等上批票据` 频繁出现，就是槽数不够的信号；调大槽数不用动信号量。每槽记自己的号、共用一个计数器比较，正是开头那条累计语义的用法。
+这样传输队列上最多能有两批上传同时在飞，直到第 3 批复用槽 0 时才可能让 CPU 等一下。如果加载期日志里频繁看到 `staging 槽位 ... 复用:等上批票据`，说明槽位不够宽裕，调大槽数即可，完全不需要增加信号量。
 
-### 同队列：后提交的批领不到先完成的功劳
+### 为什么槽 1 先跑完，计数器也不会跳过 1 直接变成 2
 
-两槽提交到同一 transfer 队列，signal 的第一同步作用域包含同队列提交序在前的全部命令。设槽 0 号 1、槽 1 号 2：拷贝可以重叠甚至槽 1 先跑完，但"推到 2"要等号 1 那批也完成——计数器不可能停在"2 已到、1 未完"。代价是复用槽 1 时可能连带多等槽 0；语义正是累计，安全。
+两槽都提交到同一条传输队列。按 Vulkan 同步规则，同一条队列上后提交的 signal 操作，其生效前提隐含了同队列所有先前提交的工作都已完成。假设槽 0 拿了编号 `1`、槽 1 拿了编号 `2`，硬件上这两批拷贝确实可以重叠，甚至槽 1 的数据先拷完；但驱动不会在编号 `1` 还没结束时就把计数器推到 `2`，计数器绝不会出现“`2` 已经到了、`1` 却还没完”的空洞。
 
-## 5. 跨队列续批：两条队列 signal 同一根时，提交顺序会失守
+这么做的唯一代价是：当槽 1 复用等待编号 `2` 时，可能会顺带多等一会儿跑得更慢的槽 0；但换来的是严格成立的累计进度语义，逻辑简单且绝对安全。
 
-带 mip 链的批次两跳：transfer signal T → graphics 等 T、blit 后 signal T+1，下一批 transfer 拿 T+2。同队列的结算序只在队列内成立；T+2 在 transfer、T+1 在 graphics（后面还压着整帧渲染），若下一批 transfer 不等续批，就可能 T+2 先兑现：
+## 5. 跨队列续批的陷阱：两条队列向同一根信号量发信号时必须串回单调序
+
+前面说的“同队列按提交顺序推进计数器”有一个重要前提：**所有 signal 都在同一条队列上**。一旦同一根时间线信号量被两条不同队列同时用来 signal，这个前提就会失效。
+
+在 `ash_renderer` 里，带多级 mip 链的未压缩贴图（块压缩图已预先算好全部 mip，直接整链拷贝，不走续批）要走两跳：
+
+1. 传输队列把 `mip 0` 拷进显存，完成时 signal 编号 `T`；
+2. 图形队列等待编号 `T`，用 `cmd_blit_image` 逐级缩小生成其余 mip，完成时把同一根信号量 signal 到 `T + 1`。
+
+问题出在紧接着发出的下一批传输（编号 `T + 2`）。如果传输队列是一个独立队列族，而图形队列前面正好排着一整个重负载渲染帧，传输队列的 `T + 2` 就会比图形队列的 `T + 1` 更早跑完：
 
 ```text
-transfer:  [批A] signal T ── [批B] signal T+2        ← 计数器先跳到 T+2
-graphics:        wait T ──(排在帧后)── [blit] signal T+1   ← 比当前值小
+transfer 队列: [批 A] signal T ── [批 B] signal T+2              ← 计数器先跳到 T+2
+graphics 队列:       wait T ── (排在整帧渲染后) ── [blit] signal T+1  ← 目标值反而小于当前值！
 ```
 
-两重后果：signal 值不大于当前值违反 timeline VU（未定义行为）；计数器先到 T+2，等 T+1 的一方（图形帧快照、CPU `wait_until`、graphics 回收）被提前放行，读到未生成完的 mip 或提前回收资源。只在 transfer 是独立队列族时触发；同族同队列回退时两次提交同队列按序结算。
+一旦发生这种情况，会立刻引发两重严重后果：
 
-修法（`uploader.rs`）：`Uploader` 记 `chain_ticket`（最近一次续批发布的号），下一次 transfer 提交若它未完成，就在 `TRANSFER` 阶段 wait 它；已完成或从无续批则不挂等待。号恢复按 T → T+1 → T+2 兑现。代价只落在"上一批带续批且 blit 未完成"这一种情况，且卡在 GPU、不卡 CPU。
+1. **违反时间线信号量单调递增规则**：当图形队列后面试图把已经跳到 `T + 2` 的计数器 signal 成 `T + 1` 时，新值不大于当前值，直接触发未定义行为（验证层报错）。
+2. **等待方被提前放行**：计数器先到了 `T + 2`，所有在等 `T + 1` 的图形帧、CPU 等待或资源回收都会以为 mip 链已经生成完毕而提前放行，最终采样到未写完的脏贴图，甚至提前销毁仍在被 `blit` 读取的资源。
 
-**同一根 timeline 被两条队列 signal 时，提交顺序不等于兑现顺序，必须用 wait 把两条队列的 signal 串回单调序。**
+（只有在设备没有独立传输队列族、回退到与图形队列同族同队列时，因为两次提交都在同一条队列里按序结算，才不会触发这个问题。）
 
-## 6. 工程细节：0 号、快照时机与可见性兜底
+**修法（见 `uploader.rs` 的 `chain_ticket`）**：`Uploader` 记下最近一次图形续批发布的编号 `chain_ticket`。下一次提交传输批次时，如果 `chain_ticket` 还没完成，就在传输提交里加一条等待项，在 `TRANSFER` 阶段等 `chain_ticket` 到达后再跑。这样两条队列的 signal 就被重新串回了严格的 `T → T + 1 → T + 2` 单调顺序。而且这个等待只在 GPU 侧发生，不阻塞 CPU，一旦续批已完成就不会再附加等待项。
 
-- **0 号不能用**：初值 0 + `next_ticket` 从 1 起，号 0 表示"从未上传"；消费侧判 0 跳过。signal 侧要求每次的号严格大于计数器当前值（VUID-03242），从 1 单调递增正好满足；等待侧允许等任意值，等 0 只是立即返回——判 0 跳过是项目约定，不是验证层的约束。
-- **快照拍在 overlay 图集整传之后**：图集批可能多发一个号，拍早了本帧 UI 贴图不在等待值里，图形队列读到未完成的 transfer 写。
-- **CPU 登记在提交成功之后**：`slot.in_flight`/`next_ticket` 的推进以 transfer `queue_submit` 成功为前提，提交失败不产生幽灵号。
-- **ALL_COMMANDS 等 + 内存可见性搭车**：transfer 写的消费方散布在各着色段，逐个挑阶段不值得；信号量内存语义隐含全量，CONCURRENT 共享下没有所有权屏障，跨队列可见性全由这一次等待兜底。
-- **CPU 能读不等于回读**：计数器是驱动维护的数值，读取零成本。本工程 CPU 侧读/等号共四处：上传槽复用前的 `wait_until`（`uploader.rs`）、池扩容迁移的 `wait_all_uploads`（`pool.rs`）、回收排空的 `wait_until`（`images.rs`/`pool.rs`）、加载弹窗读 `completed_ticket`（`load_popup.rs`）；主路径等待全在 GPU 端。退出排空走 `device_wait_idle`（`init.rs`），不读号。
+**只要同一根时间线信号量会被多条队列共同推进，提交顺序就不等于完成顺序，必须通过显式等待把各队列的 signal 串回单调递增序列。**
+
+## 6. 落地时还要守住的五个工程细节
+
+1. **编号 0 保留表示“从未上传”**：计数器初值为 `0`，有效批次从 `1` 开始分配，天然满足每次 signal 严格大于当前值的规范要求（VUID-03242）。消费侧约定遇到编号 `0` 直接跳过不加入等待列表，避免无意义的 0 值等待。
+2. **拍快照必须在 UI 图集上传之后**：`UploadWait::snapshot` 必须在当帧可能触发的 overlay 字体/图标图集上传完成之后再调用。如果拍早了，图集上传新发出的编号就没被算进本帧等待值，图形队列画 UI 时可能读到还没拷完的图集。
+3. **提交成功才推进编号，续批失败要先等传输落地**：`slot.in_flight` 和 `next_ticket` 必须在传输队列 `queue_submit` 成功后才更新，避免提交失败留下永远不会完成的编号。另外，如果传输批次已经提交成功、但紧随其后的图形 mip 续批录制或提交失败了，`submit_batch` 会先调用 `wait_until(ticket)` 等传输拷完再返回错误——否则调用方以为整批没发出去、立刻释放目标贴图，正在飞的传输拷贝就会写进已销毁的显存。
+4. **用 `ALL_COMMANDS` 等待同时解决跨队列内存可见性**：上传的数据包括顶点池、索引池和各类贴图，读取方分散在顶点输入、片元和计算着色器各个阶段，逐个拆分等待阶段收益极小还容易漏。挂在 `ALL_COMMANDS` 上虽然粒度粗一点，却稳妥覆盖所有消费者；同时信号量交接隐含全量内存可见性，在 `CONCURRENT` 共享模式没有所有权屏障的前提下，刚好把传输队列的写入完整刷新给图形队列。
+5. **主路径零 CPU 阻塞，CPU 查询/等待只用在必要边界**：在 `ash_renderer` 里，主渲染路径全程在 GPU 侧等待时间线信号量；CPU 侧主动查值或等待集中在几类边界场景：
+   - 中转缓冲槽复用前等待上一批（`uploader.rs`）；
+   - 网格池扩容迁移时的 `wait_all_uploads` 与延迟回收时的 `wait_until`（`ash_renderer/src/render/resident/assets/mesh_pool.rs`）；
+   - 贴图缓存与 UI 图集延迟回收时的 `wait_until`（`ash_renderer/src/render/resident/assets/image_cache.rs`、`ash_renderer/src/render/passes/overlay/resources/atlas_gpu.rs`）；
+   - 启动期同步上传兜底白图与 SMAA 查找表时的 `wait_until`（`bindless_texture_table.rs`、`smaa_targets.rs`）；
+   - 加载进度弹窗用无阻塞的 `completed_ticket` 查询当前进度（`ash_renderer/src/overlay/widgets/asset_load_popup.rs`）。
+   - 程序退出排空则直接走 `vulkan_lifecycle.rs` 里的 `device_wait_idle`，不单独读编号。
 
 ## 自测
 
-1. 为什么"等值 N"能推出"前 N 批都完成"？若两批的 signal 值相同会怎样？
-2. binary + fence 组合补齐上传链，各缺哪一块？fence 为什么救不了图形帧的 GPU 侧等待？
-3. 快照若拍在图集整传之前，症状是什么？为什么号 0 不能进等待列表？
-4. barrier 为什么做不了"图形帧等 transfer 提交"？跨队列所有权屏障例外在哪？
-5. 号 3 的批次复用槽 0 时等的是哪个号？为什么槽 1 先跑完，计数器也不会先到 2？
-6. mip 续批不串回单调序，会出现哪两重后果？为什么同族同队列时不触发？
+1. 为什么等待时间线信号量的数值 `N`，就能确定前 `N` 批上传都已完成？如果两批提交指定了相同的 signal 数值会发生什么？
+2. 如果把上传链改用“二值信号量 + 栅栏”实现，各自会缺哪一块能力？为什么栅栏救不了图形帧在 GPU 侧的非阻塞等待？
+3. 如果 `UploadWait::snapshot` 拍在 UI 图集上传之前，可能会出现什么画面问题？为什么项目约定编号 `0` 不放进等待列表？
+4. 为什么管线屏障替代不了“图形帧等传输提交”？跨队列所有权屏障在这里能替代信号量吗？
+5. 编号 `3` 的批次复用槽 0 时要等的是哪个编号？为什么槽 1（编号 `2`）就算先拷完，计数器也不会跳过 `1` 直接到达 `2`？
+6. 当传输队列和图形队列共用同一根时间线信号量做 mip 续批时，如果不加 `chain_ticket` 等待，会引发哪两重后果？为什么同队列回退时不会触发？
 
 ## 引用
 
-- 《[同步模型](同步模型.md)》——屏障、信号量、fence 三者作用域划分的正本
-- 《[信号量设计缘由](信号量设计缘由.md)》——三类同步原语分工、全工程三类信号量清点
-- 《[多帧在飞竞争](多帧在飞竞争.md)》——上传等待在四组竞争关系里的位置
-- `ash_renderer/src/render/core/device/transfer/uploader.rs`——取号、发出、CPU 查值/等待
-- `ash_renderer/src/render/frame/frame_pool.rs` / `ash_renderer/src/render/frame/record.rs`——`UploadWait` 快照与图形帧提交等待
-- `ash_renderer/src/render/core/device/transfer/uploader/image.rs`——mip 续批链式接力
+- 《[同步模型](同步模型.md)》：屏障、信号量、栅栏三者作用域与可见性语义的正本
+- 《[信号量设计缘由](信号量设计缘由.md)》：为什么需要信号量，以及全工程三类信号量的清点
+- 《[多帧在飞竞争](多帧在飞竞争.md)》：上传等待在整个多帧并发竞争模型里的位置
+- `ash_renderer/src/render/core/device/transfer/uploader.rs`：`Uploader` 取号、双槽轮换、`chain_ticket` 串联与 CPU 查值/等待实现
+- `ash_renderer/src/render/core/device/transfer/image_upload.rs`：贴图上传、布局切换与图形队列 mip `blit` 续批
+- `ash_renderer/src/render/frame/frame_pool.rs`、`ash_renderer/src/render/frame/record_frame.rs`、`ash_renderer/src/driver/render_loop/submit_stage.rs`：`UploadWait` 快照与图形帧提交等待
+- `ash_renderer/src/driver/vulkan_lifecycle.rs`：`Uploader` 构造参数与程序退出 `device_wait_idle` 排空

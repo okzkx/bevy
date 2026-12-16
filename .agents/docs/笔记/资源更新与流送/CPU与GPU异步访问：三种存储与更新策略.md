@@ -1,108 +1,117 @@
 # CPU 与 GPU 异步访问：三种存储与更新策略
 
-一个物体的网格换了。上传链先在对象表里分配一个新槽，把新槽号登记出去，旧槽留在一旁不回收；48 B 的新记录随后进 staging 批次，由 transfer 拷进那张 6 MiB 的常驻对象表，图形提交等上传票据。此时新槽号已经发布，GPU 却还读不到新记录——真正的读取要等上传票据满足。上传完成也只保证新记录可读，旧槽仍不能马上还：必须等所有可能读它的在飞 draw 结束，才回到空闲列表。
+场景里某个物体换了网格。上传链路先在对象表里分出一个新槽位，把新槽号登记进实例记录表，同时把旧槽位先留在原地不回收；接着把 48 字节的新记录塞进 `staging`（中转缓冲），交给拷贝队列拷进那块 6 MiB 的纯显存对象表，图形绘制提交则挂上等待这次上传票据（`timeline` 信号量编号）。注意这里有两个时间差：新槽号虽然已经登记出去了，但 GPU 要等到上传票据满足才能读到新记录；而就算上传完成了，旧槽也还不能马上放回空闲列表，必须等所有可能正在读旧槽的绘制提交彻底结束后，才能安全复用。
 
-**三种策略解决的是同一个冲突：下一次写入会不会覆盖尚在被 GPU 读取的字节。** Vulkan 把这个冲突叫 **WAR 冒险**（write-after-read hazard，后写的字节覆盖了前面还在被读的字节）。`HOST_VISIBLE` 只决定 CPU 能不能直接写，提交与可见性机制决定 GPU 何时看到内容，两者都不能代替“旧读结束没有”的判断。Vulkan 不会替你挡 WAR 冒险：一段 buffer 从被某条已提交的命令缓冲读取，到那条提交 retires（`VkFence` 信号），中间宿主的任何写入都是未定义行为。
+**CPU 往显存写数据时，三种更新策略解决的都是同一个核心冲突：下一次写入会不会覆盖掉 GPU 还没读完的旧字节。**
 
-## 先分清三件事
+Vulkan 把这种“后写覆盖了前面的未完成读取”叫做 **WAR 冒险**（Write-After-Read hazard）。`HOST_VISIBLE`（CPU 可直接映射读写的内存属性）只管 CPU 能不能写，flush 和信号量只管 GPU 什么时候能看到新内容，两者都不能替代“旧的 GPU 读取结束了没有”这个判断。Vulkan 不会帮你拦住 WAR 冒险：只要一块缓冲正在被某条已提交但未完成的命令缓冲读取，在对应 `VkFence` 发出完成信号之前，CPU 往同一段地址覆写就是未定义行为。
 
-把冲突拆成三个问题，各自的答案都不能单独充当保证：
+## 1. 先拆开三个问题：写在哪、何时可见、旧读者何时离开
 
-| 问题 | 本项目对应手段 | 单靠它能否防止在飞读写重叠？ |
+把 CPU 写、GPU 读这件事拆成三个独立问题，每一项都不能互相替代：
+
+| 问题 | 本工程对应手段 | 单靠它能不能防止读写撞车？ |
 |---|---|---|
-| 写在哪 | 单表新记录槽、当前帧槽的独立环、或重建前的旧目标 | 决定是否碰同一地址；需要配合回收／等待纪律 |
-| CPU 写入何时可供 GPU 读 | HOST_VISIBLE 写入后必要时 flush；经 staging 拷贝时由上传票据让图形队列等待，并在需要处落实内存依赖 | **不能**证明上一次 GPU 读取已经结束 |
-| 旧读者何时离开 | 当前帧槽 fence、所有在飞 draw 的 fence、或 `device_wait_idle` | 能确定复用／销毁时机，但不负责非 coherent 内存的 flush |
+| 新数据写在哪块地址 | 单表的新槽位、当前帧槽的独立缓冲，或等排空后重建的新目标 | 只决定碰不碰同一段地址，必须配合回收或等待规则 |
+| CPU 写完何时对 GPU 可见 | `HOST_VISIBLE` 非一致内存自动 flush；走 staging 拷贝则靠上传票据让图形队列等待并加内存依赖 | **不能**证明上一轮 GPU 读取已经结束 |
+| 旧读者何时彻底离开 | 当前帧槽的 `fence`、全部未完成帧的 `fence`，或 `device_wait_idle` | 能证明什么时候可以安全覆写或销毁，但不负责非一致内存的 flush |
 
-本项目 `BufferRole::Storage` 需要 `HOST_VISIBLE`；`HOST_COHERENT` 只是偏好。`GpuBuffer::write` 在非 coherent 内存上按 atom 对齐 flush，`read` 相应 invalidate；**fence 管执行完成，flush/invalidate 管内存可见性**。所有帧槽当前为两个（`MAX_FRAMES_IN_FLIGHT = 2`）。
+本工程里 `BufferRole::Storage` 只把 `HOST_VISIBLE` 当作必需属性，把 `HOST_COHERENT`（自动一致，写完无需手动刷缓存）当作偏好项。如果硬件分配到的是非一致内存，`GpuBuffer::write` 会在写入后按 `nonCoherentAtomSize` 对齐自动调用 flush，`read` 则在读取前自动调用 invalidate。记住分工：**`fence` 管执行结束（并发安全），flush / invalidate 管缓存可见性。** 本工程同时在 GPU 里执行的并发帧数为 2（`MAX_FRAMES_IN_FLIGHT = 2`）。
 
-## 方式一：一块固定 GPU 缓冲，变动记录换槽
+## 2. 方式一：只建一块固定大缓冲，改哪条就给哪条换新槽
 
-**对象表的 buffer 只有一份，但表内同一对象的记录可以先旧后新同时存在。** 它不是“一份内存随便原地覆盖”；安全性来自**新记录槽发布＋旧记录槽延迟复用**。对象表上限 131072 条，每条 48 B，总计 6 MiB `DEVICE_LOCAL` 存储；两帧的 set2/b0 都绑定这一块 buffer，描述符不随对象改变。
+**对象表的显存缓冲全工程只有一份，但同一物体在修改瞬间可以旧记录、新记录同时存在。** 它绝不是“对着同一份内存随便原地覆写”，安全完全来自**写新槽发布 + 旧槽延迟回收**。对象表容量 131,072 条，每条 48 字节，共 6 MiB `DEVICE_LOCAL` 纯显存；两帧的 set2 b0 都绑定这一块缓冲，对象增删改查时描述符本身纹丝不动。
 
-**Vulkan 形态**：单个 `VkBuffer` + 固定 `VkDescriptorSet`；新旧两版是同一 buffer 的两个 offset，不换绑定、不需要 `vkDeviceWaitIdle`。安全性只依赖“旧 offset 的字节在相关提交 retires 前不被覆盖”。`DEVICE_LOCAL` 内存的写入走 staging buffer + `vkCmdCopyBuffer`。
+在 Vulkan 里的实现形态非常干净：单个 `VkBuffer` 配固定的 `VkDescriptorSet`，新旧两条记录只是同一块缓冲里的两个不同偏移，不用换绑定，也不需要 `vkDeviceWaitIdle`。因为是 `DEVICE_LOCAL` 显存，写入走 `staging` 加 `vkCmdCopyBuffer`。
 
-![同一块对象表内的旧记录槽与新记录槽并存，回收旧槽须等旧绘制结束](../_assets/cpu-gpu-object-versioning.png)
+![同一块对象表内的旧记录槽与新记录槽并存，回收旧槽必须等旧绘制结束](../_assets/cpu-gpu-object-versioning.png)
 
-图中的槽 17／42 只是示意编号。对象身份、mesh 内容票据或材质身份改变时，上传链先分配新对象槽，把新槽号登记进槽位登记表，并把旧槽放进待回收列表（代码里叫 graveyard）；随后 48 B 记录进入 staging 批次，由 transfer 复制到对象表，图形提交等待上传票据。登记新槽号不代表 GPU 此时就能读到新记录，真正的读取仍要等上传票据满足。**上传完成只保证新记录可读，不等于旧槽可回收**；旧槽必须再等所有可能读取它的在飞 draw 完成才返还 free list。分配与回收是两条独立流程，不能混成一条。模型矩阵或材质内容的变更不必逐次换对象槽，它们分别走帧槽环；不要误以为每次物体移动都换对象记录。
+图中的槽 17 和槽 42 只是示意编号。当一个物体的网格句柄、网格内容票据或材质身份发生变化时，上传链先分一个新对象槽、把新槽号登记好，并把旧槽号放进延迟回收队列（代码里对应 `drain_graveyard`）；接着把 48 字节新记录放进 staging 批次拷进对象表，由图形提交等待上传票据。
 
-**适用形状**：记录相对稳定、槽位可留余量、允许新旧版本短暂并存，且要维持固定的大表与描述符身份。代价是暂时多占槽位、每次换槽需要上传并更新登记表，待回收列表排空可能等待在飞 draw。对象表这一做法并非说“CPU/GPU 异步时必须双份完整 buffer”：此处重复的是*个别记录*，不是整张 6 MiB 表。
+这里最容易混淆的是两个完成点：**上传完成只保证新记录可以被读到，不等于旧槽可以立刻回收。** 旧槽必须等到所有可能读取它的未完成绘制提交都结束后，才能归还给空闲列表。分配和回收是两条独立的流程。另外，物体移动（改模型矩阵）或材质调参并不会触发换对象槽，它们走下面讲的方式二。
 
-## 方式二：按在飞帧槽复制物理存储
+**适用场景**：记录整体比较稳定、表内能留出少量过渡空槽、希望维持固定的大表与描述符身份。代价是过渡期会多占一点槽位，且每次修改都要走上传批次并等延迟回收。对象表证明了一件事：CPU 和 GPU 异步并发时，并不一定要把整张 6 MiB 大表复制两份——这里短暂双份的只是**变动的那几条记录**。
 
-**同一条逻辑数据对应两个物理 buffer；CPU 只改已等完 fence 的当前槽，上一帧的 GPU 读另一槽。** 这是 `LightTable` 光源环、模型环、材质环等的更新形状。每个帧槽的 descriptor set 指向本槽 buffer；切到下一槽时绑定对应那一套，而不是把同一套描述符改来改去。
+## 3. 方式二：按并发帧槽各建一份，轮流等 fence 写入
 
-**Vulkan 形态**：`N = MAX_FRAMES_IN_FLIGHT`（本项目为 2）个 `VkBuffer`，对应 `N` 套 `VkDescriptorSet`，录制时 `vkCmdBindDescriptorSets` 绑当前帧索引那套。写第 i 槽前 `vkWaitForFences(fence[i])` 等本槽上次 `vkQueueSubmit` 的信号；非 `VK_MEMORY_PROPERTY_HOST_COHERENT` 内存由 `vkFlushMappedMemoryRanges` 补齐，范围按 `nonCoherentAtomSize` 向两端取整。等本槽不必等另一槽。
+**同一份逻辑数据在显存里建两份物理缓冲；CPU 每次只写已经等完 `fence` 的当前帧槽，GPU 同时继续安心读另一份。** 这是模型环、材质环、局部光源表 `LightStore` 和各类每帧 UBO 的做法。每个帧槽有各自独立的描述符集，指向自己这一槽的缓冲；录制命令时只需绑定当前帧对应的那套描述符集，不用在运行期反复改写描述符。
 
-![两个独立帧槽交替写入，CPU 等本槽完成，另一槽的 GPU 读可继续](../_assets/cpu-gpu-frame-rings.png)
+在 Vulkan 里的实现形态是：`N = MAX_FRAMES_IN_FLIGHT`（当前为 2）块 `VkBuffer`（封装为 `FrameRings`），配 `N` 套 `VkDescriptorSet`。往第 `i` 槽写数据前，先调用 `vkWaitForFences(fence[i])` 等这一槽上一轮提交完成；如果内存不是 `HOST_COHERENT`，`GpuBuffer::write` 会按 `nonCoherentAtomSize` 对齐补一次 `vkFlushMappedMemoryRanges`。**等第 0 槽时完全不需要等第 1 槽**，两槽互不干扰。
 
-图里的 A／B 对应当前实现的槽 0／1。在 `draw_frame` 里，先 `wait_for_slot` 等**当前槽上次提交**的 fence，再取当前槽索引并写各环；fence 只在真正提交前重置。CPU 写光源等 `HOST_VISIBLE` 存储时，非 coherent 内存由 `GpuBuffer::write` 补 flush。**等当前槽不必等另一槽**：两槽互不覆盖，代价是多一份物理存储。
+![两个独立帧槽交替写入，CPU 等当前槽完成，GPU 可以继续读另一槽](../_assets/cpu-gpu-frame-rings.png)
 
-这种策略的第二个问题是**变更如何传播给每一份**。静止的记录不必每轮都上传，但发生改变时每个槽在下次可安全写入时，都得收到最新值：
+图里的 A、B 对应当前实现的帧槽 0 和帧槽 1。在 `draw_frame` 里，CPU 先调 `wait_for_slot` 等完当前槽上一轮提交的 `fence`，再写入本槽的各个环和 UBO；`fence` 只在真正提交命令前才重置。代价只是多花一份物理内存。
 
-- 模型/LOD 变体表的待写项**按槽分别记录**，每槽覆盖后才清除；材质环则每帧按在场唯一材质全量写入。两种工作量不同，却共用“等当前槽再写”的安全前提。
-- 光源表每槽 256 × 64 B = 16 KiB，两槽 32 KiB，比单份多 16 KiB；正常交替调用 `LightTable::write_dirty(slot)`，一条脏光源写到两个槽以后稳态零写。
+采用多份帧槽后，会自然冒出第二个问题：**一旦某条数据改了，怎么保证两份副本最终都拿到最新值？**
 
-**现役实现边界，不能误读成强保证**：`LightTable::dirty` 记录的是“剩余写次数 = 2”，而不是“已写过哪些槽”。如果同一脏行连续调用两次 `write_dirty(0)`，会重复写槽 0 并清掉记录，槽 1 仍留旧值；正常 `draw_frame` 交替两槽、每轮调用一次时不会触发这条路径，但 `write_dirty` 方法本身未阻止。后续若要重入、手动重置槽位或复用该方法，需按槽位追踪覆盖位；这项是**现状约束／潜在正确性缺口**，不是已经修复的保证。
+- **模型环与 LOD 变体表**：按帧槽分别记录待写项，哪一槽写完了才清哪一槽的待写记录。
+- **材质环**：每帧把当前可见的唯一材质全量重算写入，天然每槽都是最新值。
+- **局部光源表 `LightStore`**（`render/passes/lighting/resources/light_store.rs`，支持点光源和聚光灯，每槽 256 × 64 B = 16 KiB，两槽共 32 KiB）：每条脏行维护一个按帧槽独立的位图 `dirty_mask: u8`（第 `f` 位为 1 表示第 `f` 帧槽还没写入，初始全置 1）。`flush_dirty` 只有把本槽要写的所有行全部写成功后，才会清掉本槽对应的 bit；如果中间写入失败，位图原样保留供下帧重试。
 
-**适用形状**：数据经常原地变化（例如光的位置或物体变换），又不愿每次更换索引；相对较小的表/环适合用复制空间换常态无等待。这里“每轮都复制一整张表”是误解：光源和模型可只写脏行，材质环才按本项目当前实现全写。
+为什么局部光源表要用“按槽位图”而不能简单记一个“剩余写次数 = 2”？因为如果只记次数，万一连续对同一个帧槽（比如槽 0）调用两次写入，次数减到 0 清掉记录后，槽 1 里留的就永远是旧值了。按帧槽记独立 bit 就彻底消除了这个隐患，哪怕重复刷新同一槽或中途写失败，另一槽的待写标记也绝不会丢。
 
-## 方式三：旧使用者全部离开后再改或重建
+**适用场景**：数据经常原地修改（物体每帧移动、灯光调参数），又不想频繁换槽号，且单份体积不大，适合拿双倍空间换常态零阻塞。别误以为方式二“每帧都要把整张表拷贝一遍”：模型环和光源表都是增量只写脏行，只有条数极少的材质环和每帧 UBO 才全量写。
 
-**先把 GPU 相关在飞工作排空，再原地写、销毁旧资源或创建替代品。** 本项目的典型冷路径是窗口变化后的 swapchain 及尺寸相关资源重建：`Swapchain::rebuild` 在实际尺寸变化时 `device_wait_idle`，之后销毁旧 swapchain 并建新；窗口最小化和尺寸未变时会早退。`driver/host/frame.rs` 的重建链随后也处理 FramePool 深度、G-buffer、cluster、Bloom、SMAA、Hi-Z 等，部分资源重建内部各自再次等待设备空闲。
+## 4. 方式三：等 GPU 全部干完活，再原地修改或整体重建
 
-**Vulkan 形态**：`vkDeviceWaitIdle`（或对所有相关 `VkFence` 精确等待）→ 原地 `vkCmdUpdateBuffer`／映射覆盖，或 `vkDestroyBuffer` + `vkCreateBuffer` + `vkAllocateMemory` + `vkBindBufferMemory` 重建，并重建 `VkDescriptorSet`。
+**先把 GPU 上所有相关未完成的工作彻底排空，再放心地原地改数据、销毁旧资源或重建新资源。** 本工程里最典型的冷路径是窗口缩放（resize）后的整套屏幕资源重建。
+
+具体实现在 `driver/resize.rs` 的 `rebuild_size_dependent`：先通过 `Swapchain::needs_rebuild` 判断尺寸是不是真的变了（窗口最小化或尺寸没变直接跳过）；确认需要重建后，在入口执行**唯一一次** `device_wait_idle()`，等所有未完成帧彻底退出，接着依次调用 11 项尺寸相关子系统（交换链、光追调试图、深度附件、Hi-Z 金字塔、Bloom/SMAA 后处理、G-buffer、光源分簇、SSAO、反射、阴影遮罩、GI 屏幕链）的无重复等待重建接口（`*_idle` / `resize_idle`）。
 
 ```text
-旧 draw / transfer 尚在运行 → device_wait_idle → 旧队列工作完成
-                                             → 拆旧资源／重建新资源
-                                             → 后续帧重新录制
+旧绘制 / 传输提交尚在运行 → device_wait_idle → 队列全部空闲
+                                          → 销毁旧资源 / 创建新资源并重写描述符
+                                          → 后续帧按新尺寸重新录制
 ```
 
-**这不是普通光源/材质逐帧改值的方法**：全设备等待会阻断并行，`swapchain.rs` 的源码注释给单次真重建约 60 ms 的量级（现场估值，不是通用基准）；适合低频结构变化。若只影响某帧槽且能证明它的 fence 已完成，方式二用较小粒度的等待，不必 `device_wait_idle`。也可针对相关提交做精确等待；“等待”是消除竞态的策略，`device_wait_idle` 只是本项目冷路径采取的一个较粗实例。
+**这套做法绝不适合拿来每帧改灯光或物体位置**：全设备等待会把 CPU 和 GPU 的并行彻底打断，`swapchain/mod.rs` 的注释里估算单次真重建大约在 60 ms 量级，只适合窗口缩放或切换全局规格这类低频操作。另外，如果只需要等某几批相关提交，也可以只等对应的 `VkFence`，`device_wait_idle` 只是冷路径上最省事的粗粒度实现。
 
-**WSI 边界不能混同**：`device_wait_idle` 保证队列里的工作完成，**不自动证明呈现引擎已经消费了交换链相关的 `render_finished` 信号量**；不能把本图解释成所有 WSI 对象都可仅凭 idle 安全复用。具体交换链重建和呈现同步另按 `render/core/device/swapchain.rs` 与帧提交路径校验。
+**注意窗口系统（WSI）边界**：`device_wait_idle` 只保证已经提交进 GPU 队列的渲染和传输工作都做完了，**并不自动证明操作系统的呈现引擎已经消费完交换链的 `render_finished` 信号量**。交换链重建和呈现信号量的安全复用必须按 `render/core/device/swapchain/mod.rs` 与帧提交路径单独校验，不能把 `device_wait_idle` 当成万能安全证明。
 
-## 横向选择：份数和同步位置在哪里
+## 5. 横向对照：怎么选策略，以及常被混淆的几个概念
 
-本三分法只描述**宿主写侧**（CPU 往表里写）；GPU 自己写、自己读的表不在此列，见 [Buffer 形态总表](Buffer形态总表.md) 的 II 类枚举。
+上面三种策略只覆盖**CPU 写入侧**；GPU 自己写、自己读的表（例如 SCGI 表面缓存大表）归在 [Buffer 形态总表](Buffer形态总表.md) 的 II 类形态里。先把 CPU 侧三种策略并排对比：
 
-| 维度 | 单表＋换记录槽 | 每帧槽一份 | 等待后原地修改／重建 |
+| 维度 | 方式一：单表换新槽 | 方式二：按帧槽建多份 | 方式三：等排空后改或重建 |
 |---|---|---|---|
-| 物理布局 | 一块固定 buffer；新旧记录槽暂时并存 | 两份 buffer（本项目）；各有对应的帧槽描述符 | 一份当前资源；修改／替换前先让相关旧使用完成 |
-| 旧 GPU 读能否与 CPU 准备新数据并行 | 能，旧槽保留，新槽走上传 | 能，另一槽仍可被读 | 准备可并行，但修改／拆旧要等到安全点 |
-| 常态开销 | 单表容量＋少量过渡槽、上传票据与延迟回收 | 每份的存储空间、按槽传播变更 | 阻塞在安全点；冷路径可接受 |
-| 本项目例子 | InstanceTables 对象表，MeshPool 的回收记录同类但粒度不同 | LightTable、模型环、材质环 | swapchain 与相关尺寸资源重建 |
-| 关键防线 | 不在旧读完成前复用旧记录槽 | 当前槽 fence 完成，所有槽最终得到最新值 | 等待范围覆盖所有相关在飞使用，拆除顺序另核对 |
+| 物理布局 | 一块固定缓冲，新旧记录短暂并存 | 每并发帧一份缓冲 + 各自描述符集 | 一份当前资源，改动前先排空旧使用 |
+| CPU 准备与 GPU 读取能否并行 | 能（旧槽不动，新槽走上传） | 能（写当前槽，GPU 读另一槽） | 准备阶段可并行，改动和拆旧必须等安全点 |
+| 常态代价 | 预留少量过渡槽、上传票据与延迟回收 | 多占一倍显存、按槽追踪脏数据同步 | 安全点阻塞并行，仅冷路径可接受 |
+| 本工程例子 | `InstanceTable` 对象表、`MeshPool` 区间回收 | `LightStore`、模型环、材质环、每帧 UBO | 窗口缩放重建交换链及 11 项屏幕资源 |
+| 核心防线 | 旧绘制未结束前绝不复用旧槽 | 写前等当前槽 fence，确保所有槽都收到更新 | 等待范围覆盖全部在用提交，按正确依赖反序拆除 |
 
-**同一个系统里三种能并存。** SCGI 表面缓存的 `surface_cache.rs` 一处就齐了（结构见 [02-Volume与cell格子系统](../SCGI/02-Volume与cell格子系统.md) 的「GPU 内的结构形态」一节）——`cell_patch` 与 patch 各表是单份 `VkBuffer`（单份但由 GPU 自管换槽 II-2，不是方式一；靠 `scrolling.wgsl`/`defrag.wgsl` 换槽，详见 [Buffer 形态总表](Buffer形态总表.md)）；`ubos`、`counters`、`gi_lights` 是长度为 2 的 `Vec<GpuBuffer>`（方式二）；改 `size/res/cascades/capacity` 时 `device_wait_idle` 后整组重建（方式三，`remote/features/gi.rs`）。所以“一个类型对应一种策略”不成立，必须逐个 binding 看。
+**同一个子系统里，多种策略常常并存。** 以 SCGI 表面缓存 `SurfaceCacheTable`（`render/passes/gi/resources/table.rs`，详见 [02-Volume与cell格子系统](../SCGI/02-Volume与cell格子系统.md)）为例，一个结构体里就同时出现了三种形态：
 
-**内存属性、写入媒介、WAR 防护是三个互不推导的维度。** 内存属性（是否 `VK_MEMORY_PROPERTY_HOST_VISIBLE`）决定 CPU 能否映射直写；写入媒介决定字节怎么上 GPU（下面一段详述）；WAR 防护（`VkFence`、槽引用计数、`vkDeviceWaitIdle`）决定旧读是否结束。常见错配是“以为把 buffer 改成 HOST_VISIBLE 就等于解决了竞态”。
+- `cell_patch` 和 patch 各表是单份 `DEVICE_LOCAL` 缓冲，由 GPU 自己管换槽和回收（[Buffer 形态总表](Buffer形态总表.md) 的 II-2）；
+- `ubos`（320 B）和 `gi_lights`（16 KiB）是 `FrameRings` 双帧槽（方式二）；
+- 通过 BRP 修改体素分辨率、级联数或池容量时，走 `device_wait_idle` 后整组重建（方式三，`remote/features/gi.rs`）。
 
-**写入媒介不是第四种竞态策略。** `vkCmdUpdateBuffer`、staging＋`vkCmdCopyBuffer`、映射 HOST_VISIBLE 内存，回答的是“怎样把新字节放上 GPU”，不自动回答“旧 GPU 读完没有”。单份 buffer 也可经 staging 更新，但在**相同地址原地覆盖**前必须保证旧读完成或建立合法顺序；光加“写完后供后续 shader 读”的屏障挡不住之前仍在读的提交。因此“想把光源表改成独一份，只能 `vkCmdUpdateBuffer`”不成立，`vkCmdUpdateBuffer` 只是可选媒介，且本项目光源表当前并未使用它。
+因此不能笼统地说“某个模块用哪种策略”，必须具体到每一个 binding 去看。
 
-## 定位一份 buffer：先看三处，再自问四句
+最后厘清两个最常见的概念错配：
 
-同一个 `GpuBuffer` 类型装着不同更新策略的表，靠三处代码位置分辨：
+- **内存属性、写入媒介、防覆盖机制是三件互不推导的事**：是否 `HOST_VISIBLE` 决定 CPU 能不能直接映射写；用映射直写、`staging` 拷贝还是 `vkCmdUpdateBuffer` 决定字节怎么送到 GPU；而 `fence`、换槽延迟回收或 `device_wait_idle` 才决定旧读者走了没有。把缓冲改成 `HOST_VISIBLE` 并不能解决竞态。
+- **`vkCmdUpdateBuffer` 不是第四种防冲突策略**：它只是一种把字节送进显存的命令媒介。即使单份缓冲走 staging 或 `vkCmdUpdateBuffer`，只要往**同一地址原地覆写**，依然必须先保证旧读取已结束或建立正确的管线顺序——光加一条“写完给后面 shader 读”的屏障，挡不住之前已经提交、还在读旧数据的命令。
 
-1. **声明类型**：字段是 `GpuBuffer` 还是 `Vec<GpuBuffer>`——后者是每帧槽（方式二），长度等于 `MAX_FRAMES_IN_FLIGHT`。
-2. **描述符绑定**：`build_sets` 里绑 `self.X.buffer()` 还是 `self.X[frame].buffer()`。这是最硬的证据——两张 per-frame `VkDescriptorSet` 里，带 `[frame]` 的每帧换份，其余两帧共用一份。
-3. **写入调用点**：全库 grep `.write(`。只在构造时写一次 = 之后归 GPU；每帧写 = 宿主驱动；只在重建路径写 = 方式三。
+## 6. 在代码里快速定位一份缓冲的更新策略
 
-定位到之后，再自问四句确认安全性：
+面对仓库里任意一块缓冲，看三处代码就能立刻判清它走哪套机制：
 
-1. 谁拥有实际 buffer/image？索引/描述符是指向一个固定对象还是随槽变化？
-2. 新数据写在哪个地址；那片字节可能正被哪个在飞命令读取？
-3. 哪个 fence、上传票据或队列空闲点分别证明“旧读者已走”和“新数据已到”？不要把两件事混为一谈。
-4. 旧记录/旧资源何时允许复用或销毁；如果有多份物理存储，哪些份已经同步到最新版本？
+1. **看字段类型**：是单份的 `GpuBuffer` / `ResidentBuffer`，还是多份的 `FrameRings`（方式二）或 `FrameParity`（GPU 奇偶乒乓）。
+2. **看描述符绑定**：创建描述符集时，绑的是固定句柄 `self.x.buffer()`，还是随帧槽切换的 `self.x.raw(frame)`。
+3. **搜写入调用点**：全局搜索 `.write(` 或拷贝目标——只在建表时初始化（或 `cmd_fill_buffer` 清零）说明运行期归 GPU 写；每帧 `draw_frame` 写说明是方式二；只在 `rebuild` / `resize` 路径改说明是方式三。
 
-## 源码与关联阅读
+定位出来之后，再拿四个问题复核一遍安全性：
 
-文中的“布局”指物理存储份数、记录版本与时间上的所有权安排，不是 Vulkan 的 `VkDescriptorSetLayout`、结构体字节对齐或显存类型分区。以下源码判断依据 2026-10-27 当前检出的 `ash_renderer`。
+1. 谁真正拥有这块缓冲？描述符是指向固定缓冲，还是随帧槽切换？
+2. 这次写入落在哪段字节偏移？有没有尚未完成的 GPU 命令正在读这段地址？
+3. 哪把 `fence`、哪个上传票据或空闲点分别证明了“旧读者已走”和“新数据已到”？有没有把两者混为一谈？
+4. 旧槽位或旧资源什么时候允许复用或销毁？如果有多份物理副本，是否每一份都会稳定收到最新值？
 
-- [地基：光源表为什么两份](../../阅读路线/地基.md#八光源表为什么两份)：最初提出三种做法的阅读笔记。
-- `ash_renderer/src/render/resident/tables/instance_table.rs`：对象表单 buffer、每槽描述符与旧槽 graveyard；`ash_renderer/src/driver/upload.rs`：换槽、staging 上传与回收节拍；`ash_renderer/src/render/core/device/transfer/mod.rs`：上传服务与票据。
-- `ash_renderer/src/render/resident/tables/light_table.rs`：光源双份环与脏行写次数；`ash_renderer/src/scene/mechanism/assets/ledger.rs`：模型/LOD 各槽待写记录；`ash_renderer/src/driver/host/drawlist.rs`：材质环全写。
-- `ash_renderer/src/driver/host/frame.rs`、`ash_renderer/src/render/frame/frame_pool.rs` 与 `ash_renderer/src/render/frame/record.rs`：当前帧槽等待、写环与提交；`ash_renderer/src/render/core/device/memory/`：`role.rs` 的 HOST_VISIBLE 与 coherent 偏好，`buffer.rs` 的非 coherent flush/invalidate。
-- `ash_renderer/src/render/core/device/swapchain.rs`：冷路径排空、重建与 WSI 边界。以上只描述代码现状，不以文字代替 Vulkan 验证层及运行测试。
-- 三种策略在同一结构体里并存的实例：`ash_renderer/src/render/resident/tables/surface_cache.rs`（`cell_patch` 单份、`ubos`/`counters` 为 `Vec<GpuBuffer>`、规格变更走重建）+ [02-Volume与cell格子系统](../SCGI/02-Volume与cell格子系统.md) 的「GPU 内的结构形态」一节。
+## 来源
+
+- 阅读笔记起点：[地基：光源表为什么两份](../../阅读路线/地基.md#八光源表为什么两份)
+- 方式一实现：`ash_renderer/src/render/resident/tables/instance_table.rs`、`driver/upload/`（`mod.rs`、`reclaim.rs`、`batch.rs`）、`render/core/device/transfer/uploader.rs`
+- 方式二实现：`ash_renderer/src/render/passes/lighting/resources/light_store.rs`（按帧槽位图脏追踪）、`scene/mechanism/assets/instance_ledger.rs`、`driver/drawlist/assemble.rs`、`driver/render_loop/draw_frame.rs`、`render/frame/frame_pool.rs`、`record_frame.rs`、`render/core/device/buffer/allocation/buffer_role.rs`、`gpu_buffer.rs`
+- 方式三实现：`ash_renderer/src/driver/resize.rs`（单次 `device_wait_idle` 统一重建 11 项子系统）、`render/core/device/swapchain/mod.rs`
+- 混合形态实例：`ash_renderer/src/render/passes/gi/resources/table.rs` + [02-Volume与cell格子系统](../SCGI/02-Volume与cell格子系统.md) + [Buffer 形态总表](Buffer形态总表.md)

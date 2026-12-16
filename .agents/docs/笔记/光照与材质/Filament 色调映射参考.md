@@ -1,88 +1,134 @@
-# Filament 源码参考：色调映射与 Color Grading（8.6 对照基准）
+# Filament 源码参考：色调映射与色彩分级
 
-在 Sponza 同机位做 BRP 三连取证：unlit 直出反照率的饱和度约 23%（暖沙色，贴图本身不灰）；点亮后受光面 (221,220,219) 近中性灰白，饱和度约 1%；BRP 关 ACES 直出后饱和度只回升到约 14%。发灰的主因是曝光落点与高光压缩，曲线选型是次因：`EXPOSURE = 0.00032` 把白墙的 ≈1.7 HDR 送进曲线肩部不截断，受光面整片落在去饱和最猛的一段。8.6.3 已按完整 ACES 的线性段口径重校为 `0.00016`——直射中灰 ≈0.25 HDR、白墙 ≈0.85 落线性段上沿。
+在 Sponza 场景的同一个机位做过一次对比取证：关掉光照直接输出贴图原色（unlit）时，暖沙色墙面的饱和度约 23%，说明资产本身并不发灰；打开光照后，受光面变成了接近中性灰白的 `(221, 220, 219)`，饱和度跌到只剩约 1%；就算关掉 ACES 色调映射直接截断输出，饱和度也只回升到约 14%。
 
-**Filament 保住颜色靠三层：完整版 ACES 拟合曲线、可选的 EVILS 亮度缩放（只滚降亮度、色度比例不动）、整条 color grading 预烘焙进 32³ 3D LUT（逐像素一次纹理采样）；本渲染器 8.6 施工前只有裸 Narkowicz 逐通道拟合，且曝光落在其去饱和最猛的肩部，8.6 已换成完整版十步管线。**
+顺着这组数字往下查，发灰的主因其实在**曝光落点过高**，色调映射曲线只是次因：当时 `EXPOSURE = 0.00032` 把白墙推到了约 `1.7` 的 HDR（高动态范围，允许亮度超过 1.0 的线性光照空间）亮度，整片受光墙面都一头扎进了曲线压缩最猛、去饱和最狠的高光“肩部”。把曲线换成完整版 ACES 并把曝光重校到 `0.00016` 之后，直射中灰落在约 `0.25`、白墙落在约 `0.85`，正常受光面回到线性响应段，色彩才恢复过来。
 
-## 现状定位（8.6 施工前的取证基线）
+**Filament 画面不发灰靠的是三层设计：完整版十步 ACES 拟合曲线、可选的 EVILS 亮度缩放（只压亮度、不改色相和色度比例），以及把整条调色链预烘焙进 32³ 3D LUT（三维查找表）；其中最关键的是把正常受光面的曝光放回曲线线性段，而不是拿高光肩部去兜底普通漫反射表面。**
 
-- 现行曲线：`ash_renderer/shaders/present_tonemap.wgsl:50` 的 `(x(2.51x+0.03))/(x(2.43x+0.59)+0.14)`（Narkowicz 2015 拟合，Rec.709 逐通道）。这正是 Filament 注释里的 "legacy fit of ACES in Rec.709"（`filament/src/ToneMapper.cpp:173-174`）——Filament 自己只把它当亮度对照基准，不在正式链路裸用。
-- 曝光落点：`ash_renderer/shaders/gbuffer_composite.wgsl:121` `EXPOSURE = 0.00032`，锚点注释"白墙 ≈ 1.7 HDR 进肩部不截断"（8.4.1 重校准，治"全顶白"）——受光面大面积落在曲线肩部。
+## 改造前的基线：裸逐通道拟合 + 偏高曝光
 
-## 二、Filament 色调映射算子家族
+在 8.6 段升级色调映射之前，`ash_renderer` 的输出链存在两个明显短板：
 
-viewer 侧枚举（`libs/viewer/include/viewer/Settings.h:67-77`）：LINEAR / ACES_LEGACY / ACES / FILMIC / AGX / GENERIC / PBR_NEUTRAL / GT7 / DISPLAY_RANGE 九种；工厂 `libs/viewer/src/Settings.cpp:994-1011`。viewer 默认 `toneMapping = ACES_LEGACY`（Settings.h:163）。
+- **只用了逐通道近似曲线**：当时后处理着色器（现位于 `ash_renderer/shaders/post/present_tonemap.wgsl` 的 `aces_narkowicz`）使用的是 Narkowicz 2015 拟合公式，直接对 Rec.709 / sRGB 的 R、G、B 三个通道各自套用同一条曲线：
 
-关键事实：**ACESLegacyToneMapper 不是裸拟合**——它调同一个完整版 `aces::ACES(c, 1.0f/0.6f)`（`ToneMapper.cpp:391-393`，亮度增益 1.667）；完整版 ACESToneMapper 只是 `aces::ACES(c, 1.0f)`（`:379-380`）。即 Filament 两条 ACES 路线都经过全拟合管线，差别只在亮度增益位。
+$$
+f(x) = \frac{x(2.51x + 0.03)}{x(2.43x + 0.59) + 0.14}
+$$
 
-### 完整版 aces::ACES 实现清单（ToneMapper.cpp:133-193，8.6 照抄对象）
+  在 Filament 源码（`filament/src/ToneMapper.cpp`）里，作者明确把这类式子标注为 “legacy fit of ACES in Rec.709”，只拿它当亮度对照参考，并不在正式画面里裸用。因为三个通道各压各的，最亮的那个通道先撞进压缩区，其余通道继续往上涨，结果必然是**色相偏移加上高光洗白**。
+- **曝光锚点落在高光肩部**：当时延迟合成着色器（现位于 `ash_renderer/shaders/scene/gbuffer/gbuffer_composite.wgsl`，曝光常量现已抽到 `ash_renderer/shaders/common/brdf.wgsl`）采用 `EXPOSURE = 0.00032`，原本是为了把白墙约 `1.7` 的亮度塞进肩部不截断，防止整屏顶白，结果反而让大部分受光墙面都落在了斜率只有约 `0.12` 的重度去饱和区。
 
-执行序与常量（全部实测核实于该检出）：
+## Filament 的色调映射算子家族与完整版 ACES 十步流程
 
-1. **色域进**：`ap0 = Rec2020_to_AP0 * color`（`:150`；矩阵常量在 `ToneMapper.cpp` 顶部，施工时逐值照抄）。
-2. **Glow 模块**（`:152-157`）：`rgb_2_saturation`（`:42`）、`rgb_2_yc`（ycRadiusWeight=1.75，`:51`）、`sigmoid_shaper`（`:76`）、`glow_fwd`（`:83`）；常量 `RRT_GLOW_GAIN=0.05`、`RRT_GLOW_MID=0.08`——按饱和度加低强度光晕，暗部不发死。
-3. **红色修正**（`:159-165`）：`rgb_2_hue`（`:97`）+ `center_hue`（`:110`）；常量 `RRT_RED_SCALE=0.82`、`RRT_RED_PIVOT=0.03`、`RRT_RED_HUE=0`、`RRT_RED_WIDTH=135`——保护红色相不被压脏。
-4. **AP0→AP1** 并 clamp 到 half 上界（`:168`）。
-5. **一级受控去饱和**：`ap1 = mix(luma, ap1, RRT_SAT_FACTOR=0.96)`（`:171`）。
-6. **亮度增益位**：`ap1 *= brightness`（`:175`；ACES=1.0 / ACES_LEGACY=1.667——本渲染器的曝光/亮度旋钮应挂这一位）。
-7. **Hill RRT+ODT 拟合**（`:177-184`，出处 colour-unity CIECAM02 notebook）：`(x(ax+b))/(x(cx+d)+e)`，常量 `a=2.785085, b=0.107772, c=2.936045, d=0.887122, e=0.806889`——与 Narkowicz 同形状不同常量，但拟合对象是完整 RRT+ODT。
-8. **暗包围补偿**：`darkSurround_to_dimSurround`（`:120-131`，DIM_SURROUND_GAMMA=0.9811，经 AP1→XYZ→xyY 幂变换→回 AP1）。
-9. **二级受控去饱和**：`mix(luma, linearCV, ODT_SAT_FACTOR=0.93)`（`:190`）。
-10. **色域出**：`AP1_to_Rec2020 * linearCV`（`:192`）。
+Filament 的查看器（`libs/viewer/include/viewer/Settings.h`）提供了九种色调映射算子：`LINEAR`、`ACES_LEGACY`、`ACES`、`FILMIC`、`AGX`、`GENERIC`、`PBR_NEUTRAL`、`GT7` 和 `DISPLAY_RANGE`，默认选项是 `ACES_LEGACY`。
 
-与裸 Narkowicz 的质的差别：逐通道拟合 RGB 三通道先后进肩部 → 色相偏移 + 高光洗白；全拟合在工作色域里做 glow/红修正/两级去饱和，肩部滚降受控。
+这里有一个很容易看错的事实：**Filament 里的 `ACESLegacyToneMapper` 并不是上面那条简陋的 Narkowicz 拟合**。它和正式的 `ACESToneMapper` 调用的是**同一套完整的 `aces::ACES` 十步管线**，唯一差别只是传入的亮度增益倍数不同：
 
-## 三、EVILS 亮度缩放（可选层，未立案）
+- `ACESToneMapper`：`aces::ACES(color, 1.0f)`
+- `ACESLegacyToneMapper`：`aces::ACES(color, 1.0f / 0.6f)`（亮度增益约 `1.667`）
 
-`filament/src/details/ColorGrading.cpp:591-618`（Troy Sobotka 2021, "EVILS - Exposure Value Invariant Luminance Scaling"）：`luminanceIn = dot(x, w)` → `luminanceOut = toneMapper(luminanceIn)` → 色度比例 `chromaRatio = x/peak` → 按 `maxReserves = 1-chromaRatio` 把亮度增量按比例摊回——**只滚降亮度，色度比例分毫不动**。viewer 开关 `luminanceScaling`（默认 false，Settings.h:159）。
+也就是说，Filament 两条 ACES 路线都享受完整色域转换与护色处理。这套完整流程（`ToneMapper.cpp` 核对源码）输入输出均为线性 Rec.2020 广色域（`ash_renderer` 内部渲染使用线性 sRGB，所以在进出十步流程前后各多做一次 sRGB ↔ Rec.2020 矩阵转换），具体十步及全部常量如下：
 
-同族可选 `gamutMapping`（色域外兜底，`ColorGrading.cpp` 中 `gamutMapping_sRGB`）。
+1. **转换到 ACES 工作色域 AP0**：`ap0 = Rec2020_to_AP0 * color`。
+2. **低亮度光晕增强（Glow 模块）**：依次调用 `rgb_2_saturation`、`rgb_2_yc`（其中 `ycRadiusWeight = 1.75`）、`sigmoid_shaper` 和 `glow_fwd`，常量取 `RRT_GLOW_GAIN = 0.05`、`RRT_GLOW_MID = 0.08`。它会根据像素的饱和度给暗部和低强度彩色补一点柔和提亮，避免暗处发死。
+3. **红色相保护修正**：通过 `rgb_2_hue` 和 `center_hue` 定位红色附近的色相，配合常量 `RRT_RED_SCALE = 0.82`、`RRT_RED_PIVOT = 0.03`、`RRT_RED_HUE = 0`、`RRT_RED_WIDTH = 135`，防止高饱和红色在压缩时变脏或发橙。
+4. **切到渲染工作色域 AP1 并钳制上界**：把 `AP0` 乘矩阵转到 `AP1`，并钳制在半精度浮点上界以内。
+5. **第一级受控去饱和**：用 AP1 亮度权重求灰度 `luma`，按 `ap1 = mix(luma, ap1, RRT_SAT_FACTOR)` 做轻微收拢，其中 `RRT_SAT_FACTOR = 0.96`。
+6. **亮度增益位**：`ap1 *= brightness`（`ACES` 取 `1.0`，`ACES_LEGACY` 取 `1.667`）。在 `ash_renderer` 中，面板和远程控制里的色调映射亮度增益旋钮直接挂在这一步。
+7. **Hill RRT+ODT 有理函数拟合**：这一步完成真正的胶片感亮度压缩（出处为 colour-unity 的 CIECAM02 推导），形状和 Narkowicz 一样，但五个系数拟合的是完整的 RRT+ODT 流程：
 
-## 四、Color Grading LUT 管线（第三层，未立案）
+$$
+g(x) = \frac{x(ax + b)}{x(cx + d) + e}
+$$
 
-Filament 把整条 grading 预烘焙进 32³ 3D LUT（QualityLevel 控维度），逐像素成本 = 一次 3D 纹理采样。逐样本管线顺序（`ColorGrading.cpp:1020-1080`，8.6 不主张、留后续拍板）：
+   其中常量为 `a = 2.785085`、`b = 0.107772`、`c = 2.936045`、`d = 0.887122`、`e = 0.806889`。
+8. **暗环境观看补偿（Dim Surround）**：调用 `darkSurround_to_dimSurround`，经过 `AP1 → XYZ → xyY` 对亮度 `Y` 做 `DIM_SURROUND_GAMMA = 0.9811` 的幂次校正后再转回 `AP1`，适配普通室内环境观看显示器时的对比度感知。
+9. **第二级受控去饱和**：`mix(luma, linearCV, ODT_SAT_FACTOR)`，其中 `ODT_SAT_FACTOR = 0.93`。
+10. **转回输出色域 Rec.2020**：`AP1_to_Rec2020 * linearCV`（在 `ash_renderer` 里最后再转回线性 sRGB）。
 
-夜适应（scotopicAdaptation，Cao et al.）→ 白平衡（CIECAT16 von Kries，`:459`）→ 通道混合 → 阴影/中间调/高光分级（tonalRanges）→ **转 LogC** → ASC CDL（S-2016-001）→ 对比度（Resolve 同式，锚 = `MIDDLE_GRAY_ACEScct`）→ **回线性** → vibrance（按饱和度自适应）→ saturation → RGB 曲线 → **色调映射（含 EVILS 分支）** → 输出色彩空间变换 → gamutMapping → saturate → OETF（sRGB 编码）→ custom LUT。
+与裸 Narkowicz 相比，这套流程把色相漂移和高光褪色都控制在了广色域工作空间里，高光过渡到白色的过程更平滑自然，不会把中亮度的暖墙、红布提前洗成灰白。
 
-要点：**saturate 与 OETF 只出现在最后一步**；LUT 烘焙是性能手段而非质量前提（全屏 pass 直接算矩阵成本可接受，8.6 不做 LUT 化）。
+## 亮度与色度分离：EVILS 缩放（可选层）
 
-## 五、曝光口径
+如果希望高饱和颜色哪怕到了极高亮度也严格保持色度比例不变，Filament 还提供了第二层可选机制——Troy Sobotka 2021 年提出的 **EVILS**（Exposure Value Invariant Luminance Scaling，曝光无关亮度缩放，位于 `filament/src/details/ColorGrading.cpp`）：
 
-- viewer 默认 `exposure = 0.0`（EV 刻度，2^EV 乘在 grading 链最前，Settings.h:203）——Filament 不用曝光救曲线，场景标定靠光度单位（方向光 lux + IBL）。
-- 对比度锚 `MIDDLE_GRAY_ACEScct`（`ColorGrading.cpp:838` contrastOffset 基准）——ACEScct 域中灰，非我们线性域 0.18 直搬。
-- 我们侧对应物（8.6 施工前）：`EXPOSURE = 0.00032` 常量 + 20000 lx 满日照 + 800 lx ambient。8.6 已重校曝光锚点（典型受光面落线性段 ~0.5–0.8 而非肩部 1.7；结果见下一条），并把亮度增益位与 Hill 拟合的量纲分开。
-- **锚点与曲线选型是两个独立旋钮，锚点随曲线口径重标（8.6.3 实测确认）**：完整 ACES Hill 拟合线性段口径下 `EXPOSURE = 0.00016`——直射中灰 ≈0.25 HDR、白墙 ≈0.85 落线性段上沿，肩部压缩留给真高光；旧锚 0.00032 口径下白墙 ≈1.7 深入肩部（斜率 ~0.12），是受光面去饱和主源。曝光量纲牵动链：8.2.4 的 6.3e-4（预曝光口径）→ 8.4.1 的 0.00032（Narkowicz 肩部口径）→ 8.6.3 的 0.00016——每个锚点只对当时曲线口径成立，复跑双渲染器对照须按新锚点重标。
+1. 先算输入颜色的标量亮度 `luminanceIn = dot(x, w)`；
+2. 只对这个标量亮度套用色调映射曲线，得到目标亮度 `luminanceOut = toneMapper(luminanceIn)`；
+3. 计算色度比例 `chromaRatio = x / peak`，并按剩余余量 `maxReserves = 1 - chromaRatio` 把亮度增量按比例分摊回三个通道。
 
-## 六、PBR_NEUTRAL 形状与决策
+这样处理后，**曲线只压缩亮度，三通道的色度比例几乎不动**。在 Filament 查看器中，这个开关叫 `luminanceScaling`，默认关闭；同类的还有色域外回拉保护 `gamutMapping_sRGB`。目前 `ash_renderer` 尚未引入这一层，留作后续如有高饱和色保色需求时的备选方案。
 
-Khronos PBR Neutral（`ToneMapper.cpp:446-464`，出处 modelviewer.dev tone-mapping 示例）：亮度 0.8 以下完全不动；高光段按峰值压缩到 1.0（startCompression=0.8-0.04=0.76），仅配 desaturation=0.15 的轻微去饱和，色相全程不动——设计目标即"产品渲染中饱和色不许变灰变相"。
+## Color Grading 3D LUT 管线（第三层）
 
-**决策（2026-10-23，AI 按用户授权自决）：不做。** 理由：还原口径 = Filament 现役成像链，PBR Neutral 是 Khronos 方案不在 Filament 链内；完整 ACES + 曝光锚点重校已覆盖其收益面（高饱和内容高光保色）。恢复条件：8.6 收官后高饱和内容高光褪色仍不满意时——成本约 10 行 WGSL，可挂现有 `bloom_set` 开关做三态 A/B，随时可加。
+Filament 把整条后期调色（Color Grading）流程预烘焙进一张 `32³` 的三维纹理查找表（3D LUT）里，运行时每个像素只需要做一次三维纹理采样就能跑完所有调色步骤。表里每一格颜色按以下顺序依次经过各个环节（见 `ColorGrading.cpp`）：
 
-## 七、对照差距表
+1. 夜视适应（`scotopicAdaptation`，Cao et al.）
+2. 白平衡（CIECAT16 von Kries 适应）
+3. 通道混合（Channel Mixer）
+4. 阴影 / 中间调 / 高光分区调色（Tonal Ranges）
+5. 转入对数空间 **LogC** → **ASC CDL**（电影工业标准坡度/偏移/幂次调色）→ **对比度**（DaVinci Resolve 同款公式，中灰锚点取 `MIDDLE_GRAY_ACEScct`）→ 转回线性空间
+6. 自然饱和度（Vibrance，优先提低饱和区域）→ 全局饱和度（Saturation）→ RGB 曲线
+7. **色调映射**（可包含 EVILS 分支）
+8. 输出色彩空间变换 → 色域映射（Gamut Mapping）→ 钳制到 `[0, 1]`（`saturate`）→ **OETF（光电转换函数，即 sRGB 编码）** → 自定义 LUT
 
-| 层 | Filament | ash_renderer（8.6 施工前） | 8.6 主张（已施工） |
+这条流水线有两个很值得学习的纪律：**钳制范围和 sRGB 编码永远只在最后一步做一次**；另外，烘焙成 3D LUT 主要是为了省算力，在桌面端全屏后处理里直接算矩阵和调色函数成本同样可以接受。`ash_renderer` 目前在 `ash_renderer/shaders/common/color_grading.wgsl` 与 `ash_renderer/shaders/post/present_tonemap.wgsl` 中采用的是实时全屏计算的方式（未做 3D LUT 烘焙），sRGB 编码则交给交换链的 `SRGB` 视图硬件在最终写屏时执行恰好一次。
+
+## 曝光口径为什么必须跟着曲线一起校准
+
+曝光标定和曲线选型其实是**两个独立的旋钮**，但曝光锚点必须跟着曲线的线性区间重新标定：
+
+- **Filament 的做法**：查看器默认把手动曝光偏移设在 `0.0` EV（曝光值，每增加 1 EV 亮度翻倍，以 $2^{\text{EV}}$ 乘在调色链最前端），它不靠拉高曝光去硬救曲线，而是靠真实的物理光度单位（方向光 lux + IBL 环境光）让场景落在合理亮度里；调对比度时则以 ACEScct 域的中灰 `MIDDLE_GRAY_ACEScct` 为不动点，而不是直接照搬线性域的 `0.18`。
+- **`ash_renderer` 的三次曝光标定演变**：
+  - 早期预曝光阶段（8.2.4）：`6.3e-4`；
+  - 适配 Narkowicz 肩部阶段（8.4.1）：`0.00032`（20000 lx 满日照下，白墙亮度约 `1.7` HDR，深入肩部，斜率仅约 `0.12`，正是画面大面积发灰的主要原因）；
+  - 适配完整版 ACES 线性段阶段（8.6.3 至今，定义于 `ash_renderer/shaders/common/brdf.wgsl`）：**`EXPOSURE = 0.00016`**。在这个锚点下，直射中灰面约 `0.25` HDR，白墙约 `0.85` HDR，正好落在完整 ACES 曲线的线性段上沿，把高光肩部真正留给太阳高光和自发光体。
+
+每一个曝光锚点都只对当时那条色调映射曲线成立；只要换了曲线，双渲染器对比就必须同步重标曝光，否则画面亮度和饱和度根本没法横向比较。
+
+## Khronos PBR Neutral 的特点与取舍
+
+Khronos 推出的 `PBR_NEUTRAL`（同样收录在 `ToneMapper.cpp`）针对的是电商和产品展示场景，设计目标非常直白：“高饱和产品颜色绝不能被压灰或偏色”。它的行为规则很简洁：
+
+- 亮度在 `0.8` 以下时完全不做改动（保持 1:1 直出）；
+- 高光段从 `startCompression = 0.8 - 0.04 = 0.76` 开始按峰值平滑压缩到 `1.0`，只配非常克制的去饱和度 `desaturation = 0.15`，色相全程不漂移。
+
+项目在 8.6 阶段没有选择把它作为默认曲线，原因是当前管线以对齐 Filament 的电影感成像链路为目标，而且“完整版 ACES + 重校曝光到 `0.00016`”已经解决了受光面发灰的问题。如果以后碰到极高饱和商品展示类场景对 ACES 褪色仍不满意，补上 `PBR_NEUTRAL` 只需要约 10 行 WGSL，随时可以挂到现有的 `BloomParams.curve` 开关里做对比。
+
+## 画面发灰的三层原因与对照现状
+
+回过头看最初 Sponza 画面发灰的问题，三个原因按影响大小排列如下：
+
+1. **曝光锚点偏高**（主因）：把普通漫反射受光面送进了曲线肩部，导致三通道一起被压向白色。
+2. **裸 Narkowicz 曲线的逐通道压缩**（次因）：缺少工作色域转换、红修正与受控去饱和，高光色相偏移明显。
+3. **暗部只有中性灰常量环境光**（暗部原因）：当时还没有彩色天空与全局光照，阴影面只剩 800 lx 的灰色常量 ambient，本身就没有色相。
+
+下表汇总了 Filament、`ash_renderer` 改造前与现行实现各层的对照关系：
+
+| 层级 | Filament | `ash_renderer`（8.6 改造前） | `ash_renderer`（现行状态） |
 |---|---|---|---|
-| 曲线 | 全拟合 ACES（AP0/AP1 + glow + 红修正 + Hill 拟合 + dim surround），LEGACY=同管线+1.667 增益 | 裸 Narkowicz 逐通道（Rec.709） | ✅ 替换为完整版，亮度增益位外露 |
-| 曝光 | EV 旋钮 + 光度单位标定，ACEScct 中灰锚 | EXPOSURE 常量，白墙落在 1.7 HDR 肩部 | ✅ 锚点重校（受光面落线性段），随曲线替换重标 |
-| 亮度/色度分离 | EVILS luminanceScaling + gamutMapping（开关，默认关） | 无 | ⬜ 不进 8.6；若 8.6 后高光仍褪色再立案 |
-| grading 全链 | 白平衡/CDL/vibrance/saturation/曲线烘 32³ LUT | 无 | ⬜ 不进 8.6，留拍板（步骤 9 IBL 后按需） |
-| 间接光 | IBL 提供有色环境光 | 800 lx 灰 ambient（4%） | ⬜ 归步骤 9.1 间接光注入 |
-| 编码纪律 | grading LUT 末尾 OETF 一次 | swapchain SRGB view ROP 恰好一次（3.4 拍板） | 不变，8.6 置于同纪律下 |
+| 色调映射曲线 | 完整版 ACES（AP0/AP1 + Glow + 红修正 + Hill 拟合 + 暗包围补偿），LEGACY 仅多 `1.667` 增益 | 裸 Narkowicz 逐通道拟合（Rec.709） | 已换成完整版十步 ACES（`present_tonemap.wgsl`），`curve = 0` 保留 Narkowicz 作对照，增益位外露 |
+| 曝光标定 | EV 旋钮 + 光度单位 + ACEScct 中灰锚点 | 固定常量 `0.00032`，白墙落在 `1.7` HDR 肩部 | 基础锚点已重校为 `0.00016`（`common/brdf.wgsl`），后续又增加了自动曝光 `post/exposure.wgsl` 与 EV 偏移 |
+| 亮度/色度分离 | 可选 EVILS + 色域映射（默认关） | 无 | 未引入，按需保留 |
+| 后期调色 | 全链预烘焙进 `32³` 3D LUT | 无 | 后续已补齐显示域实时调色（`common/color_grading.wgsl`）与颜色校验直方图（`post/color_scope.wgsl`），未做 3D LUT 烘焙 |
+| 间接光 | 彩色 IBL 环境光 | 800 lx 灰色常量 ambient | 步骤 9 已落地天空 IBL 与 SCGI，消除暗部纯灰 |
+| sRGB 编码 | 调色链末尾执行一次 OETF | 交换链 `SRGB` 视图硬件编码一次 | 维持不变，全程线性计算、写屏时硬件编码一次 |
 
-## 八、发灰问题归因（现象基线）
+## 使用 Filament `gltf_viewer` 做对比截图的注意事项
 
-三因子按贡献排序：①曝光锚点把受光面送进曲线肩部（去饱和主源）；②ACES 家族曲线本身的高光压缩（换曲线可显著缓解但不归零）；③暗部只剩灰 ambient 无色相、中间调被 filmic 压缩（归步骤 9）。8.6 消①②，③留步骤 9——对照须包含"同机位 unlit vs shading 饱和度差"与"高光段饱和色读图"两类，防只修曲线不修锚点。
+以后需要重新拿 Filament 官方的 `gltf_viewer` 跟 `ash_renderer` 同机位对比时，以下四个坑直接避开：
 
-## 九、gltf_viewer 对照配方（复用必读，出处 8.2.4 §1.4 与 8.6.5）
+- **参数格式与单位**：`shutterSpeed` 的单位是 **1/秒**（如果误填成 `0.1935`，实际快门变成 `5.17` 秒，画面会彻底过曝白屏）；`toneMapping` 挂在 `view.colorGrading` 下，且必须写**字符串字面量**（如 `"LINEAR"`，不能写数字 `0`）；光源 `type` 必须大写（如 `"SUN"`）。
+- **关闭默认 IBL 才能单独测试太阳**：当 `--ibl` 为空时，查看器会自动加载内置的 `assets/ibl/lightroom_14b`；而且只要加载了有效 IBL，查看器就会拿 IBL 估算出的主方向覆盖设置里的太阳光，导致均匀环境下太阳几乎消失。想单独对比太阳直射，必须给 `--ibl` 传一个无效路径把它压掉。
+- **异步加载必须配合足够的帧数再截图**：使用 `--screenshot` 时必须带上 `--frames`，glTF 资产是异步加载的，只跑 40 帧往往截到空场景，设到 `300`～`600` 帧才稳妥。
+- **Sponza 同机位参考配方**：加 `-s` 保留实际尺寸（Sponza 根节点自带 `0.008` 缩放，正好与引擎米制一致）；配置 `camera.enabled = true`、`center`/`lookAt` 与焦距 `focalLength = 28.97`（约对应垂直视场角 45°）；曝光取光圈 `aperture = 16`、感光度 `ISO = 100`、快门倒数 `shutterSpeed = 20.345`（折算曝光系数正好约等于 `0.00016`）；最后加上 `--window-size 1600x900 --frames 600 --screenshot` 即可导出干净的无 UI 对比图。
 
-- `shutterSpeed` 单位是 **1/秒**（给 0.1935 = 实际曝光 5.17 s，过曝白屏）；`toneMapping` 在 `view.colorGrading` 下且取**字符串字面量**（`"LINEAR"` 非 0）；light `type` 大写（`"SUN"`）；默认 IBL `assets/ibl/lightroom_14b` 在 `--ibl` 空串时兜底加载，须给无效路径压掉。
-- **加载有效 IBL 时，viewer 用 IBL 球谐估计覆盖设置里的太阳**——均匀 IBL 下太阳近乎消失；要太阳须给无效 `--ibl` 路径。
-- `--screenshot` 须配 `--frames`：截图在 N 帧后落盘，glTF 异步加载未完会截到空场（40 帧不够，300 帧稳）。
-- 机位/曝光配方：`-s`（actual size，Sponza 节点自带 0.008 缩放即与宿主同米制）；`camera.enabled=true` + center/lookAt + focalLength 28.97（≈垂直 45°）；曝光 aperture 16 / ISO 100 / shutterSpeed 20.345 = 0.00016；`--window-size 1600x900 --frames 600 --screenshot` 出图不含 UI。
+## 来源与涉及源码
 
-## 来源与版本
-
-出处锚点：本地检出 `F:\okzkx\filament` @ `373190d49`（rc/1.78.1-cut 开发线，2026-10-22 登记，与 8.2 BRDF 参考篇同一检出）。这份参考产出于 2026-10-23，起因 = Sponza 同机位 unlit（饱和）与 shaded（发灰）对照实测后，用户拍板"还原 Filament"。
-
-**状态追记（2026-11-02）**：8.6 段已按这份参考施工收官——`present_tonemap.wgsl` 已换完整版 aces::ACES 十步管线（Narkowicz 拟合降级为 curve=0 对照项保留），亮度增益位外露（1.667 = ACES_LEGACY 观感），曝光锚点重校为 `EXPOSURE = 0.00016`（现挂 `shaders/common/brdf.wgsl`）。正文"现状定位"保留的是 8.6 开工前的取证基线，不再描述现行链。
+- 参考源码：本地 Filament 检出 `F:\okzkx\filament`（commit `373190d49`，`rc/1.78.1-cut` 开发线），主要参考 `filament/src/ToneMapper.cpp`、`filament/src/details/ColorGrading.cpp`、`libs/viewer/include/viewer/Settings.h` 与 `libs/viewer/src/Settings.cpp`。
+- `ash_renderer` 现行实现：
+  - 完整版 ACES 十步流程与 Narkowicz 对照：`ash_renderer/shaders/post/present_tonemap.wgsl`
+  - 曲线输入公共表达式与 `BloomParams`：`ash_renderer/shaders/common/tonemap_shared.wgsl`
+  - 基础曝光锚点 `EXPOSURE = 0.00016`：`ash_renderer/shaders/common/brdf.wgsl`
+  - 显示域调色与自动曝光：`ash_renderer/shaders/common/color_grading.wgsl`、`ash_renderer/shaders/post/exposure.wgsl`、`ash_renderer/src/render/passes/post/`
+- 相关阅读：[Filament BRDF 参考](Filament%20BRDF参考.md)
