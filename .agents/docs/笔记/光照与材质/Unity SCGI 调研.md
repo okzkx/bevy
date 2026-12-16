@@ -1,151 +1,132 @@
 # Unity SCGI 调研：Surface Cache GI 与世界空间辐射缓存
 
-SCGI 的射线不从屏幕像素发出：世界空间被划分成相机跟随的级联格子，每个格子再按表面朝向分成 16 个方向桶，每个桶里放一条 patch；patch 记录一个代表表面点的位置、法线和该点的 L1 辐照度，射线从这些 patch 发出。全局射线预算摊在 patch 上，不按像素数走。所以 DLSS/FSR 这类假设"每像素一个样本"的重建器帮不上它的噪声；它也只做 diffuse，镜面间接明确交给 Reflection Probes / SSR。它的底子是"世界空间表面缓存 + 少量射线维护缓存 + 查询时收敛"——射线命中点从缓存取间接光，多弹射靠缓存自反馈，时域上靠累计收敛。
+想要在全动态场景里做实时全局光照（让光线在墙面和地面之间多次反弹），传统做法有两难：静态烘焙（lightmap）在物体移动或昼夜变光时全部失效，而让屏幕上每个像素都发射光线追踪又太吃显卡算力。Unity 推出的 SCGI（Surface Cache Global Illumination，表面缓存全局光照）走的是第三条路——把光线预算花在世界空间的缓存条目上，而不是花在每个屏幕像素上。读完这篇，你可以看懂 SCGI 的核心设计、它从哪三个行业方案吸收了灵感，以及为什么“按空间格子缓存表面光照”正在成为新一代动态全局光照的主流。
 
-**SCGI = Surface Cache GI：射线只用于更新缓存里的 patch，不用于逐像素计算；镜面间接不归它管。**
+**SCGI 的核心思路只有一句话：射线只负责更新世界空间缓存里的表面条目（patch），屏幕像素不直接发射线，只去缓存里查结果；它只管漫反射间接光，镜面反射交给反射探针和屏幕空间反射。**
 
-## 1. SCGI 是什么
+## SCGI 是什么，它想解决哪三个难题
 
-来源：[Surface Cache GI Preview - Unity Discussions](https://discussions.unity.com/t/surface-cache-gi-preview/1720494)（官方预览帖，2026-05-20 公开；下面未另注的官方说法出自此帖及其 Staff 回复）。
+先纠正一个常见误会：SCGI 里的 SC 指的是 **Surface Cache**（表面缓存），不是 Screen-space（屏幕空间），也不是什么着色器配置缩写。这是 Unity 光照团队公开预览的新一代动态漫反射全局光照方案，目标随 Unity 6.7 LTS 发布，并由 URP（通用渲染管线）率先落地（背景与官方定位见 [Surface Cache GI Preview - Unity Discussions](https://discussions.unity.com/t/surface-cache-gi-preview/1720494)）。
 
-SCGI = Surface Cache GI，不是 Screen-space，也不是任何 shader 配置缩写。Unity 光照团队在 2026-05 公开预览，目标随 6.7 LTS 发布，URP 先行。它是 **diffuse-only 的动态 GI**：镜面间接明确交给 Reflection Probes / SSR，不要指望它给反射。
+它明确定位为**只做漫反射（diffuse-only）的动态全局光照**，用来解决传统烘焙方案搞不定的三件事：
 
-机制底座是"世界空间表面缓存 + 少量射线维护缓存 + 查询时收敛"，官方自认灵感来自 Frostbite GIBS 的 surfel（带半径的表面小圆盘，缓存表面辐出度）、Kajiya 的 irradiance cache（按空间格子缓存入射辐照度，供别的射线查询）、NVIDIA SHARC（世界空间 hash grid 的辐射缓存），且是三者的组合而非直接实现。
+1. **动态几何**：可破坏场景、程序化生成的地图、城建摆放的建筑、开关门以及流式加载的大世界，间接光可以随着几何体变化实时更新。
+2. **动态光照**：昼夜循环、开关室内灯、手电筒和火把。过去 Enlighten 和 APV（自适应探针体）的情景切换虽然能改光，但都需要提前预计算，而且场景几何必须静止；SCGI 把这两道限制都拆掉了。
+3. **开发期免烘焙**：美术和关卡设计师调灯、挪墙时不用干等烘焙。Unity 官方甚至直白地建议：开发阶段用 SCGI 换取极快的迭代速度，如果游戏发布时场景以静态为主，依然可以切回烘焙换取最高性能。
 
-Unity 光照团队对 SCGI 的定位是"动态世界里的全局光照"，解决三件烘焙路线做不到的事：
+SCGI 的设计优先级很能体现大众引擎的务实态度：**平台覆盖范围、运行帧率、易用性和稳定性，排在极限画质前面**。它没有强绑高端显卡的硬件光追，官方目前只做 URP（HDRP 暂未排期）；硬件光追只在 DX12、PS5 和 Xbox Series 上启用，Metal 和 Vulkan 上则自动回退到计算着色器（compute shader）软件求交。
 
-1. **动态几何**：可破坏物、程序化世界、城建造物、开关门、动态加载场景——间接光照随几何变化实时适应。
-2. **动态光照**：昼夜循环、开关灯、火把/手电——现有 Enlighten 和 APV Lighting Scenarios 虽然支持动态间接光，但都要预计算且只支持静态几何，SCGI 两个限制都解除。
-3. **免烘焙迭代**：不用等 bake。官方甚至明说：发布时可切回烘焙拿最优性能，开发期用 SCGI 换取迭代速度。
+## 运行起来大概长什么样
 
-设计目标的排序值得注意：**平台覆盖、运行性能、易用、健壮性优先于高端画质**。这是移动优先引擎的取舍，和 Kajiya 这类玩具渲染器"学习优先"的取舍恰好相反。另一个同层级的取舍是平台：官方只支持 URP，HDRP 明确说"目前没有计划"；硬件光追只在 DX12、PS5、Xbox Series 上启用，Metal 和 Vulkan 上走 compute 软件光追回退。
+结合 Unity 6.7 Beta 官方手册和公开源码，SCGI 的整套运行方式可以拆成八个清晰环节（源码里的缓冲区布局、公式和调度顺序见同目录的 [Unity SCGI 实现](Unity%20SCGI%20实现.md)）：
 
-## 2. 从官方文档与源码整理出的运行模型
+- **覆盖范围由体积组件决定**：用 `Surface Cache Volume` 定义一片跟随相机的立方体覆盖区，主要参数是世界边长 `Size`、单边格数 `Resolution` 和级联层数 `CascadeCount`。想要罩住更大的范围，应该增加级联层数（近处格子细、远处格子粗），不要盲目拉高分辨率，否则三维格子总数会按立方暴涨。
+- **级联格子加定长 patch 池**：世界空间按级联切成三维格子，每个格子再按表面朝向分成 16 个方向桶，每个桶最多对应一条 patch（表面光照缓存条目）。所有 patch 住在一个容量固定为 65,536 条的环形缓冲里；池子满了就不再新分配，保证显存和算力有明确上限，不会越跑越炸。
+- **射线只从 patch 发射**：每条 patch 每帧只打极少量光线（默认 2 个样本，四档画质分别是 1、2、4、8），新生成的 patch 会乘上预热倍率加快收敛。光线打到其他表面时，直接从缓存里读对方存好的光照，于是多次反弹就自然通过“缓存查缓存”摊平到了每一帧里。
+- **为什么 DLSS/FSR 这类重建器帮不上忙**：因为射线预算按 patch 摊派，不是按屏幕像素每帧发一根射线，所以噪声长在世界空间的 patch 粒度上，不符合“每像素一个随机样本”的屏幕降噪假设，必须依靠 SCGI 自己的世界空间滤波和时域累计来稳住画面。
+- **屏幕端只做低分辨率查询和滤波**：屏幕只在 1/4 分辨率上去世界缓存里查光照，做几遍保边去噪后双边上采样回全分辨率，写出一张辐照度纹理给不透明物体直接读取。透明物体不进缓存，着色时退回环境探针。
+- **超出覆盖范围用全局探针兜底**：开启 `DistanceFallback` 后，距离相机太远、落在体积之外的像素会读取一张由环境立方体贴图算出来的 16 方向全局探针。它不发射线也没有遮挡感，官方建议搭配 SSAO（屏幕空间环境光遮蔽）补出接触暗角。
+- **依赖运动矢量（Motion Vectors）加速新表面收敛**：屏幕新露出表面、刚分配出 patch 时，会用运动矢量把上一帧对应位置的屏幕光照重投影过来当初始值。早期预览版在编辑器 Scene 视图里容易出瑕疵，正是因为那时 Scene 视图没有运动矢量。
+- **底层统一走 `UnifiedRayTracing` 抽象层**：显卡支持内联硬件光追（inline ray tracing，也就是在普通着色器里直接查射线求交）就走硬件，不支持就切到计算着色器跑软件 BVH（层次包围盒）求交。
 
-预览帖时代只能靠 Staff 答疑整理结构；到 6.7 Beta，官方手册和源码都已经公开，下面这些点可以直接核实（源码级细节见同目录的 [Unity SCGI 实现](Unity%20SCGI%20实现.md)）：
+在可调参数上，官方提供了 Low、Medium、High、Ultra 四档预设，打包了体积分辨率、每帧样本数、预热倍率、时域平滑、空间滤波、屏幕查找样本数、去噪遍数以及碎片整理（defrag）次数。默认的 Medium 档是 128 米覆盖、4 级级联、32 分辨率，最细一级格子约 0.5 米，正好落在官方推荐的 0.25～0.5 米区间。
 
-- **覆盖范围靠 Surface Cache Volume 定义**：用户指定体积的 `Size`、`Resolution`、`CascadeCount`。体积没有固定上限，但覆盖越大越要靠级联数而不是加大分辨率，否则 patch 和格子都按立方增长。
-- **级联 + patch**：世界空间被划分为级联格子，格子按方向分 16 个桶，每个桶最多一条 patch；patch 池是定长 65536 条，走环形缓冲。池满时分配失败、该格这一帧没有 patch，不会无限增长。官方预览期说的"ring buffer 有硬编码的温和预算"就是这条。
-- **每个 patch 是射线的发射点**：每个 patch 每帧只取少量样本（默认 2 个，档位 1/2/4/8），多弹射靠缓存自反馈；新 patch 有预热倍率，加速收敛。
-- **射线预算用于缓存 patch，不是每像素**：官方明确"每 Surface Cache patch 取 path tracing 样本（压低射线数）"，所以屏幕空间重建器帮不上它的噪声。
-- **屏幕侧只做查询与滤波**：在 1/4 分辨率上查找世界缓存，再去噪、双边上采样，最后写出一张辐照度纹理供不透明物体着色。透明物体不在缓存里，退回环境探针。
-- **体积外用全局实时探针兜底**：`DistanceFallback` 开启时，体积外的像素用一张由环境 cubemap 算出的 16 方向探针；它不发射线、不产生遮挡，官方建议用 SSAO 伪造遮挡。
-- **依赖 Motion Vectors**：屏幕生成新 patch 时用运动矢量把上一帧的辐照度重投影过来做种子；Scene View 没有 motion vectors，所以预览期 Scene View 伪影多。
-- **底层走 UnifiedRayTracing 库**：有硬件 RT 就用，没有就 compute shader 软件求交 fallback；硬件后端要求 DXR 的 inline ray tracing（`SystemInfo.supportsInlineRayTracing`），所以只在 D3D12 等平台成立。
+早期预览帖列出的不少缺陷在后续版本已经陆续修补：例如地面或墙面正好与坐标轴平齐导致的闪烁，通过量化前加微小准周期偏移缓解；自发光三角形有了专门的列表和多重重要性采样（MIS，把按面积采样和按半球采样加权合并以降低噪声）；XR 双眼和双面全局光照也已进入 6.7 Beta。到 6.7 为止仍有限制的主要是：镂空贴图（alpha cutout，6.7 里按实心三角形算，7.0 alpha 才补上支持）、蒙皮动画与程序化网格的加速结构更新（暂建议排除或用简化代理体），以及反射探针无法直接捕获 SCGI 的间接光。
 
-官方手册现在的参数面比预览期清楚得多：`Quality` 预设 Low/Medium/High/Ultra 打包了体积分辨率、每帧样本数、预热倍率、时域平滑、空间滤波、屏幕查找数、去噪遍数和 defrag 数量；其余可单独调的是体积大小、级联数、距离兜底、patch warping、渲染层遮罩和强度。默认体积 128 米、4 级级联，Medium 档的格子约 0.5 米，和官方"patch 起步 0.25～0.5 米"的建议一致。
+## 发布状态、源码位置与使用许可
 
-预览期列的已知缺陷，到 7.0 alpha 已经修了一部分：轴对齐平面闪烁用"量化前加世界坐标驱动的准周期波形偏移"缓解；自发光三角形有单独的列表和 MIS 采样；时域噪声多了独立的去噪 pass 和预热倍率；XR 和 double-sided GI 也进了 6.7 Beta。仍未解决的是 alpha cutout（6.7 按不透明处理，7.0 alpha 才加）、动画/程序化网格的 BVH 更新（roadmap 上，暂时建议用渲染层遮罩排除或用代理几何体）、以及反射探针不捕获 SCGI 贡献。
+截至 2026 年 11 月调研时，SCGI 尚未随正式版发布，但文档和源码已经可以完整看到：
 
-## 3. 发布状态与资料获取
+- **版本进度**：6.7 处于 Beta 阶段（6000.7.0b9，已功能冻结），目标作为 6.7 LTS 发布；URP 包版本号为 17.7.0，更新日志已写明 Surface Cache GI 公开发布。Unity 7 Alpha（7000.0.0a16）则走得更靠前，多了 alpha cutout、实体剔除（Entity Culling）和材质分辨率控制等特性（更早的 a9 版本尚无这些功能）。
+- **官方手册**：6000.7 预发布文档已成体系，包括[总览](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi.html)、[启用步骤](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-set-up.html)、[质量与性能调优](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-tune.html)、[自定义 Shader](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-custom-shader.html)、[排障指南](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-troubleshoot.html)与[Volume 参数参考](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-volume-override-reference.html)。
+- **源码获取**：可以直接看 GitHub 上 `Unity-Technologies/Graphics` 仓库的 `6000.7/staging` 或 `master` 分支（路径在核心包的 `Runtime/Lighting/SurfaceCache/` 和 URP 的 `Runtime/RendererFeatures/SurfaceCacheGIRendererFeature/`），或者直接翻阅本机安装的 6000.7 Beta / 7.0 Alpha 内置包目录。
+- **许可边界**：这些源码受 **Unity Companion License** 约束——阅读、学习原理和对照测试都没问题，但如果把代码整段复制进自己的项目并对外分发会有版权风险。本机学习研究阶段可以对照参考，公开分发前必须替换为完全自研的实现。
 
-截至 2026-11-19，SCGI **没有随任何正式版 Unity 发布**，但代码和文档都已经公开：
+## 它的三大灵感来源与共同范式
 
-- 最新 6.7 Beta 是 **6000.7.0b9（2026-11-11）**，`6000.7.0f1` 尚不存在；当前稳定线是 6000.6.9f1。官方目标仍是 6.7 LTS，2026-11-06 已功能冻结。
-- URP 包版本是 **17.7.0**，`CHANGELOG.md` 顶部还是 `[Unreleased]`，但已写入 "Surface Cache Global Illumination is now publicly available in URP"。
-- Unity 7 Alpha（7000.0.0a16，2026-11-05）也带 SCGI，且比 6.7 多 cutout、Surface Cache Entity Culling、Material Resolution 等能力；a16 之前的 alpha（例如本机 a9）源码里查不到 cutout 和 Entity Culling 的实现。
-- 官方文档在 6000.7 手册里已经成体系：[总览](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi.html)、[启用步骤](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-set-up.html)、[质量与性能调优](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-tune.html)、[自定义 Shader](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-custom-shader.html)、[排障](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-troubleshoot.html)、[Volume Override 参考](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi-volume-override-reference.html)。注意这些页面标题写的是 "Unity 6.7 LTS"，但版本选择器和 Release API 都表明 6.7 仍是 Beta，属于预发布文档。
+Unity 官方明确提到，SCGI 吸收了三个代表性系统的思路，但并不是照搬其中任何一家，而是重新组合了一套工程方案。
 
-代码不需要等正式版，两处都能拿到：
+### Frostbite GIBS：贴在表面上的小圆盘（surfel）
 
-- **GitHub**：`Unity-Technologies/Graphics` 仓库的 `6000.7/staging` 分支，路径为 `Packages/com.unity.render-pipelines.core/Runtime/Lighting/SurfaceCache/` 和 `Packages/com.unity.render-pipelines.universal/Runtime/RendererFeatures/SurfaceCacheGIRendererFeature/`；`master` 分支同路径也在。
-- **本机安装**：装 6000.7.0b9 或 7.0 alpha 后，源码在 `Editor/Data/Resources/PackageManager/BuiltInPackages/com.unity.render-pipelines.*` 下；如果项目走 PackageCache，则在 `Library/PackageCache/com.unity.render-pipelines.universal@17.7.0/`。本机现有 7000.0.0a9 和 `F:\okzkx\TestUnity7` 就是这条路径。
+EA SEED 在 SIGGRAPH 2021 发表的 [GIBS: Global Illumination Based on Surfels](https://www.ea.com/seed/news/siggraph21-global-illumination-surfels)，核心做法是把场景表面铺满许多带半径的小圆盘，叫做 **surfel**（表面元素）。渲染器根据屏幕 G-buffer（几何阶段写出的位置、法线等屏幕贴图）的覆盖情况和射线命中点，按需投放这些小圆盘；每个圆盘自己存一份光照并随时间更新，查询时找周围几个最近的圆盘加权混合。
 
-许可注意：这些包是 **Unity Companion License**，读、学、对照没问题；整段复制进自己的项目再分发有法律风险。**本项目执行期允许模仿/照抄源码用于本机学习（2026-11-20 拍板），公开分发前须替换为自写实现。**
+因为只贴着表面放圆盘，不在空气里浪费空间，GIBS 天然避开了体素网格那种严重漏光；但代价也不轻——表面一旦移动或靠近相机，渲染器必须维护一套复杂的空间搜索结构，还要不断处理圆盘的创建、合并、分裂和回收。
 
-## 4. 三大灵感来源
+### Kajiya Irradiance Cache：跟着射线生长的稀疏级联
 
-### 4.1 Frostbite GIBS（surfels）
+Embark Studios 的实验路径追踪渲染器 Kajiya（见 [Kajiya GI overview](https://github.com/EmbarkStudios/kajiya/blob/main/docs/gi-overview.md)）把机制讲得非常透彻。它用一套低分辨率的世界空间辐照度缓存，专门帮二次及以后的弹射光线提前查到后续反弹光（因为只算一次弹射太暗，算完整多弹射又太贵）：
 
-[GIBS: Global Illumination Based on Surfels - EA SEED（SIGGRAPH 2021）](https://www.ea.com/seed/news/siggraph21-global-illumination-surfels)
+- **数据结构**：12 级跟随相机的稀疏级联网格（clipmap，近处细、远处粗，每级 32×32×32 个体素），指向一个预分配 65,536 条目的数据池；每条存一份 L1 球谐（用 4 个系数描述各方向柔和光照的紧凑格式）。
+- **按实际用途投放射线**：屏幕像素不直接查这个缓存，而是先打一次反弹射线，由命中点去查。每个查询点都变成所在格子的投票候选，每帧每格等概率抽一个候选点当射线发射起点。这样缓存自动只长在光线真正在意的地方——比如相机在屋里，候选点都在屋内，从源头减少了室外光漏进屋内的情况。
+- **用分级（Rank）挡住反向漏光**：由于缓存会自己查自己，多级弹射可能把屋外的条目传回屋内。Kajiya 给每个条目记录最低弹射层级：屏幕首弹看到的记为 rank 1，由 rank 1 衍生出来的记为 rank 2，以此类推；新投票只有层级不超过旧值才生效，从而阻断跨墙污染。
+- **条目内采样与成本**：每个条目里放了一个 4×4 八面体分层的 ReSTIR 蓄水池（记录和复用历史好样本的容器），每帧挑 4 个方向发新样本加 4 条验证射线。在 RX 6800 XT 上 1080p 只要约 `0.55 ms`，但 Kajiya 文档也坦承它存在时域不够稳、缺少空间平滑的缺点。
 
-Frostbite 把表面离散成 **surfel（带半径的表面小圆盘）池**：从 G-buffer 足迹/射线命中处投放 surfel，每个 surfel 缓存辐出度（含入射方向分布），按需更新、过期回收。查询时命中点找邻近 surfel 汇聚即可得到间接光，多弹射通过"查询其他 surfel"自然产生。它缓存的是表面上的点，而不是把整个空间体素化，天然回避了体积法的漏光问题，代价是 surfel 的生命周期管理与合并分裂（屏幕上细节变化时新建/回收）。
+Unity SCGI 在整体骨架上最接近 Kajiya：同样是跟随相机的级联格子、同样存 L1 球谐、同样用 rank 防止漏光。不同点在于，Unity 用规则三维网格加 16 个方向桶代替单纯体素偏移，用定长环形缓冲和 240 帧心跳超时代替投票和几帧即删。
 
-Unity 的 patch 是同一个思路的另一种组织：不存带半径的圆盘，而是用"体积格子 + 方向格"把表面位置量化成固定的 cell，每个 cell 对应一条 patch；生命周期用 rank 和 heartbeat 管，而不是 surfel 的合并分裂。
+### NVIDIA SHaRC：世界空间哈希网格缓存
 
-### 4.2 Kajiya 的 irradiance cache（机制最完整，值得精读）
+NVIDIA 随 RTXGI SDK 开源的 [SHaRC（Spatially Hashed Radiance Cache）](https://github.com/NVIDIA-RTX/SHARC) 是最偏工程中间件形态的方案。它不用固定大小的数组铺网格，而是把世界空间坐标映射到一张哈希表（hash grid），并用对数分级控制近处细、远处粗，基线开到 $2^{22}$ 条目，冲突或过期后自动驱逐。
 
-[Kajiya GI overview - EmbarkStudios](https://github.com/EmbarkStudios/kajiya/blob/main/docs/gi-overview.md)（下述全部出自此文）
+SHaRC 整个流程只有三步：
 
-Kajiya 用一个**低分辨率辐照度缓存**给所有非首弹的射线提供后续弹射的近似（单弹射太暗，完整 path tracing 太贵）：
+1. **Update（更新）**：只挑屏幕上一小撮像素（比如每 5×5 块挑 1 个，占约 4%，跨帧轮流覆盖全屏）跑路径追踪，把每一段弹射结果写进缓存。
+2. **Resolve（归并）**：用计算着色器扫一遍哈希表，把本帧新结果和历史值混合，同时踢掉太久没用的旧条目。
+3. **Query（查询）**：正式渲染发射光线时，只要命中点离起点足够远（路径段比当前格子尺寸长，保证缓存精度够用），就直接查缓存提前结束追踪。
 
-- **数据结构**：12 张相机对齐的稀疏 clipmap，每级 32×32×32 体素，顶层是 32³ 的密集间接数组索引进预分配 65536 条目的 payload 池；条目按需分配、几帧不问即回收。
-- **输出**：入射球面辐照度卷积成 **L1 球谐**存进条目，供其他 shader 查询。
-- **产出（output-sensitive）的射线投放**：缓存从不被屏幕像素直接查询，而是被"别的射线打到的命中点"查询；每个查询点成为该体素的**投票候选**，每帧每体素等概率选一个投票点作为本轮射线的发射点。这个投票系统让缓存自动跟随用途——薄墙内外光照差异巨大的场景，相机在屋内候选点就在屋内，从根上抑制漏光。
-- **Rank 系统**：缓存自反馈产生的多级弹射条目会投票出"外面视角"污染屋内查询，Kajiya 给每个条目记最低弹射级：屏幕射线看到的条目 rank 1，由 rank 1 条目繁殖的条目 rank 2……新投票只有 rank ≤ 旧值才生效，漏光消失。
-- **法线偏置**：查询点沿表面法线偏移再查缓存，压制桌面类薄几何的双面漏光（本身也是折衷）。
-- **每条目内**：4×4 八面体图分层的 ReSTIR reservoir，每帧 4 个格点出新候选 + 4 条验证射线；直接光太阳 + 间接光由缓存自身提供（无双缓冲，竞态无害）；最后卷积成 L1 SH。
-- 成本 ~0.55ms（RX 6800 XT, 1080p），响应快、对漏光健壮，但时域不稳、无空间平滑采样——Kajiya 文档自己把这两条列为缺点。
+此外，SHaRC 还提供了针对手电筒这类突变光源的快速响应模式，以及面向粗糙镜面反射的圆锥展宽判断（只有反射波瓣比体素更宽时才敢查缓存）。
 
-Unity 的实现和 Kajiya 最接近：同样是相机跟随的级联格子、同样存 L1 SH、同样用 rank 控制漏光。差别在细节——Unity 的格子是规则的三维网格加方向格（不是 hash grid），patch 池是定长环形缓冲（不是每帧投票选点），回收靠 240 帧心跳（不是几帧不问就回收）。
+### 四套方案背后的共同规律
 
-### 4.3 NVIDIA SHaRC（工程化最完整）
+把 GIBS、Kajiya、SHaRC 和 Unity SCGI 摆在一起，它们其实共享同一套底层方法论：
 
-[SHARC - NVIDIA-RTX GitHub](https://github.com/NVIDIA-RTX/SHARC)（官方名 Spatially Hashed Radiance Cache，shader-only 源码随 RTXGI SDK 发布）
+1. **把稀缺射线从像素搬到世界缓存**：不再浪费算力让每个像素每帧从头追踪，光线只用来喂养世界空间的缓存。
+2. **缓存按需生长**：不管底层是圆盘、级联格子还是哈希表，都只在画面或射线真正用到的区域分配条目。
+3. **靠“缓存查缓存”摊平多次反弹**：更新缓存时打出的射线只要命中其他表面，就去读对方现成的缓存，于是无限次反弹变成了跨帧迭代。
+4. **时域累计搭配淘汰机制**：一边靠跨帧平均把极少样本的噪点抹平，一边靠心跳超时或验证射线及时淘汰过时数据，让场景变化能跟得上。
 
-- **数据结构**：世界空间 **hash grid**，对数分级的体素尺寸（logarithm base 控制相邻层级体素比，sceneScale 控制平均体素大小，levelBias 控制近相机精细度），三条目等长 buffer（hash 表 / 帧内累计 / 跨帧 resolve），基线 2^22 条目，条目满了靠 hash 冲突 + stale 帧数驱逐。
-- **三 pass**：Update（改良 path tracer 只跑一小撮像素，如 5×5 块取 1，约 4%，随帧铺满全屏；每段弹射独立入缓存）→ Resolve（compute 全量遍历：跨帧时域累计、过期驱逐、清帧内缓冲）→ Query（正式渲染时光线命中即查缓存，查到就提前终止路径）。
-- **细节设计**：路径段短于体素尺寸要继续追踪（缓存粒度不够时不能停）；glossy lobe 只有锥展宽超过体素分辨率才可用缓存（给了锥宽估计式）；responsive lighting 模式让手电类瞬时光源快速生效；可选 SH 方向编码保留方向性避免镜面高光污染别的方向。
+## 表面元素池与空间网格缓存：两条不同的组织路线
 
-### 4.4 抽出共同范式
+光看“Surface Cache”这个名字，很容易把 Unity SCGI 的 patch 和 Frostbite GIBS 的 surfel 当成一回事。拆开源码就会发现，它们缓存的**内容**都是表面点的光照，但离散的**对象**完全不同。
 
-三者加 SCGI 是同一个思想的四种实现：
+**表面元素池离散的是“表面”本身。** GIBS 直接在物体表面铺带半径的小圆盘，圆盘绑定在几何体上，物体一动圆盘就跟着走、互相合并或分裂。查询时要在世界空间里搜索附近的圆盘做加权平均。这样做能保留比格子更细的几何细节，但内存会随场景表面积增长，而且增删合并和邻域搜索写起来非常复杂。
 
-1. **屏幕空间样本变成世界空间缓存**：射线是稀缺资源，只用于更新缓存，不直接服务像素。
-2. **缓存按需生长**：surfels / 稀疏 clipmap 体素 / hash 条目都只在使用处分配，用 attendance（投票/命中）驱动。
-3. **多弹射 = 缓存自查询**：缓存填充时的射线命中点继续查缓存，递归被摊平成迭代。
-4. **时域收敛靠累计+验证**：累计指数平均（SHaRC 的 resolve、Kajiya 的 ReSTIR reservoir、SCGI 的 temporal smoothing）配"过期驱逐/样本验证"保证对变化响应。
+**空间网格缓存离散的是“空间”。** 世界被切成规整的格子，每个格子再按法线朝向分桶，每个桶最多存一条缓存条目。条目里记录一个代表表面点的位置、法线和光照，但它的身份由“格子编号 + 方向桶编号”唯一决定。查询时只要拿坐标算一下就能 $O(1)$ 直接拿到条目，显存在确定格数后也是写死的。代价是单个格子内部更细的明暗变化会丢失，同一个格子同朝向里的多个小面只能共用一条缓存。
 
-### 4.5 “空间网格缓存”与“表面元素池”是两条组织路线
+Unity SCGI、Kajiya 和 SHaRC 都属于空间网格缓存这一派，区别只在网格形状和回收方式：
 
-前三节按灵感来源分，容易留下一个印象：SCGI 的 patch 就是 GIBS 的 surfel。源码给出的答案更准确：两者都是世界空间缓存，但离散的对象不同。
-
-**表面元素池离散的是表面。** GIBS 从 G-buffer 足迹和射线命中处投放 surfel，每个 surfel 绑定一个表面元素，带半径；表面移动时 surfel 跟着移动、合并或分裂。查询时要在世界空间里找邻近的 surfel 做加权，所以需要空间加速结构，也要维护一套 surfel 的增删合并逻辑。缓存的大小随表面面积和细节增长，比网格格子更细的细节能保留下来。
-
-**空间网格缓存离散的是空间。** 世界被切成格子，每个格子按方向分桶，每个桶最多一条缓存条目；条目里存一个代表表面点的位置、法线和辐照度。查询时用位置和法线算出格子地址，O(1) 取条目，不需要找邻居。缓存占用的内存在格子数和方向桶数确定后就固定，代价是格子尺度以下的细节丢失，同一格里多个表面要竞争同一个条目。
-
-Unity 的 SCGI 采用第二种：
-
-- 相机跟随的级联体素，默认最细一级约 0.5 米；
-- 每个体素 16 个方向桶（4×4 八面体映射）；
-- patch 池定长 65536 条，环形分配；
-- 位置和法线每帧刷新为本帧的代表表面点，辐照度历史保留；
-- 回收靠 240 帧 heartbeat，整理靠 defrag。
-
-Kajiya 的 irradiance cache 和 SHARC 也在这条路线上：前者用相机对齐的 clipmap 体素，后者用世界空间 hash grid；差别主要在格子怎么组织、条目怎么选、怎么回收。GIBS 的 surfel 和它们不是同一类。
-
-| 维度 | 表面元素池 | 空间网格缓存 |
+| 对比维度 | 表面元素池（如 GIBS） | 空间网格缓存（如 Kajiya / SHaRC / Unity SCGI） |
 |---|---|---|
-| 离散对象 | 表面元素 | 空间格子 + 方向桶 |
-| 条目身份 | surfel ID | cell + 方向 |
-| 查询 | 邻域搜索或空间加速结构 | 位置算地址，O(1) |
-| 内存 | 随表面面积和细节增长 | 由格子数决定，固定 |
-| 格子尺度以下的细节 | 保留 | 丢失 |
-| 表面移动 | surfel 跟随、合并、分裂 | 代表点刷新，条目不动 |
-| 生命周期 | 按表面可见性增删 | heartbeat + 驱逐 |
-| 典型实现 | GIBS | Kajiya、SHARC、Unity SCGI |
-| 主要风险 | 邻域查询与生命周期管理 | 量化误差、多表面竞争、轴对齐闪烁 |
+| 离散的对象 | 物体表面上的小圆盘 | 世界空间格子（可带方向桶） |
+| 条目身份 | surfel 自身 ID | 格子编号 + 方向桶编号 |
+| 查询方式 | 找附近圆盘，需要空间加速结构 | 坐标直接算地址，一步取到（$O(1)$） |
+| 显存占用 | 随表面面积和细节多少浮动 | 由格子总数与池容量写死，可控 |
+| 格子尺度下的细节 | 能够保留 | 容易丢失 |
+| 物体移动怎么处理 | 圆盘跟随移动、合并、分裂 | 条目不动，每帧刷新里面的代表点 |
+| 生命周期管理 | 随表面可见性动态增删 | 心跳计时超时驱逐 |
+| 主要风险 | 邻域搜索开销大、合并分裂逻辑复杂 | 量化误差、同格多面竞争、轴对齐闪烁 |
 
-“Surface Cache”这个名字指的是缓存的内容——表面点的辐照度——而不是组织方式。Unity 的缓存内容对应表面点，地址对应空间格子。理解这一点，才能解释为什么 patch 的位置会每帧变化：位置是代表点，格子才是条目的身份。
+理解了“表面是内容、空间格子是地址”，就能立刻明白为什么 Unity SCGI 里一条 patch 的世界坐标会每帧微调：因为它的真实身份是那个空间格子的方向桶，里面的坐标只是本帧挑出来的代表点。
 
-对 ash_renderer 的选型含义是：实现世界空间缓存前，先决定离散什么。要固定射线预算、GPU 并行、O(1) 查询，空间网格更合适；要保留格子尺度以下的细节、能接受空间搜索和更复杂的生命周期，表面元素池更合适。两者也可以叠加，但那等于同时维护两套分配与回收逻辑，第一版代价过高。源码形态见同目录的 [Unity SCGI 实现](Unity%20SCGI%20实现.md)。
+## 对 ash_renderer 的选型启发
 
-## 5. 对 ash_renderer 的启示
+对于像 `ash_renderer` 这样的自研渲染器，从 SCGI 和它的三位前辈里最值得带走六条务实经验：
 
-- **可借鉴的第一步不是 SCGI 全体，而是"世界空间缓存"思想的最小件**：一组探针/体素存 L1 SH（数据量极小：L1 SH 每条目 12 个 float），一个 compute pass 按（相机跟随的稀疏网格 + 预算）更新，像素着色时查询。这与我们已有的 bindless 表 + compute 管线（5.2 剔除、5.3 命令环）形态可复用；缓存数据布局与查询路径仍需新建。
-- **射线产生器是真正的新基建**：UnifiedRayTracing 的启示是"硬件 RT 与 compute 软件求交同一抽象"。本机 RTX 2060 已核实支持 `VK_KHR_ray_query` / `VK_KHR_acceleration_structure` / `VK_KHR_ray_tracing_pipeline`，所以 ash_renderer 在 Vulkan 上可以直接走硬件 ray query；不想要硬件依赖时，Unity 的 Compute 后端（HLBVH + RestructureBvh + RadeonRays）是现成的软件路线参照，但实现量大得多。
-- **SCGI 的取舍句式可以照抄**：平台覆盖优先、diffuse-only、半径外探针兜底、自发光用点光组合——中型渲染器没有资源做全谱系，官方取舍就是参考答案。
-- **rank 与 heartbeat 是两个值得单独记的工程件**：rank 把"相机直接可见"和"射线间接可见"分开，屏幕查询只读前者，解决世界空间缓存最典型的漏光；heartbeat 用 16 位帧号做超时回收，比引用计数开销更低，也比每帧遍历池子开销更低。
-- **SCGI 的"屏幕空间噪声重建帮不上"提醒**：世界空间缓存的噪声形态（patch 粒度）与屏幕空间 TAA/DLSS 假设（逐像素样本）不匹配，引入缓存路线时要同步设计自己的时域稳定手段。
-- **显存要提前算**：Unity 的体积格子在高分辨率下是最大的一块（Resolution 64、4 级联时单张 cell 表 64MB），再叠加 BVH、材质图集和屏幕缓冲；6GB 的 2060 建议从 32/4 级联起步。
+- **从空间网格缓存起步最稳妥**：相比要写空间邻域搜索和合并分裂的表面圆盘，用“级联格子 + 定长 patch 池 + L1 球谐（每条仅 12 个 float）”可以做到固定预算、一步查表、天然适合 GPU 计算着色器并行。
+- **真正的硬门槛是光线求交基建**：有了求交能力，缓存更新就是一个普通计算通道。本机 RTX 2060 已经通过 `vulkaninfo` 确认支持 `VK_KHR_ray_query` 和 `VK_KHR_acceleration_structure`，走硬件内联光追比手写整套软件 BVH 省事得多；只有在需要兼容无光追硬件时，才值得参考 Unity Compute 后端的软件求交路线。
+- **大胆借鉴官方的功能裁剪**：先专注把漫反射间接光做稳，反射交给 SSR 和环境探针，覆盖范围外用全局探针兜底，不贪大求全。
+- **把 `rank` 和 `heartbeat` 当成标准配件**：用 `rank` 隔开“相机直接看到的表面”和“射线间接打到的表面”，屏幕查询只读前者，能挡住最棘手的漏光；用 16 位帧号做心跳超时回收，比维护引用计数轻量得多。
+- **提早规划缓存自己的去噪链**：既然屏幕级超分/抗锯齿救不了世界缓存的块状噪声，就必须同步安排 patch 级的时域方差混合、切平面空间滤波以及屏幕端的保边去噪。
+- **提前给显存算账**：16 个方向桶虽然能很好地隔离薄墙两面，却也会让索引表膨胀 16 倍（64 分辨率、4 级级联时仅两张索引表就要占掉 128 MB）。在 6 GB 显存的 RTX 2060 上，从 32 分辨率、4 级级联起步最安全。
+
+目前 `ash_renderer` 已经顺着这套选型，在 `ash_renderer/src/render/passes/gi/` 与 `ash_renderer/shaders/scene/gi/` 下基于硬件 `VK_KHR_ray_query` 落地了完整的表面缓存全局光照管线。
 
 ## 来源清单
 
-- [Surface Cache GI Preview - Unity Discussions](https://discussions.unity.com/t/surface-cache-gi-preview/1720494)（官方预览帖 + Staff 答疑，2026-05 起）
-- [Unity 6.7 手册：Surface Cache Global Illumination in URP](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi.html) 及其子页面（Set up / Tune / Custom shader / Troubleshoot / Volume Override reference）
+- [Surface Cache GI Preview - Unity Discussions](https://discussions.unity.com/t/surface-cache-gi-preview/1720494)（官方预览帖与开发团队答疑）
+- [Unity 6.7 手册：Surface Cache Global Illumination in URP](https://docs.unity3d.com/6000.7/Documentation/Manual/urp/surface-cache-gi.html) 及其子页面（启用步骤、调优、自定义 Shader、排障与 Volume 参数参考）
 - [Unity-Technologies/Graphics：core SurfaceCache 源码](https://github.com/Unity-Technologies/Graphics/tree/6000.7/staging/Packages/com.unity.render-pipelines.core/Runtime/Lighting/SurfaceCache)
 - [Unity-Technologies/Graphics：URP SurfaceCacheGI 源码](https://github.com/Unity-Technologies/Graphics/tree/6000.7/staging/Packages/com.unity.render-pipelines.universal/Runtime/RendererFeatures/SurfaceCacheGIRendererFeature)
 - [GIBS: Global Illumination Based on Surfels - EA SEED](https://www.ea.com/seed/news/siggraph21-global-illumination-surfels)
 - [kajiya GI overview - EmbarkStudios](https://github.com/EmbarkStudios/kajiya/blob/main/docs/gi-overview.md)
-- [NVIDIA SHaRC - GitHub](https://github.com/NVIDIA-RTX/SHARC)（含 Integration Guide）
-- 本机源码与实测：Unity 7000.0.0a9 内置包、`F:\okzkx\TestUnity7`、`vulkaninfo`（RTX 2060 的 ray query 扩展）
+- [NVIDIA SHaRC - GitHub](https://github.com/NVIDIA-RTX/SHARC)（含集成指南）
+- 本机实测与源码对照：Unity `7000.0.0a9` 内置包、`F:\okzkx\TestUnity7`、`vulkaninfo`（RTX 2060 光追扩展核实）

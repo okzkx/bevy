@@ -1,95 +1,99 @@
-# 显存机制：Buffer与Image之别、swizzle不透明与访问路径特化
+# 显存机制：Buffer 与 Image 的区别、swizzle 不透明与访问路径特化
 
-> 2026-09-24。3.3 贴图链路开工前的讨论沉淀，回答四个问题：Image 底层是不是 Buffer？同一块显存能同时装两者吗？为什么硬件不给 Image 特化存储？"swizzle 不透明"是什么意思？结论直接约束 3.3 的实现选型。
+动手写步骤 3.3 的贴图上传链路前，有四个底层问题必须先搞明白：GPU 里的 Image（图像）底层是不是一个 Buffer（缓冲）？同一块显存能不能同时给 Buffer 和 Image 用？为什么显卡厂商不专门造一块“二维图像显存”？Vulkan 文档里常说的“swizzle 不透明”到底是什么意思？搞清这四件事，后面很多看似啰嗦的贴图 API 约束就全都顺理成章了。
 
-## 0. 判定线
+**显存在存储层永远是一维的字节数组；Buffer 和 Image 的全部差别不在“怎么存”，而在“通过哪条硬件路径去读写、以及怎么解释这串字节”——图像的二维或三维结构，完全是在访问路径的解释层通过地址重排算出来的。**
 
-**显存的存储层始终是类型无关的 1D 字节序列。Buffer 与 Image 的全部差异不在存储，而在访问路径与绑定时的解释参数；图像的"多维"由 swizzle 函数在解释层注入——虚拟层与物理层都只有 1D。**
+## 1. Buffer 与 Image 是平级资源，共用同一块无类型显存
 
-由此推出三条实现约束，3.3 直接引用：
+在 Vulkan 里，`VkBuffer`（缓冲）和 `VkImage`（图像）是平级的一等资源，谁也不是谁的底层。它们唯一的共同地基是 `VkDeviceMemory`（设备显存块）：两者都要先查询内存需求（`vkGet*MemoryRequirements`），再向显存申请一块空间（`allocate_memory`），最后通过 `vkBind*Memory` 绑定上去。绑定之后，两者的身份才彻底分叉：
 
-1. **OPTIMAL tiling image 的内容不能按字节读写**：上传走 `vkCmdCopyBufferToImage`，读回走 `vkCmdCopyImageToBuffer`，重排由驱动侧机器完成，CPU 不参与。
-2. **image 分配不复用 MeshPool 的 buffer 池**：image 内容与 mesh 数据无可共享的按字节读取语义，混池的唯一收益是 aliasing 省显存——那是 rendergraph 级手段，上传管线不需要。
-3. **image 的 layout 转换与 buffer 的读写次序是两类问题**：前者在切换"访问路径该用哪套解释参数"，不能拿 3.2 buffer barrier 的模板套（3.3 README 已有此提醒，本篇给出机制解释）。
-
-## 1. Buffer 与 Image：平级资源，一块 typeless 地基
-
-两者是平级的一等资源，谁也不是谁的底层。唯一共同地基是 `VkDeviceMemory`：`vkGet*MemoryRequirements` → `allocate_memory` → `vkBind*Memory(2)`。绑定之后分叉：
-
-| | VkBuffer | VkImage |
+| 对比维度 | `VkBuffer`（缓冲） | `VkImage`（图像） |
 |---|---|---|
-| 本质 | 线性字节数组 | 带格式与排布的 texel 网格 |
-| 布局 | 无（平坦可寻址） | tiling（LINEAR/OPTIMAL）+ 运行时 layout |
-| 字节排布 | 按偏移即得 | OPTIMAL 下驱动私有，不可按字节寻址 |
-| 硬件描述符 | 基址 + 大小（+ view 格式） | 基址 + tiling 模式 + 格式 + 尺寸 + mip 布局 |
+| 概念本质 | 连续的一维字节数组 | 带像素格式和排布规则的纹素（texel）网格 |
+| 布局维度 | 没有布局概念，平坦按字节寻址 | 有 `tiling`（显存排布方式：`LINEAR` / `OPTIMAL`）和运行期 `layout`（当前用途布局） |
+| 字节排布 | 按偏移量直接定位字节 | `OPTIMAL` 模式下由驱动私有决定，应用无法按字节定位 |
+| 硬件描述符内容 | 基址 + 大小（可选视图格式） | 基址 + tiling 模式 + 像素格式 + 尺寸 + mipmap 排布 |
 
-关键差异是 **layout 维度**：buffer 天生"平坦可寻址"，而 image 的字节排布与"当前可被谁访问"（layout）是分离的两个概念。所以 image barrier 比 buffer barrier 多出 `oldLayout/newLayout` 与 `subresourceRange`（aspect、mip、layer）。
+两者最核心的差别在于 **layout（布局）**：Buffer 天生就是平坦可寻址的字节流；而 Image 既有底层的字节排布方式，又有“当前准备给谁用”（比如准备给拷贝引擎写，还是准备给着色器采样）的运行时布局状态。所以图像屏障（Image Barrier）比缓冲屏障多出了 `oldLayout`、`newLayout` 和 `subresourceRange`（指定哪一层 mipmap、哪一个数组切片）。
 
-内存本身不带类型，两个推论：
+正因为 `VkDeviceMemory` 本身不带任何类型信息，所以有两条直接推论：
 
-- **别名（aliasing）合法**：多个资源可重叠绑定同一 `VkDeviceMemory` 区间，buffer↔image 亦可；限制是别名资源不得同时访问（须 barrier 隔开）。
-- **不存在 buffer↔image 的 cast**：buffer 可取 device address（`vkGetBufferDeviceAddress`），image 永远不能；两者内存不能互换 reinterpret。
+- **允许内存别名（aliasing）**：多个资源可以重叠绑定到同一段 `VkDeviceMemory` 上，甚至一个 Buffer 和一个 Image 分时共用同一块显存也是合法的。唯一限制是它们不能在同一时间被读写，中间必须用屏障把生命周期隔开。
+- **不存在 Buffer 和 Image 之间的直接强转**：Buffer 可以取 GPU 虚拟地址（`vkGetBufferDeviceAddress`）当指针用，Image 永远不能；你也不能把一块 Image 内存直接当成 Buffer 去按字节硬读。
 
-## 2. swizzle：多维如何折叠进 1D
+## 2. swizzle：二维像素怎样折叠进一维显存
 
-物理访存粒度是 32B/64B 的 sector，1D 地址。在此基础上：
+显存硬件每次读写的最小粒度是 32 字节或 64 字节的连续扇区（sector），本质上是一维地址空间。要把一张二维图片放进一维地址里，有两种排法：
 
-- **LINEAR tiling**：行主序，`rowPitch/depthPitch/arrayPitch` 全部公开（`vkGetImageSubresourceLayout` 可查），CPU mmap 后就是普通 1D 数组——多维数据的平凡 1D 编码。
-- **OPTIMAL tiling**：`offset = swizzle(x, y, mip, layer)`，驱动私有。主流做法是小块内 Morton 序（Z 序）+ 分层瓦片：NVIDIA 用 GOB（2D 约 64×8 texel 一组），AMD 用 8×8 micro-tile 再拼宏 tile。
+- **`LINEAR`（线性行主序）**：像普通二维数组一样逐行平铺。行步长（`rowPitch`）、深度步长和切片步长全部公开，可以通过 `vkGetImageSubresourceLayout` 查出来。CPU 映射这块内存后，就能像操作普通一维字节数组一样读写像素。
+- **`OPTIMAL`（最优瓦片排布）**：每个像素的地址由硬件私有的重排函数算出，即 `offset = swizzle(x, y, mip, layer)`。这里的 **swizzle（地址交织重排）**，主流做法是在小块内部采用 Morton 序（Z 序），再逐级拼成更大的二维瓦片——例如 NVIDIA 使用约 64×8 纹素一组的 GOB 块，AMD 先用 8×8 微瓦片再拼宏瓦片。
 
-Morton 的具象例子（4×4 图像）：把 x、y 的二进制位逐位交织成偏移。行主序里相邻 texel `(1,0)` 与 `(0,1)` 下标是 1 和 4（隔一整行）；Morton 里是 1 和 2（连续）。双线性要的 2×2 足迹因此落在 1～2 个 sector 里。位交织在硬件上是**纯接线**（x、y 各 bit 直接路由到地址线不同位），零计算、零额外延迟。
+拿一张 4×4 的小图举例，就能直观看到 Morton 序为什么对采样更友好。Morton 序会把坐标 `x` 和 `y` 的二进制位逐位交错拼成一个一维下标：
 
-tile 层之上还有无损压缩（AMD DCC、NVIDIA compressible memory，`VK_EXT_image_compression_control` 可查询），metadata 单独存放。这就是 image 的 `memoryRequirements.size` 常大于 `W×H×bpp` 的原因：padding、tile 对齐、metadata 都算在内，且 mip 链、array layer 的内存先后顺序也是驱动私有的。
+- 如果按普通行主序存放，相邻的像素 `(1, 0)` 和 `(0, 1)` 在内存里的下标分别是 1 和 4，中间隔了一整行；如果图片宽 4096 像素，它们在内存里就隔了十几 KB。
+- 改用 Morton 序后，`(1, 0)` 和 `(0, 1)` 的下标变成了 1 和 2，在内存里紧挨在一起。
 
-## 3. "不透明"：spec 刻意关上的门
+这样一来，着色器做双线性滤波需要同时读取周围 2×2 共四个像素时，这四个像素基本落在 1~2 个显存扇区里，一次访存就能顺带全捞回来，大大提升缓存命中率。更妙的是，二进制位交错在硬件上只需要**把坐标的各个比特线直接错位连到地址线上**，不需要算术单元，几乎零计算开销、零额外延迟。
 
-**不透明 = 字节↔texel 的映射只存在于 TMU 与 copy 引擎的硬件参数里，应用拿不到、算不出、不得依赖。** API 层面的证据：
+在瓦片排布之上，现代显卡还会叠加无损硬件压缩（如 AMD 的 DCC、NVIDIA 的可压缩显存，可通过 `VK_EXT_image_compression_control` 查询），并单独开辟区域存放压缩元数据。这就是为什么查一张 `OPTIMAL` 图像的 `memoryRequirements.size` 时，实际需要的显存往往大于 `宽 × 高 × 每像素字节数`——瓦片对齐补齐、压缩元数据全都算在里面，而且各层 mipmap 和数组切片在显存里的先后顺序也完全由驱动自己决定。
 
-- `vkGetImageSubresourceLayout` 只对 LINEAR（或显式 DRM modifier）有意义，OPTIMAL 下返回值不可依赖；
-- `vkMapMemory` 映射 OPTIMAL image 内存后，CPU 写入结果未定义——写进去的字节不会被解释成 texel；
-- 不存在"按坐标写一个 texel"的命令，只有经驱动翻译的通道：copy/blit 命令、attachment 写入、storage image 访问；
-- 驱动还会按 usage 挑 tiling 模式（如 scanout 用途选显示控制器兼容排布），不通知应用。
+## 3. “swizzle 不透明”是什么意思：Vulkan 刻意关上的一扇门
 
-为什么关这扇门：swizzle 公式一旦进 API 契约，每代 GPU 的排布调优就被冻死，且 A 家写的数据到 B 家卡上全错。交易是：**应用放弃字节级解释权，换驱动逐图选最优排布 + 同一份代码跨厂商正确**。应用拿到的保证全部在"边界操作"上——copy、blit、采样、layout 转换在所有实现上行为一致。
+所谓**不透明（opaque）**，意思是“显存字节偏移和像素坐标 `(x, y)` 之间的映射公式，只藏在显卡的采样单元和拷贝引擎硬件参数里，应用程序拿不到、算不出，也不允许依赖它”。Vulkan 规范在 API 层把这扇门关得很严：
 
-## 4. 硬件特化在哪：访问路径，不在存储
+- `vkGetImageSubresourceLayout` 只对 `LINEAR` 图像（或显式指定了 DRM 修饰符的图像）有意义，对 `OPTIMAL` 图像调用得不到可依赖的结果。
+- 就算强行用 `vkMapMemory` 把 `OPTIMAL` 图像的显存映射到 CPU，CPU 往里写字节的结果也是未定义的——硬件不会把你写的线性字节当成正常像素。
+- Vulkan 里没有“按 `(x, y)` 坐标往图像写一个像素”的命令；想改图像内容，只能走驱动认可的通道：拷贝/缩放命令（copy / blit）、渲染目标写入（attachment）或存储图像写入（storage image）。
+- 驱动还会根据图像用途悄悄挑选不同的排布方案（比如要交给显示器扫描输出的图像，会挑显示控制器兼容的排布），全程不会通知应用程序。
 
-存储层统一（§0 判定线），特化发生在三条访问路径：
+为什么要刻意把排布公式藏起来？因为一旦把 swizzle 公式写进公开接口标准，每一代新显卡就再也无法调整瓦片大小和压缩格式，而且 A 厂商写出来的数据换到 B 厂商显卡上会全部错乱。这是一笔很划算的交易：**应用程序放弃按字节直接操作图像的权利，换来驱动按每张图的用途自动挑选最优排布，同时同一份代码在所有显卡上行为一致**。Vulkan 对应用程序给出的承诺全在“边界操作”上：只要老实走 copy、blit、采样和布局转换，不同显卡都会给你相同的结果。
 
-```
-                 ┌─ load/store 单元（SSBO/顶点取数/原子）─ 数据 cache ─┐
-VA 空间 ─ 描述符 ─┤                                                   ├─ L2 ─ 显存控制器
-                 └─ TMU/ROP（swizzle、格式、滤波、压缩）─ 纹理 cache ─┘
-                 （另：copy 引擎 ── 两条路都会走的搬运工）
-```
+## 4. 硬件特化不在显存芯片里，而在访问路径上
 
-1. **地址生成**：buffer 地址 = 基址 + 偏移（一个加法器）；image 的 TMU 内置 swizzle 地址生成器，参数来自 image view 描述符（tiling 模式、格式、尺寸、mip 布局）。
-2. **处理单元**：buffer 走通用 load/store（字节粒度、scatter/gather、原子）；image 走 TMU/ROP：格式转换、sRGB、双线性滤波、BCn 就地解压、渲染目标写后压缩——DCC 这类无损压缩只搭 image 路径，metadata 由 ROP 写、TMU 读。纹理 cache 与数据 cache 端口分开。
-3. **copy 引擎**：同时懂 linear 与各 tiling 模式，`vkCmdCopyBufferToImage` 能在拷贝同时完成重排；可独占传输队列（[3.2.1 的 transfer 队列族](../3.2-buffer侧上传/3.2.1-Context扩展：transfer队列族与timeline信号量开关.md)对应的就是它）。
+既然存储层全部都是统一的一维字节数组，那显卡针对图像做的硬件加速到底藏在哪里？答案是藏在**三条不同的访问路径**上：
 
-存储不特化的三个理由：
-
-1. **容量经济学**：纹理以 GB 计，任何专用快速存储（SRAM）只有 MB 级，纹理主体注定住共享 DRAM；GDDR/HBM 是采购的标准颗粒（接口即 1D 突发），厂商不造"2D 寻址的内存芯片"。
-2. **swizzle 到 DRAM 眼里已全是线性**：TMU 聚合后，2×2 足迹已是 1～2 个 sector 的线性突发，"2D 寻址内存"省零字节；把 swizzle 下沉进内存控制器反而要每次请求查询资源元数据——往最慢的环节（访存延迟）加一跳。
-3. **分区 = 僵化**：负载逐帧漂移（compute 帧全 buffer，材质切换帧全纹理），DRAM 分区后总有一侧闲置。typeless 共享是页迁移、维护迁移（[3.2.2.3](../3.2-buffer侧上传/3.2.2.3-容量与销毁：显式维护迁移与停顿分账.md) 的扩容路径）、别名、sparse 全部机制的前提——任意物理页可服务任意资源。
-
-片上特化**真实存在**，形态是"小而快的 SRAM 附着在路径上"：移动端 TBDR 的 tile memory（整帧 render target 常驻片上，MSAA 近乎免费）、纹理 L1 cache、DCC metadata。桌面 GPU 没有带宽压力到那一步，用压缩代替专用存储。
-
-## 5. 三层模型：1D 在哪层，多维在哪层
-
-```
-虚拟层：VA，1D 线性编号（页表缝合物理不连续）
-物理层：拓扑多维（通道/bank/行/列，HBM 是 3D 堆叠），但数据是 1D 字节
-解释层：swizzle(x, y, mip, layer) → 偏移  ← 多维性只住在这里
+```text
+                       ┌─ 通用 load/store 单元（SSBO、顶点读取、原子操作）─ 数据缓存 ─┐
+虚拟地址空间 ─ 描述符 ─┤                                                              ├─ L2 缓存 ─ 显存控制器
+                       └─ TMU / ROP（swizzle 重排、格式解码、滤波、压缩）── 纹理缓存 ─┘
+                       （另：copy 引擎 ── 同时懂线性与瓦片排布的搬运通道）
 ```
 
-§1 的别名实验是这条判定线的实验依据：**同一块物理内存**，挂 buffer 描述符读是 1D 数组，挂 image 描述符读是 swizzled 网格——内存一个字节没变，"多维"出现了，说明多维不是存储的属性，是访问方式的属性。
+具体分工如下：
 
-历史佐证：PS1/GBA 时代没有 VA 抽象、没有 TMU 地址生成器，tile/swizzle 是**写进公开文档的内存布局**，CPU 必须手算交织地址。现代 GPU 的演变方向是把多维性从公共契约降级为私有实现：1D VA 给软件，swizzle 藏进 TMU，中间用 copy 命令翻译。
+1. **地址生成**：读 Buffer 时，硬件只需要做一次“基址 + 偏移”的加法；读 Image 时，**TMU（纹理映射单元）** 内置专门的 swizzle 地址生成器，根据图像视图描述符里的 tiling 模式、格式、尺寸和 mipmap 信息自动算出真实地址。
+2. **专用处理单元**：Buffer 走通用读写单元，擅长按字节散读散写和原子操作；Image 走 TMU 和 **ROP（光栅输出单元，负责把最终颜色写进画布）**，硬件顺手包办像素格式转换、sRGB 解码与编码、双线性滤波、BCn 纹理就地解压以及无损压缩（元数据由 ROP 写、TMU 读）。纹理缓存和数据缓存的硬件端口也是分开的。
+3. **拷贝引擎（copy engine）**：同时理解线性排布和各种私有瓦片排布，所以执行 `vkCmdCopyBufferToImage` 时，能在把像素搬进显存的同时顺路完成 swizzle 重排；它通常还能跑在独立的传输队列上（对应[3.2.1 的 transfer 队列族](../3.2-buffer侧上传/3.2.1-Context扩展：transfer队列族与timeline信号量开关.md)）。
 
-## 6. 落回 ash_renderer
+反过来想，显卡为什么不专门造一块“二维图像显存”？有三个很现实的工程原因：
 
-- **池建在 buffer 层，不在 memory 层**：[MeshPool](../../../../../ash_renderer/src/render/resident/assets/pool.rs) 是两条 DEVICE_LOCAL 大 buffer（顶点/索引）+ bump 偏移 + `PoolRange`，解决的是 draw 侧问题（bind 引脚 `vertex_base`/`first_index`、合批拷贝、整段迁移）。[GpuBuffer](../../../../../ash_renderer/src/render/core/device/memory) 每条独占一块 `VkDeviceMemory`——buffer 数量少时无所谓；image 进场后逐张 `allocate_memory` 会撞 `maxMemoryAllocationCount`（常见 4096）与分配开销，届时才引入 memory 层子分配（一块大内存按偏移绑多资源，对齐按各自 requirements）。
-- **3.3 贴图上传的形态**：复用 3.2 的 stage/票据骨架 → `vkCmdCopyBufferToImage`（重排由 copy 引擎完成，应用永不参与 swizzle）→ copy 前后 image barrier 对（`UNDEFINED → TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL`）。
-- **读回校验**走 `vkCmdCopyImageToBuffer` 回线性 buffer；**LINEAR + host-visible image** 只用于调试/读回（usage 受限、离散卡上功能不全），不做上传主路径。
-- **RenderDoc 能看"解码后"纹理**是走调试器与驱动的互操作、由驱动替它解 swizzle——不是布局公开了。
+1. **容量和成本算不过账**：现代游戏的贴图动辄几 GB，片上高速 SRAM 只有几 MB，贴图主体注定要住在标准 DRAM 显存里。GDDR 和 HBM 都是标准化采购的内存颗粒，天生按一维突发传输设计，没人会专门生产“二维寻址内存芯片”。
+2. **经过 swizzle 之后，在显存控制器眼里已经是线性的了**：TMU 把二维邻近像素映射成了连续的 1~2 个扇区突发读取，二维寻址内存一个字节都省不出来；如果把 swizzle 下沉到内存控制器，每次访存还得先查一遍资源元数据，反而白白拖慢最昂贵的访存延迟。
+3. **把显存硬分区会造成浪费**：不同渲染阶段对资源的胃口完全不同（计算密集阶段全是 Buffer，场景贴图高峰期全是 Image）。一旦硬分区，总有一边闲着一边爆掉。保持显存无类型共享，才是内存分页迁移、池扩容搬家（见[3.2.2.3 的维护迁移路径](../3.2-buffer侧上传/3.2.2.3-容量与销毁：显式维护迁移与停顿分账.md)）、内存别名和稀疏资源得以成立的前提——任何物理显存页都能随时借给任何资源用。
+
+当然，片上特化存储确实存在，只是形态是“附着在访问路径上的小而快的 SRAM”，比如手机端 TBDR（基于瓦片的延迟渲染）架构的 tile memory（整块渲染目标常驻片上，开启 MSAA 几乎免费）、纹理 L1 缓存以及压缩元数据缓存。桌面显卡的显存带宽充裕得多，主要靠硬件压缩加多级缓存解决，而不是给图像划专用显存。
+
+## 5. 用三层模型收束：一维在哪层，多维在哪层
+
+把显存看成三层，所有困惑都会消失：
+
+```text
+虚拟层：虚拟地址（VA），一维线性编号，靠页表把不连续的物理页缝成连续空间
+物理层：硬件拓扑有多通道、Bank、行和列（HBM 甚至三维堆叠），但对外仍是一维字节流
+解释层：swizzle(x, y, mip, layer) → 字节偏移   ← “图像的多维性”只存在于这一层
+```
+
+第 1 节提到的内存别名实验就是最直接的证明：**同一块物理显存**，挂上 Buffer 描述符去读是一维字节数组，挂上 Image 描述符去读就成了二维瓦片网格——显存里的字节一个都没变，“多维”却凭空出现了。这充分说明多维不是存储介质的属性，而是硬件访问和解释方式的属性。
+
+回顾历史也很有意思：早年的 PS1、GBA 时代没有虚拟地址抽象，也没有 TMU 硬件重排，tile 排布是直接写进公开开发手册的内存格式，程序员必须自己在 CPU 里手算交织地址。现代 GPU 的演进方向，正是把多维排布从公开契约降级为硬件内部实现：对外只暴露干净的一维虚拟地址，把复杂的 swizzle 藏进 TMU 和拷贝引擎里，中间用标准拷贝命令做翻译。
+
+## 6. 这些机制落回 `ash_renderer` 的直接约束
+
+前面讲的底层原理，直接决定了步骤 3.3 贴图链路的三条工程取舍：
+
+1. **绝不按字节直接读写 `OPTIMAL` 贴图**：上传必须走“复用步骤 3.2 的 staging 暂存缓冲与上传票据 → `vkCmdCopyBufferToImage`”，让拷贝引擎顺路完成 swizzle 重排，CPU 全程不碰重排；拷贝前后配好图像屏障（`UNDEFINED → TRANSFER_DST_OPTIMAL → SHADER_READ_ONLY_OPTIMAL`）。如果要把显存里的贴图读回 CPU 做校验，走 `vkCmdCopyImageToBuffer` 拷回线性缓冲。`LINEAR` 且 CPU 可见的图像在独立显卡上功能受限，只适合临时调试，绝不做上传主路径。
+2. **贴图显存分配不复用 `MeshPool` 的缓冲池**：[MeshPool](../../../../../ash_renderer/src/render/resident/assets/mesh_pool.rs) 是建在 Buffer 层的两条 `DEVICE_LOCAL` 大缓冲（顶点池和索引池），靠递增偏移和 `PoolRange` 管理，解决的是绘制时合批绑定和整段扩容的问题。图像和网格不存在共享按字节读取的语义，硬塞进同一个池没有好处。至于底层显存分配，早期 [GpuBuffer](../../../../../ash_renderer/src/render/core/device/buffer/allocation/gpu_buffer.rs) 每条独占一块 `VkDeviceMemory`，缓冲数量很少时没有压力；等到贴图数量大起来、可能撞上显卡的 `maxMemoryAllocationCount` 上限（常见 4096）时，再在内存层引入子分配器（一块大 `VkDeviceMemory` 按各自对齐要求分给多个资源）。
+3. **图像屏障的布局转换和缓冲屏障的读写排序不是同一回事**：图像屏障是在切换“接下来由哪条硬件访问路径、用哪套解释参数和压缩状态来读这张图”，不能把步骤 3.2 缓冲屏障的模板直接照搬过来。
+
+顺带解开一个常见好奇：既然 `OPTIMAL` 排布是不透明的，为什么 RenderDoc 抓帧后能直接把显存里的贴图清清楚楚画给我们看？因为 RenderDoc 是通过调试器与显卡驱动的内部互操作接口，请驱动（或通过标准拷贝到线性缓冲）帮它把 swizzle 还原出来的，并不是因为底层的排布公式公开了。

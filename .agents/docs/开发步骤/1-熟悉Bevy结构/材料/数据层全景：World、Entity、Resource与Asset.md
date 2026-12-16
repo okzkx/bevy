@@ -1,162 +1,178 @@
 # 数据层全景：World、Entity、Resource 与 Asset
 
-> 2026-09-14 建两篇（《World与Resource》《Entity与Asset》），2026-09-16 合并重构去重。数据层四件套一篇讲完：**World 总仓库 → Entity 纯身份 → Resource 类型即键的单例 → Asset 另一套存储**。重复消解原则：`Resource=隐形实体` 只在 §3 说一次；"数据放哪"判定合并成 §7 一张表。对渲染项目的意义：M2 取数链路和 bindless 池 key 直接踩在 Entity/AssetId 两套 ID 上。
+刚上手 Bevy 时，和数据相关的四个核心名词会同时扑面而来：`World`（世界）、`Entity`（实体）、`Resource`（资源）、`Asset`（资产）。它们在内存里各自怎么存？为什么 `Resource` 每种类型只能有一份？网格和贴图为什么不直接塞进组件，而要另建一套 `Assets<T>` 仓库？这篇文章把数据层四件套从底层结构到日常选型一次讲明白。
 
-## 1. World：数据总仓库（字段级解剖）
+**核心判断：在 Bevy 0.19 里，`World` 是被动存放一切的总仓库，连 `Resource` 和 `Observer` 底层都挂在隐形实体上；`Entity` 和 `AssetId` 共用同一套“下标 + 世代”的 64 位编号防悬空，而组件字段里保存的 `Handle<A>` 正是连接 ECS 世界与大块共享资产世界的单向桥梁。**
 
-`crates/bevy_ecs/src/world/mod.rs:98-115`，字段按职责分五组：
+![Bevy ECS 数据结构与一帧调度节拍](../_assets/bevy-ecs-schedule-loop.png)
 
-| 组 | 字段 | 职责 |
+## `World`：存放全部数据的被动总仓库
+
+打开 `crates/bevy_ecs/src/world/mod.rs`，`World` 结构体里的字段按职责可以清晰地分成六组：
+
+| 分组 | 核心字段 | 负责什么 |
 |---|---|---|
-| 实体 | `entities: Entities`、`entity_allocator` | 实体 id 分配与回收（带世代防复用悬空） |
-| 存储表 | `components`、`archetypes`、`storages`、`bundles` | 组件的表结构（原型 = 组件组合，表 = 列式存储）——Query 遍历的数据底座 |
-| **资源** | `components` + **`resource_entities`** | 资源内部就是"挂在隐形实体上的组件"，见 §3 |
-| 观察者 | `observers`、`removed_components` | Observer 回调注册表、组件移除消息 |
-| 变更检测 | `change_tick: AtomicU32`、`last_change_tick`、`last_check_tick` | 全局 tick 就存在 World 里，见 §5 |
-| 命令队列 | `command_queue: RawCommandQueue` | Commands 的暂存地，见 §6 |
+| 实体管理 | `entities: Entities`、`entity_allocator` | 实体编号的分配与回收（带世代计数防悬空） |
+| 组件存储 | `components`、`archetypes`、`storages`、`bundles` | 组件元数据与原型表（列式存储）——`Query` 遍历的底层底座 |
+| 全局资源 | `components` + `resource_entities` | 资源底层其实是“挂在隐形实体上的组件”，下文展开 |
+| 观察与移除 | `observers`、`removed_components` | 观察者回调注册表、组件移除记录 |
+| 变更检测 | `change_tick: AtomicU32`、`last_change_tick`、`last_check_tick` | 全世界的逻辑时钟，支撑 `Changed<T>` 脏检测 |
+| 命令队列 | `command_queue: RawCommandQueue` | 暂存 `Commands` 发出的延迟结构修改 |
 
-**三个要点**：
+理解 `World` 抓住三个要点就够了：
 
-1. **World 是被动的**：它不跑逻辑。"世界在动"= 挂在它上面的 Schedule 在跑。
-2. **读写只有三条路**：① 系统参数（常态，调度器管借用安全，目录见《System参数与数据访问》）；② `World` API 直接操作（`world.spawn()` / `world.resource_mut::<T>()`——用于引导代码、测试、一次性脚本，`externally_driven_headless_renderer.rs` 里 `self.0.main.world_mut().spawn(...)` 就是范例）；③ 独占系统（`&mut World` 整借，牺牲并行换自由）。
-3. **与 Unity 类比再校准**：World ≈ "所有已加载场景的对象仓库 + 全局单例"合并成的数据容器；Unity 的场景切换在 Bevy 里只是"对 World 批量 spawn/despawn"。
+1. **`World` 是纯被动的容器**：它自己不会跑任何逻辑，所有变化都是挂在它上面的 `Schedule` 调度系统读写出来的。
+2. **读写 `World` 只有三条通道**：
+   - **普通系统参数**（最常用，由调度器自动安排多线程借用安全，详见 [System 参数与数据访问](System参数与数据访问.md)）；
+   - **直接调 `World` 方法**（如 `world.spawn(...)`、`world.resource_mut::<T>()`，常见于引导代码、单元测试和外部手动驱动循环）；
+   - **独占系统**（拿 `&mut World`，牺牲并发换完全自由）。
+3. **和 Unity 的对应关系**：`World` 相当于把 Unity 里“所有已加载场景的活跃对象仓库 + 全部全局单例”合并成的一个大容器；Unity 里的切场景，在 Bevy 里本质上就是对 `World` 批量销毁旧实体、生成新实体。
 
-## 2. Entity：纯身份，无数据
+## `Entity`：只占 8 字节的纯身份编号
 
-### 2.1 位布局（0.19.1 已核实）
+### 内存布局：等价于一个 `u64`
 
-`crates/bevy_ecs/src/entity/mod.rs:424-432`：
+在 `crates/bevy_ecs/src/entity/mod.rs` 里，`Entity` 的真实结构非常紧凑：
 
 ```rust
 #[repr(C, align(8))]
 pub struct Entity {
-    index: EntityIndex,      // NonMaxU32（u32::MAX 留作 PLACEHOLDER 哨兵）
-    generation: EntityGeneration,  // u32 世代
+    index: EntityIndex,           // NonMaxU32（把 u32::MAX 留作占位哨兵 PLACEHOLDER）
+    generation: EntityGeneration, // u32 世代号
 }
-// repr(C) 字段顺序刻意排成 little-endian 下与 u64 等价
+// 字段顺序刻意按小端序排布，整体内存等价于一个 u64
 ```
 
-比较走 `to_bits()`（`mod.rs:436-444`，注释明说为了 LLVM 优化 codegen）——**Entity 就是一个 u64**，`Copy`、`Hash`、`Ord` 全部免费。成本模型对渲染代码很关键：Query 里揣着 Entity 不费任何事，组件字段里存 Entity 引用别的东西也是普通 8 字节。
+比较两个 `Entity` 时直接走 `to_bits()` 转成 64 位整数比较（源码注释专门写明是为了让 LLVM 生成最优机器码）。因此 `Entity` 的 `Copy`、`Hash`、`Ord` 几乎零开销——在 `Query` 里顺手取出 `Entity`，或者在别的组件里存一个 `Entity` 字段引用另一个对象，成本都只是 8 字节。
 
-### 2.2 生命周期与世代防悬空
+### 世代号如何根治悬空引用（ABA 问题）
 
-`mod.rs:74` 注释给出五态模型：分配（alive）→ despawn → 归还分配器（freed）→ **generation 自增** → 未来复用同一 index。旧引用拿"index+旧世代"去 `world.get_entity()` 得 `None` 而非别人的数据——ABA 问题在类型层面根治。
+一个实体编号会经历五个状态：分配存活（`alive`）→ 销毁（`despawn`）→ 归还分配器（`freed`）→ **`generation` 世代号自增** → 未来复用同一个 `index` 分给新实体。
 
-### 2.3 Entity 是万物的统一身份
+假如某个旧引用手里还拿着 `(index = 5, generation = 1)`，即使 5 号槽位后来被新实体占了（此时变成了 `generation = 2`），旧引用去查 `world.get_entity(old_e)` 依然只会安全地拿到 `None`，绝不会误读成新实体的数据——从类型层面彻底根治了 ABA 问题。
 
-**Resource 是隐形实体上的组件**（§3 详述）；0.19 里 **Observer 也是实体**（挂 `Observer` 组件）。所以 World 里所有东西——游戏对象、资源、观察者——都是实体，查询、关系（ChildOf）、事件目标全部用同一个 8 字节 ID 寻址。
+### 统一身份：游戏物体、资源和观察者全是实体
 
-### 2.4 与 Unity 对照
+在 Bevy 0.19 里，`Resource` 底层挂在隐形实体上，`Observer` 本身也是一个挂着 `Observer` 组件的实体。也就是说，`World` 里几乎所有东西——游戏物体、全局资源、事件观察者——都共享同一套 8 字节实体身份体系。
 
-| | Unity GameObject | Bevy Entity |
+### 与 Unity `GameObject` 对照
+
+| 对比维度 | Unity `GameObject` | Bevy `Entity` |
 |---|---|---|
-| 本质 | 完整 C# 对象（native 侧另有平行结构），带 transform/name 内建成员 | 纯 ID，一切数据在组件 |
-| 传递成本 | 引用（GC 对象，native/managed 双份） | 8 字节 Copy |
-| 悬空 | `== null`（Unity 假 null 魔法） | `world.get_entity()` 返回 `None`，类型层面安全 |
-| 身份稳定 | 不回收实例 ID | index 回收 + generation 隔离 |
+| 本质 | 完整的 C# 对象（底层还有 C++ 平行对象），自带 `Transform` 和 `name` | 纯 8 字节编号，所有数据都在组件里 |
+| 传递成本 | 托管对象引用，跨托管/原生层有双份维护开销 | 8 字节直接按值拷贝（`Copy`） |
+| 悬空判空 | 重载了 `== null` 做假空判断 | `world.get_entity()` 返回 `Option`，编译期强约束判空 |
+| 编号策略 | 实例 ID 递增不回收 | `index` 循环复用 + `generation` 世代隔离 |
 
-## 3. Resource：类型即键的全局单例
+## `Resource`：按类型寻址的全局单例
 
-### 3.1 底层就是组件（隐形实体机制）
+### 底层其实就是挂在隐形实体上的组件
 
-**0.19.1 关键事实**（`crates/bevy_ecs/src/resource.rs:87`）：
+在 Bevy 0.19.1 源码里（`crates/bevy_ecs/src/resource.rs`），`Resource` trait 的定义非常惊人：
 
 ```rust
 pub trait Resource: Component {}
 ```
 
-每个资源内部对应一个**隐形实体**（`resource_entities` 缓存维护 ComponentId → Entity 链接）。这不是冷知识——它统一解释了：资源天然参与变更检测（`Changed<Res<T>>` 有效）、天然能被 Observer 观察、一套存储机制服务两种数据。
+每个全局资源底层都对应着一个**隐形实体**（`World` 里的 `resource_entities` 负责维护 `ComponentId → Entity` 的映射）。这不只是个冷知识，它直接带来三大统一：资源天生支持变更检测（`Changed`），天生能被 `Observer` 观察增删，整个引擎用一套底层存储就能同时服务组件和资源。
 
-### 3.2 为什么每类型只能有一份
+### 为什么每种类型只能有一份？想要多份怎么办？
 
-**不是存储限制，是 API 键选型**。`Res<T>` / `world.resource::<T>()` 的全部寻址信息就是类型——零运行时查找。这套薄 API 依赖"每类型恰好一份"的前提。ECS 的身份轴因此分成两根：
+每类型只能存一份，**不是存储层做不到，而是刻意选择的 API 寻址方式**。写 `Res<Time>` 或 `world.resource::<Time>()` 时，全部寻址信息就是类型 `Time` 本身，不需要传任何字符串键或 ID，查找极薄极快。整个 ECS 的寻址轴因此干净地分成两根：
 
-| | 身份轴 | 语义 | 参数 |
+| 数据形态 | 寻址键 | 语义 | 系统访问参数 |
 |---|---|---|---|
-| Resource | **类型**（编译期） | 全局唯一的服务/仓库 | `Res`/`ResMut` |
-| Component | **(实体, 类型)**（运行期） | 一类东西的多个实例 | `Query` |
+| `Resource` | **编译期类型** | 全游戏唯一的服务、配置或仓库 | `Res<T>` / `ResMut<T>` |
+| `Component` | **运行期 `(Entity, 类型)`** | 同类事物的多个独立实例 | `Query` / `Single` |
 
-想要"多份"，要么给 `Res<T>` 加第二把钥匙（所有系统改签名），要么用已有的实体+组件——Bevy 选后者，不做重复机制。内置资源全是"天然单例"：`Time`、`Assets<T>`、`Schedules`（调度器本身！）、`MainScheduleOrder`、`AppTypeRegistry`、`ClearColor`。
+Bevy 内置的全局资源全都是天然单例：`Time`、`Assets<T>`、`Schedules`（所有调度表）、`MainScheduleOrder`、`AppTypeRegistry`、`ClearColor`。
 
-**遇到"想要多个"的三条正规出路**：
+如果你在业务里发现某种资源“需要两份以上”，有三条正规出路：
 
-1. **Newtype 起名字**：`struct PlayerStats(Stats)` / `struct EnemyStats(Stats)`——类型即名字；
-2. **一个资源内部装集合**：`Assets<T>` 本尊就是范本——一个资源装百万资产，键是 `AssetId`（bindless 池同款形状）；
-3. **升格为实体+组件**：多相机就是范例——单例语义变数据语义，访问从 `Res` 换成 `Query`/`Single`。
+1. **用 newtype 起不同类型名**：例如 `struct PlayerStats(Stats)` 和 `struct EnemyStats(Stats)`，让类型本身区分身份。
+2. **在单个资源里装集合**：`Assets<T>` 本身就是最标准的样板——全游戏只有一个 `Assets<Mesh>` 资源，里面按 `AssetId` 装下成千上万个网格（自研渲染器的 GPU bindless 资源池也是同样的形状）。
+3. **升级为实体 + 组件**：比如游戏从单相机变成多相机时，就不再用单例资源，而是变成多个带 `Camera` 组件的实体，访问参数从 `Res` 换成 `Query` 或 `Single`。
 
-**唯一性的另一半：后插覆盖**。`insert_resource` 文档原话 "you will overwrite any existing data"（world/mod.rs:1994）——同名资源插两次不报错，旧值被换掉。坑：两个插件各 insert 一份同类型配置，后者悄悄赢。
+还要留意一个容易踩的坑：**`insert_resource` 是静默覆盖的**。如果两个插件先后插入了同一种配置资源，不会有任何报错，后插的会直接把前一个的值顶掉。
 
-### 3.3 用法速查
+### 日常使用速查
 
-- 声明 `#[derive(Resource)]`；注入 `app.init_resource::<T>()`（Default）/ `insert_resource`（带值）；
-- 参数：`Res<T>`（读）/ `ResMut<T>`（写，打 Changed）/ `Option<Res<T>>`（容忍缺失）；
-- **`NonSend<T>`/`NonSendMut<T>`**：非线程安全资源（如 `WinitWindows`），系统被钉在主线程——第二步拿窗口句柄要用；
-- **`Local<T>`**：系统级私有状态（每系统实例一份、跨帧保留、不参与冲突判定）——hello_world 计数器、`Main::run_main` 的首帧布尔。详解见《System参数与数据访问》§4。
+- **声明与注入**：给结构体加上 `#[derive(Resource)]`，启动时用 `app.init_resource::<T>()`（按 `Default` / `FromWorld` 初始化）或 `app.insert_resource(val)` 放进 `World`。
+- **系统访问**：`Res<T>` 只读、`ResMut<T>` 可写（会触发变更检测）、`Option<Res<T>>` 容忍资源缺失。
+- **非线程安全资源**：`NonSend<T>` / `NonSendMut<T>` 用于不能跨线程传递的对象（例如操作系统窗口集合 `WinitWindows`），使用它的系统会被自动固定在主线程运行。
+- **系统私有状态**：如果一份状态只有单个系统自己用、不需要全游戏共享，用 `Local<T>` 而不是 `Resource`（详见 [System 参数与数据访问](System参数与数据访问.md)）。
 
-## 4. Asset：大块共享数据的另一套存储
+## `Asset`：为大块共享数据另设的仓库
 
-### 4.1 为什么不塞进 ECS
+### 为什么不直接把网格和贴图塞进组件
 
-组件存储（archetype 行式表）为**海量小组件的缓存友好遍历**优化；资产是**少量大块、高度共享、需要异步加载/热重载/跨运行稳定引用**的数据。硬塞进实体会让 archetype 装满巨型 blob 且无法表达"多处引用同一份"。所以资产走独立一套：
+ECS 的原型表是按列紧凑排布的，专门用来高效遍历成千上万个小尺寸、每实体各不相同的组件（如 `Transform`、`Velocity`）。而网格、贴图、音频这类**资产（Asset）**特点完全相反：单份体积很大、会被几百上千个物体共享同一份、通常从磁盘异步加载，还需要支持热重载和跨运行稳定引用。如果把几兆的顶点数组直接塞进组件，不仅会把 CPU 缓存撑爆，也没法表达“100 棵树共用同一份树干网格”。
 
-- **`Assets<A>`**（`assets.rs:288-296`）：本身是 Resource（挂在隐形实体上），内部双存储——`dense_storage`（世代槽位，主路径）+ `hash_map<Uuid, A>`（手动注册的稳定 id）+ 事件队列；
-- **每个 asset 是 map 里的值，不是实体**——资产表不知道任何实体的存在；
-- **`Handle<A>`**（`handle.rs:134-141`）：`Strong(Arc<StrongHandle>)`（引用计数保活 + index/generation/path 元数据）或 `Uuid(Uuid)`（跨运行稳定常量 id，**不保活**）；
-- **`AssetId<A>`**（`id.rs:23-47`）：默认 `Index { index: AssetIndex }`——`AssetIndex { generation: u32, index: u32 }`（assets.rs:23-26，to_bits 拼成 u64）| 手动注册时 `Uuid`。文档原话："cheap to Copy, **can point to an Asset that no longer exists**"（id.rs:19-20）——可悬空是设计特征，配 `Assets::get` 返回 `Option`。
+因此 Bevy 为资产建了一套独立的存储体系，由四个核心类型配合工作：
 
-T 不限官方几个：任何 `#[derive(Asset)]` 的类型（trait 约束 `VisitAssetDependencies + TypePath + Send + Sync + 'static`，bevy_asset/src/lib.rs:452）+ `app.init_asset::<T>()` 注册即可，自定义资产一等公民。
+- **`Assets<A>`**：它本身是一个全局 `Resource`，内部维护两份存储——主路径是带世代槽位的紧凑数组 `dense_storage`，辅路径是供手动注册稳定 ID 用的 `hash_map<Uuid, A>`，外加一个资产变更事件队列。注意：**每份资产是这个仓库里的值，不是实体**，资产仓库本身不知道外界有多少实体在用它。
+- **`Handle<A>`（句柄）**：指向某份资产的凭证，分两种形态：
+  - `Handle::Strong(Arc<StrongHandle>)`：强引用计数句柄，带着索引、世代和路径元数据，只要还有至少一个强句柄活着，资产就不会被卸载。
+  - `Handle::Uuid(Uuid)`：基于 UUID 的稳定常量句柄，适合跨运行固定引用，但**不负责保活**。
+- **`AssetId<A>`**：极轻量的纯 ID，可免费 `Copy`，默认是 `AssetIndex { generation: u32, index: u32 }`（同样打包成 64 位整数），手动注册时则是 `Uuid`。源码注释明确说明它允许指向已经卸载的资产，所以用它查 `Assets::get(id)` 时返回 `Option<&A>`。
+- **完全开放的 `Asset` trait**：不止内置的 `Mesh` / `Image`，任何类型只要派生 `#[derive(Asset)]`（满足 `VisitAssetDependencies + TypePath + Send + Sync + 'static`）并调用 `app.init_asset::<T>()`，就是完全平等的一等资产。
 
-### 4.2 生命周期与异步
+### 异步加载与自动卸载
 
-路径字符串 → `AssetServer::load` 立即返回 Handle（此时数据未到）→ 后台加载器解析 → 依赖齐全后 `LoadedWithDependencies` 事件 → 入 `Assets` 表。强句柄计数归零才卸载。对应《BSN场景语法》immediate/queued 两条 spawn 路的分野。
+走文件加载时，整条生命周期非常平滑：传入路径字符串调 `AssetServer::load` → 立刻返回一个可用的强 `Handle`（此时文件还没读完）→ 后台线程池跑对应的 `AssetLoader` 解析文件 → 所有子依赖就绪后发出 `AssetEvent::LoadedWithDependencies` 并写入 `Assets<A>` 仓库 → 当所有实体和变量都释放了强句柄、引用计数归零后，资产自动卸载回收。
 
-### 4.3 与 Unity 对照
+### 与 Unity 资产系统对照
 
-| | Unity | Bevy |
+| 概念 | Unity | Bevy |
 |---|---|---|
-| Asset | Project 面板资产（导入产物） | `Assets<A>` 表里的值 |
-| 引用 | 序列化 GUID 引用 → 运行时 instanceID | `Handle<A>`（Strong=强引用保活；Uuid≈Addressables 弱引用） |
-| 加载 | AssetDatabase + Importer 管线 | AssetServer + AssetLoader，异步 |
-| 卸载 | Resources/Addressables 显式管 | 强句柄计数归零自动 |
+| 资产本体 | Project 面板导入后的资产对象 | `Assets<A>` 仓库里存放的值 |
+| 引用凭证 | 磁盘 GUID 引用 → 运行时 `instanceID` | `Handle<A>`（强句柄保活；UUID 类似弱引用） |
+| 加载管线 | `AssetDatabase` + `Importer` | `AssetServer` + `AssetLoader`（全异步） |
+| 卸载时机 | `Resources.UnloadUnusedAssets` 或 Addressables 手动释放 | 强句柄引用计数归零自动卸载 |
 
-## 5. 变更检测的落点：tick 就在 World 字段里
+## 变更检测与 `Commands` 的底层位置
 
-- `change_tick: AtomicU32` 是全 World 的逻辑时钟；每次**可变访问**（`DerefMut`、`&mut`）把该数据的 tick 打成当前值；
-- 系统自带 `last_run`/`this_run` tick 窗口：`Changed<T>` = 数据 tick 落在窗口内；
-- 帧末 `main.world.clear_trackers()`（见《SubApp机制与取舍》§2）清窗口——extract 必须赶在它之前，这是 extract 时序契约的底层原因。
+把前文 `World` 表格里最后两项单独点出来，因为它们直接关系到渲染取数和帧内时序：
 
-## 6. Commands 与延迟生效（入口级）
+- **变更检测（Change Detection）**：`World.change_tick: AtomicU32` 是全世界的逻辑时钟。每次通过 `&mut` 或 `DerefMut` 改写组件或资源，数据上的时间戳就会更新为当前时钟刻度；每个系统记录自己上次运行和本次运行的时钟窗口，数据时间戳落在这个窗口内就满足 `Changed<T>`。每一帧结尾 `SubApps::update()` 会调用 `main.world.clear_trackers()` 结算清理（这也是为什么 `SubApp` 的 `extract` 必须赶在 `clear_trackers()` 之前运行，详见 [SubApp 机制与取舍](SubApp机制与取舍.md)）。
+- **`Commands` 延迟生效**：普通系统通过 `Commands` 写进 `command_queue` 的增删实体操作，不会在当前函数里立刻落进原型表，而是在依赖边同步点或调度表末尾统一生效（详见 [实体写路径：Bundle、Commands 与 Query 改值](实体写路径：Bundle、Commands与Query改值.md)）。因此渲染采集系统不能假设同一个系统里刚 `spawn` 的实体马上就能被 `Query` 查到。
 
-- `Commands` 参数不立即改 World：操作进 `command_queue`，之后批量应用；
-- **同步点三时机**（依赖边自动插 `ApplyDeferred` / 显式排 `ApplyDeferred` / schedule 末尾 final apply）与手动控制全解 → 《System参数与数据访问》§3；
-- **对渲染采集的直接含义**：`Commands::spawn` 的实体当帧 Query 未必看得到，要等同步点之后——采集系统别假设"同系统里 spawn 就能查到"。
+## 数据到底该放哪：一张选型判定表
 
-## 7. 数据放哪：一张判定表（三层）
+写新功能时拿不准数据该放哪，按下面三行对照表就能直接定下来：
 
-| 数据特征 | 归宿 | 例 |
+| 数据特征 | 应该放哪 | 典型例子 |
 |---|---|---|
-| 全游戏只有一份 | **Resource** | Time、输入状态、`Assets<T>` |
-| 每个实例不同、小、跟随实体生死 | **Component** | Transform、PointLight、"每个敌人的血量" |
-| 多处共享同一份、大、独立生命周期、可能来自磁盘 | **Asset**（实体侧只揣 Handle） | Mesh、Image、StandardMaterial |
+| 全游戏永远只有一份 | **`Resource`** | `Time`、键盘输入状态、`Assets<T>`、全局渲染配置 |
+| 每个对象各有一份、体量小、跟着实体一起生灭 | **`Component`** | `Transform`、`PointLight`、每个敌人的血量 |
+| 会被多个实体共享、体量大、生命周期独立、常来自磁盘 | **`Asset`**（实体组件里只存 `Handle<A>`） | `Mesh`、`Image`、`GltfMaterial`、音频文件 |
 
-灰区：每个实体一份的小纹理 → 组件字段存 `Handle<Image>` 组合，别为省一次间接把大块数据拷进组件。**单例长成多例 = 从 Resource 迁去实体+组件**（多相机范式），不是给资源找第二把键。
+遇到灰色地带按两条原则处理：第一，哪怕某个大贴图目前只有一个实体用，也应该放进 `Assets<Image>`、组件里只存 `Handle<Image>`，别为了省一次查表把几兆字节塞进组件原型表；第二，一旦某个全局单例长成了多实例（例如从单相机扩展成多相机），果断从 `Resource` 迁去“实体 + 组件”，不要勉强给 `Resource` 造多键变通。
 
-## 8. 同构性：一套模式，两个领域（Entity vs AssetId）
+## `Entity` 与 `AssetId` 的同构设计，以及对自研渲染器的意义
 
-| | Entity | AssetId |
+把 `Entity` 和 `AssetId` 并排放在一起看，会发现它们几乎是同一套“槽位下标 + 世代号”模式在两个领域的复刻：
+
+| 维度 | `Entity` | `AssetId<A>` |
 |---|---|---|
-| 结构 | index(u32) + generation(u32) | AssetIndex{ generation + index }（或 Uuid） |
-| 分配器 | `Entities` 回收 index，世代自增 | `AssetIndexAllocator` 回收 index，世代自增（assets.rs:46+） |
-| 存储归属 | 组件在 archetype 表，身份在 `World.entities` | 值在 `Assets<A>` 密集槽位 |
-| 悬空语义 | get 返回 None | get 返回 None |
-| 保活机制 | 无需（数据随实体生死） | 强 Handle 引用计数 |
+| 内部结构 | `index(u32)` + `generation(u32)` | `AssetIndex { generation(u32), index(u32) }`（或 `Uuid`） |
+| 回收分配器 | `Entities` 回收下标，世代自增 | `AssetIndexAllocator` 回收下标，世代自增 |
+| 数据存放位置 | 组件存在原型表，身份记在 `World.entities` | 资产值存在 `Assets<A>` 紧凑槽位 |
+| 失效读取行为 | `world.get_entity` 返回 `None` | `assets.get` 返回 `None` |
+| 保活机制 | 无需引用计数（数据随实体销毁） | 靠强 `Handle` 的引用计数保活 |
 
-**对本项目的落点**（对应 M2/M3）：
+这种同构设计对我们的自研 Vulkan 渲染器非常顺手，有三个直接用处：
 
-1. **bindless 池 key 直接用 `AssetId<A>`**：Copy+Hash+Eq，天然就是"槽位+世代"句柄；渲染侧建 `AssetId→GPU槽位` 映射即可，无需自造 id。
-2. **Handle 强弱 = 流送驻留策略**：常驻池持强句柄保活；流出资源降级为弱引用/仅 AssetId，等计数归零卸载——官方资产生命周期就是现成的驻留换出机制。
-3. **M2 取数链路**：`Query<(&Mesh3d, &Transform)>` 拿 `Handle<Mesh>` → 按 id 查 `Assets<Mesh>` 提顶点/索引 → 上传 GPU 常驻池。**组件字段里的 Handle 是 ECS 世界指向资产世界的单向桥**。
+1. **GPU bindless 资源池直接拿 `AssetId<A>` 当键**：它天生支持 `Copy`、`Hash`、`Eq`，自带槽位加世代防复用的性质，渲染器只需维护一张 `AssetId → GPU 槽位` 的映射表，完全不用自己另造一套资产 ID。
+2. **用强弱 `Handle` 承接流送驻留策略**：需要常驻显存的资源保留强句柄保活；准备换出的资源降级成弱引用或只留 `AssetId`，计数归零时自动随 Bevy 卸载流程回收。
+3. **清晰的 CPU 取数桥梁**：渲染采集系统先通过 `Query<(&Mesh3d, &GlobalTransform)>` 拿到 `Handle<Mesh>`，再拿里面的 `AssetId` 去 `Res<Assets<Mesh>>` 取出顶点和索引上传到 GPU 池。组件里的 `Handle` 就是从 ECS 实体世界通往共享资产世界最干净的单向桥。
 
-## 概念盘点
+## 相关阅读
 
-World 字段五分组（被动仓库、三条读写路）/ Entity（index+generation u64 纯身份、NonMaxU32 哨兵、generation 防悬空）/ 万物统一身份（Resource/Observer 都是隐形实体）/ Resource（类型即键、唯一性=API 选型、insert 覆盖、三条多份出路）/ Assets\<A\>（Resource、双存储、Asset 开放 trait）/ Handle::Strong（Arc 保活）/ Handle::Uuid（跨运行稳定不保活）/ AssetId::Index vs Uuid / AssetServer 异步加载 / tick 变更检测（可变访问打 tick、帧末清窗口）/ Commands 入口（同步点详见参数篇）/ 数据放哪三层判定 / 同构表与单向桥（实体→资产）。
+- [Bevy 结构笔记](../Bevy结构笔记.md)
+- [System 参数与数据访问](System参数与数据访问.md)
+- [实体写路径：Bundle、Commands 与 Query 改值](实体写路径：Bundle、Commands与Query改值.md)
+- [glTF 加载链路：从磁盘到 Mesh3d](glTF加载链路：从磁盘到Mesh3d.md)
+- [SubApp 机制与取舍](SubApp机制与取舍.md)
+
+> 注：本文基于 Bevy 0.19.1 / 0.20.0-dev 本地源码整理，具体实现请以对应符号名为准。

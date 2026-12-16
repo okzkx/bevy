@@ -1,140 +1,169 @@
-# indirect 绘制：CPU 给出条数 N，GPU 决定实际画几个 V
+# 间接绘制与命令环：CPU 给出条数上限，GPU 决定实际画几个
 
-CPU 录下一条 `vkCmdDrawIndexedIndirect(cb, buffer, offset, drawCount = N, stride = 20B)`。GPU 前端从 `buffer[offset]` 开始，顺序读 N 条、每条 20 字节的 `VkDrawIndexedIndirectCommand`。每条命令画不画，看它的 `instanceCount`：可见的非透明实例写 1，被剔除的或透明的写 0。读完之后，真正发生绘制的条数 V = Σ(instanceCount > 0)，这个数只存在于显存里；CPU 从头到尾只知道 N。
+做 GPU 驱动渲染时，很容易遇到一个看起来自相矛盾的问题：视锥剔除和遮挡剔除都是在 GPU 上跑的，CPU 为了不卡顿也不会把剔除结果读回来；既然 CPU 根本不知道这帧有几个物体可见，那录制 `vkCmdDrawIndexedIndirect`（间接索引绘制，把绘制参数放在显存缓冲里、GPU 执行时再读取）时，参数里为什么还要求 CPU 传入一个 `drawCount`？
 
-**剔除结果只改每条命令的 `instanceCount`，不改命令条数：N 由 CPU 给，V 只在显存里。**
+秘密在于，命令数组的长度根本不随剔除结果变化。CPU 录下一条 `vkCmdDrawIndexedIndirect(cb, buffer, offset, drawCount = N, stride = 20)` 后，GPU 前端会从显存缓冲的偏移处开始，顺序读取 `N` 条、每条 20 字节的 `VkDrawIndexedIndirectCommand`。每一条到底画不画，全看命令里的 `instanceCount` 字段：可见的不透明实例写 `1`，被剔除或者属于透明层的写 `0`。整批读完之后，真正发生绘制的条数 `V = Σ(instanceCount > 0)` 只存在于显存里，CPU 从头到尾只知道上限 `N`。
 
-## 1. 两个数：drawCount = N，有效绘制数 V 只在显存
+**GPU 剔除只修改每条命令里的 `instanceCount`，不改变命令数组的总长度：条数上限 `N` 由 CPU 按在场实例数给出，真正画出来的条数 `V` 只留在显存里。**
+
+## 1. 三个关键数字的分工：总条数 N 在 CPU，有效条数 V 只在显存
+
+先看这条录制接口的签名：
 
 ```c
 vkCmdDrawIndexedIndirect(cb, buffer, offset, drawCount /* = N */, stride /* = 20B */);
 ```
 
-GPU 前端从 `buffer[offset]` 起顺序消费 `drawCount` 个 `VkDrawIndexedIndirectCommand`（indexCount/instanceCount/firstIndex/vertexOffset/firstInstance，5 × u32）。三个量的精确分工：
+GPU 前端会顺序消费 `drawCount` 条 `VkDrawIndexedIndirectCommand`（包含 `indexCount`、`instanceCount`、`firstIndex`、`vertexOffset`、`firstInstance` 共 5 个 32 位整数，合计 20 字节）。三个关键数字各有归属：
 
-| 量 | Vulkan 名字 | 值 | 谁知道 |
+| 含义 | Vulkan 对应位置 | 数值来源 | 谁掌握这个数 |
 |---|---|---|---|
-| 命令数组长度 | `drawCount` 参数 | N = 在场列表的行数 | **CPU**（InstanceLedger/DrawList 枚举，权威镜像，零回读） |
-| 每条画几个 | `instanceCount` 字段 | 可见非透明 = 1，被剔/透明 = 0 | **GPU**（cull + Hi-Z → marks → build_indirect 现写） |
-| 有效绘制数 | V = Σ(instanceCount>0) | 无独立存储，隐含在命令数组里 | **仅 GPU**（CPU 只能经诊断回读拿过时读数） |
+| 命令数组总长度 | `drawCount` 参数 | `N` = 当前在场可绘实例的数量 | **CPU**（直接来自 `InstanceLedger` 的组装视图，不需要从 GPU 回读） |
+| 单条命令画几个实例 | 命令里的 `instanceCount` 字段 | 可见的不透明实例写 `1`，被剔除或透明实例写 `0` | **GPU**（由视锥剔除、Hi-Z 遮挡与 `build_indirect` 计算着色器现场写入） |
+| 实际画出的有效条数 | `V = Σ(instanceCount > 0)` | 没有单独存储，隐含在命令数组里 | **仅 GPU**（CPU 只能通过异步诊断回读拿到滞后统计，绝不参与绘制决策） |
 
-关键：Hi-Z 的剔除结果**只写进 `instanceCount` 字段**，命令数组的长度从不由剔除结果决定。所以"CPU 不知道剔除结果"与"`vkCmdDrawIndexedIndirect` 要求 CPU 给条数"同时成立——它要的是 N，不是 V。
+因为剔除结果只改 `instanceCount`，不缩减命令数组的长度，所以“`vkCmdDrawIndexedIndirect` 需要 CPU 给 `drawCount`”和“CPU 不知道剔除结果”并不冲突——API 要的是上限 `N`，不是实际绘制数 `V`。
 
-CPU 不知道 V 是设计使然：N 来自 CPU 自己的行数记录，合法；V 如果跨回 CPU 就是决策权回流，CPU 得停下来等 GPU 的结果。诊断读数（`cull_stats`）只进计量，不参与"画什么"的决定。
+不让 CPU 知道 `V` 是有意为之。一旦让 CPU 等 GPU 算完 `V` 再决定怎么录命令，CPU 就必须停下来等 GPU，多帧并发和 GPU 驱动的收益都会白费。工程里的统计回读（诊断拷贝）只用来在调试面板里展示数字，不参与“这帧画什么”的决策。
 
-## 2. `instanceCount = 0` 省掉顶点处理与光栅化，只付前端扫描
+## 2. instanceCount 为 0 能省掉全部顶点处理和光栅化，只多付一点前端扫描
 
-一条 draw 的 GPU 工作三段，剔除行只付第一段：
+很多人会担心：被剔除的物体还留着一条 `instanceCount = 0` 的空命令，那剔除到底省了什么？把一条绘制命令在 GPU 里的工作拆成三段就清楚了：
 
-| 段 | 工作 | instanceCount=0 时 |
+| 阶段 | 具体工作 | `instanceCount = 0` 时的开销 |
 |---|---|---|
-| ① GPU 前端 | 解析命令、发起 draw | 照付（判零退出，约百 ns/条） |
-| ② 顶点处理 | 顶点 fetch、VS、图元装配 | **零**（不产生任何顶点调用） |
-| ③ 光栅化+着色 | 三角形设置、FS 逐片元 | **0**（无三角形可光栅化） |
+| ① GPU 前端 | 从显存读入 20 字节命令、解析参数、准备发起绘制 | 照常支付（检查到 `instanceCount == 0` 立刻跳过，大约百纳秒一条） |
+| ② 顶点处理 | 拉取索引和顶点数据、跑顶点着色器（VS）、组装三角形 | **零**（不会启动任何顶点着色器调用） |
+| ③ 光栅化与片元着色 | 三角形光栅化、深度测试、跑片元着色器（FS） | **零**（根本没有三角形进入光栅化） |
 
-所以剔除省的是 ② + ③ 全部，不是"只省着色"；多付的是 ① 空命令前端扫描 + cull/build_indirect compute 本身。被剔除的实例只付 GPU 前端解析一条 20B 命令的成本（百 ns 级）。与 early-Z 的分工（early-Z 出手前几何侧全链已跑完，只能省像素侧；Hi-Z 让几何侧归零）见 6.1 成本篇，这里只讲管线语义。
+也就是说，把 `instanceCount` 写成 `0`，省掉的是**整个几何阶段和像素阶段**，而不只是片元着色；额外付出的成本只有前端扫过一条 20 字节空命令的开销，加上剔除和组装计算着色器本身的开销。和硬件早期深度测试（early-Z）相比，early-Z 介入前顶点着色器和三角形装配都已经跑完了，只能省片元开销；而 Hi-Z 间接剔除能直接把整个几何阶段也归零。
 
-## 3. 记录单位是实例：一行对象表对应一条命令
+## 3. 为什么一行实例对应一条命令，而不是按网格合批
 
+在 `ash_renderer` 里，间接绘制的基本记录单位是单个物体实例，而不是按网格（mesh）合并后的大批量：
+
+```text
+1 个实体（ECS） = 对象表 1 行（槽号 slot） = 剔除标记 1 个 u32（4B） = 命令数组 1 条（instanceCount 为 0 或 1）
 ```
-1 个实体（ECS） = 对象表 1 行（slot）= marks 1 个 u32（4B）= 命令数组 1 行（instanceCount ∈ {0,1}）
-```
 
-- 可见性记录的单位不是 mesh，是**实例**——同 mesh 的 N 个实例是对象表的 N 行，各占各的 slot，各自 model 矩阵，marks/命令数组逐行独立，Hi-Z 逐实例裁决（"B 处的桥墩被挡、A/C 可见"）。
-- 身份不走映射表：命令自带 `firstInstance = slot`，VS 里 `@builtin(instance_index) == firstInstance == 槽号`，按 slot 读对象表（`indirect.rs`："图形侧无 push"）。
-- mesh 数据不重复：N 行命令的 `firstIndex/vertexOffset` 指向 MeshPool 里同一份顶点/索引——显存共享一份，重复的只是 20B 命令头。
-- 合批对照（`instanceCount > 1` 的传统 instancing 形状）：需要 per-instance buffer 按 `SV_InstanceID` 索引取参数，省 drawCount 但**合批内实例同生死**，逐实例剔除成果漏掉——与"剔除粒度必须跟能省掉的开销同粒度"（6.1）冲突，故不取。
+这样设计有四个直接原因：
 
-### 命令的五个字段分别由谁消费
+- **剔除粒度与物体一致**：哪怕场景里有 100 根用同一个网格的桥墩，它们在对象表里也各占一个槽位，各自有独立的世界变换矩阵、剔除标记和命令项，Hi-Z 可以精确决定“挡住的 B 桥墩不画，A 和 C 桥墩照画”。
+- **免去额外映射表**：`build_indirect` 把实例槽号直接写进命令的 `firstInstance` 字段。因为每条命令最多画 1 个实例，顶点着色器里读到的 `@builtin(instance_index)` 就直接等于 `firstInstance`，也就是实例槽号，拿它直接去对象表里下标取值即可，图形绘制阶段不需要任何推送常量（push constant）。
+- **网格顶点数据仍然只存一份**：100 根桥墩的命令里，`firstIndex` 和 `vertexOffset` 指向的都是网格池（`MeshPool`）里的同一段索引和顶点数据。显存里共享同一份几何，重复的只是每条 20 字节的命令头。
+- **不采用传统 `instanceCount > 1` 合批的原因**：如果把同一网格的所有实例打包成一条 `instanceCount = 100` 的命令，不配合额外的 GPU 压缩重建，整批实例只能同生共死，逐实例剔除的成果就用不上。
 
-| 内容 | 谁消费 | 从哪取 |
+### 命令里的五个字段分别给谁用
+
+一条间接命令被消费时，不同部分的数据分别由硬件前端和着色器各取所需：
+
+| 数据内容 | 谁来消费 | 从哪里取 |
 |---|---|---|
-| mesh 几何（取哪段索引/顶点） | **固定功能前端**（不是 shader） | 命令数组 5 字段 → 绑定的顶点/索引池；索引 fetch、顶点 fetch、装配全在可编程管线之前 |
-| 实例身份 → 变换/材质槽 | VS | `objects[instance_index]` / `models[instance_index]`（set2，id = `firstInstance` = 槽号） |
-| 贴图/采样器 | FS | 材质表按 `material_index` → bindless 大数组按记录内槽号（set0）——id 套 id |
-| 帧常量（view_proj 等） | 全体 | set1 帧 UBO，绑定即得，无 per-instance 寻址 |
-| 光源列表 | FS | 分簇集按屏幕 tile + 深度片寻址（per-pixel，非 per-instance） |
+| 取哪段网格的索引和顶点 | **GPU 固定功能前端**（在着色器运行前） | 命令的 5 个字段直接定位已绑定的全局顶点池和索引池，完成索引读取、顶点抓取和图元装配 |
+| 实例身份、世界变换矩阵、材质编号 | **顶点着色器（VS）** | 用 `instance_index`（即 `firstInstance` 槽号）直接读 `set2` 的对象表和模型环 |
+| 贴图与采样器 | **片元着色器（FS）** | 先按 `material_index` 查材质环，再按记录里的槽位下标去 `set0` 的无绑定（bindless）大数组里采样 |
+| 相机矩阵等整帧常量 | **所有着色器** | 直接读已绑定的 `set1` 帧常量缓冲（UBO，Uniform Buffer Object），无需按实例寻址 |
+| 光源列表 | **片元着色器（FS）** | 按屏幕像素所在的分簇格子（tile + 深度切片）查询光源分簇表，和具体实例无关 |
 
-一句话：命令数组只负责"这个实例是谁（槽号）+ 用哪段几何（池内 pin）"，其余全是 shader 沿槽号在常驻表里自己走的编号查找链——**每实例的差异全部放在表里，命令和 shader 都不重复携带**。
+一句话总结：间接命令数组只负责回答两件事——“这个实例是几号槽”以及“它的顶点和索引在池子里的哪一段”；其余所有逐实例差异都放在常驻表里，由着色器顺着编号自己查，命令本身和着色器绑定都不需要反复切换。
 
-## 4. CPU 发布数据行，GPU 分两个阶段取用
+## 4. CPU 只发布原始数据行，GPU 分两步组装并消费命令
 
-5 个字段没有一个在录制期由 CPU 写进命令：CPU 提前发布原料行（在场列表/对象表/LOD 表），GPU compute 拼装，图形执行期按命令自取。`vkCmdDrawIndexedIndirect` 录制期只递 buffer 句柄 + offset + `drawCount` + stride。
+命令里的五个字段，没有一个是 CPU 在录制阶段写进命令缓冲的。CPU 只负责把原始数据表更新到显存，然后录下一条“去读那块命令缓冲，一共 `N` 条，每条 20 字节”的绘制命令；真正把五个字段拼出来的，是 GPU 的计算着色器。
 
-CPU 发布的是**数据行本体**（不是指针——显存里没有指回 CPU 的东西），GPU 在两个阶段各取各的：
+整条数据流分成清晰的上下两半：
 
-```
-CPU 权威知识（帧首/事件驱动发布）
-  在场列表：可绘槽号数组（write_presence_ring，drawlist.rs:272）
-  LOD 表：pack_lod_entry(first_index, index_count, vertex_base)（drawlist.rs:307）
-  对象表/材质表：model 矩阵、mesh 引用、材质槽
-GPU 现场知识
-  cull compute：视锥 + Hi-Z → marks（只有 GPU 知道）
+```text
+CPU 侧准备（帧首或数据变化时更新到显存）
+  在场环：当前所有可绘实例的槽号列表（write_presence_ring）
+  LOD 变体表环：每个槽位各 LOD 档位的 (first_index, index_count, vertex_base)
+  对象表 / 模型环 / 材质环：包围盒、世界矩阵、基准网格引脚、材质槽位
+
+GPU 侧计算与绘制
+  视锥剔除 + Hi-Z 遮挡 → 写出剔除标记 marks（纯显存缓冲，只有 GPU 知道）
+  LOD 选档 → 写出档位环 lod_levels
         ▼
-阶段一（组装）  build_indirect：在场列表 × marks × 对象表/LOD 表 → 命令数组
-        │ HANDOFF 屏障（DRAW_INDIRECT + INDIRECT_COMMAND_READ，record/compute.rs:33）
-阶段二（执行）  图形前端逐条消费命令：firstInstance → 对象表行；
-        firstIndex/vertexOffset → 顶点/索引池；bindless 槽号 → 纹理表
+阶段一（组装）  build_indirect 计算着色器：读在场环 × marks × 对象表/材质环/LOD 表 → 写出命令数组
+        │  交接屏障（Handoff::IndirectCommandRead：COMPUTE 写 → DRAW_INDIRECT 读）
+阶段二（执行）  图形前端按命令数组逐条消费：
+        firstInstance → 查对象表和模型环；firstIndex/vertexOffset → 抓顶点和索引池；bindless 下标 → 采贴图
 ```
 
-CPU 全程只做两件事：发布行数据 + 录制一条"读那个 buffer、共 N 条、每条 20B"的命令。它不看内容，也不知道谁最终被画——**录制期给位置，执行期才取内容**，这就是 indirect 的全部意义。
+可以看到，CPU 全程只干两件事：把最新数据行放进显存表，再录下一条指向命令数组的间接绘制指令。**录制期只给缓冲位置和上限，执行期才现取内容**，这就是间接绘制的全部核心。
 
-build_indirect 是独立 pass（独立 dispatch），不是 cull 顺带写命令，三个理由：①**职责不挤一个 shader**——cull 管可见性、组装管命令，同构于 Bevy `mesh_preprocess` → `build_indirect_params` 两步；②**开关面不对称**——cull 可以关（A/B 开关，关时 dispatch 整个缺席、host 填全可见标记），但组装每帧都要有命令可读，挤在一起就得往 shader 里传开关语义；③**布局纪律**——cull 管线布局不动（5.2 首次定下"组号随管线布局"的教训）。代价 = 多读一遍标记 + 一次 dispatch 开销，小场景可忽略。
+在工程实现里，我们特意把 `build_indirect` 做成一个独立的计算 pass，而没有塞进 `cull`（剔除）着色器顺手一起写，原因有三点：
 
-命令消费的屏障还有一条与惯例不同的地方：**indirect 的读者不是 shader stage**，屏障 dst 必须开到 `DRAW_INDIRECT` 阶段 + `INDIRECT_COMMAND_READ` 访问（"屏障 dst 开到读方 shader stage"的惯例在此不适用）；它与其上"标记写→组装读"的预置屏障（dst `VERTEX|COMPUTE_SHADER`）拼成两段依赖链。
+1. **职责清晰**：`cull` 只管判断可见性，`build_indirect` 只管按在场列表、可见标记、材质透明属性和 LOD 档位拼出最终命令（与 Bevy 上游拆成两步的思路一致）。
+2. **功能开关独立**：视锥剔除可以随时在调试界面关闭做 A/B 对比——关闭时根本不派发 `cull`，改为 GPU 侧用 `cmd_fill_buffer`（`VisibilityRingOps::record_fill_marks`）直接把 `DEVICE_LOCAL` 的标记缓冲全填成 `1`；但命令组装每帧都必须运行，拆开后两个着色器都不需要混入彼此的开关逻辑。
+3. **管线布局稳定**：保持 `cull` 和 `build_indirect` 各自干净的绑定契约，后续加减 LOD 或缺口统计字段时互不牵连。付出的代价只是一次额外的轻量级 `dispatch` 和多读一遍标记缓冲。
 
-## 5. 什么时候才需要 DrawIndexedIndirectCount
+还要特别注意命令组装之后那道屏障的写法：**间接命令数组的读者不是任何着色器阶段，而是 GPU 的命令读取前端**。因此，这道交接屏障（`Handoff::IndirectCommandRead`，定义在 `ash_renderer/src/render/core/record/compute.rs`）的目标阶段必须写 `DRAW_INDIRECT`，目标访问必须写 `INDIRECT_COMMAND_READ`，而不能按常规习惯写成 `VERTEX_SHADER`。它和上游剔除/遮挡之后那道 `COMPUTE_SHADER` 交接屏障（`Handoff::ComputeReadWrite` / `Handoff::ComputeRead`）首尾相连，把整条 GPU 驱动链路串起来。
 
-把 build_indirect 升级成"压缩成仅可见行 + 末尾原子写 count"，`drawCount` 变成执行期从 countBuffer 现读（`vkCmdDrawIndexedIndirectCount`，`maxDrawCount` 硬上界）。它是同一条"决策点后移"逻辑的自然延伸——`vkCmdDrawIndexedIndirect` 后移了"每条画几个"，这一步把"画几条"这个最后的 CPU 侧常量也后移到 GPU 执行时。取舍判据：命令条数上界本来就是 CPU 掌握的信息（在场行数）时，后移无必要——本工程选 `cmd_draw_indexed_indirect`（CPU 传在场行数上界 N）；翻案条件 = 压缩合批后 `instanceCount=0` 空条成为浪费大头。收益 = 省空命令前端扫描 + CPU 免算上界；代价 = compute 侧压缩趟 + count 写读依赖 + `draw_indirect_count` 特性门 + CPU 失去实际条数（诊断改走回读）。
+## 5. 什么时候才需要升级到 vkCmdDrawIndexedIndirectCount
 
-规则（`indirect.rs:9-10` 已写明）：条数只有 GPU 知道时（压缩合批）才需要。当前规模（万级行、空条判零退出）不触发。
+既然 `vkCmdDrawIndexedIndirect` 把“每条画不画”延后到了 GPU 执行期，自然可以再往前推一步：在 `build_indirect` 里用原子操作把可见命令紧凑排到数组前面，再把实际有效条数写进一块 `countBuffer`，最后用 `vkCmdDrawIndexedIndirectCount` 让 GPU 执行期现读实际条数（CPU 只提供一个硬上限 `maxDrawCount`）。
 
-## 6. vkCmdDrawIndexedIndirect 的 API 形状
+要不要走这一步，看的是**空命令占的比例值不值得付出原子压缩的代价**：
+
+- **何时不升级**：如果命令上限本来就是 CPU 现成掌握的在场实例数 `N`，且规模在万级以内，前端跳过 `instanceCount = 0` 的空命令极快，就不必额外增加原子写争用、计数缓冲清零与屏障维护。`ash_renderer` 的**主场景 G-buffer 绘制**正是基于这个判断，继续使用普通的 `cmd_draw_indexed_indirect`（代码见 `ash_renderer/src/render/passes/gbuffer/passes/frame_draw.rs`）。
+- **何时值得升级**：一旦场景实例翻倍，或者像多级联阴影那样需要把每个实例乘以 4 个级联，绝大多数级联里大部分物体都不在视锥内，空命令成了前端扫描的大头，升级压缩就很划算。实际上，`ash_renderer` 的**阴影深度绘制**（`ash_renderer/src/render/passes/shadow/passes/depth_pass.rs` 与 `cull_build.rs`）在紧凑模式下就已经启用了 `cmd_draw_indexed_indirect_count`，把每个级联真正需要投影的物体原子压缩后再画。
+
+两处一对照，就能看到同一条架构原则在不同负载下的不同选择：省下来的前端扫描成本明显高于压缩和同步成本时，才上 `IndirectCount`。
+
+## 6. vkCmdDrawIndexedIndirect 的接口和 20 字节固定布局
+
+回顾一下接口本身的参数约束：
 
 ```c
 void vkCmdDrawIndexedIndirect(
     VkCommandBuffer cb,
-    VkBuffer       buffer,    // INDIRECT_COMMAND 用途的 buffer
-    VkDeviceSize   offset,    // 4 对齐
-    uint32_t       drawCount, // 条数（N，录制期常量）
-    uint32_t       stride);   // 条距，4 的倍数，允许 > 20B（垫开对齐）
+    VkBuffer        buffer,    // 创建时必须带 INDIRECT_BUFFER 用途标志
+    VkDeviceSize    offset,    // 必须按 4 字节对齐
+    uint32_t        drawCount, // 总条数 N，录制期确定的常量（> 1 需启用 multiDrawIndirect 特性）
+    uint32_t        stride);   // 相邻两条命令的字节步长，须为 4 的倍数，允许大于 20 字节用于填充对齐
 ```
 
-**结构体本身被规范冻结**：`VkDrawIndexedIndirectCommand` 是 `vulkan_core.h` 里的 C 结构体，字段、顺序、大小全定死——5 × u32 = 20B，全 u32 无对齐坑。没有版本号、没有自描述头，**布局就是 ABI 契约**：GPU compute 按这个序写原始字节，驱动前端命令解析器按同一布局读，这是 shader 字节镜像（`instance.wgsl`）合法的根据。会变的只是周边参数（条数/条距/偏移/特性门：`drawCount > 1` 需 `multi_draw_indirect`）。
+命令结构体 `VkDrawIndexedIndirectCommand` 由 Vulkan 规范固定死，没有版本号也没有额外头部，5 个 32 位整数严格排成 20 字节，这就是 CPU、计算着色器和显卡硬件前端之间共同遵守的二进制布局契约（ABI）：
 
 ```c
 typedef struct VkDrawIndexedIndirectCommand {
-    uint32_t indexCount;     // 0B  本条画多少索引（本工程 = LOD 档位 pin 的 index_count）
-    uint32_t instanceCount;  // 4B  画几个实例（本工程恒 0/1：可见 = 1，被剔/透明 = 0——GPU 侧决定画不画这个实例的开关）
-    uint32_t firstIndex;     // 8B  索引池内起始索引（本工程 = LOD pin）
-    int32_t  vertexOffset;   // 12B 顶点池内偏移（本工程 = LOD pin 的 vertex_base）
-    uint32_t firstInstance;  // 16B 实例起始号（本工程 = 实例槽号，VS 按 instance_index 读对象表）
+    uint32_t indexCount;    // 偏移 0B：本条要画多少个索引（本工程取自选中 LOD 档位的 index_count）
+    uint32_t instanceCount; // 偏移 4B：画几个实例（本工程只写 0 或 1：可见不透明写 1，被剔除或透明写 0）
+    uint32_t firstIndex;    // 偏移 8B：全局索引池里的起始索引下标
+    int32_t  vertexOffset;  // 偏移 12B：全局顶点池里的基准顶点偏移（注意这是有符号整数，负值也合法）
+    uint32_t firstInstance; // 偏移 16B：起始实例编号（本工程直接存实例槽号，顶点着色器拿它去读对象表）
 } VkDrawIndexedIndirectCommand;
 ```
 
-五个字段就是相对 `vkCmdDrawIndexed` 的全部实参——一次 indirect 批内，pipeline/descriptor set/顶点索引绑定对 N 条统一生效，这五个字段是唯一的 per-draw 变量；`vertexOffset` 是有符号的（负值合法），其余无符号。
+这五个字段，正好对应传统 `vkCmdDrawIndexed` 的全部实参。一次间接绘制批次内，管线、描述符集、全局顶点和索引池只绑定一次并作用于全部 `N` 条命令，这五个字段是每条命令之间唯一允许变化的变量。
 
-同族兄弟结构各自固定、互不通用：`VkDrawIndirectCommand`（非索引，4 字段 16B）、`VkDispatchIndirectCommand`（3 字段 12B，`cmd_dispatch_indirect` 用）；`DrawIndirectCount` **不换结构**，只把条数来源换成 countBuffer 现读。真正引入新命令格式的是 DGC（`VK_EXT_device_generated_commands`，预处理命令序列，另一套体系）。
+顺带一提，Vulkan 里的同族间接结构体各自固定、不能混用：
 
-## 7. Unity 的间接绘制：buffer 是参数表，不是命令流
+- 非索引绘制：`VkDrawIndirectCommand`（4 个 `u32`，16 字节）；
+- 间接计算派发：`VkDispatchIndirectCommand`（3 个 `u32`，12 字节，配合 `vkCmdDispatchIndirect`）；
+- `vkCmdDrawIndexedIndirectCount` 依然沿用上面同一个 20 字节结构体，只是把条数改从 `countBuffer` 里读；真正能把切换管线、推送常量也交给 GPU 生成的是 `VK_EXT_device_generated_commands`（DGC），属于另一套更重的扩展体系。
 
-Unity 的间接绘制 API 表面同形，语义不同——**buffer 内容和 Vulkan 同形，但不是可执行命令流**：
+## 7. 和 Unity 间接绘制的本质差别：命令流 vs 单个网格的参数表
 
-- **旧 API `Graphics.DrawMeshInstancedIndirect`（已标 obsolete）**：`bufferWithArgs` 必须含 5 个整数，字段序与 `VkDrawIndexedIndirectCommand` 相同（index count per instance / instance count / start index location / base vertex location / start instance location，D3D 命名）。但一次调用 = **一个 CPU 点名的 Mesh + Material 的一次绘制**，buffer 只给这一次 draw 的参数；bounds 也由 CPU 传（整批包围盒，文档明说实例不再被视锥/遮挡剔除）。
-- **现代 API `Graphics.RenderMeshIndirect`**：commandBuffer 存 `GraphicsBuffer.IndirectDrawIndexedArgs` 结构体（文档警告布局随平台变，须用结构体、不可摆原始 int），一次调用可执行 `commandCount` 条命令——但仍是"**同一个 Mesh 画多次**"，每条命令只有数量类参数，mesh 身份在 CPU 参数里。
-- **本质差**：Vulkan 的 indirect 缓冲是**命令流**，每条自带 mesh 身份（`firstIndex/vertexOffset` 指向池内不同 mesh、`firstInstance` 带实例槽号），一次调用画 N 个不同 mesh；Unity buffer 是**指定 mesh 的参数表**——谁画（mesh/material/bounds）是 CPU 每次调用声明的，buffer 只定"画几次/从哪取索引"。所以 draw call 数：本工程不随对象数增长；Unity 的 GPU-driven 形状下仍随 mesh 种类（批次）数增长，后移的只有 instanceCount（现代 API 加了 commandCount 维度，但限同一 mesh）。
-- **per-instance 身份同构**：Unity shader 靠 `unity_InstanceID` + 自带 `StructuredBuffer`（需 include `UnityIndirect.cginc` 声明 `UNITY_INDIRECT_DRAW_ARGS`）；本工程 `firstInstance = 槽号` 直读对象表。两者都是"GPU 数数，CPU 不管"，差的只是身份载体归谁（引擎内置约定 vs 命令内嵌）。
+很多从 Unity 转学 Vulkan 的同学会觉得“Unity 里也有 `DrawMeshInstancedIndirect`，不就是把 5 个整数放进 Buffer 里吗？”表面上两个 Buffer 的字段顺序几乎一模一样，但底层语义完全不同：
 
-一句话：Vulkan 把"选哪个 mesh、哪个管线、哪些实例"全部放进 buffer；Unity 把这些留在 C# 参数里，buffer 只放数量。这就是"Unity 里 Buffer 不是绘制指令"的准确含义——同一串 20B 字节，消费方一个是 GPU 前端，一个是 Unity 渲染器给固定 mesh 挑参数。
+- **旧接口 `Graphics.DrawMeshInstancedIndirect`（已标记过时）**：传入的 `bufferWithArgs` 确实存着 5 个整数，顺序和 `VkDrawIndexedIndirectCommand` 一致（采用 D3D 命名）。但每一次调用仍然绑定了**一个由 C# 指定的固定 `Mesh` 和 `Material`**，Buffer 只给这一次绘制提供数量和偏移参数；整批包围盒 `bounds` 也由 CPU 传入，Unity 不会对批内实例再做逐个剔除。
+- **现代接口 `Graphics.RenderMeshIndirect`**：通过 `GraphicsBuffer.IndirectDrawIndexedArgs` 结构体（Unity 文档特别提醒布局可能随图形后端变化，必须用结构体而不能手填原始 `int`）支持单次调用执行 `commandCount` 条命令，但它本质上依然是“**把同一个 `Mesh` 画很多次**”，网格和材质身份依然握在 CPU 调用参数里。
+- **核心差异**：在 Vulkan 里，配合全局顶点池和索引池，indirect 缓冲是一条真正的**多网格命令流**——每一条命令通过不同的 `firstIndex` 和 `vertexOffset` 指向池子里的不同网格，通过 `firstInstance` 指向自己的对象和材质记录，单次 `vkCmdDrawIndexedIndirect` 就能画完场景里所有不同网格、不同材质的物体。而在 Unity 里，indirect 缓冲只是**给某个指定网格准备的参数表**——画哪个网格、用哪个材质仍由 C# 每次调用声明，所以绘制调用次数还是会随着网格或材质种类增加。
+- **相似之处**：两者在“按实例取变换参数”这件事上思路是一致的——Unity 着色器靠 `unity_InstanceID` 去查自建的 `StructuredBuffer`，`ash_renderer` 靠 `firstInstance`（即 `instance_index`）去查常驻对象表，都是由 GPU 自己查表，不让 CPU 逐个提交。
 
-## 涉及源码 / 来源
+一句话区分：**Vulkan 可以把“画哪个网格、用哪份数据、画几个”全都放进显存命令流里；Unity 默认把“画哪个网格和材质”留在 C# 参数里，显存缓冲只放数量和偏移。**
 
-- `ash_renderer/shaders/common/mesh.wgsl`——编号查找的消费端：`mesh_vertex` 按 `instance_index` 读对象表/模型数据，`sample_surface` 材质记录 → bindless 大数组
-- `ash_renderer/shaders/gpu_driven/build_indirect.wgsl:63-71`——instanceCount 产地（可见/透明/被剔三态 select）
-- `ash_renderer/src/render/frame/record.rs:235`——`cmd_draw_indexed_indirect(cb, buf, 0, indirect_count, 20B)`
-- `ash_renderer/src/driver/host/frame.rs:226`——`indirect_count = assembly.slots.len()`（N 的出处）
-- `ash_renderer/src/render/passes/visibility/indirect.rs:9-12`——条数规则、firstInstance 携带槽号、instanceCount 恒 1/0
-- `ash_renderer/src/driver/host/drawlist.rs:272/:307`——在场列表发布、mesh 偏移打包（CPU 原料发布）
-- `ash_renderer/src/render/resident/tables/instance_table.rs:14`——indirect 命令缓冲的角色与写读权
-- Vulkan API 形状与 Unity 对照：Vulkan 1.3 规范 `VkDrawIndexedIndirectCommand` 定义；Unity 官方文档 `Graphics.DrawMeshInstancedIndirect`（bufferWithArgs 五整数、obsolete 指向 RenderMeshIndirect）与 `Graphics.RenderMeshIndirect`（IndirectDrawIndexedArgs 结构体、commandCount 多命令、同一 Mesh）——2026-11-04 核实
-- 姊妹篇：[GPU-Driven 本质](../可见性与GPU驱动/GPU-Driven%20本质.md)（逐对象决策移到执行时，提交侧与 GPU 负载的分工）、[为什么没有全上 GPU 驱动](../可见性与GPU驱动/为什么没有全上%20GPU%20驱动.md)（诊断读数只进计量、不参与决策，以及读回等待）、6.1 段《遮挡剔除的成本、覆盖与粒度》《Hi-Z 遮挡原理》（成本/粒度/滞后正本）
+## 涉及源码与参考
+
+- `ash_renderer/shaders/common/mesh.wgsl`：消费端查表逻辑，`mesh_vertex` 按 `instance_index` 读对象表和模型环，`sample_surface` 按材质记录查无绑定贴图大数组
+- `ash_renderer/shaders/gpu_driven/build_indirect.wgsl`：`instanceCount` 的三态判定（可见不透明 / 透明 / 被剔除）以及 20 字节命令组装
+- `ash_renderer/src/render/passes/gbuffer/passes/frame_draw.rs`：主场景 G-buffer 调用 `cmd_draw_indexed_indirect`（由 `ash_renderer/src/render/frame/record_frame.rs` 编排）
+- `ash_renderer/src/driver/render_loop/scene_stage.rs`：`indirect_count = assembly.slots.len() as u32`（`N` 的来源）
+- `ash_renderer/src/driver/drawlist/instance_rings.rs`：`write_presence_ring`、`write_lod_table_ring` 发布 CPU 侧原始数据行（`pack_lod_entry` 定义在 `ash_renderer/src/render/resident/tables/instance_records.rs`）
+- `ash_renderer/src/render/passes/visibility/passes/indirect.rs`：`IndirectPass` 与 `IndirectDraw`（检查 `maxDrawIndirectCount` 硬上限、录制 `Handoff::IndirectCommandRead` 屏障）
+- `ash_renderer/src/render/passes/shadow/passes/depth_pass.rs` 与 `cull_build.rs`：阴影紧凑模式下 `cmd_draw_indexed_indirect_count` 的实际应用
+- `ash_renderer/src/render/resident/tables/instance_table.rs`：实例表、命令环与 `VisibilityRingOps` 的缓冲角色定义
+- `ash_renderer/src/render/core/record/compute.rs`：`Handoff::IndirectCommandRead` 屏障定义
+- Vulkan 1.3 规范 `VkDrawIndexedIndirectCommand`；Unity 官方文档 `Graphics.DrawMeshInstancedIndirect` 与 `Graphics.RenderMeshIndirect`
+- 姊妹篇：[GPU-Driven 本质](../可见性与GPU驱动/GPU-Driven%20本质.md)（逐对象决策移到 GPU 执行期的完整分工）、[为什么没有全上 GPU 驱动](../可见性与GPU驱动/为什么没有全上%20GPU%20驱动.md)（为什么诊断读数不参与绘制决策）、6.1 段《遮挡剔除的成本、覆盖与粒度》与《Hi-Z 遮挡原理》

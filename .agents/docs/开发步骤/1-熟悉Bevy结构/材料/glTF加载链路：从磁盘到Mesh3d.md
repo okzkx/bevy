@@ -1,149 +1,180 @@
 # glTF 加载链路：从磁盘到 Mesh3d
 
-> 2026-09-20 建档，Q4 收尾篇（消费端半篇见 [BSN场景语法与Unity场景对比.md](BSN场景语法与Unity场景对比.md)）。行号基于 0.19.1。
-> **结论先行：Bevy 与 frenderer 用的是同一个 `gltf` crate**——分野不在"怎么解析 glTF"，在解析完的数据进什么体系：frenderer 是"资产直通 GPU"的管道，Bevy 是"资产进中央仓库、渲染器自取"的解耦架构。自研渲染器正好站中间：借 Bevy 的仓库（M2 读 `Assets<Mesh>`），用自己的上传策略（M3 增量）。
+把磁盘上的 `.gltf` 或 `.glb` 模型文件加载进 Bevy，最后变成主世界里带着 `Mesh3d`（3D 网格引用组件）和 `GlobalTransform`（世界空间变换矩阵）的实体，中间到底经历了哪些步骤？它和直接把模型塞进 GPU 的传统渲染器（比如 `frenderer`）以及 Unity 相比，架构差异又在哪里？这篇文章按时间顺序一站一站走完。
 
-## 1. 链路总览
+**核心判断：Bevy 和 `frenderer` 底层用的是同一个 `gltf` 解析库，真正的分水岭在于解析完的数据放哪——`frenderer` 直接往 GPU 显存里塞，而 Bevy 先把模型拆成与渲染器无关的中央资产（`Assets<Mesh>`、`GltfMaterial`、`WorldAsset`），再让渲染器按需读取和上传。**
+
+## 全链路总览：从磁盘文件到可读取的 `Mesh3d`
 
 ```text
-asset_server.load("model.gltf#Scene0")        ← 立即返回占位 Handle，数据异步到货
+asset_server.load("model.gltf#Scene0")         ← 立刻返回占位 Handle，磁盘读取在后台异步进行
    │
-   ├─ 异步任务：GltfLoader::load_gltf（loader/mod.rs:240）
-   │    ├─ gltf crate 解析 JSON；load_buffers 读 bin/图片字节（:271）
-   │    ├─ 逐 mesh 逐 primitive 构造 bevy_mesh::Mesh（:718-898）
-   │    │     └─ add_labeled_asset("Mesh0.Primitive0", mesh)   子资产入库（:865）
-   │    ├─ 逐材质构造 GltfMaterial（0.19：纯数据结构，渲染无关）（:1253）
-   │    │     └─ PBR 扩展处理器把它转成 StandardMaterial 资产
-   │    └─ 临时 World 里逐节点 spawn 实体树（:1512 起）
-   │          └─ finish(WorldAsset::new(world))   整树序列化成资产（:1122）
+   ├─ 后台异步任务：GltfLoader::load_gltf
+   │    ├─ 用 gltf crate 解析 JSON；load_buffers 读取 .bin 和贴图字节
+   │    ├─ 逐网格、逐图元（primitive）构造 bevy_mesh::Mesh
+   │    │     └─ add_labeled_asset("Mesh0.Primitive0", mesh)   把子资产放进资产仓库
+   │    ├─ 逐材质构造 GltfMaterial（渲染无关的纯数据结构）
+   │    │     └─ 若启用了扩展处理器（如 PBR 扩展），顺手转成 StandardMaterial 资产
+   │    └─ 在临时 World 里按 glTF 节点树逐个生成实体
+   │          └─ 打包为 WorldAsset::new(world) 场景资产
    │
-   ├─ 渲染语义注入：GltfExtensionHandlerPbr 往 mesh 实体插 MeshMaterial3d
+   ├─ 可选的渲染语义注入：例如 GltfExtensionHandlerPbr 给网格实体补上 MeshMaterial3d
    │
-   ├─ 用户 spawn(WorldAssetRoot(handle)) → 组件 Add hook 展开整树进主 World
-   │     └─ mesh 实体 = (Mesh3d(Handle<Mesh>), Transform, GlobalTransform, Aabb, …)
+   ├─ 用户 spawn(WorldAssetRoot(handle)) → 组件 Add 钩子把整棵实体树展开进主 World
+   │     └─ 网格实体自带 (Mesh3d(Handle<Mesh>), Transform, GlobalTransform, Aabb, …)
    │
-   └─ 渲染系统 Query(&Mesh3d, &GlobalTransform) → Assets<Mesh> 读顶点     ← M2 起点
+   └─ 渲染系统 Query<(&Mesh3d, &GlobalTransform)> → 查 Assets<Mesh> 读顶点数据
 ```
 
-## 2. 第 0 站：注册（GltfPlugin）
+下面把这条链路拆成五个站点逐一细看。
 
-`GltfPlugin::build`（`bevy_gltf/src/lib.rs:269-277`）做两件事：
+## 第 0 站：`GltfPlugin` 注册资产类型与加载器
 
-- `init_asset` 注册 6 个资产类型：`Gltf`（容器）/`GltfNode`/`GltfMesh`/`GltfPrimitive`/`GltfSkin`/`GltfMaterial`；
-- `preregister_asset_loader::<GltfLoader>(&["gltf", "glb"])` 按扩展名挂 loader。
+`GltfPlugin::build`（位于 `crates/bevy_gltf/src/lib.rs`）启动时主要做两件事：
 
-另有一个 0.19 新机制：`GltfExtensionHandlers` 资源（扩展处理器列表），`bevy_pbr::add_gltf` 往里注册 `GltfExtensionHandlerPbr`（`bevy_pbr/src/gltf.rs:13-29`）——见 §5。
+- 调用 `init_asset` 注册 6 种资产类型：`Gltf`（顶层目录容器）、`GltfNode`、`GltfMesh`、`GltfPrimitive`、`GltfSkin`、`GltfMaterial`。
+- 调用 `preregister_asset_loader::<GltfLoader>(&["gltf", "glb"])`，把 `.gltf` 和 `.glb` 扩展名绑定给 `GltfLoader`。
 
-## 3. 第 1 站：请求（AssetServer + #label 寻址）
+此外，Bevy 0.19 还引入了一个名为 `GltfExtensionHandlers` 的全局资源，用来存放一组扩展处理器钩子。渲染模块（如 `bevy_pbr`）可以把自己的处理器注册进去，在模型加载时顺便把中立数据转成渲染器需要的材质和组件。
 
-- `asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.gltf"))`，等价字符串写法 `"model.gltf#Scene0"`（`label.rs:16-29` doc）；
-- label 枚举：`Scene/Node/Mesh/Primitive{mesh,primitive}/Material/Animation`（`label.rs:33-90`）——**label 是子资产寻址键**，"路径#label" 全局唯一；
-- load 立即返回占位 Handle（数据异步到货，已知机制）；同路径同 label 自动去重，复用同一 Handle。
+## 第 1 站：用 `AssetServer` 和 `#label` 发起异步请求
 
-## 4. 第 2 站：解析（异步任务里的 load_gltf）
+加载 glTF 里的某一个子资产时，常见写法是：
 
-### 4.1 Mesh 转换（:718-898，逐 mesh 逐 primitive）
+```rust
+let scene_handle = asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.gltf"));
+// 等价的字符串简写：
+let scene_handle = asset_server.load("model.gltf#Scene0");
+```
 
-- `Mesh::new(topology, settings.load_meshes)`（:755）——第二参是 `RenderAssetUsages`（见 §6），**加载时就声明这份数据给谁用**；
-- 顶点按语义**分列**存储：`convert_attribute` → `mesh.insert_attribute(attribute, values)`（:771-780），POSITION/NORMAL/UV 各一列，不是交错布局（frenderer 是固定 7 属性交错，见 §7）；
-- 索引 `insert_indices`，U8 自动升格 U16（:786-792）；
-- morph targets 原样搬进 `PrimitiveMorphAttributes`（:794-815）；
-- **补全按需而非无条件**：缺法线 → `duplicate_vertices` + `compute_flat_normals`（:819-836）；材质需要切线且没有 → mikktspace 生成（:838-856）——frenderer 是无条件强制 mikktspace（`mesh_builder.rs:71-77`）；
-- `add_labeled_asset("Mesh0.Primitive0", mesh)`（:865）注册为子资产，一个 glTF **primitive = 一个 Mesh 资产**。
+这里有三个关键机制：
 
-### 4.2 材质：0.19 的解耦变化（重点）
+- **`#label` 是子资产寻址键**：`GltfAssetLabel` 枚举覆盖了 `Scene`、`Node`、`Mesh`、`Primitive { mesh, primitive }`、`Material`、`Animation` 等。整条 `"路径#label"` 字符串全局唯一，指向单个文件拆出来的某份子资产。
+- **调用即返回占位句柄**：`load` 不会阻塞主线程，而是立刻返回一个可用的 `Handle`（句柄，指向资产的轻量引用凭证），文件读取和解析留在后台线程池里完成。
+- **自动去重**：多个地方反复请求相同的 `"路径#label"` 时，`AssetServer` 会直接返回指向同一份资产的 `Handle`，不会在内存里重复加载两遍。
 
-**`bevy_gltf` 里已经没有 `StandardMaterial`**。`load_material`（:1253）产出的是渲染无关的纯数据结构 `GltfMaterial`（base_color/metallic/roughness/贴图 Handle，`material.rs:12` doc 明说对位 StandardMaterial）——数据/渲染 crate 解耦贯彻到了材质层。转换职责移交给扩展处理器（§5）。
+## 第 2 站：后台异步解析（`load_gltf`）
 
-### 4.3 场景树与 WorldAsset（:1512 起，load_node）
+后台任务跑到 `GltfLoader::load_gltf` 后，会把文件拆成网格、材质、场景树三块数据。
 
-临时 World 里逐 glTF 节点 spawn 实体：节点 Transform + `ChildOf`/`Children` 层级；每个 primitive 追加一个子实体，核心组件（:1669-1674）：
+### 网格（`Mesh`）转换：按语义分列、按需补全
+
+遍历文件里的每个网格（mesh）和下面的每个图元（primitive，指单一材质对应的一段几何体）时，加载器会执行以下操作：
+
+- **创建时就声明数据用途**：调用 `Mesh::new(topology, settings.load_meshes)`，第二个参数是 `RenderAssetUsages`（用来声明这份网格数据要留在 CPU 主世界还是搬去 GPU 渲染世界，后文详述）。
+- **顶点属性按语义分列存放**：调用 `mesh.insert_attribute(attribute, values)`，把位置（`POSITION`）、法线（`NORMAL`）、纹理坐标（`UV`）各自存成独立数组，而不是硬凑成固定交错格式。
+- **索引与变形目标**：调用 `insert_indices` 写入索引，遇到 `u8` 索引会自动升格为 `u16`；变形目标（morph targets）则搬进 `PrimitiveMorphAttributes`。
+- **缺什么才补什么**：如果原始模型没有法线，才拆开顶点并用 `compute_flat_normals` 补算平面法线；只有当材质需要切线（例如用了法线贴图）且模型没带切线时，才跑 `mikktspace` 生成切线。相比之下，`frenderer` 是不管需不需要，一律强制跑 `mikktspace`。
+- **注册为独立子资产**：调用 `add_labeled_asset("Mesh0.Primitive0", mesh)` 入库。注意粒度：**一个 glTF 图元对应一份独立的 `Mesh` 资产**。
+
+### 材质（`Material`）：彻底渲染无关的 `GltfMaterial`
+
+Bevy 0.19 把数据模块和渲染模块彻底拆开，**`bevy_gltf` 里已经完全不出现 `StandardMaterial`**。`load_material` 解析出来的是一种渲染无关的纯数据结构 `GltfMaterial`，里面只存基础色、金属度、粗糙度和各张贴图的 `Handle`。至于怎么把它变成某种渲染管线专用的材质，则交给下一站的扩展处理器。
+
+### 场景树与 `WorldAsset`（世界资产）
+
+接着，加载器会新建一个临时 `World`，按 glTF 的节点层级往里生成实体：节点之间用 `ChildOf` / `Children` 建好父子关系并挂上局部 `Transform`；节点下面的每个图元再挂一个子实体，核心代码如下：
 
 ```rust
 let mut mesh_entity = parent.spawn((
-    Mesh3d(load_context.get_label_handle(primitive_label.to_string())),  // :1671
+    Mesh3d(load_context.get_label_handle(primitive_label.to_string())),
     mesh_entity_transform,
 ));
 ```
 
-- 注意是 `get_label_handle`（不是 add）：**场景资产对 Mesh 子资产建依赖边**——Mesh 没就绪，场景就不算就绪（依赖系统结算后才发 `AssetEvent::LoadedWithDependencies`）；
-- 随后按内容补 `Aabb`（:1705，来自 glTF bounds）、`GltfMeshName`/`GltfMaterialName`/`GltfExtras`、相机/灯光/动画/蒙皮等；
-- 每个场景 `finish(WorldAsset::new(world))`（:1122）→ 整棵实体树序列化成 `WorldAsset` 资产；
-- 最终返回 `Gltf` 容器（:1134-1158）= 全部子资产 Handle 的目录（scenes/meshes/materials/nodes/animations + named_* 两个视图）。
+这里用 `get_label_handle` 而不是直接塞裸句柄，有一个很重要的作用：**为场景资产和子网格资产建立依赖边**。只要底下的某个 `Mesh` 子资产还没加载完，整个场景就不会触发 `AssetEvent::LoadedWithDependencies`，避免半成品被提前渲染。
 
-## 5. 第 3 站：渲染语义注入（GltfExtensionHandler）
+随后加载器会按内容补齐包围盒 `Aabb`（直接来自 glTF 里的 bounds 字段）、`GltfMeshName`、`GltfMaterialName`、`GltfExtras` 以及相机、灯光、动画和蒙皮组件。全部建好后，把整个临时 `World` 打包成 `WorldAsset::new(world)` 存为场景资产，最后返回顶层的 `Gltf` 容器资产（里面按列表和按名字索引着全部场景、网格、材质、节点和动画的 `Handle`）。
 
-`bevy_pbr/src/gltf.rs:104-163` 的 `GltfExtensionHandlerPbr`，三个钩子：
+## 第 3 站：渲染语义注入（`GltfExtensionHandler`）
 
-| 钩子 | 做什么 |
+如果启用了官方 `bevy_pbr`，它注册的 `GltfExtensionHandlerPbr` 会在加载流程的三个节点介入：
+
+| 钩子方法 | 做的事情 |
 |---|---|
-| `on_root`（:108） | 给 glTF DefaultMaterial 也造一份 StandardMaterial（缺材质兜底） |
-| `on_material`（:124） | `standard_material_from_gltf_material`（:33）把 GltfMaterial 转成 StandardMaterial 资产，label = `"Material0/std"` |
-| `on_spawn_mesh_and_material`（:140） | 往 mesh 实体 `insert(MeshMaterial3d(handle))`（:152-160） |
+| `on_root` | 给 glTF 的默认材质也造一份 `StandardMaterial` 兜底 |
+| `on_material` | 把渲染无关的 `GltfMaterial` 转成 `StandardMaterial` 资产，子资产标签为 `"Material0/std"` |
+| `on_spawn_mesh_and_material` | 往对应的网格实体上插入 `MeshMaterial3d(handle)` 组件 |
 
-架构意义：**loader 产出中立数据，渲染 crate 决定渲染语义**。本项目 PbrPlugin 保留（已核实优雅降级），StandardMaterial 照常生成；将来可写自己的 handler 把材质转成 bindless 池想要的形态——**这个扩展点就是自研渲染器的接入缝**。
+这套架构的意义在于：**加载器只负责产出中立数据，由具体的渲染模块决定渲染语义**。
 
-## 6. 第 4 站：实例化与取数
+需要注意一点实测事实：在我们的自研渲染器宿主壳里，禁掉 `RenderPlugin` 时 `PbrPlugin` 也必须一并禁用（详见 [DefaultPlugins 分类清单](DefaultPlugins分类.md)），因此 `GltfExtensionHandlerPbr` 不会运行。这反而留出了一条很干净的接入缝——自研渲染器既可以直接消费 `GltfMaterial` 数据，也可以注册一个自己的 `GltfExtensionHandler`，在模型加载阶段就把材质转换成自研 bindless（无绑定描述符）材质池所需的格式。
 
-- `spawn(WorldAssetRoot(handle))`（`bevy_world_serialization/src/components.rs:23`）；
-- 组件 Add hook（`lib.rs:96-100`）触发异步加载，依赖就绪后整树展开进主 World（走 SpawnScene——已核实的 Update/PostUpdate 之间时序）；
-- 节点层级 ChildOf/Children，PostUpdate 变换传播出 `GlobalTransform`；
-- **渲染器取数（M2 起点）**：`Query<(&Mesh3d, &GlobalTransform)>` → `Assets<Mesh>` 读顶点 → 上传 ash。
+## 第 4 站：实例化进主世界，以及数据留在哪
 
-### RenderAssetUsages：声明式"数据给谁用"
+拿到场景的 `Handle<WorldAsset>` 后，在主世界里只需一行 `commands.spawn(WorldAssetRoot(handle))`：
 
-`bevy_asset/src/render_asset.rs:34-50`，位标志 `MAIN_WORLD = 1<<0` / `RENDER_WORLD = 1<<1`，默认 `MAIN_WORLD | RENDER_WORLD`：
+1. `WorldAssetRoot` 上的组件 `Add` 钩子会接手后续工作：等场景资产及所有依赖子资产全部就绪后，在每帧 `Update` 和 `PostUpdate` 之间的 `SpawnScene` 调度阶段，把整棵实体树展开到主 `World` 里。
+2. 展开后的实体保留了 `ChildOf` / `Children` 层级，在 `PostUpdate` 里经过变换传播自动算出 `GlobalTransform`。
+3. 到了渲染数据采集阶段，系统只需 `Query<(&Mesh3d, &GlobalTransform)>`，再拿着 `Mesh3d` 里的句柄去 `Res<Assets<Mesh>>` 读顶点和索引即可。
 
-- 官方 RenderPlugin 流程：extract 把资产搬到 RenderApp 后**释放主世界份数**（RENDER_WORLD-only 时主世界只剩空壳）；
-- **本项目禁了 RenderPlugin：没人搬也没人释放，`Assets<Mesh>` 顶点数据永远在主世界**，直接读；想省一份内存可配 `MAIN_WORLD` only；
-- 概念可抄：这就是"CPU 仓库驻留 vs GPU 驻留"的声明式版本，对应你池子的驻留决策；Unity 对应 mesh 的 Read/Write Enabled。
+### `RenderAssetUsages`：声明这份数据给谁用
 
-## 7. 对照 frenderer（同链路逐站）
+`RenderAssetUsages` 是一个位标志，包含两位：`MAIN_WORLD`（`1 << 0`）和 `RENDER_WORLD`（`1 << 1`），默认两位全开：
 
-frenderer（`F:\okzkx\rust-frenderer`）链路：
+- **启用官方 `RenderPlugin` 时**：如果一份网格只标了 `RENDER_WORLD`，官方提取阶段把数据搬到 `RenderApp` 后就会释放主世界里的那份 CPU 数据，节省内存。
+- **禁用 `RenderPlugin` 时（本项目宿主壳）**：没有任何系统会把数据搬走或释放，`Assets<Mesh>` 里的顶点和索引数据永远留在主世界里随时可读；为了语义更清晰，也可以在加载设置里显式配置成只留 `MAIN_WORLD`。
+
+这个概念很像 Unity 里网格的 `Read/Write Enabled` 开关，本质上是在声明一份几何数据“传进 GPU 之后，CPU 侧还需不需要继续保留”。
+
+## 与 `frenderer` 同链路对比
+
+拿之前做过的传统 Vulkan 渲染器 `frenderer` 来对比同一条加载链路，架构差异一眼就能看出来：
 
 ```text
-FBX ──外部 FBX2glTF.exe──▶ glb（按文件哈希缓存，gen_glb.rs:9-23）
-   └─ 同一个 gltf crate 解析 → 自有 Model/Mesh/Primitive 树
-        ├─ 固定 7 属性交错 Vertex（vertex.rs:7-15），无条件 mikktspace（mesh_builder.rs:71-77）
-        └─ thread_spawn + mpsc + LoadingObject 状态机，每帧 try_recv 收货
-             └─ 上传在 main_mutex 下逐 primitive 立即 staging→DEVICE_LOCAL
-                （每 buffer 独立 allocate_memory + 一次单发提交，无合批无 allocator）
-   └─ 绘制：每帧现场收集可见 primitive 成 RenderElement（裸 vk::Buffer + index_count）
-      → 排序 → 逐个 bind pipeline + vertex/index + descriptor set
+frenderer 链路：
+FBX ──外部工具 FBX2glTF.exe──▶ glb（按文件哈希缓存）
+   └─ 同一个 gltf crate 解析 → 构造自有的 Model / Mesh / Primitive 树
+        ├─ 固定 7 属性交错顶点布局，无条件跑 mikktspace 算切线
+        └─ 手动开线程 + mpsc 通道 + LoadingObject 状态机，每帧 try_recv 收货
+             └─ 在主互斥锁（main_mutex）下逐图元立刻走暂存缓冲上传到显存
+                （每个缓冲单独分配显存并单次提交，没有合批也没有显存分配器）
+   └─ 绘制阶段：每帧现场收集可见图元成 RenderElement（裸 vk::Buffer + 索引数）
+      → 排序 → 逐个绑定管线、顶点/索引缓冲与描述符集
 ```
 
-| 维度 | Bevy | frenderer |
+逐项对比两套方案：
+
+| 对比维度 | Bevy | `frenderer` |
 |---|---|---|
-| 解析器 | gltf crate | gltf crate——同一把刀 |
-| 顶点布局 | 按语义分列 | 固定 7 属性交错 |
-| 补全逻辑 | 按需（缺才算） | 无条件全算 |
-| 数据归宿 | Assets 中央仓库，渲染器来取 | 结构体直通 GPU buffer |
-| 资产身份 | Handle/AssetId（可比、可进组件、强弱句柄） | Vec 下标 + 裸 vk 句柄 |
-| 去重 | AssetServer 按 path#label 白送 | 无，同 glb 两引用 = 两份 VRAM |
-| 上传时机 | **不做**，留给渲染器（本项目 M2/M3） | 加载线程里立即做（main_mutex 串行卡主线程） |
-| 场景 | WorldAsset → ECS 实体树 | `*mut RenderObject` 裸指针树（render_object/mod.rs:119-138） |
-| 热重载 | watch + AssetEvent，粒度=单个资产 | notify + 整模型 start_load 重载（shader 懒重建 device_wait_idle） |
-| 卸载 | 强句柄计数自然回收 | 逐资源 Drop 里 `device_wait_idle` |
+| 解析库 | `gltf` crate | 同一个 `gltf` crate |
+| 顶点布局 | 按语义分列存储 | 固定 7 个属性的交错结构体 |
+| 缺失属性补全 | 按需计算（缺了且需要才算） | 无条件全算 |
+| 数据存放位置 | `Assets<T>` 中央仓库，渲染器自行按需读取 | 解析完直接传进 GPU 显存缓冲 |
+| 资产身份标识 | `Handle` / `AssetId`（可比较、可放进组件、区分强弱引用） | `Vec` 下标加裸 Vulkan 句柄 |
+| 重复加载去重 | `AssetServer` 按 `"路径#label"` 自动去重 | 没有去重，同一模型引用两次就占两份显存 |
+| GPU 上传时机 | 加载器完全不管，交给渲染器按自己策略批量或增量上传 | 加载完立刻在主互斥锁下同步上传，容易卡住主线程 |
+| 场景树结构 | `WorldAsset` 展开成标准 ECS 实体树 | `*mut RenderObject` 裸指针树 |
+| 热重载 | 文件监听 + `AssetEvent`，粒度细到单个资产 | 监听到变更后整模型重新加载；着色器重建时调用全局 `device_wait_idle` |
+| 卸载回收 | 强句柄引用计数归零后自动回收 | 每个资源在 `Drop` 里直接调 `device_wait_idle` |
 
-**frenderer 最薄弱的一环 = 资源管理层**：无句柄/引用计数/去重；上传在互斥锁下逐 buffer wait_idle，每个 drop 一次全局 wait_idle；规模一大就是性能与内存的双重瓶颈。反过来看，Bevy 白送的 AssetServer 去重 + Handle 体系，正是本项目已定的"bindless 池 key 用 AssetId、强句柄=驻留策略"的机制证据。
+`frenderer` 最薄弱的环节就是资源管理层：缺少句柄、引用计数和去重机制，上传和销毁又频繁卡全局等待，场景一大就会同时遇到卡顿和显存膨胀。反过来，Bevy 现成提供的 `AssetServer` 自动去重与 `Handle` / `AssetId` 体系，正好可以作为自研渲染器 bindless 资源池的键和常驻/卸载依据。
 
-## 8. Unity 映射
+## 与 Unity 的概念对照
 
-| Bevy | Unity |
+| Bevy 概念 | Unity 对应概念 |
 |---|---|
-| `AssetServer.load("m.gltf#Mesh0")` | Addressables 加载 + sub-asset 寻址（或 ModelImporter 子资源） |
-| `Gltf` 容器资产 | 导入后的 .fbx Model（含子 Mesh/Material） |
-| `Mesh3d` 组件（`bevy_mesh/src/components.rs:102`） | `MeshFilter` |
-| `MeshMaterial3d`（`bevy_pbr/src/mesh_material.rs:41`） | `MeshRenderer` + material 引用 |
+| `AssetServer.load("m.gltf#Mesh0")` | Addressables 加载加子资源寻址（或 `ModelImporter` 子资源） |
+| `Gltf` 顶层容器资产 | 导入后的 `.fbx` Model 资产（内含子 Mesh 和 Material） |
+| `Mesh3d` 组件 | `MeshFilter` |
+| `MeshMaterial3d` 组件 | `MeshRenderer` 上的材质引用 |
 | `WorldAssetRoot` | `Instantiate(prefab)` |
-| `RenderAssetUsages` | mesh 的 Read/Write Enabled（markNoLongerReadable 的反向） |
-| `GltfExtensionHandler` | **AssetPostprocessor**（导入管线钩子，改导入结果）——同位类比 |
+| `RenderAssetUsages` | 网格的 `Read/Write Enabled` 开关 |
+| `GltfExtensionHandler` | `AssetPostprocessor`（导入管线扩展钩子） |
 
-## 9. 项目落点
+## 对自研渲染器项目的启发
 
-1. **解析层不用重写**：GltfLoader 已把 gltf crate 解析成 `Mesh`+`GltfMaterial` 资产，M2 只需 Query → `Assets<Mesh>` 读数，解析站白送。
-2. **数据一定在**：默认 RenderAssetUsages 下没人释放主世界数据（RenderPlugin 被禁），M2 直接读；显式配 `MAIN_WORLD` only 更省。
-3. **材质接入缝**：留着 PbrPlugin 拿 StandardMaterial 玩 A/B 对照；自研材质走自己的 `GltfExtensionHandler`（或直接从 `GltfMaterial` 数据转换）。
-4. **粒度提醒**：一个 glTF primitive = 一个 Mesh 资产 = 一个 Mesh3d 实体，大场景实体数放大——M4 `merge_car_meshes` 的用武之地。
-5. **M3 增量上传的地基已现成**：Handle 强弱 = 驻留策略，`Changed<Mesh>`/`AssetEvent` = 脏标记，正是 frenderer "整模型重载 + 全局 wait_idle" 的超越点。
+1. **不用重复写解析层**：`GltfLoader` 已经帮我们把 `.gltf` / `.glb` 解析成了规范的 `Mesh` 和 `GltfMaterial` 资产，自研渲染器直接通过查询和 `Assets<Mesh>` 取数即可。
+2. **主世界顶点数据随时可用**：禁用 `RenderPlugin` 后不会有系统清掉主世界里的 `Assets<Mesh>`，直接读取即可；也可以把加载设置配成 `MAIN_WORLD` 表明意图。
+3. **材质接入很灵活**：自研渲染器既可以直接消费 `GltfMaterial` 的字段和贴图句柄，也可以在需要时注册自定义 `GltfExtensionHandler`，把材质预处理成自己想要的格式。
+4. **注意图元粒度带来的实体数量膨胀**：一个 glTF 图元会变成一个 `Mesh` 资产和一个 `Mesh3d` 实体。面对汽车、建筑等拆得很细的大场景模型时，实体数量会迅速放大，这也是后续做网格合并（如合并同类静态子网格）的重要动机。
+5. **增量上传的基础设施已经齐备**：强弱 `Handle` 对应资产驻留与释放，`AssetEvent` 和 `Changed<Mesh>` 对应脏标记通知，完全可以取代 `frenderer` 那种“整模型重载 + 全局等待”的粗糙做法。
+
+## 相关阅读
+
+- [BSN 场景语法与 Unity 场景对比](BSN场景语法与Unity场景对比.md)
+- [数据层全景：World、Entity、Resource 与 Asset](数据层全景：World、Entity、Resource与Asset.md)
+- [DefaultPlugins 分类清单](DefaultPlugins分类.md)
+- [关系与层级：ChildOf、Children 与变换传播](关系与层级：ChildOf、Children与变换传播.md)
+
+> 注：本文基于 Bevy 0.19.1 / 0.20.0-dev 本地源码整理，具体实现请以对应符号名为准。

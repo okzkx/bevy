@@ -1,59 +1,54 @@
-# 步骤 1：简单熟悉 Bevy 的结构（材料目录）
+# 步骤 1：熟悉 Bevy 的结构
 
-对应 [学习目标实现步骤.md](../学习目标实现步骤.md) 步骤 1，本文件夹存放该步的全部产出。本步主产出（`Bevy结构笔记.md`）留在根，其余专题文档在 [材料/](材料/)。
+> 状态：**✅ 已收官** ｜ 对应[执行路线图](../学习目标实现步骤.md)
 
-> **代码落点说明（2026-11-19 补录）**：本步骤笔记基于 Bevy 0.19.1/0.20.0-dev 时点，正文中的代码路径与符号保留当时口径；涉及 `ash_renderer` 的落点一律以当前 `ash_renderer/src` 为准。旧→新对照：
->
-> | 旧路径/符号 | 当前落点 |
-> |---|---|
-> | `src/vulkan/context.rs` | `src/render/core/device/context.rs` |
-> | `src/vulkan/swapchain.rs` | `src/render/core/device/swapchain.rs` |
-> | `src/vulkan/frames.rs` | `src/render/frame/{frame_pool,record}.rs` |
-> | `src/vulkan/pool.rs` | `src/render/resident/assets/pool.rs` |
-> | `src/vulkan/resources.rs` | `src/render/core/device/memory/{contract,role,buffer}.rs` |
-> | `src/vulkan/uploader.rs` / `src/upload.rs` | `src/render/core/device/transfer/uploader.rs` / `src/driver/upload.rs` |
-> | `src/vulkan/{images,descriptors,pipeline}.rs` | `src/render/resident/assets/images.rs` / `src/render/core/{binding,pipeline}/` |
-> | `src/vulkan/mesh_convert.rs` | `src/render/resident/assets/mesh_convert.rs` |
-> | `src/host.rs` | `src/driver/host/{mod,init,frame}.rs` |
-> | `src/syntax.rs` | `src/common/syntax.rs` |
-> | `src/scene/collect.rs` / `CollectedScene` | `src/scene/mechanism/assets/ledger.rs`（`InstanceLedger`/`update_ledger`）+ `src/scene/content/collect_report.rs` |
-> | `src/scene/{world_asset,camera,lights}.rs` / `src/scene/material_hook.rs` | `src/scene/content/{world_asset,camera,lights}.rs` / `src/scene/mechanism/host/material_hook.rs` |
-> | `src/remote.rs` / `src/remote_mouse.rs` | `src/remote/mod.rs` / `src/remote/edit/mouse.rs` |
-> | `src/overlay/ui.rs` / `src/overlay/windows/*` | `src/overlay/framework/ui.rs` / `src/overlay/tool_window/` |
-> | `examples/*_probe.rs` | 已退役（`5edb4275a`），无替代 |
+用大白话说，这一步就是动手写渲染器前先摸清 Bevy 引擎的骨架：哪些模块留着给项目当宿主，哪些自带渲染模块要关掉，数据怎么存、系统按什么顺序跑、模型文件又怎么变成场景里的实体。这一步只求搞懂够开工的程度，不求把整个引擎源码从头读完。本步骤属于早期记录，现行源码目录结构请看[代码阅读路线](../../阅读路线/路线.md)。
 
-## 材料清单
+## 计划
 
-- [`Bevy结构笔记.md`](Bevy结构笔记.md)——**主产出**：App/SubApp/Schedule/World 概念 + 帧循环时序图 + Unity 映射表（四问中 **Q1、Q3 已答**）
+### 为什么要做这一步
 
-材料（按需翻查）：
+这个项目打算借用 Bevy 来管窗口、输入、资产和场景实体，但渲染器本身要用 Vulkan 从零手写。开工搭架子之前，必须先把“哪些拿来用、哪些要绕开”的边界划清楚，避免后面写渲染代码时和引擎自带的渲染栈冲突。
 
-- [`材料/SubApp机制与取舍.md`](材料/SubApp机制与取舍.md)——SubApp 专题（定位/并行真相/开销风险账）
-- [`材料/Plugin与PluginGroup机制.md`](材料/Plugin与PluginGroup机制.md)——Plugin 专题（添加=build/生命周期/宏展开/disable 语义）
-- [`材料/数据层全景：World、Entity、Resource与Asset.md`](材料/数据层全景：World、Entity、Resource与Asset.md)——数据层专题（2026-09-16 合并原《World与Resource》《Entity与Asset》去重：World 字段解剖/Resource=隐形实体+唯一性原理/Entity 位布局/Assets 双存储/tick/数据放哪判定/同构表+bindless 落点）
-- [`材料/DefaultPlugins分类.md`](材料/DefaultPlugins分类.md)——四问之 **Q2 已答**：渲染族禁 8 个、数据/渲染 crate 已解耦、PbrPlugin 优雅降级
-- [`材料/BSN场景语法与Unity场景对比.md`](材料/BSN场景语法与Unity场景对比.md)——Q4 消费端半篇：BSN 语法/Template 机制/功能盘点 + Unity scene YAML 对比（glTF 加载链路另算）；§4.4 含 BSN 场景 vs Commands.spawn 直接构造的对比与选型（2026-09-18）
-- [`材料/System与调度DSL.md`](材料/System与调度DSL.md)——调度体系专题：add_systems 四跳链、ScheduleLabel/Interned、System 运行时对象、IntoScheduleConfigs 配置树、建图→编译→执行、Schedule 心智模型 + Unity DOTS 对照、并行规则
-- [`材料/System参数与数据访问.md`](材料/System参数与数据访问.md)——参数全家桶专题（2026-09-16，收编待深入①②）：0.19.1 参数全量目录、Query D/F 模板与 Single/Populated 验证跳过、Commands 同步点三时机与手动控制、Local 详解、多 Query 共存规则、高频问答
-- [`材料/实体写路径：Bundle、Commands与Query改值.md`](材料/实体写路径：Bundle、Commands与Query改值.md)——写路径专题（2026-09-17）：Bundle=出生组件清单与一步落位 archetype、Commands API 分组与错误处理、独占系统立即写、Query `&mut` 值路径与变更检测、结构/值两路径对比与选型口诀
-- [`材料/事件系统全景：Message队列与Observer回调.md`](材料/事件系统全景：Message队列与Observer回调.md)——事件专题（2026-09-18）：Messages 双缓冲+游标机制、Event/Observer 同步触发链路（EventKey/CachedObservers/Trigger 策略/防重入）、一帧时序对比 + ProjectStorm（Unity DOTS ECB 实体事件）对照与借鉴点
-- [`材料/glTF加载链路：从磁盘到Mesh3d.md`](材料/glTF加载链路：从磁盘到Mesh3d.md)——Q4 收尾篇（2026-09-20）：AssetServer→GltfLoader→WorldAsset→WorldAssetRoot 五站链路、RenderAssetUsages 声明式数据用途、0.19 材质解耦（GltfMaterial→GltfExtensionHandler）、frenderer 同链路逐维度对照（最薄弱环=资源管理层）
-- [`材料/关系与层级：ChildOf、Children与变换传播.md`](材料/关系与层级：ChildOf、Children与变换传播.md)——待深入最后一项（2026-09-21）：与 Unity ECS 同构对照（ChildOf↔Parent、Children↔Child buffer）、Relationship 框架 hook 自动维护链路、写路径 API 全家、despawn 递归语义、变换传播三系统（脏标记/set_if_neq/静态子树跳过）+ 项目四落点
-- [`材料/Bevy编辑器路线与代码热重载.md`](材料/Bevy编辑器路线与代码热重载.md)——Bevy editor-last 立场与 BRP/.bsn 基建；Rust 热重载三堵墙与原生热重载光谱
-- 另：《Bevy结构笔记》已增补 runner 真身表 + update() 内部三层；《SubApp机制与取舍》已增补 §7 三创建者与渲染线程交接；《开发工具与语法笔记》（笔记/）已增补 repr 内存布局条目（2026-09-14）、add_systems 泛型套路条目（2026-09-16）
-- 运行记录与截图（按需，尚未产生）
+### 总体打算怎么干
 
-## 待深入清单（遗漏记录，2026-09-14）
+1. 跑通官方最基础的几个小例子，直观看清 Bevy 程序从启动到每帧循环是怎么转起来的。
+2. 梳理应用、插件、调度器、世界、实体、资源和资产这几个核心概念，并与 Unity 的常见写法建立对照。
+3. 把默认插件全家桶逐个分类，拉出禁用清单：哪些属于宿主必需、哪些属于自带渲染必须关闭、哪些暂时无关。
+4. 搞懂系统读写路径、事件传播、父子层级，以及 glTF 三维模型从磁盘加载到场景实体的完整过程。
 
-来源：原《World与Resource》末尾的基础概念盘点（该篇 2026-09-16 已并入《数据层全景》，盘点职能留在本清单）。按优先级排序，完成一项勾一项：
+### 明确不碰什么
 
-- [x] **System 与系统参数全家桶**（Query 过滤器、`ParamSet`、独占系统）——✅ 2026-09-16 完成：调度侧见《System与调度DSL.md》，参数目录/Single/ParamSet/独占/验证机制见《System参数与数据访问.md》
-- [x] **Commands 与同步点**（何时生效、能否手动控制）——✅ 2026-09-16 完成，见《System参数与数据访问.md》§3（三时机/距离合并/两 executor/手动控制全家）
-- [x] DefaultPlugins 三分类清单（宿主族/渲染族/无关）——即四问之 **Q2**，✅ 2026-09-14 完成，见《DefaultPlugins分类.md》（M1 实测验证遗留到第二步）
-- [x] **Messages 双缓冲**（`MessageReader`/`MessageWriter` 游标机制）——✅ 2026-09-18 完成：见《事件系统全景：Message队列与Observer回调.md》§1（双缓冲 swap/游标 per-reader/两帧窗口/update 驱动）
-- [x] **Observer 与观察者传播**（`examples/ecs/observers.rs`）——✅ 2026-09-18 完成：见《事件系统全景：Message队列与Observer回调.md》§2（同步触发链路/防重入/EntityEvent 冒泡）
-- [x] 关系与层级（`ChildOf`/`Children` 自动维护，`examples/ecs/hierarchy.rs`）——✅ 2026-09-21 完成：见《关系与层级：ChildOf、Children与变换传播.md》（Relationship 框架 hook 链路/写路径 API/despawn 语义/变换传播三系统/静态树优化）
-- [x] 资产系统全链路（AssetServer 异步、AssetEvent、热重载）——即四问之 **Q4**，✅ 2026-09-20 完成：消费端半篇见《BSN场景语法与Unity场景对比.md》，glTF→Mesh3d 加载链路见《glTF加载链路：从磁盘到Mesh3d.md》
-- [ ] State 状态机 + `RunFixedMainLoop` 定点步——大世界阶段（按天分帧、加载屏）才用，可拖后
+- 不以读完所有 Bevy 源码为目标，够用来搭宿主壳和取场景数据就停。
+- 这一步不写自研渲染代码，实际禁插件后的启动实测留到步骤 2 验证。
+- 大世界阶段才用得上的游戏状态机与固定时间步循环先不深挖，明确往后排。
 
-当前状态：**✅ 已收官（2026-09-21）**——四问 Q1–Q4 全部答完；待深入 8 项勾完 7 项（关系层级 2026-09-21 收尾，含 Unity DynamicBuffer vs Vec 延伸问答），仅剩 State 1 项【明确拖后到大世界阶段，不算欠账】。下一步：第二步宿主壳。
+## 结果
+
+开工前定下的四个核心问题全部答完并落成文档，顺利为步骤 2 搭宿主壳铺平道路：
+
+- **理清了主框架与运行顺序**：搞清楚了应用启动、子应用分工、每帧调度推进顺序，以及系统参数和延迟命令的生效时机，并整理成带时序图与 Unity 对照的主笔记。
+- **确定了禁渲染插件清单**：把默认插件分成宿主、渲染和无关三类，确认 Bevy 的数据层和渲染层已经解耦，关掉自带渲染族的 8 个插件即可保留窗口、资产和场景能力。
+- **补齐了核心机制专题**：覆盖了数据存储、实体写入、消息队列与观察者事件、父子层级与变换传播、新场景语法以及 glTF 模型加载五步链路，同时摸清了官方编辑器路线与 Rust 热重载的现实局限。
+- **唯一留开项**：游戏状态机与固定步长循环要到大世界阶段（如加载屏或分帧调度）才用得上，明确延后，不算欠账。
+
+## 施工顺序
+
+| 编号 | 主题 | 计划做什么 | 实际结果 | 状态 |
+|---|---|---|---|---|
+| 1.1 | 应用骨架与帧循环 | 梳理应用启动、插件组装、子应用与每帧推进顺序 | 完整回答帧循环与调度顺序问题，产出主笔记、时序图与 Unity 对照 | ✅ 收官 |
+| 1.2 | 默认插件分类 | 将默认插件分为宿主、渲染与无关三类，拉出禁用名单 | 明确禁用 8 个渲染插件的方案，确认数据层与渲染层解耦 | ✅ 收官 |
+| 1.3 | 数据层与读写路径 | 弄清世界、实体、资源、资产以及系统参数和写入方式 | 整理出数据层全景、参数访问规则与实体写入选型 | ✅ 收官 |
+| 1.4 | 调度、事件与层级 | 梳理系统排序、消息队列、观察者回调与父子变换传播 | 全部沉淀为专题笔记，厘清同步点与变换传播机制 | ✅ 收官 |
+| 1.5 | 场景与 glTF 加载 | 了解 Bevy 场景语法以及 glTF 文件变成网格实体的链路 | 完成场景语法对照与 glTF 从磁盘到场景的五步链路梳理 | ✅ 收官 |
+| 1.6 | 编辑器与热重载 | 了解 Bevy 编辑器演进方向及 Rust 热重载边界 | 厘清远程协议基建与热重载限制，确定不押注代码热重载 | ✅ 收官 |
+| 1.7 | 状态机与固定步长 | 了解游戏状态切换与固定时间步调度 | 大世界阶段再按需补学，按计划延后 | ⬜ 延后 |
+
+## 详细材料
+
+- **主产出**：[Bevy 结构笔记](Bevy结构笔记.md)
+- **骨架与插件**：[SubApp 机制与取舍](材料/SubApp机制与取舍.md) ｜ [Plugin 与 PluginGroup 机制](材料/Plugin与PluginGroup机制.md) ｜ [DefaultPlugins 分类](材料/DefaultPlugins分类.md)
+- **数据与系统**：[数据层全景：World、Entity、Resource 与 Asset](材料/数据层全景：World、Entity、Resource与Asset.md) ｜ [System 与调度 DSL](材料/System与调度DSL.md) ｜ [System 参数与数据访问](材料/System参数与数据访问.md) ｜ [实体写路径：Bundle、Commands 与 Query 改值](材料/实体写路径：Bundle、Commands与Query改值.md)
+- **事件、层级与场景**：[事件系统全景：Message 队列与 Observer 回调](材料/事件系统全景：Message队列与Observer回调.md) ｜ [关系与层级：ChildOf、Children 与变换传播](材料/关系与层级：ChildOf、Children与变换传播.md) ｜ [BSN 场景语法与 Unity 场景对比](材料/BSN场景语法与Unity场景对比.md) ｜ [glTF 加载链路：从磁盘到 Mesh3d](材料/glTF加载链路：从磁盘到Mesh3d.md)
+- **生态调研**：[Bevy 编辑器路线与代码热重载](材料/Bevy编辑器路线与代码热重载.md)
+- **相关入口**：[学习目标实现步骤](../学习目标实现步骤.md) ｜ [代码阅读路线](../../阅读路线/路线.md) ｜ [步骤 README 规范](../../../rules/步骤README规范.md)

@@ -1,44 +1,44 @@
 # 事件系统全景：Message 队列与 Observer 回调
 
-> 2026-09-18。基于本仓库 Bevy 0.19.1 源码（`crates/bevy_ecs/src/message/`、`crates/bevy_ecs/src/event/`、`crates/bevy_ecs/src/observer/`），并与 ProjectStorm（Unity DOTS）的 ECB 实体事件系统做对照。对应待深入清单的「Messages 双缓冲」和「Observer 与观察者传播」两项。
+在 Bevy 0.19 里，同时存在 `Message`（消息）和 `Event + Observer`（事件与观察者）两套看起来很像的机制，而且早期教程里常写的 `EventReader` / `EventWriter` 在新版本里已经改名。它们各自解决什么问题、底层怎么运行、一帧里的生效时机有什么区别，跟 Unity DOTS（例如 ProjectStorm 的 ECB 单帧实体事件系统）相比又各有什么优劣？这篇文章把两套机制一次拆明白。
 
-## 0. 一句话总览
+**核心判断：Bevy 0.19 把“帧级广播流水”和“当下同步回调”彻底拆成了两套独立体系——`Message` 是双缓冲队列加独立游标，适合解耦的多方轮询；`Event + Observer` 在调用 `trigger` 的瞬间同步递归执行完，适合组件生命周期响应、实体定向处理和 UI 事件冒泡。**
 
-Bevy 0.19 有**两套完全独立**的"事件"机制，解决两个不同的问题：
+## 两套事件机制先分清
 
-| | Messages（消息队列） | Event + Observer（触发回调） |
+先把两者的核心差异摆在同一张表里：
+
+| 对比维度 | `Messages`（消息队列） | `Event + Observer`（触发回调） |
 |---|---|---|
-| 心智模型 | **发布-订阅广播**：写入缓冲区，消费者轮询 | **同步回调**：trigger 调用点立即执行观察者 |
-| 生效时机 | 延迟：写后按调度顺序（或下一帧）被读 | 立即：`World::trigger` 调用栈内同步跑完 |
-| 存储 | `Messages<M>` 资源，双缓冲 `Vec` | 观察者注册表（HashMap 查表），事件本身只是栈上值 |
-| 消费次数 | 每 reader 恰好一次（游标去重） | 每个匹配的 observer 各跑一次 |
-| 典型用途 | 帧级游戏事件流：伤害、拾取、动画事件 | 生命周期钩子、UI 点击冒泡、实体定向逻辑 |
+| 核心模型 | 发布-订阅广播：写入缓冲区，消费者按帧轮询 | 同步即时回调：在 `trigger` 调用点立刻执行观察者 |
+| 生效时机 | 延迟生效：写完后按调度顺序在本帧或下一帧被读 | 立刻生效：在 `World::trigger` 的当前调用栈内全部跑完 |
+| 底层存储 | `Messages<M>` 全局资源里的双缓冲 `Vec` | `World` 里的观察者注册表（哈希表查找），事件本身只是栈上临时值 |
+| 消费次数 | 每个读取者恰好读到一次（靠游标去重） | 每个匹配到的观察者各执行一次 |
+| 典型场景 | 帧级游戏事件流：伤害流水、道具拾取、状态通知 | 组件增删钩子、UI 点击冒泡、针对单个实体的定向回调 |
 
-> 历史注记：0.16 之前的 `Events<T>`/`EventReader`/`EventWriter` 就是今天的 `Messages<T>`/`MessageReader`/`MessageWriter`。改名是因为旧名把两套机制混在一个 `Event` 词上；0.19 起缓冲队列归 `Message`，同步触发归 `Event`。网上旧教程说 "Bevy 事件" 时多半指的是前者。
+> 历史命名提示：Bevy 0.16 以前的 `Events<T>`、`EventReader`、`EventWriter` 就是现在的 `Messages<T>`、`MessageReader`、`MessageWriter`。当年把“缓冲队列”和“同步触发”都叫 `Event` 很容易混淆，所以从 0.19 起缓冲队列统一改叫 `Message`，同步触发才叫 `Event`。翻阅老教程时看到“Bevy Event”，多半指的是今天的 `Message`。
 
----
+## `Messages`：双缓冲队列加独立游标
 
-## 1. Messages：双缓冲 + 游标
+### 数据结构与双缓冲交换
 
-### 1.1 数据结构
-
-`Messages<M>` 是一个普通 Resource（`messages.rs:114`），核心是三个字段：
+`Messages<M>` 本身只是一个普通的 `Resource`（位于 `crates/bevy_ecs/src/message/messages.rs`），内部核心只有三个字段：
 
 ```rust
 pub struct Messages<M: Message> {
-    messages_a: MessageSequence<M>,   // 旧的（上一帧遗留）
-    messages_b: MessageSequence<M>,   // 新的（本帧写入）
-    message_count: usize,             // 全局单调递增计数
+    messages_a: MessageSequence<M>, // 上一帧留下来的旧缓冲
+    messages_b: MessageSequence<M>, // 这一帧正在写入的新缓冲
+    message_count: usize,           // 全局单调递增的消息总数
 }
 
 pub(crate) struct MessageSequence<M: Message> {
-    messages: Vec<MessageInstance<M>>,    // 事件实体不存在，就是一个 Vec
-    start_message_count: usize,           // 本缓冲第一条消息的全局编号
+    messages: Vec<MessageInstance<M>>, // 没有事件实体，直接存在连续 Vec 里
+    start_message_count: usize,        // 这个缓冲区里第一条消息的全局序号
 }
 ```
 
-- 写入（`write`，`messages.rs:157`）：包成 `MessageInstance { message_id, message }` push 进 `messages_b`，`message_count += 1`。`MessageId` 携带全局编号和 `#[track_caller]` 调用点，可用于事后按 id 查消息（`get_message`）。
-- **双缓冲不是 copy，是 swap**（`update`，`messages.rs:225`）：
+- **写入消息**：调用 `write` 时，把消息包成 `MessageInstance { message_id, message }` 追加进 `messages_b`，然后 `message_count += 1`。其中的 `MessageId` 带着全局序号和 `#[track_caller]` 调用位置，事后还能按编号查回原消息（`get_message`）。
+- **每帧换缓冲不做拷贝，只做交换**：`update()` 的实现只有三行：
 
 ```rust
 pub fn update(&mut self) {
@@ -48,202 +48,215 @@ pub fn update(&mut self) {
 }
 ```
 
-每帧把"本帧缓冲"变成"上一帧缓冲"，清掉更老的那个。所以消息最多存活**两次 update**：生产帧 + 下一帧，帧末没被读就被静默丢弃。
+每次更新只是把“本帧缓冲”切换成“上一帧缓冲”，并把更老的那一份清空。这意味着一条消息在内存里最多存活**两轮更新周期**（写入它的那一帧 + 下一帧）；如果超过两帧没人读，就会被静默丢弃。
 
-### 1.2 读：游标 per-reader
+### 每个读取者独立维护游标
 
-`MessageCursor<M>` 只有一个字段 `last_message_count: usize`（`message_cursor.rs:39`）——"我读到了全局第几条"。读的时候从游标位置跨两个缓冲区顺序迭代，读完把游标推到 `message_count`。
+`MessageCursor<M>` 结构体里只有一个字段 `last_message_count: usize`，用来记住“我已经读到全局第几条了”。读取时，它从当前游标位置跨过 `messages_a` 和 `messages_b` 顺序遍历新消息，读完就把游标推到最新的 `message_count`。
 
-关键推论：
+这个极简设计直接带来几条很省心的性质：
 
-- **广播语义**：每个 reader 有自己的游标，A 读过不影响 B；一个消息可被任意多个系统各消费一次。
-- **恰好一次**：同一条消息对同一个 reader 只会出现一次，读第二次就是空。
-- **两帧窗口**：连续两帧不读，游标落后于 `oldest_message_count`，消息就漏了（`missed_messages` 可以量化漏了多少）。
-- `MessageReader<M>` 系统参数 = `Res<Messages<M>>` + `Local<MessageCursor<M>>`（游标状态存在系统内，不是 World 里）；`MessageMutator<M>` 则拿 `ResMut`，用于读写同类型消息（读写同用 Writer+Reader 会因资源冲突被调度器拒绝）。
-- 并发规则：多个 `MessageReader<M>` 可并行；`MessageWriter<M>` 内部是 `ResMut<Messages<M>>`，同类型写者/写读之间互斥，由调度器自动串行化。`par_read` 可把未读消息并行迭代。
+- **天然广播**：每个消费者系统各有各的游标，A 读完不影响 B，同一条消息可以被任意多个系统各读一遍。
+- **每条恰好读一次**：同一个读取者读完后游标已经前进，再读一次就是空的，不会重复处理。
+- **两帧宽的容错窗口**：只要没有连续两帧跳过读取，消息就不会丢；如果确实漏读了，可以通过 `missed_messages` 算出漏了多少条。
+- **游标存在系统私有状态里**：`MessageReader<M>` 内部其实就是 `Res<Messages<M>>` 加 `Local<MessageCursor<M>>`；如果同一个系统既要读又要改同一种消息，使用 `MessageMutator<M>`（拿 `ResMut`），因为同时写 `MessageWriter` 和 `MessageReader` 会因资源冲突被调度器拦下。
+- **读端自动并行**：多个 `MessageReader<M>` 只拿不可变 `Res`，调度器会自动并行执行；`MessageWriter<M>` 拿 `ResMut`，同类型消息的写者和写读之间自动串行化。需要时还可以用 `par_read` 并行遍历未读消息。
 
-### 1.3 驱动：谁在调 update
+### 谁来驱动每帧换缓冲，以及基本写法
 
-`add_message::<M>()` 注册时把 `Messages<M>` 插为资源，并登记进 `MessageRegistry`；`message_update_system`（`update.rs:30`）每帧遍历 registry 对每种消息调 `update()`。它在 `MessageUpdateSystems` 系统集中，默认每帧跑；也支持信号模式（`signal_message_update_system`），切到 FixedUpdate 节奏。`add_message` 本身是个**同步点**（注册时插入资源和系统）。
+调用 `app.add_message::<M>()` 时，Bevy 会把 `Messages<M>` 插入为资源，并把它登记进 `MessageRegistry`。挂在 `MessageUpdateSystems` 里的 `message_update_system` 每帧会遍历登记表，给每种消息调一次 `update()`。如果逻辑跑在固定步长里，也可以切到信号模式（`signal_message_update_system`）对齐 `FixedUpdate` 的节奏。
 
-### 1.4 用法示例（对齐 `examples/ecs/message.rs`）
+看一段贴近 `examples/ecs/message.rs` 的常见写法：
 
 ```rust
 #[derive(Message, Debug)]
-struct DealDamage { pub amount: i32 }
+struct DealDamage {
+    pub amount: i32,
+}
 
-// 写
-fn deal_damage_over_time(mut writer: MessageWriter<DealDamage>, /* ... */) {
+// 写入端
+fn deal_damage_over_time(mut writer: MessageWriter<DealDamage>) {
     writer.write(DealDamage { amount: 10 });
 }
 
-// 读（每帧调用，游标自动推进）
+// 读取端（每帧调用，游标自动向前推进）
 fn on_damage(mut reader: MessageReader<DealDamage>, query: Query<&Health>) {
-    for dmg in reader.read() { /* ... */ }
+    for dmg in reader.read() {
+        // 处理本帧收到的伤害消息
+    }
 }
 ```
 
-顺序要点：写系统和读系统之间若没有显式 ordering，读系统可能在本帧也可能在下一帧读到——不会丢（双缓冲兜底），但会有最多一帧的不确定性。要确定性就 `.before()`/`.after()` 排序。
+顺序方面要留个心眼：如果写系统和读系统之间没写 `.before` / `.after`，读系统可能在本帧读到，也可能在下一帧读到——靠双缓冲兜底不会丢消息，但会有最多 1 帧的延迟波动；追求帧内确定性时，显式排一下先后顺序即可。
 
----
+## `Event + Observer`：触发即同步回调
 
-## 2. Event + Observer：触发即回调
+### 基本闭环与三个角色
 
-### 2.1 基本闭环
+先看一个最简示例，感受它和 `Message` 的截然不同：
 
 ```rust
 #[derive(Event)]
-struct Speak { message: String }
+struct Speak {
+    message: String,
+}
 
-world.add_observer(|speak: On<Speak>| { println!("{}", speak.message); });
-world.trigger(Speak { message: "Hello!".into() });   // 立刻打印，不等下一帧
+world.add_observer(|speak: On<Speak>| {
+    println!("{}", speak.message);
+});
+
+world.trigger(Speak { message: "Hello!".into() }); // 这一行执行时立刻打印，不等下一帧
 ```
 
-三个角色：
+这套机制由三个角色构成：
 
-- **`Event` trait**（`event/mod.rs:79`）：`Send + Sync + Sized + 'static`，带一个关联类型 `type Trigger<'a>: Trigger<Self>`——决定"谁被运行、拿到什么数据、什么顺序"。派生宏默认 `GlobalTrigger`。
-- **`Observer`**：本身是一个**实体**，挂着 `Observer` 组件（`distributed_storage.rs:207`），组件里存一个类型擦除的 system（第一个参数必须是 `On<E>`）和一个 `last_trigger_id`。`world.add_observer(...)` 就是 spawn 这样一个实体。
-- **`On<'w, 't, E, B>`**（`observer/system_param.rs:38`）：包装 `&mut E`——**观察者可以原地改事件内容**，后续观察者和 trigger 返回后都看得到修改。
+- **`Event` trait**：要求 `Send + Sync + Sized + 'static`，带一个关联类型 `type Trigger<'a>: Trigger<Self>`，用来决定“哪些观察者会被叫醒、按什么顺序跑”。普通的 `#[derive(Event)]` 默认使用全局触发器 `GlobalTrigger`。
+- **`Observer`（观察者）**：在 Bevy 0.19 里，观察者本身就是一个普通 `Entity`，身上挂着 `Observer` 组件，里面存着一个类型擦除后的系统函数（第一个参数必须是 `On<E>`）和上次触发编号 `last_trigger_id`。调用 `world.add_observer(...)` 本质上就是在 `World` 里生成一个这样的实体。
+- **`On<'w, 't, E, B>`**：观察者函数的第一个参数，内部包着事件的可变引用 `&mut E`。这意味着**先跑的观察者可以直接原地修改事件里的字段**，后面排队的观察者和 `trigger` 返回后的调用方都能看到修改结果。
 
-### 2.2 触发路径（同步递归）
+### 同步触发路径与注册表结构
 
-`World::trigger` → `trigger_ref_with_caller`（`observer/mod.rs:26` impl 处）：
+调用 `World::trigger` 后，内部按固定三步同步执行：
 
-1. `register_event_key::<E>()`：为每个事件类型注册一个内部组件 `EventWrapperComponent<E>`，拿它的 `ComponentId` 当 **`EventKey`**——事件类型的唯一 id 就是复用组件 id 系统，动态事件（无 Rust 类型）也能用 `EventKey::new(component_id)` 参与。
-2. 查 `World.observers` 注册表拿 `CachedObservers`（`centralized_storage.rs:119`），三级结构：
+1. **用组件 ID 当事件键**：`register_event_key::<E>()` 会为每种事件类型注册一个内部包装组件 `EventWrapperComponent<E>`，直接拿它的 `ComponentId` 当 `EventKey`。这样连没有 Rust 静态类型的动态事件也能用 `EventKey::new(component_id)` 接入同一套分发系统。
+2. **查观察者注册表**：从 `World.observers` 里查出对应的 `CachedObservers`（三级结构，把全局观察者、监听某组件的观察者和挂在单个实体上的观察者分开存放）：
 
 ```rust
 pub struct CachedObservers {
-    global_observers: ObserverMap,                              // 不看目标
-    component_observers: HashMap<ComponentId, ...>,             // 看某组件类型
-    entity_observers: EntityHashMap<ObserverMap>,               // 看某实体
+    global_observers: ObserverMap,                  // 监听全局所有此类事件
+    component_observers: HashMap<ComponentId, ...>, // 只监听指定组件类型
+    entity_observers: EntityHashMap<ObserverMap>,   // 只监听某个具体实体
 }
 
-pub struct Observers {   // 全局唯一
-    add: CachedObservers, insert: ..., discard: ..., remove: ..., despawn: ..., // 高频生命周期事件免查表
+pub struct Observers {
+    // 5 个高频生命周期事件直接单独放字段，触发时省去一次哈希表查询
+    add: CachedObservers,
+    insert: CachedObservers,
+    discard: CachedObservers,
+    remove: CachedObservers,
+    despawn: CachedObservers,
     cache: HashMap<EventKey, CachedObservers>,
 }
 ```
 
-3. 按事件的 `Trigger` 策略遍历命中的 observer，逐个调用 `ObserverRunner`——一个 `unsafe fn(DeferredWorld, observer: Entity, &TriggerContext, event: PtrMut, trigger: PtrMut)`（`observer/runner.rs:22`）。runner 里取出 Observer 组件中的 system，downcast 回具体类型后同步执行。
+3. **同步逐个执行**：按事件的 `Trigger` 策略遍历命中的观察者，调用 `ObserverRunner` 取出组件里的系统并同步运行。**全程没有任何队列**——事件数据就是 `trigger` 栈上的值（通过可变指针 `PtrMut` 传给每个观察者），等 `trigger` 返回时，所有观察者都已经跑完了。
 
-**没有任何队列**：`trigger` 返回时所有 observer 都已跑完。事件数据就是 `trigger` 传入的栈上值，通过 `PtrMut` 传给每个观察者。
+### 防重入守卫与使用边界
 
-### 2.3 防重入与细节
+- **同一次触发防自我死循环**：`World` 维护一个每次触发自增的全局 `trigger_id`。如果某个观察者发现自己的 `last_trigger_id` 等于当前触发号，就直接返回，避免环状触发把自己反复叫醒。不过，在观察者 A 里触发一个**全新的事件 B** 是完全允许的同步递归（比如官方示例里的地雷连锁爆炸），递归深度由业务自己控制。
+- **支持运行条件与错误处理**：观察者同样可以挂 `.run_if(...)` 条件，函数返回 `Result` 时也会走统一错误处理器。
+- **只能通过 `Commands` 改世界结构**：观察者运行时拿到的是 `DeferredWorld`，查询读取（`Query`、`Res`）立刻生效，增删实体或组件必须走 `Commands` 排到下一个同步点；因此独占系统（`&mut World`）不能当作观察者。
 
-- **`last_trigger_id` 守卫**（`observer/runner.rs:53`）：world 维护全局 `trigger_id`，每次触发自增；observer 若发现 `state.last_trigger_id == last_trigger` 就直接 return——同一次触发内不会因环状触发把自己再跑一遍。但"observer A 里 trigger 新事件 B"是合法的同步递归（深度需自己控制，例子里地雷连锁爆炸就是这么写的）。
-- **run conditions**：observer 可以像系统一样挂条件（`examples/ecs/observers.rs:20`）。
-- **改世界要走命令**：observer 拿到的是 `DeferredWorld`，写操作要 `commands` 排队到下一个同步点；读（Query、Res）是即时的。独占系统不能当 observer。
-- **错误处理**：observer system 返回 `Result` 时走 fallback 或自定义 error handler。
+### `EntityEvent`：实体定向通知与层级冒泡
 
-### 2.4 EntityEvent：实体定向 + 层级冒泡
+加上 `#[derive(EntityEvent)]` 的事件会携带一个目标实体（默认识别 `entity` 字段，也可以用 `#[event_target]` 手动指定）。触发时，`EntityTrigger` 跑完全局观察者后，会拿这个实体编号**直接去查 `entity_observers` 哈希表**，只执行通过 `world.entity_mut(e).observe(...)` 挂在那个实体身上的回调。
 
-`#[derive(EntityEvent)]` 的事件带目标实体（自动识别 `entity` 字段或 `#[event_target]`），`EntityTrigger` 在跑完全局 observer 后，用目标实体**直接查 `entity_observers` 哈希表**，只跑挂在那个实体上的 observer——即 `world.entity_mut(e).observe(...)` 注册的实体级回调。这是 Bevy 的"定向事件 + per-entity 回调"。
+如果再进一步加上 `#[entity_event(propagate)]`，触发器会换成 `PropagateEntityTrigger`：它会沿着指定的遍历关系（默认是 `ChildOf`，也就是一路向父节点爬，也可以换成任何自定义 `Relationship`）逐层重设目标实体并触发观察者。中途任意观察者调用 `event.propagate(false)` 就能截停冒泡（也可以配置 `auto_propagate` 默认向上冒泡）——这正是前端和 UI 领域熟悉的事件冒泡加 `stopPropagation`。
 
-`#[entity_event(propagate)]` 换成 `PropagateEntityTrigger`（`event/trigger.rs:296`）：沿 `Traversal`（默认 `ChildOf`，即向父级冒泡；可指定任意 relationship 组件）逐层重设 target 并触发，observer 可调 `click.propagate(false)` 中途截停——就是 UI 事件冒泡 + `stopPropagation`，auto_propagate 可默认开启。
+### 内置组件生命周期事件
 
-### 2.5 内置生命周期事件
+组件的 `Add`、`Insert`、`Remove`、`Discard`、`Despawn` 都是由 `EntityComponentsTrigger` 驱动的内置 `EntityEvent`。它们在**组件发生增删改的那一行代码当下**同步触发（不是拖到帧末！），所以你在 `add_observer(|_: On<Add, Mine>| ...)` 里的逻辑会在 `spawn` 生效的同一时刻立刻跑起来。上面结构体里给这五个事件留的专属字段，正是为了省下高频触发时的哈希表开销。
 
-组件的 Add/Insert/Remove/Discard/Despawn 是 `EntityComponentsTrigger` 驱动的 EntityEvent：改动发生时在**改动的调用点**同步触发（不是帧末！），所以 `world.add_observer(|_: On<Add, Mine>| ...)` 能在 spawn 的同一行代码里生效。`Observers` 结构里这五个事件有专属的 `CachedObservers` 字段，就是为了免 HashMap 查表。
+## 一帧时序对比：`Messages`、`Observer` 与 Unity DOTS ECB 事件
 
----
+把三种事件机制放在同一条时间轴上，生效时机一目了然：
 
-## 3. 一帧时序对比
+```text
+Bevy Messages（双缓冲队列）：
+  [帧 N 调度运行]   写系统 ──write──▶ messages_b
+                    读系统（按调度顺序）──read──▶ 游标推进
+  [帧末更新]        message_update_system 交换缓冲（messages_b 变为 messages_a）
+  [帧 N+1]          读系统依然能读到帧 N 的消息（还在 messages_a 里）
+  [帧 N+1 末]       再次交换缓冲，帧 N 的消息被清空
 
-```
-Messages:
-  [帧N Schedule运行]  写系统 --write--> messages_b
-                      读系统(按调度顺序) --read--> 游标推进
-  [帧末] message_update_system: swap 缓冲
-  [帧N+1] 读系统仍能读到帧N的消息（另一缓冲未清）
-  [帧N+1末] update 后帧N消息彻底消失
+Bevy Event + Observer（即时回调）：
+  trigger() 调用处 ──同步执行──▶ observer1 → observer2 → ... → 返回
+  （组件 Add/Remove 等生命周期事件也在改动当下同步执行）
 
-Event + Observer:
-  trigger() 调用点 ──同步──> observer1 → observer2 → ... → 返回
-  （生命周期事件则在组件增删的调用点同步触发）
-
-ProjectStorm ECB 事件:
-  [帧N 系统运行中]  SystemAPI.GetSingleton<EventSpawnSystem.Singleton>()
-                    .CreateCommandBuffer(...).CreateEvent(DamageEvent{...})
-                    ——只是记录命令，事件实体还没诞生
-  [帧N LateSimulation末尾] EventSpawnSystem 回放：生成带 EntityEvent 标记的实体
-  [帧N+1 各系统组] EventHandleSystemBase<T> 查询到实体，逐个 OnHandleEvent
-                   处理中再发的 CreateEvent 又记入 ECB
-  [帧N+1 LateSimulation末尾] EventDestroySystem 记销毁命令（下一帧回放时实体消失）
+ProjectStorm（Unity DOTS）ECB 单帧实体事件：
+  [帧 N 系统运行中] 写系统往 ECB 记录 CreateEvent(DamageEvent { ... })
+                    （只是记命令，事件实体此时还不存在）
+  [帧 N LateSimulation 末] EventSpawnSystem 回放 ECB，真正生成带 EntityEvent 标记的实体
+  [帧 N+1 各系统组]        EventHandleSystemBase<T> 查询事件实体并逐个回调 OnHandleEvent
+                           回调里再发的新事件，又被记进下一轮 ECB
+  [帧 N+1 LateSimulation 末] EventDestroySystem 记销毁命令（下一帧回放时清除）
 ```
 
----
+## 与 Unity DOTS（ProjectStorm ECB 单帧实体事件）深度对比
 
-## 4. 对照 ProjectStorm：ECB 单帧实体事件
+Unity DOTS 项目（以 ProjectStorm 的 `Assets/Modules/Common/EntityEventSystem/` 为例）普遍采用“事件实体 + ECB（EntityCommandBuffer，命令缓冲）”模式，由四个角色组成：
 
-ProjectStorm 的事件系统（`Assets/Modules/Common/EntityEventSystem/`）是 Unity DOTS 的经典事件实体模式，四个角色：
-
-| 文件 | 角色 |
+| 文件或模块 | 职责 |
 |---|---|
-| `EntityEventSystem.cs` | `EntityEvent` 空标记组件 + `EventSpawnSystem`（ECB 回放点，位于 `EntityEventSystemGroup` = `LateSimulationSystemGroup` 末尾）+ `EventDestroySystem`（帧末销毁全部 `EntityEvent` 实体） |
-| `EventUtil.cs` / `EventEmitter.cs` | 发布封装：`GameUtil.E.CreateEvent<T>()`（EntityManager 版，不走 Burst）与 `EventSpawnSystem.Singleton.CreateEvent<T>()`（Burst 友好高频路径） |
-| 事件本体 | `unmanaged IComponentData` struct，如 `DamageEvent { Value, Target, AttackType, IsCritical }` |
-| `EventHandleSystemBase<T>` | 消费基类：每帧 `EntityQuery` 全部 `T` 事件实体，`ToComponentDataArray(TempJob)` 拷出后逐个虚调用 `OnHandleEvent` |
+| `EntityEventSystem.cs` | 定义 `EntityEvent` 空标记组件、`EventSpawnSystem`（在 `LateSimulationSystemGroup` 末尾回放 ECB 生成事件实体）和 `EventDestroySystem`（帧末统一销毁全部事件实体） |
+| `EventUtil.cs` / `EventEmitter.cs` | 发布入口封装，提供普通 `EntityManager` 版本和适合 Burst 高频路径的 ECB 单例版本 |
+| 事件数据结构 | 非托管结构体（`unmanaged IComponentData`），例如 `DamageEvent { Value, Target, AttackType, IsCritical }` |
+| `EventHandleSystemBase<T>` | 消费基类：每帧用 `EntityQuery` 查出所有 `T` 事件实体，拷贝到 `TempJob` 临时数组后逐个虚调用 `OnHandleEvent` |
 
-### 4.1 概念映射
+### 概念逐项映射
 
-| ProjectStorm | Bevy | 差异 |
+| ProjectStorm（Unity DOTS） | Bevy 0.19 | 核心差异 |
 |---|---|---|
-| `struct DamageEvent : IComponentData` | `#[derive(Message)] struct DealDamage` | 都是值语义数据；DOTS 侧必须 `unmanaged` |
-| `EventSpawnSystem.Singleton` + ECB 记录命令 | `MessageWriter::write`（push 进 Vec） | 你的是"先记账、回放点统一落盘"；Bevy 直接落盘 |
-| `EventHandleSystemBase<T>`（一个事件类型一个消费者系统） | `MessageReader<T>`（一个系统可读多种，一个消息可被多个 reader 读） | 消费端形态不同，广播语义相同 |
-| `EventDestroySystem` 销毁实体 = 消息出窗 | 双缓冲 swap，滑出两帧窗口 | 你靠"实体不存在了"，Bevy 靠计数游标 |
-| 事件实体（archetype 分配/销毁） | Vec 里的 `MessageInstance` | Bevy 无实体开销 |
-| `DamageEvent.Target` 字段 + handler 里手工 `Exists/HasComponent` 检查 | `EntityEvent` + `entity_observers` 哈希表直查 | 你是"带地址的数据"，Bevy 有真正的定向分发 |
-| 无 | `On<E>` 可变事件、observer 条件、错误处理 | Bevy 回调链更可控 |
-| 无游标，"实体存在即待处理" | `MessageCursor.last_message_count` | 见 4.2 |
+| `struct DamageEvent : IComponentData` | `#[derive(Message)] struct DealDamage` | 都是值语义数据；DOTS 侧受限必须是非托管类型 |
+| 往 ECB 记命令，回放点统一建实体 | `MessageWriter::write` 直接追加进 `Vec` | DOTS 先记录命令再回放生成实体；Bevy 直接写进缓冲列表 |
+| `EventHandleSystemBase<T>`（每种事件写一个消费系统） | `MessageReader<T>`（一个系统可读多种消息，同一消息可被多个系统读） | 消费端组织形式不同，广播语义一致 |
+| `EventDestroySystem` 销毁实体让消息过期 | 双缓冲交换，滑出两帧窗口自动淘汰 | 前者靠实体消失，后者靠游标和双缓冲 |
+| 事件本身是一个 ECS 实体（占原型表槽位） | 普通 `Vec` 里的 `MessageInstance` | Bevy 没有创建/销毁实体的结构开销 |
+| 在事件字段里带 `Target` + 消费者手工查 `Exists` / `HasComponent` | `EntityEvent` + `entity_observers` 哈希表直达目标实体 | 前者是带目标地址的广播数据，后者有真正的定向分发 |
+| 无内置等价物 | `On<E>` 原地改事件、观察者运行条件、层级冒泡与截停 | Bevy 回调链表达力更强 |
+| 无游标，靠“实体还活着 = 待处理” | `MessageCursor.last_message_count` | 下面细拆差异 |
 
-### 4.2 三个本质差异
+### 三个本质差异
 
-**① 生效时机：你的事件链每跳延迟一帧，Bevy 有"零延迟"选项。**
-ProjectStorm 里 `HealthApplyDamageSystem` 处理 `DamageEvent` 时调用 `E.CreateEvent(new CharacterPropertyChangeEvent{...})`，这个新事件要到**下一帧**的 `EventSpawnSystem` 回放后才诞生，再下一帧才被消费——因果链上每多一跳就多一帧。Bevy Messages 同样是"写后需调度顺序保证"（不排序则最多延迟一帧），但 Observer 是 trigger 调用点同步递归，帧内闭环（如"扣血→判死→立即触发 DieEvent→死亡处理立即跑"一条栈内完成）。DOTS 里要做同步闭环，通常得手动立即回放 ECB 或改用 singleton 轮询，没有现成的"同步触发"原语。
+**1. 生效时机：ECB 因果链每多一跳就多延一帧，Bevy 给了“帧内零延迟”选项**
 
-**② 消费判定：存在性查询 vs 游标计数。**
-`EventHandleSystemBase` 的隐含协议是"事件实体活着 = 没处理过"，所以必须保证事件只活一帧，且**所有**消费者系统都必须在这一帧窗口内查到它——漏了不是"下帧再读"而是永久丢失（下帧实体已销毁）。Bevy 的游标把"读没读"从世界状态（实体存在性）挪到了读方私有状态，消息有两帧宽的容错窗口，读者系统迟一帧也不丢；代价是每个读者都要每帧跑一次才算"尽责"。另外你的查询"不区分新旧帧"（CodeDoc 里自己注明了）：若事件实体生命周期被调长，同一事件会被重复回调——游标模型天然免疫这个问题。
+在 ProjectStorm 里，`HealthApplyDamageSystem` 处理完 `DamageEvent` 后发出的 `CharacterPropertyChangeEvent`，必须等到本帧末尾 `EventSpawnSystem` 回放 ECB 后才诞生，再等到下一帧才被下游消费——因果链每多传一跳就多延迟一帧。Bevy 的 `Message` 如果不手动排序也会最多延迟一帧，但 `Observer` 提供了同步递归选项，像“扣血 → 判死 → 立刻触发死亡事件 → 掉落结算”可以直接在同一次调用栈里一气呵成。
 
-**③ 消费端成本：托管拷贝回调 vs 零分配迭代。**
-`EventHandleSystemBase` 是 `SystemBase`（托管），每帧 `CalculateEntityCount` + `ToComponentDataArray(Allocator.TempJob)` 堆分配 + `foreach` 虚调用，写侧 Burst 了读侧没 Burst。Bevy 的 `reader.read()` 是裸 slice 上的迭代器，零分配零虚调用；调度器还按 `Res/ResMut` 冲突自动并行化多个只读消费者。不过要公平地说：DOTS 事件实体模式的优势是**事件本身进了 ECS 数据模型**——可以被 Query 统计、过滤、Burst 系统批量扫（你的事件实体是普通实体，任何系统都能 join 它）；Bevy Messages 在 Burst/Job 世界里没有对应物，`Messages` 就是主线程资源。这是两套生态约束下的合理选择，不是谁更差。
+**2. 消费判定：靠“实体存不存在” vs 靠“读者私有游标”**
 
-### 4.3 相同的设计判断
+`EventHandleSystemBase` 隐含着一个脆协议：“事件实体还活着，就说明没处理过”。因此事件必须只活一帧，且所有消费者系统必须挤在同一帧内读完——漏了一帧就永久丢了；如果把事件实体寿命调长，又会导致没记状态的消费者反复重复处理同一条事件。
 
-两边在几处做出了同样的取舍，值得记下来：
+Bevy 把“我读到哪了”放进每个读者的私有游标里，消息有两帧容错窗口，读者晚一帧也不会丢，而且天然免疫重复消费。代价只是要求读者系统正常按帧运行，别连续多帧停摆。
 
-- **广播而非路由**：一个事件多个消费者，各拿一份，互不干扰（你：多个 `EventHandleSystemBase<DamageEvent>`；Bevy：多个 reader）。
-- **发布者不关心消费者存在**：都是纯匿名广播，无 request-response。
-- **定向靠数据字段**：`Target: Entity` 是消费者自己 interpretation 的（你手工查 Target 组件）；Bevy 虽然有 `EntityEvent` 分发，但全局 observer 照样能收到所有实体的事件，两级共存。
-- **消费者内再发事件是合法且常见的**（你的 `HealthApplyDamageSystem` → `CharacterPropertyChangeEvent`；Bevy observer → `commands.trigger`）。
+**3. 消费端开销：托管数组拷贝加虚调用 vs 零分配切片迭代**
 
----
+`EventHandleSystemBase` 继承自托管的 `SystemBase`，每帧做一次 `ToComponentDataArray(Allocator.TempJob)` 内存分配，再在托管循环里逐条虚调用 `OnHandleEvent`（写端进了 Burst，读端却没享受到 Burst）。Bevy 的 `reader.read()` 直接在连续内存切片上迭代，零分配、零虚调用，而且多个只读消费者自动多线程并行。
 
-## 5. 选型口诀
+当然也要客观看到 DOTS 事件实体模式的独有优势：**事件本身就是标准 ECS 实体**，任何 Burst 作业和原生 `EntityQuery` 都能直接扫描、统计和过滤它；而 Bevy 的 `Messages` 是普通资源队列，不能直接当成实体参与组件查询。这是两套生态各自约束下的合理取舍。
 
-- **帧级"发生了什么"流水**（伤害、拾取、UI 刷新信号）→ `Message`：可缓冲、可多读、可延迟、可并行。
-- **"此刻必须发生"的反应**（组件生命周期、点击命中某实体、层级冒泡）→ `Event + Observer`：同步、定向、可改数据、可截断。
-- 拿不准时的 Bevy 官方倾向：轮询流水用 Message，世界结构变化和实体定向逻辑用 Observer；UI（bevy_ui）几乎全走 EntityEvent 冒泡。
+### 共同的设计取舍
 
-## 6. 给 ProjectStorm 的三条可借鉴点
+尽管实现不同，两套系统在四处核心设计判断上不谋而合：
 
-1. **读者侧去重窗口**：`EventHandleSystemBase` 若改为记录"已处理的 entity 索引/Generation"（或事件实体加 `Frame` 组件标注出生帧），事件生命周期就可以放宽到 N 帧，消费者系统的执行顺序就不必都挤在事件存活帧内。
-2. **消除事件链的逐跳延迟**：对"同一系统组内的因果闭环"（伤害→死亡→掉落），可以在消费回调里对紧急下游事件做 immediate playback（单独的同步 ECB），或像 Bevy Observer 一样把"必须帧内闭环"的逻辑改成直接函数调用而非事件。
-3. **消费端去分配化**：`ToComponentDataArray(TempJob)` 每帧分配可换成 `foreach (var (evt, e) in SystemAPI.Query<RefRO<T>>().WithEntityAccess())` 直接迭代 chunk，配合把 `OnHandleEvent` 改成 static + Burst 可调用（`[BurstCompile]` 静态方法处理数据部分），消掉托管虚调用与每帧 GC 分配。
+- **默认广播而不是一对一路由**：一条事件可以同时被任意多个消费者独立消费，互不干扰。
+- **发布者和消费者彻底解耦**：发布端只管发，不关心有没有人听，也不期待返回值。
+- **定向靠字段承载**：事件里经常携带目标实体字段；哪怕 Bevy 提供了专门的 `EntityEvent` 实体定向派发，全局观察者依然可以监听全场的同类事件。
+- **消费者里继续发新事件是常态**：无论在 DOTS 处理伤害时发属性变更，还是在 Bevy 观察者里再 `commands.trigger`，都是正常且常见的链式用法。
 
-## 附：源码索引
+### 对 ProjectStorm 的三条反向借鉴
 
-| 内容 | 位置 |
+1. **给消费者补上“已读去重”或给事件打出生帧号**：只要消费者能区分新旧事件，事件实体的存活窗口就可以放宽到多帧，不用逼着所有消费系统死挤在同一帧顺序里。
+2. **因果闭环不必强行全走异步事件**：对于必须同一帧内完成连锁反应的核心逻辑（比如伤害 → 死亡 → 掉落），可以在局部走同步回放 ECB，或直接拆成普通同步函数调用，省去跨帧延迟。
+3. **消除消费端每帧分配与虚调用**：用 `SystemAPI.Query<RefRO<T>>().WithEntityAccess()` 直接遍历块内存，把数据计算部分抽成 `[BurstCompile]` 静态方法，就能省掉每帧的 `TempJob` 拷贝和托管虚调用开销。
+
+## 实战选型建议
+
+- **帧级“刚刚发生了什么”的流水通知**（伤害、拾取、分数变动、状态刷新）→ 用 **`Message`**，缓冲解耦、多方并行读取最稳妥。
+- **“此刻必须立刻响应”的反应式逻辑**（组件增删初始化、鼠标点中具体物体、UI 沿层级冒泡并拦截）→ 用 **`Event + Observer`**，同步直达、支持原地修改事件和中途截停。
+
+## 源码与参考索引
+
+| 内容 | 源码或参考位置 |
 |---|---|
-| `Messages` 双缓冲、write/update | `crates/bevy_ecs/src/message/messages.rs` |
-| 游标 | `crates/bevy_ecs/src/message/message_cursor.rs` |
-| Writer/Mutator 系统参数 | `crates/bevy_ecs/src/message/message_writer.rs`、`message_mutator.rs` |
-| 每帧 update 驱动 | `crates/bevy_ecs/src/message/update.rs` |
-| `Event`/`EntityEvent` trait 与文档 | `crates/bevy_ecs/src/event/mod.rs` |
-| Trigger 策略（全局/实体/冒泡/组件生命周期） | `crates/bevy_ecs/src/event/trigger.rs` |
-| Observer 组件与 runner（防重入） | `crates/bevy_ecs/src/observer/distributed_storage.rs`、`observer/runner.rs` |
-| 观察者注册表 | `crates/bevy_ecs/src/observer/centralized_storage.rs` |
-| `On` 包装 | `crates/bevy_ecs/src/observer/system_param.rs` |
+| `Messages` 双缓冲、`write` / `update` | `crates/bevy_ecs/src/message/messages.rs` |
+| `MessageCursor` 游标 | `crates/bevy_ecs/src/message/message_cursor.rs` |
+| `MessageWriter` / `MessageMutator` | `crates/bevy_ecs/src/message/message_writer.rs`、`message_mutator.rs` |
+| 每帧更新系统 | `crates/bevy_ecs/src/message/update.rs` |
+| `Event` / `EntityEvent` 定义 | `crates/bevy_ecs/src/event/mod.rs` |
+| 全局 / 实体 / 冒泡 / 生命周期触发器 | `crates/bevy_ecs/src/event/trigger.rs` |
+| `Observer` 组件、执行器与注册表 | `crates/bevy_ecs/src/observer/distributed_storage.rs`、`runner.rs`、`centralized_storage.rs` |
+| `On` 参数包装 | `crates/bevy_ecs/src/observer/system_param.rs` |
 | 官方示例 | `examples/ecs/message.rs`、`examples/ecs/observers.rs`、`examples/ecs/observer_propagation.rs` |
-| ProjectStorm 事件系统 | `F:\okzkx\Unity-Project-Storm\Assets\Modules\Common\EntityEventSystem\` |
+| 相关笔记 | [System 参数与数据访问](System参数与数据访问.md)、[关系与层级：ChildOf、Children 与变换传播](关系与层级：ChildOf、Children与变换传播.md)、[实体写路径：Bundle、Commands 与 Query 改值](实体写路径：Bundle、Commands与Query改值.md) |
+
+> 注：本文基于 Bevy 0.19.1 / 0.20.0-dev 本地源码整理，具体实现请以对应符号名为准。

@@ -1,52 +1,62 @@
-# 场景三层含义：glTF scene、WorldAsset与引擎World
+# 场景三层含义：glTF scene、WorldAsset 与引擎 World
 
-> 2026-09-22 建档，施工 3.1.2 中用户提出："平常说的场景是引擎里各元素堆砌的场景，glTF 只是资源集合，会不会有误解"——会，术语确实撞名。本文立三层口径，作为 3.1 起行文与后续文档的"场景"用词基准。
+在写代码和看文档时，“场景（scene）”这个词很容易让人糊涂：glTF 文件里有个 `scenes`，Bevy 老教程里有个 `SceneRoot`，平时聊引擎时又常说“往场景里放相机和模型”。**在本项目里提到“场景”时，必须先分清它属于哪一层：glTF 文件里的 `scenes[]` 只是资产自带的组装说明，`WorldAsset` 是它存成 Bevy 资产后的形态，而真正承载游戏里所有运行对象的容器是引擎 `World`。** 步骤 3.1.2 做的“场景进场”，本质上是一次**资产实例化**，被填满的容器是引擎 `World`。
 
-## §0 主线一句话
+## 一、四层概念一次分清
 
-**"场景"在本项目有三个层面，遇到先问是哪一层**：glTF 文件里的 `scenes[]` = 资产自带的组装说明；`WorldAsset` = 它序列化后的资产形态；**引擎场景（World）= 各元素堆砌的运行时容器**。3.1.2 的"场景进场"是**资产实例化动作**，被填充的容器是引擎 World。
+把平时容易混在一起的四个说法摊开对照，再对应到 Unity 里的常见概念，就很好理解了：
 
-## §1 三层对照表
-
-| 层 | 存在于 | 是什么 | Unity 对应 |
+| 层次 | 存在于哪里 | 到底是什么 | Unity 里的对应概念 |
 |---|---|---|---|
-| glTF `scenes[]` | 资产文件内 | DCC 导出时带出来的节点组织：有哪些根节点、推荐的组装（层级 + transform 一起走） | prefab 资产**内部**的根层级 |
-| `WorldAsset`（子资产 `…#Scene0`） | Bevy 资产系统 | 上者序列化后的资产形态：整棵实体树的存档 | prefab 资产本体 |
-| **引擎场景 = World** | 运行时 | **全量数据库**：所有实体 + 所有资源（含 Vulkan 资源、Time、窗口等非渲染物） | Unity 的整个运行时状态（Scene 们 + 全局管理器） |
-| 场景内容（渲染器语境） | World 的子集 | **会被渲染的实体集合**：资产实例（Mesh3d/MeshMaterial3d/GlobalTransform）+ 相机 + 灯光，按组件 Query 划定 | Unity 的 Scene 内容（会被画的 GameObject） |
+| glTF `scenes[]` | 模型资产文件内部 | 建模软件（如 Blender）导出时附带的节点组织：有哪些根节点、怎么按层级和变换组装起来 | Prefab 资产**内部**的根层级结构 |
+| `WorldAsset`（子资产 `…#Scene0`） | Bevy 资产系统 | 把上面那棵实体树序列化之后形成的资产形态（相当于实体树存档） | Prefab 资产本体 |
+| **引擎场景（`World`）** | 程序运行时 | **全量运行时数据库**：包含所有实体和所有资源（连窗口、时间、Vulkan 设备这些非渲染对象都在里面） | Unity 整个运行时状态（所有已加载 Scene 加全局管理器） |
+| 场景内容（渲染器语境） | `World` 的一个子集 | **一帧里会被渲染的实体集合**：模型实例（`Mesh3d`、`MeshMaterial3d`、`GlobalTransform`）加上相机和灯光，靠组件查询划出来 | Unity 里当前要参与渲染的 GameObject 集合 |
 
-## §2 glTF 文件里为什么会有 "scene"
+## 二、为什么 glTF 文件里也会出现 “scene”
 
-DCC（Blender 等）导出时，场景层级跟着资产走——glTF 的 scene 不是"引擎场景"，是**这个文件自带的组装说明**。FlightHelmet：1 个 scene 挂 6 个根节点；一个文件也可以写多个 scene（多套推荐组装）。所以 `load("…#Scene0")` = 按 DCC 给的默认组装实例化，`GltfAssetLabel::Scene` 的 "Scene" 字样来自 glTF JSON 字段名，指资产内组织。
+用 Blender 等建模软件导出模型时，物体的父子层级和摆放位置会跟着文件一起导出。glTF 规范把这套层级清单命名为 `scenes[]`，所以它**不是引擎里的运行时场景，而是这份模型文件自带的“推荐组装说明书”**。
 
-## §3 Bevy 侧类型现状（0.20.0-dev）
+以 FlightHelmet 头盔为例，它的文件里只有 1 个 `scene`，下面挂着 6 个根节点；复杂的 glTF 文件也可以包含多个 `scenes[]`，提供多套不同的组装方式。因此写 `load("…#Scene0")` 并不是在加载整个游戏世界，而是按模型自带的第 0 号组装方案进行实例化。`GltfAssetLabel::Scene` 里的 `Scene` 字样，纯粹是直译 glTF JSON 里的字段名。
 
-- 序列化实体树资产：`WorldAsset` / 实例化组件 `WorldAssetRoot`（bevy_world_serialization/src/components.rs:23）。**曾用名 `SceneRoot`**——源码注释原话（components.rs:15）："renamed from `SceneRoot`, in the interest of giving 'scene' terminology to Bevy's next generation scene system, available in `bevy_scene`"。即引擎自己把 "scene" 一词让给了书写语法侧，资产侧改名 WorldAsset 消歧；**读旧版教程资料时 Scene/SceneRoot/DynamicScene 对应今天的 WorldAsset/WorldAssetRoot/DynamicWorld**。
-- `bevy_scene` 现在承载 BSN 场景书写语法（bsn! 宏、ScenePatch，见 步骤 1《BSN场景语法与Unity场景对比》）。
-- 实例化行为：spawn `WorldAssetRoot` 后该实体带 `WorldInstance` 组件，且 `#[require(Transform)]`/`#[require(Visibility)]`——根实体即普通实体（≈ Instantiate 出来的 prefab 根）。
+## 三、Bevy 0.20 的新命名：`WorldAsset` 替代了旧的 `Scene`
 
-## §4 本项目的口径
+在 Bevy `0.20.0-dev` 中，序列化后的实体树资产叫 `WorldAsset`，用来把它实例化进世界的组件叫 `WorldAssetRoot`。
 
-- **3.1.2 场景进场 = 资产实例化动作**：loader 白送层级（节点 Transform + ChildOf/Children + primitive 实体 Mesh3d/MeshMaterial3d），进 ECS 的都是实体；引擎 World 是被填充的容器。
-- 引擎场景的完整形态（3.5 收官时）= 头盔实例 + 相机 + 灯光。**相机/灯光不来自任何资产**（FlightHelmet 无内嵌相机灯光），3.1.3 手动 spawn——纯引擎层元素。
-- "摆元素/搭场景"这类引擎层动作，在本项目对应 spawn + Transform，不是 load。
+这个类型以前叫 `SceneRoot`。Bevy 官方源码注释明确解释了改名原因：引擎把 “scene” 这个词让给了新一代场景书写语法系统 `bevy_scene`（也就是 `bsn!` 宏和 `ScenePatch`，详见《[BSN 场景语法与 Unity 场景对比](../../1-熟悉Bevy结构/材料/BSN场景语法与Unity场景对比.md)》），同时把资产侧改名为 `WorldAsset` 来消除歧义。
 
-## §5 速查判定（2026-09-22 用户定案：跟随官方，弃 Scene 措辞）
+因此，读旧版 Bevy 教程时可以按下面这组映射来换算：
 
-**文件里的都是资产，进 World 的都是实体。**行文三分法：
+- 旧 `Scene` → 现在叫 `WorldAsset`
+- 旧 `SceneRoot` → 现在叫 `WorldAssetRoot`
+- 旧 `DynamicScene` → 现在叫 `DynamicWorld`
 
-| 指什么 | 用词 | 弃用 |
+当你 `spawn` 一个带 `WorldAssetRoot` 的实体时，Bevy 会自动给它补上 `WorldInstance`、`Transform` 和 `Visibility` 组件。它就是一个普通实体，作用类似 Unity 里 `Instantiate` 出来的 Prefab 根节点，资产加载完成后，整棵子节点树就会挂到它下面。
+
+## 四、本项目里的职责分界
+
+分清这几层之后，引擎操作和资产加载的边界就很直观了：
+
+- **加载模型 = 资产实例化**：3.1.2 请求加载 FlightHelmet 并生成 `WorldAssetRoot`，加载器自动把节点变换、`ChildOf` / `Children` 父子关系和带网格、材质的子实体展开进 ECS，放进引擎 `World`。
+- **相机和灯光属于引擎层元素**：FlightHelmet 文件里没有任何相机和灯光，所以 3.1.3 需要我们在引擎层手动 `spawn`。步骤 3.5 收官时的完整运行时场景，就是“头盔实例树 + 相机 + 灯光”的合集。
+- **往场景里摆东西靠 `spawn` + `Transform`**：加载文件只是拿资产，把资产放进世界摆好位置永远是 `spawn` 实体的动作。
+
+## 五、全项目用词速查表
+
+一句话口诀：**在文件里的都是资产，进到 `World` 里的都是实体。** 日常写文档和沟通统一按下面标准称呼：
+
+| 想表达什么 | 推荐用词 | 避免使用 |
 |---|---|---|
-| 资产形态 | **WorldAsset / WorldAssetRoot** | "Scene 资产 / 场景资产 / 场景子资产" |
-| glTF 文件内组织 | glTF `scenes[]` 字段 / `#Scene0` 标签 | "glTF 场景"（含糊） |
-| 运行时容器 | **引擎场景 / World** | — |
+| 序列化实体树资产 | **`WorldAsset` / `WorldAssetRoot`** | “Scene 资产”“场景资产”“场景子资产” |
+| glTF 文件里的节点组装清单 | glTF `scenes[]` 字段 / `#Scene0` 标签 | 含糊地称为“glTF 场景” |
+| 运行时大容器 | **引擎场景 / `World`** | — |
 
-两个**改不掉也不必改**的 Scene 残留：`GltfAssetLabel::Scene(0)` 枚举名与标签串 `#Scene0`——它们是 glTF JSON 字段名 `scenes[]` 的直译、资产寻址键的一部分，Bevy 侧同样保留；写代码遇到按"标签串"理解即可。
+有两个地方的 `Scene` 字样改不掉也没必要改：枚举 `GltfAssetLabel::Scene(0)` 和路径标签 `#Scene0`。它们对应 glTF JSON 的原始字段名，是资产寻址键的一部分，Bevy 官方自己也保留了它们，读代码时当成定位标签看就行。
 
-本项目的 `scene` 标识符家族（`scene/` 模块 / `SceneEntryPlugin` / `report_scene_arrival` / `update_ledger` / `report_scene_collected`）取**上表第四行义**——渲染器语境的"场景内容"（World 中会被渲染的子集），**不是 World 全量**：update_ledger 按 Query 维护 Mesh3d/MeshMaterial3d/GlobalTransform（及相机/灯光）的 `InstanceLedger` 账本，report_scene_collected 只做核验（3.1 时采集函数名为 `collect_scene`），不碰窗口与 Vulkan 资源，叫 world 反而名不副实；与被弃名的资产侧 Scene 也无关，不随 WorldAsset 改名。"场景"在这里是渲染器行话（scene = 一帧要画的内容集合），非 Bevy 术语。
+同样，本项目源码里的 `scene/` 模块以及 `SceneEntryPlugin`、`report_scene_arrival`、`report_scene_collected`（以及早期 3.1 的 `collect_scene`，从 4.1 起演进为维护 `InstanceLedger` 的 `update_ledger`）也不需要改名。这里的 `scene` 取的是前面表格里的第四层含义——**渲染器眼里“这一帧要画的场景内容”**（也就是通过组件查询挑出来的模型、相机和灯光），它不管窗口、输入和 Vulkan 设备，并不是整个 `World`，叫 `world/` 反而名不副实。
 
-## §6 复述锚点
+## 六、三个记忆要点
 
-1. glTF 的 scene 是资产自带的组装说明，不是引擎场景——
-2. WorldAsset 是它的资产形态（旧名 Scene/SceneRoot），WorldAssetRoot ≈ Instantiate——
-3. World 是全量数据库，"场景内容"是其中会被渲染的子集（实例+相机+灯光）；scene/ 模块的 scene = 场景内容，不是 World 换名——
+- glTF 里的 `scenes[]` 是模型文件自带的组装说明书，不是游戏运行时场景。
+- `WorldAsset` 是它的 Bevy 资产形态（旧名 `Scene` / `SceneRoot`），生成 `WorldAssetRoot` 相当于把 Prefab 实例化出来。
+- `World` 是包含一切运行状态的全量数据库，“场景内容”是其中参与渲染的子集（模型实例 + 相机 + 灯光）；本项目里的 `scene/` 模块指的就是这一子集。

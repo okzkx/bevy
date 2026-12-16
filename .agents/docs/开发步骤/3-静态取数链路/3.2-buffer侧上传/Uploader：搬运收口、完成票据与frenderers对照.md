@@ -1,69 +1,80 @@
-# Uploader：搬运收口、完成票据与frenderers对照
+# Uploader：批次打包提交、完成票据与 frenderer 对照
 
-> 2026-09-29,3.4 收官后的上传机制补课篇（本批三篇之二）。回答：`Uploader` 的定位与状态、`submit_batch` 七步流程、能力边界、以及卖点——卖点全部对着 frenderer 的底牌打（同是你写的 Vulkan 渲染器，同步策略取了"最简"档）。代码锚点：`ash_renderer/src/vulkan/uploader.rs`（本文主战场）、`ash_renderer/src/upload.rs`（`flush_uploads` 组批）；frenderers：`modules/render/vulkan/src/command_manager.rs:42-115`、`render_texture/rt_util.rs`。内存拓扑见《[Buffer与Staging上传：三跳路径与内存堆拓扑](Buffer与Staging上传：三跳路径与内存堆拓扑.md)》。
+理解了数据为什么走三跳进显存之后，下一个问题就是：实际代码里谁来管 staging（中转缓冲）轮转、谁来录制拷贝命令、怎么把“上传完成了”这个事实告诉后面的渲染步骤？这篇笔记把 `Uploader` 的职责、一次提交的七个步骤以及和参考项目 `frenderer` 的差异一次讲透。**`Uploader` 是一个纯粹的数据传输层：它只管把成批字节安全搬进显存并发出完成票据，完全不关心里面装的是模型还是贴图；把一帧新增的资源合并成一次提交、用一张 timeline（时间线）票据贯通 CPU 查询和 GPU 等待，既压低了驱动开销，也让 CPU 彻底告别逐资源干等。**
 
-## 0. 判定线
+> 说明：本文对照步骤 3 阶段源码（`vulkan/uploader.rs` 与 `upload.rs`）和 `frenderer` 的 `command_manager.rs` / `rt_util.rs` 讲解核心设计；重构后的现行代码目录见《[代码阅读路线](../../../阅读路线/README.md)》。内存堆与三跳路径的物理背景见《[Buffer 与 Staging 上传：三跳路径与内存堆拓扑](Buffer与Staging上传：三跳路径与内存堆拓扑.md)》。
 
-- **`Uploader` 是传输层**：它持有的状态（staging 环、票据账本）全部服务于"搬运的时序安全"，对"搬运的内容"**零状态**——`UploadBatch` 是纯数据（字节 + 目的地句柄），内容决策在 `upload.rs`，驻留账本在 `MeshPool`/`ImageCache`。账与货分家，它才能作为 `Resource` 被任何系统借用。
-- **一次合批 = 一个 staging 范围 + 一次 transfer 提交 + 一张票据**：提交次数从 O(资产) 收口到 O(1)（每帧一批，mesh 6 + 贴图 15 同批）。
-- **完成语义单轨制**：提交挂 **null fence**，完成只由 timeline 票据表达——同一张票，CPU 可查（`get_semaphore_counter_value`）、GPU 可等（帧提交 wait @ALL_COMMANDS）、可当槽位复用判据、可传递给消费方。
-- **失败结构化**：空批不提交不占号；`next_ticket += 1` 在全部 `?` 早退点之后——**虚假完成票据在结构上不存在**。
+## 一、三方分工：谁挑货、谁搬运、谁记账
 
-## 1. 三方分工：组货、搬运、记账
+为了让传输层可以作为公共 `Resource` 被不同系统安全借用，整个上传链路严格把“业务决策、底层搬运、显存登记”拆给了三个互不越界的角色：
 
-| 角色 | 文件 | 职责 | 不碰什么 |
+| 角色 | 对应模块 | 负责做什么 | 刻意不碰什么 |
 |---|---|---|---|
-| 组货 | `upload.rs`（`flush_uploads`，Last 系统） | 快照去重 → 转换 → 组 `UploadBatch` | 不碰队列、不知 GPU 何时完成 |
-| 搬运 | `vulkan/uploader.rs`（`Uploader`） | staging 环 + transfer 提交 + 发票据 | 不拥有任何资产，不记驻留账 |
-| 记账 | `MeshPool` / `ImageCache` | 槽位/驻留账本，发布槽位号 | 不碰队列提交 |
+| 挑货组批 | `upload.rs`（`Last` 阶段的 `flush_uploads`） | 对场景清单去重、转换顶点/贴图字节、拼成纯数据结构的 `UploadBatch` | 不碰 GPU 队列，不管 GPU 什么时候拷完 |
+| 底层搬运 | `vulkan/uploader.rs`（`Uploader`） | 管理 staging 双槽环、往 transfer 队列提交拷贝、推进并发出完成票据 | 不拥有任何模型或贴图资产，不记录显存驻留清单 |
+| 显存记账 | `MeshPool` / `ImageCache` | 分配显存区间与贴图槽位，维护资产驻留表并对外发布编号 | 不碰队列提交 |
 
-## 2. `submit_batch` 七步流程（每步守一条契约）
+`Uploader` 持有的全部状态（双槽中转缓冲、命令缓冲、下一张票据号）都只服务于“搬运过程中的时序安全”，对“具体搬了什么资产”完全无状态。把搬运和资产清单彻底拆开之后，不管以后加网格、加贴图还是加开放世界流送，都能直接复用同一个 `Uploader`。
 
-![一次上传批次的收口](../_assets/submit-batch-flow.png)
+## 二、`submit_batch` 七步流程：每一步守一条安全底线
 
-*读图：右侧条带是完成票据（timeline）——第 6 步向它 +1，消费方在 GPU 侧按值等待、CPU 不阻塞；"全流程唯一 CPU 等待点"徽章挂在第 2 步（槽位复用）。*
+把一帧新增的网格（例如 FlightHelmet 的 6 个子网格）和贴图（15 张 PNG）打包放进一个 `UploadBatch` 后，`Uploader::submit_batch` 会把原本 O(资产数) 次的零碎提交合并为 O(1) 次提交，严格走完下面七步：
 
-1. **空批守门**（uploader.rs:300-307）：四类段全空 → `Ok(None)`，不提交不占号——不留一张永不兑现的票（票据 0 专表空批，永不 signal）。
-2. **定槽守约**（:308-317）：游标取槽 → 查该槽上一轮在飞票据 → timeline 计数不够则 CPU 等（**全流程唯一 CPU 等待点**，只在复用路径，必落日志）。等完才换来两份安全：重置命令缓冲安全、覆写 staging 安全。
-3. **staging 按需扩容**（:319-335）：不够大整槽重建——不踩在飞读，由第 2 步背书。
-4. **CPU 落盘**（:342-345）：本批字节 memcpy 进映射 staging（非 coherent 自动 flush）。必须在录制前——拷贝的源就是它。
-5. **录制四段**（:346-519）：
-   | 段 | 内容 | 屏障语义 |
-   |---|---|---|
-   | buffer 段 | staging→池逐段拷贝 | 段内零屏障——消费者在另一条队列另一份提交，跨队列可见性归票据 |
-   | 图像段 | 每图：免单进场（UNDEFINED→TRANSFER_DST）→ `copyBufferToImage` → 全单出场（→SHADER_READ_ONLY，srcAccess 冲缓存） | 进场免单、出场全单；带 release 时所有权让渡合成进同一条屏障 |
-   | 设备侧段 | 池→池迁移拷贝 | 逐池"写后读"屏障（TRANSFER_WRITE→TRANSFER_READ） |
-   | release 段 | buffer 所有权让渡（EXCLUSIVE 形状） | 3.4 CONCURRENT 后生产路径为空，形状保留 |
-6. **提交发票据**（:520-536）：`queue_submit`（transfer 队列），fence null，signal 票据新值（挂 `TimelineSemaphoreSubmitInfo`，VUID-03239/03241）。
-7. **记账**（:537-541）：占槽 `in_flight=ticket`、`next_ticket += 1`。
+![一次上传批次的七步提交流程](../_assets/submit-batch-flow.png)
 
-## 3. 能力边界：刻意冻结的闭集
+*图：一次上传批次的完整流程。右侧条带表示 timeline 信号量（时间线信号量）进度条——第 6 步提交完成后推进票据号，消费方在 GPU 队列上按值等待，不阻塞 CPU；整个流程唯一的 CPU 等待点位于第 2 步槽位复用。*
 
-**能**：staging→池 buffer 拷贝、staging→2D mip0 单层图像拷贝、池→池设备侧拷贝、EXCLUSIVE buffer release 形状。**不能**：mipmap 生成（无 blit）、3D/cube/array 层、图像→图像拷贝、clear 命令、回读、多队列调度（绑定单一 transfer 队列）。
+1. **空批直接返回**：如果本批里四类拷贝段全为空，直接返回 `Ok(None)`，既不提交命令也不消耗票据号。票据号 0 专门留给空批语义，永远不会被 signal，不会留下兑现不了的空头票据。
+2. **轮转选槽并确认上一轮已完工**：取出当前游标指向的槽位，检查它记录的上一批票据号。如果 timeline 信号量还没走到那个值，CPU 就在这里等待它完成——**这是整个上传流程里唯一的 CPU 等待点**，只发生在槽位复用时，而且一定会打印日志。等完这一步，后面重置命令缓冲和覆写 staging 缓冲才同时安全。
+3. **staging 按需扩容**：如果这批字节总大小超过了当前槽位的 staging 容量，就直接把该槽位的 staging 整块重建加大。因为第 2 步已经确认 GPU 不再读它，重建不会踩到正在执行的拷贝。
+4. **CPU 写入中转缓冲**：把整批字节通过 `memcpy` 写进长期映射好的 staging 缓冲（如果显卡内存不带自动缓存一致，内部自动完成缓存刷新）。数据必须在命令提交前全部写到位。
+5. **按顺序录制四类拷贝段**：
 
-两条配套纪律：目的地资源它一个都不创建（只要求自带 `TRANSFER_DST` usage，创建归 `MeshPool`/`images.rs`）；对齐纪律归调用方（texel block 4B 倍数等）。要 mip 链/回读就是**扩图像段**，不是重构——M2 冻结最小闭集是刻意的（"明确处理，不静默"）。有趣对照：frenderers 反而有 `generate_mipmaps` 和 image→image blit（rt_util.rs:103/140）——它功能更宽、同步更糙（§5），两边的取舍各自自洽。
-
-## 4. 卖点五张牌（对照 frenderer）
-
-| 卖点 | 内容 | frenderer 对照 |
+| 拷贝段 | 录制什么命令 | 屏障（barrier）处理方式 |
 |---|---|---|
-| 一次提交收口一批 | mesh 6 + 贴图 15 = 一次提交一张票；驱动开销摊平 | 一张贴图两次提交（`change_state` + `copied_from_buffer` 各一次，rt_util.rs:29/41） |
-| 完成凭证可传递 | 票据 CPU 可查、GPU 可等、可复用判据、可转交消费方 | 每次调用新建 fence → 等死 → **销毁**（command_manager.rs:97-115）——完成即湮灭，无凭证可交 |
-| CPU 等待只关税 | 逐批路径零 idle；等待只在槽位复用且必落日志（"不冒充零 idle"） | 每次上传 `wait_for_fences(u64::MAX)`，CPU 与搬运完全串行 |
-| 失败结构化 | 空批不占号；改号在早退点之后 | one-shot 路径失败=半途 fence 丢弃，无"承诺账"可对 |
-| 账货分家 | 传输层不拥有资产，内容与驻留各归其主 | 每张贴图自管 `image_state`（rt_util.rs:12-27），状态与搬运耦在资产上 |
+| 缓冲段 | 把 staging 里的各段数据拷进目标显存池 | 段内不插屏障——消费方在另一条队列的另一次提交里，跨队列可见性由 timeline 票据承担 |
+| 图像段 | 每张图依次做：`UNDEFINED` 切 `TRANSFER_DST` → `vkCmdCopyBufferToImage` → 切到 `SHADER_READ_ONLY_OPTIMAL` | 进场不需要保留旧像素；出场带 `srcAccess` 确保写入缓存刷出可见；若需跨队列族交接，所有权释放合并在同一条屏障里 |
+| 设备侧迁移段 | 显存池扩容时，把旧池数据直接拷进新池 | 逐池插入写后读屏障（`TRANSFER_WRITE` → `TRANSFER_READ`） |
+| 缓冲释放段 | 独占模式（`EXCLUSIVE`）缓冲的跨队列族所有权释放 | 3.4 改为共享模式（`CONCURRENT`）后正常路径这里为空，仅保留结构 |
 
-## 5. frenderer 为什么"不需要"这套
+6. **提交命令并挂上票据推进**：向 transfer 队列调用 `queue_submit`，fence（栅栏）直接传 null，通过 `TimelineSemaphoreSubmitInfo`（遵守 `VUID-03239` / `VUID-03241`）让 GPU 在拷贝完成时把计数器推进到新票据号。整个完成语义采用单轨制：同一张票据既能给 CPU 随时查（`vkGetSemaphoreCounterValue`），又能给图形队列在 GPU 上等（`@ALL_COMMANDS`），还能用来判断槽位能不能复用。
+7. **最后才更新槽位并递增票据号**：把当前槽位的在飞票据记为本次 `ticket`，最后再执行 `next_ticket += 1`。因为修改票据号写在所有可能出错早退的 `?` 语句之后，**从代码结构上就杜绝了“提交失败却发出假票据”的可能**。
 
-翻源码的结论：**frenderers 里有等价物——`execute_single_time_command`（command_manager.rs:42），只是它把同步简化成"每次 CPU 等死"**：临时命令缓冲 → `queue_submit`（新建 fence）→ `wait_for_fences(u64::MAX)` → 销毁 fence → 释放缓冲。三个结构性事实让它不需要我们的那套：
+## 三、刻意收窄的能力边界
 
-1. **单队列**：命令池与提交都回 graphics 队列（command_manager.rs:19/112）——没有跨队列交接，"完成凭证"要解决的问题不存在；
-2. **同步契约**：调用处往下走时数据保证就绪，"什么时候可采样"无需记账；
-3. **规模豁免**：上传在启动期、不在帧热路径，逐次等待的代价可忽略。
+在步骤 3 阶段，`Uploader` 故意冻结了一套最小但完整的闭集，只支持明确需要的功能，遇到不支持的情况显式拒绝而不是默默凑合：
 
-所以不是 frenderer 少写了东西，是它的契约（单队列 + 同步上传 + 启动期加载）把那层复杂度整体消掉了。ash_renderer 把上传放进 `Last` 系统、与帧循环同呼吸，"逐次等死"立刻变成毒药——staging 环、票据、GPU 侧等待才成为必需。**这层从"藏在两行调用里"到"亲手拍的板"，正是 3.2/3.3 的学习目标。**
+- **支持的操作**：staging → 显存池缓冲拷贝、staging → 2D 单层 mip0 贴图拷贝、显存池 → 显存池设备侧拷贝、独占缓冲的所有权释放。
+- **暂不支持的操作**：自动生成 mipmap（无图像缩放 blit）、3D / 立方体 / 数组贴图、图像到图像拷贝、清零命令、显存回读、多传输队列并行调度（固定绑定单条 transfer 队列）。
 
-**自测三问**（能答出才算过）：
-1. `Uploader` 持有哪些状态？为什么说它对"内容"零状态？
-2. 全流程的 CPU 等待点在哪？它为什么合法且必要？
-3. 提交挂 null fence 后，"GPU 完成"由谁证明？CPU 和 GPU 各怎么用它？
+配套有两条调用规矩：一是 `Uploader` 绝不替你创建目标缓冲或贴图（目标资源由 `MeshPool` 和 `images.rs` 建好，只要自带 `TRANSFER_DST` 用途即可）；二是字节对齐（例如像素块 4 字节对齐）由调用方排好。将来要支持 mipmap 链或回读时，只需往图像段里加新命令，不需要推翻现有架构。
+
+顺带一提，参考项目 `frenderer` 反而自带 `generate_mipmaps` 和图像 blit（在 `rt_util.rs` 里）——它的功能面更宽，但同步模型更简单粗暴，两边的取舍各有道理。
+
+## 四、对比 `frenderer`：这套设计到底赢在哪五点
+
+| 优势点 | 本项目 `Uploader` | `frenderer` 做法 |
+|---|---|---|
+| 一次提交打包整批 | 6 个网格 + 15 张贴图合并为 1 次提交、1 张票据，大幅摊薄驱动开销 | 一张贴图就要提交两次（切换布局和拷贝数据各一次，`rt_util.rs`） |
+| 完成凭证可复用可传递 | timeline 票据支持 CPU 查、GPU 等、槽位复用判断、跨模块传递 | 每次上传临时新建 fence → CPU 等完 → 立刻销毁（`command_manager.rs`），完成状态用完即丢 |
+| CPU 等待严格受限且透明 | 正常逐批上传零 `wait_idle`，仅在槽位复用时等待且强制打日志 | 每次上传都调用 `wait_for_fences(u64::MAX)`，CPU 和 GPU 完全串行 |
+| 失败不破坏进度状态 | 空批不占号，票据号递增放在所有出错返回之后 | 一次性提交中途失败直接丢弃临时 fence，缺乏统一的进度记录 |
+| 搬运与资产状态彻底解耦 | 传输层不持有任何资产，内容与驻留各归其主 | 每张贴图自己维护 `image_state`，状态管理与上传动作耦合在资产上 |
+
+## 五、为什么 `frenderer` “不需要”这么复杂
+
+翻看 `frenderer` 源码会发现，它其实有等价的搬运入口——`execute_single_time_command`（申请临时命令缓冲 → 提交并挂新建 fence → `wait_for_fences(u64::MAX)` 原地等完 → 销毁 fence 并释放缓冲）。它之所以能省掉环形 staging 和 timeline 票据，是因为满足了三个前提条件：
+
+1. **全程单队列**：命令池和提交全都跑在唯一的 graphics 队列上，没有跨队列交接问题。
+2. **强同步约定**：上传函数一返回，数据就保证已经写进显存，上层根本不用记“这张图现在能不能采样”。
+3. **只在程序启动期运行**：不在每帧渲染的热路径上，启动时多卡几十毫秒可以接受。
+
+所以并不是 `frenderer` 偷工减料，而是它的场景前提把那整层同步复杂度直接消掉了。但一旦像 `ash_renderer` 这样把上传放进 `Last` 阶段的帧循环、准备迎接动态加载和流送，每次上传都让 CPU 原地干等立刻会拖垮帧率——staging 双槽环、timeline 票据和 GPU 侧等待才成为绕不开的必修课。
+
+## 自测三问
+
+读完后可以试着回答下面三个问题来检验掌握程度：
+
+1. `Uploader` 内部保存了哪些状态？为什么说它对“搬运的内容”完全无状态？
+2. 整个 `submit_batch` 流程中，唯一一处 CPU 等待发生在哪一步？为什么这个等待既合法又必要？
+3. 提交时把 fence 传成 null 之后，谁来证明 GPU 已经拷完？CPU 和 GPU 各自怎么使用这份证明？

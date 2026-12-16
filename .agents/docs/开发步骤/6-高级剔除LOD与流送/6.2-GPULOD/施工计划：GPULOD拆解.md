@@ -20,10 +20,10 @@
 
 6.1 收官后的链路：视锥剔除（5.2）→ 遮挡测试（6.1）→ build_indirect → 一次 indirect 绘制；所有实例仍按各自 mesh 最细档绘制——**"看得见但不必画细"的那部分开销还没省**。6.2 补 LOD：
 
-- **对象记录自带 mesh 区间副本**（[instance_table.rs](../../../../../ash_renderer/src/render/resident/tables/instance_table.rs)）：48B 记录 = first_index/index_count/vertex_base/材质槽/局部包围盒（`instance_table.rs:56`、布局镜像 `:77-96`）——每实例一份区间副本，LOD 换档即改写这三字段，命令组装侧（build_indirect.wgsl 读记录写 20B 命令，[indirect.rs](../../../../../ash_renderer/src/render/passes/visibility/indirect.rs) `:255-270`）天然是联动点。
-- **MeshPool 按 `AssetId<Mesh>` 驻留**（[pool.rs](../../../../../ash_renderer/src/render/resident/assets/pool.rs) `:181`）：LOD 档 = 同一逻辑 mesh 的多个独立 Mesh 资产、各占一个 MeshSlot（细分阶梯由生成器/测试实体出，见 §2 核实 1）；GPU 侧需要"对象槽 → 各档区间"的新形状（§5 待决 3）。
+- **对象记录自带 mesh 区间副本**（[instance_table.rs](../../../../../ash_renderer/src/render/resident/tables/instance_table.rs)）：48B 记录 = first_index/index_count/vertex_base/材质槽/局部包围盒（`instance_table.rs:56`、布局镜像 `:77-96`）——每实例一份区间副本，LOD 换档即改写这三字段，命令组装侧（build_indirect.wgsl 读记录写 20B 命令，[indirect.rs](../../../../../ash_renderer/src/render/passes/visibility/passes/indirect.rs) `:255-270`）天然是联动点。
+- **MeshPool 按 `AssetId<Mesh>` 驻留**（[pool.rs](../../../../../ash_renderer/src/render/resident/assets/mesh_pool.rs) `:181`）：LOD 档 = 同一逻辑 mesh 的多个独立 Mesh 资产、各占一个 MeshSlot（细分阶梯由生成器/测试实体出，见 §2 核实 1）；GPU 侧需要"对象槽 → 各档区间"的新形状（§5 待决 3）。
 - **标记链现状**：视锥标记 u32/槽 + 6.1 遮挡标记独立 u32/槽（`instance_table.rs:62-64`）——LOD 档位的传递通道待决（独立环 vs 位打包，§5 待决 2）。
-- **cull push 有余量**：112B（六平面 96 + bound + 垫 16，[cull.rs](../../../../../ash_renderer/src/render/passes/visibility/cull.rs) `:40-43`），maxPushConstantsSize ≥128 保底——LOD 参数（判据阈值/迟滞带/开关）有 16B 余量可用（§5 待决 5）。
+- **cull push 有余量**：112B（六平面 96 + bound + 垫 16，[cull.rs](../../../../../ash_renderer/src/render/passes/visibility/passes/cull.rs) `:40-43`），maxPushConstantsSize ≥128 保底——LOD 参数（判据阈值/迟滞带/开关）有 16B 余量可用（§5 待决 5）。
 - **投影现成可共用**：6.1 金字塔选层已做 AABB 投屏 + 按像素尺寸选 mip——LOD 选档判据同族（屏幕覆盖尺寸），一次投影两处消费（§5 待决 1）。
 - **bevy 参照**（当前 checkout 实存）：**无传统 per-mesh LOD 组件/系统**（grep 无 `Lod` 组件实抓）；[meshlet](../../../../../crates/bevy_pbr/src/meshlet/mod.rs) 是 cluster 级更细路线（cull_shared.wesl 含 screen-size 思想），学判据思想、不搬 cluster 架构（cluster 级归外置，见 §6）。
 

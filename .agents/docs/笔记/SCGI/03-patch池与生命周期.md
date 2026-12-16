@@ -1,28 +1,97 @@
-# 03 patch 池与生命周期（SCGI v2）
+# 03 patch 池与生命周期
 
-`cell_patch[cell_id] ↔ patch_cell[slot]` 组成双向一致表，保证每个活跃格子最多绑定一个物理槽位；全部池数据常驻 `DEVICE_LOCAL` 显存。
+有了几百万个世界空间格子（`cell`）的编址之后，不可能给每个格子都配一份完整光照数据——大部分格子在空气里或墙体内部，根本没有表面。SCGI 只为真正有几何表面的格子动态分配固定数量的 **patch（表面缓存块，默认上限 65,536 条）**，用来存放表面位置、法线、辐照度系数和收敛统计。
 
-## 一、紧凑活跃表与 3 阶段整理（消空转、消僵尸槽）
+**整个 patch 池依靠 `cell_patch[cell_id]` 和 `patch_cell[slot]` 互相指向维持严格一一对应，每帧按“滚出释放 → 按需压紧 → 淘汰并建活跃表 → 屏幕播种”的顺序运行，既防止槽位泄漏，又保证后续辐射估计只处理真正活着的槽位。**
+
+## 一、一帧里的池维护流水线
+
+![SCGI 表面缓存块 (Patch) 生命周期闭环](../_assets/scgi-patch-lifecycle.png)
+
+池子里的全部数据都常驻独显 `DEVICE_LOCAL` 显存。为了保证活跃名单里的槽位索引永远不会过期，真实录制顺序（见 `src/render/passes/gi/passes/frame_draw.rs`）特意把 **整理压紧放在淘汰建表之前**：
 
 ```mermaid
 flowchart LR
-    Scr["scrolling<br/>释放滑出边界的 cell"] --> Ev["eviction<br/>回收心跳超时槽<br/>+ 原子写入 active_patches<br/>+ 填 Indirect dispatch_args"]
-    Ev --> D1["defrag phase 0..2<br/>尾部活槽搬迁填空洞<br/>更新 cell_patch/patch_cell"]
-    D1 --> Alloc["patch_alloc<br/>1/4 屏播种新槽<br/>反遮挡校验历史种子<br/>追加进 active_patches"]
+    Scr["1. scrolling（按需）<br/>释放滑出级联边界的格子"] --> Def["2. defrag（按需多波）<br/>三阶段把存活槽向前压紧<br/>消除空洞并清理旧槽"]
+    Def --> Ev["3. eviction（Indirect）<br/>回收超时槽位或降级离屏<br/>把活槽压进 active_patches<br/>填好 dispatch_args"]
+    Ev --> Alloc["4. patch_alloc（1/4 屏）<br/>轮转播种新槽、校验历史种子<br/>同步追加进 active_patches"]
+    Alloc --> Bnc["5. bounce_alloc（估计后）<br/>按请求补充离屏一跳/二跳槽"]
 ```
 
-1. **滚动释放（`scrolling.wgsl`）**：仅在某级联偏移发生变化时调度，把滑出新包围盒的 `cell_patch[cell]` 置为 `INVALID_PATCH` 并将对应槽 `patch_cell[slot]` 标空。
-2. **心跳回收与活跃表构建（`eviction.wgsl`）**：每帧扫描环形活跃区 `[ring_start, ring_start + ring_count)`，凡 `patch_cell[slot] == INVALID_PATCH` 或 `age > EVICT_AGE`（240 帧，约 4 秒）即回收并解绑；其余存活槽位写入紧凑数组 `active_patches`（b18），同时把 `(active_count + 63) / 64` 写入 `dispatch_args`（b19），供后续 `estimation` 与 `spatial_filter` 执行 `vkCmdDispatchIndirect`。
-3. **三阶段无竞争整理（`defrag.wgsl`，闭环 9.10 B6）**：用 3 个阶段（候选收集 → 搬迁与双向表重定向 → ring 边界收口）在每帧有界波数（2～8 波）内把池尾活槽搬迁至池前空洞，彻底消除旧单 pass 并发读写竞态并维持低碎片水位。
+每一步的具体分工如下：
 
-## 二、屏幕播种、稳定几何与反遮挡历史种子
+### 1. 滚动释放（`scrolling.wgsl`）
 
-- **稳定 `patch_geometry`**：老槽被 `patch_alloc.wgsl` 再次命中时仅刷新 `heartbeat` 与将 rank 提升为 `0`，**不再**每帧随 4×4 块抖动相位覆写 `position/normal`，防止射线起点与法线微抖诱发帧间闪烁。
-- **反遮挡历史种子（闭环 10.8 ①/②）**：新槽分配时通过 `gi.prev_view_proj` 重投影到上一帧未被空间模糊的 1/4 历史图（`hist[prev]` + `prev_guide_pos/norm`），必须同时满足：
-  1. 历史有效（非首帧/非 resize 后首帧）；
-  2. 上一帧 1/4 引导图法线点积 `dot(n, prev_n) ≥ 0.80`；
-  3. 切平面距离 `≤ max(voxel * 0.5, 0.25)` 且三维欧氏距离受限；
-  4. 覆盖率 `alpha > 0.01` 且数值有限。
-  校验通过即解码全彩 RGB L1 写入新槽并赋予低初始计数（加速收敛又不锁死滞后），前景移开露出背景时严格拒止旧前景颜色，彻底消除拖影。
-- **确定性 `cell_id` RNG 种子**：所有估计与空间滤波的 R2/蓝噪声序列均绑定稳定 `cell_id`（`low_bias_hash_32(cell)`），而非易变的物理槽位号 `patch_idx`，确保 `defrag` 搬迁槽位后采样序列零跳变。
-- **全级联有界二跳分配（`bounce_alloc.wgsl`）**：`rank = 0`（屏幕可见）可申请 `rank = 1`（一跳离屏），`rank = 1` 在 `active < min(capacity / 2, 24576)` 门禁内可申请 `rank = 2`（二跳离屏）；`rank = 2` 禁止再申请且单帧请求封顶 `GI_BOUNCE_REQUEST_FRAME_CAP = 1024`，既避免池自激膨胀，又将多跳命中率推升至 Sponza **95.0%**、Emerald Square **90.6%～92.7%**。
+只有相机移动导致某一级联偏移变化时才运行。它把不再满足 `(级联球内, 存储槽一致, 方向桶一致)` 的旧槽解绑，把 `cell_patch[cell]` 和 `patch_cell[slot]` 同时写成空哨兵 `INVALID_PATCH`。
+
+### 2. 三阶段按需整理（`defrag.wgsl`）
+
+随着相机游走和旧槽过期，环形活跃区里会慢慢留下不少空洞。只有当空洞比例达到 **12%**（`DEFRAG_HOLE_PERCENT = 12`）、环形区间占满一半容量，或者上一帧整理还没扫完时，调度器才会触发整理，每帧按画质档运行 **2～8 波**（每波处理 `512` 条槽位）。
+
+它采用双配置环形压紧（把 `read_config` 区间里的活槽紧凑搬到 `write_config` 区间），每波拆成严格的三个阶段并用组内屏障隔开，彻底消除并发读写冲突：
+
+1. **读相位**：每个线程把本波负责的 2 条源槽数据（几何、双份辐照度、滤波缓冲和统计）全部读进线程私有寄存器；
+2. **清源相位**：屏障同步后，把本波读过的旧槽 `patch_cell[src]` 统一清成 `INVALID_PATCH`，保证搬空后不会残留死指针；
+3. **写相位**：再次同步后，给真正存活的槽位原子分配紧凑目标位 `dst`；只有 `dst != src` 时才把大块数据拷过去，并同步改写 `cell_patch[cell] = dst`。等整段区间扫完，就翻转读写配置，并顺手更新下帧 `eviction` 的间接派发组数（`dispatch_args[4]`）。
+
+因为整理先于 `eviction` 执行，后续写进 `active_patches` 的每一个槽位号都是压紧后的最新地址，绝不会出现“刚记下槽位号就被搬走”的错乱。
+
+### 3. 心跳淘汰与活跃表构建（`eviction.wgsl`）
+
+`eviction` 通过 `vkCmdDispatchIndirect` 只扫描环形活跃区 `[start, start + ring_count)`，不再傻傻遍历整个 65,536 容量。它一趟干完三件事：
+
+- **一致性兜底**：顺手检查 `cell_patch[cell] == slot`，清掉任何残留的失配指针。
+- **心跳老化与离屏降级**：用 16 位模差计算每个槽多久没被刷新，默认超时门限为 `EVICT_AGE = 240` 帧（60 fps 下约 4 秒）。如果超时的槽是 `rank = 0`（曾经被屏幕看到过）且开启了多跳，它不会立刻被销毁，而是先**降级为 `rank = 1`（离屏多跳槽）**并刷新一次心跳，多留一个生命周期继续给室内提供反弹光；已经是离屏槽再超时（或关闭多跳）才会真正释放。
+- **打包活跃名单与全池统计**：存活槽通过工作组共享内存汇总写入紧凑数组 `active_patches`（`binding 18`），填好下游 `estimation` 和 `spatial_filter` 所需的线程组数（`dispatch_args`），同时顺手算出全池活跃数、已收敛数、已估计数和方差总和。
+
+## 二、屏幕播种：怎么防止帧间闪烁和鬼影拖色？
+
+屏幕上刚刚看到的表面，是由 `patch_alloc.wgsl` 在 **1/4 分辨率网格**上负责播种的。每帧在每个 $4 \times 4$ 像素块里只挑 1 个子像素，顺序按 `sub = (frame × 7) mod 16` 轮转——因为 7 和 16 互质，16 帧就能不重不漏走遍整块；全屏像素的处理起点也会按帧号哈希平移，避免池子快满时总是屏幕左上角抢光名额。
+
+这里有四个非常关键的防呆设计：
+
+### 1. 纪元标签防重复分配，省去每帧清大表
+
+同一帧里，相邻好几个像素经常落进同一个 `cell`。如果大家同时发现这个格子没 patch，一起往池子里塞就会把池子撑爆。
+
+`patch_alloc` 和 `bounce_alloc` 共用 `cell_marks` 做原子仲裁：每帧生成一个唯一的非零编号 `epoch = frame_index × 2 + 1`（不用 `frame | 1`，避免相邻奇偶帧撞号），谁通过 `atomicExchange(&cell_marks[cell], epoch)` 先换出旧值，谁就拿到这个格子的分配权。这样做的好处是**不需要每帧去清空 8–12 MiB 的 `cell_marks` 显存**；万一池子已满导致分配失败，再把标记重置成 `0`，允许后续帧重试。
+
+### 2. 锁定已有槽的几何锚点，告别抖动闪烁
+
+如果一个 `cell` 已经分配过 patch，`patch_alloc` 只刷新它的 `heartbeat` 并把 `rank` 抬回 `0`，**不再**每帧随着 $4 \times 4$ 子像素相位去覆写 `patch_geometry` 里的位置和法线（仅在原法线退化接近零时修复）。这样光线发射起点和法线就不会每帧微抖，大幅减少明暗交界处的闪烁。
+
+### 3. 反遮挡历史种子：新露出表面既不闪黑也不拖影
+
+新创建一个 patch 时，如果只给它塞一套粗略的天空 IBL 初值，在室内背阴处刚转过拐角时，新表面会在头几帧显得太亮或突兀；如果直接把上一帧屏幕颜色抄过来，前景物体一移开，后面的墙又会把前景的亮色粘成一团鬼影。
+
+SCGI v2 的做法是：通过上一帧的变换矩阵 `gi.prev_view_proj`，把新 patch 的世界坐标重投影回上一帧**未经空间模糊的 1/4 历史图**（`hist[prev]` 加上 `prev_guide_pos` / `prev_guide_norm`），必须同时通过 5 道检查才采纳历史颜色：
+
+1. 上一帧历史有效（不是启动首帧，也不是窗口改尺寸后的首帧）；
+2. 重投影落在上一帧画面范围内，且上一帧深度有效（`prev_depth > 0`）；
+3. 深度相对误差不超过 5%（`abs(ndc.z - prev_depth) ≤ 0.05 × max(ndc.z, prev_depth)`）；
+4. 法线方向一致（`dot(prev_norm, n) ≥ 0.7`）；
+5. 历史有效覆盖率 `hist.a > 0`，且还原预曝光后没有 `NaN` 或超量级坏值（`≤ 1e7`）。
+
+全部通过后，就把全彩 RGB L1 辐照度解码写进新槽，但只给它一个很低的初始更新计数 **`update_count = 3`**——既免去首帧闪黑，又不会把旧值锁死，让后续 15～30 帧快速收敛到当前真实光照；只要深度或法线对不上（例如前景移开露出背景），立刻拒收并退回 IBL 初值，彻底消灭拖影。
+
+### 4. 随机序列绑定 `cell_id`，搬家后采样不跳变
+
+后续辐射估计和空间滤波用到的低差异随机序列，种子全部取自稳定的 `low_bias_hash_32(cell)`，而不是物理槽位号 `patch_idx`。即便 `defrag` 把某条 patch 搬到新槽位，它的采样方向序列照样丝毫不跳。
+
+## 三、离屏多跳分配：怎么让看不见的墙也能反弹光？
+
+如果只有屏幕看到的表面才建 patch，那么照到房间侧面、但目前不在镜头里的那面红墙就没有缓存，间接光反弹一打到它就断掉了。
+
+为此，patch 按可见深度分成三级 `rank`：
+
+- **`rank = 0`**：当前屏幕直接播种或刷新的可见表面；
+- **`rank = 1`**：由 `rank = 0` 的光线打中离屏表面后申请建立的**一跳离屏槽**；
+- **`rank = 2`**：由 `rank = 1` 继续往外打中后申请建立的**二跳离屏槽**。
+
+在 `estimation.wgsl` 追踪半球射线时，只要命中点所在格子还没有 patch，满足条件的线程就会把请求写进 `bounce_requests`，紧接着由 `bounce_alloc.wgsl` 统一分配。为了防止离屏槽无限繁殖把池子撑爆，系统设了三道硬闸门：
+
+- 只有 `rank = 0` 可以申请 `rank = 1`，只有 `rank = 1` 且当前全池活跃数低于 `min(capacity / 2, 24,576)` 时才能申请 `rank = 2`；
+- `rank = 2` 严格禁止再继续申请下一跳；
+- 每帧最多受理 `GI_BOUNCE_REQUEST_FRAME_CAP = 1,024` 条请求（底层请求缓冲上限 4,096），并与屏幕播种共用 `cell_marks` 纪元仲裁。
+
+这套有界二跳机制在保住池子安全水位的同时，把多跳缓存命中率推到了 Sponza **95.0%～95.9%**、Emerald Square **90.5%～92.7%**。

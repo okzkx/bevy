@@ -1,126 +1,141 @@
-# GPU常驻绘制数据流程：从账本行到实例索引的各级账面
+# GPU 常驻绘制数据流程：从实例登记表到着色器查表
 
-> 5.1 功能流程导读（2026-10-15 收官）：一份数据从 ECS 到被 shader 按实例索引读到的全链路走读——三份存储按"写形状"分家的各级账面、四类变更（入行/移动/删除/换内容）的逐时刻对照、失败与稳态路径。文末附[代码改动简要解析](#六代码改动简要解析)（`git show --stat` 实数）。验收与判定线证据见[施工记录](5.1.1-5.1.6-常驻绘制数据施工记录：对象表、模型环与push退役.md)，本文不复述。
+这篇文档沿着数据流向，把 5.1 阶段引入的常驻绘制数据机制完整走一遍：一个物体的数据怎么从 Bevy ECS 里的登记表进入 GPU 显存，着色器又怎么按实例槽号查出它要画的几何、矩阵和材质。读完后，你能清楚掌握三张表各自存什么、什么时候写入安全，以及新增、移动、删除、修改内容这四种操作在每一帧里到底发生了什么。
 
-## 0. 一句话
+**核心判断：把“几乎不变的物体定义”放进只写一次的纯显存对象表，把“经常变动的矩阵和材质”放进双帧槽环形缓冲区，CPU 就不再需要每帧给每个物体打包推送 96 B 参数，GPU 也能第一次自己查表画图。** 各验收项与测试数据见 [施工记录](5.1.1-5.1.6-常驻绘制数据施工记录：对象表、模型环与push退役.md)。
 
-**对象表记住"每个东西怎么画"（写一次），模型环记住"它现在在哪"（每帧增量），材质环记住"它长什么样"（每帧全量），push 只递一个槽号**——CPU 从"每帧递 96B 参数"变成"每帧递 4B 索引 + 只补改动"，GPU 因此第一次拿到了自己找数的能力（5.2 剔除、5.3 indirect 的前提）。
+> 历史演进说明：5.1 收官时，每个 draw 还需要通过 push constants（推送常量）传 4 B 的实例槽号，材质记录大小也是 32 B。从 5.3 改用间接绘制后，逐 draw 的 push constants 已彻底降为 0 B（槽号改由绘制命令的 `firstInstance` 传进 `@builtin(instance_index)`）；材质记录也在后续逐步扩展（先扩到 64 B，现役步骤 13 为 80 B）。下文涉及历史改动统计时保留 5.1 实数，文件路径则同时标明现行目录位置。
 
-## 1. 各级账面全景（谁记什么、谁在何时写）
+## 一、各级数据都在哪、什么时候写
 
+先看整条链路里，CPU 侧和 GPU 侧分别维护了哪些数据：
+
+```text
+CPU 侧：跨帧实例登记表 InstanceLedger（现位于 scene/mechanism/assets/instance_ledger.rs）
+  rows: Entity -> InstanceRow { mesh 句柄, material 句柄, 模型矩阵,
+                                instance_slot（对象表槽号）, bound（已写入的记录身份）}
+  dirty: 本帧有变化、需要检查上传的实体集合
+  freed_slots: 删除或换绑后释放的旧槽号，等待 flush 阶段移交延迟回收队列
+  model_dirty[2]: 模型环待更新集合（按双帧槽奇偶各记一份）
+  stats: 扫描数、处理数、上传字节数、槽位使用量（供远程接口 increment_stats 查询）
+
+GPU 侧：三张常驻数据表 InstanceTables（位于 render/resident/tables/instance_table.rs）
+  对象表  DEVICE_LOCAL（纯显存）  131072 槽 × 48 B  每个槽写一次；改定义 = 分新槽 + 旧槽延迟回收
+  模型环  HOST_VISIBLE（CPU可写） 2 帧槽 × 131072 × 64 B  每帧只重写移动过的物体
+  材质环  HOST_VISIBLE（CPU可写） 2 帧槽 × 65536 × 记录大小  每帧按唯一材质数整表重写
+  实例槽分配器：空闲列表 + 延迟回收队列（等全部帧槽的 fence 结束后归还）
+  材质槽分配器：只增不回收（AssetId -> 槽号，跨帧固定不变）
+
+描述符集（初始化时写一次，运行期不改动）
+  set0: bindless 贴图与采样器表（3.3 既有）
+  set1: 每帧相机与灯光 UBO（Uniform Buffer，每帧只读全局参数）
+  set2: b0 对象表 / b1 当前帧槽模型环 / b2 当前帧槽材质环（只读 SSBO）
+
+着色器（现位于 shaders/scene/gbuffer/gbuffer_write.wgsl + shaders/common/instance.wgsl）
+  顶点着色器：用实例槽号查 objects[slot] 和 models[slot]，把材质槽号用 flat 传给片元着色器
+  片元着色器：用材质槽号查 materials[mat_slot]，拿到颜色和贴图下标
 ```
-ECS 侧（跨帧账本 InstanceLedger，scene/mechanism/assets/ledger.rs）
-  rows: Entity → InstanceRow{mesh柄, material柄, model终值,
-                             instance_slot(对象表下标), bound(记录身份)}
-  dirty: 待盘点行集（发现侧入口，4.1 语义不变）
-  freed_slots: 待交接旧槽（删行/换绑 → flush 消费进停尸房）
-  model_dirty[2]: 模型环待写标记（按帧槽奇偶两套）
-  stats: 扫描/处理/上传字节/槽位存量（BRP increment_stats 读数源）
 
-GPU 存储侧（InstanceTables，render/resident/tables/instance_table.rs）
-  对象表  DEVICE_LOCAL 131072 槽 × 48B   写一次/槽；更新=新槽+停尸房
-  模型环  HOST_VISIBLE ×2 帧槽 × 64B/槽  draw_frame 每帧增量重写
-  材质环  HOST_VISIBLE ×2 帧槽 × 64B/槽  draw_frame 每帧全量重写
-  实例槽 free list + 停尸房（排空=等全部帧槽 fence）
-  材质槽 bump-only（AssetId → 槽号，跨帧稳定，不回收）
+为什么这三张表不会和 GPU 上正在执行的绘制命令撞车？靠的是三条清楚的读写规则：
 
-描述符（init 一次写入，运行期零更新）
-  set0 bindless 双表（3.3 原样）｜set1 每帧 UBO（相机/灯光，4.x 形状不变）
-  set2 b0 对象表 / b1 本帧模型环 / b2 本帧材质环（只读 storage）
-
-着色器（shaders/scene/gbuffer/gbuffer_write.wgsl + shaders/common/instance.wgsl）
-  无逐 draw push（5.3 起槽号走 firstInstance）
-  VS 按 @builtin(instance_index) 读 objects[slot] + models[slot]
-                     → flat varying 材质槽号 → FS: materials[slot]
-```
-
-写纪律（hazard 三条闭合线，与责任边界契约同源）：
-
-| 存储 | 写点 | 在飞安全凭什么 |
+| 存储 | 写入时机 | 为什么不会和 GPU 正在执行的绘制冲突 |
 |---|---|---|
-| 对象表 | flush 的 staging 批次（读侧=图形提交 ALL_COMMANDS 等票据；写侧=槽只来自 bump 或排空点归还） | 新槽在飞 draw 读不到（没人引用）；复用槽的旧读者已被排空点的帧侧等待收口 |
-| 模型环 | draw_frame（`wait_for_slot` 之后） | 本帧槽上一轮提交已被帧槽 fence 等完——与帧 UBO/UI 顶点环同一条证据链 |
+| 对象表 | 上传阶段（`flush_uploads`）通过 staging（中转缓冲区）批量拷贝 | 读这边：图形提交会等待上传票据（timeline semaphore，时间线信号量）完成；写这边：新分配的槽没人正在读，复用的旧槽必须先等所有帧槽的 fence（栅栏，CPU 等待 GPU 完成任务的同步信号）结束才会归还空闲列表 |
+| 模型环 | 绘制准备阶段（`draw_frame`），严格排在 `wait_for_slot` 之后 | `wait_for_slot` 已经等本帧槽上一轮提交的 fence 完成，此时 GPU 正在画的是另一个帧槽，不会碰当前要写的这份缓冲 |
 | 材质环 | 同上 | 同上 |
 
-## 2. 新文件分工表（一层一句话）
+## 二、核心模块分工
 
-| 文件 | 一句话职责 |
-|---|---|
-| `render/resident/tables/instance_table.rs` | 三份 buffer + 槽位账 + set2 描述符 + 打包函数 + 保守包围盒纯函数（627 行，本段主体） |
-| `render/core/target/depth.rs` | DepthTarget/DEPTH_FORMAT 从 `driver/host/frame.rs` 独立（3.6 P1 摊薄兑现位） |
-| `driver/host/drawlist.rs` | DrawList 槽位枚举 + 双环写入（host 侧编排，摊薄新家） |
-| `render/resident/assets/mesh_convert.rs`（扩） | 顶点交错同一遍扫出局部 AABB |
-| `render/resident/assets/pool.rs`（扩） | MeshSlot 携带局部 AABB（commit/replace 增参） |
-| `render/core/device/memory/role.rs`（扩） | `BufferRole::DeviceStorage`（DEVICE_LOCAL storage 表角色） |
+5.1 新增与改动的模块各司其职（括号内注明后续重构后的现行路径）：
 
-## 3. 逐时刻走读：四类变更
+| 5.1 时期位置 | 现行位置 | 职责 |
+|---|---|---|
+| `render/resident/tables/instance_table.rs` | 同路径（记录打包逻辑另拆到 `instance_records.rs`） | 三张表的显存缓冲、槽位分配与延迟回收、set2 描述符绑定，以及局部包围盒保守变换函数 |
+| `render/core/target/depth.rs` | 同路径 | 独立的深度附件目标与格式定义，减轻帧主文件体积 |
+| `driver/host/drawlist.rs` | `driver/drawlist/` 目录 | 枚举本帧可绘制的实例槽号，并把最新数据写入模型环和材质环 |
+| `render/resident/assets/mesh_convert.rs` | `render/core/asset/mesh_convert.rs` | 交错打包顶点数据时，顺便扫出这个网格的局部 AABB（轴对齐包围盒） |
+| `render/resident/assets/pool.rs` | `render/resident/assets/mesh_pool.rs` + `mesh_slot.rs` | 在 `MeshSlot` 里缓存网格的局部 AABB，供后续构建对象记录使用 |
+| `render/core/device/memory/role.rs` | `render/core/device/buffer/allocation/buffer_role.rs` | 新增 `BufferRole::DeviceStorage`，专门给纯显存 SSBO（着色器存储缓冲）使用 |
 
-### 3.1 新对象入场（BRP spawn → 次帧上屏）
+## 三、四类常见操作的逐帧走读
 
+### 3.1 新增物体（生成实体 → 下一帧上屏）
+
+```text
+PostUpdate 阶段（update_ledger）：
+  1. 在实例登记表新建一条记录（instance_slot = None，bound = None），加入脏集合。
+
+Last 阶段前段（flush_uploads）：
+  2. 处理延迟回收：把 freed_slots 移交给 InstanceTables 的延迟回收队列，
+     并对网格池、贴图缓存、对象表三家的延迟回收队列统一执行一次排空（等全部帧槽 fence）。
+  3. 扫描脏记录：确认网格已经驻留显存、材质容器里有对应资产后：
+     - ensure_material_slot 为材质拿到稳定的材质槽号
+     - alloc_object_slot 优先从空闲列表拿一个实例槽（没有再递增分配）
+     - 如果这条记录之前有旧槽，把旧槽送进延迟回收队列
+     - 把 48 B 对象记录排进本批中转缓冲区
+     - 更新记录的 bound 身份，并把实体加入两个帧槽的模型待写集合（model_dirty[0] 和 [1]）
+  4. 合批提交传输命令，拿到上传票据号；图形提交会在 GPU 侧等待这个票据完成。
+
+Last 阶段后段（draw_frame，位于 wait_for_slot 之后）：
+  5. 枚举当前可绘制的实例槽列表。
+  6. 增量写入本帧槽的模型环，全量重写本帧槽的材质环。
+  7. 绑定 set0 / set1 / set2 并提交绘制（5.1 时逐 draw 推 4 B 槽号，5.3 起一次间接绘制，0 B 推送）。
+  8. 下一帧到来时，另一帧槽的模型待写集合被消费，把新槽的矩阵补写到另一份模型环里。
 ```
-PostUpdate  update_ledger：行入账（slot=None, bound=None），dirty 置位
-Last·前段   flush_uploads：
-  ① 停尸房段——freed_slots 交接账消费 + 三家停尸房排空（同一帧侧等待）
-  ② 行扫描——mesh 驻留 ✓ 材质容器在：ensure_material_slot(材质槽 bump)
-     → alloc_object_slot（free list 优先）→ 旧槽(若有)进停尸房
-     → 记录 48B 进 staging（同批）→ bound 落行 → mark_model_dirty（两套奇偶）
-  ③ 合批提交 → 票据；票据值随 `UploadWait`（`RenderFeatures.upload_wait`）被图形提交在 GPU 侧等待
-Last·draw_frame（wait_for_slot 之后）
-  ④ DrawList 槽位枚举：行 → instance_slot + MeshSlot 引脚 → 可绘槽列表（DrawList 组装缓存）
-  ⑤ 模型环增量写（本帧奇偶集）+ 材质环全量写（可绘行材质从容器现读）
-  ⑥ 录制：三集绑定 + 一次 cmd_draw_indexed_indirect（命令环；5.3 起无逐 draw push）
-  下帧：另一奇偶集的环补写（新槽的模型在两个帧槽各就位一次）
-```
 
-**槽号在两帧后完全"住熟"**：帧 N 的环 N%2 由 flush 后的 draw_frame 写，帧 N+1 的环 (N+1)%2 由下一帧补写——期间任何在飞 draw 读到的是自己那套环里的旧值，而旧值属于已消失的旧占用者（其 draw 在槽停尸房排空前已完成）。
+也就是说，**一个新物体在两帧之后，两份模型环就都写好了它的最新矩阵**。在第 N 帧，绘制命令读的是第 N%2 份模型环（刚刚写完）；第 N+1 帧再把矩阵补进另一份模型环。期间 GPU 上还在执行的更早帧，根本没有引用这个新槽，所以不会读到半成品。
 
-### 3.2 移动（set_transform → 同帧环写、次帧上屏与 4.x 同拍）
+### 3.2 移动物体（修改 Transform → 同帧写环，零上传批次）
 
-PostUpdate 传播后 `update_ledger` 只写 `row.model`（不进 dirty，不过上传链）+ 双奇偶标记；draw_frame 取本帧奇偶集 → 64B 直写本帧模型环。**上传零字节、零票据**——移动成本 = 一行账本 + 64B host 写，静态场景两个环都零写入。
+在 `PostUpdate` 阶段变换传播结束后，`update_ledger` 只需要做两件事：更新登记表里的 `row.model`，再把实体记进双帧槽的 `model_dirty[0]` 和 `model_dirty[1]`。它**不进脏上传集合**，不触发任何中转拷贝批次。
 
-### 3.3 删除（despawn → 整树清账 → 槽停尸房 → 复用）
+到了本帧 `draw_frame`，CPU 从本帧对应的待写集合里取出这个实体，往本帧模型环里直接写入 64 B 新矩阵，**显存拷贝上传字节数为 0，也不产生上传票据**。如果整个场景都静止不动，两份模型环的写入量都是 0。
 
-摘组件/despawn → 行清账、`instance_slot` 进 `freed_slots` → flush 把它送 `InstanceTables` 停尸房（**不进 free list**）→ 下帧 flush 开头 `drain_graveyard`：等全部帧槽 fence（在飞 draw 对旧记录的读取收口）→ 归还 free list。日志："对象表停尸房排空:归还 N 个实例槽"。复用槽的新记录写经票据，与新 draw 的读由同一条 ticket 依赖收口。
+### 3.3 删除物体（销毁实体 → 释放旧槽 → 延迟复用）
 
-### 3.4 换内容（mesh Modified / 材质 mutate / 贴图换指）
+当实体被销毁或移除网格组件时，`update_ledger` 会把登记表里对应的记录删掉，并把原来的 `instance_slot` 放进纯整数队列 `freed_slots`。
 
-- **mesh 内容变化**：失效凭据 → 行重脏 → flush 扫描时记录身份 `(mesh_id, ticket, material_id)` 比对失配（ticket 必换）→ 换槽重写（旧槽停尸房）。
-- **材质参数/贴图槽变化**：4.2 的行重挂照跑，但 flush 扫描发现身份未变 → **零换槽零上传**；生效路径 = 材质环每帧全量重写从容器现读（10 万实例共享 5 材质的场景下，一次材质变更 = 5 个材质记录的重写而非 10 万个对象槽的链式 churn——这是材质内容不走 swap 的结构性理由）。
+到 `flush_uploads` 开头，这些旧槽被移交给对象表的延迟回收队列——**注意此时不会立刻放回空闲列表**，因为 GPU 上可能还有上一帧的绘制命令正在读这个槽的数据。等下一帧 `flush_uploads` 排空延迟回收队列时，先等待全部帧槽的 fence 完成，确认没有任何旧绘制还在读这些槽了，再把槽号批量放回空闲列表供后续新物体复用。
 
-## 4. 失败与稳态
+### 3.4 修改网格或材质内容
 
-- **失败**：flush 内槽位/材质槽分配失败 = 容量耗尽（131072/65536 上界），Tier② 报错不截断；环写失败 = host-visible 契约被打破，Tier②。停尸房排空失败保留下帧重试（旧槽多活一帧，无悬空）。
-- **稳态**：脏集空 → flush 空批早退（零盘点零上传保持）；DrawList 槽位枚举 O(在场行) 走访 + 材质环 O(唯一材质数) 重写 + 模型环零写入；逐 draw push = 0（5.3 起命令走 indirect，槽号经 firstInstance 传递——判定线 1 的"参数本体零推送"）。
-- **5.2/5.3 的接口预留**：对象记录里的局部 AABB + set2 的 COMPUTE stage 声明是给 compute 剔除的；记录里的范围三参数是给 indirect 写参的。
+- **网格几何数据发生变化**：资产变更事件会让对应记录重新进入脏集合。扫描时拿当前 `(mesh_id, mesh_ticket, material_id)` 和上次记录的身份一对比，由于网格重新上传后 `mesh_ticket` 变了，就会自动分一个新槽写入新的 48 B 对象记录，旧槽送进延迟回收队列。
+- **材质颜色、参数或贴图引用发生变化**：扫描时发现 `(mesh_id, mesh_ticket, material_id)` 身份没变，因此**对象表完全不需要换槽，也不触发任何上传批次**。新材质参数会在本帧重写材质环时从资产容器现读出来，下一帧直接生效。哪怕有 10 万个物体共用 5 种材质，改一次材质也只是重写那 5 条材质记录，不会牵连 10 万个对象槽。
 
-## 5. 读数口
+## 四、稳态运行、异常处理与后续接口
 
-BRP `increment_stats` 的 `gpu_tables` 段：object_slots/object_capacity/object_graveyard/object_retired_total/material_slots/material_capacity/push_bytes_per_draw=0；上传日志的"对象记录 N 条(换槽重写)"与"实例槽 x/y(停尸房 z)、材质槽 m/n"。
+- **异常保护**：如果对象槽或材质槽达到容量上限（131072 / 65536），或者写入环形缓冲区失败，都会走统一致命错误通道优雅退出，绝不静默截断数据。如果延迟回收队列排空失败，旧槽会安全地多保留一帧等待下次重试，不会造成悬空读取。
+- **稳态开销**：当场景静止不变时，`flush_uploads` 发现脏集合为空直接返回（零扫描、零上传）；每帧只需枚举在场槽位、按唯一材质数重写材质环，模型环写入量为 0。
+- **给后续阶段留好的接口**：对象表记录里提前存好了网格的局部包围盒，而且 set2 描述符在初始化时就声明了 `COMPUTE` 阶段可见，这是留给 5.2 视锥剔除直接用的；记录里的网格索引范围三参数，则是留给 5.3 间接绘制组装命令用的。
 
-## 6. 代码改动简要解析（`git show --stat` 9c78746d5，17 文件 +1321/−303）
+## 五、运行期观测入口
 
-> 以下为 5.1 当时改动实数；逐 draw push 已在 5.3 退役（现值 0），文件路径按现行结构标注。
+通过远程接口 BRP 的 `increment_stats` 命令，可以查看 `gpu_tables` 字段，里面列出了对象表已用槽数、总容量、延迟回收队列里的在途槽数、累计回收数、材质槽使用量以及每次绘制的推送字节数（`push_bytes_per_draw`，5.3 起为 0）。上传日志里也会分列本批写入了多少条对象记录，以及实例槽和材质槽的存量。
 
-**新增（3 件，925 行）**
+## 六、5.1 历史代码改动统计
 
-- `render/resident/tables/instance_table.rs`（+627）——三表 + 槽位账 + set2 + 打包 + 保守 AABB + 单测 4 枚；本段的全部新 Vulkan 结构。
-- `render/core/target/depth.rs`（+144）——DepthTarget/DEPTH_FORMAT 从 `driver/host/frame.rs` 迁出（摊薄，纯移动无语义变化）。
-- `driver/host/drawlist.rs`（+154）——槽位枚举 + 模型/材质双环写入（frame.rs 摊薄的新家）。
+以下记录的是 5.1 落地提交（`9c78746d5`，共 17 个文件，+1321 / −303 行）的真实改动分布，部分文件在后续迭代中已拆分重构，表中一并注明现行去向：
 
-**扩展（8 件）**
+**新增文件（3 个，共 925 行）**
 
-- `driver/upload.rs`（+127/−21）——停尸房段接管 freed_slots、行扫描内记录身份比对与换槽、staging 排布记录段、计量与日志分列。
-- `scene/mechanism/assets/ledger.rs`（+80/−18）——行扩展（slot/bound）、freed_slots 交接账、model_dirty 双奇偶集、update_ledger 三入口适配。
-- `driver/host/frame.rs`（+93/−68）——DrawList 组装外迁 drawlist、双环写入插入点、set2 接线；闸门/acquire/UBO 编排原样。
-- `render/core/device/memory/role.rs`（+14/−2）——`BufferRole::DeviceStorage`（usage/必需属性/优先属性三表各一行）。
-- `render/resident/assets/pool.rs`（+14/−8）——MeshSlot.local_aabb、commit/replace 增参（too_many_arguments 显式豁免）。
-- `render/resident/assets/mesh_convert.rs`（+11）——局部 AABB 同遍扫出。
-- `remote/edit/objects.rs`（+17/−4）——increment_stats 增 `gpu_tables` 段。
-- `driver/host/init.rs`（+25/−10）——InstanceTables 进创建链/拆除链、管线建链增 set2 layout 参数。
+- `render/resident/tables/instance_table.rs`（+627）：实现三张表、槽位管理、set2 描述符、字节打包、包围盒保守变换与 4 个单元测试（打包与布局常量现拆至 `instance_records.rs`）。
+- `render/core/target/depth.rs`（+144）：把深度附件目标从帧主文件里独立出来，不改变原有行为。
+- `driver/host/drawlist.rs`（+154，现拆至 `driver/drawlist/`）：负责槽位枚举与模型环/材质环写入。
 
-**收缩/替换（6 件）**
+**扩展文件（8 个）**
 
-- `render/core/pipeline/`（graphics.rs 等，+84 行中多为注释/日志，PushLayout+pack_push+PushData 约 −70 行）——push 冻结表 96B→4B，96B 打包器整体退役；layout 三集。
-- `driver/host/frame.rs`（−161 净）——DepthTarget 迁出 + DrawCall 换 instance u32 + push 4B + 三集绑定。
-- `shaders/common/instance.wgsl` + `shaders/scene/gbuffer/gbuffer_write.wgsl`（+59/−31）——三表读取、flat varying 材质槽、PushParams 缩 4B。
-- `render/mod.rs`、`driver/host/mod.rs`、`examples/upload_probe.rs`——重出口/挂线/新参适配。
+- `driver/upload.rs`（+127/−21，现拆至 `driver/upload/`）：接管 `freed_slots`、扫描时比对记录身份并换槽、在中转缓冲里排布对象记录、补齐日志统计。
+- `scene/mechanism/assets/ledger.rs`（+80/−18，现为 `instance_ledger.rs`）：记录新增 `instance_slot` 与 `bound`，增加 `freed_slots` 和双帧槽 `model_dirty`。
+- `driver/host/frame.rs`（+93/−68，现拆至 `driver/render_loop/`）：接入绘制列表模块、在 `wait_for_slot` 之后写双环、绑定 set2。
+- `render/core/device/memory/role.rs`（+14/−2，现为 `buffer/allocation/buffer_role.rs`）：增加 `BufferRole::DeviceStorage`。
+- `render/resident/assets/pool.rs`（+14/−8，现拆为 `mesh_pool.rs` + `mesh_slot.rs`）：让 `MeshSlot` 携带局部包围盒。
+- `render/resident/assets/mesh_convert.rs`（+11，现移至 `render/core/asset/mesh_convert.rs`）：转换顶点时顺手算出局部包围盒。
+- `remote/edit/objects.rs`（+17/−4）：给 `increment_stats` 增加 `gpu_tables` 统计段。
+- `driver/host/init.rs`（+25/−10，现为 `driver/vulkan_lifecycle.rs`）：把 `InstanceTables` 接入初始化和逆序销毁链，管线创建传入 set2 布局。
+
+**精简与替换（6 个）**
+
+- `render/core/pipeline/`（删除旧 96 B 打包器约 70 行）：把逐 draw 推送常量从 96 B 缩到 4 B（5.3 起进一步清零），管线布局改为三个描述符集。
+- `driver/host/frame.rs`（净减 161 行）：迁出深度目标，绘制循环改传 4 B 实例槽号并绑定三个描述符集。
+- `shaders/common/instance.wgsl` 与场景绘制着色器（+59/−31）：改为从三张表读取几何、矩阵和材质参数，片元着色器通过 `flat` 变量接收材质槽号。
+- `render/mod.rs`、`driver/host/mod.rs`、`examples/upload_probe.rs`：同步模块导出与调用参数。

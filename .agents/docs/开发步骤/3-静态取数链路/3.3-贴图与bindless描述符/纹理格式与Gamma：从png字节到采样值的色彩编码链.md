@@ -1,125 +1,128 @@
-# 纹理格式与Gamma：从png字节到采样值的色彩编码链
+# 纹理格式与 Gamma：从 PNG 字节到采样值的色彩编码链
 
-> 2026-09-28。3.3.1 贴图链路落地后的知识沉淀，回答五个问题：纹理当前存的是 png 吗？用什么工具解码？解码后以什么格式存成 image？不同格式差在哪？Linear 与 gamma 怎么区分？[显存机制篇](显存机制：Buffer与Image之别、swizzle不透明与访问路径特化.md)管"字节怎么排"（tiling/swizzle），本篇管"字节怎么读"（格式与色彩编码）——两篇合起来才是 texel 的完整解释链。
+步骤 3.3.1 跑通贴图上传后，顺手把整个色彩编码链理清楚。这篇文档回答五个常见问题：贴图进显存后存的还是 PNG 吗？用什么库解码？解码完变成什么格式存进 `VkImage`？Vulkan 那么多纹理格式到底差在哪？Linear（线性空间）和 Gamma / sRGB 到底该怎么区分？如果说[显存机制篇](显存机制：Buffer与Image之别、swizzle不透明与访问路径特化.md)讲的是“像素字节在显存里怎么排”，那这篇讲的就是“这串字节被读出来时怎么理解”——两篇合在一起，才是贴图采样的完整链条。
 
-## 0. 判定线
+**PNG 解码本身从不改动颜色数值，只是把压缩包拆开还原成原始整数像素（必要时补一个不透明的 Alpha 通道）；这串字节究竟代表线性数值还是人眼感知亮度，完全由绑在图像上的格式（`UNORM` 或 `SRGB`）在硬件采样那一刻决定。**
 
-**解码从不改变颜色值：png 里存的整数就是像素值，解码只是拆包（解 deflate、还原行滤波，顶多补一个 alpha 通道）；"这串字节是什么意思"由格式在采样时决定——UNORM 按线性 u/255 读，SRGB 读完再由硬件过一遍 sRGB 解码曲线。同一份 png 字节，挂两种格式，采出两种颜色。**
+## 1. 磁盘上的资产形态：15 张 8-bit PNG
 
-三条随之定案的事实（3.3 已按此实现）：
+本项目默认测试模型 FlightHelmet（位于 `assets/models/FlightHelmet/`）共有 15 张贴图，全部是 PNG 文件，对应 5 个材质各自的 BaseColor（基础色）、Normal（法线）和 OcclusionRoughMetal（环境遮蔽 / 粗糙度 / 金属度三合一图）。
 
-1. **格式决策点在 glTF loader，文件不参与**：bevy 按纹理语义（用途）定 sRGB/线性，落进 `Image.texture_descriptor.format`；png 自带的 gAMA/iCCP 色彩块不被应用。渲染器只剩"映射 + 校验"。
-2. **sRGB↔线性转换是 TMU 固定功能，零着色器成本**（显存机制篇 §4.2 访问路径特化的格式侧实例）。
-3. **同布局才能零重排上传**：R8G8B8A8 的 texel 是 4 字节按 R,G,B,A 地址序排列，与解码输出逐字节相同——copy 引擎只做 tiling 重排，不换通道、不变数值。
+实测文件规格如下：
 
-## 1. 资产形态：15 张 png，8-bit，14 张 512²
+- **尺寸**：14 张 512×512，1 张 32×32（`LensesMat_Normal`）。
+- **通道**：14 张 8-bit RGB，1 张 8-bit RGBA（`LensesMat_BaseColor`，玻璃镜片需要透明通道）。
 
-宿主实跑的 15 张贴图全部是 PNG 文件（`assets/models/FlightHelmet/`），5 材质 × (BaseColor + Normal + OcclusionRoughMetal)。`file` 报告：14 张 512×512、1 张 32×32（LensesMat_Normal）；色彩类型 14 张 8-bit RGB、1 张 8-bit RGBA（LensesMat_BaseColor——玻璃材质要 alpha）。
+PNG 文件在磁盘上包了两层，加载时都需要拆开：
 
-png 容器的两层包装都要拆：
+- **像素数据块（IDAT）**：经过逐行滤波加 deflate 压缩。解码就是把压缩解开、把行滤波还原回原始整数，**不会改变像素本身的数值**。
+- **元数据块**：`IHDR` 记录宽高、位深和通道类型，Bevy 会读取它；但 `gAMA`、`iCCP` 这类色彩管理元数据块会被 Bevy 直接忽略。
 
-- **行滤波 + deflate 压缩**（IDAT）：解码 = 逐行还原滤波器再解压，只还原整数，颜色值不动。
-- **元数据块**（IHDR 位深/色彩类型、gAMA、iCCP…）：bevy 只读前者当形状；后者（色彩管理）一律忽略。
+因此，贴图在磁盘上的文件体积和在显存里的体积完全不同：磁盘上是压缩后的大小，显存里展开成每像素 4 字节的未压缩 RGBA8——15 张贴图合计 **14,684,160 字节（约 14.7 MB）**，与 3.3.1 实际运行日志完全一致。
 
-文件在磁盘上多大 ≠ 在显存里多大：磁盘大小是压缩后字节数，显存里是 w×h×4（RGBA8）的未压缩体量——15 张共 14,684,160 B（14.7MB），与 3.3.1 宿主日志逐字节对上。
+## 2. 解码过程：`image` crate 在 CPU 上统一产出 RGBA8
 
-## 2. 解码：`image` crate 在 CPU 上产出 RGBA8
+负责把 PNG 字节拆包的是 Rust 的 **`image` crate 0.25.2**（由 `bevy_image` 引入，本项目配置 `CompressedImageFormats::NONE` 只关闭 basis / ktx2 这类 GPU 压缩容器，PNG 和 JPEG 照常解码）。驱动解码的是 Bevy 的 `ImageLoader`——在禁用官方渲染插件的宿主里，由我们手动补注册，整个解码跑在后台异步任务里，不占主线程帧时间，也不碰 GPU。
 
-解码器是 Rust **`image` crate 0.25.2**（bevy_image 的依赖，格式按 feature 启用；我们 `CompressedImageFormats::NONE` 只关 basis/ktx2 压缩容器，png/jpeg 照常）。驱动方是 bevy 的 `ImageLoader`——宿主 host.rs 补位注册的那个（TexturePlugin::finish 被禁）。解码在资产流水线的异步任务里做，不占 GPU、不占帧时间。
+CPU 侧的解码调用链（见 `crates/bevy_image`）：
 
-调用链（crates/bevy_image）：
-
-```
-ImageLoader → reader.decode() → DynamicImage::ImageRgb8         （image crate：拆包装）
-           → into_rgba8()                                       （3 通道补 alpha=255）
-           → Image::from_dynamic（image_texture_conversion.rs:36-47）
-           → Image { data: Vec<u8>, texture_descriptor.format } （format 由 is_srgb 定，见 §3）
+```text
+ImageLoader → reader.decode() → DynamicImage::ImageRgb8         （image crate 拆包解压）
+           → into_rgba8()                                       （3 通道自动补 Alpha = 255）
+           → Image::from_dynamic（image_texture_conversion.rs）
+           → Image { data: Vec<u8>, texture_descriptor.format } （format 根据用途决定，见第 3 节）
 ```
 
-要点：
+这里有两个关键点：
 
-- **解码产物 = 源像素值 + 补 alpha**：RGB8 → RGBA8（A=255）；源若是 16-bit png 则产 R16Unorm 等整型，Luma8 则 R8Unorm——`from_dynamic` 按源色彩类型逐分支映射。FlightHelmet 全部落 RGBA8。
-- CPU 侧 `Image.data` 是**紧凑行主序**的线性字节数组（w×4 字节/行），正是 3.2/3.3.1 staging 段直接搬进 VkBuffer 的东西。
+- **解码产物就是原始像素整数，最多补一个 Alpha**：3 通道 RGB8 会被补成 RGBA8（`A = 255`）；如果源图是 16-bit PNG 或灰度图，则会按源色彩类型映射到 `R16Unorm` 或 `R8Unorm`。FlightHelmet 的 15 张图全部落到 RGBA8。
+- **内存布局紧凑且连续**：CPU 侧的 `Image.data` 是按行紧密排列的一维字节数组（每行 `宽 × 4` 字节），正好可以直接塞进步骤 3.2 的 staging 暂存缓冲，交给拷贝引擎搬进显存。
 
-## 3. 格式决策点：文件不决定格式，用途决定
+## 3. 谁决定这张图是 sRGB 还是线性：文件不管，用途决定
 
-bevy_gltf 的 `get_linear_textures`（crates/bevy_gltf/src/loader/gltf_ext/mod.rs:46）把 **normal / occlusion / metallicRoughness**（及各扩展数据贴图）收进线性名单；`is_srgb = !linear_textures.contains(idx)`（loader/mod.rs:1210）——**不在名单即 sRGB**（baseColor、emissive）。
+既然 PNG 里的色彩元数据块被忽略了，那 Bevy 怎么知道哪张图该用 sRGB、哪张该用线性？答案是 **glTF 加载器按贴图用途决定**。
 
-于是同一张 png 的两种命运：
+在 `bevy_gltf` 的 `get_linear_textures`（`crates/bevy_gltf/src/loader/gltf_ext/mod.rs`）里，法线贴图（normal）、遮蔽贴图（occlusion）、金属粗糙度贴图（metallicRoughness）以及各类扩展数据贴图，都会被收进“线性名单”。随后加载器直接按 `is_srgb = !linear_textures.contains(idx)` 判断：**不在名单里的（如 baseColor、emissive 颜色贴图）一律标为 sRGB**。
 
-| 用途 | 语义 | bevy 格式 | 我们的 VkFormat |
+于是同样一张 8-bit PNG，会因为用途不同走向两种 Vulkan 格式：
+
+| 贴图用途 | 数据含义 | Bevy 格式枚举 | 本项目 `VkFormat` |
 |---|---|---|---|
-| baseColor、emissive | 颜色（给光照） | Rgba8UnormSrgb | R8G8B8A8_SRGB |
-| normal、occlusionRoughMetal | 数据（给数学） | Rgba8Unorm | R8G8B8A8_UNORM |
+| BaseColor、Emissive | 给人眼看的颜色（进光照计算） | `Rgba8UnormSrgb` | `R8G8B8A8_SRGB` |
+| Normal、OcclusionRoughMetal | 给公式用的数学参数 | `Rgba8Unorm` | `R8G8B8A8_UNORM` |
 
-FlightHelmet 实测：sRGB 角色 5（全部 BaseColor）/ 线性 10（Normal + OcclusionRoughMetal）。为什么 baseColor 编码、法线不编码，见 §5。
+FlightHelmet 15 张贴图实测分流结果是：**5 张 sRGB（全部 BaseColor）+ 10 张线性（全部 Normal 和 OcclusionRoughMetal）**。渲染器拿到 Bevy 标好的 `Image.texture_descriptor.format` 后，只需要做“格式映射 + 硬件能力检查”，不需要再猜语义。
 
-## 4. VkFormat 解剖：名字即"布局 + 解释"契约
+## 4. 读懂 `VkFormat`：名字里藏着“怎么排”和“怎么读”
 
-格式名读作：分量 × 位宽 × 数值解释。以 R8G8B8A8_UNORM 为例：
+Vulkan 有几百种格式，但命名语法非常统一，拆成三段看就行：**通道排列 × 位宽 × 数值解释**。以 `R8G8B8A8_UNORM` 为例：
 
-- **布局**：每 texel 4 字节，R 在地址 0、G 1、B 2、A 3——与 §2 解码输出逐字节相同，所以上传零重排。
-- **解释**：8bit 无符号整数 → 浮点 u/255（UNORM = unsigned normalized，[0,1]）。
+- **通道与布局**：每个纹素占 4 字节，按内存地址顺序依次是 R、G、B、A，正好和第 2 节解码出来的字节流逐字节一致。因此上传时不需要换通道、不需要改数值，拷贝引擎只负责做瓦片重排。
+- **数值解释**：`UNORM`（无符号归一化整数）表示把 0~255 的无符号整数按线性比例 $u / 255$ 换算成 `[0.0, 1.0]` 的浮点数交给着色器。
 
-数值解释家族（Vulkan 数百个格式的共同语法）：
+常见后缀对应的解释方式如下：
 
-| 后缀 | 字节含义 | 着色器读到的 |
+| 格式后缀 | 显存里的字节含义 | 着色器采样读到的值 |
 |---|---|---|
-| UNORM / SNORM | 无/有符号整数 | 线性归一到 [0,1] / [-1,1] |
-| SRGB | sRGB 编码字节 | 硬件解码后的**线性**值（仅 RGB，A 恒线性） |
-| UINT / SINT | 整数 | 不归一的原始整数 |
-| SFLOAT / UFLOAT | 浮点 | 原样浮点 |
+| `UNORM` / `SNORM` | 无符号 / 有符号整数 | 线性归一化到 `[0, 1]` 或 `[-1, 1]` |
+| `SRGB` | 按 sRGB 曲线编码的整数 | 硬件自动解码后的**线性**浮点值（仅解码 RGB，Alpha 始终按线性读） |
+| `UINT` / `SINT` | 原始整数 | 不做归一化，原样返回整数 |
+| `SFLOAT` / `UFLOAT` | 浮点数 | 原样返回浮点值 |
 
-三组常被混淆的"不同"：
+下面三组概念经常被混为一谈，必须分开看：
 
-1. **SRGB vs UNORM：同布局不同解释**。R8G8B8A8_SRGB 与 R8G8B8A8_UNORM 在显存里字节完全一样（事后无法区分），差异只在 TMU 采样路径上多不过一条固定功能曲线——"存储与解释分离"的格式版（显存机制篇判定线）。也因此格式必须提前定好（§3）：**解释参数挂在 image 上、由 image view 携带，采样器与此无关**——`VkSampler` 根本没有格式参数，只管滤波/寻址/LOD；同一个采样器既可采 SRGB 也可采 UNORM 贴图。这正是采样器能跨贴图去重复用的原因：3.3.4 的 sampler 表只按滤波参数分槽，不按色彩角色分槽。数值方向：编码 0.5 解码后 ≈0.214（线性值变小）——但这是"感知编码 → 物理强度"的翻译而非把图调暗，输出端还要编码回去（§6）。
-2. **位宽 = 精度档位**：8bit 整数（256 档）→ 16bit（65536 档）→ float（指数 + 尾数，HDR）。精度需求决定选型，与编码无关。
-3. **分量序 = 通道怎么排**：R8G8B8A8 与 B8G8R8A8 字节序相反（BGRA 来自显示设备惯例）。我们的 swapchain 是 B8G8R8A8_UNORM——手写清屏色就要按 BGRA 序给。
+1. **`SRGB` 与 `UNORM`：存储字节完全相同，只是读取时的解释不同**。把同一张图片分别存成 `R8G8B8A8_SRGB` 和 `R8G8B8A8_UNORM`，显存里的原始字节一模一样。唯一差别在于采样那一瞬间：如果视图格式是 `SRGB`，**TMU（纹理映射单元）** 的固定功能硬件会顺手过一遍 sRGB 解码曲线，全程不消耗额外的着色器指令。举个数值例子：贴图里存的编码值 `0.5`（整数约 128），按 `SRGB` 读出来大约是 `0.214`——这不是把图调暗了，而是把“人眼感知亮度的一半”翻译回“真实的物理光强”，最终输出到屏幕时还会编码回 `0.5`。同时注意：**格式信息挂在图像和图像视图（`VkImageView`）上，采样器（`VkSampler`）根本不管格式**，只管滤波、寻址和 LOD。同一个采样器既能采 `SRGB` 贴图，也能采 `UNORM` 贴图，这就是 3.3.4 采样器表能跨贴图去重复用的原因。
+2. **位宽决定精度档位**：8-bit 整数只有 256 个台阶，16-bit 有 65,536 个台阶，浮点格式则带指数位、适合 HDR（高动态范围）。选多大位宽取决于精度需求，和色彩编码是两码事。
+3. **通道顺序决定字节排法**：`R8G8B8A8` 和 `B8G8R8A8` 的红蓝字节顺序相反（BGRA 来自显示器硬件的历史惯例）。我们的交换链（swapchain）底板是 `B8G8R8A8_UNORM`，如果直接按原始字节写清屏色就得留意通道顺序。
 
-压缩格式（BC/ASTC/ETC2）是另一维：texel 按块压缩，TMU 就地解压后走同一条采样路径（显存机制篇 §4.2 的 BCn 通路）；`CompressedImageFormats::NONE` 表示我们不收此类容器。无压缩格式建图前还要过 format features 检查（usage 位 → FormatFeatureFlags，3.3.1 `GpuImage::create` 必查 optimal_tiling_features——注意是 SAMPLED_IMAGE 不叫 SAMPLED）。
+至于 GPU 硬件压缩格式（BC / ASTC / ETC2），属于另一条维度：像素按块压缩存进显存，采样时由 TMU 就地解压后再走同一套格式解码路径。建图前无论是否压缩，都必须检查物理设备的 `optimal_tiling_features` 是否支持所需用途（注意在 Vulkan 里采样用途对应的标志叫 `SAMPLED_IMAGE`，不叫 `SAMPLED`）。
 
-## 5. Linear 与 gamma：为什么有两种"颜色格式"
+## 5. 为什么要有 Linear 和 Gamma / sRGB 两种色彩空间
 
-机制先说清三件事：
+背后的原因归结为三件事：
 
-1. **显示端吃 sRGB 信号**。CRT 荧光粉响应曲线的遗留 + 人眼对暗部差异更敏感，使"亮度感知"近似幂律；sRGB 就是给显示信号定的分段编码曲线（短线性段 + gamma 2.4 段，整体 ≈2.2）。美术在编码空间作画，png 里存的就是编码值——这就是 §1 那些整数的身份。
-2. **光照数学只在物理（线性）空间成立**。乘法、加法、平方衰减都是线性运算；拿编码值直接算等于先吃了一遍未知 gamma 的扭曲。
-3. **8bit 预算下，编码是省档位的手段**。sRGB 编码把 256 档在暗部摊得更密；线性 8bit 的暗部会出明显色带。
+1. **显示器吃的是 sRGB 编码信号**：早期 CRT 显示器荧光粉的物理响应，加上人眼本身对暗部明暗变化比亮部更敏感，让整个图像行业约定了一套分段编码曲线——**sRGB**（暗部一小段线性，其余部分接近幂次 $2.4$，整体等效约 $2.2$）。美术在屏幕前调色画出来的 PNG，里面存的就是经过 sRGB 编码后的整数值。
+2. **光照物理公式只在线性空间里成立**：灯光叠加、漫反射乘法、平方反比衰减都是物理光强的线性运算。如果直接拿 sRGB 编码值去做光照乘法，结果就会发生肉眼可见的明暗畸变。
+3. **在 8-bit 预算下，sRGB 编码能把宝贵的刻度留给暗部**：256 个整数如果按线性均匀分配，人眼在暗部会看到明显的色带断层；用 sRGB 编码存储，等于把更多档位倾斜给暗部，画质干净得多。
 
-所以 GPU 的固定分工：**存储端 sRGB 编码（省 bit），采样端硬件解码进线性（TMU 固定功能，零成本），计算全程线性，输出端再编码回 sRGB**。SRGB 格式就是"存储端身份"的声明——采样时自动解码，着色器一行不用写。
+因此现代 GPU 形成了极高效的标准分工：**存储时用 sRGB 编码省空间、保暗部精度 → 采样时由 TMU 硬件零成本解码进线性空间 → 着色器全程在线性空间做光照计算 → 写回最终画面时再编码回 sRGB 给显示器看。**
 
-两条纪律由此而来：
+由此衍生出两条绝对不能破的纪律：
 
-- **数据贴图绝不编码**：法线 (0.5,0.5,1.0)、遮蔽、粗糙度是数学输入不是颜色，过一遍解码曲线 = 法线歪、粗糙度错——§3 线性名单存在的全部理由。
-- **不许双重转换**：SRGB 格式 + 着色器手动 pow = 解码两次，结果一致地错。
+- **数据贴图绝不用 sRGB 格式**：法线 `(0.5, 0.5, 1.0)`、粗糙度、金属度都是纯数学数值，不是给人眼看的亮度。如果标成 `SRGB` 过一遍解码曲线，法线方向会歪掉、粗糙度会整体失真——这就是第 3 节“线性名单”的全部意义。
+- **绝不重复转换**：如果贴图已经是 `SRGB` 格式、硬件自动解码过了，着色器里又手写一次 `pow(color, 2.2)`，就会解码两次，画面整体发黑失真。
 
-Unity 类比：`TextureFormat.RGBA32`（存储布局）与 `GraphicsFormat.R8G8B8A8_SRGB`（解释方式）在 2020+ 拆成两套枚举；颜色贴图勾 sRGB、法线不勾，就是这个机制在编辑器里的开关形态——引擎侧同样把编码下放给硬件采样。
+如果用过 Unity，这和编辑器里的开关是同一回事：Unity 2020 之后把存储布局（`TextureFormat.RGBA32`）和色彩解释（`GraphicsFormat.R8G8B8A8_SRGB`）拆开了；在 Inspector 里给颜色贴图勾上 sRGB、给法线贴图取消勾选，底层做的就是向硬件声明这两种格式。
 
-## 6. 链路两端：入口已实证，出口是 3.4 的待决点
+## 6. 链路的两头：读端自动解码，写端同样可以自动编码
 
-- **入口（已实证）**：15 张 png → image crate 解码补 alpha → Rgba8Unorm(Srgb) → 逐字节进 staging → R8G8B8A8_SRGB/UNORM 的 VkImage（OPTIMAL tiling，重排归 copy 引擎）。整链颜色值未变，唯一的色彩语义变换将在未来采样时由 TMU 做。
-- **出口（待决）**：我们的 swapchain 选 B8G8R8A8_UNORM（[swapchain.rs:67](../../../../../ash_renderer/src/render/core/device/swapchain.rs)），线性值直出上屏。官方 bevy_render 优先挑 SRGB surface，非 SRGB 也会给 swapchain 套 `add_srgb_suffix()` 的 sRGB view 渲染（crates/bevy_render/src/view/window/mod.rs:399-415）——线性值在 ROP 写出时自动编码。清屏时代两者无感；**3.4 画出受光几何后，缺输出编码会在屏幕上显形（中间调偏暗）**。届时二选一：swapchain 换 SRGB 格式（对齐官方），或着色器端手动编码。动不动由用户拍板，此处只立案。
-- **"输出端不自动编码"是错觉（2026-09-28 问答钉）**：Vulkan 同样支持写出时自动编码——往 SRGB 格式的 attachment 写线性值，ROP 按逆曲线编码，与采样端解码互为镜像（同样按格式声明、固定功能、仅 RGB）：
+梳理完整条链路的两头，可以看得非常清楚：
 
-  ```
-  读端：image view 声明 SRGB → TMU 采样时解码（编码值 → 线性）
-  写端：attachment  声明 SRGB → ROP  写出时编码（线性 → 编码值）
-  ```
+- **入口（读端，3.3.1 已落地）**：15 张 PNG 经 `image` crate 解码补齐 Alpha → 标为 `Rgba8UnormSrgb` 或 `Rgba8Unorm` → 原样拷贝进 staging 缓冲 → 存成 `R8G8B8A8_SRGB` / `R8G8B8A8_UNORM` 的 `VkImage`。全过程原始像素值原封不动，真正把颜色转成线性值的是采样那一刻的 TMU 硬件。
+- **出口（写端，步骤 3.3 时的待决项与 3.4 定案）**：步骤 2/3.3.1 时期，交换链选用的是 `B8G8R8A8_UNORM`（现行源码位于 [swapchain/mod.rs](../../../../../ash_renderer/src/render/core/device/swapchain/mod.rs) 及同目录 `swapchain_config.rs`）。当时只做纯色清屏看不出问题，一旦 3.4 画出受光几何体，如果把线性光照结果直接输出到 `UNORM` 画布，屏幕中间调就会明显偏暗。而官方 `bevy_render` 的做法是优先选 sRGB 表面，或者给非 sRGB 交换链套一层 sRGB 图像视图（`add_srgb_suffix()`）去渲染。**最终步骤 3.4 拍板采用了“保持 `B8G8R8A8_UNORM` 交换链底板 + 渲染时挂 `B8G8R8A8_SRGB` 视图别名”的方案**，让硬件自动完成输出编码。
 
-  不做成"输出必编码"的全局默认，理由与读端同构：render target 多是中间产物（HDR 光照缓冲、G-buffer、后处理链），无条件编码会污染一切非最终写入。所以两端共用同一设计——**资源格式声明色彩语义**：读端用 UNORM 豁免解码（数据贴图），写端用线性格式豁免编码（HDR/G-buffer），只有"给显示的最终颜色"两头都声明 SRGB。而 present 本身不做像素变换（swapchain 图是显示控制器的直接数据源），编码必须落在进 swapchain 的最后一步写入——ROP（声明 SRGB surface/视图）或最后一批着色器，正是上面那个二选一。
+很多人以为“Vulkan 只有在采样读贴图时会自动解码，写出时不会自动编码”，其实这是一个误解。读端和写端在硬件上是完全对称的一对镜像：
 
-## 7. A/B 审计：frenderer 的同题答卷（2026-09-28）
+```text
+读端：图像视图声明 SRGB → TMU（纹理单元）采样时自动解码（sRGB 编码值 → 线性光强）
+写端：渲染附件声明 SRGB → ROP（输出单元）写出时自动编码（线性光强 → sRGB 编码值）
+```
 
-> frenderer 归档前没有色彩域概念（用户自述"当时对这块了解不清晰"），本节按本篇判定线逐段审计其纹理链路。结论：**"结果对"= 一条合法路线（全局 UNORM + 着色器手动转换）+ 一类恰好严格正确（直显）+ 一类自洽失真（未转换的受光材质）的混合体**——不是机制对，也不是巧合。
+之所以不做成“输出一律自动编码”，道理和读端完全一样：很多渲染目标只是中间缓冲（比如 HDR 光照缓冲、G-Buffer、后处理中间图），这些中间结果必须保持在线性空间里，无条件编码反而会毁掉后续计算。所以 Vulkan 把控制权交给了格式声明：中间缓冲用线性格式跳过编码，只有最终上屏的那一步给画布挂上 `SRGB` 视图（或者在最后一道后处理着色器里手动编码）。因为交换链上屏（present）本身只是把显存里的像素原样扫给显示器、不做任何数学转换，所以编码必须发生在写进交换链图像的最后一步。
 
-实测链路（rust-frenderer）：
+## 7. 旧项目对照：`frenderer` 是怎么处理色彩编码的
 
-- **解码**：同款 `image` crate，一律归一化 RGBA8（texture_from.rs `change_color_type_to_rgba_u8`）；env/HDR 走 Rgba32F——`.hdr` 文件本就线性存储，float 直读，这段对。
-- **格式**：`vk_format_form_types`（rt_from_texture.rs:4）Rgba8→R8G8B8A8_UNORM——颜色/数据不分，全 UNORM；swapchain B8G8R8A8_UNORM。硬件固定功能全程零转换。
-- **着色器层责任分岔**（成败的分水岭）：
-  - `anisotropic.hlsl`（Unity URP PBR 移植）在片元两端手动补了转换：`GammaToLinearSpace(albedo)`（Unity URP 同款三项多项式近似）进 PBR、`LinearToGammaSpace`（精确 sRGB 编码式 1.055·x^(1/2.4)−0.055）出——**机制正确**，即 §6"着色器端手动转换"路线。且只转 albedo（颜色角色）、mask/法线不转——**角色划分与 §3 线性名单一致**：当年虽不知格式机制，但按 Unity 语义搬运时把"颜色转、数据不转"的纪律带对了位置。等价于把 Unity 编辑器在 target 上做的两条硬件转换，搬进了 shader 的进/出口。
-  - 其余材质（mat_cap_role / fur / item_face）不转：光照直接跑在编码值上。"两端不转"互相抵消，整体亮度感守恒、人眼看不出破绽，但 N·L 响应、高光衰减不物理——**自洽失真**（风格化无妨，物理光照有实差）。
-  - GUI/贴图直显：bytes 透传（采样不转→写出不转→上屏与原图语义相同），等价浏览器看图——恰好严格正确。
-  - tone_mapping compute 的 pow(0.4545)（开关默认关）是第三处转换点，归后处理。
+拿旧项目 `frenderer`（归档基准项目）来对照，是一个很好的反面与正面教材。当时写 `frenderer` 时还没有系统建立色彩空间概念，全链路都选了 `UNORM`——那为什么有些画面看起来竟然是对的？逐段拆开看，它其实是三种情况混在一起的结果：
 
-代价与启示：frenderer 把色彩域正确性全压给 shader 纪律——忘转无任何执法（验证层不管，格式系统帮不上），且同一贴图在"转"与"不转"的 shader 间混用会双重失真。本篇路线（格式声明 + 固定功能）把这两件事交给硬件。**对 3.4 的直接输入**：若拍板"swapchain SRGB 格式"路线，从 frenderer/Unity URP 移植 shader 时必须删掉手动出口转换（LinearToGammaSpace），否则双重编码；若选着色器端路线，则沿用 anisotropic.hlsl 的手动惯例。
+- **解码与格式**：同样用 `image` crate 解成 RGBA8（HDR 环境贴图用 `Rgba32F` 线性直读，这部分是对的）；但所有普通贴图一律给 `R8G8B8A8_UNORM`，交换链也是 `B8G8R8A8_UNORM`，硬件全程零自动转换。
+- **着色器里的三种命运**：
+  - **`anisotropic.hlsl`（从 Unity URP 移植的 PBR 着色器）**：入口手动调 `GammaToLinearSpace(albedo)` 转进线性空间做光照，出口再手动调精确的 sRGB 编码公式转回编码值：
+
+    $$f(x) = 1.055 \cdot x^{1/2.4} - 0.055$$
+
+    而且它只转换了基础色（albedo），没有转换法线和遮罩。这套写法在机制上是完全正确的——本质上走了“全局 `UNORM` + 着色器两端手动转换”的合法路线。
+  - **其余受光材质（`mat_cap_role` / `fur` / `item_face`）**：进出口都没转换，直接在 sRGB 编码值上算光照。因为输入没解码、输出也没编码，整体亮度大概互相抵消了，肉眼一时看不出大错，但受光衰减和高光过渡并不符合真实物理规律，属于“自洽失真”。
+  - **GUI 和贴图直显**：字节原样读入、原样写出、原样上屏，相当于用看图软件直接看 PNG，恰好严格正确。
+  - **后处理里的 `tone_mapping` 计算着色器**：还藏着第三处手动 `pow(0.4545)`（默认关闭）。
+
+把色彩转换全压给着色器手动写，最大的隐患是**没有任何自动检查**：忘写不会报错，多写一次也不会报错，而且同一张贴图在不同着色器之间混用极易出错。本项目的做法是把“解码和编码”都交给 `SRGB` 格式和硬件固定功能单元，既省指令又防出错——唯一需要注意的就是，以后从 `frenderer` 或 Unity URP 移植着色器时，如果输出端已经用了 `SRGB` 视图，一定要删掉着色器末尾手写的 `LinearToGammaSpace`，避免重复编码。

@@ -1,44 +1,66 @@
-# egui按需求值流程：从触发判定到镶嵌复用的各级账面
+# egui 按需重绘流程：从双层跳过判定到复用三角形网格
 
-> 7.8 段功能流程导读（面向下一个读代码的人）：egui pass 从"每帧必跑"改为"按需重求值 + 镶嵌复用"后，跨帧状态分住四处账面。验收对照归[施工记录](7.8.1-7.8.3-egui按需求值施工记录：基线取证、两层节拍化与交互零回退.md)，本文只讲机制走读。
+这篇导读梳理 7.8 对 egui 界面管线的节拍化改造：在 7.7 裁掉实体树无效遍历后，如果界面什么都没动，每帧照常跑一遍 egui 布局和网格细分（tessellate，指把 egui 产出的 2D 矢量形状切分成 GPU 能画的三角形列表）依然是纯浪费。7.8 把它改成了“没变化就跳过布局，绘制阶段直接复用上次切分好的三角形网格”。实测耗时下降与交互回归验证见[施工记录](7.8.1-7.8.3-egui按需求值施工记录：基线取证、两层节拍化与交互零回退.md)。
 
-## 0. 账面全景
+**7.8 把 UI 拆成了“常规面板层”和“右上角三维坐标轴（gizmo）层”两个独立更新通道：平时没有交互操作、0.5 秒监控刷新也没到点时，两层都会跳过 egui 布局，渲染阶段只要发现版本号没变，就直接把缓存的三角形网格原样写进顶点缓冲区。**
 
-| 账面 | 住处 | 记什么 | 谁写谁读 |
+## 一、跨帧保存的四份核心状态
+
+| 状态结构 | 所在文件 | 存了什么 | 谁来写、谁来读 |
 |---|---|---|---|
-| 输入积压账 `EguiInput.pending` | framework/input.rs | 面板 pass 跳过帧攒下的 egui 事件（连续移动折叠成一条） | 桥每帧无条件排水写簿记；面板 pass 合并取走 |
-| 帧产出 `EguiFrame` | framework/ui.rs | 两层 shapes + 各自代数 + ppp/屏幕尺寸 | pass 运行帧填充；绘制半边每帧消费 |
-| 镶嵌缓存 `OverlayLogState.{panel,gizmo}_meshes` | framework/paint.rs | (shapes 代数, 镶嵌产物) 两层各一份 | 代数不等才重镶嵌；等则原样复用 |
-| 门控账 `PassGate` | framework/ui.rs | 8 个跨帧 Local：首帧旗/拖拽旗/尺寸快照/相机旋转快照/gizmo 显隐快照/跳帧旗/egui 重绘请求旗/面板层清单（gizmo pass 补记可见性用） | run_egui_pass 独占读写 |
+| `EguiInput.pending` | `overlay/framework/input.rs` | 面板跳过帧期间攒下来的输入事件（连续鼠标移动自动折叠成最新一条） | 输入桥每帧无条件取走窗口事件并更新状态；面板真正运行的那一帧把积压事件合并消费 |
+| `EguiFrame` | `overlay/framework/ui.rs` | 面板与 gizmo 两层的 2D 图形数据、各自递增的版本号（`generation`），以及 `ppp` 缩放比和屏幕尺寸 | 对应图层重绘时写入新图形并把版本号加 1；渲染半边每帧只读消费 |
+| `OverlayLogState.{panel,gizmo}_meshes` | `overlay/framework/paint.rs` | 两层各自缓存的 `(版本号, 已切分的三角形网格)` | 版本号不相等才重新切分网格并更新缓存；相等直接原样复用 |
+| `PassGate` | `overlay/framework/ui.rs` | 8 个跨帧 `Local` 判定状态：首帧标志、UI 拖拽中标志、窗口尺寸快照、相机旋转快照、gizmo 显隐快照、上一帧是否跳过、egui 主动请求重绘标志、面板可见图层列表 | `run_egui_pass` 独占读写 |
 
-不变量：事件只被 egui 消费一次（面板 pass 吃，gizmo pass 永远空事件）；桥簿记（pointer_pos/buttons_down/修饰键）每帧无条件更新，与 pass 是否运行无关；纹理增量（`textures_delta`）只在 pass 帧产生、产生即就地折进图集镜像。
+整套机制守着三条铁律：
+- 每一条输入事件只给 egui 消费一次（全归面板层吃掉，gizmo 子通道永远传空输入）；
+- 鼠标位置、按键按下状态和修饰键状态每帧无条件更新，不管当帧有没有跑 egui；
+- 字体或图片图集的增量更新（`textures_delta`）只在真正运行 egui 的帧产生，并当场合并进本地图集镜像。
 
-## 1. 逐时刻走读（Update 的 run_egui_pass，五类帧）
+## 二、五类典型帧在 `run_egui_pass` 里怎么走
 
-**① 稳态帧**（无输入、快照未到期）：`fps.tick` 照跑 → 组 RawInput（桥排水+簿记）→ 事件为空 → panel_due 假 → `stash_events`（无事件可攒）→ gizmo_due 假（旋转没变）→ **零 pass**。`EguiFrame` 两层代数不动；绘制半边 `tessellate_layer` 看代数相等 → 直接复用镶嵌缓存 → 顶点环照写 → 画面原样。成本：帧墙钟里 egui 侧只剩环写入。
+### 1. 静止稳态帧（无操作、没到 0.5 秒刷新点）
 
-**② 输入帧**（按键/滚轮/焦点/按键释放，或悬于 UI 的移动）：事件非空且面板相关 → panel_due 真 → 取走积压（旧在前）+ 本帧事件 → 若刚从跳帧回来，尾部补发当前位置 → begin_pass → 总控/监控/统计/树窗 → 插件钩子 end → shapes 落 `frame.panel`，代数 +1 → 读 `repaint_delay`，为 0 则 `force_next` 置位。gizmo 层只有相机也变了才跟一趟。
+帧率计时器 `fps.tick` 照常累加，输入桥取完事件发现本帧没有新事件，面板更新条件为假、相机没旋转所以 gizmo 更新条件也为假——**本帧两层都不跑 egui**。`EguiFrame` 里的两个版本号保持不变；轮到渲染阶段调用 `tessellate_layer` 时，看到版本号没动就直接取出缓存的三角形网格，照常写进顶点缓冲区，屏幕显示原封不动。主线程在 UI 上的开销几乎只剩下最后一步拷贝顶点数据。
 
-**③ 快照帧**（0.5s 到期）：fps 快照刷新 → 监控历史采样 + 分位缓存重算（每帧底座部分）→ snapshot_ticked 置 panel_due → 同②走一遍（面板数字这才更新）。每秒两跳，对应基线/优化后分布里的 max 值帧。
+### 2. 交互输入帧（按键、滚轮、焦点变化或鼠标停在面板上移动）
 
-**④ 环视帧**（右键拖拽场景，指针不在 UI 上）：CursorMoved 事件流每帧到 → 移动事件 over_ui 判假 → panel_events 假 → 面板跳过（事件进积压，折叠成最新位置）；相机旋转变 → gizmo_due 真 → 空 RawInput 子 pass 只画 gizmo → `frame.gizmo` 代数 +1。绘制半边：面板层复用缓存、gizmo 层重镶嵌——面板冻结、指示器实时。
+只要有面板相关的输入事件进来，面板层就会唤醒：先把跳帧期间攒在 `pending` 里的旧事件排在前面，拼上本帧新事件（如果刚从跳过状态切回来，还会往末尾补一条当前鼠标位置，防止悬停状态脱节），然后完整跑一遍总控条、监控窗、调试窗和实体树窗口，把新图形写入 `frame.panel` 并把面板版本号加 1。如果 egui 返回的 `repaint_delay == 0`（说明正在播过渡动画或光标闪烁），就把 `force_next` 置位让下一帧继续刷。此时只有当相机也转了，gizmo 层才会跟着跑一趟。
 
-**⑤ 交互拖拽帧**（按住拖选/拖窗，拖拽始于 UI）：press 帧置 `ui_drag` 真 → 此后即使指针拖出窗外，移动事件也触发面板（拖拽不冻结）→ 全键释放帧清 `ui_drag`。同帧 `_ => panel_events` 兜底让按钮事件本身必然触发。
+### 3. 定时刷新帧（每 0.5 秒一次）
 
-## 2. 绘制半边的复用判定（draw_frame 的 paint_overlay）
+每满 0.5 秒，`fps.tick` 触发监控历史采样和分位数缓存更新，同时置起 `snapshot_ticked`，强制唤醒一次面板层把最新帧率、内存和显存数字画上去。每秒刚好两次，这也是压测分布里周期性出现的小尖峰来源。
 
-镶嵌入口 `tessellate_layer(ctx, layer, stored, ppp)`：`layer.generation != stored.0` → `tessellate(mem::take(shapes))` 并落缓存；相等 → 原样复用 `stored.1`。两层各判各的，随后 `flatten_meshes` 按面板先、gizmo 后的画家序摊平进顶点/索引流（gizmo 压顶与单 pass 时代一致）。ppp 变化必经尺寸变化触发两层 pass（代数必 +1），故代数相等蕴含 ppp 相等，缓存不会拿错 dpi 的产物。
+### 4. 右键拖转视角帧（鼠标不在 UI 上）
 
-## 3. 失败与稳态路径
+右键在 3D 画面里旋转相机时，每帧都会来新的 `CursorMoved` 事件，但因为指针不在 UI 区域上，面板层直接跳过（移动事件在积压队列里不断折叠覆盖为最新坐标）。与此同时，`PassGate` 检测到相机旋转变了，只跑一个传空输入的轻量 gizmo 子通道，把右上角坐标轴重画一遍并让 `frame.gizmo` 版本号加 1。渲染阶段于是出现“面板层直接复用旧网格，gizmo 层重新切分网格”的混合状态——既省下了整套面板的重算，又让方向指示器保持满帧丝滑。
 
-- **pass 从未跑过**（首帧前）：两层代数 0、shapes 空、缓存空 → `flatten` 产零 draw → 本帧无 UI，与旧行为一致。
-- **显隐切换**：`windows_open` 写点在 pass 内（checkbox/[×]），出口对比进 force_next，下帧重建即生效；gizmo 关闭走 shapes 清空、代数照推进。
-- **BRP 写选中实体/外部改实体**：`SelectedEntity`/`EntityTreeState` Changed → 下帧面板 due；点选链接力一帧内可见（实测）。
-- **egui 动画**：靠 repaint_delay==0 的 force_next 续帧，动画跑完自动回落稳态。
-- **层可见性补记（面板消失修复）**：egui 按"上一个 pass 画过谁"记账窗口可见性——gizmo 子 pass 不画窗口会让面板层从账面蒸发，下个面板 pass 被视为"窗口刚重现"而重触发淡入（移动中面板只剩半透明残影的根因）。修复：面板 pass 出口记 `visible_layer_ids` 进 PassGate.panel_layers，gizmo pass begin 后逐层 `move_to_top` 补记，换道即保留。新增子 pass 一律照此补记。
+### 5. 从 UI 内部发起的拖拽帧（拖窗口或拖滑块）
 
-## 4. 代码改动简要解析（`git show --stat`：3 文件，+423/−156）
+鼠标在面板上按下那一帧会把 `ui_drag` 设为 `true`。此后哪怕用户拖得太快把鼠标甩出了面板边界，移动事件也依然会唤醒面板，保证拖窗口和拉滑块绝不卡住；直到所有鼠标按键全部松开那一帧，才把 `ui_drag` 清回 `false`。
 
-- `overlay/framework/input.rs`（+35）：`EguiInput` 增 `pending` 积压账与 `pointer_pos`/`any_button_down`/`stash_events`/`drain_pending` 四件——簿记无条件更新语义不变，"欠账补报"纪律原样。
-- `overlay/framework/ui.rs`（+401/−156）：`EguiFrame` 拆两层 `EguiLayer`（shapes+代数）；`PassGate` SystemParam 束；`run_egui_pass` 重排为"节拍底座 → 排水 → 触发判定 → 面板 pass / gizmo pass → 落账"；插件钩子抽 `plugin_hooks_begin/end` 供两 pass 配对。
-- `overlay/framework/paint.rs`（+143/−56）：`OverlayLogState` 增两层镶嵌缓存；镶嵌改 `tessellate_layer`（代数判等），摊平拆 `flatten_meshes`（面板先 gizmo 后）。绘制链其余（图集整传/环写入/push 契约）零改动。
+## 三、渲染阶段怎么判断是否复用网格
+
+进入 `draw_frame` 的 `paint_overlay` 后，两层分别调用 `tessellate_layer(ctx, layer, stored, ppp)`：
+
+- 如果 `layer.generation != stored.0`：说明这一层刚更新过，取出新图形调用 `tessellate` 重新切分成三角形网格，连同新版本号存进缓存；
+- 如果版本号相等：跳过切分，直接复用 `stored.1`。
+
+两层各自拿齐网格后，`flatten_meshes` 按照“先面板、后 gizmo”的画家顺序摊平写进同一个顶点和索引缓冲区，保持 gizmo 始终压在最顶层（和改造前的单通道视觉顺序完全一致）。另外，屏幕缩放比 `ppp`（每逻辑点像素数）一旦变化必然伴随窗口尺寸改变，而尺寸改变一定会强制两层重跑并推进版本号，所以只要版本号相等，就能确保缓存里的网格与当前 DPI 完全匹配。
+
+## 四、边界情况与“面板半透明残影”修复
+
+- **首帧之前**：两层版本号为 0、缓存为空，摊平后产出零条绘制命令，不显示异常残影。
+- **开关子窗口或隐藏 gizmo**：点击勾选框或关闭按钮都在面板通道内修改 `windows_open`，通道出口对比发现有变化就置起 `force_next`，下一帧立刻重画生效；关闭 gizmo 时清空它的图形并递增版本号，渲染阶段自然清掉旧网格。
+- **外部通过 BRP 修改选中实体**：监听到 `SelectedEntity` 或 `EntityTreeState` 发生变更后，下一帧自动唤醒面板，远程点选 1 帧内就能在属性面板上看到联动。
+- **egui 过渡动画**：依靠 `repaint_delay == 0` 持续把 `force_next` 置位，等动画播完后自动停回静默稳态。
+- **修掉拖动视角时的面板残影（图层可见性补记）**：改造过程中踩过一个很隐蔽的坑——egui 内部靠“上一次 pass 画过哪些图层”来判断窗口是不是刚打开。单独跑完一次不画普通窗口的 gizmo 子通道后，egui 会以为所有普通面板都“消失了”，等下一次面板重画时又当成刚弹出的新窗口重新播放淡入动画，结果拖动视角时面板闪成半透明残影。修复办法非常干净：面板通道结束时，把当前可见图层列表 `visible_layer_ids` 记进 `PassGate.panel_layers`；每次跑 gizmo 子通道开始后，逐个调用 `move_to_top` 帮面板层补记一次存在感。后续如果还要拆分新的独立子通道，也必须沿用这条规则。
+
+## 五、本次改动代码一览
+
+以下统计来自真实变更（`git show --stat`：3 文件，+423 / -156）：
+
+- `ash_renderer/src/overlay/framework/input.rs`（+35 行）：给 `EguiInput` 补上积压队列 `pending`，以及 `pointer_pos`、`any_button_down`、`stash_events`、`drain_pending` 四个方法，同时保持指针与按键状态每帧无条件更新。
+- `ash_renderer/src/overlay/framework/ui.rs`（+401 / -156 行）：把 `EguiFrame` 拆成面板和 gizmo 两层 `EguiLayer`；新增 `PassGate` 状态包；把 `run_egui_pass` 重排为“0.5 秒采样底座 → 取输入 → 双层触发判定 → 分别运行面板/gizmo 通道 → 写回状态”；抽出 `plugin_hooks_begin` / `plugin_hooks_end` 供两个通道配对调用。
+- `ash_renderer/src/overlay/framework/paint.rs`（+143 / -56 行）：给 `OverlayLogState` 增加两层三角形网格缓存；把网格切分改造成按版本号复用的 `tessellate_layer`，摊平拆成 `flatten_meshes`。贴图图集上传、顶点缓冲写入与推送常量等下游逻辑保持零改动。

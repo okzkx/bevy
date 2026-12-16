@@ -1,102 +1,105 @@
-# 求交器怎么执行：CPU 录一条 dispatch，射线在 GPU 上生灭
+# 求交器怎么执行：CPU 只录派发命令，射线在 GPU 上现生现灭
 
-"求交器"听起来像一个可以调用的函数：传进一条射线，拿回命中结果。9.4 不是这个形状。CPU 从来拿不到单条射线的结果，它每帧只做三件事：资产期建 BLAS、每帧写地址表、录制命令。射线本身由 compute 线程现场生成，通常只存在一个线程的几十条指令里。
+一听到“光线求交器”，很多人脑海里浮现的是一个函数接口：CPU 传进一条射线，立刻拿回一个命中点。9.4 的实现完全不是这样。CPU 从始至终拿不到单条射线的命中结果，它只管三件事：资产加载时建底层加速结构（BLAS）、每帧更新地址表、给 GPU 录制执行命令。真正的射线是 GPU 计算线程自己现场拼出来的，通常只活在一个线程的几十条指令里，用完就丢。
 
-核心判断：**CPU 的"调用"粒度是 dispatch，不是射线；一次 dispatch 启动几万到几百万个线程，每个线程自己打射线。**
+**CPU 调用求交器的粒度是一次 dispatch（计算派发），而不是单条射线；一次派发就能在 GPU 上同时拉起几万到几百万个计算线程，每个线程自己打射线、自己消化结果。**
 
-## CPU 每帧做的三件事
+## CPU 到底干哪三件事
 
-BLAS 是每份网格的加速结构，TLAS 是场景实例的加速结构；结构本身怎么组织见[加速结构讲解](加速结构讲解：BLAS、TLAS 与两层 BVH.md)。这里只看 CPU 侧的动作。
+两层加速结构（BLAS 和 TLAS）本身长什么样见[加速结构讲解](加速结构讲解：BLAS、TLAS 与两层 BVH.md)。这里只看 CPU 在不同时间点做什么动作：
 
-| 时机 | 动作 | 频次 |
+| 发生时机 | CPU 做的事情 | 频率 |
 |---|---|---|
-| mesh 资产 commit / replace | 查构建尺寸、建 BLAS 存储与加速结构对象、录构建命令、取设备地址写地址表 | 每个资产一次 |
-| 每帧 ② 段 | 写本帧地址表增量、录 `tlas_build` compute、录 TLAS 构建命令、录消费射线的 compute | 每帧一次 |
-| BRP（项目远程调试接口）请求 | 读统计缓冲、把调试图拷回 CPU 转成 PPM 图片 | 按需，不是每帧 |
+| 网格资产首次驻留或替换内容 | 查询构建所需显存大小、创建 BLAS 对象与缓冲、录制构建命令、拿到 64 位设备地址写进地址表 | 每个资产只做一次 |
+| 每一帧的第 ② 段 | 把本帧变动的 BLAS 地址写进地址表，依次录制 `tlas_build` 计算派发、TLAS 构建命令、以及消费射线的计算派发 | 每帧一次 |
+| 收到远程调试（BRP）请求 | 把 GPU 上的统计缓冲或调试图拷贝回 CPU，转成数值或 PPM 图片 | 只有人工排查时按需做，绝不每帧做 |
 
-没有"CPU 调一次 `intersect(ray)`"的接口。原因不是设计偷懒：单条射线的结果要回 CPU，必须等 GPU 执行完再走一次拷贝加 fence（主机侧查询 GPU 是否执行完的同步对象）等待，往返毫秒级；几百万条逐条回读，帧预算不够用。所以命中结果只留在 GPU，给调试图、统计和 9.6 的 GI 使用。
+之所以不提供“CPU 调一次 `intersect(ray)`”的接口，并不是偷懒，而是硬件账算不过来：单条射线的结果要想传回 CPU，必须等 GPU 算完、发起显存拷贝、再等 **fence**（栅栏，CPU 等 GPU 干完活的完成通知），这一来一回就是毫秒级延迟。一帧要打几百万条射线，逐条回读会把帧率彻底拖垮。所以命中结果全部留在 GPU 内部，直接喂给调试图、统计计数以及 9.6 的全局光照更新。
 
-## dispatch 是启动 compute 管线的一条命令
+## 什么是 dispatch：把管线、录制和派发分清
 
-三个概念别混：
+刚开始读 Vulkan 计算代码时，三个词特别容易搅在一起：
 
-- **管线**（pipeline）：init 期用 WGSL 入口、绑定布局、工作组尺寸编译出的设备对象，创建一次。
-- **录制**：每帧把管线绑上命令缓冲（录制 Vulkan 命令的字节流），绑描述符集（着色器读取资源的登记表）、写 push 常量（随命令提交的一小段着色器参数），然后发一条 `vkCmdDispatch`。
-- **dispatch**：一条命令，启动 `gx × gy × gz` 个工作组；每组线程数由 shader 的 `@workgroup_size` 决定，项目里常见 64（一维）或 8×8（二维）。
+- **管线（pipeline）**：程序启动时把 WGSL 着色器入口、资源绑定布局和工作组尺寸编译成的 GPU 可执行对象，只创建一次。
+- **录制（recording）**：每一帧往命令缓冲（发给 GPU 的指令列表）里写操作：绑上管线、绑上 **descriptor set**（描述符集，着色器读资源的登记表）、塞进一小段 **push constants**（推送常量，随命令附带的快速参数），最后写一条派发命令。
+- **dispatch（计算派发）**：真正让 GPU 启动干活的那条命令 `vkCmdDispatch(gx, gy, gz)`。它会一次性启动 $g_x \times g_y \times g_z$ 个工作组；每个工作组里跑多少个线程由着色器里的 `@workgroup_size` 决定，本项目常见一维 `64` 或二维 `8 × 8`。
 
-仓库把绑定和派发封成 `ComputeHandles`：`bind` 绑管线与描述符，`dispatch` 写 push、发 `vkCmdDispatch`、再落一条交接屏障（`ash_renderer/src/render/core/record/compute.rs:85-113`）。屏障的作用是让前一条命令的写对后一条命令可见。9.4 计划有两条这样的 dispatch：
+项目里把“绑定 + 派发 + 同步”封装成了工具 `ComputeHandles`：调 `bind` 绑好管线和描述符，调 `dispatch` 写入推送常量、发 `vkCmdDispatch`，顺手插一道 **barrier**（内存屏障，确保前一步写完的结果对下一步可见）。9.4 阶段用到了两条这样的计算派发：
 
-- `tlas_build`：线程数 = 本帧在场行数，每线程写一条实例记录；
-- `ray_debug`：线程数 = 像素数，每线程打一条主射线。
+- `tlas_build`：线程数等于本帧在场实例数，每个线程负责写一条 64 字节的 TLAS 实例记录；
+- `ray_debug`：线程数等于调试图像素数，每个线程从相机打出一条主射线验证求交效果。
 
-9.6 的 GI 更新也是同形状，只是射线从格子播种而不是从像素播种。
+到了 9.6，全局光照更新跑的也是完全一样的套路，只不过射线改成从场景里的表面光斑（patch）往外发射，而不是从屏幕像素发射。
 
-## 命令走图形队列，和渲染共用一条命令缓冲
+## 命令走哪条队列：直接进图形队列，共用一条命令缓冲
 
-设备只建一条主队列，队列族（同一类能力的队列集合）要求 `GRAPHICS + COMPUTE + PRESENT` 同族（`ash_renderer/src/render/core/device/context.rs:287-310`）；另有可选的 transfer 队列族只做上传。所有 compute dispatch 录在帧命令缓冲的 ② 段（`ash_renderer/src/render/frame/record.rs:151-197`），与后面的绘制在同一次提交里，天然串行，不需要跨队列信号量。
+本项目初始化 GPU 时只创建一条主队列，要求它所属的队列族同时具备 `GRAPHICS + COMPUTE + PRESENT` 三种能力（另外有可选的专用 `transfer` 传输队列只做资产上传）。所有计算派发都录在每帧主命令缓冲的第 ② 段，和后面的渲染绘制放在同一次提交里，天然按顺序执行，省去了跨队列信号量同步的复杂性。
 
-光线追踪命令没有"专属队列"这回事。本机 Vulkan SDK 的 validusage.json 写得很明确：
+很多初学者会误以为光线追踪有一条“专门的光追队列”，其实 Vulkan 规范里并没有这种东西。打开 Vulkan SDK 的合法性校验文档（`validusage.json`）就能看到明确规定：
 
-- `VUID-vkCmdBuildAccelerationStructuresKHR-commandBuffer-cmdpool`：命令池必须支持 `VK_QUEUE_COMPUTE_BIT`；
-- `VUID-vkCmdTraceRaysKHR-commandBuffer-cmdpool`：同样要求 `VK_QUEUE_COMPUTE_BIT`。
+- `VUID-vkCmdBuildAccelerationStructuresKHR-commandBuffer-cmdpool`：录制加速结构构建命令的命令池，只要支持 `VK_QUEUE_COMPUTE_BIT` 就合法；
+- `VUID-vkCmdTraceRaysKHR-commandBuffer-cmdpool`：录制光线追踪命令同样只需要 `VK_QUEUE_COMPUTE_BIT`。
 
-我们的图形族带 COMPUTE，所以 BLAS/TLAS 构建命令就录在 ② 段，前后各一条屏障（compute 写 → 加速结构构建读；构建写 → compute 读）。把 compute 拆到独立队列做异步是外置拓展 #10 的事，本段不做。
+因为我们的主图形队列本来就支持计算，所以 BLAS / TLAS 构建命令直接录在第 ② 段里，前后各加一道屏障即可（前一道等计算写完实例数组再建 TLAS，后一道等 TLAS 建完再让着色器打射线）。把计算拆到独立异步队列属于外置扩展需求，不在 9.4 范围内。
 
-## compute 能用 RT core，是因为 ray query 是 SPIR-V 指令
+## 为什么普通计算着色器也能用上显卡的 RT Core
 
-`VK_KHR_ray_query` 没有一条宿主 `vkCmd*` 命令，它只做两件事：加一个设备 feature（驱动可选能力，`rayQuery`），允许 shader 里出现 `OpRayQueryInitializeKHR`、`OpRayQueryProceedKHR`、`OpRayQueryGetCommittedIntersectionKHR` 等指令。这些指令可以出现在任意 shader 阶段，compute 当然可以。
+我们选用的扩展是 `VK_KHR_ray_query`。这个扩展**没有增加任何一条新的 CPU 侧 `vkCmd*` 命令**，它只做两件事：
 
-执行时分工：
+1. 在创建设备时开启一个硬件能力开关 `rayQuery`；
+2. 允许着色器编译出的 SPIR-V 指令里直接出现 `OpRayQueryInitializeKHR`、`OpRayQueryProceedKHR`、`OpRayQueryGetCommittedIntersectionKHR` 这组求交指令。
 
-- shader（通用计算核）负责生成射线、控制 `Proceed` 循环、读命中结果、插值和着色；
-- RT core（固定功能单元）负责 BVH 遍历和 ray-box / ray-triangle 测试，由 shader 发出的 ray query 指令驱动。
+既然只是着色器里的普通指令，任何着色器阶段都能写，计算着色器当然可以直接用。真正跑到显卡上时，硬件会自动分工：
 
-2060（Turing）有 RT core，这些指令走硬件。没有 RT 硬件、或设备没启用 feature 时，含 `RayQueryKHR` 的 shader 根本建不了管线——这也是 9.4 不把 ray query 塞进 `gbuffer_composite` 的原因：那会让"光线求交关 = 与 9.3 逐位一致"的降级路径失效。
+- **通用计算核心（Shader Core）**：负责拼射线参数、驱动 `Proceed` 循环、拿到命中点后插值算属性和着色；
+- **RT Core（光线追踪固定功能硬件单元）**：专门接管包围盒（BVH）遍历和射线与包围盒、射线与三角形的求交测试，由着色器发出的 ray query 指令直接触发。
 
-naga 30.0.1 的 WGSL 前端已支持这套语法（`enable wgpu_ray_query;`），SPIR-V 后端会发 `SPV_KHR_ray_query`。9.4.4 要在 build.rs 的校验能力里补 `Capabilities::RAY_QUERY`，否则模块会校验失败。
+像 RTX 2060（Turing 架构）带有硬件 RT Core，这些指令就直接走专用硬件。反过来，如果显卡没有光追硬件，或者设备启动时没开启 `rayQuery` 能力，包含 `RayQueryKHR` 指令的着色器连管线都建不出来。**这也是 9.4 坚决不把光线求交代码塞进延迟合成着色器 `gbuffer_composite` 的原因**——一旦塞进去，不支持光追的机器或关掉开关时，主画面管线就会编译失败，破坏“关闭光追与 9.3 逐像素一致”的降级保证。
 
-## 那为什么不直接用 VK_KHR_ray_tracing_pipeline
+着色器编译链路方面，`naga 30.0.1` 的 WGSL 前端已经支持 `enable wgpu_ray_query;` 语法，并能把 SPIR-V 输出成 `SPV_KHR_ray_query`；只需要在 `build.rs` 的编译校验能力里补上 `Capabilities::RAY_QUERY`，就能顺利通过静态校验。
 
-Vulkan 把"光线追踪"拆成了三个扩展，名字像不等于职责相同：
+## 为什么不用专用光追管线 `VK_KHR_ray_tracing_pipeline`
 
-| 扩展 | 管什么 | 9.4 用不用 |
+Vulkan 把光线追踪拆成了三个名字很像、职责完全不同的扩展：
+
+| Vulkan 扩展 | 负责什么 | 9.4 用不用 |
 |---|---|---|
-| `VK_KHR_acceleration_structure` | BLAS/TLAS 的创建、构建、设备地址 | 用（数据侧） |
-| `VK_KHR_ray_query` | 在任意 shader 里内联打射线 | 用（发射侧） |
-| `VK_KHR_ray_tracing_pipeline` | 专用 RT 管线：RayGen/ClosestHit/Miss/AnyHit/Intersection 阶段、`TraceRay`、SBT、`vkCmdTraceRaysKHR` | 不用 |
+| `VK_KHR_acceleration_structure` | BLAS / TLAS 的创建、构建和设备地址查询（数据层） | **用** |
+| `VK_KHR_ray_query` | 在任意着色器里直接内联发射射线并取回命中（发射层） | **用** |
+| `VK_KHR_ray_tracing_pipeline` | 独立的光追管线：拆成 RayGen / ClosestHit / Miss / AnyHit 等多阶段、配套 SBT 分发表和 `vkCmdTraceRaysKHR` | **不用** |
 
-RT 管线是给"整条光线追踪渲染器"设计的：命中后靠 SBT（shader binding table，命中着色器分发表）把实例、几何、SBT 偏移映射到某段命中着色器，常见做法是按材质或几何分 hit group，还可以递归 `TraceRay`。它确实有批量发射的 API——`vkCmdTraceRaysKHR(width, height, depth)`，一次发 `width × height × depth` 条射线。
+专用光追管线是为“整套画面全靠光线追踪渲染”设计的：射线打中不同材质或物体后，靠 **SBT**（Shader Binding Table，命中着色器分发表）自动跳转到不同的命中着色器，还支持递归再打下一跳射线，并且有 `vkCmdTraceRaysKHR(width, height, depth)` 这样的三维批量发射接口。
 
-对 9.4 不合适的理由有四条：
+但在本项目的 9.4 和后续全局光照里，上专用光追管线反而吃亏，原因有四条：
 
-1. **SBT 解决的是"命中后跳哪段 shader"。** 我们的着色是 bindless 表驱动：把大量资源放进一张大表、shader 用索引取；全场一个 shader，命中后用槽号查对象记录和材质环，自己分发数据。上 SBT 只多一层间接和一套要维护的缓冲。
-2. **命中属性仍要回顶点池读。** RT 管线不多给任何取数能力。
-3. **管线形态不划算。** GI 的射线本来就是 compute 线程顺手打的二次线；inline 让现有 compute 录制器、屏障、描述符布局全部复用。RT 管线要新增管线类型、SBT 缓冲、shader group handle、命中着色器入口，等于复刻一套材质分发。
-4. **使用面不匹配。** Unity SCGI 的 Hardware 后端就是 compute 里的 inline ray query；RT 管线的典型用户是硬件路径追踪器。
+1. **我们不需要 SBT 来分发材质代码**：本项目本身是 **bindless** 表驱动架构（把所有材质和贴图放进大数组，全场只用一套通用着色器按编号查表）。命中后直接拿实例槽号去查对象表和材质表就行，上 SBT 只是平白多出一层跳转表和维护负担。
+2. **专用管线同样不直接给顶点属性**：想拿法线和 UV，一样得回到 `MeshPool` 查索引和顶点池。
+3. **工程性价比太低**：全局光照的射线本来就是计算着色器在更新表面光斑时顺手打出去的；用内联光线查询可以 100% 复用现有的计算管线封装、屏障工具和描述符布局。换成专用光追管线，得从头新增一整套管线类型、SBT 显存缓冲、着色器句柄和命中入口。
+4. **使用场景对不上**：Unity SCGI 的硬件后端用的也是计算着色器配内联光线查询；专用光追管线更适合要做每材质独立命中程序、深层递归路径追踪的全光追渲染器。
 
-将来若要做每材质 hit shader、递归 traceRay、SBT 调度的完整 RT 渲染器，再启用第三个扩展；9.4 的边界里明确不做。
+## 比 CPU 求交快多少：不只是倍数，更是可行性
 
-## 比 CPU 快多少：数量级，以及为什么不能只看倍数
+下面给一个针对“方向杂乱的二次反弹射线”（incoherent rays）的吞吐量级参考（具体到本工程的真实跑分以运行期 `ray_tracing_stats` 实测为准）：
 
-先给数量级，都是估算，实测留给 9.4 的 `ray_tracing_stats`：
-
-| 实现 | 不相干射线的吞吐量级 |
+| 实现方式 | 大致吞吐量级 |
 |---|---|
-| CPU 单线程 BVH（Embree 级） | 百万条/秒 |
-| CPU 8 线程 | 千万条/秒 |
-| 2060 硬件 ray query（incoherent 二次线） | 亿到十亿条/秒 |
+| CPU 单线程软件 BVH（Embree 级别） | 百万条 / 秒 |
+| CPU 8 线程并行软件 BVH | 千万条 / 秒 |
+| RTX 2060 硬件 ray query（杂乱二次射线） | 亿到十亿条 / 秒 |
 
-粗算一到两个数量级。但对动态场景，真正的差距不是倍数而是可行性：
+单看数字差了一到两个数量级，但对实时动态渲染来说，更致命的差别在于**能不能在 16 毫秒的一帧里跑通**：
 
-- 几何和 BVH 常驻显存，不需要每帧把场景重新送进 CPU 缓存；
-- 几百万个线程并行，RT core 做固定功能遍历；
-- 射线在 GPU 上直接消费，没有"结果回 CPU、CPU 再上传指令"的往返。
+- 几何和加速结构本来就常驻在显存里，不用每帧把整座场景的数据重新往 CPU 缓存里搬；
+- 成千上万个线程同时跑，RT Core 在硬件层直接啃完包围盒遍历；
+- 命中结果留在显存里立刻被下一步消费，完全没有“GPU 算完传回 CPU、CPU 处理完再传回 GPU”的来回折腾。
 
-2060 是 Turing 第一代 RT core，吞吐不算高；我们的用法又是稀疏 GI 线而不是全屏路径追踪，所以"能打多少条"最终由帧预算反推，而不是先定一个射线数。9.4 的验收会给 `ray_tracing_stats` 的射线计数和命中率，9.8 再按实测压预算。
+当然，RTX 2060 只是第一代 Turing RT Core，算力不能和全屏路径追踪比，而我们的表面缓存全局光照也只需要稀疏采样。因此一帧究竟打多少条射线，应该由“我们愿意给全局光照花几毫秒”反推出来，而不是拍脑袋先定一个总数。9.4 先把射线计数和命中率统计接出来，9.8 再结合实测压出合理预算。
 
-## 相关
+> 现行代码提示：步骤 13 重构后，光线求交相关代码已统一整理到 `ash_renderer/src/render/passes/ray_tracing/`，帧录制位于 `src/render/frame/record_frame.rs`，现行文件索引见[代码阅读路线](../../../阅读路线/路线.md)。
 
-- [加速结构讲解：BLAS、TLAS 与两层 BVH](加速结构讲解：BLAS、TLAS 与两层 BVH.md)——dispatch 之前，这些结构是什么。
-- [求交器数据讲解：几何复用、射线生成与射线量预算](求交器数据讲解：几何复用、射线生成与射线量预算.md)——一次 dispatch 的线程数怎么定、射线从哪来。
-- [求交器模块讲解：接口两面、落点与后端可替换](求交器模块讲解：接口两面、落点与后端可替换.md)——这些命令由哪个模块录制。
-- [施工计划：求交器与射线基建](施工计划：求交器与射线基建.md)——§9.4.1/§9.4.5 的设备门与帧内插入点。
+## 延伸阅读
+
+- [加速结构讲解：BLAS、TLAS 与两层 BVH](加速结构讲解：BLAS、TLAS 与两层 BVH.md)——派发之前，两层树结构是怎么组织的。
+- [求交器数据讲解：几何复用、射线生成与射线量预算](求交器数据讲解：几何复用、射线生成与射线量预算.md)——线程数怎么算、显存里真正多了哪些缓冲。
+- [求交器模块讲解：接口两面、落点与后端可替换](求交器模块讲解：接口两面、落点与后端可替换.md)——模块边界和生命周期怎么挂靠。
+- [施工计划：求交器与射线基建](施工计划：求交器与射线基建.md)——9.4 的硬件能力门禁与帧内插入点。

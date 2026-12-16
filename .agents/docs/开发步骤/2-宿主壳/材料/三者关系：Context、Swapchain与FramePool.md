@@ -1,112 +1,120 @@
-# Context、Swapchain、FramePool三者关系：资源平级，对象分层
+# Context、Swapchain、FramePool 三者关系：资源平级，对象分层
 
-> 2026-09-22，关系总览篇。回答一个看代码时必然冒出的问题：**这三个 Resource 是平行关系吗？** 配套阅读：《Context与Swapchain分家：按生命周期拆分.md》（讲"为什么拆"，本文讲"拆完长什么样"）、《VulkanContext字段释义：从Entry到Swapchain.md》§12（生命周期四层表的出处）、《[帧流程：一帧之内各Vulkan对象如何接力.md](帧流程：一帧之内各Vulkan对象如何接力.md)》（讲"一帧内怎么协作"，本文 §2 视图二只给归属，接力细节以它为准）。
+打开宿主壳代码时，很多人第一个冒出来的疑问就是：在 Bevy 的 `World` 里，`Context`、`Swapchain` 和 `FramePool` 都被直接注册成了 `Resource`，它们之间到底是平级关系，还是有上下层依赖？这篇文章把它们从存储、依赖和生命周期三个角度拆开看清楚。
 
-## 0. 一句话结论
+**它们只在 Bevy 的存储层是平级的；从 Vulkan 对象依赖来看，`Context` 是共同的底层基础，`Swapchain` 和 `FramePool` 各自依赖它且彼此独立；从生命周期来看，三者分属进程级、窗口尺寸级和帧级，创建自上而下，销毁必须严格反序。**
 
-**"平行"只说对了一半，取决于你站在哪一层看：**
+## 三个类型各自负责什么
 
-- **Bevy World 里——平行。** 三者都是 `Resource`，平铺存放，谁也不嵌套谁；
-- **Vulkan 对象图里——不平行，是一根两枝。** `Context` 是根，一切创建必经；`Swapchain` 与 `FramePool` 是两条互不引用的枝，彼此之间才真正平级；
-- **时间轴上——不平行，是三层楼。** 进程级 ⊃ resize级 ⊃ 帧级：出生顺序 Context → Swapchain → FramePool，死亡严格反序。
+先用一张表把步骤 2 清屏原型里这三个类型的职责和边界摆在一起看：
 
-一句话收束：**资源平级，对象分层，寿命三层。**
-
-## 1. 各自代表什么
-
-| | 一句话 | 持有（全部字段） | 寿命与重建 | Drop 销毁序 |
+| 类型 | 一句话定位 | 持有内容（步骤 2 原型） | 生命周期与重建 | 销毁顺序 |
 |---|---|---|---|---|
-| `vulkan::Context` | **地基**：我在哪块 GPU 上、哪个实例、窗口在哪 | Entry / Instance / surface_fns / **Surface** / messenger / PhysicalDevice / Device / queue_family_index / Queue | 进程级；**不重建** | wait_idle → Surface → Messenger → Device → Instance（vulkan.rs:248） |
-| `swapchain::Swapchain` | **画布租约**：present engine 那排 backbuffer 的使用权与规格 | fns / Device(clone) / swapchain / images / views / format / extent | resize 级；`rebuild()` 整体重签（swapchain.rs:146） | views → swapchain，幂等 |
-| `frames::FramePool` | **节拍器 + 每帧工具包**：CPU 领先 GPU 的闸门与轮转资源 | Device(clone) / command_pool / 2×Frame（命令缓冲+双信号量+fence）/ current 游标 | 帧级；**不重建，跨重建轮转复用**（frames.rs:22） | 同步对象逐个 → 命令池 |
+| `vulkan::Context` | 整个渲染器的设备与队列基础 | `Entry`、`Instance`、`surface_fns`、`Surface`、验证层回调、`PhysicalDevice`、`Device`、`queue_family_index`、`Queue` | 进程级，不重建 | 先 `device_wait_idle`，再依次销毁 `Surface` → 验证层回调 → `Device` → `Instance` |
+| `swapchain::Swapchain` | 窗口上轮流显示的一组画布及规格 | `swapchain_fns`、克隆的 `Device` 句柄、`SwapchainKHR`、图像列表、图像视图、像素格式、尺寸 | 窗口尺寸级，改尺寸时调 `rebuild()` 整体重建 | 图像视图 → 交换链（可重复调用） |
+| `frames::FramePool` | 限制并发帧数并管理每帧录制与同步资源 | 克隆的 `Device` 句柄、命令池、2 组帧槽资源（命令缓冲、信号量、`in_flight` 栅栏）、当前槽位游标 `current` | 帧级，不随窗口改尺寸重建，按槽位轮流复用 | 先销毁同步对象，再销毁命令池 |
 
-逐个展开（Unity/D3D 类比随行）：
+逐个说明它们在渲染器里的角色，以及在 Unity / D3D 里的对应物：
 
-- **Context = 地基。** 回答"在这台机器上，Vulkan 世界长什么样"：loader、实例、窗口 surface、物理设备、逻辑设备、队列。全项目**任何** Vulkan 动作都从这里出发。类比 Unity 的 `GfxDevice` / D3D 的 `ID3D11Device + IDXGIFactory` 绑 HWND 的持久集合。注意它捎带 Surface（窗口级）——单窗宿主壳的暂时并入，多窗时要升格独立（分家文档 §6）。
-- **Swapchain = 画布租约。** 它不是"一块显存"，是 present engine 手里那排 backbuffer 的**使用权**：格式（BGRA8_UNORM 优先）、尺寸（`caps.current_extent`，驱动说了算）、几张图（min+1=3，MAILBOX 语义所需）。窗口一变，整个租约重签——类比 `IDXGISwapChain`，`rebuild` ≈ `ResizeBuffers`（D3D 隐式处理，Vulkan 手动先拆后建）。
-- **FramePool = 节拍器 + 工具包。** 节拍器：`MAX_FRAMES_IN_FLIGHT = 2`，CPU 提交最多领先 GPU 两帧，第 N 帧要等第 N−2 帧的槽位空出来；工具包：每帧一组"命令缓冲 + 进场信号量 + 出场信号量 + 重录闸门 fence"。类比 D3D12 的 frame resources（frame fence + command allocator 每帧轮转）。
+- **`Context`（设备与队列基础）**：回答“在这台机器上，Vulkan 环境长什么样”——包括驱动加载器、实例、窗口表面、选中的物理显卡、逻辑设备和提交队列。全项目几乎所有 Vulkan 创建和提交操作都要经过它，相当于 Unity 的 `GfxDevice` 或 D3D 里的 `ID3D11Device + IDXGIFactory` 组合。单窗口宿主壳阶段暂时把窗口级的 `Surface` 也放在里面；未来如果支持多窗口，可以把 `Surface` 单独拆出来。
+- **`Swapchain`（轮换画布管理）**：管理显示系统手里那一排后台画布的使用权与规格，包括像素格式（如 `BGRA8_UNORM`）、当前分辨率（来自窗口表面的 `current_extent`）和画布数量（`min_image_count + 1`，在 `MAILBOX` 模式下至少 3 张）。窗口大小一变，整条交换链就要先销毁旧的、再创建新的。这对应 D3D 的 `IDXGISwapChain`，`rebuild()` 对应的就是 `ResizeBuffers`（只是 D3D 隐式帮你做了，Vulkan 要手动拆旧建新）。
+- **`FramePool`（每帧工作区与并发控制）**：规定 CPU 最多只能领先 GPU 两帧（`MAX_FRAMES_IN_FLIGHT = 2`），第 `N` 帧准备重用资源前，必须等第 `N - 2` 帧在 GPU 上跑完。为此它准备了 2 组彼此隔离的工作区（命令缓冲和同步对象），每帧轮换使用，相当于 D3D12 里按帧轮转的 command allocator 和 frame fence。
 
-## 2. 一张图：一根两枝三层次
+> **现行工程修正提醒**：上面表格展示的是步骤 2 清屏原型的早期布局。后来在步骤 3.2 和后续开发中有两项重要演进，阅读代码时务必注意：
+>
+> 1. **`render_finished` 信号量已从 `FramePool` 移入 `Swapchain`**，改为按交换链每张画布单独分配（因为帧栅栏无法证明显示系统已经消费完上屏信号量，按画布分配才符合 Vulkan 规范）。
+> 2. **`FramePool` 后来新增了每帧槽一份的屏幕深度附件**，窗口改尺寸时会重建深度图尺寸，但命令池、命令缓冲和同步对象依然原封不动复用。详细现状见《[代码阅读路线：地基](../../../阅读路线/地基.md)》与《[交换链与呈现](../../../笔记/同步与队列/交换链与呈现.md)》。
 
-![三者结构图：一根两枝——Context 为根，Swapchain 与 FramePool 为两条互不引用的枝，寿命三层，创建自上而下、拆除严格反序](./_assets/one-root-two-branches-2.png)
+## 从三个视角看清它们怎么协作
 
-*图为结构总览：蓝 = 根（进程级），绿 = 画布租约（resize 级），橙 = 节拍器+每帧工具包（帧级）；两枝间断线即"互不引用"，两侧长箭头是出生/拆除方向。精确字段与 file:line 锚点以下方三个视图的文本为准。*
+![Context、Swapchain 与 FramePool 的依赖与生命周期关系](./_assets/one-root-two-branches-2.png)
 
-**视图一：创建期依赖（Startup，一次，host.rs:102 try_init_vulkan）**
+*图注：上方蓝色框是进程级的 `Context`（设备与队列）；左下绿色框是窗口尺寸级的 `Swapchain`（图中标为“画布租约”，指交换链管理的后台画布组）；右下橙色框是帧级的 `FramePool`（图中标为“节拍器+每帧工具包”，指限制并发帧数并管理每帧命令缓冲与同步对象的资源池）。下方两个模块之间用虚线隔开，表示它们彼此不持有对方的引用；左右长箭头分别表示创建顺序和退出时的销毁顺序。*
 
-```
-Entry → Instance → messenger
-      → Surface（手写 Win32）
+### 视角一：启动时的创建依赖
+
+启动初始化时，先完整建出 `Context`，再分别拿 `&ctx` 去创建 `Swapchain` 和 `FramePool`：
+
+```text
+Entry → Instance → Debug Messenger
+      → Surface（Win32 窗口句柄）
       → PhysicalDevice → Device → Queue
-      └──────── 全部收进 vulkan::Context（根）────────┘
+      └──────── 全部收进 vulkan::Context ────────┘
 
 Context::new(wrapper)
-   ├─→ Swapchain::new(&ctx)      枝一（resize 级）
-   └─→ FramePool::new(&ctx)      枝二（帧级）
+   ├─→ Swapchain::new(&ctx)   窗口尺寸级模块
+   └─→ FramePool::new(&ctx)   帧级模块
 
-枝一 ⇄ 枝二：字段零引用。各自只 clone 一份 Device 句柄供自己 Drop；
-全部往来走 draw_frame 的函数参数，不走对象字段。
+Swapchain 与 FramePool 彼此零字段引用：
+它们各自只克隆一份 Device 句柄供自己 Drop 时销毁资源；
+运行期间的全部配合，都通过 draw_frame 的函数参数传递。
 ```
 
-**视图二：一帧内的分工（运行期，每帧，host.rs:117）**
+### 视角二：一帧内的运行分工
 
-```
-draw_frame 一步一环（host.rs draw_frame）：
-  wait_and_reset   FramePool 出面 —— in_flight fence 等 GPU 追平，重置命令缓冲
-  rebuild          Swapchain 出面 —— 重查 caps、先拆旧后建新（借 ctx 的 PD/Surface/Device）
-  acquire          Swapchain 出面 —— 递出一张可画 image + index；信号量是 FramePool 的
-  record+submit    FramePool 出面 —— 把递来的 image/view 录成清屏，经 ctx.queue 提交
-  present          Swapchain 出面 —— 图交还 present engine；render_finished 是 FramePool 的
-  advance          FramePool 收尾 —— 帧槽位轮转 MOD 2
-```
+每一帧运行 `draw_frame` 时，三个对象轮流上场完成一帧渲染（具体每一步的同步细节见《[帧流程：一帧之内各 Vulkan 对象如何接力](帧流程：一帧之内各Vulkan对象如何接力.md)》）：
 
-五步接力的逐对象细节（谁等谁的信号量、fence 何时置位、三帧时间线看两帧在飞）见《帧流程》原理篇——本表只回答"每步谁出面"。
-
-**视图三：寿命时间轴（拆除反序，host.rs:203 teardown_vulkan）**
-
-```
-Context    ████████████████████████████████████  进程活它活，不重建
-Swapchain  ███████▒▒▒▒▒▒▒▒▒▒███████████          ▒ = rebuild 整体换血
-FramePool  ██████████████████████████████████    从不重建，槽位轮转
-           ↑出生顺序自上而下；死亡顺序自下而上（帧级→resize级→进程级）
+```text
+draw_frame 每帧执行顺序：
+  1. 等待当前帧槽空闲    FramePool 负责 —— 等 in_flight 栅栏确认上一轮 GPU 执行完毕
+  2. 按需重建交换链      Swapchain 负责 —— 窗口改尺寸时，借 Context 重查能力、先拆旧后建新
+  3. 申请可写画布        Swapchain 负责 —— 返回画布与编号，并登记 FramePool 传入的 image_available
+  4. 录制命令并提交      FramePool 负责 —— 录制渲染命令（现行代码在提交前一刻重置栅栏），经 Context 的队列提交
+  5. 提交上屏            Swapchain 负责 —— 把画好的画布交还呈现引擎（等 render_finished）
+  6. 推进帧槽游标        FramePool 负责 —— current = (current + 1) % 2
 ```
 
-## 3. 三问三答："平行"到底怎么说
+（注：步骤 2 原型把重置栅栏和等待写在了第 1 步 `wait_and_reset` 里；现行代码为了防止中途 `OUT_OF_DATE` 跳过提交导致下帧死等，已把重置栅栏延后到第 4 步真正提交之前。）
 
-| 视角 | 平行吗 | 关系实质 |
+### 视角三：整个运行期间的存活时间
+
+```text
+Context    ████████████████████████████████████  跟进程一起存活，不重建
+Swapchain  ███████▒▒▒▒▒▒▒▒▒▒███████████████████  ▒ = 窗口改尺寸时销毁旧链、创建新链
+FramePool  ████████████████████████████████████  同步对象与命令池不重建，按槽位轮换
+           ↑ 创建顺序自上而下；退出拆除顺序严格自下而上（帧级 → 窗口尺寸级 → 进程级）
+```
+
+## 为什么说“平不平行”取决于看哪一层
+
+| 观察视角 | 是否平行 | 真实关系 |
 |---|---|---|
-| **ECS 存储**（Bevy World） | ✅ 平行 | 三个并列 Resource；insert 顺序 = 创建顺序（host.rs:93），但 World 清场对 Resource 顺序任意——这正是退出必须手动反序 `remove_resource` 的原因 |
-| **对象图**（谁离不开谁） | ❌ 一根两枝 | Context 是根：两个枝的创建链都必经它；Swapchain 与 FramePool 之间零依赖——**swapchain 整体重建时 FramePool 一根毫毛不动**（分家文档 §2 的判定线） |
-| **时间轴**（寿命） | ❌ 三层楼 | 进程级 > resize级 > 帧级；出生正序、死亡反序，拆错序 = `IN_USE` / use-after-destroy 类崩溃 |
+| **Bevy ECS 存储层** | 平行 | 三个彼此独立的 `Resource`；虽然插入时按创建顺序插入，但 `World` 清场时销毁 `Resource` 的顺序不固定，所以退出系统里必须手动按反序 `remove_resource` |
+| **Vulkan 对象依赖层** | 不平行（1 个基础 + 2 个独立模块） | `Swapchain` 和 `FramePool` 都离不开 `Context`，但两者彼此没有字段引用——重建交换链时，`FramePool` 里的命令池和同步槽位完全不受影响 |
+| **生命周期时间轴** | 不平行（三层嵌套） | 进程级 > 窗口尺寸级 > 帧级；创建必须由外到内，销毁必须由内到外，顺序反了就会触发 `IN_USE` 或销毁后访问错误 |
 
-补充一个易漏的细节：Swapchain 和 FramePool 各自 `clone` 了一份 `ctx.device`（ash 的 `Device` 是可 clone 的函数表句柄）——这不是"嵌套了 Context 的一部分"，是**对根的单向引用**，仅用于自己 Drop 时销毁挂在 Device 上的对象。依赖方向仍然严格：枝 → 根，永不反向。
+还有一个读代码时容易看偏的小细节：`Swapchain` 和 `FramePool` 结构体里各自保存了一份 `ctx.device.clone()`。在 `ash` 库里，`Device` 本质上是一份可低成本克隆的句柄加函数指针表。保存它并不是把 `Context` 嵌套了进来，只是为了让各自在 `Drop` 时有能力调用 `vkDestroy*` 销毁自己名下的 Vulkan 对象。依赖方向依然严格保持单向：上层模块依赖 `Context`，绝不反向依赖。
 
-## 4. 最容易混的一点：两个独立循环
+## 最容易混淆的一点：帧槽位和画布序号是两个独立循环
 
-`draw_frame` 里有**两个轮转**，各自转各自的，绝不互相推导：
+在 `draw_frame` 里同时存在两个循环编号，它们各自转各自的，**绝对不要用其中一个去推算另一个**：
 
-![两个独立循环图：左环帧槽位两格轮转，右环画布序号三格轮转，中间虚线分隔、互不推导](./_assets/two-independent-loops.png)
+![帧槽位与交换链画布序号是两个各自轮转的独立循环](./_assets/two-independent-loops.png)
 
-*图为两个循环的运转方式：左环 = CPU 每提交一帧前进一格（资源组 A/B），右环 = 显示引擎按队列出图（画布 0/1/2）；两环之间没有任何依赖箭头，"互不推导"就是重点。*
+*图注：左环是 CPU 侧的帧槽位轮转（2 组资源交替使用，每提交一帧切换一格）；右环是显示引擎侧的画布序号轮转（3 张画布，由呈现引擎按出图节奏返回编号）。两环中间的虚线表示它们没有固定对应关系，绝不能互相推导。*
 
-| | 轮转主体 | 周期 | 驱动者 |
+| 循环编号 | 对应对象 | 循环周期 | 由谁驱动前进 |
 |---|---|---|---|
-| 帧槽位游标 `frames.current` | FramePool 的 2 组资源 | MOD 2 | CPU 提交节奏（`advance`） |
-| image index（acquire 返回值） | Swapchain 的 N 张图 | MOD N（3 张） | present engine 的出图节奏 |
+| 帧槽游标 `frames.current` | `FramePool` 里的 2 组帧资源 | 模 2 循环（0、1 交替） | CPU 每提交一帧调用 `advance` |
+| 画布序号 `image index` | `Swapchain` 里的 3 张后台画布 | 模 3 循环（0、1、2） | 显示引擎根据屏幕刷新与出图节奏返回 |
 
-两枝每帧仍要**握手两次**：acquire 用 FramePool 的 `image_available`，present 用它的 `render_finished`——但注意 API 形状：`Swapchain::acquire(&self, semaphore: vk::Semaphore)` 信号量是**参数传入**，不是字段持有。分家解耦的是**所有权**，不解除**协作**；每帧握手走函数参数，正是"重建时同步对象原地不动"在代码形状上的保证。原理详解见分家文档 §4。
+既然 `Swapchain` 和 `FramePool` 互不持有引用，它们每一帧怎么配合？答案是 **通过函数参数传句柄**。例如 `Swapchain::acquire(&self, semaphore: vk::Semaphore)` 只需要你临时把 `FramePool` 里的 `image_available` 传进去，并不要求 `Swapchain` 存下对 `FramePool` 的引用。
 
-## 5. Unity / D3D 对照（关系视角）
+这样设计把 **所有权** 和 **运行时协作** 分得很干净：所有权解耦保证了交换链重建时不会牵连帧槽池，函数参数传递则让每帧的同步握手依然顺畅。（在现行工程里，`render_finished` 直接归 `Swapchain` 按画布序号管理，通过 `acquire` 返回的 `PresentTarget` 一起交给录制阶段，语义更彻底。）
 
-| 关系问题 | 本项目 | D3D / Unity 对应 |
+## 和 Unity / D3D 的结构对照
+
+| 结构问题 | 本项目 | D3D / Unity 对应 |
 |---|---|---|
-| 根是谁、一切资源从哪出发 | `Context`（进程级） | `ID3D11Device` + `IDXGIFactory` ≈ Unity `GfxDevice` |
-| 画布挂在哪、跟帧同步有无关系 | `Swapchain` 挂 Surface，与帧资源无关 | `IDXGISwapChain` 挂 device，与 frame fence 互不相干 |
-| 帧资源怎么轮转、几个索引 | FramePool 槽位 MOD 2 × image index MOD 3 | D3D12 官方化两索引：`FrameIndex` vs `BackBufferIndex` |
-| "过时"归谁管 | `SwapchainOutOfDate` 由 Swapchain 报、host.rs 编排重建 | D3D `ResizeBuffers` 隐式处理，无对应错误码 |
+| 所有资源从哪里出发 | `Context`（进程级） | `ID3D11Device` + `IDXGIFactory` ≈ Unity `GfxDevice` |
+| 后台画布和帧同步有没有绑定关系 | `Swapchain` 挂在窗口表面上，与帧槽池解耦 | `IDXGISwapChain` 挂在设备上，与每帧的 fence 互不隶属 |
+| 帧资源和画布分别怎么编号 | 帧槽位（模 2）和画布序号（模 3）分开 | D3D12 官方拆成 `FrameIndex` 和 `BackBufferIndex` 两个索引 |
+| 窗口尺寸过期谁来发现和处理 | `Swapchain` 返回 `SwapchainOutOfDate`，外层调度重建 | D3D 通过 `ResizeBuffers` 内部处理，不暴露同款错误码 |
 
-同一根两枝的形状在 D3D/Unity 里也存在，只是被引擎藏起来了：Vulkan 的教学价值恰恰是亲手把这三层摆上桌面。
+其实 D3D 和 Unity 底层也是同样的一套分层结构，只是引擎把它们包装在了幕后；自己用 Vulkan 写一遍，刚好可以把这三层关系看得清清楚楚。
 
-## 6. 收束
+## 历史背景与现行工程对照
 
-为什么这个形状是"对的"？分家文档 §1 给过三笔账（重建动作合法化、Drop 责任代码化、错误语义可 match），本文换一个角度收束：**名字即寿命，寿命即结构**——看到 `Context` 知道它跟进程同寿，看到 `Swapchain` 就该预期一个 `rebuild`，看到 `FramePool` 就该预期轮转。步骤 3 的管线/描述符/bindless 池将长在 FramePool 的录制段里，同步骨架不动（分家文档 §6）。
+回顾这套结构，最省心的记忆方式就是 **看名字知寿命**：看到 `Context` 就知道它跟进程同寿，看到 `Swapchain` 就知道窗口改尺寸时要重建它，看到 `FramePool` 就知道它按帧槽轮流复用。
+
+本文按步骤 2 宿主壳时期的模块结构（`vulkan.rs`、`swapchain.rs`、`frames.rs`、`host.rs`）讲解三者关系；拆分动机见《[Context 与 Swapchain 分家：按生命周期拆分](Context与Swapchain分家：按生命周期拆分.md)》。现行工程已把源码重构到 `src/render/core/device/`、`src/render/frame/` 与 `src/driver/`，并补齐了 `render_finished` 按画布分配与提交前重置栅栏两项关键修正，最新代码全貌请见《[代码阅读路线：地基](../../../阅读路线/地基.md)》与《[交换链与呈现](../../../笔记/同步与队列/交换链与呈现.md)》。
