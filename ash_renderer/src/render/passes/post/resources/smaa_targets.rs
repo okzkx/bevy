@@ -33,9 +33,14 @@ const SMAA_BINDING_TEX2: u32 = 4;
 const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 const VS_FS: vk::ShaderStageFlags = stages(&[vk::ShaderStageFlags::VERTEX, FS]);
 
-/// LDR 后链目标格式（tonemap 写、SMAA 读、patch/shadow 调试视图写；sRGB 编码只在写
-/// swapchain 的 SRGB 视图时做一次）。稳定重导出于 `passes::post::smaa::LDR_FORMAT`。
-pub const LDR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+/// LDR 后链颜色目标格式（tonemap 写、SMAA 采、ColorScope 采、patch/wire 调试视图写）：
+/// 使用 `R8G8B8A8_SRGB` 由硬件在写出时做 sRGB 编码、采样时解码回线性，
+/// 消除 8-bit 线性 UNORM 暗部 `0→13→22` 量化断层，同时 `frame_dump` 直接读回真 sRGB 字节。
+/// 稳定重导出于 `passes::post::smaa::LDR_FORMAT`。
+pub const LDR_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
+
+/// SMAA 非颜色数据格式（area/search LUT、edges、blend 权重附件须保持线性 UNORM）。
+pub(crate) const SMAA_DATA_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 
 /// edge/blend 共用：b0 主纹理 / b1 参数 UBO（VS 也读）/ b2 采样器 / b3、b4 两张辅助纹理。
 pub(crate) static SMAA_A_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
@@ -105,7 +110,7 @@ fn upload_lut(ctx: &Context, uploader: &mut Uploader, bytes: &[u8], role: &str) 
     let spec = ImageSpec {
         width: w,
         height: h,
-        format: LDR_FORMAT,
+        format: SMAA_DATA_FORMAT,
         mip_levels: 1,
         sampler: bevy::image::ImageSamplerDescriptor::linear(),
     };
@@ -194,14 +199,14 @@ impl SmaaTargets {
             self.edges.push(ColorTarget::new(
                 ctx,
                 extent,
-                LDR_FORMAT,
+                SMAA_DATA_FORMAT,
                 false,
                 "smaa edges",
             )?);
             self.blends.push(ColorTarget::new(
                 ctx,
                 extent,
-                LDR_FORMAT,
+                SMAA_DATA_FORMAT,
                 false,
                 "smaa blend",
             )?);

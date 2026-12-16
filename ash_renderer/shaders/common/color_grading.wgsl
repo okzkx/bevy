@@ -28,6 +28,22 @@ struct ColorGradingParams {
     wb_gain: vec4f,
 }
 
+// 保 0/1 端点的对称幂次对比度（在 pivot 处 C1 连续且斜率恒等于 contrast）：
+// 坑：线性 `(c - pivot) * contrast + pivot` 在 contrast > 1 时把暗端硬减 `(contrast - 1) * pivot`，
+// 会将低灰阶整片截死为 0；幂次曲线对任意 (0, 1) 内输入严格保正、不吞暗部细节，端点早退避开 pow(0, k)。
+fn contrast_scurve_channel(x_in: f32, pivot: f32, contrast: f32) -> f32 {
+    let x = clamp(x_in, 0.0, 1.0);
+    if (x <= 0.0 || x >= 1.0) {
+        return x;
+    }
+    let p = clamp(pivot, 1e-4, 1.0 - 1e-4);
+    let k = max(contrast, 1e-4);
+    if (x <= p) {
+        return p * pow(x / p, k);
+    }
+    return 1.0 - (1.0 - p) * pow((1.0 - x) / (1.0 - p), k);
+}
+
 fn apply_color_grading(px: vec3f, g: ColorGradingParams) -> vec3f {
     if (g.active_mix <= 0.5) {
         return px;
@@ -36,9 +52,13 @@ fn apply_color_grading(px: vec3f, g: ColorGradingParams) -> vec3f {
     var c = srgb_encode(clamp(px, vec3f(0.0), vec3f(1.0)));
     // 1) 白平衡（sRGB 域逐通道相对增益，亮度已由 CPU 归一）
     c = c * g.wb_gain.rgb;
-    // 2) 对比（绕 pivot=0.5 的显示中灰）
+    // 2) 对比（绕 pivot 的保端点对称 S 曲线，不硬截暗部）
     if (abs(g.contrast - 1.0) > 1e-6) {
-        c = (c - vec3f(g.pivot)) * g.contrast + vec3f(g.pivot);
+        c = vec3f(
+            contrast_scurve_channel(c.x, g.pivot, g.contrast),
+            contrast_scurve_channel(c.y, g.pivot, g.contrast),
+            contrast_scurve_channel(c.z, g.pivot, g.contrast),
+        );
     }
     // 3) 饱和（绕亮度）
     if (abs(g.saturation - 1.0) > 1e-6) {

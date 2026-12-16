@@ -244,6 +244,20 @@ mod tests {
         }
     }
 
+    fn contrast_scurve_channel(x_in: f32, pivot: f32, contrast: f32) -> f32 {
+        let x = x_in.clamp(0.0, 1.0);
+        if x <= 0.0 || x >= 1.0 {
+            return x;
+        }
+        let p = pivot.clamp(1e-4, 1.0 - 1e-4);
+        let k = contrast.max(1e-4);
+        if x <= p {
+            p * ops::powf(x / p, k)
+        } else {
+            1.0 - (1.0 - p) * ops::powf((1.0 - x) / (1.0 - p), k)
+        }
+    }
+
     fn grade_display(px: [f32; 3], p: &ColorGradingParamsData) -> [f32; 3] {
         if p.active <= 0.5 {
             return px;
@@ -258,7 +272,7 @@ mod tests {
         }
         if (p.contrast - 1.0).abs() > 1e-6 {
             for v in &mut c {
-                *v = (*v - p.pivot) * p.contrast + p.pivot;
+                *v = contrast_scurve_channel(*v, p.pivot, p.contrast);
             }
         }
         if (p.saturation - 1.0).abs() > 1e-6 {
@@ -379,6 +393,24 @@ mod tests {
         p.contrast = 1.5;
         let mid = grade_display([srgb_decode(0.5); 3], &p)[0];
         assert!((srgb_encode(mid) - 0.5).abs() < 1e-4);
+
+        // 保端点 S 曲线：contrast > 1 时暗部严格非零（不截死黑），且全程单调递增、高白平衡增益无 NaN
+        p.contrast = 1.06;
+        let dark_in = srgb_decode(0.02);
+        let dark_out = srgb_encode(grade_display([dark_in; 3], &p)[0]);
+        assert!(dark_out > 0.01 && dark_out < 0.02);
+        let mut prev = -1.0_f32;
+        for step in 0..=20 {
+            let s = step as f32 / 20.0;
+            let y = srgb_encode(grade_display([srgb_decode(s); 3], &p)[0]);
+            assert!(y.is_finite() && y >= prev);
+            prev = y;
+        }
+        p.wb_gain = [1.3, 1.0, 0.7, 1.0];
+        for v in grade_display([0.99, 0.5, 0.0], &p) {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v));
+        }
+        p.wb_gain = [1.0; 4];
 
         p.contrast = 1.0;
         p.saturation = 2.0;

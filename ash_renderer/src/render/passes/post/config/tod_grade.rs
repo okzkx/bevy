@@ -56,7 +56,7 @@ pub const DEFAULT_KEYFRAMES: [TodKeyframe; 5] = [
     TodKeyframe {
         elevation_deg: 90.0,
         temperature_k: 7000.0,
-        ev: -0.2,
+        ev: -0.05,
         contrast: 1.06,
         saturation: 1.0,
     },

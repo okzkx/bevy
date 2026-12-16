@@ -1,9 +1,9 @@
 // 反射合成（全分辨率全屏 pass）。
 //
-// 读 `hdr_copy`（合成原图）与半分辨率反射图，写回 HDR 目标：
-//   `HDR = hdr_copy + w · (命中色 − 原本的 IBL 高光 · EXPOSURE)`
-// - `命中色` 来自 HDR 拷贝，已含曝光；`ibl_specular_from` 重算的正是合成端加进 HDR 的那一项
-//   （* EXPOSURE 后才进 HDR），所以「减掉它、换成命中色」不会双重计环境光。
+// 读 `hdr_copy`（合成原图，alpha 携带 gbuffer_composite 施加的 spec_occ）与半分辨率反射图，写回 HDR 目标：
+//   `HDR = max(hdr_copy.rgb + w · (命中色 − 原本被遮蔽后的 IBL 高光 · EXPOSURE), 0)`
+// - `命中色` 来自 HDR 拷贝，已含曝光；被替换的 IBL 高光按 `hdr_copy.a` 同口径乘 `spec_occ`，
+//   坑：若减去未遮蔽的 1.0×IBL 高光，阴影中玻璃/金属被 SSR 命中暗面时会扣成负值变成死黑，并拉爆自动曝光。
 // - `w = 0`（天窗/粗糙面/未命中/边缘淡出到 0）时只是加 0，IEEE 精确恒等。
 // - IBL 关（`frame.ibl_enabled == 0`）时不减任何东西（合成端那时也没有 IBL 高光）。
 // - 不做混合：全屏管线写满每像素，所以 `clear: None` 也不需要读旧 HDR。
@@ -38,9 +38,9 @@ fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let base = textureSampleLevel(hdr_copy, gbuf_sampler, in.uv, 0.0);
     let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0).r;
-    // 天空像素提前返回：避免对零法线 normalize 产生 NaN，并跳过整个 9-tap/25-tap 上采样核。
+    // 天空像素提前返回：避免对零法线 normalize 产生 NaN，并跳过整个 9-tap/25-tap 上采样核；恢复 HDR alpha = 1。
     if (depth <= 1e-6) {
-        return base;
+        return vec4f(base.rgb, 1.0);
     }
     // 半分辨率反射图深度感知双边上采样：storage 图停在 GENERAL 布局，邻域 textureLoad 加权
     // 消除半分辨率阶梯，并按深度相似度拦住跨轮廓渗漏。
@@ -100,7 +100,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         w = clamp(wacc / max(wsum, 1e-5), 0.0, 1.0);
     }
     if (w <= 0.0) {
-        return base;
+        return vec4f(base.rgb, 1.0);
     }
     let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
     let matparam = textureSampleLevel(matparam_tex, gbuf_sampler, in.uv, 0.0);
@@ -115,7 +115,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let gate_target_r = saturate(1.0 - p_ibl / 0.35);
     let w_eff = w * gate_target_r;
     if (w_eff <= 0.0) {
-        return base;
+        return vec4f(base.rgb, 1.0);
     }
     // split-sum 镜面 BRDF 积分第二项 `f_env = F0 * A + B`：使 ssr_spec 与被替换的 IBL 高光同量纲。
     let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v, p_ibl);
@@ -123,10 +123,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let ssr_spec = r.rgb * f_env;
     var spec = vec3f(0.0);
     if (frame.ibl_enabled != 0u) {
+        let spec_occ = clamp(base.a, 0.0, 1.0);
         spec = ibl_prefiltered(env_cube, ibl_sampler, reflect(-v, n), p_ibl, IBL_MAX_MIP)
             * f_env
-            * frame.ibl_intensity;
+            * frame.ibl_intensity
+            * spec_occ;
     }
-    // 反射替换该像素原本的 IBL 高光（而不是叠加），ssr_spec 与 spec * EXPOSURE 都在同一曝光与 BRDF 量纲
-    return vec4f(base.rgb + w_eff * (ssr_spec - spec * EXPOSURE), base.a);
+    // 反射按同遮蔽口径替换原本加进 HDR 的 IBL 高光，钳制非负防采样偏差把阴影玻璃扣成死黑；写回 alpha = 1。
+    let out_rgb = max(base.rgb + w_eff * (ssr_spec - spec * EXPOSURE), vec3f(0.0));
+    return vec4f(out_rgb, 1.0);
 }

@@ -48,7 +48,7 @@ pub(crate) fn dump_ldr_frame(world: &mut World, path: &str, slot: usize) -> BrpR
         "height": frame.height as usize,
         "slot": slot,
         "bytes": ppm.len(),
-        "color_space": "linear_srgb",
+        "color_space": "srgb",
         "display_encoding": "srgb",
         "includes_smaa": false,
         "includes_overlay": false,
