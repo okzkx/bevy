@@ -25,7 +25,8 @@ use crate::render::stats::prepared::Prepared;
 use super::debug_view::build_view_draw;
 use super::emissive::{
     emissive_plan_groups, light_sampling_groups, pack_emissive_plan_push, pack_light_sampling_push,
-    GiEmissiveBuildDraw, GiEmissivePlanDraw, GiLightSampleDraw, GI_EMISSIVE_CHANGED_CAPACITY,
+    GiEmissiveBuildDraw, GiEmissiveCdfDraw, GiEmissivePlanDraw, GiLightSampleDraw,
+    GI_EMISSIVE_CHANGED_CAPACITY,
 };
 use super::estimation::{
     bounce_alloc_groups, plan_estimation_budget, GiBounceAllocDraw, GiEstimationDraw,
@@ -281,9 +282,14 @@ pub(crate) fn prepare_gi_frame(
         &[]
     };
     let emissive_tools = if settings.estimation && req.instance_count > 0 && !state.emissive_built {
-        match (req.ray_set, pipelines.emissive_plan(), pipelines.emissive_build()) {
-            (Some(ray_set), Some(plan_pass), Some(build_pass)) => {
-                Some((ray_set, plan_pass, build_pass))
+        match (
+            req.ray_set,
+            pipelines.emissive_plan(),
+            pipelines.emissive_build(),
+            pipelines.emissive_cdf(),
+        ) {
+            (Some(ray_set), Some(plan_pass), Some(build_pass), Some(cdf_passes)) => {
+                Some((ray_set, plan_pass, build_pass, cdf_passes))
             }
             _ => None,
         }
@@ -346,6 +352,7 @@ pub(crate) fn prepare_gi_frame(
     let gi_set = tables.set(slot);
     let (ring_buf, counters_buf, stats_readback_buf) = tables.stats_copy_handles(slot);
     let dispatch_args_buf = tables.dispatch_args_buf();
+    let emissive_cdf_buf = tables.emissive_cdf_buf();
     let waves = if defrag_needed {
         settings.defrag_waves.min(16)
     } else {
@@ -372,8 +379,10 @@ pub(crate) fn prepare_gi_frame(
         }
     });
     let mut reset_emissive_meta = false;
-    let (emissive_plan, emissive_build) =
-        if let Some((ray_set, plan_pass, build_pass)) = emissive_tools {
+    let (emissive_plan, emissive_build, emissive_cdf) =
+        if let Some((ray_set, plan_pass, build_pass, (block_scan, scan_blocks, add_blocks))) =
+            emissive_tools
+        {
             tables.note_emissive_build(emissive_changed.len() as u32);
             state.emissive_built = true;
             state.last_emissive_instances = req.instance_count;
@@ -394,6 +403,12 @@ pub(crate) fn prepare_gi_frame(
                     ray_set,
                     texture_set: req.texture_set,
                 }),
+                Some(GiEmissiveCdfDraw {
+                    block_scan,
+                    scan_blocks,
+                    add_blocks,
+                    gi_set,
+                }),
             )
         } else {
             if req.instance_count == 0
@@ -403,7 +418,7 @@ pub(crate) fn prepare_gi_frame(
                 state.emissive_built = true;
                 state.last_emissive_instances = 0;
             }
-            (None, None)
+            (None, None, None)
         };
     let light_sampling = if settings.estimation && req.instance_count > 0 && light_sample_count > 0
     {
@@ -529,6 +544,7 @@ pub(crate) fn prepare_gi_frame(
         alloc,
         emissive_plan,
         emissive_build,
+        emissive_cdf,
         light_sampling,
         estimation,
         bounce_alloc,
@@ -544,6 +560,7 @@ pub(crate) fn prepare_gi_frame(
         ring_buf,
         counters_buf,
         dispatch_args_buf,
+        emissive_cdf_buf,
         stats_readback_buf,
         reset_emissive_meta,
     };

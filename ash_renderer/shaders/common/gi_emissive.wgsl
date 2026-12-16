@@ -1,5 +1,6 @@
-// 自发光三角形表跨端契约：生产者 `emissive_build.wgsl`（事件驱动、三角形并行），
-// 消费者 `estimation.wgsl`（面积采样）。Rust 镜像见 `passes/gi/resources/table_schema.rs`。
+// 自发光三角形表跨端契约：生产者 `emissive_build.wgsl`（事件驱动、三角形并行）与
+// `emissive_cdf.wgsl`（脏帧两级前缀和），消费者 `estimation.wgsl`（功率重要性采样）。
+// Rust 镜像见 `passes/gi/resources/table_schema.rs`。
 
 // 一条自发光三角形（64B）。
 struct EmissiveTriangle {
@@ -9,7 +10,8 @@ struct EmissiveTriangle {
     e1: vec4f,
     // xyz = v2 - v0。
     e2: vec4f,
-    // rgb = 物理域自发光辐亮度（与主合成 pass 曝光域对齐）；w 保留。
+    // rgb = 物理域自发光辐亮度（与主合成 pass 曝光域对齐）；
+    // w = 发光功率 Φ_i = area · max(luma(emissive.rgb), GI_EMISSIVE_FLUX_LUMA_MIN)。
     emissive: vec4f,
 }
 
@@ -18,3 +20,21 @@ const GI_EMISSIVE_CAPACITY: u32 = 131072u;
 // 分块表上限（每块 64 个三角形，131,072 块覆盖 838 万自发光三角形）。
 const GI_EMISSIVE_CHUNK_CAPACITY: u32 = 131072u;
 const GI_EMISSIVE_CHUNK_TRIS: u32 = 64u;
+
+// 两级前缀和 CDF 布局（共 131,072 + 256 + 4 = 131,332 个 f32）：
+// - [0, 131072)         ：逐三角形包含前缀和 CDF
+// - [131072, 131328)    ：256 个 block（每块 512 条）的块总和 / 独占块偏移
+// - [131328]            ：全表总发光功率 total_flux（与 cdf[count - 1] 逐位一致）
+const GI_EMISSIVE_CDF_BLOCK_ELEMS: u32 = 512u;
+const GI_EMISSIVE_CDF_BLOCK_COUNT: u32 = 256u;
+const GI_EMISSIVE_CDF_BLOCK_OFFSET: u32 = GI_EMISSIVE_CAPACITY;
+const GI_EMISSIVE_CDF_TOTAL_INDEX: u32 = GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT;
+const GI_EMISSIVE_FLUX_LUMA_MIN: f32 = 1e-4;
+
+fn emissive_radiance_luma(radiance: vec3f) -> f32 {
+    return dot(max(radiance, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+}
+
+fn emissive_triangle_flux(area: f32, physical_radiance: vec3f) -> f32 {
+    return max(area, 0.0) * max(emissive_radiance_luma(physical_radiance), GI_EMISSIVE_FLUX_LUMA_MIN);
+}

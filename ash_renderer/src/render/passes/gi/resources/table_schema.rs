@@ -19,8 +19,8 @@ const GI_STAGES: vk::ShaderStageFlags = stages(&[
     vk::ShaderStageFlags::VERTEX,
 ]);
 
-/// GI 描述符集：b0..b19 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、
-/// 光源/自发光/bounce 请求、滤波表、分块计划表、增量脏球、紧凑活跃表与 Indirect 参数缓冲。
+/// GI 描述符集：b0..b20 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、
+/// 光源/自发光/bounce 请求、滤波表、分块计划表、增量脏球、紧凑活跃表、Indirect 参数与自发光功率 CDF。
 pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "gi",
     &[
@@ -44,6 +44,7 @@ pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(17, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(18, DescKind::StorageBuffer, GI_STAGES),
         BindingDesc::new(19, DescKind::StorageBuffer, GI_STAGES),
+        BindingDesc::new(20, DescKind::StorageBuffer, GI_STAGES),
     ],
 );
 
@@ -72,6 +73,20 @@ const _: () = assert!(GI_LIGHT_SAMPLE_SIZE == LIGHT_RECORD_SIZE);
 pub const GI_EMISSIVE_CAPACITY: u32 = 131_072;
 pub const GI_EMISSIVE_CHUNK_CAPACITY: u32 = 131_072;
 pub const GI_EMISSIVE_CHUNK_SIZE: u64 = 16;
+/// 自发光功率两级前缀和每块元素数（256 线程 × 2 元素 = 512）与块数（256 块覆盖 131,072 条）。
+pub const GI_EMISSIVE_CDF_BLOCK_ELEMS: u32 = 512;
+pub const GI_EMISSIVE_CDF_BLOCK_COUNT: u32 = GI_EMISSIVE_CAPACITY / GI_EMISSIVE_CDF_BLOCK_ELEMS;
+const _: () = assert!(
+    GI_EMISSIVE_CAPACITY.is_multiple_of(GI_EMISSIVE_CDF_BLOCK_ELEMS)
+        && GI_EMISSIVE_CDF_BLOCK_COUNT == 256,
+    "两级前缀和要求容量整除 512 且块数恰好 256（供单 workgroup 扫描块和）"
+);
+/// 总功率末尾槽相对 `emissive_cdf` 起点的字节偏移（与 WGSL `GI_EMISSIVE_CDF_TOTAL_INDEX` 同值）。
+pub const GI_EMISSIVE_CDF_TOTAL_OFFSET: u64 =
+    (GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT) as u64 * 4;
+/// `emissive_cdf` 缓冲总字节数（131,072 前缀和 + 256 块和 + 4 尾槽 = 525,328 B）。
+pub const GI_EMISSIVE_CDF_SIZE: u64 =
+    (GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT + 4) as u64 * 4;
 pub const GI_PATCH_DIRTY_CAPACITY: u32 = 12;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
@@ -112,7 +127,8 @@ pub(super) const fn misc_table_bytes(capacity: u64) -> u64 {
         + GI_DISPATCH_ARGS_SIZE
         + capacity * 4
         + GI_EMISSIVE_CAPACITY as u64 * GI_EMISSIVE_TRIANGLE_SIZE
-        + GI_EMISSIVE_CHUNK_CAPACITY as u64 * GI_EMISSIVE_CHUNK_SIZE;
+        + GI_EMISSIVE_CHUNK_CAPACITY as u64 * GI_EMISSIVE_CHUNK_SIZE
+        + GI_EMISSIVE_CDF_SIZE;
     let per_frame = GI_COUNTERS_SIZE
         + GI_UBO_SIZE
         + GI_LIGHT_CAPACITY as u64 * GI_LIGHT_SAMPLE_SIZE * 2

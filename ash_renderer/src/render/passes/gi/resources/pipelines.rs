@@ -39,10 +39,20 @@ const fn compute_desc(
     sets: &'static [&'static crate::render::core::binding::set_layout::SetLayoutDesc],
     push_size: u32,
 ) -> PipelineDesc {
+    compute_entry_desc(label, shader, &[c"cs_main"], sets, push_size)
+}
+
+const fn compute_entry_desc(
+    label: &'static str,
+    shader: &'static shader_abi::Shader,
+    entries: &'static [&'static std::ffi::CStr],
+    sets: &'static [&'static crate::render::core::binding::set_layout::SetLayoutDesc],
+    push_size: u32,
+) -> PipelineDesc {
     PipelineDesc {
         label,
         shader,
-        entries: &[c"cs_main"],
+        entries,
         sets,
         push: if push_size > 0 {
             Some(PushRange {
@@ -93,6 +103,30 @@ pub(crate) static EMISSIVE_BUILD_PIPELINE: PipelineDesc = compute_desc(
         &RAY_SCENE_SET_DESC,
         &BINDLESS_TEXTURE_SET_DESC,
     ],
+    0,
+);
+
+pub(crate) static EMISSIVE_CDF_BLOCK_SCAN_PIPELINE: PipelineDesc = compute_entry_desc(
+    "gi_emissive_cdf_block_scan",
+    &shader_abi::EMISSIVE_CDF,
+    &[c"cs_block_scan"],
+    &[&GI_SET_DESC],
+    0,
+);
+
+pub(crate) static EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE: PipelineDesc = compute_entry_desc(
+    "gi_emissive_cdf_scan_blocks",
+    &shader_abi::EMISSIVE_CDF,
+    &[c"cs_scan_blocks"],
+    &[&GI_SET_DESC],
+    0,
+);
+
+pub(crate) static EMISSIVE_CDF_ADD_BLOCKS_PIPELINE: PipelineDesc = compute_entry_desc(
+    "gi_emissive_cdf_add_blocks",
+    &shader_abi::EMISSIVE_CDF,
+    &[c"cs_add_blocks"],
+    &[&GI_SET_DESC],
     0,
 );
 
@@ -333,6 +367,9 @@ pub struct GiPipelines {
     light_sampling: Option<ComputePipeline>,
     emissive_plan: Option<ComputePipeline>,
     emissive_build: Option<ComputePipeline>,
+    emissive_cdf_block_scan: Option<ComputePipeline>,
+    emissive_cdf_scan_blocks: Option<ComputePipeline>,
+    emissive_cdf_add_blocks: Option<ComputePipeline>,
     bounce_alloc: Option<ComputePipeline>,
     spatial_filter: ComputePipeline,
     temporal_filter: ComputePipeline,
@@ -362,6 +399,9 @@ impl GiPipelines {
             light_sampling: rt(&LIGHT_SAMPLING_PIPELINE)?,
             emissive_plan: rt(&EMISSIVE_PLAN_PIPELINE)?,
             emissive_build: rt(&EMISSIVE_BUILD_PIPELINE)?,
+            emissive_cdf_block_scan: rt(&EMISSIVE_CDF_BLOCK_SCAN_PIPELINE)?,
+            emissive_cdf_scan_blocks: rt(&EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE)?,
+            emissive_cdf_add_blocks: rt(&EMISSIVE_CDF_ADD_BLOCKS_PIPELINE)?,
             bounce_alloc: rt(&BOUNCE_ALLOC_PIPELINE)?,
             spatial_filter: ComputePipeline::new(ctx, &SPATIAL_FILTER_PIPELINE, layouts)?,
             temporal_filter: ComputePipeline::new(ctx, &TEMPORAL_FILTER_PIPELINE, layouts)?,
@@ -407,6 +447,14 @@ impl GiPipelines {
     #[must_use]
     pub fn emissive_build(&self) -> Option<ComputeHandles> {
         self.emissive_build.as_ref().map(ComputePipeline::handles)
+    }
+    #[must_use]
+    pub fn emissive_cdf(&self) -> Option<(ComputeHandles, ComputeHandles, ComputeHandles)> {
+        Some((
+            self.emissive_cdf_block_scan.as_ref()?.handles(),
+            self.emissive_cdf_scan_blocks.as_ref()?.handles(),
+            self.emissive_cdf_add_blocks.as_ref()?.handles(),
+        ))
     }
     #[must_use]
     pub fn bounce_alloc(&self) -> Option<ComputeHandles> {
