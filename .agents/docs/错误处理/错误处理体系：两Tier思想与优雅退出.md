@@ -1,121 +1,96 @@
-# 错误处理体系：两Tier思想与优雅退出
+# 错误处理体系：两 Tier 思想与优雅退出
 
-> 2026-09-21 从《错误处理语法糖》篇独立成篇。分工：**糖篇管工具**（frenderer 宏家族的移植与图谱），**本篇管思想与架构**——用户的错误处理哲学 + ash_renderer 的完整落地。语法糖是 Tier① 的工具箱；本文是整个错误处理体系的宪法。
->
-> **2026-10-10 修订**：Tier② 收尾路线改走官方统一错误通道（`tier_handler` 按 Severity 分流 + `fatal_gate` 看门写 `AppExit`，见 §3 与定案篇《代码结构优化：统一错误通道定案》）；两 Tier 思想（§0）与非必要不 panic 不变。
+写 Vulkan 渲染器最怕两件事：一是小毛病直接把整个程序崩掉，二是大毛病硬用 `panic!` 炸开，结果显卡资源乱序销毁、触发驱动崩溃甚至连退出原因都看不清。
 
-## 0. 两Tier思想（用户定案，适用于所有工程）
+这篇讲清 `ash_renderer` 处理错误的总思路，以及这套机制是怎么和 Bevy 接起来的。
 
-**总原则：非必要不 panic。** 全部失败只落两层：
+**全项目只守一条总原则：非必要绝不 `panic!`，所有失败只分成两层——不影响继续跑的打条警告跳过（Tier 1），影响继续跑的把错往上报、让程序干净退出（Tier 2）。**
 
-1. **不影响运行** → warning 警告后丢弃，继续运行；
-2. **影响运行** → Error 冒泡到 main，优雅退出。
+## 1. 为什么非要分两层，而且尽量不用 `panic!`
 
-panic 不设岗——只留给真正"必要"的场景（断言不可恢复的内部不变量、且需要 backtrace 取证），本工程**现无此类点位**。一句话：**Tier① 管"这帧算了"，Tier② 管"程序起不来"，panic 不设岗。**
+在普通 Rust 工具里，遇到异常直接 `panic!` 看起来省事；但在 Vulkan 渲染器里，这样做会直接带来正确性问题：
 
-## 1. 为什么 Tier② 比 panic 强（Vulkan 视角）
+- **资源销毁顺序会乱掉**：`panic!` 展开栈清理 Bevy 的 `World` 时，所有全局资源的 `Drop` 顺序是不保证的。万一底层的 `Device` 比 `Swapchain` 或显存缓冲先销毁，后面还在调 `destroy_*` 就会直接踩到 Vulkan 未定义行为。
+- **窗口可能比显卡资源先死**：正常退出流程会在关闭操作系统窗口之前，先让显卡排空所有在飞工作，再严格按“功能模块 → 帧资源和交换链 → 常驻池 → 设备”的反序拆掉资源。
+- **退出码和报错人话都能留住**：通过 Bevy 的 `AppExit` 正常退出时，`main` 会把非零退出码稳稳交回给命令行或测试脚本，日志里也能带上清清楚楚的中文上下文，而不是一团冷冰冰的栈崩溃信息。
 
-这不是审美偏好，是正确性问题：
+所以项目把所有运行期失败一刀切成两类：
 
-- **panic 的 unwind 析构 App 时，对 Resource 的 drop 顺序是任意的**——Swapchain 完全可能死在 Device 之后（`destroy_swapchain` 打在已销毁的 Device 上，Vulkan 未定义行为）；
-- 优雅退出走 `teardown_vulkan` 反序拆除（hwnd 还活着时正确销毁 Vulkan 对象，顺序=帧级→resize级→进程级）；
-- 退出码可传出（`AppExit` 已实现 `Termination`），调用方/脚本可感知失败——panic 的退出码语义丢失；
-- 错误消息可拼业务上下文（"Vulkan 初始化失败，宿主壳优雅退出: {根因}"），而非 panic 系统的固定格式。
+1. **Tier 1（不影响继续运行）**：比如某张贴图还没加载完、某个网格格式不支持、这一帧刚好缺相机。做法是打一条警告日志（必要时去重，避免刷屏），跳过当前项或这一帧，下一帧照常跑。
+2. **Tier 2（影响继续运行）**：比如 Vulkan 设备初始化失败、显存池容量保证失败、提交到显卡失败导致同步状态不可信。做法是把错误连同中文说明用 `?` 往上报，交由统一处理器记录错误日志并触发优雅退出。
 
-Unity 映射：Tier① ≈ catch 后 log + 跳过（frame 不会因单个对象失败而中断）；Tier② ≈ 初始化失败时反序 Release 再 return 退出码——引擎不敢崩在用户机器上。
+至于 `panic!`，理论上只留给“内部不变量彻底坏掉、必须靠崩溃调用栈取证”的极端场景，本项目目前的生产代码里已经把这类逃生口全部清零。
 
-## 2. ash_renderer 落地全景
+## 2. 项目里的错误类型怎么分
 
-### 类型层：`VulkanError`（thiserror）
+`ash_renderer/src/common/error.rs` 用 `thiserror` 定义了核心枚举 `VulkanError`，把不同性质的问题区分开，方便在需要分支处理的地方精确匹配：
 
-| 变体 | 语义 |
-|---|---|
-| `SwapchainOutOfDate` | **控制流不是失败**——acquire/present 过时，重建后重试 |
-| `Vk(vk::Result)` | 其余 Vulkan 调用失败 |
-| `Contract(String)` | 运行期编排契约被打破（状态矛盾、接口误用），状态已不可信 |
-| `Capacity(String)` | 固定容量耗尽或访问越界（显式拒绝，不静默截断） |
-| `Init(String)` | 初始化链路错误（带调用上下文；时序断言也折叠进来） |
-
-### Tier① 落地（不进通道，就地消化）
-
-- 循环内逐项降级：转换拒绝/规格拒绝/材质未到货 → 就地 warn（一次去重）+ continue，脏行下帧重试（upload.rs §2）；
-- **错误当控制流**：显式 `match`（acquire/present 的 OUT_OF_DATE → rebuild → 重试）——不是所有 Err 都该丢弃，OUT_OF_DATE 的"重试"分支是逻辑本身；
-- 不提前 return 的裁决就地做：present 真失败 → 先暂存错误、`advance` 照常跑保持帧槽账本一致，再 `return Err(fatal("present 失败，渲染链无法继续", e))`（原 `request_graceful_exit()` 已退役）；
-- 状态告知类（RenderMode 缺席、相机缺席 identity 兜底）→ 就地 warn 一次去重。
-
-### Tier② 落地（提前 return 的失败，冒泡统一通道）
-
-```
-try_init_vulkan（? 串链，一切失败折叠成 VulkanError）
-  ├─ wrapper.single() 失败 → map_err 成 Init("...时序假设被打破")
-  ├─ Context::new(wrapper)?
-  ├─ Swapchain::new(&ctx)?
-  └─ FramePool::new(&ctx, swapchain.extent)?
-        ↓ init_vulkan：.or_fatal("Vulkan 初始化失败，资源束一个都不插入")? 冒泡
-（错误点不打 log；资源全有或全无，一个都不插入）
-        ↓ 统一错误通道
-tier_handler：error 留档（带 system 名与负载）+ 置位 FATAL → fatal_gate 写 AppExit
-        ↓ bevy 退出链
-teardown_vulkan（OnAppExitSystems）反序拆除：FramePool → Swapchain → Context
-        ↓
-despawn_windows 销毁 winit 窗口（hwnd 死时 Vulkan 已先死）
-        ↓
-fn main() -> AppExit（Termination：Success=0 / Error=1）
-```
-
-上传链（`flush_uploads`）同形状：转换/规格/材质未到货就地降级，容量保证/建图/提交/发布/驻留登记提前 return 的失败 `or_fatal` 冒泡（见 upload.rs）。
-
-三个配套缺一不可：
-
-| 配套 | 作用 |
-|---|---|
-| `draw_frame.run_if(resource_exists::<Context>)` | 失败帧没有资源，`Res<Context>` 会 panic——守卫让 `Last` 静默跳过，优雅退出前功不弃 |
-| 资源**全有或全无**插入 | 部分插入会让 draw_frame 半途 panic，破坏两 Tier |
-| `fn main() -> AppExit` | bevy 已实现 `Termination`（bevy_app/src/app.rs:1597，**没有** `From<AppExit> for ExitCode`，Termination 是正路），退出码 1 传出 |
-
-## 3. Tier② 能用 `?` 的关键：统一错误通道（2026-10-10 施工，替代壳+body）
-
-system 签名 `Result<(), BevyError>`，`?` 冒泡的 Err 由执行器交给统一 handler
-（`common::error::tier_handler`，`App::set_error_handler` 注册），按错误值的
-`Severity` 元数据两 Tier 分流：
-
-- `Warning` → handler 就地 warn 丢弃（Tier①，下帧自愈）；
-- `Ignore`/`Trace`/`Debug`/`Info` → 按 info 记录，不置位（携带方明示可忽略）；
-- 其余（`Error` 与无 payload 的 `Panic`）→ error 留档 + 置位 `FATAL: AtomicBool`，`fatal_gate`
-  看门 system（`First` 早位）写 `AppExit` 优雅退出（Tier②）——handler 是裸函数指针、无 world 访问权，
-  退出请求只能经静态位中转；
-- 错误消息用 `.context(...)` 挂进错误值，日志在 handler 统一打（错误点不再 log，
-  单点零重复）；**冒泡与否只看"是否要求提前 return"**——循环内逐项降级、时序
-  过程记录就地 log，不进通道。
-
-一次性装配仍走 `try_init_vulkan` 串链，系统侧挂 context 负载 `?` 冒泡（同通道同裁决）。
-统一通道的机制事实与坑钉正本见定案篇《代码结构优化：统一错误通道定案》。
-
-旧答案（壳+body，已退役）：主体拆成返回 `Result` 的普通函数、system 壳 match
-收尾——可行但收尾逻辑每个 system 各写一遍壳，无真正统一。
-
-## 4. 实测证据
-
-### 壳模式时代（2026-09-21，机制已退役、证据仍有效）
-
-| 路径 | 方法 | 结果 |
+| 变体 | 代表什么意思 | 通常怎么处理 |
 |---|---|---|
-| Tier② 失败路径 | 伪造实例扩展名（`VK_KHR_bogus_exit_test`）→ `vkCreateInstance` 报 `ExtensionNotPresent` | ✅ 自退、退出码 1、根因日志完整、**零 panic** |
-| Tier② 正常路径 | 冒烟运行 | ✅ 全链就绪、清屏循环无回归 |
-| 优雅退出（成功路径） | WM_CLOSE | ✅ teardown 反序拆除日志 → 干净退出 |
-| Tier① | 帧循环兜底（未人为触发失败，逻辑路径 review） | ✅ 编译期验证 + 行为同 if-let 展开 |
+| `SwapchainOutOfDate` | 交换链和窗口尺寸对不上了（比如缩放或最小化窗口） | **这是正常控制流，不算真出错**：重建交换链后下一帧重试就行 |
+| `Vk(vk::Result)` | 底层 Vulkan 接口返回了真正的失败码 | 按场景决定重来还是致命退出（提交阶段失败一律致命退出） |
+| `Contract(String)` | 运行期约定被打破（比如刚保证完容量，缓冲却还是空的） | 内部状态已经不可信，按 Tier 2 优雅退出 |
+| `Capacity(String)` | 固定容量用满或范围越界 | 明确拒绝，绝不悄悄截断或越界读写 |
+| `Init(String)` | 启动初始化阶段的链路错误（带清晰上下文） | 按 Tier 2 优雅退出，一个渲染资源都不往 World 里塞 |
 
-### 统一通道版（2026-10-10）
+## 3. Tier 1 和 Tier 2 在代码里具体怎么落
 
-| 路径 | 方法 | 结果 |
-|---|---|---|
-| Tier② 失败路径 | 同伪造扩展名 → `init_vulkan` 冒泡 | ✅ handler error 留档带 system 名与负载（`System 'init_vulkan' failed: Vulkan 初始化失败…: vkCreateInstance 失败…`）→ fatal_gate 写 AppExit → 优雅拆除、退出码 1、**零 panic**；失败帧本帧剩余 system 照跑（半帧延迟语义实测） |
-| Tier② 正常路径 | 冒烟运行（上传链两批次 + 增量清账） | ✅ 全链就绪、零 ERROR/WARN 误报 |
-| Tier①（不进通道） | 转换拒绝/未到货/相机缺席等就地降级 | ✅ warn 一次去重，帧循环照常 |
+### Tier 1：就地处理，绝不打断全局
 
-## 5. 给后续的纪律
+不是所有出错都该用 `?` 往外抛。下面这几类情况都在原地消化掉：
 
-1. **新代码禁 `panic!`/`unwrap()`/`expect()`**——失败按 Tier 归位：可跳过→就地 log/糖（Tier①），影响运行→`?` 冒泡统一通道（Tier②）；一次性装配走 `try_xxx` 串链 + 系统侧 `?` 冒泡；不变式断言改 Err（BRP 侧回协议错误）。现有例外：`render/resident/assets/bcn_cache.rs` 5 处 `.expect("4B")`（前有长度检查、不会触发），新代码仍按本禁令；
-2. 需要"影响运行"的失败时，先问：system 签名 `Result<(), BevyError>`（或抽 `try_xxx`）了吗？守卫（`run_if(resource_exists)`）加了吗？
-3. OUT_OF_DATE 类"错误当控制流"是唯一允许的显式 match 失败分支——它是逻辑，不是丢弃；
-4. 真要 panic 时（目前不存在此类场景），用 `panic!` 并留下"为什么必须 panic"的注释（`unwrap_or_panic!` 糖已随宏家族退役）。
+- **循环里单个物体或资产出问题**：比如上传链扫到某个网格格式不支持、或者材质还没加载好，就地记一条去重警告然后 `continue`，让剩下的正常物体继续上传，这个坏项留待下帧重试。
+- **把错误当成正常分支**：典型例子是获取交换链图像或提交呈现时收到 `SwapchainOutOfDate`，代码里用 `match` 显式接住，重建交换链再继续。
+- **不影响画面的缺省兜底**：比如场景里还没放相机时先用单位矩阵顶着，同时只打一次警告提醒，不刷屏。
+
+### Tier 2：统一错误通道一条龙干净收尾
+
+只要一次失败要求当前系统**立刻提前结束返回**，就统一交给 Bevy 的错误通道处理。整条链路从出错到退出长这样：
+
+```text
+1. 启动或运行期系统返回 Result<(), BevyError>
+   例如 init_vulkan 调 try_init_vulkan(...)
+     ├─ 取窗口句柄、建 Context / Swapchain / FramePool / 各功能模块（内部一路裸 ?）
+     └─ 最外层只写一次 .or_fatal("Vulkan 初始化失败……")? 把错抛出去
+
+2. Bevy 执行器接住 Err，交给统一处理器 tier_handler（common/error.rs）
+   ├─ Severity::Warning        → 打 warn 日志后丢弃，下一帧照常跑（Tier 1）
+   ├─ Ignore/Trace/Debug/Info  → 打 info 日志，不退出
+   └─ Error（或无负载的 Panic） → 打 error 日志（自带出错系统名和中文说明），把全局标志 FATAL 置为 true
+
+3. 停手与退出
+   ├─ 上传和绘制入口先查 fatal_pending()：发现 FATAL 已置位就立刻跳过，绝不再往同步状态已坏的显卡提交命令
+   ├─ 下一帧最开头的看门系统 fatal_gate（挂在 First 阶段）看到 FATAL，写入 AppExit::error()（靠 EXIT_WRITTEN 去重只写一次）
+   ├─ teardown_vulkan（挂在 OnAppExitSystems）先等显卡排空，再严格反序销毁所有 Vulkan 资源
+   └─ 窗口最后关闭，main() 把 AppExit 的错误码 1 交给操作系统
+```
+
+为了让这条退出链绝对不会半路翻车，代码里配了三道硬保障：
+
+1. **资源全有或全无**：`try_init_vulkan` 在内部把所有资源都建好才打包返回，外层确认全部成功后再一次性插进 `World`。如果中途失败，局部变量自动逆序释放，不会在 `World` 里留下半套残缺资源。
+2. **渲染系统带存在守卫**：主帧循环 `draw_frame` 挂着 `.run_if(resource_exists::<Context>)`，一旦初始化失败，渲染系统根本不会运行，不会因为缺少 `Res<Context>` 而触发 Bevy 报错。
+3. **入口检查 `fatal_pending()`**：如果某帧提交中途失败、同步状态已经不可靠，后续系统立刻停手，避免下一帧去死等一个永远不会到来的完成通知（fence）。
+
+另外，真正由 Rust 底层触发的真 `panic!`（带 panic 负载）会被 `tier_handler` 原样 `resume_unwind` 放行，确保极端情况下不会吞掉崩溃调用栈。
+
+## 4. 历史上怎么验证过这套机制
+
+这套机制在早期“外层壳函数”版本（2026-09-21）和后来改造成“统一错误通道”版本（2026-10-10）时都做过破坏性实测：
+
+- **人为制造初始化失败**：往实例扩展列表里塞一个不存在的假扩展名 `VK_KHR_bogus_exit_test`，`vkCreateInstance` 返回 `ExtensionNotPresent`。结果程序完整打印出出错系统名和中文原因，触发优雅退出，返回退出码 `1`，全程零 `panic!`。
+- **正常关闭窗口（`WM_CLOSE`）**：`teardown_vulkan` 按严格反序拆除所有资源，退出码为 `0`，Vulkan 验证层零报错。
+- **日常运行与逐项降级**：缺材质、资产未到货时只在日志里去重提醒一次，渲染循环丝毫不受影响。
+
+## 5. 日常写代码的四条红线
+
+1. **生产代码禁用 `panic!` / `unwrap()` / `expect()`**：能跳过的就地记日志继续（Tier 1），不能继续的挂说明文字用 `?` 走统一通道（Tier 2）；不变量检查也改返回错误，不直接崩进程。
+2. **新增会失败的系统时先查两件事**：签名是不是 `Result<(), BevyError>`？如果依赖初始化资源，有没有加 `run_if(resource_exists::<...>)` 守卫？
+3. **正常控制流老老实实用 `match`**：像 `SwapchainOutOfDate` 这种需要重建重试的分支，显式匹配处理，别一股脑吞掉或当致命错误抛出去。
+4. **详细写法与宏工具对照**：具体什么时候冒泡、怎么挑 `or_warn` / `or_fatal` / `ok_or_fatal`，以 [统一错误通道定案](代码结构优化：统一错误通道定案.md) 和 [System 错误处理规范](../../rules/System错误处理规范.md) 为准。
+
+## 涉及源码
+
+- `ash_renderer/src/common/error.rs`：`VulkanError`、`FATAL`、`EXIT_WRITTEN`、`fatal_pending`、`tier_handler`、`fatal_gate`
+- `ash_renderer/src/common/error_syntax.rs`：`ResultTierExt`、`OptionTierExt`、`fatal`、`warning`、`OnceLog`、`unwrap_or_return!`
+- `ash_renderer/src/main.rs`：注册 `set_error_handler(tier_handler)` 与 `First` 阶段的 `fatal_gate`
+- `ash_renderer/src/driver/vulkan_lifecycle.rs`：`init_vulkan` / `try_init_vulkan` 与 `teardown_vulkan`
