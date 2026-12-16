@@ -239,6 +239,7 @@ pub(in crate::driver) fn shadow_frame_draw(
         (None, SegmentOutcome::AutoSkipped(reason))
     } else {
         let mask_cascades = shadow.settings.mask_cascades.clamp(1, MAX_MASK_CASCADES as u32);
+        let backface_culling = shadow.settings.backface_culling;
         (
             Some(ShadowPasses {
                 build: build_pass.draw(ShadowBuildParams {
@@ -247,17 +248,22 @@ pub(in crate::driver) fn shadow_frame_draw(
                     dirty_mask: plan.dirty_mask,
                     mask_cascades,
                     min_caster_texels: shadow.settings.min_caster_texels,
+                    backface_culling,
                     counts: targets.counts(slot),
                     counts_readback: targets.counts_readback(slot),
                 }),
                 write: ShadowWriteDraw {
-                    pipeline: pipeline.rec_for(shadow.settings.backface_culling),
+                    pipeline: pipeline.rec_for(backface_culling),
+                    double_sided_pipeline: backface_culling.then(|| pipeline.cull_none_rec()),
                     mask_pipeline: pipeline.mask_rec(),
                     instance_set,
                     bindless_set,
                     views: targets.cascade_views(plan.c0_layer),
                     map_size: targets.map_size(),
                     commands: std::array::from_fn(|c| targets.command(slot, c)),
+                    double_sided_commands: std::array::from_fn(|c| {
+                        targets.double_sided_command(slot, c)
+                    }),
                     mask_commands: std::array::from_fn::<_, MAX_MASK_CASCADES, _>(|c| {
                         targets.mask_command(slot, c)
                     }),

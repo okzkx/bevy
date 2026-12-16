@@ -53,29 +53,23 @@ fn shadow_far_fade(view_depth: f32) -> f32 {
     return smoothstep(start, far, view_depth);
 }
 
-// Receiver Plane Depth Bias：由屏幕世界导数推导光空间 ∂z/∂u、∂z/∂v，精准贴合接收面斜率。
-fn shadow_rpdb(ci: u32, dwdx: vec3f, dwdy: vec3f, max_slope: f32) -> vec2f {
+// Analytic Receiver Plane Depth Bias：由接收面法线直接解析光空间 ∂z/∂u、∂z/∂v，
+// 避免屏幕空间 dpdx/dpdy 在薄壳边角与倒角处跨深度断层爆炸导致的接缝漏光。
+fn shadow_rpdb_analytic(ci: u32, n: vec3f, no_l: f32, texel_world: f32, inv_span: f32, map_size: f32) -> vec2f {
     let vp = shadow.cascade_view_proj[ci];
-    let dldx = (vp * vec4f(dwdx, 0.0)).xyz;
-    let dldy = (vp * vec4f(dwdy, 0.0)).xyz;
-    let duv_dx = vec2f(dldx.x * 0.5, -dldx.y * 0.5);
-    let duv_dy = vec2f(dldy.x * 0.5, -dldy.y * 0.5);
-    let det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
-    if (abs(det) < 1e-10) {
-        return vec2f(0.0);
-    }
-    let inv_det = 1.0 / det;
-    let dz_du = (duv_dy.y * dldx.z - duv_dx.y * dldy.z) * inv_det;
-    let dz_dv = (-duv_dy.x * dldx.z + duv_dx.x * dldy.z) * inv_det;
-    return clamp(vec2f(dz_du, dz_dv), vec2f(-max_slope), vec2f(max_slope));
+    let axis_x = normalize(vec3f(vp[0].x, vp[1].x, vp[2].x));
+    let axis_y = normalize(vec3f(vp[0].y, vp[1].y, vp[2].y));
+    let nx = dot(n, axis_x);
+    let ny = dot(n, axis_y);
+    let nz = max(no_l, 0.25);
+    let slope_texel = clamp(vec2f(-nx / nz, ny / nz), vec2f(-1.25), vec2f(1.25));
+    return slope_texel * (texel_world * inv_span * map_size);
 }
 
-// 单级联硬件 PCF / 物理 PCSS v2：硬件深度偏置已在光栅期生效，片元端仅用微小法线抬升 + RPDB。
+// 单级联硬件 PCF / 物理 PCSS v2：硬件深度偏置已在光栅期生效，片元端仅用轻量法线抬升 + 解析 RPDB。
 fn shadow_eval_cascade(
     ci: u32,
     world_pos: vec3f,
-    dwdx: vec3f,
-    dwdy: vec3f,
     n: vec3f,
     no_l: f32,
     rot: f32,
@@ -84,8 +78,8 @@ fn shadow_eval_cascade(
     let inv_map = 1.0 / map_size;
     let texel_world = shadow.texel_world[ci];
     let inv_span = shadow.inv_span[ci];
-    // 硬件 depthBias 已承担三角形斜率偏置，这里仅需 0.35~1.0 texel 轻法线抬升（告别 Peter-Panning）
-    let normal_lift = texel_world * (0.35 + 0.65 * (1.0 - no_l));
+    // 硬件 depthBias 已承担三角形斜率偏置，这里仅需 0.20~0.65 texel 轻法线抬升（抑制薄壳穿缝与 Peter-Panning）
+    let normal_lift = texel_world * (0.20 + 0.45 * (1.0 - no_l));
     let lifted = world_pos + n * normal_lift;
     let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
     let ndc = cs.xyz / cs.w;
@@ -102,11 +96,10 @@ fn shadow_eval_cascade(
     let pcf_taps = clamp(u32(shadow.pcss_params.z + 0.5), 4u, 16u);
     let tan_sun = max(shadow.pcss_params.x, 0.001);
 
-    // 钳位 RPDB 斜率防轮廓边深度跳变爆炸
-    let max_rpdb = 2.0 * texel_world * inv_span * map_size;
-    let rpdb = shadow_rpdb(ci, dwdx, dwdy, max_rpdb);
-    // 微小常数偏置（适配 D16_UNORM 量化精度）
-    let base_bias = max(0.00018, 0.25 * texel_world * inv_span);
+    let rpdb = shadow_rpdb_analytic(ci, n, no_l, texel_world, inv_span, map_size);
+    let max_rpdb_z = 1.5 * texel_world * inv_span;
+    // 微小常数偏置（适配 D16_UNORM 量化精度 ≈ 5 ULP）
+    let base_bias = max(0.00008, 0.15 * texel_world * inv_span);
     let own_z = ndc.z + base_bias;
 
     let step_c = cos(SHADOW_GOLDEN_ANGLE);
@@ -129,11 +122,9 @@ fn shadow_eval_cascade(
         for (var i = 0u; i < blocker_taps; i = i + 1u) {
             let r = sqrt((f32(i) + 0.5) / f32(blocker_taps)) * search_texels;
             let off_px = vec2f(rc, rs) * r;
-            let off_uv = off_px * inv_map;
             let sample_px = clamp(vec2<i32>(center_px + off_px), vec2<i32>(0), vec2<i32>(max_px));
             let d = textureLoad(shadow_map_array, sample_px, layer, 0);
-            let ref_z = own_z + dot(rpdb, off_uv);
-            if (d > ref_z) {
+            if (d > own_z) {
                 blocker_sum = blocker_sum + d;
                 blocker_count = blocker_count + 1u;
             }
@@ -162,7 +153,8 @@ fn shadow_eval_cascade(
     for (var i = 0u; i < pcf_taps; i = i + 1u) {
         let r = sqrt((f32(i) + 0.5) / f32(pcf_taps)) * radius_texels;
         let off_uv = vec2f(rc, rs) * (r * inv_map);
-        let ref_z = clamp(own_z + dot(rpdb, off_uv), 0.0, 1.0);
+        let rpdb_off = clamp(dot(rpdb, off_uv), -max_rpdb_z, max_rpdb_z);
+        let ref_z = clamp(own_z + rpdb_off, 0.0, 1.0);
         lit = lit + textureSampleCompareLevel(
             shadow_map_array,
             shadow_cmp_sampler,
@@ -180,8 +172,6 @@ fn shadow_eval_cascade(
 // 全屏 ScreenShadow 入口调用：选级 + IGN 抖动/双级平滑过渡（闭环 F30）+ 远距平滑淡出。
 fn shadow_eval_screen(
     world_pos: vec3f,
-    dwdx: vec3f,
-    dwdy: vec3f,
     n: vec3f,
     no_l: f32,
     pixel: vec2f,
@@ -225,7 +215,7 @@ fn shadow_eval_screen(
     var used = 4u;
     var vis = 1.0;
     for (var c = ci; c < 4u; c = c + 1u) {
-        let v = shadow_eval_cascade(c, world_pos, dwdx, dwdy, n, no_l, rot);
+        let v = shadow_eval_cascade(c, world_pos, n, no_l, rot);
         if (v >= 0.0) {
             vis = v;
             used = c;
@@ -236,7 +226,7 @@ fn shadow_eval_screen(
         return 1.0;
     }
     if (smooth_blend && blend_fade > 0.0 && used == pick.start && used + 1u < 4u) {
-        let next_v = shadow_eval_cascade(used + 1u, world_pos, dwdx, dwdy, n, no_l, rot);
+        let next_v = shadow_eval_cascade(used + 1u, world_pos, n, no_l, rot);
         if (next_v >= 0.0) {
             vis = mix(vis, next_v, blend_fade);
         }

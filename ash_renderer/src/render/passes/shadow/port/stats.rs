@@ -15,7 +15,9 @@ use crate::render::stats::perf_ledger::PerfLedger;
 
 use super::super::config::{ShadowSettings, SHADOW_CASCADES};
 use super::super::passes::ShadowCacheStats;
-use super::super::resources::{decode_shadow_ubo, SHADOW_COUNTS_SIZE, SHADOW_UBO_SIZE};
+use super::super::resources::{
+    decode_shadow_ubo, SHADOW_COUNTS_SIZE, SHADOW_COUNTS_WORDS, SHADOW_UBO_SIZE,
+};
 use super::super::shadow_gpu::ShadowGpu;
 
 /// 实例世界 AABB（min / max，米）。
@@ -50,8 +52,29 @@ pub struct ShadowSlotStats {
     pub splits: Vec<f32>,
     pub compact: bool,
     pub opaque_commands: Vec<u32>,
+    pub double_sided_commands: Vec<u32>,
     pub mask_commands: Vec<u32>,
     pub cascades: Vec<ShadowCascadeStats>,
+}
+
+/// 解码后的三通道阴影命令计数（单面/主不透明、双面不透明、MASK）。
+struct DecodedShadowCounts {
+    opaque: [u32; SHADOW_CASCADES],
+    double_sided: [u32; SHADOW_CASCADES],
+    mask: [u32; SHADOW_CASCADES],
+}
+
+/// 解码 48B 压缩计数镜像为三通道（单面/主不透明 c0..3、双面不透明 c0..3、MASK c0..2+0）。
+fn decode_shadow_counts(count_bytes: &[u8]) -> Result<DecodedShadowCounts, PortError> {
+    let mut words = [0u32; SHADOW_COUNTS_WORDS];
+    for (k, v) in words.iter_mut().enumerate() {
+        *v = u32_at(count_bytes, k * 4)?;
+    }
+    Ok(DecodedShadowCounts {
+        opaque: [words[0], words[1], words[2], words[3]],
+        double_sided: [words[4], words[5], words[6], words[7]],
+        mask: [words[8], words[9], words[10], 0],
+    })
 }
 
 /// `shadow_stats` 的纯数据快照（零 GPU 句柄）。
@@ -128,10 +151,7 @@ pub fn read_shadow_stats(
         }
 
         let decoded = decode_shadow_ubo(&ubo_bytes)?;
-        let mut compact_counts = [0u32; 8];
-        for (k, v) in compact_counts.iter_mut().enumerate() {
-            *v = u32_at(&count_bytes, k * 4)?;
-        }
+        let counts = decode_shadow_counts(&count_bytes)?;
 
         let mut mismatches = [0u32; SHADOW_CASCADES];
         let mut gpu_visible = [0u32; SHADOW_CASCADES];
@@ -169,8 +189,9 @@ pub fn read_shadow_stats(
             slot: frame_slot,
             splits: decoded.splits.to_vec(),
             compact,
-            opaque_commands: compact_counts[..SHADOW_CASCADES].to_vec(),
-            mask_commands: compact_counts[4..4 + SHADOW_CASCADES].to_vec(),
+            opaque_commands: counts.opaque.to_vec(),
+            double_sided_commands: counts.double_sided.to_vec(),
+            mask_commands: counts.mask.to_vec(),
             cascades,
         });
     }
@@ -189,4 +210,27 @@ pub fn read_shadow_stats(
         cache,
         slots,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::bytes::put_u32;
+
+    #[test]
+    fn decode_shadow_counts_unpacks_three_channels_and_zeroes_reserved_slot() {
+        let mut bytes = [0u8; SHADOW_COUNTS_SIZE as usize];
+        let words: [u32; SHADOW_COUNTS_WORDS] = [
+            10, 20, 30, 40, // 单面不透明 c0..3
+            100, 200, 300, 400, // 双面不透明 c0..3
+            7, 13, 5, 999, // MASK c0..2 + 预留槽（应忽略）
+        ];
+        for (i, w) in words.iter().enumerate() {
+            put_u32(&mut bytes, i * 4, *w);
+        }
+        let counts = decode_shadow_counts(&bytes).expect("48B 计数缓冲必须成功解码");
+        assert_eq!(counts.opaque, [10, 20, 30, 40]);
+        assert_eq!(counts.double_sided, [100, 200, 300, 400]);
+        assert_eq!(counts.mask, [7, 13, 5, 0]);
+    }
 }

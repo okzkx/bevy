@@ -733,14 +733,15 @@ const HOST_LAYOUT_GATE: &[HostLayoutGate] = &[
     HostLayoutGate {
         stem: Some("shadow_build"),
         name: "PushShadowBuild",
-        wgsl_span: 20,
-        host_size: 20,
+        wgsl_span: 24,
+        host_size: 24,
         fields: &[
             ("count", 0),
             ("compact", 4),
             ("dirty_mask", 8),
             ("mask_cascades", 12),
             ("min_caster_texels", 16),
+            ("backface_culling", 20),
         ],
     },
     HostLayoutGate {

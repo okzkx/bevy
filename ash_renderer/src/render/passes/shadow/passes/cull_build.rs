@@ -15,7 +15,11 @@ use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 use crate::render::Context;
 
-use super::super::resources::{SHADOW_COUNTS_SIZE, SHADOW_SET_DESC};
+use super::super::config::SHADOW_CASCADES;
+use super::super::resources::{
+    MAX_MASK_CASCADES, SHADOW_COUNTS_SIZE, SHADOW_DOUBLE_SIDED_COUNT_OFFSET,
+    SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
+};
 
 pub(crate) static SHADOW_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
     label: "shadow_build",
@@ -31,8 +35,8 @@ pub(crate) static SHADOW_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
 };
 
 /// compute push 总长（WGSL `PushShadowBuild` 同源）：
-/// count(0) + compact(4) + dirty_mask(8) + mask_cascades(12) + min_caster_texels(16) = 20B。
-const SHADOW_BUILD_PUSH_SIZE: u32 = 20;
+/// count(0) + compact(4) + dirty_mask(8) + mask_cascades(12) + min_caster_texels(16) + backface_culling(20) = 24B。
+const SHADOW_BUILD_PUSH_SIZE: u32 = 24;
 
 /// 一帧 shadow 独立剔除与命令组装 dispatch 的录制输入。
 #[derive(Clone, Copy)]
@@ -46,7 +50,7 @@ pub struct ShadowBuildDraw {
     pub dirty_mask: u8,
 }
 
-/// shadow 命令组装 compute 管线（[instance_set, shadow set] + 20B push）。
+/// shadow 命令组装 compute 管线（[instance_set, shadow set] + 24B push）。
 pub struct ShadowBuildPass {
     pipeline: ComputePipeline,
 }
@@ -59,28 +63,35 @@ pub struct ShadowBuildParams {
     pub dirty_mask: u8,
     pub mask_cascades: u32,
     pub min_caster_texels: f32,
+    /// 开启硬件背面剔除时，将双面不透明实例分流至独立无剔除命令环。
+    pub backface_culling: bool,
     pub counts: BufferHandle,
     pub counts_readback: BufferHandle,
+}
+
+fn pack_shadow_build_push(p: &ShadowBuildParams) -> [u8; SHADOW_BUILD_PUSH_SIZE as usize] {
+    let mut push = [0u8; SHADOW_BUILD_PUSH_SIZE as usize];
+    put_u32(&mut push, 0, p.count);
+    put_u32(&mut push, 4, u32::from(p.compact));
+    put_u32(&mut push, 8, u32::from(p.dirty_mask));
+    put_u32(&mut push, 12, p.mask_cascades);
+    put_f32(&mut push, 16, p.min_caster_texels);
+    put_u32(&mut push, 20, u32::from(p.backface_culling));
+    push
 }
 
 impl ShadowBuildPass {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
         let pipeline = ComputePipeline::new(ctx, &SHADOW_BUILD_PIPELINE, layouts)?;
-        info!("shadow 命令组装管线就绪: shadow_build compute（[instance_set, shadow set] + 20B push）");
+        info!("shadow 命令组装管线就绪: shadow_build compute（[instance_set, shadow set] + 24B push）");
         Ok(Self { pipeline })
     }
 
     #[must_use]
     pub fn draw(&self, p: ShadowBuildParams) -> ShadowBuildDraw {
-        let mut push = [0u8; SHADOW_BUILD_PUSH_SIZE as usize];
-        put_u32(&mut push, 0, p.count);
-        put_u32(&mut push, 4, u32::from(p.compact));
-        put_u32(&mut push, 8, u32::from(p.dirty_mask));
-        put_u32(&mut push, 12, p.mask_cascades);
-        put_f32(&mut push, 16, p.min_caster_texels);
         ShadowBuildDraw {
             pass: self.pipeline.handles(),
-            push,
+            push: pack_shadow_build_push(&p),
             groups: p.count.div_ceil(64),
             counts: p.counts,
             counts_readback: p.counts_readback,
@@ -111,14 +122,31 @@ impl ShadowBuildDraw {
                 dst_access: vk::AccessFlags::TRANSFER_WRITE,
             }
             .record(device, command_buffer);
-            for c in 0..4u32 {
+            for c in 0..(SHADOW_CASCADES as u32) {
                 if (self.dirty_mask & (1u8 << c)) != 0 {
+                    // 单面/主不透明（0..4）+ 双面不透明（4..8）同步清零，切换 backface_culling 不留脏计数。
                     device.cmd_fill_buffer(command_buffer, self.counts.raw(), u64::from(c) * 4, 4, 0);
-                    if c < 3 {
+                    device.cmd_fill_buffer(
+                        command_buffer,
+                        self.counts.raw(),
+                        u64::from(SHADOW_DOUBLE_SIDED_COUNT_OFFSET) + u64::from(c) * 4,
+                        4,
+                        0,
+                    );
+                    if (c as usize) < MAX_MASK_CASCADES {
                         device.cmd_fill_buffer(
                             command_buffer,
                             self.counts.raw(),
-                            16 + u64::from(c) * 4,
+                            u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c) * 4,
+                            4,
+                            0,
+                        );
+                    } else {
+                        // 第 11 预留字（c3 无 MASK）一并置 0，确保整块 48B 回读零未初始化字节。
+                        device.cmd_fill_buffer(
+                            command_buffer,
+                            self.counts.raw(),
+                            u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c) * 4,
                             4,
                             0,
                         );
@@ -166,5 +194,45 @@ impl ShadowBuildDraw {
             }
             .record(device, command_buffer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::bytes::{read_f32_le, read_u32_le};
+
+    #[test]
+    fn pack_push_places_backface_culling_at_offset_20() {
+        let null = BufferHandle::new(vk::Buffer::null());
+        let bytes = pack_shadow_build_push(&ShadowBuildParams {
+            count: 7159,
+            compact: true,
+            dirty_mask: 0b1011,
+            mask_cascades: 2,
+            min_caster_texels: 1.25,
+            backface_culling: true,
+            counts: null,
+            counts_readback: null,
+        });
+        assert_eq!(bytes.len(), SHADOW_BUILD_PUSH_SIZE as usize);
+        assert_eq!(read_u32_le(&bytes, 0), Some(7159));
+        assert_eq!(read_u32_le(&bytes, 4), Some(1));
+        assert_eq!(read_u32_le(&bytes, 8), Some(0b1011));
+        assert_eq!(read_u32_le(&bytes, 12), Some(2));
+        assert_eq!(read_f32_le(&bytes, 16), Some(1.25));
+        assert_eq!(read_u32_le(&bytes, 20), Some(1));
+
+        let off = pack_shadow_build_push(&ShadowBuildParams {
+            count: 103,
+            compact: false,
+            dirty_mask: 0b1111,
+            mask_cascades: 3,
+            min_caster_texels: 0.0,
+            backface_culling: false,
+            counts: null,
+            counts_readback: null,
+        });
+        assert_eq!(read_u32_le(&off, 20), Some(0));
     }
 }

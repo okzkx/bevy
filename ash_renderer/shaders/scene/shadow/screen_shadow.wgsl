@@ -89,12 +89,6 @@ fn screen_space_contact_shadow(
 fn fs_main(in: VsOut) -> @location(0) vec4f {
     let pixel_i = vec2<i32>(i32(in.clip.x), i32(in.clip.y));
     let depth = textureLoad(depth_tex, pixel_i, 0).r;
-    // 在一致控制流内先算世界坐标与屏幕导数，满足 WGSL 对 dpdx/dpdy 的一致性要求
-    let safe_depth = select(depth, 1.0, depth <= 0.0);
-    let world_pos = world_from_depth(in.uv, safe_depth);
-    let dwdx = dpdx(world_pos);
-    let dwdy = dpdy(world_pos);
-
     if (depth <= 0.0) {
         return vec4f(1.0, 0.0, 0.0, 1.0);
     }
@@ -104,11 +98,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let l = normalize(select(vec3f(0.0, 1.0, 0.0), frame.dir_to_light.xyz, length(frame.dir_to_light.xyz) > 1e-5));
     let no_l = dot(n, l);
     if (no_l <= 0.0) {
-        // 背光面零阴影采样早退
+        // 背光面零阴影采样早退（解析 RPDB 不依赖屏幕导数，反投影一并跳过）
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
 
-    let csm_vis = shadow_eval_screen(world_pos, dwdx, dwdy, n, no_l, in.clip.xy);
+    let world_pos = world_from_depth(in.uv, depth);
+    let csm_vis = shadow_eval_screen(world_pos, n, no_l, in.clip.xy);
     var vis = csm_vis;
     if (csm_vis > 0.02) {
         let view_depth = dot(world_pos - shadow.camera_pos.xyz, shadow.camera_forward.xyz);

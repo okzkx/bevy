@@ -65,18 +65,26 @@ struct GBufferOut {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> GBufferOut {
+fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> GBufferOut {
     let mat = materials[in.material];
     // 顶点色（COLOR_0）是线性乘子、含 alpha：乘在 alpha 裁切之前（glTF 语义）
     var surf = sample_surface(mat, in.uv);
     surf.albedo = surf.albedo * in.color;
+
+    // 零法线兜底：mesh 顶点法线为 0（退化面片）时 normalize 会出 NaN。
+    // 双面几何背面与负缩放镜像网格（det<0 导致绕向翻转且 cofactor 已取反）统一在 TBN 前翻正，
+    // 让直接光、阴影、SSAO、SCGI 与 SSR 全链路消费一致的朝向。
+    var geom_n = safe_normalize(in.world_normal, vec3f(0.0, 1.0, 0.0));
+    if (!is_front) {
+        geom_n = -geom_n;
+    }
 
     // —— 法线：几何法线为底，normal map 经 TBN 扰动。法线贴图只采 XY 重建 Z
     // （BC5 块压缩只有双通道；RGBA8 归一化切线法线的 z≥0 时重建值相同）：
     // xy*tex*2-1 展到 [-1,1]，z = sqrt(1-x²-y²)。
     // 坑：TBN 用 dpdx/dpdy，必须在一致控制流里算（所以放在 if 外）；放进分支会因
     // helper invocation 分歧得到未定义值（画面黑/白紊乱）。
-    let tbn = cotangent_frame(safe_normalize(in.world_normal, vec3f(0.0, 1.0, 0.0)), in.world_pos, in.uv);
+    let tbn = cotangent_frame(geom_n, in.world_pos, in.uv);
     // 法线贴图的 uv 梯度也在这里取（同上：下面两个 discard 之后导数不再可信）。
     // 采样用 textureSampleGrad 显式给梯度：既能在 if 分支里合法执行，又吃到 mip /
     // 各向异性滤波。固定 level 0 会让掠射的路面、立面把高频切线法线欠采样成逐像素
@@ -96,8 +104,7 @@ fn fs_main(in: VsOut) -> GBufferOut {
     if (mat.alpha_mode == ALPHA_MODE_MASK && surf.albedo.a < mat.alpha_cutoff) {
         discard;
     }
-    // 零法线兜底：mesh 顶点法线为 0（退化面片）时 normalize 会出 NaN
-    var n = safe_normalize(in.world_normal, vec3f(0.0, 1.0, 0.0));
+    var n = geom_n;
     if (mat.tex_normal != NO_TEXTURE) {
         let nt = textureSampleGrad(
             textures[mat.tex_normal], samplers[mat.sampler_index], in.uv, uv_dx, uv_dy).xy * 2.0 - 1.0;

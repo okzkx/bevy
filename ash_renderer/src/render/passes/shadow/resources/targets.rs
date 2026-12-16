@@ -26,18 +26,20 @@ pub const SHADOW_BINDING_MARK0: u32 = 5;
 pub const SHADOW_BINDING_CMD0: u32 = 6;
 /// MASK 行命令环（b10..b12，仅覆盖 c0..c2）。
 pub const SHADOW_BINDING_MASK_CMD0: u32 = 10;
-/// 压缩计数（b13）：8×u32，不透明 c0..3 + MASK c0..2。
+/// 压缩计数（b13）：12×u32，单面不透明 c0..3 + 双面不透明 c0..3 + MASK c0..2 + 预留。
 pub const SHADOW_BINDING_COUNTS: u32 = 13;
+/// 双面不透明命令环（b14..b17，覆盖全 4 级 c0..c3，绑定无背面剔除深度管线）。
+pub const SHADOW_BINDING_DOUBLE_SIDED_CMD0: u32 = 14;
 
 const _: () = assert!(
     SHADOW_CASCADES == 4 && MAX_MASK_CASCADES == 3 && SHADOW_ARRAY_LAYERS == 5,
-    "SHADOW_SET_DESC 固定 5 层深度数组 + 4 级不透明 + 3 级 MASK"
+    "SHADOW_SET_DESC 固定 5 层深度数组 + 4 级单面不透明 + 4 级双面不透明 + 3 级 MASK"
 );
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 
 /// shadow 集：b0 UBO / b1 5 层深度数组 / b2 硬件比较采样器 / b5 DEVICE_LOCAL 标记 /
-/// b6..b9 不透明命令环 / b10..b12 MASK 命令环 / b13 压缩计数。
+/// b6..b9 单面不透明命令环 / b10..b12 MASK 命令环 / b13 压缩计数 / b14..b17 双面不透明命令环。
 pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "shadow",
     &[
@@ -57,6 +59,10 @@ pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 1, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 2, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_COUNTS, DescKind::StorageBuffer, CS),
+        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0, DescKind::StorageBuffer, CS),
+        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 1, DescKind::StorageBuffer, CS),
+        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 2, DescKind::StorageBuffer, CS),
+        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 3, DescKind::StorageBuffer, CS),
     ],
 );
 
@@ -167,6 +173,12 @@ impl ShadowTargets {
                     0,
                     vk::WHOLE_SIZE,
                 );
+                writer.buffer(
+                    SHADOW_BINDING_DOUBLE_SIDED_CMD0 + c as u32,
+                    self.buffers.double_sided_commands[c].raw(slot),
+                    0,
+                    vk::WHOLE_SIZE,
+                );
             }
             for c in 0..MAX_MASK_CASCADES {
                 writer.buffer(
@@ -267,6 +279,11 @@ impl ShadowTargets {
     #[must_use]
     pub fn command(&self, slot: usize, cascade: usize) -> BufferHandle {
         self.buffers.command(slot, cascade)
+    }
+
+    #[must_use]
+    pub fn double_sided_command(&self, slot: usize, cascade: usize) -> BufferHandle {
+        self.buffers.double_sided_command(slot, cascade)
     }
 
     #[must_use]
