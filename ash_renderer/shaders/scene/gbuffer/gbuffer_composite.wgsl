@@ -147,8 +147,13 @@ fn ibl_environmental(
     );
 }
 
+struct ScgiEnv {
+    color: vec3f,
+    spec_occ: f32,
+}
+
 // SCGI 融合：以世界空间表面缓存替换 Volume 内漫反射，并结合 Lagarde 间接高光遮蔽抑制背阴泛灰；
-// `frame.scgi.x == 0` 或覆盖率为 0 时平滑回退至纯 IBL 基线。
+// `frame.scgi.x == 0` 或覆盖率为 0 时平滑回退至纯 IBL 基线，返回的环境光同时带出本像素实际施加的 `spec_occ`。
 fn apply_scgi(
     pixel: PixelParams,
     ibl: IblTerms,
@@ -157,9 +162,10 @@ fn apply_scgi(
     perceptual_roughness: f32,
     occlusion: f32,
     ao: f32,
-) -> vec3f {
+) -> ScgiEnv {
     var scgi_diffuse = ibl.diffuse * ao;
     var scgi_specular = ibl.specular;
+    var spec_occ = 1.0;
     if (frame.scgi.x != 0u && frame.ibl_enabled != 0u) {
         let irr = textureLoad(scgi_irradiance, px_coord, 0);
         let cov = clamp(irr.a, 0.0, 1.0);
@@ -182,11 +188,11 @@ fn apply_scgi(
                 0.0,
                 1.0,
             );
-            let spec_occ = mix(1.0, max(spec_occ_raw, 0.14), cov * so_strength);
+            spec_occ = mix(1.0, max(spec_occ_raw, 0.14), cov * so_strength);
             scgi_specular = ibl.specular * spec_occ;
         }
     }
-    return scgi_diffuse + scgi_specular;
+    return ScgiEnv(scgi_diffuse + scgi_specular, spec_occ);
 }
 
 @fragment
@@ -300,8 +306,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let ao = ssao_at(px_coord);
     let ambient = albedo.rgb * frame.ambient_color.rgb * ao;
     let scgi_env = apply_scgi(pixel, ibl, px_coord, NoV, matparam.b, occlusion, ao);
-    let environment = select(ambient, scgi_env, frame.ibl_enabled != 0u);
-    // 自发光不随相机曝光缩放，直接叠加进 HDR 供后续 Bloom 消费。
+    let environment = select(ambient, scgi_env.color, frame.ibl_enabled != 0u);
+    let spec_occ = select(1.0, scgi_env.spec_occ, frame.ibl_enabled != 0u);
+    // 自发光不随相机曝光缩放，直接叠加进 HDR 供后续 Bloom 消费；
+    // alpha 透传本像素实际施加到 IBL 高光的 spec_occ，供 SSR 反射合成按同口径扣减防负值死黑。
     let emissive = textureSampleLevel(emissive_tex, gbuf_sampler, in.uv, 0.0).rgb;
-    return vec4f((light_sum + environment) * EXPOSURE + emissive, 1.0);
+    return vec4f((light_sum + environment) * EXPOSURE + emissive, spec_occ);
 }

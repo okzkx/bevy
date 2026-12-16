@@ -13,6 +13,6 @@
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
-    // 逐像素抄，alpha 无用（透明层还没画，此处 HDR 的 a 恒 1）
-    return vec4f(textureSampleLevel(hdr_tex, gbuf_sampler, in.uv, 0.0).rgb, 1.0);
+    // 逐像素透传全部四通道：alpha 携带 gbuffer_composite 写入的 spec_occ，供反射合成按同口径扣减 IBL 高光
+    return textureSampleLevel(hdr_tex, gbuf_sampler, in.uv, 0.0);
 }
