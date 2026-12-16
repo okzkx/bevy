@@ -38,7 +38,7 @@ pub enum BufferRole {
     /// indirect 绘制命令环：compute 每帧全量重写，`cmd_draw_indexed_indirect` 读，宿主不碰。
     IndirectCommands,
     /// shadow 命令压缩计数：compute 每帧原子累加，`cmd_draw_indexed_indirect_count` 当
-    /// count buffer 读，另作每帧拷贝到回读镜像的源；容量固定 8×u32。
+    /// count buffer 读，另作每帧拷贝到回读镜像的源；容量固定 12×u32。
     ShadowCounts,
     // ── 加速结构：光线求交池、AS 构建期 scratch 与实例 ──
     /// 光线求交变体网格池：在 [`Self::DevicePool`] 基础上加 storage 读（命中重建）与 AS 构建输入

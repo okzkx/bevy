@@ -195,6 +195,7 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
                 "compact": s.compact,
                 "commands": {
                     "opaque": s.opaque_commands,
+                    "double_sided": s.double_sided_commands,
                     "mask": s.mask_commands,
                 },
                 "cascades": cascades,

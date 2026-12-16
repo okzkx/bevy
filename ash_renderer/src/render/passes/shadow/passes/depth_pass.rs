@@ -22,7 +22,8 @@ use crate::render::Context;
 
 use super::super::config::SHADOW_CASCADES;
 use super::super::resources::{
-    MAX_MASK_CASCADES, SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
+    DOUBLE_SIDED_COMMAND_CAPACITY, MASK_COMMAND_CAPACITY, MAX_MASK_CASCADES,
+    SHADOW_DOUBLE_SIDED_COUNT_OFFSET, SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
 };
 
 /// 4B push：cascade 索引。
@@ -69,12 +70,15 @@ pub(crate) static SHADOW_WRITE_MASK_PIPELINE: PipelineDesc = PipelineDesc {
 #[derive(Clone, Copy)]
 pub struct ShadowWriteDraw {
     pub pipeline: PipelineRef,
+    /// 开启硬件背面剔除时绑定无剔除深度管线绘制双面不透明命令环；关闭时为 `None`（全部合走主不透明通道）。
+    pub double_sided_pipeline: Option<PipelineRef>,
     pub mask_pipeline: PipelineRef,
     pub instance_set: DescSet,
     pub bindless_set: DescSet,
     pub views: [vk::ImageView; SHADOW_CASCADES],
     pub map_size: u32,
     pub commands: [BufferHandle; SHADOW_CASCADES],
+    pub double_sided_commands: [BufferHandle; SHADOW_CASCADES],
     pub mask_commands: [BufferHandle; MAX_MASK_CASCADES],
     pub vertex_buffer: BufferHandle,
     pub index_buffer: BufferHandle,
@@ -250,6 +254,11 @@ impl ShadowPipeline {
     }
 
     #[must_use]
+    pub(crate) fn cull_none_rec(&self) -> PipelineRef {
+        self.depth_cull_none.rec()
+    }
+
+    #[must_use]
     pub(crate) fn mask_rec(&self) -> PipelineRef {
         self.mask.rec()
     }
@@ -298,10 +307,9 @@ impl ShadowWriteDraw {
         let shadow_depth_attachment = reverse_z_depth_attachment(map_view);
         let mut cascade_push = [0u8; 4];
         put_u32(&mut cascade_push, 0, c as u32);
-        // MASK 命令环按 MASK_COMMAND_CAPACITY 紧凑分配，上限须显式夹紧防极密场景越界。
-        let mask_draw_cap = self
-            .command_count
-            .min(super::super::resources::MASK_COMMAND_CAPACITY);
+        // 双面不透明与 MASK 命令环均按各自紧凑容量分配，上限显式夹紧防极密场景越界。
+        let ds_draw_cap = self.command_count.min(DOUBLE_SIDED_COMMAND_CAPACITY);
+        let mask_draw_cap = self.command_count.min(MASK_COMMAND_CAPACITY);
         unsafe {
             device.cmd_begin_rendering(
                 cb,
@@ -343,6 +351,36 @@ impl ShadowWriteDraw {
                     self.command_count,
                     INDIRECT_COMMAND_SIZE as u32,
                 );
+            }
+            // 双面不透明独立无 FS 通道（覆全 4 级 c0..c3，双面数为 0 时 GPU 零绘制开销）。
+            if let Some(ds_pipeline) = self.double_sided_pipeline {
+                bind_graphics(device, cb, &ds_pipeline, &[self.instance_set, shadow_set]);
+                device.cmd_push_constants(
+                    cb,
+                    ds_pipeline.layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    0,
+                    &cascade_push,
+                );
+                if self.compact {
+                    device.cmd_draw_indexed_indirect_count(
+                        cb,
+                        self.double_sided_commands[c].raw(),
+                        0,
+                        self.counts.raw(),
+                        u64::from(SHADOW_DOUBLE_SIDED_COUNT_OFFSET) + u64::from(c as u32) * 4,
+                        ds_draw_cap,
+                        INDIRECT_COMMAND_SIZE as u32,
+                    );
+                } else {
+                    device.cmd_draw_indexed_indirect(
+                        cb,
+                        self.double_sided_commands[c].raw(),
+                        0,
+                        ds_draw_cap,
+                        INDIRECT_COMMAND_SIZE as u32,
+                    );
+                }
             }
             if c < MAX_MASK_CASCADES && (!self.compact || (c as u32) < self.mask_cascades) {
                 bind_graphics(
