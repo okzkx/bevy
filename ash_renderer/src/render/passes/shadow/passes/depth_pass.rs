@@ -30,9 +30,9 @@ use super::super::resources::{
 const SHADOW_PUSH_SIZE: u32 = 4;
 
 /// 硬件深度偏置常量（reverse-Z GREATER 下负值将投射体轻微推离光源，消除自遮蔽 Acne）。
-const SHADOW_DEPTH_BIAS_CONSTANT: f32 = -1.25;
-/// 硬件斜率偏置系数（按光栅三角形精确斜率施加，替代片元端暴力偏移）。
-const SHADOW_DEPTH_BIAS_SLOPE: f32 = -1.75;
+const SHADOW_DEPTH_BIAS_CONSTANT: f32 = -0.5;
+/// 硬件斜率偏置系数（按光栅三角形精确斜率施加，兼顾薄壳接缝防漏光与户外零 Acne）。
+const SHADOW_DEPTH_BIAS_SLOPE: f32 = -0.85;
 /// 硬件深度偏置上限（防极掠射角三角形偏置爆炸致 Peter-Panning）。
 const SHADOW_DEPTH_BIAS_CLAMP: f32 = -0.01;
 

@@ -236,6 +236,30 @@ impl ShadowSettings {
         self.mask_cascades.hash(&mut h);
         self.min_caster_texels.to_bits().hash(&mut h);
         self.backface_culling.hash(&mut h);
+        // 切换阴影后端（如 RT 期间跳过 CSM 后切回 CSM）须立即全量重绘深度图，防读陈旧级联。
+        (self.backend as u8).hash(&mut h);
         h.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_settings_key_invalidates_on_backend_and_culling_changes() {
+        let base = ShadowSettings::default();
+        let mut no_bfc = base.clone();
+        no_bfc.backface_culling = !base.backface_culling;
+        assert_ne!(base.depth_settings_key(), no_bfc.depth_settings_key());
+
+        let mut rt = base.clone();
+        rt.backend = ShadowBackend::RayTraced;
+        assert_ne!(base.depth_settings_key(), rt.depth_settings_key());
+
+        // 调试可视化模式不影响深度图内容，指纹保持一致
+        let mut dbg = base.clone();
+        dbg.debug_mode = ShadowDebugMode::Mask;
+        assert_eq!(base.depth_settings_key(), dbg.depth_settings_key());
     }
 }
