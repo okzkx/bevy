@@ -1,11 +1,12 @@
 // 反射合成（全分辨率全屏 pass）。
 //
-// 读 `hdr_copy`（合成原图，alpha 携带 gbuffer_composite 施加的 spec_occ）与半分辨率反射图，写回 HDR 目标：
-//   `HDR = max(hdr_copy.rgb + w · (命中色 − 原本被遮蔽后的 IBL 高光 · EXPOSURE), 0)`
-// - `命中色` 来自 HDR 拷贝，已含曝光；被替换的 IBL 高光按 `hdr_copy.a` 同口径乘 `spec_occ`，
-//   坑：若减去未遮蔽的 1.0×IBL 高光，阴影中玻璃/金属被 SSR 命中暗面时会扣成负值变成死黑，并拉爆自动曝光。
+// 读 `hdr_copy`（合成原图，alpha 携带 gbuffer_composite 施加的 spec_occ）、半分辨率反射图、
+// 全分辨率 SCGI 辐照度与 SSAO，写回 HDR 目标：
+//   `HDR = max(hdr_copy.rgb + w · (命中色 − 原本写入 HDR 的环境高光 · EXPOSURE), 0)`
+// - `命中色` 来自 HDR 拷贝，已含曝光；被替换的环境高光包含按 `hdr_copy.a` 遮蔽后的室外 IBL 高光，
+//   以及同口径重建的 SCGI 室内低频高光基底，避免命中处双算偏亮或过度扣减成负值死黑。
 // - `w = 0`（天窗/粗糙面/未命中/边缘淡出到 0）时只是加 0，IEEE 精确恒等。
-// - IBL 关（`frame.ibl_enabled == 0`）时不减任何东西（合成端那时也没有 IBL 高光）。
+// - IBL 关（`frame.ibl_enabled == 0`）时不减任何东西（合成端那时也没有 IBL/室内高光）。
 // - 不做混合：全屏管线写满每像素，所以 `clear: None` 也不需要读旧 HDR。
 
 // #import frame
@@ -24,6 +25,22 @@
 @group(2) @binding(2) var dfg_lut: texture_2d<f32>;
 @group(3) @binding(0) var reflection: texture_2d<f32>;
 @group(3) @binding(1) var hdr_copy: texture_2d<f32>;
+@group(4) @binding(0) var scgi_irradiance: texture_2d<f32>;
+@group(5) @binding(0) var ssao_ao: texture_2d<f32>;
+
+// SCGI 辐照度采样：坐标按尺寸钳制，GI 关闭绑定 1×1 兜底图时不越界。
+fn scgi_at(pixel: vec2i) -> vec4f {
+    let size = vec2i(vec2u(textureDimensions(scgi_irradiance)));
+    let coord = clamp(pixel, vec2i(0), size - vec2i(1));
+    return textureLoad(scgi_irradiance, coord, 0);
+}
+
+// SSAO 采样：坐标按尺寸钳制，SSAO 关闭绑定 1×1 白图时恒返 1.0。
+fn ssao_at(pixel: vec2i) -> f32 {
+    let size = vec2i(vec2u(textureDimensions(ssao_ao)));
+    let coord = clamp(pixel, vec2i(0), size - vec2i(1));
+    return textureLoad(ssao_ao, coord, 0).r;
+}
 
 // 深度反投影（与 gbuffer_composite / ssao / ssr 同式；各入口自己带一份，公共片段里
 // 不放它，避免 import 顺序影响 `frame` 的可见性）。
@@ -128,8 +145,31 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             * f_env
             * frame.ibl_intensity
             * spec_occ;
+        if (frame.scgi.x != 0u) {
+            let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+            if (so_strength > 0.0) {
+                let px_coord = vec2i(i32(in.clip.x), i32(in.clip.y));
+                let irr = scgi_at(px_coord);
+                let cov = clamp(irr.a, 0.0, 1.0);
+                if (cov > 0.0) {
+                    let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
+                    let ao = ssao_at(px_coord);
+                    let no_v_raw = clampNoV(saturate(dot(n_raw, v)));
+                    let local_spec_occ = ibl_local_specular_occlusion(
+                        no_v_raw,
+                        matparam.b,
+                        matparam.g,
+                        ao,
+                    );
+                    let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
+                    let indoor_weight = max(eff_local - spec_occ, 0.0);
+                    let irr_raw = irr.rgb * 100.0;
+                    spec = spec + scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
+                }
+            }
+        }
     }
-    // 反射按同遮蔽口径替换原本加进 HDR 的 IBL 高光，钳制非负防采样偏差把阴影玻璃扣成死黑；写回 alpha = 1。
+    // 反射按同遮蔽与室内基底口径替换原本加进 HDR 的环境高光，钳制非负防采样偏差把阴影表面扣成死黑；写回 alpha = 1。
     let out_rgb = max(base.rgb + w_eff * (ssr_spec - spec * EXPOSURE), vec3f(0.0));
     return vec4f(out_rgb, 1.0);
 }

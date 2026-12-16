@@ -1,6 +1,6 @@
 //! ash 帧循环系统本体：一次 update = 一帧，按四阶段清晰编排：
 //! 1. [`prepare_scene_and_ubos`]：DrawList 增量组装 → 视图/灯光/IBL/AABB/阴影与分簇 UBO → 四实例环写入；
-//! 2. [`prepare_features`]：求交器（先于 GI 与阴影就绪 `ray_set`）→ SSAO/SSR/GI/帧 UBO → 可见性/缺口/UI/后链备料；
+//! 2. [`prepare_features`]：求交器（先于 GI 与阴影就绪 `ray_set`）→ SSAO/GI/SSR/帧 UBO → 可见性/缺口/UI/后链备料；
 //! 3. [`record_and_present`]：组装 `RenderFeatures` → 录制提交 → 发布 `on_submitted` → present → 帧样本入账；
 //! 4. [`record_frame_trace`]：把 28 段自报状态与已打点 GPU 毫秒写入 [`crate::render::FrameTrace`]。
 //!

@@ -26,6 +26,8 @@ pub struct ReflectionPrepareInput<'a> {
     pub frame_set: DescSet,
     pub gbuffer_set: DescSet,
     pub ibl_set: DescSet,
+    pub scgi_set: DescSet,
+    pub ssao_set: DescSet,
 }
 
 /// 仅当本帧录制成功提交后才落账的时域历史更新载荷。
@@ -114,6 +116,8 @@ pub(crate) fn prepare_reflection_draw(
             input.gbuffer_set,
             input.ibl_set,
             targets.sample_set(input.slot, parity),
+            input.scgi_set,
+            input.ssao_set,
         ],
     };
     ReflectionPrepared {

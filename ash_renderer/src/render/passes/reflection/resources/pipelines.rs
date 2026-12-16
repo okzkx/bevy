@@ -13,7 +13,9 @@ use crate::render::core::record::compute::ComputeHandles;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::core::target::color::HDR_FORMAT;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::passes::gi::resources::SCGI_SAMPLE_SET_DESC;
 use crate::render::passes::ibl::IBL_SET_DESC;
+use crate::render::passes::ssao::SSAO_SAMPLE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 
 use super::targets::{MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC};
@@ -77,7 +79,7 @@ pub(crate) static SSR_RESOLVE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 反射合成全屏管线：帧 UBO、G-buffer 采样集、IBL 集、反射采样集。
+/// 反射合成全屏管线：帧 UBO、G-buffer 采样集、IBL 集、反射采样集、SCGI 辐照度、SSAO 全分辨率 AO。
 pub(crate) static REFLECTION_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "reflection_composite",
     shader: &shader_abi::REFLECTION_COMPOSITE,
@@ -87,6 +89,8 @@ pub(crate) static REFLECTION_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
         &GBUFFER_SAMPLED_SET_DESC,
         &IBL_SET_DESC,
         &REFLECTION_SAMPLE_SET_DESC,
+        &SCGI_SAMPLE_SET_DESC,
+        &SSAO_SAMPLE_SET_DESC,
     ],
     push: None,
     color_formats: &[HDR_FORMAT],
@@ -131,5 +135,24 @@ impl ReflectionPipelines {
     #[must_use]
     pub(crate) fn composite_rec(&self) -> PipelineRef {
         self.composite.rec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflection_composite_binds_scgi_and_ssao_for_indoor_specular_deduction() {
+        assert_eq!(REFLECTION_COMPOSITE_PIPELINE.sets.len(), 6);
+        assert!(std::ptr::eq(
+            REFLECTION_COMPOSITE_PIPELINE.sets[4],
+            &SCGI_SAMPLE_SET_DESC
+        ));
+        assert!(std::ptr::eq(
+            REFLECTION_COMPOSITE_PIPELINE.sets[5],
+            &SSAO_SAMPLE_SET_DESC
+        ));
+        assert!(REFLECTION_COMPOSITE_PIPELINE.check().is_ok());
     }
 }
