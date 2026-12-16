@@ -48,7 +48,7 @@ impl PostChainDraw {
             bloom.record(device, cb);
         }
 
-        // tonemap（复走统一全屏模板）：LDR UNORM 线性存储，进场 discard→COLOR，出场 →SHADER_READ_ONLY
+        // tonemap（复走统一全屏模板）：LDR SRGB 存储（ROP 写出自动 sRGB 编码），进场 discard→COLOR，出场 →SHADER_READ_ONLY
         unsafe {
             record_fullscreen_sampled(
                 device,

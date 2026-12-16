@@ -65,7 +65,7 @@ pub enum ColorScopeDomain {
     A,
     /// 曲线输入色（present 同式）。
     B,
-    /// tonemap 写出的 LDR（线性 UNORM）。
+    /// tonemap 写出的 LDR（sRGB 目标）。
     C,
 }
 

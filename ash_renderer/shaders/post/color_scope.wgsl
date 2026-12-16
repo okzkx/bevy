@@ -2,7 +2,7 @@
 //
 //   A 域 = present 采样到的原始 HDR（未加 Bloom、未乘曝光）
 //   B 域 = 曲线输入色（tonemap_shared 的 tonemap_input_color，与 present 同式）
-//   C 域 = tonemap 写进 LDR 的值（线性 UNORM；本 shader 读回后做 sRGB 编码）
+//   C 域 = tonemap 写进 LDR SRGB 的值（硬件采样自动解码回线性；本 shader 编码到 sRGB 轴）
 //
 // 录制点在 tonemap 出场屏障之后、SMAA edge 之前；`frame.mode != 0` 或
 // `BloomSettings::tonemap == false` 时宿主整段跳过（present 直出 HDR，没有 C 域）。
@@ -175,7 +175,7 @@ fn cs_main(
         );
         add_log2_axis(BASE_B, b);
 
-        // C 域：tonemap 写进 LDR 的线性 UNORM 值，面板轴用 sRGB 编码后的感知值
+        // C 域：采样 LDR SRGB 自动解码回线性，再编码到 sRGB 感知轴落 bin
         let c_linear = textureSampleLevel(ldr_tex, blit_sampler, uv, 0.0).rgb;
         if (all(c_linear <= vec3f(0.0))) {
             // 与 A/B 同口径：全零样本只计数、不落 bin，直方图和 + 零 = 样本数才成立

@@ -1,5 +1,6 @@
-// present tonemap（全屏）：HDR 中间目标 + Bloom 叠加 → 色调映射 → LDR UNORM 目标
-//（再交给 SMAA）。全程线性，sRGB 编码在最后写 swapchain 的 SRGB view 时做一次。
+// present tonemap（全屏）：HDR 中间目标 + Bloom 叠加 → 色调映射 → LDR SRGB 目标
+//（再交给 SMAA）。shader 输出线性值，硬件 ROP 写 LDR SRGB 时编码、SMAA 采样时解码回线性，
+// 最后写 swapchain 的 SRGB view 时编码一次，避免 8-bit 线性 UNORM 的暗部量化断层。
 //
 // 曲线（bloom_params.curve，BRP bloom_set / 管线控制窗口可切）：
 // curve=0 Narkowicz 2015 逐通道拟合（对照用）；

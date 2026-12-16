@@ -21,7 +21,7 @@ use super::bloom_targets::{BLOOM_TEX_SET_DESC, BLOOM_UP_SET_DESC};
 use super::color_scope_buffers::COLOR_SCOPE_SET_DESC;
 use super::exposure_buffers::{EXPOSURE_SET_DESC, EXPOSURE_STATE_SET_DESC};
 use super::grading_targets::COLOR_GRADING_SET_DESC;
-use super::smaa_targets::{LDR_FORMAT, SMAA_A_SET_DESC, SMAA_B_SET_DESC};
+use super::smaa_targets::{LDR_FORMAT, SMAA_A_SET_DESC, SMAA_B_SET_DESC, SMAA_DATA_FORMAT};
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
@@ -120,7 +120,7 @@ pub(crate) static SMAA_EDGE_PIPELINE: PipelineDesc = PipelineDesc {
     entries: &[c"vs_main", c"fs_main"],
     sets: &[&SMAA_A_SET_DESC],
     push: None,
-    color_formats: &[LDR_FORMAT],
+    color_formats: &[SMAA_DATA_FORMAT],
     depth_format: None,
 };
 
@@ -130,7 +130,7 @@ pub(crate) static SMAA_BLEND_PIPELINE: PipelineDesc = PipelineDesc {
     entries: &[c"vs_main", c"fs_main"],
     sets: &[&SMAA_A_SET_DESC],
     push: None,
-    color_formats: &[LDR_FORMAT],
+    color_formats: &[SMAA_DATA_FORMAT],
     depth_format: None,
 };
 
