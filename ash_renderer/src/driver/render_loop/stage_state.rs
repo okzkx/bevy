@@ -29,7 +29,7 @@ pub(super) struct ScenePrepared {
     pub(super) display_mode: RenderMode,
     pub(super) ibl_plan: IblBakePlan,
     pub(super) shadow_plan: ShadowPlan,
-    pub(super) scene_diag: f32,
+    pub(super) scene_extents: Vec3,
     pub(super) scene_clean: bool,
     pub(super) model_only: bool,
     pub(super) lod_pending: bool,

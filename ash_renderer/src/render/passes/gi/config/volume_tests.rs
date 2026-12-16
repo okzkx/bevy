@@ -140,6 +140,49 @@ fn depth_edge_relative_and_auto_volume_match_contracts() {
 }
 
 #[test]
+fn auto_config_for_bounds_adapts_compact_indoor_and_preserves_outdoor_halls() {
+    // Sponza（29.77 × 12.45 × 18.31 m）：保持 0.5 m / 4 级 / 128 m。
+    let sponza = auto_config_for_bounds(CONFIG, Vec3::new(29.77, 12.45, 18.31));
+    assert_eq!(sponza.voxel_min, 0.5);
+    assert_eq!(sponza.cascades, 4);
+    assert!((sponza.size() - 128.0).abs() < 1e-4);
+
+    // Emerald Square（230.14 × 113.18 × 230.17 m）：保持 0.5 m / 6 级 / 512 m。
+    let emerald = auto_config_for_bounds(CONFIG, Vec3::new(230.14, 113.18, 230.17));
+    assert_eq!(emerald.voxel_min, 0.5);
+    assert_eq!(emerald.cascades, 6);
+    assert!((emerald.size() - 512.0).abs() < 1e-4);
+
+    // zero_day（76.80 × 3.43 × 8.28 m）：自动收缩至 0.25 m / 5 级，总覆盖仍保持 128 m。
+    let zero_day_ext = Vec3::new(76.80, 3.43, 8.28);
+    let zero_day = auto_config_for_bounds(CONFIG, zero_day_ext);
+    assert_eq!(zero_day.voxel_min, 0.25);
+    assert_eq!(zero_day.cascades, 5);
+    assert!((zero_day.size() - 128.0).abs() < 1e-4);
+    // 幂等性：以已切好的配置再算一次不得抖动，且切回 Sponza 能恢复 0.5 m / 4 级。
+    assert_eq!(auto_config_for_bounds(zero_day, zero_day_ext), zero_day);
+    assert_eq!(
+        auto_config_for_bounds(zero_day, Vec3::new(29.77, 12.45, 18.31)),
+        sponza
+    );
+
+    // 极小测试体（y <= 0.5 m）与宽阔平坦户外地形（diag > 160 m）不误触发收缩。
+    let tiny = auto_config_for_bounds(CONFIG, Vec3::splat(0.4));
+    assert_eq!((tiny.voxel_min, tiny.cascades), (0.5, 4));
+    let flat_outdoor = auto_config_for_bounds(CONFIG, Vec3::new(300.0, 4.0, 300.0));
+    assert_eq!((flat_outdoor.voxel_min, flat_outdoor.cascades), (0.5, 6));
+
+    // 较长低矮室内走廊（120 < diag <= 160 m）：0.25 m / 6 级 / 256 m。
+    let long_corridor = auto_config_for_bounds(CONFIG, Vec3::new(130.0, 3.5, 10.0));
+    assert_eq!((long_corridor.voxel_min, long_corridor.cascades), (0.25, 6));
+    assert!((long_corridor.size() - 256.0).abs() < 1e-4);
+
+    // 非有限包围盒安全回退默认档。
+    let nan_cfg = auto_config_for_bounds(CONFIG, Vec3::new(f32::NAN, 3.0, 8.0));
+    assert_eq!((nan_cfg.voxel_min, nan_cfg.cascades), (0.5, 4));
+}
+
+#[test]
 fn storage_is_world_aligned() {
     let res = CONFIG.res as i32;
     let p = Vec3::new(3.2, 1.6, -7.9);

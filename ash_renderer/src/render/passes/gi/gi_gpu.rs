@@ -3,13 +3,14 @@
 
 use ash::vk;
 use bevy::log::info;
+use bevy::math::Vec3;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 
-use super::config::volume::auto_config_for_diagonal;
+use super::config::volume::auto_config_for_bounds;
 use super::config::{GiSettings, SurfaceCacheConfig};
 use super::passes::scheduler::{prepare_gi_frame, GiPrepareContext, GiPreparedFrame};
 use super::resources::{
@@ -114,26 +115,32 @@ impl GiGpu {
         self.tables.harvest_slot_stats(slot)
     }
 
-    /// 户外大场景自适应 Volume 覆盖：场景稳定就绪后按世界包围盒对角线扩展级联（Sponza 保持 4 级 128 m，
-    /// Emerald Square 等大型街区自动扩展到 5～6 级 256～512 m）。返回 `true` 表示重建了常驻表。
+    /// 场景自适应 Volume 规格：场景稳定就绪后按世界包围盒三轴尺寸调整级联与最细体素
+    ///（Sponza 保持 0.5 m / 4 级 128 m，Emerald Square 扩展到 0.5 m / 6 级 512 m，
+    /// `zero_day` 等低矮紧凑室内自动收缩至 0.25 m / 5 级 128 m）。返回 `true` 表示重建了常驻表。
     pub fn maybe_adapt_volume(
         &mut self,
         ctx: &Context,
         settings: &mut GiSettings,
-        scene_diag: f32,
+        scene_extents: Vec3,
         instance_count: u32,
         scene_clean: bool,
     ) -> Result<bool> {
+        let scene_diag = scene_extents.length();
         if !settings.enabled
             || !settings.auto_volume
             || instance_count == 0
             || !scene_clean
+            || !scene_extents.is_finite()
             || !(scene_diag.is_finite() && scene_diag > 1.0)
         {
             return Ok(false);
         }
-        let desired = auto_config_for_diagonal(settings.config, scene_diag);
-        if desired.cascades == self.tables.config().cascades {
+        let desired = auto_config_for_bounds(settings.config, scene_extents);
+        let current = self.tables.config();
+        if (desired.cascades, desired.voxel_min.to_bits())
+            == (current.cascades, current.voxel_min.to_bits())
+        {
             return Ok(false);
         }
         unsafe { ctx.device.device_wait_idle()? };
@@ -141,7 +148,10 @@ impl GiGpu {
         self.scgi.reset_history();
         settings.config = desired;
         info!(
-            "GI 户外自适应 Volume：场景对角线 {:.1} m → {} 级联（覆盖 {:.0} m，最细体素 {:.2} m）",
+            "GI 自适应 Volume：场景尺寸 ({:.1}×{:.1}×{:.1} m，对角线 {:.1} m) → {} 级联（覆盖 {:.0} m，最细体素 {:.2} m）",
+            scene_extents.x,
+            scene_extents.y,
+            scene_extents.z,
             scene_diag,
             desired.cascades,
             desired.size(),
