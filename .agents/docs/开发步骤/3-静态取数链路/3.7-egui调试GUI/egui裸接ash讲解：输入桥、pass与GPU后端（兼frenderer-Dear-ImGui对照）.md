@@ -1,141 +1,136 @@
-# egui 裸接 ash 讲解：输入桥、pass 与 GPU 后端（兼 frenderer Dear ImGui 对照）
+# egui 裸接 ash 讲解：输入桥、每帧 pass 与 GPU 后端（含 frenderer Dear ImGui 对照）
 
-> 2026-10-08 会话讲解记录（3.7 全段同日收官；内容基于 3.7.1~3.7.3 落地代码讲解，ppp 双域订正已含在内，与收官版一致）。起点三问（egui 怎么通过输入获取鼠标信息 / 获取后做了什么 / 与 Vulkan 怎么交互），追问两题（ctx.pass 是否每帧重新生成 / 字体纹理呢），收于 frenderer Dear ImGui 接线全链对照。本篇纯讲解、无代码改动；§5 含 frenderer GUI 顶点通道的**新侦察发现**（每帧新建 buffer + Drop 时全设备等死）——此前 frenderer 对照只覆盖上传（staging/图集）链，未覆盖此路径。
+在禁用 Bevy 官方渲染器（`bevy_render`）的宿主里，现成的 `bevy_egui` 挂不上，所以我们在步骤 3.7 亲手把 `egui` 接到了自研的 `ash` Vulkan 渲染器上。这篇文档把这套接线从头到尾讲明白，依次回答五个核心问题：`egui` 怎么拿到鼠标输入？拿到输入后做了什么？怎么把界面画到 Vulkan 画布上？每帧是不是把界面和字体贴图全部重新生成一遍？以及这套写法和旧项目 `frenderer` 的 Dear ImGui 接线到底差在哪里（其中第 5.2 节记录了一项新排查出的重要发现：`frenderer` 的 UI 顶点通道存在每帧重建缓冲且释放时让整张显卡停机等待的问题）。
 
-## §0 判定线
+**把 `egui` 裸接到自研 Vulkan 渲染器，本质上是自己补齐官方生态拆出来的三块积木——输入桥、`Context` 驱动与 GPU 渲染后端；立即模式每帧重建的只是界面声明，窗口状态和字体图集都常驻缓存，而本项目与 `frenderer` 最大的实质差异，只落在“显存缓冲复用与同步纪律”以及“贴图靠 bindless 编号还是靠重绑描述符集”这两处。**
 
-1. **egui 裸接 = 三件活全自己写**：输入桥（egui-winit 的替身）、egui 本体驱动（Context 的 pass）、GPU 后端（egui-wgpu 的替身）。bevy_egui 三件全包但挂不上禁渲染宿主。
-2. **立即模式"每帧重建"重建的是声明不是状态**：UI 代码每帧重跑、shapes 每帧全新，但一切要记的东西（窗口拖动位置/布局尺寸/交互状态机/动画）在 Context 里按 widget Id 常驻。
-3. **字体图集是驻留缓存，不是每帧产物**：用到才长、长完就定，稳态零上传；每帧真正的重复成本只有 pass 求值、镶嵌、顶点环重写三样，图集不在其中。
-4. **与 frenderer Dear ImGui 的实质差异只有两个维度**：数据的时间形状（每帧等死分配 vs 帧槽环 + fence 纪律）与纹理选择权的住所（绑定调用状态 vs push 索引 u32）；架构其余部分两边同构。
+## 1. 整体框架：自己补齐三块积木
 
-## §1 总框架：三件活全自己干
+在 `egui` 官方生态里，把一个界面显示到屏幕上被拆成三块职责：
 
-egui 官方生态把"显示一个 egui 窗口"拆成三件：**输入桥**（egui-winit 的活：窗口系统事件 → `RawInput`）、**egui 本体**（Context 的 pass：产形状）、**GPU 后端**（egui-wgpu 的活：镶嵌顶点 → 画）。`bevy_egui` 是三件全包的整合件，但必须挂在 bevy 渲染宿主上——本项目宿主禁渲染，挂不上。所以 3.7 裸接 ash 即三件全自己写：
+1. **输入桥（官方由 `egui-winit` 负责）**：把操作系统窗口事件翻译成 `egui` 认识的 `RawInput`。
+2. **`egui` 核心驱动**：调用 `Context` 跑完一轮界面布局与交互计算，吐出绘制形状和字体图集变化。
+3. **GPU 渲染后端（官方由 `egui-wgpu` 负责）**：把形状三角化（镶嵌）成顶点，更新字体贴图并提交给显卡画出来。
 
-| 官方件 | 本项目对应 |
+`bevy_egui` 原本把这三块全包了，但它必须挂在 `bevy_render` 上，我们的宿主禁用了 `bevy_render`，因此步骤 3.7 由我们自己补齐了全部三块（括号内注明现行整理后的路径）：
+
+| 官方对应模块 | 本项目实现位置 |
 |---|---|
-| egui-winit | `overlay/framework/input.rs`（输入桥） |
-| egui 本体驱动 | `overlay/framework/ui.rs`（状态/字体/pass/调试窗口） |
-| egui-wgpu | `overlay/framework/paint.rs`（图集/顶点/UiPaint）+ `vulkan/overlay_pipeline.rs`（管线）+ `vulkan/frames.rs` UI 段（录制） |
+| `egui-winit` | 输入桥：`overlay/framework/egui_input.rs`（步骤 3.7 时期叫 `input.rs`） |
+| `egui` 核心驱动 | `overlay/framework/ui.rs`（管理状态、字体、每帧 pass 与调试窗口） |
+| `egui-wgpu` | `overlay/framework/paint.rs`（图集镜像、顶点环、组装 `UiPaint`）+ `render/passes/overlay/passes/overlay_pipeline.rs`（UI 管线）+ `render/frame/record_frame.rs` 的 UI 绘制段 |
 
-跨帧数据流一行：**Update 里 `run_egui_pass`（纯 CPU、零 Vulkan）产 `EguiFrame`（未镶嵌 shapes + ppp + 屏幕尺寸）→ Last 的 `draw_frame` 里 `paint_overlay` 消费它产 `UiPaint` → `record_frame` 的 UI 段接画**。CPU 半边与 GPU 半边只在 `EguiFrame` 这个资源上交接。
+跨系统的单帧数据流非常干净：**`Update` 阶段的 `run_egui_pass`（纯 CPU、完全不碰 Vulkan）产出 `EguiFrame`（未三角化的原始形状、缩放系数 `ppp` 和屏幕尺寸）→ `Last` 阶段的 `draw_frame` 里调用 `paint_overlay` 把它转成 `UiPaint` → `record_frame` 接着在 3D 场景之后把 UI 叠画上去。** CPU 侧和 GPU 侧只在 `EguiFrame` 这一个资源上交接。
 
-## §2 输入桥：egui 怎么拿到鼠标信息
+## 2. 输入桥：`egui` 怎么拿到鼠标和键盘信息
 
-egui 根本不碰窗口系统——它只认识 `RawInput.events` 这一个事件流。鼠标信息真源是 bevy_winit 把 Win32 消息转译进 ECS 消息队列，桥在 Update 里用 `MessageReader` 逐类 drain 再翻译：
+`egui` 核心库完全不碰操作系统窗口，它只认 `RawInput.events` 这一条事件列表。在 Bevy 里，窗口消息先由 `bevy_winit` 从 Win32 转成 ECS 消息队列，我们的输入桥在 `Update` 里用 `MessageReader` 分类取出再翻译：
 
-- **位置**：`CursorMoved` → `egui::Event::PointerMoved(pos)`。bevy 给的是窗口逻辑像素，恰好就是 egui 的 points 单位，无需换算；同时把 pos 记进 `EguiInput`（跨帧 Resource）的 `pointer_pos`。
-- **按键**：bevy 的 `MouseButtonInput` **不带坐标**（bevy 输入的事实坑）——桥从 `pointer_pos` 补上位置发 `PointerButton { pos, button, pressed, modifiers }`；指针不在窗口（`CursorLeft` 已把 `pointer_pos` 清 None）时整条丢弃。
-- **滚轮**：`MouseWheel`，Line 单位直通、Pixel 单位除以 ppp 转 points（egui-winit 同款换算）。
+- **鼠标移动**：`CursorMoved` 转成 `egui::Event::PointerMoved(pos)`。Bevy 给出的就是窗口逻辑像素，正好等于 `egui` 使用的逻辑点（points）单位，无需换算；同时把最新坐标记进跨帧资源 `EguiInput.pointer_pos`。
+- **鼠标按键**：Bevy 的 `MouseButtonInput` 事件**本身不带坐标**，这是 Bevy 输入层的一个客观坑。输入桥必须从 `EguiInput.pointer_pos` 补上当前坐标，再拼成 `PointerButton { pos, button, pressed, modifiers }`；如果鼠标已经移出窗口（`CursorLeft` 会把 `pointer_pos` 清空为 `None`），按键事件就直接丢弃。
+- **滚轮**：`MouseWheel` 如果是按行滚动（`Line`）直接透传；如果是按像素滚动（`Pixel`）则除以 `ppp`（每逻辑点对应的物理像素数，即屏幕缩放系数）换算成 points，和 `egui-winit` 保持一致。
 
-两个非显然设计点：
+这里有两个容易踩坑的设计细节：
 
-**事件次序只能按类近似。** bevy 各类事件独立缓冲（keyboard、mouse_button、cursor……各有各的队列），跨类没有全局序；而 egui-winit 处理的是按到达序排好的单流。桥按类排序：键盘 → 指针移动/离开 → 按键 → 滚轮。**指针先于按键是刻意的**——同帧"移动+点击"时，按下事件才带得上本帧新位置（否则用上一帧旧位置，首帧更是 None 整条丢）。
+1. **跨类事件只能按固定顺序近似还原**：Bevy 把键盘、鼠标移动、鼠标按键、滚轮分别存进不同的消息缓冲里，拿不到跨类型的全局到达顺序；而 `egui-winit` 直接消费按到达顺序排好的单条事件流。我们的输入桥刻意排成“键盘 → 指针移动/离开 → 鼠标按键 → 滚轮”的顺序，**把指针移动排在按键前面**，这样同一帧内同时发生“移动 + 点击”时，按键事件才能带上本帧的最新位置（否则会拿到上一帧的旧坐标，第一帧甚至因为是 `None` 被整条丢掉）。
+2. **修饰键走快照加变化补发**：`egui 0.36` 的 `RawInput` 没有顶层 `modifiers` 字段，修饰键状态只附带在每条具体事件里。输入桥会实时查询 `ButtonInput<KeyCode>` 生成当前快照附给每个事件，并且一旦发现快照和上一帧不同，就补发一条 `ModifiersChanged`。
 
-**修饰键走快照 + 补发。** egui 0.36 的 `RawInput` 没有顶层 modifiers 字段（源码钉死）——修饰键只随各事件携带。桥给每个事件附上从 `ButtonInput<KeyCode>` 现查的快照，且快照与上帧不同时补发一条 `ModifiersChanged`。
+屏幕尺寸方面，`RawInput.screen_rect` 填的是窗口逻辑尺寸（左上角为原点，单位 points）；缩放系数 `ppp` 则在每帧开始前通过 `ctx.set_pixels_per_point(scale_factor)` 单独告诉 `Context`。
 
-屏幕域方面：`RawInput.screen_rect` = 窗口逻辑尺寸（左上原点 points 域）；ppp 不在 RawInput 里，走 `ctx.set_pixels_per_point`（每帧 pass 前设 = 窗口 scale_factor）。
+## 3. 拿到输入之后：`egui` 的每帧 pass 在做什么
 
-## §3 egui 拿到输入后做什么：pass 三件套
+`Update` 里的 `run_egui_pass` 按固定三步驱动 `egui`：
 
-Update 里的 `run_egui_pass`：
-
-```
+```text
 ctx.set_pixels_per_point(ppp)
-ctx.begin_pass(raw)            ← RawInput 进
-    debug_window(&ctx, ...)    ← 立即模式 UI 代码，每帧重建
-ctx.end_pass()                 ← FullOutput 出
+ctx.begin_pass(raw)            ← 喂入本帧 RawInput
+    debug_window(&ctx, ...)    ← 立即模式界面代码，每帧重跑
+ctx.end_pass()                 ← 拿到 FullOutput
 ```
 
-egui 内部把事件流加工成"指针语义"：最新位置、按住状态、click/drag 判定（按下到抬起位移小于阈值才算 click）、hover 命中（pointer_pos 对 widget 矩形做测试）。`debug_window` 里 `ui.selectable_value(mode, RenderMode::Unlit, "unlit")` 是立即模式调用——每帧重跑、本帧立刻求值"这个 widget 被 click 了吗"，click 成立就直接写 `RenderMode` 这个 ECS 资源。**交互闭环不走任何 Vulkan**：UI 的 click 结论 → 改资源 → Last 的 `draw_frame` 读同一个资源写进帧 UBO 的 `mode` 字段 → 同帧提交，头盔就换了着色模式。
+在 `begin_pass` 内部，`egui` 会把零散的原始事件加工成高层交互语义：鼠标最新位置、按住状态、点击与拖拽的判定（按下到抬起位移小于阈值算点击）、悬停命中测试（检查指针坐标落在哪个控件矩形里）。
 
-`end_pass` 的 `FullOutput` 有两块要消化：
+接着运行我们的 `debug_window`。像 `ui.selectable_value(mode, RenderMode::Unlit, "unlit")` 这样的立即模式调用，会当场判断是否被点击；一旦点击成立，立刻修改 ECS 里的 `RenderMode` 资源。**整条交互闭环完全不经过 Vulkan**：UI 改掉 ECS 资源 → 同一帧 `Last` 阶段的 `draw_frame` 读到新的 `RenderMode` 并写进每帧 UBO → 提交给显卡后，头盔立刻就切了着色模式。
 
-- `shapes`：**未镶嵌**的原始形状（`ClippedShape`，左上原点 points 域）。镶嵌特意不做在 CPU 半边——写顶点环必须过 `wait_for_slot` 的 fence，那是 `draw_frame` 的事。
-- `textures_delta`：字体图集增量。在 pass 出口**就地**折进 `AtlasMirror`（CPU 镜像）然后 `clear`——两个原因：egui 的 `TexturesDelta` 带 Drop 审查（不消费就告警）；最小化帧 Update 照跑而 `draw_frame` 整帧让路，增量跨系统存进 EguiFrame 会被下帧覆写丢数据。
+`end_pass()` 返回的 `FullOutput` 里有两块数据需要处理：
 
-字体：egui 自带拉丁（default_fonts）+ `C:\Windows\Fonts\msyh.ttc`（face 0）插 Proportional 回退位管 CJK；读不到 warn 后继续（Tier①，豆腐块不拦帧循环）。
+- **`shapes`（未三角化的原始形状）**：保存为 `ClippedShape`（左上角原点、points 域），留到 `draw_frame` 才做三角化。刻意不在 `Update` 里提前写顶点环，是因为写 GPU 顶点缓冲之前必须先等帧首的 `wait_for_slot` 栅栏确认上一轮绘制已经用完这块缓冲。
+- **`textures_delta`（字体图集变化增量）**：必须在 `Update` 出口**立刻**合并进 CPU 侧的 `AtlasMirror` 并清空。原因有两个：第一，`egui` 的 `TexturesDelta` 析构时会检查自己有没有被消费，没消费会打告警；第二，窗口最小化时 `Update` 照常运行但 `draw_frame` 会整帧跳过，如果把增量拖到 `draw_frame` 再处理，就会被下一帧覆盖丢掉。
 
-## §4 追问一：pass 是每帧重新生成吗——声明每帧重跑，Context 常驻带记忆
+中文字体方面，在 `egui` 默认拉丁字体之后，追加加载了 Windows 系统字体 `C:\Windows\Fonts\msyh.ttc`（0 号字面）作为 Proportional 回退字体；读不到时仅打一条警告继续运行，不会因为缺字体而卡死渲染循环。
 
-**Context 只建一次**：Startup 里 `init_egui` 建 `EguiState { ctx }`，作为 Resource 活整个进程。每帧重跑的是 pass 这件事本身——`begin_pass(raw) → 建 UI → end_pass()`，pass 的生命周期只覆盖中间那段 UI 构建代码，pass 外不能查 widget，一个 pass 就是"一轮对话"。
+## 4. 两个常见疑问：pass 和字体贴图是每帧重造吗
 
-**"每帧重建"重建的是声明，不是状态**。立即模式的确切含义是：UI 代码（`debug_window` 那个闭包）每帧从头重跑一遍，每帧产出全新的 shapes 列表。但跨帧要"记住"的东西全在 Context 里，按 widget Id 存：
+### 4.1 `Context` 常驻带记忆，每帧重跑的只是界面声明
 
-- 窗口拖动后的位置、折叠态——我们代码里没有任何自己存的状态，全是 Context 记的
-- 每个 widget 上一帧的量测尺寸——**布局用上帧尺寸排版**（尺寸变化一帧收敛；egui 命中测试"有一帧布局滞后"的根源）
-- 交互状态机（按住的起点位置、click/drag 判定用的计时和位移）
-- 动画状态（窗口淡入淡出）
+`EguiState { ctx }` 在 `Startup` 阶段只创建一次，作为全局资源活满整个进程。每帧重跑的只是 `begin_pass → 构建界面 → end_pass` 这轮求值过程。
 
-视觉上的连续性不是"每帧重新生成"出来的，是**重跑的声明 + 常驻的记忆**叠出来的——与 Dear ImGui 同一个模型。widget 消失后记忆不会立刻删，egui 延迟若干帧回收。边角：最小化帧 Update 照跑、pass 照常执行——Context 与记忆都在，只有 `draw_frame` 让路；这也是图集增量必须折在 Update 侧的原因之一。
+所谓立即模式（Immediate Mode）的“每帧重建”，**重建的是界面声明和本帧的形状列表，不是界面状态**。所有跨帧需要记住的信息，全都按控件 ID 保存在常驻的 `Context` 里：
 
-## §4 追问二：字体纹理呢——RAM 图集是缓存，不是每帧重建
+- 调试窗口拖动后的位置、折叠还是展开——我们的业务代码里一个字段都没存，全由 `Context` 记住；
+- 每个控件上一帧量出来的尺寸——`egui` 会拿上一帧的尺寸来排这一帧的布局，尺寸变化通常在一帧内收敛（这也是 `egui` 命中测试存在“一帧布局滞后”的原因）；
+- 交互状态机（按下的起点、判定点击还是拖拽的计时与位移）；
+- 界面动画状态（淡入淡出等）。
 
-图集本体在 egui Context 的 TextureManager 里（CPU 侧 `epaint::TextureAtlas`），**只在有新字形需求时才变**：首次渲染某个字符、或图集满了触发增长重排。变化以 `textures_delta` 报出来——整图增量（重排/增长，`pos: None`）或 dirty-rect 补丁（`pos: Some([x,y])`）。
+所以界面看起来连续稳定，并不是靠“每帧重画凭空变出来的”，而是“每帧重跑的声明 + 常驻在 `Context` 里的记忆”叠加的结果，和 Dear ImGui 的工作原理完全一致。哪怕窗口最小化、`draw_frame` 暂停渲染，`Update` 依然照跑，`Context` 里的全部记忆完好无损。
 
-我们的链路对两种形态的消化方式不同：
+### 4.2 字体贴图是按需增长的缓存，稳态下每帧零上传
 
-- **Update 侧**（`AtlasMirror::fold`）：整图落位、dirty-rect 就 blit 进 CPU 镜像，任何折入 `generation +1`。
-- **GPU 侧**（`paint_overlay`）：只看代数差——镜像代数领先已传代数就**整图重传全新 GpuImage + publish 新槽 + 旧代 graveyard**（uploader 图像段只支持整图拷贝，3.7.2 的路线取舍；dirty-rect 与整图对 GPU 侧没有区别）。
+字体图集本体保存在 `egui` 内部的 `epaint::TextureAtlas` 里，**只在出现还没栅格化过的新字符，或者图集塞满需要扩容重排时才会发生变化**。变化会通过 `textures_delta` 通知我们，形式要么是整张新图（`pos: None`），要么是一小块脏矩形补丁（`pos: Some([x, y])`）。
 
-**稳态是零上传**：所有用过的字形都进缓存后，`textures_delta` 每帧为空、代数不动、没有批次。收账形状即如此——0.85s 内 13 代字形预热 + 1 次迟发，随后稳态零批。预热需要 13 代是因为调试窗口统计文本（fps 数字、票据号）随时间冒出新字符。
+我们的链路分两步消化这些变化：
 
-所以每帧真正的重复成本只有三样：**pass 重跑（UI 代码求值）、镶嵌（`tessellate` 产顶点）、顶点环整帧重写 + 逐 clip 归制**。图集是"用到才长、长完就定"的驻留资源，和场景贴图同一种脾气。
+- **CPU 侧（`AtlasMirror::fold`）**：整图直接替换，脏矩形则按坐标贴进 CPU 镜像数组里，只要有改动就把版本号 `generation` 加 1。
+- **GPU 侧（`paint_overlay`）**：只比对 CPU 镜像和 GPU 已传版本的编号差。一旦落后，就把整张镜像作为一张全新的 `GpuImage` 上传进显存，向 bindless 表申请一个新槽位发布，并把旧版本放进延后回收队列（等执行中的帧画完再释放）。步骤 3.7.2 特意采用“整图重传换新槽”，因为当时的上传器只做整图拷贝，代码最简单且和 bindless 天然合拍。
 
-## §5 frenderer Dear ImGui 对照
+**一旦常用字符全都进过缓存，稳态下每帧都是零上传。** 实测里调试窗口开场 0.85 秒内因为帧率数字、票据号不断冒出新字符，触发了 13 次图集更新加 1 次迟发更新，之后进入稳态彻底零上传。因此稳态下每帧真正的 UI 开销只有三件事：跑一遍 UI 闭包、做一次三角化（`tessellate`），以及把顶点写进顶点环再按裁剪区逐个绘制。
 
-frenderer 与本项目做的是同一道题：**把一个立即模式 GUI 亲手挂到自己的 Vulkan 渲染器上**——连自写 GPU 后端都同（frenderer 没用官方 `ImGui_ImplVulkan`，在自己框架的 RenderTool 线上写了一个，`gui_renderer_render.rs` 全部 257 行）。三件活的分工两边几乎镜像。
+## 5. 与 `frenderer` 的 Dear ImGui 接线全面对照
 
-### 5.0 总览表
+旧项目 `frenderer` 和本项目其实做的是同一道题：把一个立即模式 GUI 库亲手接到自研 Vulkan 渲染器上（`frenderer` 也没用官方 `ImGui_ImplVulkan`，而是自己写了 257 行的 `gui_renderer_render.rs`）。把两边摊开对照，能把设计差异看得清清楚楚。
 
-| 维度 | frenderer × Dear ImGui | ash_renderer × egui |
+### 5.1 总览对照表
+
+| 对比维度 | `frenderer` × Dear ImGui | `ash_renderer` × `egui` |
 |---|---|---|
-| 输入桥 | 现成：vendored `imgui-winit-support` | 自己写：`overlay/framework/input.rs` |
-| 输入源 | winit 事件直通，全局序天然保全 | bevy 消息缓冲，跨类无序，按类近似排序 |
-| 每帧 pass | `new_frame()` → 闭包 → `render()` | `begin_pass` → 闭包 → `end_pass` |
-| 镶嵌落点 | core 内部做完，`render()` 直接给 DrawData（已镶嵌） | `end_pass` 给 shapes，`tessellate` 后端自己做 |
-| 顶点上传 | 每帧新建 staging+设备 buffer ×2，等死式 | 固定 HOST_VISIBLE 环，零分配直写 |
-| 坐标变换 | CPU 正交矩阵 64B push（y 翻在矩阵） | 16B push（尺寸 + 两 u32）+ shader 公式 + naga 翻转 |
-| 纹理选择 | TextureId→descriptor set 查表，逐 draw 重绑 | bindless 槽位 u32 走 push，零重绑 |
-| 字体图集 | 启动一次静态全量（全 CJK 预烘焙） | 按需栅格化，dirty-rect→镜像→整传新槽 |
-| blend | `SRC_ALPHA/ONE_MINUS_SRC_ALPHA`（非预乘） | `ONE/ONE_MINUS_SRC_ALPHA`（预乘） |
-| 渲染形态 | 经典 render pass + framebuffer（RenderTool） | dynamic rendering 同实例接画 |
+| 输入桥 | 现成库：内嵌的 `imgui-winit-support` | 自写：`overlay/framework/egui_input.rs` |
+| 输入事件来源 | 直接拿 winit 单条有序事件流 | Bevy 拆成多个独立消息队列，桥里按类近似排序 |
+| 每帧驱动 | `new_frame()` → UI 代码 → `render()` | `begin_pass()` → UI 代码 → `end_pass()` |
+| 三角化位置 | 核心库内部做完，`render()` 直接给顶点 | `end_pass()` 给原始形状，GPU 后端自己调 `tessellate` |
+| 顶点上传方式 | 每帧新建暂存缓冲 + 设备缓冲各两份，且释放时全设备停机等完 | 固定大小的 `HOST_VISIBLE` 帧槽环，零分配直接写入 |
+| 坐标变换 | CPU 算 64 字节正交投影矩阵走推送常量（矩阵内翻 Y） | 16 字节推送常量（逻辑尺寸 + 两个槽号）+ 着色器公式 + `naga` 翻 Y |
+| 纹理选择 | 按 `TextureId` 查表，每次绘制重新绑定描述符集 | 槽位编号 `u32` 放进推送常量，整帧零重绑 |
+| 字体图集 | 启动时一次性全量预烘焙（包含完整 CJK 字符集） | 按需动态栅格化，脏矩形合成镜像后整图上传新槽 |
+| 混合公式（Blend） | `SRC_ALPHA / ONE_MINUS_SRC_ALPHA`（非预乘颜色） | `ONE / ONE_MINUS_SRC_ALPHA`（预乘颜色） |
+| 渲染管线形态 | 传统 RenderPass + Framebuffer | Dynamic Rendering，直接在主渲染流程之后接画 |
 
-### 5.1 输入桥：谁拥有窗口，决定这活是"拿来"还是"重写"
+### 5.2 输入桥的差别不在 GUI 库，而在谁拥有窗口
 
-frenderer 自己拥有 winit——事件循环就是它的，`handle_event(&event, window)`（`gui_resource/mod.rs`）拿到的是**有序单流**。所以输入桥直接用社区现成的 `imgui-winit-support`（repo 内 vendored），"指针先于按键"这种排序操心在那里根本不存在——winit 单流里按下事件天然带着按下时的最新位置。
+`frenderer` 自己掌握着 `winit` 事件循环，拿到的是天然有序的单条事件流，所以直接套上社区现成的 `imgui-winit-support` 就行，根本不用操心“鼠标移动和按键谁先谁后”。
 
-本项目这边的全部额外复杂度（按类排序、`pointer_pos` 补位、修饰键快照）都来自同一个事实：**bevy 拥有窗口**，拿到的是被 ECS 消息系统拆成若干独立缓冲之后的事件。不是 egui 比 imgui 难接，是宿主换了——bevy 那层把 winit 单流打散了，桥要重建序。
+本项目多出来的排序、`pointer_pos` 补坐标、修饰键快照，全部源于“窗口由 Bevy 托管，Bevy 把单条事件流拆进了多个 ECS 消息缓冲”。这不是 `egui` 比 Dear ImGui 难接，而是宿主架构决定的。
 
-顺带印证 §4/§5 追问一：Dear ImGui 也是 Context 常驻、闭包每帧重跑、记忆全在 context 里，两边同构；frenderer `set_ini_filename(None)` 关掉了 imgui 默认的磁盘布局持久化，记忆只留进程内。
+### 5.3 顶点上传：相同的 20 字节布局，截然不同的同步方式
 
-### 5.2 顶点上传：同一块 20B，两种时间形状（新侦察发现）
+两边的 UI 顶点格式逐字节一模一样：位置、UV、颜色分别在偏移 0、8、16 字节，步长 20 字节（`epaint` 直接沿用了 Dear ImGui 确立的行业标准格式）。
 
-顶点格式两边**逐字节相同**：pos/uv/col @ 0/8/16、20B 步长——epaint 的顶点布局就是行业事实标准（imgui 定的形状），frenderer 管线声明（`imgui_render_tool_builder.rs`）与本项目 `UiVertex` 是同一张表。
+但把顶点送上 GPU 的方式，两边拉开了天壤之别（这也是本次梳理新排查出的关键发现）：
 
-分歧在数据怎么上 GPU：
+- **`frenderer`**：`bind_meshes`（`gui_renderer_render.rs:141`）每帧为顶点和索引各调用一次 `ROBuffer::from_data`——每次都要新建一个 `HOST_VISIBLE` 暂存缓冲和一个 `DEVICE_LOCAL` 缓冲，再录一条临时命令缓冲、建一个栅栏、让 CPU 干等它拷贝完。更致命的是替换旧缓冲时触发析构，`RenderBuffer::drop`（`render_vulkan/src/buffer/render_buffer/mod.rs:46`）直接调用了 **`device_wait_idle()`**，每销毁一个缓冲就强迫整张显卡停下来彻底排空。算下来每画一帧 UI，至少触发 4 次全设备停机等待、4 次显存分配和 2 次同步提交，把 CPU 和 GPU 彻底锁成串行，连带拖慢整个 3D 场景渲染。
+- **`ash_renderer`**：启动时按同时执行帧数（`MAX_FRAMES_IN_FLIGHT`）建好固定容量的 `HOST_VISIBLE` 顶点/索引环。每帧直接从偏移 0 覆写对应帧槽，零内存分配、零额外提交；只要帧首的 `wait_for_slot` 栅栏等完了上一轮同槽渲染，覆写就绝对安全，和每帧 UBO 遵守完全相同的同步纪律。
 
-- **frenderer**：`bind_meshes`（`gui_renderer_render.rs:141`）每帧调 `ROBuffer::from_data(&vertices)` ×2（顶点/索引各一遍）——每次新建一个 HOST_VISIBLE staging、新建一个 DEVICE_LOCAL buffer、`copied_from` 走"临时命令缓冲 + 新建 fence + CPU 等死"。更狠的是旧 buffer 的下场：赋值换掉 `gui_mesh.vertex_buffer` 时旧的被 Drop，而 `RenderBuffer::drop` 调 **`device_wait_idle()`**（`render_vulkan/src/buffer/render_buffer/mod.rs:46`）——每销毁一个 buffer 等**整个 GPU** 空闲。合计每帧 UI ≥ 4 次全设备等死 + 4 次分配 + 2 次同步提交，CPU 与 GPU 完全串行化，场景渲染也被连坐。**这是 frenderer"wait 等死"纪律在 GUI 顶点通道的复发——此前各轮对照只覆盖上传（staging/图集）链，此路径首度侦察到（2026-10-08）。**
-- **本项目**：固定容量 HOST_VISIBLE 环（`MAX_FRAMES_IN_FLIGHT` 对 buffer），每帧偏移 0 直写、零分配零提交；复用安全由 `wait_for_slot` 的 fence 背书——与帧 UBO 同一条纪律。
+客观地说，`frenderer` 那样写功能上完全正确，小规模调试界面也跑得动，是“优先最快跑通”的合理折中；它折射出的不是低级失误，而是在没有建立起显式帧同步纪律之前，代码最容易自然滑向的形态。
 
-公道话：frenderer 的做法**功能完全正确**，调试 GUI 顶点量小、单队列场景跑得动——"最短路径打穿"的合理工具选择；它暴露的不是 bug，而是**没有时序契约这层语言**时最自然的写法长什么样。
+### 5.4 纹理系统：静态图集配传统绑定 vs 动态图集配 bindless
 
-### 5.3 纹理系统：传统绑定 vs bindless 的教科书对照
+两边的纹理方案正好是一对教科书级的自洽对照：
 
-判定线"资源选择权在哪"的两个极：
+- **`frenderer`（静态图集 + 传统绑定）**：启动时调用 `build_rgba32_texture()` 加 `chinese_full()` 把整套中文字库一次性烘焙成一张大贴图并上传，运行期再也不变；绘制时用 `TextureId` 查描述符集并逐次重绑。图集不动，传统绑定就不会遇上频繁改描述符集的麻烦。
+- **`ash_renderer`（动态图集 + bindless）**：字体图集按需增长、预热期连续换了 13 代，但每次换代只是在常驻表里多占一个新槽、推送常量里换一个 `u32` 编号，整帧 `set 0` 一次都没重绑过。将来往界面里塞几十张预览缩略图，绑定开销也完全不涨。
 
-- **frenderer**（传统绑定）：descriptor layout 预留固定少量 combined 采样槽；字体图集启动时**一次性静态全量**——`build_rgba32_texture()` + `glyph_ranges = chinese_full()` 把整个 CJK 范围预烘焙成一张大图（`gui_resource/mod.rs:86`），同步上传一次，之后**永不变化**。运行时换纹理 = `TextureId → descriptor_set` 查表 + 逐 draw `BindDescriptorSets` 重绑（font 用 `usize::MAX` 哨兵约定）。"选哪张"活在绑定调用状态里。
-- **本项目**（bindless）：图集是活的（13 代预热），换代的代价只是"槽位账本多一行 + push 一个新 u32"——画 14 代图集，set0 一次没重绑过。图集可随意换代、将来用户贴图随便加，加多少绑定成本都不涨。
+两套组合各自内部自洽；真正难受的是混搭——如果用传统绑定去伺候频繁换代的动态图集，每换一代都要折腾描述符集的重新分配与同步。
 
-两条路线还有一个互相印证：frenderer 的静态图集 + 传统绑定是**自洽的一对**（图集不变，descriptor set 更新的麻烦永远不会发生）；本项目的动态图集 + bindless 也是自洽的一对（图集会变，变化被表吸收）。不自洽的组合才难看——传统绑定 + 频繁换代的图集 = 每帧重分配 descriptor set。
+### 5.5 坐标系翻转与颜色混合：两个细节说明“必须核对上游源码”
 
-### 5.4 坐标与 blend：两个小差异说透一件事
-
-**y 翻转落点**：frenderer 用 CPU 端正交矩阵（64B Matrix4 push），`vk_orthographic(0, w, 0, -h, ...)` 的 `-2/tmb` 就是翻转本身（`gui_renderer_render.rs:83`）；本项目用 shader 公式 + naga `ADJUST_COORDINATE_SPACE` 注入翻转，push 只 16B。信息量相同、"翻转恰好一次"的 invariant 两边都成立——翻译到 clip 空间这步一个外包给矩阵、一个自己写公式。
-
-**blend 公式严格对不上，且都对**：frenderer 是 `SRC_ALPHA/ONE_MINUS_SRC_ALPHA`（`render_vulkan/src/pipeline.rs:88`，官方 ImGui Vulkan 后端同款），前提是 Dear ImGui 顶点色**非预乘**；本项目是 `ONE/ONE_MINUS_SRC_ALPHA`（照 egui-wgpu 判据），前提是 egui 顶点色**已预乘**。两家的顶点色契约差半格，blend 公式就差半格——各自配平。这正是"blend 判据要照 GUI 库官方后端源码钉死"的原因，公式不能凭感觉通用。
-
-### 5.5 收束
-
-两边"立即模式 UI 接自研 Vulkan 渲染器"的架构完全同构（立即模式 core 常驻、每帧重跑闭包、顶点同是 20B 三件套、逐 draw scissor），**全部实质差异来自两个维度**：数据的时间形状（每帧等死分配 vs 帧槽环 + 票据 + fence）和选择权的住所（绑定调用 vs push 进索引数据）。前者是 3.2/3.7 一路攒下的时序契约，后者是 bindless 判定线本身。frenderer 是每个环节都走最短路径的合法答案；本项目的版本是每个环节都配上显式契约的同一道题。
+- **Y 轴翻转**：`frenderer` 在 CPU 侧通过 64 字节正交矩阵直接把 Y 轴翻过来；本项目只传 16 字节参数，在着色器公式里换算坐标，再由 `naga` 的 `ADJUST_COORDINATE_SPACE` 完成翻转。两边都守住了“整个链路里 Y 轴恰好翻转一次”的原则，只是把活放在了不同位置。
+- **颜色混合（Blend）公式不同，但两边都对**：`frenderer` 用 `SRC_ALPHA / ONE_MINUS_SRC_ALPHA`，因为 Dear ImGui 输出的顶点颜色是**非预乘 Alpha**；本项目用 `ONE / ONE_MINUS_SRC_ALPHA`（直接对照 `egui-wgpu` 源码确认），因为 `egui` 输出的顶点颜色是**已预乘 Alpha**。源数据契约差半格，混合公式就得跟着差半格才能配平——这类公式绝不能凭经验乱套，必须直接核对 GUI 库官方后端的源码。

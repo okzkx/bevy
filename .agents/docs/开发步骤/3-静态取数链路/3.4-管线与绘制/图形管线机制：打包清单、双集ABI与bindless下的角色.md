@@ -1,49 +1,66 @@
-# 图形管线机制：打包清单、双集 ABI 与 bindless 下的角色
+# 图形管线机制：打包清单、双集接口与 bindless 下的角色变化
 
-> 2026-09-29 建档（3.4 收官配套机制篇）。对应实现 `ash_renderer/src/vulkan/pipeline.rs`，
-> 施工证据见[施工记录](3.4.1-3.4.5-管线与绘制施工记录：正式着色器、图形管线与DrawList同帧消费.md)。
-> 讲解锚点：frenderer 的传统 set 循环（逐材质换绑）与 Unity 批处理四刀（SRP Batcher / bindless / Instancing / Indirect，见[bindless机制篇](../3.3-贴图与bindless描述符/bindless机制：从换绑到索引——frenderer锚点与Unity批处理对照.md)）。
+这篇文档是步骤 3.4 图形管线落地后的机制总结（当时代码在 `vulkan/pipeline.rs`，现已拆分整理至 `ash_renderer/src/render/core/pipeline/graphics.rs` 及各 Pass 管线模块），具体施工证据见[3.4.1-3.4.5 施工记录](3.4.1-3.4.5-管线与绘制施工记录：正式着色器、图形管线与DrawList同帧消费.md)，与传统绑定及 Unity 批处理的背景对照见[bindless 机制篇](../3.3-贴图与bindless描述符/bindless机制：从换绑到索引——frenderer锚点与Unity批处理对照.md)。
 
-## §0 判定线
+**在 bindless 架构下，图形管线不再背负“这个材质绑定了哪几张贴图”的具体状态，它的布局只负责声明两张描述符表的固定接口形状，把“选哪张贴图”交给了推送常量里的整数索引——这让“动态新增贴图”和“重建图形管线”变成两条互不打扰的生命周期，也让未来的多条着色器变体管线可以共用同一套绑定接口。**
 
-1. **pipeline 的核心问题永远是三问**：什么东西进包、什么东西留在包外、多久编译一次。`vkCreateGraphicsPipelines` 是驱动侧大编译，draw 间切管线 = 切一整包特化状态——高到所有引擎都把 pipeline id 当 DrawList 第一排序键。
-2. **bindless 之下 pipeline 的"内容"被掏空**：layout 只声明资源数组的形状，不承载"这个材质绑了什么"的具体拓扑；"选哪张"搬进数据（push 里的两个 u32 索引）。资源选择权从绑定状态搬进索引数据——与 bindless 机制篇判定线同一条。
-3. **pipeline layout 是所有管线与描述符表之间的稳定 ABI**：set0/set1 layout 从 BindlessTables 取、不另建——同源即可绑，未来变体管线"换管线不动表"。
-4. **表在飞更新，管线无感**：UAB 写槽不经过 pipeline 对象；"加贴图"与"重建管线"是两条完全独立的生命周期。
-5. **诚实边界**：M2 管线数 = 1，"变体共享布局"尚未被第二条管线检验；逐 draw push 仍是 CPU 每对象装配——步骤 5 迁常驻实例表 + indirect 时被砍的就是这一刀。
+## 1. 图形管线本质上是一次昂贵的预编译打包
 
-## §1 pipeline 对象：一次昂贵的编译期打包
+在 Vulkan 里，一个 `VkPipeline`（图形管线对象）会把着色器入口、顶点读取格式、深度测试、背面剔除、颜色混合等几乎全部固定功能状态，一次性交给显卡驱动编译成一个高度特化的硬件状态包。
 
-Vulkan 的 graphics pipeline 把 shader 入口 + 全部固定功能状态打包成一个驱动特化过的对象。换管线 = 换一整包状态，代价高到批处理的第一规则就是"按 pipeline 排序，少切"。所以设计 pipeline 永远在答三问：进包什么、包外什么、多久编一次。
+因为 `vkCreateGraphicsPipelines` 往往伴随着驱动侧耗时的机器码编译，渲染过程中频繁切换管线的代价非常高——高到几乎所有现代引擎都会把“管线 ID”当作绘制列表（DrawList）的第一排序键，尽量把用同一条管线的物体凑在一起画完再切。
 
-## §2 pipeline.rs 的答案
+因此，设计一条图形管线，本质上永远是在回答三个问题：**哪些状态打包焊死在里面、哪些状态留到外面动态设置、以及多久编译一次。**
 
-| 三问 | 我们的答案 | 依据 |
+## 2. 本项目管线对这三个问题的回答
+
+| 核心问题 | 步骤 3.4 管线的方案 | 设计依据 |
 |---|---|---|
-| 进包什么 | `debug_draw` 双入口（vs_main/fs_main 同模块）+ 顶点输入（32B 交错，与 `mesh_convert` 同契约）+ reverse-Z 三件套（GREATER/清 0/无限反向投影）+ cull NONE + blend 关 | 每项都是定案不是默认：cull NONE 是 M2 材质策略（HoseMat 双面 + 镜片不透明覆盖 + 正高度下绕向未镜像） |
-| 留在包外什么 | viewport/scissor（动态状态）| 重建成本转移到每帧两条 cmd，买 resize 零管线重建 |
-| 多久编一次 | 进程级一次（与 Context 同层） | M2 一条管线画一切，没有变体就没有重建理由 |
+| 哪些状态打包焊死在管线里 | `debug_draw` 的顶点/片元双入口（同一 SPIR-V 模块）+ 32 字节交错顶点输入（与 `mesh_convert` 严格对齐）+ Reverse-Z 三件套（`GREATER` 比较、深度清 `0.0`、无限远反向投影）+ 关闭背面剔除（`CULL_MODE_NONE`）+ 关闭颜色混合 | 每一项都是显式定案而非随手默认：例如关闭背面剔除，是为了兼容 FlightHelmet 的双面材质 `HoseMat`、不透明镜片以及正高度视口下未翻转的三角形绕向 |
+| 哪些状态留在外面动态设置 | 视口（viewport）与裁剪矩形（scissor）设为动态状态 | 把原本窗口缩放就要重建管线的昂贵成本，换成每帧录制两条极轻量的命令，换取窗口调整大小时**零管线重建** |
+| 多久编译一次 | 整个进程启动时只编译一次（与 `Context` 同级生命周期） | 步骤 3.4 阶段只有一条管线负责画全部场景，没有变体切换，也没有中途重建的理由 |
 
-创建时机排在初始化链**最末**：它吃两样别人的产出——swapchain 的 `view_format`（SRGB 别名）+ `DEPTH_FORMAT`（`PipelineRenderingCreateInfo` 内联声明附件格式，dynamic rendering 无 RenderPass 兼容链），以及 BindlessTables 的两个 set layout。对附件格式是**值依赖**，对描述符集只有**句柄借用**——拆除序里它死在 BindlessTables 之前。shader module 经 `include_bytes!` 消费 build.rs 写进 OUT_DIR 的补丁产物，module 只是编译输入、建完即毁。
+在初始化链条里，图形管线排在**最后**创建，因为它同时依赖前面两个模块的产物：
 
-## §3 特别之一：绑定次数从"每材质"降到"每帧一次"
+- **交换链和深度附件格式**：本项目使用 Dynamic Rendering（动态渲染，不需要传统 RenderPass 的兼容对象链），通过 `VkPipelineRenderingCreateInfo` 直接把交换链的 sRGB 视图别名格式和 `DEPTH_FORMAT` 以值拷贝的方式填进管线创建信息里。
+- **`BindlessTables` 的两个描述符集布局（`set 0` 和 `set 1`）**：管线只借用这两个布局句柄来构建 `VkPipelineLayout`，并不拥有它们。因此在退出销毁顺序里，图形管线必须死在 `BindlessTables` 之前。
 
-`record_frame` 里 `cmd_bind_descriptor_sets` 只出现一次（set0 常驻集 + 本帧槽 set1），之后六个 draw 只做 `cmd_push_constants`（96B：model/tex_index/sampler_index/base_color）+ `cmd_draw_indexed`。对照传统路径（frenderer set 循环）：每材质一次 set 换绑或改写。按四刀框架：**PSO 换绑这一刀**被"一条 shader 画一切 + 稳定布局"砍掉，**贴图换绑这一刀**被 bindless 索引砍掉。
+至于着色器代码本身，Rust 在编译期通过 `include_bytes!` 读入 `build.rs` 输出目录里经过补丁器处理的 SPIR-V 字节码，临时建出 `VkShaderModule` 喂给管线编译，管线建完后立刻销毁这个临时模块即可。
 
-Unity 对照：push-constant 驱动的材质变化与 SRP Batcher 的"同 shader 变体只更新数据不换管线"同构；而贴图走索引更进一步——标准路径里换贴图终归是一次绑定变化，这里连绑定都不碰。
+## 3. 绑定次数从“每个材质一次”降到“每帧一次”
 
-## §4 特别之二：表在飞更新，管线无感
+回顾传统渲染循环（比如 `frenderer` 的写法），每个材质对应一套独立的描述符集，每画一个物体都要先查表再调用一次 `vkCmdBindDescriptorSets`。
 
-UAB 三层配套里，管线只接触 layout 这一层（`UPDATE_AFTER_BIND_POOL` + binding 旗标 UAB+PARTIALLY_BOUND）。运行中 `BindlessTables::publish` 往 set0 写新槽，**已绑定的集当场生效，加贴图全程不经过 pipeline 对象**——"加资产"与"重建管线"是两条独立生命周期。PARTIALLY_BOUND 保证 partially 未写的空槽不要求合法描述符，fallback 槽 0 兜住未发布下标（空槽不可访问的 UB 由"只写新槽 + fallback 缺省"的结构纪律避开）。
+在步骤 3.4 的 `record_frame` 里，整帧只在进入渲染后调用**一次** `vkCmdBindDescriptorSets`，一次性把常驻的 `set 0` 和本帧的 `set 1` 绑好；接下来绘制头盔的 6 个网格部件，循环里每个部件只做两件事：调用一次 96 字节的 `vkCmdPushConstants`（传入模型矩阵、纹理槽号、采样器槽号、基础颜色）和一次 `vkCmdDrawIndexed`。
 
-一个容易漏看的契约：WGSL 里是**无长度** runtime array（shader 视角无界，`OpTypeRuntimeArray`，build.rs 补 capability），layout 里 `descriptor_count(1024)` 才是容量真身——"无界"是着色器的观感，"容量"是布局的账本，靠 VUID 对上；改容量必须回 set/binding 表文档对账。
+按[bindless 机制篇](../3.3-贴图与bindless描述符/bindless机制：从换绑到索引——frenderer锚点与Unity批处理对照.md)的四类开销对照：
 
-## §5 特别之三：layout 成为未来所有管线的公共 ABI
+- **切换管线状态（PSO）的开销**：被“一条通用着色器 + 稳定布局”砍掉了；
+- **切换贴图绑定的开销**：被 bindless 整数索引彻底砍掉了。
 
-管线与 set 的兼容规则是"layout 同源即可绑"。因为两个 set layout 都从 BindlessTables 取、不另建，**3.5 的 unlit vs Lambert 变体只要复用同一对 layout，换管线就是一次 `cmd_bind_pipeline`，set0/set1 绑定原样有效**——DrawList 排序键里 pipeline 第一优先，这个设计让"排序换管线"的成本降到最低。执法点也在管线创建：带 runtime array capability 的 shader 只在五个 feature 位已启用的设备上建得出管线（VUID-08740 capability↔feature，3.3 钉号 VUID-03252 特性集须覆盖全部消费者）——**vkCreateShaderModule/Pipeline 是 capability 的执法现场**，这就是 context.rs 五位硬启用存在的理由。
+拿 Unity 做类比，靠推送常量驱动每物体差异的思路和 SRP Batcher（同着色器变体只换参数不换管线）很接近；而贴图改走索引比标准路径更进一步——连底层的贴图绑定切换都完全免掉了。
 
-stage flags 取 COMPUTE|VERTEX|FRAGMENT 超集（descriptors.rs）：超集声明只影响驱动的描述符优化面，不改变合法性——3.3 compute 探针与 3.4 graphics 管线共用同一 layout 的合法通道。
+## 4. 贴图表在运行中动态写入，管线完全无感知
 
-## §6 定位与下一步
+在 UAB（绑定后允许更新）的三层配套标志里，图形管线唯一接触到的只有布局这一层（带 `UPDATE_AFTER_BIND_POOL` 标志的布局，以及带 `UPDATE_AFTER_BIND` 和 `PARTIALLY_BOUND` 标志的绑定点）。
 
-四刀框架下本管线已经砍掉两刀（PSO 换绑、贴图换绑），剩下的逐 draw CPU 装配（push + draw call）是步骤 5 迁常驻实例表 + indirect 的对象——**现在的 record_frame 就是那时的 A 侧对照**。M2 管线数 = 1："变体共享布局"的承诺要等 3.5 第一条分岔管线兑现检验；DrawList 排序键（pipeline 优先）在管线数 >1 之前也不会真正起作用。
+一旦管线建好并投入使用，之后运行期每当新贴图到货、`BindlessTables::publish` 往 `set 0` 的新空槽写进贴图描述符时，**已绑定的描述符集当场生效，全程不需要碰图形管线对象一下**。“动态加贴图”和“创建/重建管线”彻底拆成了两条互不影响的生命周期。同时 `PARTIALLY_BOUND` 允许未写入的空槽合法存在，0 号兜底白图保证未发布贴图的物体绝不会误读空槽。
+
+这里有一个容易忽略的对应关系：在 WGSL 着色器源码里，贴图数组是不写长度的运行时数组（SPIR-V 里的 `OpTypeRuntimeArray`），看着像“无限大”；但真正生效的容量上限写在 `BindlessTables` 的描述符集布局里（`descriptor_count = 1024`）。如果未来调整表容量，必须同步核对硬件 UAB 限额与布局文档。
+
+## 5. 管线布局成为未来所有管线的公共接口
+
+Vulkan 规定，只要两条管线的 `VkPipelineLayout` 来自**完全相同的一对描述符集布局**，切换管线之后之前绑好的描述符集依然有效，不需要重新绑定。
+
+因为本项目的 `set 0` 和 `set 1` 布局全部统一由 `BindlessTables` 提供、任何管线都不另起炉灶，**后续步骤新增不同着色变体（比如步骤 3.5 的无光照与 Lambert 切换，或更后面的多 Pass 管线）时，只要复用这对布局，换管线就真的只是一条 `vkCmdBindPipeline`，原本绑好的 `set 0` 和 `set 1` 原样生效**。这使得按管线排序的切换成本降到了最低。
+
+此外，创建图形管线也是 Vulkan 验证层对着色器能力做最终执法的关键关卡：着色器字节码里声明的 `RuntimeDescriptorArray` 等能力，必须和逻辑设备启动时显式启用的 5 个特性位一一对上，否则就在创建管线这一步被 `VUID-08740`（以及 `VUID-03252` 覆盖全部消费者阶段的要求）当场拦下。
+
+顺带一提，`set 0` 布局的可见阶段标志特意填了超集 `COMPUTE | VERTEX | FRAGMENT`——多声明阶段只会稍微放宽驱动对描述符的优化假设，完全合法，好处是步骤 3.3 的计算着色器探针和步骤 3.4 的图形管线可以直接共用同一套布局，不用维护两份。
+
+## 6. 当前阶段的边界与后续演进
+
+如实看清步骤 3.4 阶段尚未检验的边界：
+
+- 步骤 3.4 整个渲染器只有 **1 条图形管线**，“多条变体管线共用同一布局、换管线不重绑描述符集”的承诺，以及“绘制列表按管线优先排序”的实际效果，要等到步骤 3.5 引入第一条分岔管线后才真正接受检验。
+- 目前虽然砍掉了管线切换和贴图换绑这两块开销，但每个物体仍然由 CPU 在循环里逐个推 96 字节常量并单独发一次 `vkCmdDrawIndexed`；到了步骤 5 引入常驻实例参数表和 GPU 间接绘制（indirect draw）时，要砍掉的正是这一刀——今天的 `record_frame` 正是届时用来做性能对比的干净基线。

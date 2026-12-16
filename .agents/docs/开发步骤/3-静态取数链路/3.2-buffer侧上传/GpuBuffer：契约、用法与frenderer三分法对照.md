@@ -1,104 +1,117 @@
-# GpuBuffer:契约、用法与 frenderer 三分法对照
+# GpuBuffer：契约、用法与 frenderer 三分法对照
 
-> 2026-09-24 沉淀。3.2.2.1 内存契约([施工记录](3.2.2.1-内存契约：memory type、usage、绑定与对齐.md))验收后,围绕三个问题的讨论定稿:与 frenderer buffer 三分法(RO/RW/MRW)怎么对应、Bindless 对 buffer 有什么要求、宿主可见内存在本管线里的角色。代码:`ash_renderer/src/vulkan/resources.rs`（现行落点见步骤 README 映射表）,探针:`ash_renderer/examples/memory_probe.rs`（已退役,`5edb4275a`）。
+在写完 3.2.2.1 的底层缓冲封装之后，很容易冒出三个设计问题：我们的 `GpuBuffer` 和参考项目 `frenderer` 里的 `ROBuffer / RWBuffer / MRWBuffer` 三分法有什么区别？bindless（无绑定）渲染对缓冲本身提出了什么要求？带 `HOST_VISIBLE`（CPU 可见）的内存以后到底还要不要用？**一句话讲清定位：`GpuBuffer` 不是负责切分显存空间的内存池，而是一个把“建缓冲、选内存、绑定、持久化映射与缓存刷新”全部打包好的底层安全载体——我们用“缓冲角色（`BufferRole`）+ 运行时硬件属性判断”替代了 `frenderer` 的类型三分法，覆盖的能力完全等价，但更贴近真实硬件事实。**
 
-## §1 GpuBuffer 是什么:契约载体,不是池
+> 说明：本文记录步骤 3.2.2.1（[内存契约施工记录](3.2.2.1-内存契约：memory type、usage、绑定与对齐.md)）完成后的设计对照，当时代码位于 `ash_renderer/src/vulkan/resources.rs`（验证用的 `examples/memory_probe.rs` 探针已退役），重构后的现行目录见《[代码阅读路线](../../../阅读路线/README.md)》。
 
-`GpuBuffer` = buffer + memory + **内存契约的执行**。创建链一次把四条绑定条款全部满足(创建 → 查 requirements 三元组 → `find_type` 选型 → 恰按 `requirements.size` 分配 → offset 0 绑定),host-visible 则持久映射。它**不是**池:bump 子分配、按资产去重、容量维护归 3.2.2.2/3.2.3。
+## 一、`GpuBuffer` 是什么：底层安全载体，不是内存池
 
-分法上,frenderer 以**类型**表达用法(底层 `RenderBuffer` 一个,用法三个,名字即同步语义);本项目以**角色**表达用法、**运行时事实**表达同步语义、类型化包装层刻意留白。覆盖等价,轴不同——理由见 §2/§3。
+在 Vulkan 里创建一个真正能用的缓冲，必须严格走完一串步骤：创建 `VkBuffer` → 查询它的内存需求三元组（大小、对齐、支持的类型掩码）→ 调用 `find_type` 选出合适的内存类型 → 严格按 `requirements.size` 分配设备内存 → 从偏移 0 处绑定到缓冲；如果选中的内存 CPU 可见，再顺手做一次长期映射（persistent map）。
 
-### 用法速查
+`GpuBuffer` 做的就是把这一整套易错流程打包成一个安全类型。它**不负责**子区间切分、按资产去重或者容量扩容——那些是上层显存池（3.2.2.2 与 3.2.2.3）的职责。
+
+### 日常用法速查
 
 ```rust
 use ash_renderer::vulkan::{BufferRole, GpuBuffer, MemoryContract, align_up};
 
-// 契约:设备事实一次查询冻结(类型/堆表 + nonCoherentAtomSize),可长存
+// 启动时一次性查完显卡的内存类型、堆信息与 nonCoherentAtomSize，之后长期复用
 let contract = unsafe { MemoryContract::new(&ctx.instance, ctx.physical_device) };
 
-// 三种角色创建:usage 与内存属性由角色表定案,创建点不重述
+// 按角色创建缓冲：用途标志与内存属性由角色表统一决定，调用处不用反复手写
 let staging  = GpuBuffer::create(&ctx.device, &contract, batch_bytes, BufferRole::Staging)?;
 let pool     = GpuBuffer::create(&ctx.device, &contract, pool_size,  BufferRole::DevicePool)?;
 let readback = GpuBuffer::create(&ctx.device, &contract, pool_size,  BufferRole::Readback)?;
 
-// 宿主写:越界返回 Err(不 UB);非 coherent 自动按 atom 对齐 flush(写区向两端舍入)
+// CPU 写入：越界直接返回 Err；如果内存不是自动一致的，内部自动按 atom 对齐刷新缓存
 staging.write(0, &mesh_bytes)?;
-// 宿主读:非 coherent 自动先 invalidate 再拷出(验收回路用)
+// CPU 回读：如果不是自动一致的，内部先做缓存失效再拷出数据（仅用于测试验收）
 readback.read(region_offset, &mut out)?;
-// 证据查询口:选了哪个类型、什么属性、走哪条 flush 分支
+// 调试查询：核对实际选中的内存类型、是否自动一致以及真实分配大小
 (staging.memory_type(), staging.host_coherent(), staging.allocation_size());
 
-// 销毁纪律:Drop 不等 GPU——先以票据/fence 证明最后一次使用完成,再 drop
-drop(readback); drop(pool); drop(staging);
+// 销毁前提：Drop 不会替你等 GPU，必须先靠票据或 fence 确认 GPU 彻底用完后再 drop
+drop(readback);
+drop(pool);
+drop(staging);
 ```
 
-规则三条:**①** 读写只认字节与偏移,越界即 `Err`,绝不越界写;**②** flush/invalidate 不由调用方管——`write`/`read` 内建,unmap 不隐式 flush 的坑没有入口;**③** 任何 GPU 在飞防护都不在这里设防,提交侧票据纪律(3.2.4)是唯一裁判。
+使用 `GpuBuffer` 只需记住三条铁律：
 
-## §2 与 frenderer 三分法对照:轴换了,覆盖等价
+1. **绝不越界**：读写只认字节偏移和长度，只要越界就返回 `Err`，不会发生未定义内存破坏。
+2. **缓存刷新由内部兜底**：`write` 和 `read` 自己判断是否需要 flush（刷新）或 invalidate（失效），彻底关掉“以为解除映射会自动刷缓存”的隐患。
+3. **销毁前自己保证 GPU 已完工**：`GpuBuffer` 内部不做任何 GPU 等待，同步安全统一由提交侧的完成票据来裁决。
 
-frender(`modules/render/vulkan/src/buffer/`)按**宿主交互方式**分三类,`RenderBuffer` 打底:
+## 二、与 `frenderer` 三分法的对照：换了分类轴，能力等价
 
-| frenderer | ash_renderer | 说明 |
+`frenderer`（`modules/render/vulkan/src/buffer/`）在底层 `RenderBuffer` 之上，按 CPU 怎么读写拆出了三个独立类型；而我们按缓冲在管线里的角色拆分，再结合运行时的硬件属性决定要不要手动刷缓存：
+
+| `frenderer` 的设计 | `ash_renderer` 的设计 | 对应关系与差异说明 |
 |---|---|---|
-| `RenderBuffer`(底层) | `GpuBuffer`(含选型/绑定/映射契约) | 骨架一致:requirements 一次查询全用上、恰量分配、offset 0 绑定 |
-| `ROBuffer`(DEVICE_LOCAL,GPU 专属) | `BufferRole::DevicePool` | 同物;池形状(bump/去重)等 3.2.2.2 进驻 |
-| `RWBuffer`(VIS+COHERENT,持久映射,自动可见) | `BufferRole::Staging` | 内存属性同款:HOST_VISIBLE 硬契约 + COHERENT 优先 + persistent map;差别只在 usage(纯 TRANSFER_SRC,不带 UNIFORM/STORAGE) |
-| `MRWBuffer`(VIS 无 COHERENT,手动 flush/invalidate) | `GpuBuffer` 的**非 coherent 运行时分支** | 非独立类型:`host_coherent()` 决定 write 是否 flush、read 是否 invalidate,范围按 `atom_range` 从查询值取模 |
-| (类型化包装层:`Vec<T>` 视图、`PhantomData`、`DescriptorSetContent`) | **留白** | 3.3/3.5 描述符与每帧 UBO 进场时再叠,且叠在 GpuBuffer 之上(不让包装层直接持有 buffer+memory) |
+| `RenderBuffer`（底层） | `GpuBuffer`（含选型、绑定与映射） | 底层骨架一致：完整使用内存需求、按准确字节分配、从偏移 0 绑定 |
+| `ROBuffer`（纯显存，GPU 专用） | `BufferRole::DevicePool` | 对应同一类显存缓冲；顺序分配与资产去重交给上层池 |
+| `RWBuffer`（CPU 可见且自动一致，长期映射） | `BufferRole::Staging` | 内存属性要求相同，但用途收窄为纯 `TRANSFER_SRC`，不混入 UBO/Storage 用途 |
+| `MRWBuffer`（CPU 可见但不自动一致，需手动刷新） | `GpuBuffer` 内部的非 coherent 运行时分支 | 不单设类型：根据运行时 `host_coherent()` 决定是否执行 flush / invalidate，刷新范围严格按硬件的 `nonCoherentAtomSize` 对齐 |
+| 类型化包装（`Vec<T>` 视图、`PhantomData` 等） | 暂留白，需要时叠在上面 | 等 3.5 每帧 UBO 需要时再在 `GpuBuffer` 之上叠一层，不让业务包装直接持有裸 Vulkan 句柄 |
 
-**RW/MRW 二分在多数硬件上是假选择。**探针实测 RTX 2060:全部三个可见类型都带 HOST_COHERENT。frenderer 的 `vk_find_memory_type` 首匹配只要求 HOST_VISIBLE,其 `MRWBuffer` 在这台卡上拿到的同样是 coherent 类型——那套手动 flush 合法但空转。类型二分表达**意图**,运行时分支表达**事实**;3.2 的验收口径(探针可证、验证层零 VUID)要求我们认事实。
+之所以不把 `RWBuffer` 和 `MRWBuffer` 拆成两个类型，有两个很现实的原因：
 
-**选型差异是实打实的。**`find_type` 必需项否决 + 优先位计分:readback 靠 HOST_CACHED 计分选中类型 4(+HOST_CACHED);首匹配法在 RTX 2060 上永远停在类型 3,回读路径白丢 CACHED——纯性能语义,验证层不会说话。
+- **在大多数独显上，拆成两个类型其实是假选择**：实测本机 RTX 2060，所有三个 CPU 可见的内存类型全部自带 `HOST_COHERENT`。`frenderer` 按顺序找第一个带 `HOST_VISIBLE` 的类型，结果它的 `MRWBuffer` 在这张卡上拿到的照样是自动一致内存，手写的 flush 代码其实在空转。类型二分表达的是“程序员的设想”，运行时分支表达的才是“显卡的真实属性”。
+- **按分值选型能拿到实打实的性能收益**：我们的 `find_type` 先用必需标志做一票否决，再用优先标志打分。以 `Readback` 为例，靠 `HOST_CACHED` 加分精准选中了带 CPU 缓存的类型 4；而简单的“首匹配”法在 RTX 2060 上永远停在类型 3，白白丢掉 CPU 读缓存——这种纯性能退化验证层根本不会提醒你。
 
-**代价如实记两条:**
-- 调用点可读性:frenderer 的类型名即同步故事(`MRWBuffer` 一看便知"我要手动刷");我们的语义藏在角色名 + 创建日志里。
-- 人体工学:元素级视图暂无。等 3.5 每帧 UBO 需要时按角色加(`PerFrameUbo`:HOST_VISIBLE 必需、票据门控复用),**不重立类型体系**。
+当然，这套做法也有两点代价，这里如实记下来：
 
-## §3 Bindless 对 GpuBuffer 的要求:几乎无"内存面",全是"稳定与寿命"面
+- **调用处一眼看不出同步细节**：看到 `MRWBuffer` 的名字你就知道它需要手动刷新，而我们把细节藏进了角色名和启动日志里。
+- **暂时缺少强类型元素视图**：等 3.5 引入每帧 UBO 时，直接新增一个角色（如 `PerFrameUbo`：要求 `HOST_VISIBLE`，复用前受票据保护）并在 `GpuBuffer` 之上包一层类型化视图即可，不用推倒重做底层。
 
-M2 的 Bindless 改的是**访问方式**(set0 常驻纹理/采样器表 + 索引取资源;draw 参数走 push constant),顶点/索引 buffer 在 3.4 仍走传统 `vkCmdBindVertexBuffers`,不进描述符表。因此 GpuBuffer 没有任何"为 bindless 而加"的内存位——**反面约束更明确**:池的 usage 刻意不含 `STORAGE_BUFFER`/`SHADER_DEVICE_ADDRESS`。步骤 5 的 GPU-driven 参数表到来时按"支持与启用分开"的纪律显式开位;32B 交错顶点布局不许未经检验复用为 WGSL storage struct(施工计划 §2)。
+## 三、bindless 渲染对 `GpuBuffer` 提出了哪些要求
 
-Bindless 的**驻留模型**经判定线传导过来三条,GpuBuffer 已各落一半:
+在步骤 3 阶段，bindless 改变的是贴图与采样器的读取方式（set 0 常驻贴图表 + 通过 push constant 传绘制参数），顶点和索引缓冲在 3.4 依然走传统的 `vkCmdBindVertexBuffers`，并不放进描述符表。
 
-1. **地址常驻**(描述符与 draw 引用稳定地址):`DevicePool` 冻结 `TRANSFER_DST`(transfer 队列异步写入,与图形提交解耦)+ `TRANSFER_SRC`(3.2.2.3 迁移路径)。
-2. **寿命法则**(旧资源等最后使用结束才可销毁——与 bindless"旧槽/image view 不覆盖在飞引用"同一条):`Drop` 不等 GPU,销毁前提由 3.2.2.3 账本 + 3.2.4.4 退出排空担保。
-3. **上传完成才可使用**(ticket 可证明):staging persistent map + `write()` 内建 flush,3.2.4 合批"一次一范围一提交"直接可行,不逐批重映射。
+因此 `GpuBuffer` 在内存标志上并没有为 bindless 额外加位——相反，我们刻意**不提前打开** `STORAGE_BUFFER` 和 `SHADER_DEVICE_ADDRESS`。等步骤 5 真正需要 GPU 驱动渲染参数表时，再按需显式开启对应用途位；同样，32 字节交错顶点结构体也不会未经对齐验证就直接当作 WGSL storage 结构体去用。
 
-将来的新要求以**新角色**进入(角色表是唯一扩展点),不改已有三角色。
+真正从 bindless 传导下来的要求全在**稳定性与生命周期**上，一共三条：
 
-## §4 宿主侧(Host Buffer)在管线里干什么
+1. **显存地址稳定常驻**：`DevicePool` 固定声明 `TRANSFER_DST`（支持传输队列异步写入，不卡图形队列）和 `TRANSFER_SRC`（支持 3.2.2.3 池满时把数据搬进更大的新池）。
+2. **严格的销毁前提**：不能在 GPU 还在读旧缓冲的时候把它销毁（这和 bindless 不能覆盖在飞贴图槽位是同一条规矩）。所以 `GpuBuffer::drop` 不等待 GPU，销毁时机完全由上层的票据与退出排空流程保证。
+3. **传完再用的低开销搬运**：staging 保持长期映射、`write()` 内建刷新，让 3.2.4 能把一整帧新增的网格和贴图打包成一次提交，不用每次上传都反复映射和解除映射。
 
-数据通路(3.2 落地后):
+以后只要出现新的缓冲用途，直接在 `BufferRole` 枚举里加新角色，不改动已有三个角色的定义。
 
+## 四、CPU 可见缓冲（Host Buffer）在整条管线里到底干什么
+
+步骤 3.2 跑通后，模型数据从 CPU 进入 GPU 的完整路径如下：
+
+```text
+Assets<Mesh>（CPU） → PostUpdate 采集场景清单 → Last 阶段检查显存缓存
+  → 未进显存的网格字节写入 staging（CPU 可见缓冲）
+  → 合并为一次 transfer 队列提交：staging → DEVICE_LOCAL 显存池
+  → 提交完成时推进 timeline 完成票据
+  → 同帧图形队列提交：先等待票据号，再从显存池读取顶点绘制
 ```
-Assets<Mesh>(CPU) → 3.1 PostUpdate 采集快照 → Last:查驻留缓存
-  → 未驻留的 mesh 字节 写入 staging(宿主侧)
-  → 合批一次 transfer 提交:staging → DEVICE_LOCAL 池
-  → signal upload ticket(timeline)
-  → 同帧图形提交:在依赖处等票据 → draw 从池里读
-```
 
-- **为什么必须有 staging:CPU 物理上写不到池。**离散卡的 DEVICE_LOCAL 类型不带 HOST_VISIBLE(探针类型 1 实证),设备内存没有宿主映射,唯一路径是宿主可见中转 + GPU 自拷。
-- **Staging = 装货码头。**`write()` 末尾 flush 是"落货"(非 coherent 时宿主写不自动进设备可见域;unmap 不隐式 flush,忘了 = 提交一段驱动永远看不见的数据,所以 flush 内建、无出错入口)。批完不销毁,票据到了复用(3.2.4.3),persistent map 为此买。
-- **Readback = 卸货码头,验收专用。**池在 DEVICE_LOCAL,CPU 读不到;"抽查顶点/索引内容与偏移"(3.2 验证 1)唯一路径:池 → copy 回 readback → fence → invalidate → 逐字节比对。**生产路径不经过它。**
-- **为什么不把池做成 HOST_VISIBLE 省掉中转:**带宽(离散卡可见内存住 system memory/小 BAR,探针类型 5 仅 224MB);且判定线要求证合批/跨队列依赖成立,staging 是练习载体不是胶水。集成卡 DEVICE_LOCAL 自带宿主可见(类型 5),选型结果不同、契约不变——决策收进角色表的价值。
+在这条路上，CPU 可见内存扮演了两个非常克制的角色：
 
-与 frenderer 对照:它把 HOST_VISIBLE buffer 当**长期数据容器**(RWBuffer 每帧同步,自注"使用要十分节制"),数据正身住宿主侧;本项目把宿主侧降级为**中转与验收的岸边**,数据正身永远驻留池中、按资产身份去重——"静态内容不因每帧快照重复上传"判定线的直接推论。
+- **`Staging`（上传中转站）**：独立显卡上的 `DEVICE_LOCAL` 显存（类型 1）不带 `HOST_VISIBLE`，CPU 物理上写不到，必须先写到 CPU 可见的 staging，再让 GPU 自己拷贝。`write()` 末尾自带缓存刷新，避免非 coherent 硬件上出现“提交了却传过去一堆旧数据”的隐蔽 bug；传完后不销毁，等票据完成继续循环复用。
+- **`Readback`（验收专用回读通道）**：既然 CPU 读不到显存池，3.2 验收想抽查显存里写进去的顶点和索引对不对，唯一办法就是把池里的数据拷贝回 `Readback`，等 fence 完成、做好缓存失效后逐字节比对。正式渲染路径完全不经过它。
+- **为什么不干脆把显存池做成 `HOST_VISIBLE` 省掉拷贝**：独显上 CPU 可见的内存要么落在主板系统内存，要么落在只有 224 MiB 左右的 BAR 窗口（类型 5），渲染读写带宽完全不适合放主力静态模型。至于集成显卡，即便它的 `DEVICE_LOCAL` 恰好带 `HOST_VISIBLE`，走统一的角色表也能顺畅兼容，不需要业务代码针对显卡类型写分支。
 
-## §5 "是不是永远不用 HOST_VISIBLE"——三个说法拆开
+对比 `frenderer` 的做法就能看出核心分歧：`frenderer` 把 `RWBuffer` 当作**长期存数据的容器**（每帧从宿主侧同步给 GPU），而我们把 CPU 可见缓冲降格为**只负责中转和回读的临时通道**，静态模型和贴图的正身永远常驻在显存池里、按资产句柄去重，绝不会因为每帧采集清单就重复上传。
 
-| 说法 | 态度 |
+## 五、“以后是不是永远不用 `HOST_VISIBLE`”——把三种场景拆开看
+
+不能一概而论，把三种完全不同的用法拆开就清楚了：
+
+| 使用场景 | 我们的态度 |
 |---|---|
-| HOST_VISIBLE 作为**内存属性**(staging/readback) | 天天用:上传链两座码头 |
-| HOST_VISIBLE 作为**驻留数据容器**(正身住宿主侧,渲染每帧直接读) | 刻意不用(frender er RWBuffer 模式) |
-| 池的内存类型 | 只要求 DEVICE_LOCAL;设备恰发 VIS|DEVICE_LOCAL 类型是设备事实——不依赖、不 map 池 |
+| 把 `HOST_VISIBLE` 当**中转/回读缓冲**（`Staging` / `Readback`） | 一直要用，是上传链路与验收回读的基础通道 |
+| 把 `HOST_VISIBLE` 当**静态资产的长期存放容器**（渲染每帧直接从宿主侧读） | 刻意不用，静态模型与贴图全部常驻显存池 |
+| 显存池（`DevicePool`）的内存选择 | 只要求 `DEVICE_LOCAL`；即便在核显上它恰好也带 `HOST_VISIBLE`，也绝不去映射它 |
 
-"永远"不成立,计划里已有一个将来形态:**3.5 每帧 UBO(set1)**。每帧 CPU 写、GPU 读、量小、复用节奏 CPU 主导——正身就该在 HOST_VISIBLE 上,住 DEVICE_LOCAL 纯浪费。届时宿主可见内存出现第三个角色;两条原则不变:复用受票据管(等本帧使用完成再写下一帧,判定线 6 的"正常同步");**静态资产永不回宿主侧**。
+除了中转和回读之外，还有一种数据**天生就适合直接住在 `HOST_VISIBLE` 里**——那就是步骤 3.5 引入的**每帧 UBO（set 1，存放相机矩阵和光照参数）**。这类数据体积很小、每一帧都要由 CPU 更新一次、GPU 只读一次，如果先写 staging 再拷进显存纯属多此一举。届时只需要新增第三个角色，同样用完成票据保护覆写时机（等上一帧 GPU 用完再写下一帧），而静态资产依然永不退回主机内存。
 
-一句话:永远不用的是"把 HOST_VISIBLE 当驻留容器装静态资产";永远在用的是"把 HOST_VISIBLE 当码头";3.5 起再加"给每帧轮转的小数据当正身"。
+一句话记住这条原则：**永远不把 `HOST_VISIBLE` 当静态资产仓库，永远拿它当中转通道，也放心拿它装每帧轮换的小块动态参数。**
 
-## §6 边界与后续
+## 六、本文边界与后续延伸
 
-- 本文是**设计对照篇**,不是验收记录;条款级证据(绑定四 VUID、atom 舍入细则、探针实测)在[3.2.2.1 施工记录](3.2.2.1-内存契约：memory type、usage、绑定与对齐.md)。
-- 待长出的件:3.2.2.2 池(bump + 去重,复用 `find_type`/`align_up`)、3.5 每帧 UBO 角色 + 类型化宿主视图(在 GpuBuffer 之上叠,不动底座)。
-- frenderer 可再借的件:元素级视图 + `DescriptorSetContent` 的一体化包装思路;其 Vec 别名方案需重审(非 coherent + 部分更新表达不了),见 §2 代价。
+本文只讲设计取舍与对照关系；具体的绑定规范条款（四个 VUID）、按 `nonCoherentAtomSize` 对齐舍入的细节以及硬件探针实测结果，都记录在《[3.2.2.1 内存契约施工记录](3.2.2.1-内存契约：memory type、usage、绑定与对齐.md)》中。后续的显存池（顺序分配 + 资产去重）和 3.5 每帧 UBO 都会直接复用这套 `GpuBuffer` 底座；如果将来要借鉴 `frenderer` 的类型化视图包装，需要注意规避它直接暴露 `Vec` 切片的写法，因为裸切片很难安全表达非 coherent 内存下的局部更新与刷新。

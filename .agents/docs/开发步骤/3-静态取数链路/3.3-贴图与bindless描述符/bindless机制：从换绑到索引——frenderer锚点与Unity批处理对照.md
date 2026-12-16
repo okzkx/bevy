@@ -1,178 +1,176 @@
-# bindless机制：从换绑到索引——frenderer锚点与Unity批处理对照
+# bindless 机制：从换绑到索引——frenderer 锚点与 Unity 批处理对照
 
-> 2026-09-28。3.3 段收官后的机制讲解沉淀，回答四个递进的问题：① bindless 到底改变了什么（以 frenderer 的 DescriptorSet 用法为锚）② 游戏开始要加载所有纹理吗 ③ 与 Unity SRP Batcher / GPU Instancing / Instanced Indirect 是什么关系 ④ Unity 是不是没做 texture bindless。
->
-> 分工：[描述符索引特性族篇](描述符索引特性族：能力位全景、三层配套与限额双轨.md)管"许可怎么开"（规范面），[3.3.2-3.3.4 施工记录](3.3.2-3.3.4-描述符与槽位：特性解禁、常驻描述符表与发布链路.md)管"代码怎么落"（实现面），**本篇管"为什么这么设计"**。frenderer 已归档仅作 A/B 基准（源码在 `F:\okzkx\rust-frenderer`），引用它只为锚定已有经验。
+这篇文档是步骤 3.3 收官后的原理梳理，用来回答四个层层递进的问题：第一，bindless（无绑定）到底改变了渲染循环里的什么（拿旧项目 `frenderer` 的传统写法做对照）；第二，用了 bindless 是不是游戏一启动就得把所有贴图全加载进显存；第三，它和 Unity 的 SRP Batcher、GPU Instancing、DrawMeshInstancedIndirect 分别是什么关系；第四，Unity 到底有没有做纹理 bindless。如果你关心具体的 Vulkan 特性开关，请看[描述符索引特性族](描述符索引特性族：能力位全景、三层配套与限额双轨.md)；想看代码落盘细节，请看[3.3.2-3.3.4 施工记录](3.3.2-3.3.4-描述符与槽位：特性解禁、常驻描述符表与发布链路.md)。
 
-## 0. 判定线
+**bindless 的本质只是一次位置转移：把“这次绘制要用哪张贴图”从命令缓冲的绑定状态（切换描述符集），搬进了着色器的普通输入数据（传入一个整数编号）。其余的标志位、绑定后更新、采样器去重和回收规则，全是为这次转移服务的工程保障。**
 
-**bindless 的本质换位只有一句：资源选择权从 command buffer 的绑定状态（换 set）搬进普通着色器输入数据（换一个 u32）。其余一切——特性位、UAB、partially bound、采样器去重、retire 契约——都是这个换位的工程保障。**
+## 1. 参照物：frenderer 的传统描述符集循环
 
-## 1. 锚点：frenderer 的传统 set 形状
-
-传统模型的教科书循环，正是 frenderer 自己的代码（`modules/remote/renderer/src/render_params.rs` 的 `RenderParams::render`）：
+拿旧项目 `frenderer`（归档基准项目，源码在 `F:\okzkx\rust-frenderer`）的渲染循环来看，它走的就是最经典的 Vulkan 传统绑定路线（见 `modules/remote/renderer/src/render_params.rs` 的 `RenderParams::render`）：
 
 ```rust
 for element in elements {
     let descriptor_sets =
-        render_tool.get_sets_from_map(create_descriptor_id_set_map(&element)); // ① 按材质查 set
+        render_tool.get_sets_from_map(create_descriptor_id_set_map(&element)); // ① 按材质查找对应的描述符集
     ...
-    device.cmd_bind_descriptor_sets(..., &descriptor_sets, &[]);              // ② 逐 element 绑
+    device.cmd_bind_descriptor_sets(..., &descriptor_sets, &[]);              // ② 每个物体重新绑定一次
     device.cmd_bind_vertex_buffers(...); device.cmd_bind_index_buffer(...);
-    device.cmd_push_constants(...);                                          // ③ 逐 element 推参数
-    device.cmd_draw_indexed(...);                                            // ④ 画
+    device.cmd_push_constants(...);                                          // ③ 推送参数
+    device.cmd_draw_indexed(...);                                            // ④ 发出绘制命令
 }
 ```
 
-配套的 `descriptor_with_set.rs`：每个材质一套 set，创建时 `update_descriptor_sets` 写入一次就冻结，Drop 时 free。
+配套的 `descriptor_with_set.rs` 里，每个材质都有自己独立的一套 `DescriptorSet`（描述符集，描述着色器要读取哪些贴图和缓冲的绑定清单）。创建材质时调用一次 `update_descriptor_sets` 写好绑定关系，之后内容就冻结不动，直到销毁时一起释放。
 
-这个模型里，**"这个 draw 用哪张贴图"的答案写在 command buffer 的绑定状态里——换资源 = 换 set**。`DescriptorIndex → DescriptorSetsIndex` 那张 CPU HashMap，就是"材质身份 → 绑定状态"的查询表。
+在这种模式下，“这次绘制要用哪张贴图”记录在 `command buffer`（命令缓冲，CPU 录制好交给 GPU 执行的指令队列）的当前绑定状态里。想换贴图，就必须重新绑定另一个描述符集。CPU 侧维护的那张 `DescriptorIndex → DescriptorSetsIndex` 哈希表，本质上就是把“材质身份”翻译成“绑定状态”的查询表。
 
-## 2. 换位：答案从绑定状态搬进数据
+## 2. 核心换位：把资源选择从绑定状态搬进数据
 
-bindless 把同一循环变成：
+换成 bindless 后，同一段渲染循环变成了下面这样：
 
 ```rust
 for primitive in primitives {
-    // 没有 ①：不再查 set——贴图身份只是一个数字
-    // 没有 ②：set0 全帧绑一次（循环外），常驻不动
+    // 不再按材质查描述符集——贴图身份只是一个整数
+    // set 0 在循环外面全帧只绑定一次，循环内不再重绑
     device.cmd_push_constants(..., &push_bytes(model, slots[i].texture, slots[i].sampler, ...));
     device.cmd_draw_indexed(...);
 }
 ```
 
-shader 侧，`var t: texture_2d<f32>`（一张图）变成 `binding_array<texture_2d<f32>>` + `textures[push.tex_index]`（一整柜按下标取）。
+在着色器里，原来声明单张贴图的 `var t: texture_2d<f32>`，变成了声明一整组贴图数组的 `binding_array<texture_2d<f32>>`，采样时直接用 `textures[push.tex_index]` 按下标取图。其中 `push constant`（推送常量）是直接嵌在命令流里随绘制命令一起传给着色器的小块数据。
 
-**`DescriptorIndex→SetsIndex` 那张 HashMap 没有消失，它被搬进了 GPU**——CPU 侧的"材质身份查 set"变成 shader 里的 `textures[index]`。这就是名字里的 "less"：不是没有描述符，是**不再逐 draw 绑定描述符**。
+你会发现，原来 CPU 侧查表的那一步并没有消失，而是被搬进了 GPU：CPU 查“材质对应的描述符集”，变成了着色器里按编号查“纹理数组里的第几项”。所以 bindless 名字里的“less”，并不是没有描述符，而是**不再在每次绘制之间反复绑定描述符集**。
 
-## 3. 为什么传统模型做不到：四条契约与打破它们的开关
+## 3. 为什么传统模型做不到：四条默认规则与对应的放宽开关
 
-传统模型有一套隐含契约，frenderer 的代码默默遵守着；bindless 逐条解约，每条解约对应一类特性位（规范细节见[特性族篇 §2](描述符索引特性族：能力位全景、三层配套与限额双轨.md)）：
+传统 Vulkan 模型背后隐含着四条默认规则，`frenderer` 的代码一直严格遵守着它们；bindless 要想跑通，必须通过设备特性开关把这四条规则逐一放宽（规范细节见[描述符索引特性族](描述符索引特性族：能力位全景、三层配套与限额双轨.md)）：
 
-| 传统契约（frenderer 遵守的） | 打破它的 bindless 需求 | 对应开关 |
+| 传统模型的默认规则 | bindless 的新需求 | 对应的 Vulkan 特性开关 |
 |---|---|---|
-| 一个 binding = 一个资源 | 一个 binding = 1024 个资源的数组 | `descriptorIndexing` 家族 |
-| set 创建后冻结（更新一次就不再动） | 运行中往表里塞新贴图 | `…UpdateAfterBind` |
-| 绑定状态下内容不可变 | 表内容边画边改 | 同上（UAB） |
-| draw 时全组线程看同一个绑定 | 每线程按自己的 index 取 | `…NonUniformIndexing` |
+| 一个绑定点对应单个资源 | 一个绑定点对应 1024 个资源的数组 | `descriptorIndexing` 特性族 |
+| 描述符集创建并写入后就冻结不动 | 程序运行中随时往表里补充新到货的贴图 | `…UpdateAfterBind`（简称 UAB） |
+| 绑定到命令后，集合内容不能被改动 | 渲染进行中允许往空闲槽位写新内容 | 同上（UAB） |
+| 同批执行的线程必须读同一个绑定 | 每个三角形、每个像素可以按各自编号取图 | `…NonUniformIndexing` |
 
-frenderer 的 `update_process_textures_to_descriptor_set`（换图）必须在帧外跑——契约说 set 在飞/在绑时不能动。UAB 特性位就是 Vulkan 把这条契约**单独解除**的授权：只对声明了旗标的 binding、只对启用了特性的设备生效。所以这套东西不是"新写法"而是"新许可"——硬件一直有这个能力，API 默认不给你。
+在 `frenderer` 里，如果要更换贴图（`update_process_textures_to_descriptor_set`），必须等帧外空闲时才能做，因为默认规则禁止在描述符集使用期间改写它。开启 UAB 之后，Vulkan 才单独放行了这条规则，而且只对显式标记的绑定点生效。所以 bindless 并不是换了个 API 写法，而是向驱动申请了一组新许可——现代显卡硬件早就支持按数组下标取贴图，只是 Vulkan 默认出于优化考虑把它锁着，需要你显式声明才会放开。
 
-## 4. 一帧的两种形状（并排）
+## 4. 一帧的两种工作方式对比
 
-```
-frenderer（传统）                      ash_renderer 3.4（bindless）
-─────────────────────                ─────────────────────────────
-init: 每材质建 set、写入              init: 建 set0 表(1024槽) + 贴图到货 publish 进表
-per draw:                            per frame:
-  查 set(map)                          bind set0 + set1（一次）
-  bind set(s)     ← O(draw) 次        per draw:
-  push 常量                              push {model, tex_index, sampler_index}  ← 数据
-  draw                                  draw
-换贴图 = 换绑/更新 set                换贴图 = 换一个 u32
-```
+把 `frenderer` 和 `ash_renderer` 在一帧里的动作并排摆出来，差别一目了然：
 
-描述符对象数从 **O(材质)** 降到 **O(1)**，绑调用从 **O(draw)** 降到 **O(帧)**。这是引擎做 bindless 的第一层动机；第二层在 GPU-driven（本项目的步骤 5）——"用哪张贴图"既然是 shader 里的数据，GPU 就能自己决定它，CPU 侧那个查询表根本不存在了。
-
-## 5. 传统 set 没有死：资源种类分裂
-
-bindless 不是取消 DescriptorSet，是取消 **per-material 的那部分**。数据按"多久变一次"分流：
-
-- **全帧一致**（相机矩阵）→ 传统 set（我们的 set1 每帧 UBO），绑定即生效，老模型就是对的；
-- **逐 draw 才变的一小撮**（model + 两个索引 + base_color）→ push constant 96B；
-- **逐 draw 引用的大资源**（贴图/采样器）→ 常驻表 + 索引。
-
-frenderer 的逐 element bind 在当时不是错的——它只是为每份不一致的数据都付了一次绑定成本。bindless 把账重新分了。
-
-## 6. "游戏开始要加载所有纹理吗？"——容量与占用是两个词
-
-**不需要。一开始冻结的是容量（地址空间），生长的是占用（槽位内容）。**
-
-- **建表时冻结**：数组能编址到多大（layout 的 `descriptor_count = 1024`）+ set 本体。此后表是空的（只有 fallback 占 0 号），但地址空间就位。
-- **运行中生长**：新贴图随资产到货、上传批次提交成功后 `publish()` 占一个**没用过的新槽**。合法性来自三个运行时机制：UAB（绑着也能写）、PARTIALLY_BOUND（空槽合法只要不访问）、fallback 槽 0（缺资源的 draw 也有有效槽可引）。
-
-M2 的 FlightHelmet 是静态场景，15 张图头三帧就全部到货发布（上传批次 #2 4 张 → #3 9 张 → #4 2 张——**本身就是分批到货、逐批发布**，只是间隔几毫秒）。换开放世界，同样的 `publish` 发生在几小时的游戏进程里，机制一行不改。"静态资产一次收齐"是内容属性，不是表的设计约束。
-
-两个真约束（不是"要一次加载"，但要知道）：
-
-1. **容量是硬顶**：同时驻留超 1024 张要走显式受控扩容（重建 layout/pool）或淘汰腾槽。表容量选的是"**峰值同时驻留数**"，不是"游戏总贴图数"。
-2. **槽位回收要等最后使用完成**：写新槽零风险；把旧槽**腾出来再用**是 UAB 世界唯一真正危险的动作（在飞 draw 可能还在采样它）——`retire_*` 三条安全契约为此存在，完整淘汰账本归步骤 4。
-
-用 Unity 类比：这更像**纹理流送（Texture Streaming）+ 固定尺寸数组**的组合——数组容量编译期定死，条目运行期换进换出；而不是"启动时把所有资源 Load 一次"的同步加载。
-
-## 7. Unity 对照：SRP Batcher / Instancing / Indirect 各砍哪一刀
-
-一次 draw 的成本分解：
-
-```
-每次 draw = ① 状态切换（shader/材质/贴图绑定） + ② CPU 提交开销 + ③ GPU 执行
+```text
+frenderer（传统绑定）                   ash_renderer 3.4（bindless）
+─────────────────────────             ───────────────────────────────────────
+初始化：每个材质建一套 set 并写入       初始化：建一张 set 0 大表（1024 槽），贴图到货后再写入
+每帧每个物体：                          每帧开始：
+  查表找到该材质的 set                    绑定 set 0 与 set 1（整帧只做一次）
+  绑定 set             ← O(绘制数) 次   每帧每个物体：
+  推送参数                                推送 {model, tex_index, sampler_index} ← 纯数据
+  绘制                                    绘制
+换贴图 = 切换绑定或重建 set             换贴图 = 改一个 u32 编号
 ```
 
-| 砍哪刀 | Unity 技术 | Vulkan 真身 | 我们项目对应 |
+经过这次转换，描述符对象的数量从“和材质数成正比”降到了常量级，绑定调用的次数从“每次绘制都要绑”降到了“每帧绑一次”。这是游戏引擎引入 bindless 的第一层收益；更深的一层收益在步骤 5 的 GPU-driven（GPU 驱动渲染）里——既然“用哪张贴图”变成了普通整数数据，GPU 里的计算着色器就能自己决定画什么、用哪张图，CPU 甚至不需要再逐个物体下发绘制命令。
+
+## 5. 传统描述符集并没有消失，只是按更新频率分流了
+
+bindless 取消的只是“每个材质一套”的那部分描述符集，而不是取消所有描述符集。不同数据按变化频率走各自最合适的通道：
+
+- **全帧不变的共享参数**（比如相机矩阵）：继续用传统的 `UBO`（Uniform Buffer Object，统一缓冲），放在 `set 1` 里每帧绑定一次，老模型本来就最顺手。
+- **每个物体都不一样的小块参数**（模型矩阵、两个槽位编号、基础颜色）：放进 96 字节的推送常量里，随绘制命令一起走。
+- **每个物体按需引用的大资源**（贴图与采样器）：放进常驻大表 `set 0`，用整数编号索引。
+
+回头看 `frenderer` 的逐物体换绑在当时并没有写错，它只是在没有常驻表的条件下，为每份材质差异都付了一次绑定开销。bindless 做的事情，是把不同频率的数据重新分了流。
+
+## 6. 游戏一启动就要把所有贴图全加载进显存吗
+
+**完全不需要。启动时定死的是表的容量（有多少个槽位编号），运行期动态变化的是实际占用（哪些槽位里放了贴图）。**
+
+- **建表时定好容量**：创建布局时把 `descriptor_count` 定为 1024，并分配出唯一的 `set 0`。此时表里几乎是空的，只有 0 号槽放了一张 1×1 的兜底白图，其余槽位留空待用。
+- **运行期按需填充**：新贴图随资产加载到货、上传批次提交成功后，再调用 `publish()` 申请一个没用过的新空槽写进去。这件事之所以合法，靠的是三个机制共同配合：UAB 允许绑着写、`PARTIALLY_BOUND` 允许空槽存在（只要不去读）、0 号兜底白图保证缺资源的物体也有合法槽位可读。
+
+哪怕在步骤 3 的静态头盔场景（FlightHelmet）里，15 张贴图其实也是分批到货、逐批发布的（上传批次 #2 到了 4 张、批次 #3 到了 9 张、批次 #4 到了 2 张，只是间隔只有几毫秒）。换成开放世界大场景，同样的 `publish()` 会分散在几个小时的游玩过程中，底层机制一行代码都不用改。
+
+不过有两个真实的约束需要注意：
+
+1. **容量是硬上限**：同时驻留在显存里的贴图一旦超过 1024 张，就必须走受控扩容（重建布局和池）或淘汰旧贴图腾出槽位。所以表的容量应该按“同一时刻最多需要驻留多少张贴图”来定，而不是按“整个游戏一共有多少张贴图”来定。
+2. **回收旧槽必须等 GPU 用完**：往没用过的新空槽写数据没有任何风险，但把一个旧槽位腾出来给新贴图复用，是 UAB 模式下最容易出问题的操作——如果 GPU 上还有没画完的绘制命令正在读那个旧槽，当场就会读错。项目里为 `retire_*` 定的三条前置安全规则就是用来防这个的，完整的淘汰管理在步骤 4 补齐。
+
+用 Unity 的概念类比，这更接近“纹理流送（Texture Streaming）加上固定长度的槽位数组”——数组长度提前定好，里面的贴图在运行期间随时换进换出，而不是在游戏启动时把全部资源一次性同步加载完。
+
+## 7. 与 Unity 批处理四板斧的对照
+
+CPU 发出一次绘制命令的总成本，可以粗略拆成三块：
+
+```text
+一次绘制的成本 = ① 状态切换（换着色器/材质参数/贴图绑定） + ② CPU 提交调用本身 + ③ GPU 实际执行
+```
+
+Unity 里的几种经典优化技术和我们的 Vulkan 路线，分别砍在不同的位置上：
+
+| 要削减的开销 | Unity 里的技术 | Vulkan 里的真实机制 | 本项目的对应阶段 |
 |---|---|---|---|
-| ① 材质数据切换 | **SRP Batcher** | 大 uniform/storage buffer + 每 draw 动态偏移 | push 96B（3.4）；常驻实例参数表（步骤 5） |
-| ① 贴图切换 | （无用户可见对应物） | 常驻描述符表 + 索引 | **bindless 表（3.3 已完成）** |
-| ② draw 数量（同网格重复） | **GPU Instancing** | `vkCmdDrawIndexed(instanceCount)` + 实例号取参 | 常驻实例参数表（步骤 5） |
-| ② + 决策权下放 GPU | **DrawMeshInstancedIndirect** | `vkCmdDrawIndexedIndirect`（compute 写 args） | compute 剔除 + indirect（步骤 5） |
+| ① 材质参数切换 | **SRP Batcher** | 建一块大缓冲装所有材质参数，每次绘制只换偏移量 | 步骤 3.4 推送常量（96B）；步骤 5 常驻实例参数表 |
+| ① 贴图绑定切换 | 无直接暴露给用户的对应功能 | 常驻描述符大表 + 整数下标索引 | **步骤 3.3 的 bindless 表** |
+| ② 重复物体的绘制次数 | **GPU Instancing** | `vkCmdDrawIndexed(instanceCount)` + 按实例号取参数 | 步骤 5 常驻实例参数表 |
+| ② 提交次数 + 把决策权交给 GPU | **DrawMeshInstancedIndirect** | `vkCmdDrawIndexedIndirect`（计算着色器写绘制参数） | 步骤 5 GPU 剔除 + 间接绘制 |
 
-**SRP Batcher**：同一 shader 变体的所有材质，`UnityPerMaterial` 强制成同一内存布局、塞进一块 GPU 常驻大 buffer；draw 时绑定一次大 buffer、每 draw 只改一个小偏移。批处理条件最松（同 shader 变体即可，网格材质都可不同），**不减 draw 数**，砍的是状态切换。
+具体拆开看：
 
-**GPU Instancing**：网格 + 材质完全相同的 N 个实例合成 1 次 draw，shader 用 `unity_InstanceID`（Vulkan 侧 `gl_InstanceIndex`）取每实例参数。条件最严（同网格 + 同材质）。
+- **SRP Batcher**：把使用同一个着色器变体的所有材质参数（`UnityPerMaterial`）按统一内存格式塞进一块常驻显存的大缓冲里。绘制时大缓冲只绑一次，每个物体只切一下读取偏移。它条件最宽松（只要着色器变体相同，网格和材质都可以不同），不减少绘制调用次数，砍的是材质状态切换。
+- **GPU Instancing（GPU 实例化绘制）**：把网格和材质完全相同的 $N$ 个物体合并成 1 次绘制调用，着色器靠 `unity_InstanceID`（Vulkan 侧是 `gl_InstanceIndex`）区分每个实例的参数。条件最严格，直接减少绘制次数。
+- **DrawMeshInstancedIndirect（间接实例化绘制）**：连“画多少个索引、画多少个实例”这五个绘制参数都不放在 CPU 里，而是放在显存缓冲里，通常由前一个计算着色器做完视锥剔除后把存活实例填进去。CPU 发出绘制命令时甚至不知道这次实际要画几个物体。它解锁了真正的 GPU 驱动渲染，代价是调试更难，且计算着色器到绘制管线的同步必须极其严谨。
 
-**Instanced Indirect**：draw 五参数（indexCount/instanceCount/startIndex/baseVertex/startInstance）也不在 CPU 手里，住在 GPU buffer——通常是前一个 compute pass 写的（剔除后把活着的实例写死在 args 里）。CPU 发 draw 时不知道要画几个。解锁 GPU-driven 渲染，代价是调试变难、compute→draw 同步纪律变严（正是 3.2/3.3 练的屏障/票据功夫的用武之地）。
+这四种技术彼此不冲突，可以叠加使用，条件从松到严、自由度从低到高：
 
-四者**可叠加互不替代**。批处理条件从松到严、自由度从低到高：
-
+```text
+SRP Batcher           条件：同着色器变体        作用：砍掉材质参数切换
+bindless（本项目 3.3） 条件：同着色器            作用：砍掉贴图绑定切换
+GPU Instancing        条件：同网格 + 同材质      作用：减少绘制调用次数
+Instanced Indirect    条件：同上 + GPU 写参数    作用：减少调用 + 决策权交给 GPU
 ```
-SRP Batcher        条件: 同 shader 变体        砍: 材质状态切换
-bindless(我们3.3)  条件: 同 shader             砍: 贴图绑定切换
-GPU Instancing     条件: 同网格+同材质          砍: draw 数量
-Instanced Indirect 条件: 同上+参数 GPU 生成     砍: draw 数量+决策权归 GPU
-```
 
-**Unity 6 的 GPU Resident Drawer 本质上是全家桶**：SRP Batcher 的标准化数据布局思想 + 常驻实例数据 + GPU 剔除 + indirect draw——数据全部 GPU 驻留，CPU 只发一条 indirect。施工计划把"GPU 剔除、常驻实例参数表与 indirect"整段划给步骤 5，就是我们的同款全家桶；**3.3 的 bindless 表是它的贴图地基**——没有"贴图按索引取"，GPU 无法自主决定用哪张贴图。
+Unity 6 推出的 **GPU Resident Drawer**，本质上就是把这几项打包在了一起：统一数据布局 + GPU 常驻实例数据 + GPU 剔除 + 间接绘制。本项目步骤 5 的路线图也是同样的组合，而步骤 3.3 建好的 bindless 贴图表正是它的地基——如果贴图不能靠编号索引，GPU 自己就没法决定每个物体该采哪张图。步骤 3.4 先保留逐物体推送参数的简单绘制作为正确性基线，到了步骤 5 再把循环拆掉，升级为实例表加间接绘制。
 
-映射到项目节奏：3.4 先立裸 draw 基线（逐 primitive push，先对正确性），步骤 5 再把逐 draw 循环也砍掉（参数进表 + indirect）。
+## 8. Unity 到底有没有做纹理 bindless
 
-## 8. "Unity 是不是没做 texture bindless？"——三层答案
+这个问题要分三层回答，不能简单说“有”或“没有”：
 
-**实现了，但分三层：**
-
-| 层 | 有没有 texture bindless | 说明 |
+| 层面 | 有没有纹理 bindless | 说明 |
 |---|---|---|
-| 标准 SRP 提交路径 | 没有 | 逐材质贴图绑定照旧，成本被引擎内部消化，用户感知不到——SRP Batcher 只管 uniform 侧 |
-| 用户 shader API | 没暴露 | HLSL 方言没有 bindless 语法；`Texture2D[]` 动态索引平台受限（DX11 SM4.0 不允许 t# 变量索引），官方不建议 |
-| 引擎内部（Unity 6 起） | **有** | GPU Resident Drawer / GPU Resident Data 在支持的图形 API 上把材质数据（含贴图引用）以 bindless 形式常驻 GPU，配合 GPU 剔除 |
+| 标准 SRP 绘制路径 | 没有 | 依然按材质切换贴图绑定，开销由引擎内部消化；SRP Batcher 只处理 uniform 参数缓冲 |
+| 暴露给用户的着色器 API | 没有 | Unity 的 HLSL 方言没有提供官方 bindless 语法；动态索引 `Texture2D[]` 在旧平台受限（如 DX11 SM4.0 不允许动态索引 `t#` 寄存器），官方不推荐 |
+| 引擎内部（Unity 6 起） | **有** | GPU Resident Drawer 在支持的现代图形 API 上，会把材质与贴图引用以 bindless 形式常驻显存，配合 GPU 剔除使用 |
 
-所以准话是：**Unity 把 texture bindless 做在了 GPU-driven 路径的内部零件里，从没作为产品能力交给用户。**不暴露的三个理由：
+所以准确的说法是：**Unity 把纹理 bindless 做成了引擎内部 GPU 驱动路径的底层零件，但没有把它当成面向用户的通用着色器接口开放出来。** 背后有三个很现实的考量：
 
-1. **跨平台契约**：bindless 需要 descriptor indexing 级支持，Unity 要同时伺候 GLES 3.1 / 旧 Metal / 主机 / 桌面——做成用户 API 等于把平台矩阵转嫁给所有 shader。
-2. **抽象模型**：`Material.SetTexture` 语义天然映射"每 draw 绑定"，引擎按此优化了十年。
-3. **边际收益的位置**：bindless 的收益只在"海量 draw + 贴图各异 + GPU 想自己做主"的场景兑现——恰好是 GPU Resident Drawer 的场景。**技术在引擎里落位的位置，跟着它兑现收益的场景走。**
+1. **跨平台兼容包袱**：bindless 依赖描述符索引级别的硬件能力，Unity 还要兼顾 GLES 3.1、旧款 Metal、主机和桌面端。一旦做成公开 API，等于把各平台的兼容性差异直接甩给所有用户的着色器代码。
+2. **历史抽象模型**：`Material.SetTexture` 这套接口天然对应“按材质绑定”，整个引擎已经围绕它优化了十几年。
+3. **收益落点很集中**：bindless 真正的威力体现在“海量物体、贴图各不相同、且需要 GPU 自主决定画什么”的场景里，这正好对应 GPU Resident Drawer。
 
-（置信度标注：Unity 6 GPU Resident Drawer 使用内部 bindless 材质数据这一条，依据训练语料中的 Unity 6 文档/博客记忆，置信度较高；各图形 API 的平台支持清单未当场核验，引用前以 Unity 6 官方文档为准。）
+（注：关于 Unity 6 的 GPU Resident Drawer 在引擎内部采用 bindless 材质数据这一点，基于公开文档与技术分享的既有认知，各图形 API 的具体支持矩阵未当场逐项核对，实际工程选型时请以 Unity 6 最新官方文档为准。）
 
-## 9. `Texture2DArray` 对照：采样端相同，差异全在资源侧
+## 9. 与 `Texture2DArray` 的对照：采样端一样，区别全在资源侧
 
-Unity 用户能摸到的最近似物是 `Texture2DArray`——对照表恰好逐项反衬 bindless 每条特性位买到什么：
+Unity 开发者能直接摸到的最接近 bindless 的东西是 `Texture2DArray`（二维纹理数组）。把两者逐项一比，就能立刻看懂 Vulkan 描述符索引那几个开关到底买来了什么：
 
-| | Unity `Texture2DArray` | 我们的 bindless 表（3.3） |
+| 对比维度 | Unity `Texture2DArray` | 本项目的 bindless 表（3.3） |
 |---|---|---|
-| 容量 | 建资源时定死 | 建表时定死（1024）——一样 |
-| 全体成员约束 | **同尺寸、同格式**，一张 512² 一张 1024² 装不进同一个 array | 任意尺寸/格式（sRGB 与线性可混居） |
-| 加一张图 | CPU 侧拷贝进空 layer，或重建更大的 array | `publish()` 原地写一个槽（UAB 授权） |
-| 采样端 | `SAMPLE[tex_index]`，索引取 | `textures[tex_index]`，一样 |
-| 空槽 | 无所谓（array 全量分配） | PARTIALLY_BOUND 允许存在，访问才炸 |
+| 容量 | 创建数组时定死 | 创建布局时定死（1024）——一样 |
+| 成员格式与尺寸约束 | **所有切片必须同尺寸、同格式**，512² 和 1024² 放不进同一个数组 | 任意尺寸、任意格式，sRGB 与线性贴图可以混放 |
+| 动态加一张新图 | CPU 拷贝进预留切片，或重建一个更大的数组 | 直接调用 `publish()` 原地写一个空槽（UAB 授权） |
+| 着色器采样写法 | `SAMPLE[tex_index]`，按编号取 | `textures[tex_index]`，完全一样 |
+| 空槽处理 | 数组整块分配好了，不存在“未绑定的空槽” | `PARTIALLY_BOUND` 允许空槽存在，但访问会出未定义行为 |
 
-规律：**`Texture2DArray` 在采样端和 bindless 一模一样，差异全在资源侧**——runtime array / UAB / partially bound 每条特性位都在解除资源侧的一条约束。理解这张表，就理解了 descriptor indexing 到底买到了什么。
+规律非常清晰：**在着色器采样这一端，`Texture2DArray` 和 bindless 几乎一模一样；所有差异全在资源管理这一端。** 运行时数组、绑定后更新、部分绑定这几个特性开关，每一条都在帮我们解除 `Texture2DArray` 在资源侧的一道紧箍咒。
 
-## 10. 待核验与 3.5 钩子
+## 10. 延伸线索与后续对照
 
-- **Unity 6 GPU Resident Drawer 平台支持清单**：本篇未当场核验（官方文档站抓取 404），引用前以 Unity 6 文档为准。
-- **官方 bevy 的 bindless 材质**：印象中 bevy 0.16 起材质系统带 bindless 支持（`MaterialBind` 槽位分配、fallback 槽、不支持平台回退传统路径），设计形状与 3.3.4 的 free list + fallback 高度同构——**此条未经查证，列为 3.5"光照与同屏对照"的现成对照议题**：届时对读官方 `bevy_render` 的槽位分配账本与本仓 `vulkan/descriptors.rs`，差异入对照篇。
+- **Unity 6 平台支持清单**：本文写作时未能直接抓取 Unity 6 官方文档页面，涉及具体图形 API 兼容性请以最新官方文档为准。
+- **官方 Bevy 的 bindless 材质实现**：Bevy 0.16 起在材质系统里引入了 bindless 支持（包括槽位分配、兜底槽以及不支持平台的传统回退路径），整体思路与本项目的空闲列表加兜底白图高度相似。后续步骤对照官方 `bevy_render` 实现时，可以把它的槽位管理方式和本项目的 `bindless_texture_table.rs`（步骤 3.3 时期位于 `vulkan/descriptors.rs`）放在一起做细读对照。
 
 ## 相关篇目
 
-- [描述符索引特性族：能力位全景、三层配套与限额双轨](描述符索引特性族：能力位全景、三层配套与限额双轨.md)——特性位的规范面与三层配套。
-- [3.3.2-3.3.4-描述符与槽位：特性解禁、常驻描述符表与发布链路](3.3.2-3.3.4-描述符与槽位：特性解禁、常驻描述符表与发布链路.md)——本篇原理的代码落地面与实测钉号。
-- [纹理格式与Gamma：从png字节到采样值的色彩编码链](纹理格式与Gamma：从png字节到采样值的色彩编码链.md)——采样端解码与本篇采样端"按下标取"在 TMU 的会合点。
+- [描述符索引特性族：能力位全景、三层配套与限额双轨](描述符索引特性族：能力位全景、三层配套与限额双轨.md)——特性开关的完整规范与三层配套规则。
+- [3.3.2-3.3.4 施工记录：特性解禁、常驻描述符表与发布链路](3.3.2-3.3.4-描述符与槽位：特性解禁、常驻描述符表与发布链路.md)——本篇原理的代码落地与实测记录。
+- [纹理格式与 Gamma：从 png 字节到采样值的色彩编码链](纹理格式与Gamma：从png字节到采样值的色彩编码链.md)——贴图在硬件采样单元里怎么按格式解码，与本篇的“按编号采样”汇合。

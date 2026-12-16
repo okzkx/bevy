@@ -1,49 +1,77 @@
-# Sponza 场景基座流程：从进场请求到常驻验收场的各级账面（7.1）
+# Sponza 场景基座流程：从发起加载到常驻验收
 
-本篇面向下一个读代码的人，走读 7.1 之后的场景进场链路：一个 Sponza glTF 从 Startup 的 load 请求，到 103 个可绘 primitive 常驻、被一键压测脚本验收的全过程。验收结论在[施工记录](7.1.1-7.1.6-Sponza场景基座施工记录：进场切换、jpeg特征、中庭机位与一键压测.md)，这里只讲流程。
+这篇导读带你看清 7.1 落地后的完整 Sponza 场景加载流程：程序启动时发出一条加载请求，怎么一步步把 103 个可绘制图元和 69 张贴图搬进 GPU 常驻，最后交给自动化脚本通过 BRP（Bevy 远程调试协议）完成验收。具体的实测数字与验收报告见[施工记录](7.1.1-7.1.6-Sponza场景基座施工记录：进场切换、jpeg特征、中庭机位与一键压测.md)，这里只聚焦流程本身。
 
-## 全景：一句话版
+**7.1 没有给渲染器新增任何底层加载机制——它证明了步骤 3～6 搭好的既有链路无需大改，就能直接吃下带有非均匀父节点缩放、69 张 JPG 贴图、25 份材质和 1 万倍物体尺寸跨度的真实 Sponza 场景；整条链路唯一补上的只有 Bevy 图片加载器的 `jpeg` 特性开关。**
 
-Startup 发一个 load 请求 → bevy glTF loader 拉齐 bin+69 张 jpg 依赖 → WorldAssetRoot 到货反射展开 103 个 primitive 实体 → 对象账本入行、上传批次上 GPU → bindless 双表/驻留账逐级收数 → `tools/scene_sponza.py` 从 BRP 读数采证。7.1 本身没引入新机制，它证明的是：**这条 3.x~6.x 的老链路吃下真实资产包（非均匀节点缩放、69 张 jpg、25 材质、1 万倍尺寸跨度）不需要任何机制改动——只缺一个 jpeg feature。**
+## 一、新增和改动的文件分工
 
-## 新文件分工表
-
-| 文件 | 一层职责 |
+| 文件 | 负责什么 |
 |---|---|
-| `ash_renderer/src/scene/content/world_asset.rs` | 进场请求与到货报告：SPONZA 路径常量、期望值（103/25/71）钉在 content 层随场景走 |
-| `ash_renderer/src/scene/content/collect_report.rs` | 采集核验：账本行 vs 实体 vs 容器三样俱全 + 传播契约（本段第一次守非恒等父链） |
-| `ash_renderer/src/scene/content/camera.rs` | 中庭机位常量：pos/target 反解自 BRP 实拍选型的球坐标 |
-| `ash_renderer/src/scene/content/mod.rs` | SceneEntryPlugin 组清单：换场景 = 增删组 |
-| `ash_renderer/Cargo.toml` | bevy `jpeg` feature：真实资产包贴图的 loader 准入 |
-| `tools/scene_sponza.py` | 一键压测：等加载 → 清单对照 → 环游零重传 → 预算负例 → A/B 恢复 → 零 VUID |
+| `ash_renderer/src/scene/content/world_asset.rs` | 发出默认场景加载请求并核对到货报告：保存 Sponza 路径常量，把场景期望数量（103 图元 / 25 材质 / 71 张 Image 容器条目）放在内容层随场景切换 |
+| `ash_renderer/src/scene/content/collect_report.rs` | 核验采集结果：确认实例表行数、场景实体数和资产容器数三者对齐，并首次验证带非恒等父节点缩放的变换传播 |
+| `ash_renderer/src/scene/content/camera.rs` | 中庭默认机位常量：相机位置和朝向是从实拍调优得到的球坐标反算出来的 |
+| `ash_renderer/src/scene/content/mod.rs` | 场景入口插件（`SceneEntryPlugin`）的注册清单：以后换默认场景只需要增删这里的注册项 |
+| `ash_renderer/Cargo.toml` | 打开 Bevy 的 `jpeg` 特性开关，让图片加载器能够正常解码真实资产包里的 JPG 贴图 |
+| `tools/scene_sponza.py` | 一键压测脚本：串联等待加载、清单核对、绕中庭环游无重传、1/3 预算负例压测、开关恢复和零报错校验 |
 
-## 逐时刻走读
+## 二、按时间顺序走完一轮加载与验收
 
-**① 进场（Startup）**：`load_scene` 调 `server.load(GltfAssetLabel::Scene(0).from_asset(...))` 并 spawn `WorldAssetRoot`——只发请求不等待。场景路径默认 Sponza（"sponza/glTF/Sponza.gltf"），启动参数 `--scene <路径>`（相对 assets/）可指定任意 .gltf/.glb 进场、跳过 Sponza；BRP `load_world` 则是运行期叠加口。Sponza 的 AssetServer 依赖链：Sponza.gltf → Sponza.bin（几何）→ 69 张 jpg（材质贴图，**经 jpeg feature 门**）。
+### 1. 程序启动：发出异步加载请求
 
-**② 展开（Update，Changed 触发）**：WorldAssetRoot 组件到货，bevy_world_serialization 的 `world_instance_spawner` 把实体树反射展开：GltfNode（scale 0.008）→ 103 个 primitive 子实体，各持 `Mesh3d` + `MeshMaterial3d<StandardMaterial>`（25 份材质按 glTF 材质去重）。
+在 `Startup` 阶段，`load_scene` 系统调用 `server.load(GltfAssetLabel::Scene(0).from_asset(...))` 并生成一个带 `WorldAssetRoot` 组件的根实体。这个动作只管发起异步加载，绝不阻塞主线程等待磁盘读取。
 
-**③ 入账与上传（账本 → 上传批次）**：`update_ledger`（PostUpdate 锚点）把 103 行写进 InstanceLedger → 4.1 增量 flush 发现全部脏行 → 上传批次 #3：mesh 103 个 9.31MB + 贴图逐张异步（362.8MB 总量，几分钟内排空）→ bindless 双表：纹理槽 71/1024、模型环/材质环照常。
+默认加载的路径是 `sponza/glTF/Sponza.gltf`。如果在启动命令里传入 `--scene <相对 assets/ 的路径>`，就会跳过 Sponza 直接加载你指定的 `.gltf` 或 `.glb` 文件；程序跑起来之后，也可以通过 BRP 的 `load_world` 接口动态叠加其他场景。
 
-**④ 收敛（稳态）**：驻留账 rows 103、resident_meshes 103、resident_images 69（**口径：只数文件贴图；内置 2 张白图不进驻留账**，与容器 Image 71 是两把尺）；脏行 0、requested 0——全常驻基线（ResidencySettings 默认 enabled=false）。
+对 Sponza 而言，Bevy 的 `AssetServer` 会顺着文件引用自动拉齐整条依赖链：`Sponza.gltf` → `Sponza.bin`（几何数据）→ 69 张 JPG 贴图（必须通过 `jpeg` 特性开关才能正常解码）。
 
-**⑤ 验收（脚本驱动）**：`scene_sponza.py` 五段采证：①清单对照（rows/resident/贴图张数 vs 解析清单）②五站环游零重传（站 0 截图）③预算负例（1/3 预算收敛 + 零幽灵）④A/B 关闭沿恢复 ⑤宿主日志零 VUID/panic。判定出口 = 退出码。
+### 2. 场景到货：反射展开成 103 个图元子实体
 
-## 失败路径
+当 `WorldAssetRoot` 对应的场景资产加载完成后，Bevy 的 `world_instance_spawner` 在 `Update` 阶段把整棵实体树反射展开：外层的 `GltfNode` 带着 `0.008` 的统一缩放，底下挂出 103 个 `primitive`（图元，带有独立网格和材质的最小绘制单元）子实体。每个子实体各自持有 `Mesh3d` 和 `MeshMaterial3d<StandardMaterial>`，其中相同的 glTF 材质会被自动去重，一共只有 25 份材质实例。
 
-- **贴图加载失败**（feature 缺/文件缺）：材质 Handle 永不到货，到货报告 Image 计数对不上期望值、采集核验"三样俱全"凑不齐 10s 后 warn——画面静默白图。7.1 的 jpeg 首钉就住在这一格。
-- **10s 未到货**：进场报告/采集核验各 warn 一次（Tier①，根因在资产侧），帧循环照常——渲染器不因内容缺席停摆。
-- **预算负例中的超支**：半径全覆盖 + 1/3 预算时 ejection 触及请求区，`over_budget` 如实报 true（本段实测 false，因为 9.3MB 的 1/3 装得下半径内最近身份集），不是失败信号。
+### 3. 登记入表并分批上传到 GPU
 
-## 代码改动简要解析（feat 2f2d5c585，`git show --stat` 实数）
+`PostUpdate` 阶段的 `update_ledger` 系统扫描出这 103 个可绘制子实体，把它们逐行登记到实例记录表 `InstanceLedger`。随后，4.1 实现的增量同步逻辑会发现这 103 行全是新增的待上传条目，立刻触发上传批次（批次 #3）：
 
-| 文件 | ± | 改动要点 |
+- 103 个网格打包成一批上传，总计 9.31 MB；
+- 69 张 JPG 贴图随着异步解码进度逐张上传，总显存占用 362.8 MB，几分钟内全部传完；
+- bindless（无绑定描述符表，供着色器按索引直接访问的统一资源数组）纹理槽位随之更新，共占用 71 / 1024 槽，模型矩阵缓冲区和材质参数表照常同步。
+
+### 4. 进入全常驻稳态
+
+默认情况下，显存流送预算开关是关闭的（`ResidencySettings::enabled = false`）。全部资源传完后，程序进入全常驻稳态：
+
+- 实例表共 103 行，全部 103 个网格处于常驻状态；
+- 显存驻留系统里记录的常驻贴图数为 69 张。这里要注意两套统计口径的区别：**显存驻留管理器只统计来自文件的外部贴图（69 张），内置兜底用的 2 张默认白图不计入驻留统计**，所以资产容器里的 `Image` 总数是 71 张；
+- 待同步脏行数为 0，在途加载请求数为 0，稳态下零重复上传。
+
+### 5. 脚本接管自动验收
+
+最后运行 `tools/scene_sponza.py`，脚本通过 BRP 自动完成五项校验，并以脚本退出码作为最终结果：
+
+1. **清单对照**：把运行时读到的行数、常驻网格数、贴图张数与从 glTF 文件解析出的期望清单逐项比对。
+2. **五站环游零重传**：控制相机按 5 个预设机位绕中庭转一圈（同时在 0 号机位自动截图留档），确认稳态下不会触发多余的资源重传。
+3. **低预算流送压测**：把网格显存预算压到正常占用的 1/3，验证显存能稳定收敛，且不会出现未驻留却仍被提交绘制的“幽灵”命令。
+4. **关闭预算恢复全量**：关闭预算限制后，确认所有资源能干净地恢复为全常驻状态。
+5. **零报错校验**：扫描宿主运行日志，确认全程没有 Vulkan 校验层报错（VUID）或程序崩溃（panic）。
+
+## 三、异常与边界情况怎么处理
+
+- **贴图解码失败（缺少特性或文件丢失）**：如果忘了开 `jpeg` 特性或者贴图文件不在硬盘上，材质里的贴图句柄就永远等不到数据。此时到货报告里的图片数对不上期望值，采集核验等满 10 秒后会打印一条警告日志，画面则静默显示为默认白图。7.1 施工时遇到的第一个问题就是忘了开 `jpeg` 特性。
+- **超过 10 秒仍未凑齐资产**：到货报告和采集核验各发一次警告日志（属于外部资产问题，不需要中断程序），渲染循环照常往下跑，渲染器不会因为缺某个模型文件就整体罢工。
+- **低预算压测中的 `over_budget` 标志**：当把视点半径拉到覆盖全场景、同时把显存预算压到 1/3 时，如果淘汰机制触碰到了当前急需加载的请求区域，统计里的 `over_budget` 会如实报 `true`。这只是真实反映预算极其紧张，本身并不算程序错误（本段实测时因为 9.31 MB 的 1/3 仍装得下半径内最近的一批物体，所以实际报的是 `false`）。
+
+## 四、本次改动代码一览
+
+以下统计来自提交 `2f2d5c585` 的真实变更（`git show --stat`）：
+
+| 文件 | 增删行数 | 核心改动 |
 |---|---|---|
-| `ash_renderer/Cargo.toml` | +4/-1 | bevy features 加 `jpeg`，注释钉"invalid image extension 静默回退"的因 |
-| `scene/content/world_asset.rs` | +9/-6 | FLIGHT_HELMET→SPONZA、load_flight_helmet→load_sponza、到货报告期望值 6/6/6/17→103/103/25/71 |
-| `scene/content/collect_report.rs` | +4/-4 | 期望值与传播契约注释（FlightHelmet 全恒等→Sponza scale 0.008 非恒等） |
-| `scene/content/mod.rs` | +1/-1 | 组清单换 load_sponza |
-| `scene/content/camera.rs` | +7/-5 | 取景常量换中庭机位（含选型出处注释），日志文案同步 |
-| `tools/scene_sponza.py` | +291 | 新增一键压测（wait_scene 等排空/预算现算 1/3/站位绕中庭/截图取证） |
+| `ash_renderer/Cargo.toml` | +4 / -1 | 打开 Bevy 的 `jpeg` 特性，并在注释里说明缺少特性时会静默回退导致白图 |
+| `ash_renderer/src/scene/content/world_asset.rs` | +9 / -6 | 默认资产从 `FlightHelmet` 换成 `Sponza`，到货报告期望值从 `6 / 6 / 6 / 17` 改为 `103 / 103 / 25 / 71` |
+| `ash_renderer/src/scene/content/collect_report.rs` | +4 / -4 | 更新核验期望值，并把变换传播说明从“全恒等父链”更新为“带 `scale 0.008` 的非恒等父链” |
+| `ash_renderer/src/scene/content/mod.rs` | +1 / -1 | 场景入口插件清单切换为加载 Sponza |
+| `ash_renderer/src/scene/content/camera.rs` | +7 / -5 | 默认相机位置与朝向换为中庭实拍机位，同步更新启动日志 |
+| `tools/scene_sponza.py` | +291 | 新增一键压测脚本，覆盖等待加载、按实测动态算 1/3 预算、绕中庭巡游与截图留档 |
 
-取舍：不加"期望值随场景资源携带"的通用化（待决 1 落定）——content 层本来就是"换场景就改这里"的约定位置，通用化是 content 层重构，超出本段边界。
+设计取舍：7.1 没有去做“把期望数量打包进通用场景配置”的抽象重构。`scene/content` 目录本来就是约定好“换默认测试场景就改这里”的地方，强行做通用配置超出了本段的目标范围。

@@ -1,39 +1,56 @@
-# egui 树重建裁剪流程：从脏信号到视口行的各级账面
+# egui 实体树缓存与视口裁剪流程：从变更事件到只画可见行
 
-面向下一个读代码的人：7.7 把实体树窗口从"每帧全量重建全部实体行"改成"拍平缓存 + 只构建可见行"。这篇按"一次实体 spawn 如何走到屏幕上的一行"走读全链，文末附代码改动简要解析。收益主战场是 **pass 求值与逐帧分配**——tessellate 半边在 7.7 之前就已有 clip rect 裁剪，不受益。
+这篇导读梳理 7.7 对实体树调试面板的性能改造：过去每次刷新 UI 都要遍历整个世界、把上万个实体节点从头构造成嵌套控件；现在改成“平时复用拍平缓存、只构建滚动条窗口里看得到的那几十行”。优化前后的实测耗时对比见[施工记录](7.7.1-7.7.3-egui重建裁剪施工记录：基线取证、树拍平缓存与视口裁剪构建.md)。
 
-## 1. 各级账面全景
+**这次优化真正省下来的是 egui（即时模式 UI 库）每帧的界面布局计算和临时内存分配——早在 7.7 之前，把 UI 形状切分成 GPU 三角形网格的阶段就已经按窗口裁剪框过滤掉了屏幕外内容，之前拖慢主线程的元凶是每帧白白走完上万个不可见节点的 UI 构建。**
 
-| 层 | 账面 | 谁写 | 谁读 |
+## 一、缓存结构与读写分工
+
+| 组成部分 | 具体字段 | 谁来写 | 谁来读 |
 |---|---|---|---|
-| 脏信号 | `EntityTreeState.dirty` | 三观测器（Insert/Remove/Despawn 裸事件）+ UI 展开/收起 | 维护系统 |
-| 展开态 | `EntityTreeState.expanded: HashMap<Entity, bool>` | UI 点击写；重建时首见落默认账（深度<2 展开）、死实体清扫 | 重建走访 |
-| 拍平行 | `EntityTreeState.rows: Vec<TreeRow>`（等高行，含 depth/label/has_children/expanded） | 维护系统（脏才重建，全量走访 `SceneTreeIndex`） | egui pass（只读切片） |
-| 计数 | `relevant`/`total` | 同上 | 树窗首行"相关 X / 全部 Y" |
-| 共享语义 | `SceneTreeIndex`/`node_label`/`EntityRow` | ——（单实现，BRP `scene_tree` 同源） | 重建与 CLI 树 |
+| 重建标记 | `EntityTreeState.dirty` | 三个生命周期观测器（`Insert` / `Remove` / `Despawn`）以及 UI 展开/收起点击 | 树维护系统 |
+| 节点展开状态 | `EntityTreeState.expanded: HashMap<Entity, bool>` | UI 点击展开/收起时更新；重建时对新实体填默认值（深度 < 2 默认展开）并清理已销毁实体 | 拍平遍历逻辑 |
+| 拍平后的行数组 | `EntityTreeState.rows: Vec<TreeRow>`（等高行，含缩进深度、显示标签、是否有子项、是否展开） | 树维护系统（仅在标记为脏时全量遍历 `SceneTreeIndex` 重建） | egui 面板只读切片 |
+| 顶部统计数字 | `relevant` / `total` | 树维护系统重建时同步更新 | 树窗首行“相关 X / 全部 Y” |
+| 共享树定义 | `SceneTreeIndex` / `node_label` / `EntityRow` | 无状态共用逻辑（与 BRP `scene_tree` 完全同源） | 树维护系统与命令行树查询 |
 
-## 2. 逐时刻走读
+## 二、从实体变化到画到屏幕上的四步流转
 
-**spawn / despawn / 换柄**：命令 flush 派发生命周期事件 → `mark_tree_dirty_*` 观测器（`On<InsertEvent>` 等**无组件模式**裸事件，任一组件变动都算候选树形态变化）置 `dirty = true`。稳态零观测器触发、零成本。
+### 1. 实体增删或换组件：触发轻量脏标记
 
-**下帧维护系统**（Update，链上先于采集与 egui pass）：`dirty == false` 直接返回（Query 不迭代）；脏则全量走访 `EntityRow` 查询——relevant 表形状同 BRP `scene_tree`（entity → (label, children, has_parent)），根按实体号排序，DFS 只收**展开节点**成等高行；展开态账首见落默认（深度 < 2 展开），收尾 `retain` 清扫死实体；`dirty = false`。
+只要程序里新建实体、销毁实体或给实体增删组件，Bevy 命令提交时就会派发生命周期事件。注册在插件里的三个 `mark_tree_dirty_*` 观测器监听无组件过滤的裸事件（`On<InsertEvent>` 等），一旦触发就把 `EntityTreeState.dirty` 设为 `true`。场景静止没有增删实体时，观测器完全不触发，稳态零开销。
 
-**egui pass**：`ScrollArea::show_rows(ui, row_height, rows.len(), |ui, range|)`——egui 按滚动位置算可见 `range`（几十行），只构建 range 内的行：折叠形态画 `▼/▶ + label`（点击 = 展开/收起 + 选中），叶子画 selectable_label（点击 = 选中）。点选就地写 `SelectedEntity`（属性面板联动不变）；展开/收起在闭包外写 `expanded` + 置脏，下帧重建生效（≤2 帧）。
+### 2. 下一帧维护系统：按需拍平成等高列表
 
-**稳态帧**：无事件 → 零重建；pass 只读 rows 切片构建可见行——每帧成本 = 窗口布局 + 可见行数（几十），与 15670 相关实体解耦。
+`Update` 阶段的 `maintain_entity_tree` 排在数据采集和 egui 绘制之前：
 
-## 3. 失败与边界路径
+- 如果 `dirty == false`，直接返回，连 ECS 查询都不迭代一遍；
+- 如果 `dirty == true`，就遍历一次 `EntityRow` 查询，按与 BRP `scene_tree` 完全相同的规则整理出相关节点表（`entity -> (label, children, has_parent)`），把根节点按实体 ID 排序后做深度优先遍历（DFS）。遍历时**只往下展开当前处于展开状态的节点**，把结果拍平成一条扁平的等高 `Vec<TreeRow>`；首次见到的节点若深度小于 2 则默认展开；遍历结束顺手用 `retain` 清掉已销毁实体的旧展开记录，最后把 `dirty` 复位为 `false`。
 
-- 病态深树：`flatten_row` 深度 > 1024 停走（同 BRP `scene_tree` 栈防线的理由——栈溢出走 abort 是"禁 panic"下唯一不可兜底路径）。
-- 悬空实体：重建从活查询出发，天然不含死实体；展开态账 `retain(seen)` 清扫。
-- Name `Mut` 改写不触发重建（Insert 才触发）——本工程 Name 只在进场/spawn 写入，边界如实记录。
-- 树窗私有（呈现态）：BRP `scene_tree` 保持一次性嵌套序列化，不吃 UI 缓存。
+### 3. egui 绘制：只构造看得见的那几十行
 
-## 4. 代码改动简要解析（git show --stat 实数：2 文件 +226/−77 + 字形修正 1 行）
+实体树窗口不再递归画树，而是交给 egui 原生的等高虚拟滚动接口 `ScrollArea::show_rows(ui, row_height, rows.len(), |ui, range|)`。egui 会根据滚动条位置算出当前视口真正露出来的下标区间 `range`（通常只有几十行），循环里只为这几十行构造控件：
 
-**扩展：**
-- `overlay/tool_window/entity_tree.rs`（+226/−77，净主力）——新增 `TreeRow`/`EntityTreeState`（含 `rebuild`/`flatten_row`）+ 三观测器 + `maintain_entity_tree`；树页 `show_tree` 改 show_rows 视口裁剪渲染；退役 `draw_entity` 递归与 `header_text`（折叠头形态并入行渲染）。维护系统走 `SceneTreeIndex`，pass 经 `ToolWindowParams` 读取 `EntityTreeState`，不再逐帧查询。
-- `overlay/framework/ui.rs`（+23/−…）——插件注册三观测器 + 维护系统入链（maintain → collect → pass → edits 链式）；`DebugUiParams` 经 `ToolWindowParams` 读取 `EntityTreeState`；`init_egui` 插缓存资源（默认脏 = 首帧立树）。
-- 字形修正（+1/−1）——折叠箭头 U+25BE/U+25B8 → U+25BC/U+25B6（前者两款字体皆缺字）。
+- 有子节点的折叠行：画出 `▼ / ▶` 箭头加标签文字。点击行会选中该实体，点击展开/收起则在滚动闭包外更新 `expanded` 并置脏，下一帧自动重建（2 帧内看到变化）；
+- 叶子行：画出 `selectable_label`，点击直接原地写入 `SelectedEntity`，属性面板立刻联动显示。
 
-**取舍**：重建全量走（16k 实体 ~毫秒级）但只在事件帧发生，换稳态零迭代——"脏信号 + 全量重建"比增量维护简单一个量级，事件频率（spawn/despawn/换柄）远低于帧率，这笔账划算；视口裁剪交给 egui 原语，自管偏移未启用。
+### 4. 稳态运行：耗时与场景规模彻底脱钩
+
+没有场景实体增删的普通帧里，维护系统直接空过，egui 也只花力气画视口里的几十行——就算 `zero_day` 场景里有 15670 个相关实体，实体树面板每帧的开销也只和窗口高度有关，不再随场景变大而线性暴涨。
+
+## 三、边界保护与已知限制
+
+- **防止超深嵌套导致栈溢出**：`flatten_row` 递归深度超过 1024 层就会强制停止（和 BRP `scene_tree` 保持同一道防线——栈溢出直接由操作系统终止进程，常规错误处理救不回来）。
+- **绝不保留悬空实体**：每次重建都直接从存活实体查询重新生成，`expanded` 哈希表也在收尾时通过 `retain(seen)` 把死掉的实体删干净。
+- **原地修改 `Name` 不会标脏**：`Insert` 事件只在插入组件时触发，直接通过可变借用原地改写 `Name` 文本不会触发重建。本项目里的 `Name` 只在加载场景或创建实体时写入，此处如实记录边界。
+- **缓存仅供 UI 面板私有**：BRP `scene_tree` 属于低频外部查询，依然保持按需一次性生成嵌套 JSON，不混用 UI 的扁平展开缓存。
+
+## 四、本次改动代码一览
+
+以下统计来自真实变更（`git show --stat`：2 个主力文件 +226 / -77，另含 1 行字形修复）：
+
+- `ash_renderer/src/overlay/tool_window/entity_tree.rs`（+226 / -77）：新增 `TreeRow`、`EntityTreeState`（含 `rebuild` / `flatten_row`）、三个脏标记观测器和 `maintain_entity_tree` 维护系统；把 `show_tree` 改为基于 `show_rows` 的视口裁剪绘制，删掉旧的 `draw_entity` 递归和 `header_text`。维护系统通过 `SceneTreeIndex` 查询，egui 绘制阶段改经 `ToolWindowParams` 只读读取缓存。
+- `ash_renderer/src/overlay/framework/ui.rs`（+23 行净增）：注册三个观测器，把维护系统排进“维护 → 采集 → 绘制 → 应用编辑”顺序链；在 `init_egui` 里初始化默认置脏的缓存资源，保证第一帧就会建好树。
+- **折叠箭头字形修复（+1 / -1）**：把箭头字符从 `U+25BE` / `U+25B8` 换成 `U+25BC` / `U+25B6`，因为前面那两个小三角在项目加载的两款字体里都缺字，会显示成方块。
+
+设计取舍：遇到实体变动时选择“脏标记 + 全量重建”而不是“复杂增量插删”。对 1.6 万个实体跑一次全量拍平只需毫秒级，而场景增删实体的频率远低于每秒几十上百次的渲染帧率；这样既换来了稳态帧的零遍历，又把代码复杂度压低了一个数量级。滚动偏移计算直接复用 egui 原生 `show_rows`，不自己重造轮子。

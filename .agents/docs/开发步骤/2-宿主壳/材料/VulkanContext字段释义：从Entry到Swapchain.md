@@ -1,143 +1,153 @@
 # VulkanContext 字段释义：从 Entry 到 Swapchain
 
-> 2026-09-21，步骤 2 施工③配套。对象 = `ash_renderer/src/vulkan.rs` 的 `VulkanContext`（施工③版）。
-> **勘误（2026-09-21 施工④）**：该类型已按生命周期拆分并更名 `vulkan::Context`（swapchain 族与帧级同步对象各自成篇），本文标题沿用历史名，字段内容仍有效；拆分依据见《[Context与Swapchain分家：按生命周期拆分.md](Context与Swapchain分家：按生命周期拆分.md)》。
-> 读者约定：Unity 图形程序员，每个字段回答三问——**是什么 / Vulkan 为什么要拆出这一层 / 对应 Unity-D3D 里的什么**。
-> 配套：建链过程与 ash 0.38 事实见《2-宿主壳搭建记录》§3；生命周期分层讨论见当轮对话（§11 摘录）。
+刚接触 Vulkan 时，最容易劝退的一件事就是初始化代码太长：还没开始清屏，就得先按顺序建出 `Entry`、`Instance`、`Surface`、`PhysicalDevice`、`Device`、`Queue`、`Swapchain` 一整串对象。如果你熟悉 Unity 或 D3D，大概会疑惑“以前一个 `CreateDevice` 就能搞定的事，为什么这里要拆这么多层？”
 
-## 0. 一句话总图
+这篇文章把早期 `VulkanContext` 里的每个字段逐一拆开，每个都用大白话回答三个问题：**它是什么、Vulkan 为什么要单独拆出这一层、它对应 Unity / D3D 里的什么**。
 
-创建链就是依赖链，每层回答一个独立的问题，缺一层 Vulkan 就拒绝开工：
+**Vulkan 初始化之所以要串起七层对象，是因为它把驱动加载、扩展协商、窗口对接和硬件能力申请全部摊开成了显式步骤——哪一步失败，就当场暴露哪一层的前提不满足。**
 
+> 说明：本文按步骤 2 早期原型里的 `VulkanContext` 结构逐字段讲解；随后这一大块按生命周期拆分成了 `vulkan::Context`、`Swapchain` 和 `FramePool`（见《[Context 与 Swapchain 分家：按生命周期拆分](Context与Swapchain分家：按生命周期拆分.md)》），但每个字段的职责和原理一直没有变。
+
+## 1. 创建链总览：为什么要拆成七层
+
+下面这条创建链同时也是依赖链，每一层都在回答一个独立问题：
+
+```text
+Entry               加载 vulkan-1.dll，拿到最顶层的入口函数
+  └ Instance        向驱动声明应用信息、API 版本、所需扩展与验证层
+      ├ Surface     把操作系统窗口句柄（如 Win32 HWND）转成可显示区域句柄
+      └ PhysicalDevice   查询本机有哪些 GPU 以及各自支持的硬件能力（只读查询）
+          └ Device       针对选中的 GPU 创建逻辑设备，声明要启用的队列、扩展和特性
+              ├ Queue       获取用来提交渲染指令的队列句柄
+              └ Swapchain   向显示系统申请一组可以轮流画图并上屏的画布
 ```
-Entry         "驱动 DLL 在哪？"        ——加载 vulkan-1.dll，拿到最基础的函数
-  └ Instance       "我是谁，要什么"      ——向驱动总部报名+协商扩展/验证层
-      └ Surface    "渲染结果去哪个窗口"   ——把 HWND 翻译成显示子系统句柄
-      └ PhysicalDevice   "机器上有哪些 GPU，各自什么底子"（只读侦察）
-          └ Device  "跟这块 GPU 签合同：要哪些队列/扩展/feature"
-              └ Queue  "指令从这条车道提交"
-          └ Swapchain "向显示子系统租 N 张可轮换画布"
+
+在 D3D 里，上面大部分协商都被打包藏进了一个设备构造调用里；Vulkan 选择全部显式摊开，好处是每一层的能力要求和报错原因都很清晰：驱动加载失败、扩展不支持、找不到合适的 GPU、窗口表面和显卡不兼容，分别会在对应那一层直接暴露出来。
+
+### 全字段速查表
+
+| 字段 | 它是什么 | 为什么必须存在 |
+|---|---|---|
+| `entry` | `vulkan-1.dll` 动态加载器 | Vulkan 没有内置系统运行时，函数都从驱动 DLL 里动态查表；**提前释放它会直接卸载 DLL** |
+| `instance` | 全局 Vulkan 实例 | 声明 API 版本（1.3）、所需扩展和验证层；没提前声明的能力一律不可用 |
+| `debug` | 验证层错误回调 | Vulkan 默认不做额外检查，验证层专门负责在开发期抓出违规用法 |
+| `surface_fns` / `swapchain_fns` | 扩展函数指针表 | 初始化时一次性查好扩展函数地址，之后直接查表调用 |
+| `surface` | 窗口里的可显示区域 | 把平台相关的窗口抽象成独立对象，方便跨平台；无头离屏渲染不需要它 |
+| `physical_device` | 物理 GPU 的只读查询句柄 | 用来查询显卡型号、队列能力与扩展支持，选定后传给逻辑设备创建；本身不需要销毁 |
+| `device` | 逻辑设备 | 针对选中 GPU 声明本次程序要启用的队列、扩展和特性，后续所有资源都由它创建 |
+| `queue` + `queue_family_index` | 指令提交队列与所属队列族编号 | 队列族按能力分类；选同时支持图形和呈现的队列族，初期只需一条队列 |
+| `swapchain` | 轮流上屏的一组画布 | 避免一边往屏幕上扫描输出、一边往同一张图里画；画布图像本身归交换链所有，不单独销毁 |
+| `swapchain_format` / `swapchain_extent` | 画布像素格式与客户区尺寸 | 决定色彩编码方式与渲染分辨率；窗口改变大小时 `extent` 会变，需要重建交换链 |
+
+## 2. 进程级字段：加载驱动、创建实例与验证层
+
+这一组对象跟整个程序同生共死，启动时建一次，退出时最后拆除。
+
+### `entry: Entry`：动态加载 Vulkan 驱动
+
+- **是什么**：`vulkan-1.dll` 的动态库句柄，加上最顶层不依赖任何对象的入口函数表（比如 `vkCreateInstance`、`vkEnumerateInstanceLayerProperties`）。
+- **为什么要拆出这一层**：Vulkan 本身只是一份接口规范，真正干活的实现装在各家显卡厂商的驱动（ICD，可安装客户端驱动）里。`Entry::load()` 在底层就是动态加载 `vulkan-1.dll` 并按名字查找导出符号。因为无法在编译期保证外部 DLL 的内容，所以这一步是 `unsafe` 的。
+- **一个容易踩的坑**：`Entry` 内部持有操作系统加载动态库的句柄。初始化完成后，虽然业务代码不再直接读写 `entry` 字段，但 **绝对不能提前把它 drop 掉**——一旦 `Entry` 被销毁，`vulkan-1.dll` 会被卸载，后面所有函数指针都会瞬间失效。因此在结构体里即便标着 `#[expect(dead_code)]`，它也必须一直留着撑住生命周期。
+- **Unity / D3D 对应**：D3D11 由系统自带的 `d3d11.dll` 隐式提供运行时，没有直接对应层；最接近的是在原生插件里手动 `LoadLibrary` 加载动态库。
+
+### `instance: Instance`：应用与驱动的全局上下文
+
+- **是什么**：整个 Vulkan 会话的顶层上下文，创建时提交三项配置：`ApplicationInfo`（声明应用名和 API 1.3 版本）、实例级扩展清单（如 `VK_KHR_surface`、`VK_KHR_win32_surface`、调试扩展）以及层清单（开发期开启验证层）。
+- **为什么扩展和验证层要在这里声明**：实例级扩展描述的是与具体哪块 GPU 无关的整机能力，比如窗口系统集成（WSI）。Vulkan 有一条硬规矩：**没有在创建时提前声明的扩展和能力，后面就当它不存在**。验证层（Khronos 官方提供的用法检查器）也挂在实例层，用来拦截并检查后续所有 API 调用；如果本机没装 Vulkan SDK，则打印日志提示后跳过验证层。
+- **Unity / D3D 对应**：类似于 `IDXGIFactory`——在挑显卡和建交换链之前，先用来枚举适配器和对接系统的全局对象。
+
+### `debug: Option<(debug_utils::Instance, DebugUtilsMessengerEXT)>`：验证层报警回调
+
+- **是什么**：注册给验证层的回调函数，负责把 `WARNING` 和 `ERROR` 级别的检查消息打印到标准错误输出。
+- **生命周期注意**：只有开启验证层时它才存在（否则是 `None`）。因为它是挂在 `instance` 上的回调，**销毁时必须排在 `instance` 之前**，否则实例先销毁了再去注销回调会直接出错。
+
+### `surface_fns` / `swapchain_fns`：扩展函数指针表
+
+在 `ash 0.38` 里，扩展函数封装成带两个成员的轻量结构体：`{ 函数指针表, 绑定的 instance 或 device 句柄 }`。初始化时通过 `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr` 一次性把符号查好，以后调扩展方法就直接查表执行：
+
+- `surface_fns: surface::Instance`：实例级函数表，负责查询窗口表面能力、像素格式支持以及销毁 `surface`。
+- `win32_fns: win32_surface::Instance`：同样是实例级，专门调用 `vkCreateWin32SurfaceKHR`。
+- `swapchain_fns: swapchain::Device`：设备级函数表，负责创建、取图、上屏和销毁交换链。
+
+**为什么分实例级和设备级**：扩展函数操作谁就挂在哪一级。设备级函数表直接绑定到具体的逻辑设备，驱动可以省掉一层实例级转发，调用开销更低。
+
+## 3. 窗口与设备级字段：窗口表面、显卡、逻辑设备与队列
+
+这一组对象负责把具体窗口和选中的物理 GPU 连接起来。
+
+### `surface: vk::SurfaceKHR`：窗口里的可显示区域
+
+- **是什么**：一个不透明句柄，代表操作系统窗口里可以拿来显示渲染画面的区域。我们从 Bevy 主窗口实体的 `RawHandleWrapper` 中取出 Win32 的 `hwnd`（以及 `hinstance`，若为空则用 `GetModuleHandleW` 兜底），调用 `vkCreateWin32SurfaceKHR` 创建出来。
+- **为什么要拆成独立对象**：D3D 是把 `HWND` 直接塞进交换链创建参数里；Vulkan 把“窗口到可显示区域”单独抽成 `SurfaceKHR`，这样换到 Linux（Wayland / XCB）或 macOS 时，只有建 surface 那几行不同，后面的设备和交换链代码可以复用。后缀 `KHR` 说明显示窗口是扩展功能，如果只做离屏计算或无头渲染，根本不需要建它。
+- **生命周期注意**：销毁顺序上，必须先销毁依赖它的交换链，并在操作系统销毁窗口之前销毁 `surface`（详见《[窗口链路侦察](窗口链路侦察：WinitPlugin、RawHandleWrapper与事件进ECS.md)》）。
+- **Unity / D3D 对应**：相当于 D3D11 创建 `IDXGISwapChain` 时绑定 `HWND` 的那一步被拆成了独立对象。
+
+### `physical_device: vk::PhysicalDevice`：物理 GPU 的只读查询句柄
+
+- **是什么**：代表机器上某块真实显卡的只读句柄（例如本机的 RTX 2060）。我们用它查询显卡名称、独立/集成显卡类型、支持的 API 上限、队列族能力、对当前窗口表面的支持情况以及扩展清单，按“同时支持图形与呈现 + 独立显卡优先”的规则打分选出最终目标。
+- **为什么不需要销毁**：物理设备是向驱动枚举出来的现成硬件句柄，不是程序创建的资源，所以没有对应的 destroy 接口。选好之后，把它传给 `vkCreateDevice` 即可。
+- **Unity / D3D 对应**：对应 DXGI 的 `IDXGIAdapter`。
+
+### `device: Device`：逻辑设备
+
+- **是什么**：基于选中的物理 GPU 创建出来的逻辑句柄，用来明确告诉驱动“我这个程序只需要启用哪些队列、哪些设备扩展和哪些硬件特性”。在步骤 2 清屏原型里，只申请了一个通用队列族、`VK_KHR_swapchain` 扩展，硬件特性全都没开（后面步骤需要动态渲染、bindless、多绘制间接指令时再逐项开启）。
+- **为什么要区分物理设备和逻辑设备**：同一块显卡上可能同时跑着多个图形程序，每个程序用到的能力不一样。物理设备描述“硬件本身支持什么”，逻辑设备描述“当前程序申请启用什么”，驱动只需要为已启用的功能维护状态。
+- **Unity / D3D 对应**：最接近 `ID3D11Device` 或 Unity 内部的 `GfxDevice`——后面所有的缓冲、图像、管线都要通过它来创建。
+
+### `queue_family_index: u32` 与 `queue: vk::Queue`：指令提交队列
+
+- **是什么**：`queue` 是往 GPU 提交命令缓冲的通道，`queue_family_index` 记录它属于哪个队列族（queue family）。Vulkan 把显卡上的硬件队列按能力分组：有的族只能做内存搬运（transfer），有的族只能做计算（compute），有的族图形、计算、搬运、呈现全支持。
+- **为什么初期要求图形和呈现同族**：把画好的图交给屏幕显示（present）也是一项队列操作。桌面显卡通常提供一个全能队列族，初期选它就能一条队列包揽绘图和上屏，不需要处理跨队列族的图像所有权转移（`SharingMode::EXCLUSIVE` 在单队列族下可以直接合法使用）。等后续需要大批量异步上传资源时，再额外拆出专用的传输队列。
+- **Unity / D3D 对应**：类似 D3D11 的 immediate context，或引擎内部提交渲染命令流的概念通道。
+
+## 4. 窗口尺寸级字段：交换链、像素格式与尺寸
+
+窗口一改变大小，这一组对象就需要整体重建。
+
+### `swapchain: vk::SwapchainKHR`：轮流上屏的一组画布
+
+- **是什么**：向系统显示引擎（Windows 上是 DWM 桌面窗口管理器）申请的一组可轮换后台画布，约定好像素格式、尺寸和画布数量（步骤 2 原型里是 `BGRA8_UNORM`、窗口客户区尺寸、3 张画布）。
+- **为什么要多于 2 张（实际用 3 张）**：显示器正在把第 `i` 张画布扫到屏幕上时，GPU 不能同时改写这张图，只能去画下一张。双缓冲（2 张）下画图和显示互相卡着等；按 `min_image_count + 1` 拿到 3 张（三缓冲）后，一张在屏幕上显示、一张排队等上屏、第三张留给 GPU 画下一帧，等待更少。
+- **呈现模式为什么优先选 `MAILBOX`**：初版原型用了 `FIFO`（垂直同步排队模式，也是规范唯一保证所有设备都支持的模式），但实测发现显示队列满或窗口不可见时，`FIFO` 会让 `acquire` 一直阻塞，引发最小化死锁和拖拽卡顿。后来改为优先查询并选用 `MAILBOX`（邮箱模式，新帧直接替换还没上屏的旧帧、不排队）、`FIFO` 仅作兜底，详细排查过程见《[窗口闸门：最小化死锁与 resize 卡顿的实测与修复](窗口闸门：最小化死锁与resize卡顿的实测与修复.md)》。
+- **所有权规则**：交换链里的这几张 `VkImage` 归交换链自己管理，销毁交换链时驱动会自动释放它们。因此代码里 **只能销毁自己创建的 `ImageView` 和交换链本体，绝对不能手动销毁交换链图像**，否则验证层会直接报错。
+- **Unity / D3D 对应**：对应 `IDXGISwapChain` 管理的一组 backbuffer。
+
+### `swapchain_format` 与 `swapchain_extent`：像素格式与客户区尺寸
+
+- **像素格式（`format`）**：`B8G8R8A8_UNORM` 表示每像素 4 字节、通道顺序蓝绿红透明，整数 `0~255` 线性映射到 `0.0~1.0`。清屏阶段看不出差别，但一旦开始算真实光照，就需要区分线性空间和 sRGB 空间，否则画面会明显发灰或过暗。
+  - *现行工程做法*：现在工程采用的是 **`B8G8R8A8_UNORM` 底板图像 + `B8G8R8A8_SRGB` 渲染视图** 方案，着色器全程在线性空间计算，写进 SRGB 视图时由显卡硬件自动做一次 sRGB 编码（详见《[交换链与呈现](../../../笔记/同步与队列/交换链与呈现.md)》）。
+- **画布尺寸（`extent`）**：取自窗口表面能力里的 `current_extent`，对应窗口 **客户区** 的实际物理像素（不含标题栏和边框，DPI 缩放后也不同于逻辑尺寸）。如果驱动返回 `u32::MAX`，表示驱动不限定尺寸、需要程序自己填；桌面 Windows 上通常直接给出准确值，代码里对此保留了显式检查。只要窗口缩放，`extent` 就会变化，需要触发交换链重建。
+
+## 5. 当时还缺的字段与四层生命周期
+
+在最早建出清屏前的 `VulkanContext` 时，还有三类真正画帧必须用到的对象没加进去：
+
+| 后续加入的对象 | 作用 | 所属生命周期 |
+|---|---|---|
+| 命令池 / 命令缓冲 | 录制清屏和绘制指令 | 帧级（每帧按槽位轮换，不重建） |
+| 图像视图（`ImageView`） | 描述如何访问某张交换链图像，绑定渲染目标时必须使用 | 窗口尺寸级（随交换链一起重建） |
+| 栅栏与信号量 | 协调 CPU、GPU 与呈现引擎的先后顺序 | 帧级（注意：`render_finished` 在现行工程中归属窗口尺寸级，随交换链每张图分配） |
+
+把这批对象加进来之后，正好可以清晰地划出四层生命周期：
+
+| 生命周期层级 | 包含对象 | 销毁或重建时机 |
+|---|---|---|
+| 进程级 | `entry`、`instance`、`debug` | 程序退出、World 清理时销毁 |
+| 窗口与设备级 | `surface`、`physical_device`、`device`、`queue`、`queue_family_index` | 同上（注意 `surface` 必须在窗口关闭前销毁） |
+| 窗口尺寸级 | `swapchain`、交换链图像、`ImageView`、`format`、`extent`（以及现行工程里的 `render_finished`） | 窗口改尺寸时整体销毁并重建 |
+| 帧级 | 命令池、命令缓冲、`image_available`、`in_flight` 栅栏（现行工程里还有每帧槽深度图） | 每帧按槽位轮流复用 |
+
+退出拆除时，必须严格遵守 **“谁依赖谁，谁就先销毁”** 的反向顺序：
+
+```text
+device_wait_idle → 帧级与上层渲染资源 → Swapchain（先视图后本体）→ Surface → Debug Messenger → Device → Instance → Entry
 ```
 
-**为什么要七层而不是一个构造函数**：Vulkan 的立场是"所有能力显式协商、所有失败当场可见"。每一层都是一个协商点——你在哪一层报错，就说明是哪一层的假设错了（loader 缺失 / 扩展不支持 / 没有符合条件的 GPU / surface 与设备不兼容……）。D3D 把这些协商藏在一个 Device 构造里，Vulkan 把它们摊开成依赖链。
+顺序一旦搞反（比如先销毁 `Device` 再去销毁挂在它下面的 `Swapchain`），就会出现使用已销毁句柄的崩溃，开启验证层后会立刻报 `use-after-destroy` 错误。
 
-### 0.1 字段速查表（详释见 §1–§10）
+## 6. 历史背景与现行工程对照
 
-| 字段 | 是什么 | 为什么存在 |
-|---|---|---|
-| `entry` | vulkan-1.dll 加载器 | Vulkan 没有自带运行时，函数从厂商驱动 DLL 现查现用；**提前 drop 它 = 卸载 DLL**，所以它纯当生命周期锚 |
-| `instance` | 与驱动总部的全局握手 | 报家门（API 1.3）+ 协商扩展/验证层。Vulkan 规矩：**能力必须提前声明，没声明的等于不存在** |
-| `debug` | 验证层报警回调 | Vulkan 对"合法但蠢"的用法不崩、只错——验证层是免费审计器，messenger 是那条已注册的报警线路 |
-| `surface_fns` / `swapchain_fns` | 函数指针表（`{fp, handle}`） | 符号在 `new()` 时解析好，方法调用 = 查表直调；操作 instance 的挂 instance 表，操作 device 的走 device 表 |
-| `surface` | 窗口里"可送显区域"的抽象 | D3D 把 HWND 塞在 SwapChain 描述里，Vulkan 把"窗口→可显示区"拆成独立对象才能跨平台；注意它是**扩展**对象——无头渲染不需要它 |
-| `physical_device` | GPU 的只读侦察句柄 | 不是你创建的，**没有 destroy**——选型筛选（同族/离散优先）就在这层做完，把它传给 create_device 即结果 |
-| `device`（逻辑） | 对选中 GPU 的"启用清单合同" | 物理=硬件有什么，逻辑=你声明要什么——同卡多进程各签各的合同，驱动只背你勾的状态 |
-| `queue` + 族号 | 指令提交车道 | 族=按能力分组的通道；挑 graphics+present 同族 → 单车道走天下，省掉跨族所有权移交 |
-| `swapchain` | 向 DWM 租的 N 张画布轮换合同 | 显示器扫第 i 张时你画第 i+1 张，不能画正被扫描的——3 张 = 三缓冲；**images 归租约所有**，Drop 里只销 swapchain 不销 images |
-| `format` / `extent` | 画布的像素格式 / 客户区尺寸 | UNORM vs SRGB 的 gamma 责任在 M2 材质时对齐；resize = extent 变 = 换租约（施工④主题） |
+本文记录的是步骤 2 初期 `VulkanContext` 的字段解析（对应搭建过程见《[步骤 2 搭建记录](../2-宿主壳搭建记录.md)》）。后续演化与现行工程的主要变化如下：
 
-## 1. `entry: Entry` —— 驱动加载器（进程级）
-
-**是什么**：vulkan-1.dll 的动态加载句柄 + 最顶层函数表（`vkCreateInstance`、`vkEnumerateInstanceLayerProperties` 这些"不依赖任何已创建对象"的函数）。
-
-**为什么要单独一层**：Vulkan 没有自带运行时——GL 渲染上下文由系统运行时提供，Vulkan 只有规范，实现散装在各厂商 ICD（安装驱动时落地的 DLL）里。`Entry::load()` 就是 libloading 去 dlopen `vulkan-1.dll`、按规范找导出符号。它是 unsafe 的：从 DLL 里拿到的符号无任何来源担保。
-
-**生命攸关的细节**：`Entry` 内持 libloading 的 Library 句柄。fn 指针在 `new()` 时已拷进各 loader，此后字段本身不再被读——但**提前 drop 它 = 提前卸载 vulkan-1.dll**，instance 里所有句柄瞬间悬空。所以它以 `#[expect(dead_code)]` 的身份住在结构体里，纯当生命周期锚。
-
-**Unity/D3D 映射**：没有直接对应物——最接近的是 native plugin 里 `LoadLibrary("vulkan-1.dll")` 那一下；D3D 把这层藏进了系统运行时（d3d11.dll 自带）。
-
-## 2. `instance: Instance` —— 与驱动总部的连接（进程级）
-
-**是什么**：全局连接，创建时携带三样协商结果——`ApplicationInfo`（报家门：叫 ash_renderer、要 API 1.3）、instance 扩展清单（VK_KHR_surface + VK_KHR_win32_surface + debug utils）、layer 清单（验证层按可用性开启）。
-
-**为什么扩展要在这里声明**：instance 级扩展描述的是"整机层面"的能力，WSI（窗口系统集成）是典型——它由 ICD 提供、跟 GPU 无关，所以必须在 Instance 创建前声明，"我接下来要玩窗口显示"。Vulkan 的规矩：**没提前声明的能力等于不存在**，事后不能补。
-
-**验证层为什么也在这一层**：验证层是驱动厂商之外（Khronos）提供的"官方用法检查器"，以 layer 形式挂在 instance 上拦截所有 API 调用。本机没装 SDK 时会走裸奔分支（日志声明）。
-
-**Unity/D3D 映射**：≈ `IDXGIFactory` 的角色（枚举适配器、创建交换链之前的"系统级"对象）。
-
-## 3. `debug: Option<(debug_utils::Instance, DebugUtilsMessengerEXT)>` —— 报警器
-
-messenger = 一条已注册的回调规则："WARNING/ERROR 级别的验证消息，调这个函数指针打到 stderr"。它随验证层一起生死：没装验证层就没有它（`None`）。**销毁顺序必须在 Instance 之前**（它是挂在 instance 上的回调，instance 死了它就成了悬空指针——这也是 Drop 反序拆除的一环）。
-
-## 4. `surface_fns` / `swapchain_fns` —— 函数表（前文对话释义）
-
-ash 0.38 的 loader 结构，内容就是两个字段：`{ fp: 函数指针表, handle: 绑定的 instance/device }`。`new()` 时用 `vkGetInstanceProcAddr`/`vkGetDeviceProcAddr` 把符号一次性解析进来，之后方法调用 = 查表直调。
-
-- `surface_fns: surface::Instance` —— **instance 级**函数表（查 surface capabilities/formats/支持、销毁 surface）；
-- `swapchain_fns: swapchain::Device` —— **device 级**函数表（create/acquire/present/destroy swapchain）；
-- `win32_fns: win32_surface::Instance` —— 也是 instance 级，只干一件事 `vkCreateWin32SurfaceKHR`。
-
-**为什么分两级**：扩展函数挂在哪一级，取决于它操作谁——操作 instance 的走 instance 表，操作 device 的走 device 表。driver 实现上 device 级入口可以绕过 instance 转发、更快。命名后缀 `_fns` 是"这是一组函数指针"的缩写（ash 社区惯用 `_loader`，层级更清晰的话是 `surface_instance_fns`/`swapchain_device_fns`）。
-
-## 5. `surface: vk::SurfaceKHR` —— 窗口里的"出租区"（窗口级）
-
-**是什么**：一个不透明句柄，代表"这个 OS 窗口里、可以被渲染结果占据并送显的区域"。我们的路径：从 bevy 窗口实体的 `RawHandleWrapper` 里取出 `hwnd`（+ `hinstance`，缺则 `GetModuleHandleW` 兜底），手写 `vkCreateWin32SurfaceKHR` 建出。
-
-**为什么 WSI 要拆出独立对象**：D3D 里 HWND 是塞在 SwapChain 描述里的一个参数；Vulkan 把"窗口 → 可显示区域"单独做成 `SurfaceKHR`，才能做到同一套 Device/Swapchain 代码换平台只换 surface 创建那几行（VK_KHR_win32_surface / xcb / wayland……）。`KHR` 后缀 = 扩展对象：**显示是扩展功能不是核心功能**——无头渲染（渲染到离屏 image）就不需要它。
-
-**生命周期的隐含约定**（侦察篇 §3）：bevy 靠"窗口实体上的 `RawHandleWrapper` 组件存在与否"表达"窗口还能不能显示"；我们的 surface 生命周期完全自管——**先 drop Device/Surface 再让 winit 销窗**，否则销毁 surface 时窗口已亡 = 悬空句柄。
-
-**Unity/D3D 映射**：D3D11 `IDXGISwapChain` 创建时绑定 HWND 的那一步，被拆成了独立对象。
-
-## 6. `physical_device: vk::PhysicalDevice` —— 侦察报告（不持有）
-
-**是什么**：一块 GPU 的只读查询句柄（本机 = RTX 2060）。用它查 `Properties`（名字/类型/API 上限）、`QueueFamilyProperties`（车道配置）、surface 支持性、扩展清单——**筛选逻辑就在这层**：graphics+present 同族的族号 + 离散卡优先打分。
-
-**它不是你创建的**：枚举出来、查询完，函数指针借 instance 的用。**不需要也没有 destroy**——它天生不属于你。选型结果体现为把它传给 `vkCreateDevice`。
-
-**Unity/D3D 映射**：`IDXGIAdapter`。
-
-## 7. `device: Device`（逻辑设备）—— 谈判合同（窗口级）
-
-**是什么**：对选中物理 GPU 的一份"启用清单"合同——本项目只开了一个通用队列族 + `VK_KHR_swapchain` 扩展 + 零额外 features（清屏用不到；后续步骤开新 feature 时在这里加）。
-
-**为什么物理/逻辑分两层**：同一块 GPU 同时服务多个进程（或同进程多份合同），每份合同只背自己勾选的状态——驱动不用为"你可能用到的所有能力"维持状态。物理设备是"硬件有什么"，逻辑设备是"你声明要用什么"，**协商结果物化为合同**。
-
-**Unity/D3D 映射**：最贴 `ID3D11Device`/Unity 的 GfxDevice——之后所有资源（buffer/image/pipeline）都从它创建，所有指令提交都经它的队列。
-
-## 8. `queue_family_index: u32` + `queue: vk::Queue` —— 提交车道（窗口级）
-
-**是什么**：`queue` 是提交指令的通道句柄；`queue_family_index` 记录它属于哪个族。族（family）= 按能力分组的通道集合，族内每条通道能力相同——有的族只会搬运（transfer）、有的只会算（compute）、有的全才（graphics）。
-
-**为什么我们的筛选条件是"graphics + present 同族"**：present（把画面交给显示引擎）也是队列操作。桌面 GPU 普遍有一个 graphics/transfer/compute/present 全会的万能族，选它则一个族号走天下，省掉"两条车道间的所有权移交"（`SharingMode::EXCLUSIVE` 只在单族时合法）。真需要专用传输通道（M2/M3 大批量上传）时再拆第二条车道——这是路线图里"拷贝队列起步"的伏笔。
-
-**Unity/D3D 映射**：D3D11 immediate context / 引擎内部"渲染命令流"的概念位。
-
-## 9. `swapchain: vk::SwapchainKHR` —— 画布轮换租约（resize 级）
-
-**是什么**：与显示引擎（Windows 上是 DWM 合成器）签的一份数量合同："按 BGRA8_UNORM、1600×900、至少 3 张，租我一批可轮换的画布"。
-
-**为什么至少 min+1 张（我们拿了 3 张）**：显示器逐行扫描第 i 张画面的同时，CPU/GPU 在画第 i+1 张——不能画正在被扫描的那张。双缓冲 = 2 张（一读一画，互相等），三缓冲 = 3 张（读 N、画 N+1、还备着 N+1，等待更少、延迟略高）。`min_image_count + 1` 是"比最小要求多备一张"的惯用起手。
-
-**为什么 present 模式选 MAILBOX（2026-09-22 订正，初版选 FIFO）**：FIFO（垂直同步语义）虽是规范唯一保证可用的模式，但其 acquire 会在显示队列满/表面失配时**阻塞**（最小化死锁、拖拽卡顿的根源）；MAILBOX 的 present 直接替换未上屏帧、acquire 永不排队。定案 MAILBOX 优先、FIFO 兜底（查询 `present_modes` 后选，frender 同款）——返工账与实测见《[窗口闸门：最小化死锁与resize卡顿的实测与修复](窗口闸门：最小化死锁与resize卡顿的实测与修复.md)》§2。
-
-**所有权规则**：`swapchain_images` 里的 image **归租约所有**——swapchain 销毁时它们一起没了，所以 `Drop` 里**只** destroy swapchain、绝不手动 destroy 这些 image（验证层会抓）。这个"租约含画布"的所有权模型，跟 M2 以后"自管 VkImage/缓冲"形成对照。
-
-**Unity/D3D 映射**：`IDXGISwapChain` 的 backbuffer 数组；Unity 里"camera 输出目标在 N 个 backbuffer 间轮换"的那套机制。
-
-## 10. `swapchain_format` / `swapchain_extent` —— 画布的像素格式与尺寸
-
-- **format（BGRA8_UNORM 优先）**：每像素 8bit×4、字节序 B-G-R-A、UNORM = "无符号归一化"（整数 0~255 映射到 0.0~1.0）。清屏阶段无所谓，M2 起它决定"shader 输出色彩空间怎么解释"——UNORM 画布配 SRGB 线性输出会出现画面发灰/过亮的经典 gamma 坑，届时与 SRGB 变体二选一并全链对齐。
-- **extent（= `current_extent`）**：窗口**客户区**实际像素（不是窗口外框尺寸，DPI 缩放后两者会差）。`current_extent == u32::MAX` 表示"驱动未定，调用方自报尺寸"——桌面 Windows 上不会出现，代码里留了显式报错。**resize 时这个值会变 → 换租约（重建 swapchain）= 施工④的主题之一**。
-
-## 11. 还没有的字段（施工④预告）
-
-| 缺什么 | 干什么 | 归属 |
-|---|---|---|
-| Command pool / command buffer | 录制 `vkCmdClearColorImage` 等指令 | 帧级（随帧轮转，不复用同一帧的录制） |
-| Image view | image 的"视角"（swapchain image 建 view 后才能绑定） | resize 级（跟 swapchain 重建） |
-| Fence / Semaphore ×2 | CPU↔GPU、GPU 内部的等待关系（acquire→画→present 三段衔接） | 帧级 |
-
-这些进来后，`Context` 一个名字就装不下四种寿命了（见 §12）。
-
-## 12. 生命周期四层（摘自 2026-09-21 对话，施工④拆分的命名依据）
-
-| 寿命 | 字段 | 死亡时机 |
-|---|---|---|
-| 进程级 | entry / instance / debug | `Drop`（App 退出、World drop） |
-| 窗口级 | surface / physical_device / device / queue / queue_family_index | 同上（surface 跟窗口实体约定走） |
-| resize 级 | swapchain / images / format / extent | resize 整体换血（④ 引入 `Swapchain` 独立类型） |
-| 帧级 | （待 ④）command buffer / 同步对象 | 每帧轮转 |
-
-`Drop` 反序拆除（`device_wait_idle → Swapchain ← Surface ← Messenger ← Device ← Instance`）就是"依赖谁、谁后建，谁先死"的逆操作——顺序错的本质是"先死长辈再死晚辈"，验证层（装上后）会当场报 use-after-destroy。
+- **按生命周期拆分**：`VulkanContext` 已拆成 `Context`、`Swapchain`、`FramePool` 三个独立资源，拆分思路见《[Context 与 Swapchain 分家：按生命周期拆分](Context与Swapchain分家：按生命周期拆分.md)》。
+- **源码目录与扩展升级**：现行代码已重构到 `ash_renderer/src/render/core/device/context/` 和 `swapchain/`，增加了专用传输队列、动态渲染、bindless、`VK_KHR_swapchain_mutable_format` 等能力，并把 `render_finished` 移入 `Swapchain` 按画布分配。最新结构请直接看《[代码阅读路线：地基](../../../阅读路线/地基.md)》和《[交换链与呈现](../../../笔记/同步与队列/交换链与呈现.md)》。

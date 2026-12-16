@@ -1,56 +1,68 @@
-# GPULOD流程：从阶梯样本到按档命令的各级账面
+# GPU LOD 流程：从多档模型注册到按档组装绘制命令
 
-> 6.2 功能流程导读（2026-10-19 收官定例）：本段引入了新数据流（LOD 组登记 → 档位资产驻留 → GPU 选档 → 按档命令），按定例写"从入口动作到最终落点"的走读。面向下一个读代码的人；验收证据归[施工记录](6.2.1-6.2.6-GPULOD施工记录：场景脚本化、LOD变体表与选档联动.md)。
+步骤 6.2 在渲染管线里打通了一条完整的新数据流：注册多档模型 → 把各档网格传进显存网格池 → 把每个槽的各档区间写进变体表 → GPU 按屏幕大小选档 → 命令组装按档改写绘制参数。本文按时间先后顺序带你走一遍这条链路；原理推导看[原理篇](GPULOD原理：投屏选档、迟滞与按档引脚.md)，压测验收见[施工记录](6.2.1-6.2.6-GPULOD施工记录：场景脚本化、LOD变体表与选档联动.md)。
 
-## 0. 一句话全景
+**核心判断：通过把多档模型的显存区间写进变体表 `b7`、让 GPU 把选档结果写进档位环 `b8`，命令组装就能在不改动图形着色器的前提下，按物体远近自动切换不同精细度的三角形网格。**
 
-BRP `spawn_lod` 造一个四档阶梯实体并登记 `LodGroups`；上传链把档位资产一并驻留进 MeshPool；帧循环对换槽行把"槽 → 各档绘制引脚"写进 LOD 变体表环（b7），选档 compute 按屏幕覆盖尺寸把档位写进档位环（b8），build_indirect 按档从 b7 取引脚组装命令——绘制三字段（indexCount/firstIndex/vertexOffset）随距离变粗，instanceCount 语义不变。
+## 一、核心文件与职责分工
 
-## 1. 新文件分工表
+6.2 最初将 LOD 登记与测试生成放在 `lod_registry.rs`，把选档管线与配置放在 `visibility/lod.rs`；后续代码整理将它们拆分为更清晰的职责模块。当前仓库中对应的真实文件如下：
 
-| 文件 | 一层职责 |
-|---|---|
-| [scene/mechanism/assets/lod_registry.rs](../../../../../ash_renderer/src/scene/mechanism/assets/lod_registry.rs) | LOD 组登记处：基准身份→各档变体柄（flush 盘点/表写/census 共用）+ 阶梯 spawn 本体（形状 × 档位缓存） |
-| [render/passes/visibility/lod.rs](../../../../../ash_renderer/src/render/passes/visibility/lod.rs) | 选档 compute 半边：LodPass 管线 + 96B push + 判据/迟滞纯函数（CPU 参照）+ 开关/诊断资源 |
-| [shaders/gpu_driven/lod_select.wgsl](../../../../../ash_renderer/shaders/gpu_driven/lod_select.wgsl) | 选档 shader：8 角点投屏 → floor 分带 + 迟滞 → 写 b8 |
-| [remote/features/lod.rs](../../../../../ash_renderer/src/remote/features/lod.rs) | BRP 方法族薄壳：lod_census（逐实例对照）/lod_set_enabled/lod_set_params |
+| 文件 | 职责 |
+| --- | --- |
+| [scene/mechanism/assets/lod_groups.rs](../../../../../ash_renderer/src/scene/mechanism/assets/lod_groups.rs) | `LodGroups` 注册表：维护“基准网格 → 各档简化网格句柄”的正向和反向查询，供上传检查、表写入和统计共用 |
+| [scene/mechanism/generation/lod_ladder.rs](../../../../../ash_renderer/src/scene/mechanism/generation/lod_ladder.rs) | `spawn_lod_ladder`：生成 4 档测试球体（细分级别 4/3/2/1，约 1280/320/80/20 个三角形）并注册进 `LodGroups` |
+| [render/passes/visibility/passes/lod.rs](../../../../../ash_renderer/src/render/passes/visibility/passes/lod.rs) | `LodPass`：GPU 选档计算管线与 96 字节推送常量打包 |
+| [render/passes/visibility/config/lod.rs](../../../../../ash_renderer/src/render/passes/visibility/config/lod.rs) | `LodSettings` / `LodDiagnostics` 与 CPU 侧同款选档、迟滞纯函数 |
+| [shaders/gpu_driven/lod_select.wgsl](../../../../../ash_renderer/shaders/gpu_driven/lod_select.wgsl) | 选档计算着色器：8 角点投屏 → 对数分档 + 单向迟滞 → 写入 `b8` |
+| [remote/features/lod.rs](../../../../../ash_renderer/src/remote/features/lod.rs) | BRP 远程调试接口：`lod_census`（逐实例核对）、`lod_set_enabled`、`lod_set_params` |
 
-扩展件：`render/resident/tables/instance_table.rs`（两条新环 + set2 b7/b8）、`ledger.rs`（LOD 脏集两套奇偶）、`upload.rs`（档位盘点/换槽置脏/到货反查三挂点）、`drawlist.rs`（`write_lod_table_ring`）、`shaders/gpu_driven/build_indirect.wgsl`（`pick_lod_entry` 按档取引脚）、`driver/host/frame.rs` + `render/frame/record.rs`（`RenderFeatures.lod` + 录制位）、`driver/host/frame.rs`（LOD 半边：dispatch/关闭填充/诊断）、`remote/edit/shapes.rs`（spawn_lod 薄壳）、`tools/scene_lod.py`（场景脚本持久化）。
+配套改动的既有模块包括：
 
-## 2. 逐时刻走读
+- **实例表与登记表**：[instance_table.rs](../../../../../ash_renderer/src/render/resident/tables/instance_table.rs) 新增变体表环 `b7` 与档位环 `b8`；[instance_ledger.rs](../../../../../ash_renderer/src/scene/mechanism/assets/instance_ledger.rs) 新增两套双帧槽 LOD 更新标记集。
+- **上传与绘制列表**：[driver/upload/](../../../../../ash_renderer/src/driver/upload/mod.rs) 负责检查并上传同组缺失档位、换槽时标记 LOD 更新，以及档位晚到时反向通知引用行刷新；[driver/drawlist/instance_rings.rs](../../../../../ash_renderer/src/driver/drawlist/instance_rings.rs) 负责把各档显存区间写入 `b7`。
+- **命令组装与帧循环**：[build_indirect.wgsl](../../../../../ash_renderer/shaders/gpu_driven/build_indirect.wgsl) 调用 `pick_lod_entry` 按档取绘制参数；[visibility.rs](../../../../../ash_renderer/src/driver/render_loop/prepare/visibility.rs) 与 [record_frame.rs](../../../../../ash_renderer/src/render/frame/record_frame.rs) 负责调度和录制选档阶段；[tools/scene_lod.py](../../../../../tools/scene_lod.py) 提供可重复执行的 LOD 测试场景脚本。
 
-**入口（BRP spawn_lod，帧节拍）**：薄壳解析参数 → `spawn_lod_ladder`——基准档走 `spawn_test_shape`（形状/材质缓存命中共享柄）→ level 1.. 变体网格查 `LodGroups.variants` 缓存、查无构造 `Sphere::ico(3/2/1)` 入 `Assets<Mesh>` → `register` 登记映射（by_base + level_to_base）。实体带 Mesh3d 走账本 Added 通道自动入行。
+## 二、一帧之内：从生成实体到按档画出来
 
-**上传链（flush_uploads，Last，先于帧循环）**：脏行盘点时，行 mesh 在登记组内 → **非基准档**未驻留的补进本批（去重 lod_seen；失败档跳过 = 哨兵降级）；mesh 腿完成 → 换槽写对象记录（staging 批）+ `mark_model_dirty` + **`mark_lod_dirty`**（两套奇偶集）。批提交成功 → 档位资产 commit → 反查 `base_of` 重挂引用行 LOD 脏标（档位晚到也刷新表）。
+1. **生成并登记多档测试体（BRP `spawn_lod`）**
+   远程命令解析参数后调用 `spawn_lod_ladder`：最精细的 0 档直接走基础形状生成（命中缓存则共享网格和材质句柄）；1 到 3 档先查变体缓存，没命中就按 `ico(3 / 2 / 1)` 生成简化球体放入 `Assets<Mesh>`；最后把四档句柄注册进 `LodGroups`（同时建立正向映射 `by_base` 和反向查询 `level_to_base`）。带 `Mesh3d` 的新实体会自动进入实例登记表。
+2. **同帧扫描与上传（`flush_uploads`，位于 `Last` 阶段，先于帧渲染）**
+   上传流程扫描需要更新的行时，如果该行的基准网格在 `LodGroups` 里，就会把同组里还没进显存的变体档也一并放进本批上传任务（去重处理；个别档位失败就跳过，让它在表里留 0 做保底回退）。网格上传完成后，写入对象记录并把对应的两个帧槽都标记为需要更新 LOD 表。如果某个档位晚几帧才到货，上传提交成功后会通过 `base_of` 反向找出所有引用该基准网格的实体行，重新标记它们的 LOD 表待刷新。
+3. **帧循环写入变体表与准备选档（等待帧槽栅栏完成后）**
+   - **刷新变体表 `b7`**：消费本帧槽对应的 LOD 更新标记——0 档填基准网格在网格池里的区间参数，1 到 3 档填各变体档的区间参数（还没进显存的档填 0 作为哨兵），总共 48 字节直接写到 `b7` 里对应实例槽的位置；同时把同一槽位的 `b8` 复位为 0，清空旧迟滞状态。
+   - **准备选档计算**：如果 LOD 开启且场上存在实例（`bound > 0`），就打包 96 字节推送常量（视图投影矩阵、屏幕尺寸、槽位上界、像素阈值、迟滞系数）交给录制阶段；如果 LOD 关闭，则不派发选档计算，直接把 `b8` 里有效槽位清零（全部退回最精细的 0 档）。同时读取 `b8` 统计当前场上各档分布供诊断面板查看。
+4. **命令录制与绘制（计算三连 + 一次间接绘制）**
+   GPU 顺序执行：**视锥剔除 → 遮挡测试 → LOD 选档**（读对象表、模型矩阵和 `b8` 里的两帧前旧档位，把新档位写回 `b8`，再插计算写到读屏障）→ **命令组装**（读在场列表、可见标记、对象表、`b7` 变体表和 `b8` 档位，挑出实际可用的绘制区间参数写进命令缓冲区）→ **一次间接绘制**（`cmd_draw_indexed_indirect`）。顶点和片元着色器全程零改动，因为切换档位只是换了要画的索引和顶点区间，实例槽号 `firstInstance` 保持不变。
 
-**帧循环（draw_frame，wait_for_slot 之后）**：
-1. **draw_frame 环写入段** → `write_lod_table_ring`：消费本帧奇偶 LOD 脏集——level 0 = 本行基准 mesh 槽位引脚、level 1.. = 登记组变体引脚（未驻留 = 哨兵 0），48B 写进本帧槽 b7 环的槽直址处；同槽 b8 写 0（迟滞复位）。
-2. **LOD 半边**：开关开 ∧ bound>0 → `LodPass::draw`（96B push：view_proj/screen/bound/threshold/hysteresis）进 `RenderFeatures.lod`；关 → host 把 b8 环 bound 段填 0（最细档，命令回 5.3 基准）。诊断：b8 直读逐在场行统计档位分布。
+## 三、各种边界与稳态下的表现
 
-**命令录制（record_frame，compute 三连）**：视锥剔除 → 遮挡测试 → **LOD 选档**（读 b0/b1 投屏 + b8 迟滞 prev，写 b8 本帧档位；屏障 compute 写→读）→ build_indirect（读在场环/标记/对象表 + **b7 按档取引脚** + b8 档位）→ 一次 `cmd_draw_indexed_indirect`。图形 VS/FS 零改动（引脚在命令里，VS 按 firstInstance 槽号读 set2 的 b1/b2 不变）。
+- **没有注册多档的普通实体**：`b7` 全为 0，命令组装里的 `pick_lod_entry` 自动回退到对象表里的基准网格区间，表现与步骤 5.3 完全一致。
+- **某一档还没传进显存**：该档在 `b7` 里是 0（哨兵），命令组装会自动往更精细的低编号档回退，绝不访问非法显存区间。
+- **极端防御（所有区间全为 0）**：理论上已入场的可绘行不会发生，但着色器仍会防御性地把 `instanceCount` 置 0，确保不画也不崩溃。
+- **关闭 LOD**：`b8` 全部清 0，所有物体画最精细的 0 档，方便做干净的 A/B 对比。
+- **静态稳态场景**：一旦所有档位都上传完毕，LOD 更新标记集保持为空，CPU 不再反复重写 `b7`；GPU 侧选档计算每帧照常根据相机重算，零增量维护负担。
 
-**失败与稳态路径**：非阶梯实体 = b7 全哨兵 → `pick_lod_entry` 回退对象记录基准引脚（5.3 行为）；档位资产未驻留 = 该档哨兵 → 向细档回退；全缺（理论不可达）= instanceCount 防御归 0；LOD 关 = b8 host 填 0；静态场景稳态 = LOD 脏集空，零盘点零表写（LOD 纯 compute 每帧重算档位，无增量问题）。
+## 四、选档与迟滞的核心公式速查
 
-## 3. 判据与迟滞语义（读 shader 前先读这段）
+读 [lod_select.wgsl](../../../../../ash_renderer/shaders/gpu_driven/lod_select.wgsl) 前记住下面三条规则即可：
 
-- 自然档位 `raw = floor(log2(threshold / s))`，s = AABB 投屏 **clamp 进屏后**矩形最大边（离屏 → 0 → 最粗档，反正不画；w≤0 → 恒 0 最细档，与遮挡"恒可见"同方向）。
-- 迟滞：向粗（raw > prev）需 `s ≤ B(raw)×(1−h)`（越过阈值带才降档），向细（raw < prev）即时。prev = b8 本槽值 = **两帧前**本帧槽输出（fence 纪律），滞后由迟滞带吸收。
-- 默认参数 threshold=256px、hysteresis=0.25（LodSettings，BRP/egui 可调，随 96B push 每帧进 compute）。
+- **自然档位**：把 AABB 8 角点投影到屏幕并裁剪进屏内，取最大边长 $s$，算出 $\text{raw} = \lfloor \log_2(\text{threshold} / s) \rfloor$。完全离屏时 $s = 0$ 落到最粗档；任意角点 `clip.w <= 0`（在相机背后）则保守判为最细的 0 档。
+- **迟滞防抖**：靠近变细（`raw < prev`）立刻切；远离变粗（`raw > prev`）每帧最多降一档（`next = prev + 1`），且必须满足 $s \le \text{boundary}(\text{next}) \times (1 - h)$ 才降档。`prev` 读自两帧前同一帧槽的 `b8`。
+- **默认参数**：`threshold = 256px`、`hysteresis = 0.25`，可在运行时通过 BRP 或界面面板实时调节，每帧随 96 字节推送常量送进着色器。
 
-## 4. 代码改动简要解析（git show --stat 实数）
+## 五、6.2 阶段的改动概要与关键取舍
 
+6.2 初版实现共涉及 18 个跟踪文件（约 +564 / −54 行）及 5 个新核心文件，整体改动分布如下：
+
+```text
+shaders/gpu_driven/build_indirect.wgsl   | 按档查变体表与哨兵回退
+render/resident/tables/instance_table.rs | 新增 b7 变体表环与 b8 档位环
+shaders/gpu_driven/lod_select.wgsl       | 新增 GPU 选档与迟滞计算着色器（110 行）
+visibility/passes/lod.rs & config/lod.rs | 新增 LodPass 管线、参数校验与 CPU 参照纯函数（原 visibility/lod.rs 379 行）
+remote/features/lod.rs                   | 新增 BRP 查询与调节三接口（228 行）
+assets/lod_groups.rs & generation/lod_ladder.rs | 新增 LOD 组注册与四档球体生成（原 lod_registry.rs 203 行）
+driver/ & overlay/ & tools/scene_lod.py  | 帧循环接线、调试面板行与压测场景脚本
 ```
-已跟踪 18 文件 +564/−54（git diff --stat 3f615068d 实数），新文件五件：
- shaders/gpu_driven/build_indirect.wgsl | 59 +++++++--（按档取引脚 + 哨兵回退）
- render/resident/tables/instance_table.rs | 147 +++++++---（两条新环 + set2 b7/b8）
- shaders/gpu_driven/lod_select.wgsl | 110 行（新）
- render/passes/visibility/lod.rs    | 379 行（新：LodPass + 纯函数 + 开关/诊断）
- remote/features/lod.rs         | 228 行（新：BRP 三方法）
- scene/mechanism/assets/lod_registry.rs| 203 行（新：登记处 + 阶梯 spawn）
- drawlist/frame/upload/init     | LOD 半边接线（64/77/52/19 行级）
- ledger/shapes/scene mods       | LOD 脏集 + 薄壳 + 导出
- overlay/framework/ui + overlay/tool_window | LOD 面板行（8/19 行）
- tools/brp.py +52 / scene_lod.py 277 行（新）/ README 登记
-```
 
-取舍要点：档位传递走**独立环**（b8）而非视锥标记位打包——A/B 归因干净；LOD 表走 **HOST_VISIBLE 增量环**而非 DEVICE_LOCAL 写一次——档位资产可能晚到（哨兵→引脚刷新），增量环天然吸收，且宿主 census 免费；选档**每帧现算**不做跨帧 fallback 专段——判据是相机纯函数，无状态可失效。
+落地过程中的三个取舍值得留意：第一，档位走独立的 `b8` 环，不和视锥标记位挤在同一个整数里，这样开关和统计都很干净；第二，`b7` 变体表放在 CPU 可见的双缓冲增量环里，而不是只写一次的纯显存缓冲，方便档位网格晚到时增量刷新，而且 CPU 侧统计几乎零开销；第三，选档计算每帧直接按当前相机重算，不像遮挡测试那样需要跨帧失效回退逻辑。

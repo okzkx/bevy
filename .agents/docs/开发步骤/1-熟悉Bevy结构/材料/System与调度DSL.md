@@ -1,222 +1,233 @@
-# System 与调度 DSL：从 add_systems 到执行计划
+# System 与调度 DSL：从 `add_systems` 到执行计划
 
-> 2026-09-16。源起三问：① `add_systems` 的两个参数（`ScheduleLabel` / `IntoScheduleConfigs`）到底是什么；② Schedule 这块完全不懂——Unity 里"一个 System 一个类挨个 Update"，Bevy 是另一回事；③ 复杂传参（能传任何函数、还能按函数参数建图）是怎么做到的，对写 Rust 有什么启发。
-> 本文吃透 **Bevy 调度体系全链**；Rust 语言层的可迁移套路单独记在《开发工具与语法笔记》§3。
+写 Bevy 代码时，很快就会写出类似 `app.add_systems(Update, (a, b).chain())` 的语句。刚上手时往往有三个困惑：`add_systems` 收的两个参数（`ScheduleLabel` 和 `IntoScheduleConfigs`）到底是什么？为什么随便写个参数列表完全不同的普通 Rust 函数都能传进去，还能让调度器自动排先后和多线程并行？这套设计和 Unity / Unity DOTS 的系统调度又有什么区别？这篇文章把整条链路走一遍。
 
-## 1. add_systems 的四跳链
+**核心判断：在 Bevy 里，注册系统只是把节点和依赖边记进调度图，真正的排序和并行计划要等到第一帧前才编译生成；两个系统能不能同时跑，完全由“手写的先后边”和“函数参数自动申报的数据读写冲突”共同决定。**
+
+## 从 `add_systems` 到调度图：四步转发
+
+先看 `App::add_systems` 的函数签名（位于 `crates/bevy_app/src/app.rs`）：
 
 ```rust
-// crates/bevy_app/src/app.rs:321
 pub fn add_systems<M>(
     &mut self,
-    schedule: impl ScheduleLabel,                          // 参数1：装到哪
-    systems: impl IntoScheduleConfigs<ScheduleSystem, M>,  // 参数2：装什么
+    schedule: impl ScheduleLabel,                         // 参数 1：装进哪张调度表
+    systems: impl IntoScheduleConfigs<ScheduleSystem, M>, // 参数 2：要装哪些系统及配置
 ) -> &mut Self
 ```
 
-| 跳 | 位置 | 做什么 |
+调用它会连续向下转发四层：
+
+| 步骤 | 所在方法 | 做的事情 |
 |---|---|---|
-| 1 | `App::add_systems` (app.rs:321) | 转发给主 SubApp |
-| 2 | `Schedules::add_systems` (schedule.rs:220) | `self.entry(schedule)`——**schedule 不存在就现场创建**（schedule.rs:136） |
-| 3 | `Schedule::add_systems` (schedule.rs:430) | 一行：`graph.process_configs(systems.into_configs(), false)` |
-| 4 | `process_configs` (schedule.rs:837) | 展开配置树 → 图节点 + 边 |
+| 1 | `App::add_systems` | 直接转发给主 `SubApp` |
+| 2 | `Schedules::add_systems` | 按标签查找调度表；**如果这张调度表还不存在，就现场新建一张** |
+| 3 | `Schedule::add_systems` | 调一行 `graph.process_configs(systems.into_configs(), false)` |
+| 4 | `ScheduleGraph::process_configs` | 把传入的配置树展开成图里的节点和依赖边 |
 
-**记图立即，编译偷懒**：add 时只记节点和声明边；拓扑排序成执行计划是**首次运行**才做，图变了才重编译（类比着色器：add = 递给驱动，首帧 = link 成 PSO）。
+这里有一个很关键的节奏设计：**登记节点是立刻做的，编译执行计划是偷懒推迟的**。调 `add_systems` 时只往图里记节点和边；直到这张调度表第一次真正运行时，才会做拓扑排序编译出扁平的执行计划，之后只有图结构变了才重新编译（很像图形 API 里先提交管线描述、首次使用时再编译链接）。
 
-## 2. ScheduleLabel：一把 intern 过的名字钥匙
+## `ScheduleLabel`：全局去重的调度表钥匙
 
-`Update`、`FixedUpdate`、`Startup` 全是普通 unit struct + `#[derive(ScheduleLabel)]`。trait 本体由 `define_label!` 宏生成（set.rs:19，宏 label.rs:86）：
+`Update`、`FixedUpdate`、`Startup` 这些名字，本身都是最普通的空结构体，加上 `#[derive(ScheduleLabel)]` 而已。底层 trait 由 `define_label!` 宏生成：
 
 ```rust
 pub trait ScheduleLabel: Send + Sync + Debug + DynEq + DynHash {
     fn dyn_clone(&self) -> Box<dyn ScheduleLabel>;
-    fn intern(&self) -> Interned<dyn ScheduleLabel>;  // 全局去重
+    fn intern(&self) -> Interned<dyn ScheduleLabel>; // 全局驻留去重
 }
 ```
 
-- `Schedules` 本体 = `HashMap<InternedScheduleLabel, Schedule>`（schedule.rs:47）；
-- `Interned` 是全局去重的 `Arc`——同一 label 类型全进程一份，之后比较/哈希/拷贝退化为**指针操作**。与 `Entity::to_bits` 同一思路：**类型身份压成可复制小值**；
-- 集合开放：任何 crate 都能 derive 一个新 ScheduleLabel 造自己的调度器（RenderApp 的 Render 系列就是别处定义的）。
+三个要点帮你记牢它：
 
-**Unity 类比**：ScheduleLabel ≈ PlayerLoop 子系统名（Update/FixedUpdate/LateUpdate），只是 Bevy 的集合开放、可自定义。
+- **`Schedules` 资源本质是一张哈希表**：`HashMap<InternedScheduleLabel, Schedule>`。
+- **`Interned` 是全局唯一的共享指针**：同一种标签在整个进程里只驻留一份，之后的比较、哈希和拷贝全都退化成极快的指针操作，和 `Entity` 压成 64 位整数是一个优化思路。
+- **标签集合完全开放**：任何第三方 crate 都能自己 derive 一个新的 `ScheduleLabel`，建出专属的调度阶段（例如官方 `RenderApp` 里的渲染调度标签就是单独定义的）。
 
-## 3. 终点先看清：System 是什么运行时对象
+拿 Unity 来类比，`ScheduleLabel` 就像 PlayerLoop 里的 `Update`、`FixedUpdate` 等阶段名，只不过 Bevy 允许你随时自定义新阶段。
 
-`add_systems` 收下的每个函数最终变成 `Box<dyn System<In=(), Out=()>>`（别名 `ScheduleSystem`，schedule_system.rs:199）。
+## 运行时的 `System` 长什么样
 
-`System` trait（system.rs:34）关键成员：
+传给 `add_systems` 的每个普通函数，最终都会被装进 `Box<dyn System<In = (), Out = ()>>`（类型别名 `ScheduleSystem`）。`System` trait 最核心的几个能力决定了整个调度器怎么工作：
 
-- `flags()`：三比特——`NON_SEND`（含 NonSend 不能跨线程）/ `EXCLUSIVE`（拿 `&mut World`）/ `DEFERRED`（有命令缓冲）（system.rs:14）；
-- `unsafe fn run_unsafe(input, UnsafeWorldCell)`：真正执行入口。**unsafe 的原因：调用方必须保证无冲突访问**——这个保证正是调度器用 DAG 换来的，安全性责任在 schedule 不在系统；
-- `initialize(&mut World) -> FilteredAccessSet`：登记本系统读写集；
-- `apply_deferred` / `queue_deferred`：Commands 落账点。
+- **`flags()` 三个关键标记**：`NON_SEND`（用了非线程安全资源，必须留在主线程）、`EXCLUSIVE`（借了 `&mut World`，独占执行）、`DEFERRED`（带了 `Commands` 这类延迟缓冲）。
+- **`unsafe fn run_unsafe(input, UnsafeWorldCell)`**：真正跑系统逻辑的入口。它之所以标为 `unsafe`，是因为调用方必须保证不会和别的并行系统发生数据竞争——这个安全承诺正是由调度器靠依赖图和访问集来兜底的。
+- **`initialize(&mut World) -> FilteredAccessSet`**：在首次运行前初始化系统，并返回本系统需要读哪些组件、写哪些资源的权限集合。
+- **`apply_deferred` / `queue_deferred`**：把系统里积攒的 `Commands` 真正应用到 `World` 里。
 
-函数变成的 `FunctionSystem`（function_system.rs:503）：
+普通函数被包装成的运行时对象叫 `FunctionSystem`：
 
 ```rust
 pub struct FunctionSystem<Marker, In, Out, F> {
     func: F,
-    state: Option<FunctionSystemState<F::Param>>,  // 参数状态，初始 None
-    system_meta: SystemMeta,                        // 名字+访问集+flags
-    ...
+    state: Option<FunctionSystemState<F::Param>>, // 参数状态，刚创建时是 None
+    system_meta: SystemMeta,                      // 名字、读写访问集、标志位
+    // ...
 }
 ```
 
-**两段式构造**：编译期生成（函数→FunctionSystem），`state` 要等 `initialize(world)` 才建（Query 缓存等依赖 World 的东西）。类比：Unity DOTS 的 ISystem 是你手写的 struct；Bevy 的"struct"由**函数签名自动生成**，参数列表就是成员变量。
+它是**两段式构造**的：编译期先把函数包进 `FunctionSystem`，此时 `state` 还是空的；等真正进调度表调用 `initialize(world)` 时，才去构建依赖 `World` 的参数缓存（如 `Query` 状态和 `Local` 初始值）。拿 Unity DOTS 对比，DOTS 里需要你手写一个实现 `ISystem` 的结构体来存字段，而 Bevy 相当于**根据你的函数参数列表自动生成了这个结构体**。
 
-## 4. IntoScheduleConfigs：DSL 的全部秘密是一棵树
+## 调度 DSL 的本质：一棵配置树（`IntoScheduleConfigs`）
 
-trait 只有一个必需方法（config.rs:314）：`into_configs() -> ScheduleConfigs<T>`，其余全是语法糖。
+为什么 `add_systems` 既能收单个函数，又能收元组，还能链式写 `.after()`、`.in_set()`、`.run_if()`、`.chain()`？答案全在 `IntoScheduleConfigs` trait 里——它只有一个必需方法 `into_configs() -> ScheduleConfigs<T>`，其余链式方法全是给这棵树贴标签的语法糖。
 
-`ScheduleConfigs` 两叉枚举（config.rs:99）——**DSL 即配置树**：
+`ScheduleConfigs` 就是一个简单的两叉树枚举：
 
 ```rust
 pub enum ScheduleConfigs<T: Schedulable> {
-    ScheduleConfig(ScheduleConfig<T>),   // 叶子：一个节点
-    Configs {                            // 分支：一组子树
+    ScheduleConfig(ScheduleConfig<T>),               // 叶子：单个系统或系统集节点
+    Configs {                                        // 分支：一组子树
         configs: Vec<ScheduleConfigs<T>>,
-        collective_conditions: Vec<BoxedCondition>,  // 组级条件，一帧评一次
-        metadata: Chain,                 // 记录是否 .chain() 过
+        collective_conditions: Vec<BoxedCondition>,  // 整组共享条件，每帧只评估一次
+        metadata: Chain,                             // 记录这一组有没有调用 .chain()
     },
 }
 ```
 
-叶子 `ScheduleConfig`（config.rs:92）= 节点 + `GraphInfo`（归属 set / before-after 边 / 歧义豁免）+ `Vec<BoxedCondition>`（条件）。
+叶子节点 `ScheduleConfig` 里存着节点本身、图元信息 `GraphInfo`（所属系统集、`before` / `after` 边、歧义豁免记录）以及条件列表 `Vec<BoxedCondition>`。
 
-### 4.1 五条 impl 路径
+### 五种输入都能转成这棵树
 
-| 你写的 | 走哪条 impl | 结果 |
+| 你的写法 | 走的 trait 实现 | 转换结果 |
 |---|---|---|
-| 裸函数 `a` | 函数 blanket impl（config.rs:561） | `IntoSystem` 装箱 → 叶子 |
-| `BoxedSystem` | config.rs:571 | 直接叶子 |
-| `SomeSystemSet` | config.rs:577 | set 配置节点（供 configure_sets） |
-| 元组 `(a, b)` | 宏生成 1~20 元（config.rs:586-620） | `Configs { configs: vec![...] }` |
-| 已配置树 `a.after(b)` | `impl for ScheduleConfigs`（config.rs:485） | 继续链式返回自身 |
+| 裸函数 `a` | 函数通用实现 | 经 `IntoSystem` 装箱成单个叶子 |
+| `BoxedSystem` | 直接包装 | 单个叶子 |
+| `SomeSystemSet` | 系统集实现 | 系统集配置节点（常配合 `configure_sets` 使用） |
+| 元组 `(a, b)` | 宏生成的 1~20 元元组实现 | 分支节点 `Configs { configs: vec![...] }` |
+| 已配置树 `a.after(b)` | `ScheduleConfigs` 自身实现 | 继续挂属性并返回自身 |
 
-嵌套由此成立：`(a, (b, c).after(a))` —— 每个元素各自转树，元组把子树装进一个分支。
+正因为树可以嵌套，类似 `(a, (b, c).after(a))` 的多层写法才自然成立：每个元素各自转成子树，外层元组只是把它们装进一个分支节点。
 
-### 4.2 配置方法的实际效果
+### 常用配置方法各自改了什么
 
-| 方法 | 干什么 |
+| 配置方法 | 底层实际动作 |
 |---|---|
-| `.in_set(S)` | 递归给每个叶子的 hierarchy push 一个 set |
-| `.before(S)` / `.after(S)` | 递归给每个叶子 push 依赖边 |
-| `.run_if(c)` 单个 | 进叶子 conditions |
-| `.run_if(c)` 组 | 进 collective_conditions——**整组一帧只评一次**，等价挂临时 set |
-| `.distributive_run_if(c)` | 条件**克隆**进每个叶子，各评各的 |
-| `.chain()` | 只改组元数据标志位（config.rs:249）；相邻子树连边发生在 process_configs 展开时 |
-| `.ambiguous_with(S)` | 记歧义豁免，压制冲突警告 |
-| `*_ignore_deferred` 系列 | 出边上**不**自动插 ApplyDeferred |
+| `.in_set(S)` | 递归给树下每个叶子登记归属的系统集 `S` |
+| `.before(S)` / `.after(S)` | 递归给树下每个叶子加上先后依赖边 |
+| 单个系统 `.run_if(c)` | 把条件加进这个叶子的 `conditions` 列表 |
+| 元组整体 `.run_if(c)` | 把条件放进分支的 `collective_conditions`——**每帧只评估一次，决定整组跑不跑** |
+| `.distributive_run_if(c)` | 把条件克隆进每个叶子，每个系统跑之前各自评估一次 |
+| `.chain()` | 只在分支元数据上打一个串联标记；真正给相邻子树连先后边发生在 `process_configs` 展开时 |
+| `.ambiguous_with(S)` | 记录歧义豁免，告诉调度器“这两个系统谁先谁后无所谓，不用报警告” |
+| `*_ignore_deferred` 系列 | 建立先后边时，不在中间自动插入 `ApplyDeferred` 同步点 |
 
-条件也是系统：`new_condition`（config.rs:15）把条件函数 `into_system` 装箱成 `BoxedCondition = Box<dyn ReadOnlySystem<In=(), Out=bool>>`（condition.rs:11）——有自己的参数和状态。
+顺带一提，运行条件本身也是一个迷你系统：`new_condition` 会把条件函数包装成 `Box<dyn ReadOnlySystem<In = (), Out = bool>>`，所以条件函数也能像普通系统一样拿 `Res`、`Query` 和 `Local`。
 
-### 4.3 匿名集：为什么 `.after(函数名)` 能用
+### 为什么 `.after(函数名)` 能直接用
 
-裸函数走 `IntoSystemSet` 转换（set.rs:289）：包成 `SystemTypeSet<F>`（set.rs:189）——**用函数的类型当 set 身份**。每个系统的默认归属集里就有"自己这个类型"（`default_system_sets()`，config.rs:55 塞进 hierarchy），build 时按类型对上号。
+你可能好奇：`.after(...)` 接收的是系统集（`SystemSet`），为什么直接塞一个函数名 `foo` 也能编译？因为 Bevy 为裸函数实现了 `IntoSystemSet`，会把它包成一个叫 `SystemTypeSet<F>` 的匿名系统集——**直接用这个函数的类型当集合身份**。同时每个系统在创建时，默认都会把自己归进“自己这个类型”的集合里，建图时就能按类型精准对上号。
 
-### 4.4 元组 vs 多次 add_systems（判据一句话）
+### 元组写法 vs 分开多次调用 `add_systems`
 
-**配置打在元素上 = 与多次分开调用完全等价**：元组 impl（config.rs:586-620）把每个元素各自 `into_configs()` 装进 `Configs { metadata: Chain::Unchained（schedule.rs:282-285，#[default]）, collective_conditions: 空 }`，process_configs 对 Unchained 组**零连边**，各叶独立入图——`examples/3d/3d_shapes.rs:36-44` 三个 run_if 各异的系统就是这么罗列的。
+判断要不要写元组，记住一条非常简单的标准：**配置写在元素里面，和分开多次 `add_systems` 完全等价；配置写在括号外面，才是元组独有的能力**。
 
-**元组独有能力 = 配置打在括号上**（无"分开多次 add"的直接等价物）：`(…).run_if(c)` 组级条件一帧评一次全组同进退 / `.in_set` / `.chain()` 相邻连边 / `.distributive_run_if`。`#[cfg]` 写在元素上裁掉后元数自动减（all_tuples 覆盖 1~20）；超 20 嵌套元组。
+- 元组默认是 `Chain::Unchained`（不连边）且没有共享条件，所以写 `add_systems(Update, (a.run_if(c1), b.run_if(c2)))` 时，展开后各叶子彼此独立，和调用两次 `add_systems` 没有任何区别。
+- 只有当你把 `.run_if(c)`、`.chain()`、`.in_set(S)` 或 `.distributive_run_if(c)` 写在整个元组括号外面时，才真正用到了“整组共评条件”或“整组串联”的元组特性。
+- 元组宏支持 1~20 个元素，超过 20 个时再嵌套一层元组即可；如果某个元素上面写了 `#[cfg(...)]` 被条件裁掉，元组的长度会自动缩减。
 
-判据：**打元素 = 等价，打括号 = 元组独有**。
+## 为什么随便一个函数都能传进去，还能按参数建图
 
-## 5. 复杂传参的三层机制（精简版）
+“能收下任意参数签名的 Rust 函数，还能自动分析它读写了什么数据”，背后靠的是三个 Rust 编译期机制叠在一起：
 
-"能传任何函数、还能按参数建图" = 三个独立 Rust 机制叠加：
+1. **每个函数都有自己独一无二的零大小类型（ZST）**：`add_systems` 接收的是泛型参数 `impl IntoScheduleConfigs`，编译器会为每个传入的函数单独单态化出一份转换代码，不是动态反射，零运行时额外开销。
+2. **用高阶 trait 约束从签名里提取参数列表**：`SystemParamFunction<Marker>` 利用宏生成的 0~16 元实现，通过 `for<'a> &'a mut F: FnMut(SystemParamItem<P1>, ...) -> Out` 这条约束反推出关联类型 `type Param = (P1, ..., Pn)`。这样一来，整个参数列表本身就成了一个可以在泛型里传递的类型；一旦传了没实现 `SystemParam` 的非法参数，约束不满足就会触发 `#[diagnostic::on_unimplemented]` 给出清晰的中文/英文报错提示。
+3. **参数元组递归汇报数据读写集**：`(P1, ..., Pn)` 元组本身也实现了 `SystemParam`。初始化系统时，`init_state` 和 `init_access` 会逐个参数递归登记读写权限（`Res` 记只读、`ResMut` / `&mut` 记可写、`Query` 过滤器记只读原型、`Commands` 打上 `DEFERRED` 标志），最终汇总成这张系统的 `FilteredAccessSet`。
 
-1. **函数是匿名 ZST 类型**。`impl IntoScheduleConfigs<...>` 是泛型形参，逐函数单态化——每个函数各得一份转换代码，零运行时开销，不是 `dyn` 分发；
-2. **签名被"榨"成关联类型**。`SystemParamFunction<Marker>`（function_system.rs:853）的宏实现（:874）用 `for<'a> &'a mut F: FnMut(SystemParamItem<P1>, ...) -> Out` 高阶约束匹配调用形态，编译器由此唯一确定 `type Param = (P1, ..., Pn)`——**参数列表本身成为一个类型**，后续泛型代码随便引用。传了非 SystemParam 参数 → where 不满足 → `#[diagnostic::on_unimplemented]` 友好报错（config.rs:310）；
-3. **参数递归登记访问集**。`Param` 元组本身也实现 SystemParam（还是宏生成的），`init_state`/`init_access`（system_param.rs:229-237）递归下钻：`Res`=读、`ResMut`/`&mut`=写、filter=原型读、`Commands`=DEFERRED 旗标。汇总成 `FilteredAccessSet`——**"根据参数建图"的参数面**。
+一句话总结分工：**函数参数自动申报“数据冲突面”，手写的 `.before` / `.after` 声明“顺序控制面”，两者合成完整的调度图**。至于签名里出现的泛型 `Marker`（如 `IsFunctionSystem`），则是用来区分不同 trait 实现家族防止重叠的 Rust 技巧（展开分析见 [开发工具与语法笔记](../../../笔记/工程方法/开发工具与语法笔记.md)）。
 
-分工：**参数提供数据面（冲突判定、同步点），手写 before/after 提供控制面（顺序边）**，合成完整 DAG。Marker 泛型（`IsFunctionSystem`/`ScheduleConfigTupleMarker`）防 impl 家族重叠 + 定位报错，见《开发工具与语法笔记》§3。
+## 建图、编译与多线程执行
 
-## 6. 建图 → 编译 → 执行
+第一帧开始前，调度表会执行一次 `build_schedule`，按固定五步把图编译成可执行计划：
 
-首帧前 `build_schedule`（schedule.rs:1155）五步：
+1. **分析系统集层级图**：检查有没有循环嵌套，删掉多余的冗余边。
+2. **分析依赖关系图**：检查 `.before` / `.after` 有没有连成死循环（成环直接报错）。
+3. **展开系统集约束**：把贴在系统集上的先后顺序全部下发到集里的每一个具体系统上。
+4. **自动插入命令同步点**：运行 `auto_insert_apply_deferred`，只要一个带 `Commands` 的系统连向后续系统，就在它们中间自动插一个 `ApplyDeferred` 同步点（除非用的是 `*_ignore_deferred`）。
+5. **歧义检查与拓扑排序**：如果两个系统读写冲突却没指定谁先谁后，按设置发出警告或报错；最后通过拓扑排序整理成数组加依赖索引的扁平 `SystemSchedule`，遍历时对 CPU 缓存非常友好。
 
-1. set 层级 DAG 分析（查环、删冗余边）；
-2. 依赖 DAG 分析（before/after 查环）；
-3. **set 拍平**：set 上的顺序约束下推到每个具体系统；
-4. build pass：`auto_insert_apply_deferred` 在有 Commands 的系统出边自动插 `ApplyDeferred` 同步点；
-5. 歧义检测（访问冲突且无顺序 → 按配置警告/报错）→ **拓扑排序**拍成扁平 `SystemSchedule`（schedule.rs:1355）：数组+依赖索引，缓存友好。
+真正跑每一帧时，桌面原生环境默认使用多线程执行器 `MultiThreadedExecutor`：每帧维护一个“就绪集合”，只要一个系统的前置依赖全跑完了，且它的读写访问集和正在跑的系统不冲突，就立刻派给线程池并行执行。唯有 `Main` 总调度表自己用的是单线程执行器 `SingleThreadedExecutor`，因为它里面本来就只有 `Main::run_main` 这一个系统。
 
-执行：native 默认 `MultiThreadedExecutor`（executor/mod.rs:49），每帧算**就绪集**——依赖全部完成且访问不冲突的系统同时跑；`Main` schedule 本身用 SingleThreaded（main_schedule.rs:313-315，它只有一个系统，没得并行）。
+## 完整心智模型与 Unity DOTS 对照
 
-## 7. Schedule 心智模型（校验版）
+把整帧调度里的四个容易混的角色一次对齐：
 
-> **修正 Unity 直觉**：Unity DOTS 其实有几乎同构的东西——真正的分野不是"类 vs 函数"，而是**顺序和并行从哪来**。
-
-```
-一帧 (app.update())
+```text
+一帧执行（app.update()）
 │
-├─ Main schedule（只含 1 个系统 Main::run_main，单线程）   main_schedule.rs:290
-│    └─ run_main 循环 try_run_schedule(label)：
-│         第 1 帧: PreStartup → Startup → PostStartup
-│         每帧:    First → PreUpdate → RunFixedMainLoop
-│                  → Update → SpawnScene → PostUpdate → Last
+├─ Main 总调度（只含 1 个系统 Main::run_main，单线程执行）
+│    └─ 按顺序循环 try_run_schedule(label)：
+│         第 1 帧启动阶段: PreStartup → Startup → PostStartup
+│         每帧常规阶段:    First → PreUpdate → RunFixedMainLoop
+│                          → Update → SpawnScene → PostUpdate → Last
 │
-└─ 每个标签 = 查 Schedules 字典 = 拿到 Schedule 实例：
-     ┌─────────────────────────────────────────────┐
-     │ Schedule(label = Update)                     │
-     │  ① graph      节点+边（add_systems 攒的）    │
-     │  ② executable 首帧编译的扁平执行计划          │
-     │  ③ executor   跑法（native 默认多线程）       │
-     └─────────────────────────────────────────────┘
+└─ 每个标签去 Schedules 字典里查到对应的 Schedule 实例：
+     ┌────────────────────────────────────────────────┐
+     │ Schedule（例如 Update）                        │
+     │  1. graph       节点和依赖边（add_systems 攒的）│
+     │  2. executable  首帧编译好的扁平执行计划        │
+     │  3. executor    执行策略（桌面默认多线程）       │
+     └────────────────────────────────────────────────┘
 ```
 
-四个角色别混：`Schedules`=字典；`Schedule`=一个帧阶段的容器（图+计划+执行器三件套）；`ScheduleLabel`=钥匙；`Executor`=跑法。**Schedule 本身不执行逻辑**，"挨个 Update"发生在 executor 层。
+分清这四个词就不会乱：`Schedules` 是字典，`ScheduleLabel` 是查字典的钥匙，`Schedule` 是单个阶段的容器（图 + 计划 + 执行器），`Executor` 才是真正干活跑系统的执行器。
 
-### Unity DOTS 对照
+### 和 Unity DOTS 的对照
 
-| Unity DOTS | Bevy | 同构？ |
+其实 Unity DOTS 里几乎每个概念都有对应物，真正的分水岭不是“写类还是写函数”，而是**并行从哪来**：
+
+| Unity DOTS | Bevy | 是否同构 |
 |---|---|---|
-| PlayerLoop 子系统 | Schedule | ✅ |
-| ComponentSystemGroup | Schedule 内部结构 | ✅ |
-| ISystem/SystemBase 类 | FunctionSystem（由函数自动生成） | ✅ |
-| `[UpdateInGroup]` `[UpdateBefore/After]` | `.in_set()` `.before()` `.after()` | ✅ |
-| 组内顺序执行，并行手写 Job+Burst | **executor 自动并行** | ❌ 真正分野 |
+| PlayerLoop 子系统 | `Schedule` | 对应 |
+| `ComponentSystemGroup` | `Schedule` 内部的系统集与图结构 | 对应 |
+| `ISystem` / `SystemBase` 类 | `FunctionSystem`（由函数签名自动生成） | 对应 |
+| `[UpdateInGroup]` / `[UpdateBefore]` / `[UpdateAfter]` | `.in_set()` / `.before()` / `.after()` | 对应 |
+| 组内默认顺序执行，要并行得手写 Job + Burst | 执行器按参数签名自动并行 | 核心差异 |
 
-一句话：**Bevy 把 Job 层的并行提升到 System 层**——写函数签名的代价，换来原本手写 Job 才有的并行。
+用一句话概括：**Bevy 把原本在 Job 层才有的自动并行，直接提到了 System 这一层**——多写清楚一点函数参数类型，换来了整个系统层的免锁自动并行。
 
-### 并行规则
+### 什么时候能并行，什么时候必须串行
 
-**能并行 ⇔ 无顺序边 + 访问集不冲突**：
+判定规则只有一条：**没有先后依赖边，且读写访问集不冲突，就能并行**。看三个直观例子：
 
 ```rust
-// 例1 并行✓：读 Time+写 Transform vs 只读 Score，互不相干
+// 例子 1：可以并行 —— 左边读 Time 写 Transform，右边只读 GameScore，完全不冲突
 fn move_bodies(time: Res<Time>, mut q: Query<&mut Transform, With<Velocity>>) {}
 fn update_score_ui(score: Res<GameScore>) {}
 
-// 例2 串行✗：都写 Health，冲突；未声明顺序 → 歧义警告，顺序不定
+// 例子 2：只能串行，且顺序不确定 —— 两者都写 Health，未声明顺序时会触发歧义警告
 fn apply_damage(mut q: Query<&mut Health>) {}
-fn check_death (mut q: Query<&mut Health>) {}
+fn check_death(mut q: Query<&mut Health>) {}
 
-// 例3 串行✗但确定：声明了 after，先 b 后 a
+// 例子 3：串行且顺序确定 —— 加上 a.after(b) 后，每帧固定先跑 b 再跑 a
 fn a(mut q: Query<&mut Health>) {}
-fn b(mut q: Query<&mut Health>) {}   // a.after(b)
+fn b(mut q: Query<&mut Health>) {}
 ```
 
-两种硬屏障（全体等它一个）：① exclusive 系统（拿 `&mut World`，跟谁都冲突）；② `ApplyDeferred` 落账点（Commands 先生效，下游才看得见）。**"挨个 Update"只发生在冲突子集上**，其余每帧并行铺开。不按注册顺序跑的根本原因：注册顺序在并行世界无意义——无冲突系统强行排序是浪费，冲突系统调度器不敢猜（猜错=数据竞争），只能让你声明。
+另外有两种全局硬屏障会迫使全池等它跑完：一是借了 `&mut World` 的独占系统（它和谁都冲突），二是 `ApplyDeferred` 同步点（必须等队列里的增删实体命令全部生效，下游系统才看得见）。
 
-**与 SubApp 的关系**：以上并行都在**单个 Schedule 内**；RenderApp 的渲染在独立线程，是 SubApp 级并行（见《SubApp机制与取舍》§7），两重并行别混。
+这也解释了为什么 Bevy 故意**不按代码注册顺序执行系统**：在多线程并行世界里，给互不冲突的系统硬套注册顺序纯属浪费多核性能；而对有冲突的系统，调度器不敢替你瞎猜谁先谁后，必须由你明确写出来。
 
-## 8. 使用层面的坑（源码注释明确警告，config.rs:348）
+同时注意把两层并行区分开：这里讲的都是**单张 `Schedule` 内部的系统并行**；而官方 `RenderApp` 在独立线程画上一帧，属于 **`SubApp` 级别的跨帧并行**（详见 [SubApp 机制与取舍](SubApp机制与取舍.md)）。
 
-- `(A).after(B)` **不会**把 B 自动加进 schedule——B 没被显式 add 时边悬空，两者乱序跑；
-- 跨 schedule 的 before/after/chain **静默忽略**（Update 里的系统 after FixedUpdate 里的系统 = 没说）；
-- 元组顺序 ≠ 运行顺序（除非 `.chain()`）——别依赖书写顺序。
+## 写调度代码最容易踩的三个坑
 
-## 9. 对自研渲染器的落点
+`crates/bevy_ecs/src/schedule/config.rs` 的注释里专门提醒过这三个常见错误：
 
-"参数即能力声明 → 编译期推导调度"可直接迁移到 bindless 渲染器的资源管理：设计 `Read<Texture>` / `Write<Texture>` 之类的参数类型收集每个 pass 的读写集，**自动推导 pipeline barrier**（写后读=布局转换、写后写=barrier）——正是 Bevy 对 Commands 自动插 ApplyDeferred 的翻版。Vulkan 手写 barrier 最易漏同步，让签名推导是根治手段（详见《开发工具与语法笔记》§3 启发 3）。
+1. **`a.after(b)` 不会自动把 `b` 注册进调度表**：如果你忘了单独添加 `b`，这条依赖边就会悬空，起不到排序作用。
+2. **跨调度表的排序约束会被静默忽略**：在 `Update` 里写 `.after(某个只在 FixedUpdate 里的系统)` 等于没写，不会报错也不会生效。
+3. **元组里的书写顺序不等于运行顺序**：`(a, b, c)` 默认是并行无序的，需要依次执行必须显式加上 `.chain()`。
+
+## 对自研渲染器的启发
+
+Bevy“用参数类型声明读写能力 → 编译期/初始化期自动推导同步点”的思路，几乎可以直接搬进 Vulkan 渲染器的通道编排里：如果给每个渲染 Pass 设计类似 `Read<Texture>` / `Write<Texture>` 的资源声明，就能在组装渲染图时自动推导出图像布局转换和内存屏障（写后读自动插屏障、写后写自动排顺序），就像 Bevy 给 `Commands` 自动插 `ApplyDeferred` 一样，从源头减少手写 Vulkan 同步屏障漏写错写的风险。
 
 ## 相关阅读
 
-- 《System参数与数据访问.md》——参数全量目录、Commands 同步点、Local（本文的参数侧姊妹篇）
-- 《数据层全景：World、Entity、Resource与Asset.md》——参数访问的数据模型
-- 《Bevy结构笔记.md》——帧循环时序、runner、update() 三层
-- 《SubApp机制与取舍.md》——SubApp 级并行与渲染线程
-- 《开发工具与语法笔记.md》§3——本文机制的可迁移 Rust 套路
-- 源码：`bevy_ecs/src/schedule/config.rs`（DSL 本体）、`schedule.rs`（图与编译）、`system/function_system.rs`（函数→System）、`system/system_param.rs`（参数→访问集）
+- [System 参数与数据访问](System参数与数据访问.md)
+- [数据层全景：World、Entity、Resource 与 Asset](数据层全景：World、Entity、Resource与Asset.md)
+- [Bevy 结构笔记](../Bevy结构笔记.md)
+- [SubApp 机制与取舍](SubApp机制与取舍.md)
+- [开发工具与语法笔记](../../../笔记/工程方法/开发工具与语法笔记.md)
+
+> 注：本文基于 Bevy 0.19.1 / 0.20.0-dev 本地源码整理，具体实现请以对应符号名为准。

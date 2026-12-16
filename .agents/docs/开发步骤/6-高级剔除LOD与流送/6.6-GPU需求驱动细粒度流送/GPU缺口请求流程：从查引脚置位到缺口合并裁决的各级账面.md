@@ -1,65 +1,73 @@
-# GPU 缺口请求流程：从查引脚置位到缺口合并裁决的各级账面
+# GPU 缺口请求流程：让 GPU 上报缺档，CPU 合并裁决补货
 
-> 6.6 功能流程导读（2026-10-20 收官，面向下一个读代码的人）：GPU 的"命中且未驻留"差集如何变成稀疏缺口清单、跨帧异步读回、并进 CPU 的需求裁决——全程无当帧等待、无 ACK/重试协议。验收证据归[施工记录](6.6.1-6.6.6-GPU缺口请求施工记录：缺口标记环、快照采样与CPU合并裁决.md)，责任分界背景见[6.4 CPU/GPU 交互篇](../6.4-细粒度流送/粗细粒度流送的CPU与GPU交互：现状与稀疏请求.md)。
+在 6.5 建立了低保真常驻保底之后，画面已经不会因为预算紧张而出现空洞，但还有一个偏差没消掉：CPU 只靠屏幕公式大致估算物体需要哪一档，并不清楚 GPU 经过遮挡测试和迟滞防抖之后真正选中了哪一档。步骤 6.6 打通了最后一条反馈通路——让 GPU 直接把自己“选了但显存里没有”的稀疏缺口写进缓冲区，由 CPU 跨帧无阻塞地读回来合并裁决。本文走读这条反馈闭环的完整流程；背景与边界见[6.4 CPU/GPU 交互篇](../6.4-细粒度流送/粗细粒度流送的CPU与GPU交互：现状与稀疏请求.md)，十项压测验收见[施工记录](6.6.1-6.6.6-GPU缺口请求施工记录：缺口标记环、快照采样与CPU合并裁决.md)。
 
-## 0. 一图看懂：缺口从产生到被消费
+**核心判断：GPU 缺口请求只上报“选中但未驻留”的稀疏差集，不阻塞当帧绘制，也不需要确认重传协议——CPU 在帧首无阻塞读取两帧前的缺口快照，与自身预测合并后依然由 CPU 统一决定上传与淘汰，高模到货后下一帧缺口自然归零。**
+
+## 一、一条缺口信号如何从产生走到自愈
+
+整个缺口请求闭环不需要额外的原子操作，也不新增 CPU 等待点，数据按如下路径流转：
 
 ```text
-cull compute（dispatch = 槽 bump bound）
-  └─ gap_marks[slot] = 0                    ← 清零段：全部槽每帧归零
-build_indirect compute（dispatch = 在场行数）
-  └─ 选中档条目哨兵? → gap_marks[slot] = 1<<level   ← 缺口置位（差集现成点）
-        （回退绘制照旧——缺口只记录不改变画什么）
-帧起（draw_frame，fence 纪律内）
-  └─ GapSnapshot.bits = 本帧槽缺口环快照      ← 两帧前输出，采样收口
-residency_tick（Last）
-  ├─ 逐槽位图 → 账本反查行 → LOD 组 → 基准身份聚合   ← 槽级去重 + 组级归并
-  ├─ 逐档复核驻留（延迟内可能已到货）→ 仍缺才请求
-  ├─ 缺口请求：豁免半径、保留冷却窗 → 引用行置脏       ← GPU 出意见
-  └─ merged 需求 = CPU 预测 ∪ 缺口 → LodDemand 位图   ← CPU 拍板
-flush_uploads（同帧）
-  └─ 盘点按 merged 位图过滤 → 缺口档位获得上传通道 → 驻留更新
-下一帧 b7 表哨兵变化 → GPU 自然选到高档 → 缺口自愈归零
+视锥剔除计算（cull.wgsl，覆盖全部活跃实例槽）
+  └─ gap_marks[slot] = 0                          ← 每帧先把全部槽位清零
+命令组装计算（build_indirect.wgsl，覆盖在场可绘行）
+  └─ 查 b7 变体表：选中档条目 index_count == 0 ?
+       └─ 是 → gap_marks[slot] = 1u << selected   ← 记下缺哪一档（保底绘制照常进行）
+新帧开始（draw_frame，帧槽栅栏通过之后）
+  └─ sample_gaps：把本帧槽缺口环拷进 GapSnapshot    ← 读的是两帧前 GPU 写完的输出，零阻塞
+驻留管理器（residency_tick，Last 阶段）
+  ├─ 遍历缺口快照：槽号 → 实例登记表反查实体行 → 反查 LOD 组与基准身份（自然去重归并）
+  ├─ 逐档复核显存驻留（这两帧延迟里可能已经补齐）→ 确认仍缺失才提请求
+  ├─ 缺口补货请求：豁免距离半径限制，但仍遵守冷却期 → 把引用行重新标脏
+  └─ 最终需求位图 = CPU 预测 ∪ GPU 缺口 → 写入 LodDemand（仍由 CPU 统一裁决）
+同帧上传（flush_uploads）
+  └─ 按合并后的 LodDemand 过滤上传 → 缺失高模进显存并刷新 b7 变体表
+下一帧绘制
+  └─ b7 表哨兵变成有效区间 → GPU 自然选到高模 → gap_marks 写回 0（缺口自动清零）
 ```
 
-## 1. 新资源与文件分工
+整套机制里没有“发送请求 → 等待回复 → 丢包重发”的复杂协议：只要某档还缺着，下一帧 GPU 照常在绘制保底低模的同时再写一次位图；一旦高模传进显存，下帧 GPU 看到有效条目，位图自动变回 0。
 
-| 项 | 位置 | 一句话职责 |
-|---|---|---|
-| 缺口标记环（b9） | `render/resident/tables/instance_table.rs` | HOST_VISIBLE ×2 帧奇偶，逐槽 u32 位图；hazard 表新增一行 |
-| `gap_marks` 清零 | `shaders/gpu_driven/cull.wgsl` | dispatch 覆盖全部槽，清零段 |
-| `gap_marks` 置位 | `shaders/gpu_driven/build_indirect.wgsl` | 选中档哨兵 → `1<<level`，回退绘制照旧 |
-| `GapSnapshot` | `scene/mechanism/assets/residency.rs` | 帧起采样的缺口快照——tick/BRP 的统一消费口 |
-| `gap_mode` 三态 | 同上（ResidencySettings） | Off/GpuOnly/Merged——A/B 开关 |
-| `gap_asset_ids()` | 同上（pub 导出） | 位图→资产身份纯函数（越界位忽略） |
-| merged 归并点 | residency_tick fine 块 | 需求位图与淘汰口径升级为 merged |
-| BRP 三方法 | `remote/features/gap.rs` | gap_stats/gap_census/gap_set |
-| `tools/scene_gap.py` | tools/ | 判定线十项一键压测 |
+## 二、核心文件与职责分工
 
-## 2. 逐时刻走读（scene_gap 场景为线）
+6.6 最初把快照采样写在 `driver/host/frame/gaps.rs`、把策略写在 `residency.rs`；后续代码整理后，当前仓库中对应的真实文件如下：
 
-1. **Off 基线**：缺口环照常被 cull 清零/build_indirect 写（GPU 侧不开关），tick 不消费（gap_mode=Off）——6.5 CPU 预测独走语义零变化。
-2. **GpuOnly**：CPU 期望档预测请求关闭；基准被预算淘汰后，选中档哨兵 → 缺口置位 → 快照 → tick 聚合 → 行置脏 → merged 位图 → flush 上传 → 下一帧 b7 到货 → GPU 选到高档 → 缺口归零——**缺口→上传→自愈闭环**（判定线 1 的 rows_total=72 与 used 上升为证）。
-3. **merged**：CPU 预测与缺口并集进请求集与位图——升级时机吃 GPU 一手证据（迟滞/遮挡后的真实选档），供给权不挪窝。
-4. **off 哑火 → 回开**：off 期快照不消费（rows_last=0），缺口位图持续重写（GPU 不记得发过请求）；回开后缺口自然重新报出——"丢失只推迟升级"（判定线 3）。
-5. **全常驻负例**：预算 0 → 无缺席 → 缺口恒零、零请求（判定线 4 的恒空面）。
+| 核心组件 | 现行文件路径 | 职责 |
+| --- | --- | --- |
+| 缺口标记环（`b9`） | [render/resident/tables/instance_table.rs](../../../../../ash_renderer/src/render/resident/tables/instance_table.rs) | 双帧槽 CPU 可见缓冲区，每个实例槽占一个 `u32` 位图，供计算着色器写、帧首读 |
+| 缺口清零 | [shaders/gpu_driven/cull.wgsl](../../../../../ash_renderer/shaders/gpu_driven/cull.wgsl) | 视锥剔除阶段覆盖全部活跃槽位，把 `gap_marks[slot]` 统一清零 |
+| 缺口标记 | [shaders/gpu_driven/build_indirect.wgsl](../../../../../ash_renderer/shaders/gpu_driven/build_indirect.wgsl) | 发现选中档在 `b7` 里为 0（未驻留）时写入 `1u << selected`，同时照常回退绘制 |
+| 帧首无阻塞采样 | [driver/streaming.rs](../../../../../ash_renderer/src/driver/streaming.rs) | `sample_gaps` 在帧槽栅栏保护下复用临时缓冲读取缺口环写入 `GapSnapshot`（若本帧未跑视锥剔除，读完后再由 CPU 补零） |
+| 快照与位图解析 | [residency/lod_demand.rs](../../../../../ash_renderer/src/scene/mechanism/assets/residency/lod_demand.rs) | `GapSnapshot` 资源与纯函数 `gap_asset_ids()`（把位图展开成对应档位资产 ID，越界位自动忽略） |
+| 三态运行开关 | [residency/residency_settings.rs](../../../../../ash_renderer/src/scene/mechanism/assets/residency/residency_settings.rs) | `GapMode`：`Off`（只靠 CPU 预测）/ `GpuOnly`（仅靠 GPU 缺口补高模）/ `Merged`（双源取并集） |
+| 合并裁决点 | [residency/planner.rs](../../../../../ash_renderer/src/scene/mechanism/assets/residency/planner.rs) | `residency_tick` 消费快照、反查去重、复核驻留，并把合并后的需求位图同时用于上传与淘汰 |
+| BRP 调试与压测 | [remote/features/gap.rs](../../../../../ash_renderer/src/remote/features/gap.rs)、[tools/scene_gap.py](../../../../../tools/scene_gap.py) | 提供 `gap_stats` / `gap_census` / `gap_set` 三接口及十项一键压测脚本 |
 
-## 3. 失败与稳态路径
+## 三、跟着压测场景走一遍五种模式与状态（`scene_gap.py`）
 
-- **陈旧缺口**：快照两帧延迟内的行清账/槽回收 → slot→row 反查失败 → 如实计数丢弃（gap_stale_total）；槽复用碰撞窗口 = 停尸房 2 帧纪律同窗口，误请求一次由冷却窗与幂等续期吸收（施工记录钉明）。
-- **请求半径外的缺口**：豁免半径（已命中可见证据）；预算压力下仍会被 coarse 淘汰循环 shed——over_budget 如实报，缺口下帧重报。
-- **稳态**：全驻留时缺口环全零、零盘点零上传（增量链语义不变）；缺口活跃期 CPU 帧 p95 与关闭档无差（快照采样零阻塞）。
+1. **`Off` 基线模式**
+   GPU 侧照常每帧清零和标记缺口环（不给着色器加开关分支），只是 CPU 侧 `residency_tick` 不消费这份快照，行为完全等同于 6.5 的纯 CPU 预测模式。
+2. **`GpuOnly` 纯缺口驱动模式**
+   关闭 CPU 自身的期望档预测请求。当预算把 0 档高模淘汰掉后，GPU 发现选中的 0 档在 `b7` 里是 0，立即标记缺口 → 帧首采样 → CPU 反查去重并标脏 → `LodDemand` 放行 → 同帧上传补齐 → 下一帧 `b7` 生效，GPU 自动切回高模且缺口归零。压测里清晰记录了整条“缺口上报（`rows_total = 72`）→ 显存占用回升 → 缺口自动清零”的自愈过程。
+3. **`Merged` 双源合并模式**
+   同时采纳 CPU 预测和 GPU 缺口两路信号取并集。高模升级时机能直接吃到 GPU 经过迟滞和遮挡后的真实一手结果，同时预算上限、冷却期和淘汰顺序依然牢牢掌握在 CPU 手里。
+4. **中途关闭消费再重新开启**
+   在 `Off` 期间，CPU 暂停消费快照（`rows_last = 0`），而 GPU 并不会“以为自己报过就不再报”，而是每帧继续如实重写缺口位图。一旦重新切回开启，缺口立刻再次被采集并触发补货，验证了“丢失或延迟缺口信号只会推迟清晰度升级，绝不影响画面连续绘制”。
+5. **全常驻负例（预算为 0）**
+   当所有档位都在显存里时，选中档全员命中有效区间，缺口环恒为 0，不会产生任何多余的请求或上传。
 
-## 4. 代码改动简要解析（`git show --stat` 实数）
+## 四、异常与稳态下的安全边界
 
-**feat 2ff40d647**（10 文件，+426/−40）：
-- `render/resident/tables/instance_table.rs`：缺口环家族 + b9 描述符接线 + hazard 表行（照 b7/b8 扩法，解冻清单=布局加一条 binding）。
-- `shaders/gpu_driven/cull.wgsl` / `build_indirect.wgsl`：清零段与置位点——GPU 侧总共两条语句级改动。
-- `scene/mechanism/assets/residency.rs`：GapMode/GapSnapshot/gap_asset_ids + tick 缺口聚合/merged 归并/三态闸门（本段逻辑主体）。
-- `driver/host/frame/gaps.rs`（采样）+ `driver/host/frame.rs`（接线）：GapSnapshot 采样 + cull 关闭补零。
-- `remote/features/gap.rs` + `remote/mod.rs`：BRP 三方法。
-- `scene/{mechanism/,}mod.rs`、`render/mod.rs`：导出。
+- **陈旧缺口与槽位回收**：快照读的是两帧前的旧输出，如果在这两帧里某个实体刚好被删除、槽位被清理，CPU 通过槽号反查实体行时会失败，系统直接计数丢弃（记入 `gap_stale_total`），绝不越界访问。在极小概率的槽位刚复用窗口（与延迟释放队列的 2 帧窗口对齐），就算偶发多触发一次请求，也会被冷却期和幂等上传自然吸收，不会产生错误画面。
+- **超出请求半径的缺口**：因为 GPU 已经实际选中了该档位，缺口请求特意豁免了距离半径限制；但如果总显存预算实在装不下，后续的预算淘汰循环依然会按规则回收高模并如实上报 `over_budget`，下一帧再由缺口机制按需重报。
+- **稳态性能与零阻塞**：全常驻稳态下缺口环全 0，CPU 零扫描零上传；即便在缺口持续活跃的流送压测期，因为采样完全落在既有的帧槽栅栏保护范围内、且复用同一块内存缓冲区，CPU 帧耗时 p95 与关闭档无明显差异。
 
-**feat 7d49504d7**（1 文件，+310）：`tools/scene_gap.py`。
+## 五、6.6 阶段的改动概要与关键取舍
 
-取舍要点：缺口是"建议"不是命令——进 merged 需求即被 CPU 拍板接受，但预算/冷却/淘汰裁决全部原位；缺口环零原子（每槽单写者），cull 清零 + build_indirect 置位的两段式让"每帧全量重写"纪律不用 host 参与（cull 开启时）。三态里 GpuOnly 的存在证明缺口足以独立驱动细档供给，但默认形态保守（Off）——升级由 BRP/场景脚本显式开。
+6.6 落地分为两笔提交：
+
+- **主体实现（10 个文件，+426 / −40 行）**：在实例表新增 `b9` 缺口环绑定；在 `cull.wgsl` 与 `build_indirect.wgsl` 各自只加一条语句级别的清零与置位逻辑；在驻留管理器中实现 `GapMode`、`GapSnapshot`、`gap_asset_ids` 与合并裁决；在帧首接入无阻塞采样；补齐 BRP 三接口与导出。
+- **压测脚本（1 个文件，+310 行）**：新增 `tools/scene_gap.py` 覆盖十项验收。
+
+这一阶段有三个很务实的设计取舍：第一，把 GPU 缺口定位为“补货建议”而不是“硬性命令”，预算、冷却和淘汰权全留在 CPU 原位；第二，每个实例槽只有唯一的写入者，完全不需要昂贵的 GPU 原子操作，配合“视锥清零 + 命令组装置位”的两段写法，在剔除开启时连 CPU 都不必帮 GPU 清缓冲；第三，保留 `GpuOnly` 用来严格证明缺口链足以独立驱动高模补货，同时将默认模式保守设为 `Off`，由调试命令或压测脚本按需开启。

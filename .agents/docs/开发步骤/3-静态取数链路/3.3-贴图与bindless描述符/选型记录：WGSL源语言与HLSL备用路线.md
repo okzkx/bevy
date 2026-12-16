@@ -1,42 +1,41 @@
-# 选型记录：着色器源语言 WGSL，HLSL 为备用路线
+# 选型记录：着色器源语言沿用 WGSL，HLSL 留作备用路线
 
-日期：2026-09-24。性质：选型决策落账，不构成任何施工验收证据。
+这份记录对应[施工计划](../施工计划：Bindless起步五段拆解.md)里的着色器编译选型与[3.3 段 README](README.md)的前置验证条目。此前在 `frenderer` 项目里习惯写 HLSL（高级着色语言）再编译成 SPIR-V（Vulkan 使用的着色器中间字节码），步骤 3.3 开工前专门重新评估了一次：在本项目里到底该继续用 WGSL（WebGPU 着色语言），还是换回更顺手的 HLSL？
 
-对应[施工计划](../施工计划：Bindless起步五段拆解.md) §编译选型与[本段面板](README.md)前置闸门中的 naga 小样例条目。
+**维持 WGSL → SPIR-V（使用纯 Rust 的 `naga 30.0.1`，开启 `wgsl-in` 与 `spv-out`）作为主路线，把 HLSL + DXC 保留为备用方案。Vulkan 底层只认 SPIR-V，WGSL 并不是技术必需品，选择它是结合本仓库工具链治理和 Bevy 生态后算出来的性价比结论。**
 
-## 起因
+## 1. 先核对本机事实
 
-此前 frenderer 时期的习惯是 HLSL → SPIR-V，本段开工前重提一次：WGSL 是否必要、是否值得换回 HLSL。
+在权衡利弊前，先核对了本机环境的两个客观条件：
 
-## 结论
+1. **`naga 30.0.1` 不支持把 HLSL 当作输入语言**：查看本地 Cargo 缓存里 `naga-30.0.1/Cargo.toml` 的特性表，它的输入前端只有 `wgsl-in`、`glsl-in`、`spv-in`，而 `hlsl-out` 只能把别的语言翻译输出成 HLSL。也就是说，想走“HLSL → SPIR-V”，完全绕不开替换编译器——必须把整条编译工具链换成外部的 `DXC` 或 `glslang`。
+2. **备用路线的外部工具本机已经齐备**：本机安装的 Vulkan SDK `1.4.357.0`（位于 `C:/VulkanSDK/1.4.357.0/Bin`）自带 `dxc.exe` 和 `glslang.exe`。万一真需要切到 HLSL，不需要折腾额外环境安装。
 
-**维持 WGSL → SPIR-V（naga 30.0.1，features `wgsl-in` / `spv-out`）；HLSL/DXC 降为备用路线。**
+## 2. 为什么继续坚持 WGSL
 
-WGSL 本身不是必要条件：Vulkan 只消费 SPIR-V，源语言是纯选型问题。维持 WGSL 是按本项目约束算出的收益结论，不是语言优劣裁决。
+在两种工具链本机都能跑的前提下，继续用 WGSL 有三个很实在的好处：
 
-## 事实核查（2026-09-24，本机证据）
+- **工具链版本可控且纯 Rust**：选择 `naga` 的初衷，就是为了在 `build.rs` 里直接用纯 Rust 依赖完成编译，由 `Cargo.lock` 锁死版本和行为。如果换成 `DXC`，编译行为就会跟着系统里安装的 Vulkan SDK 版本漂移，违背了“锁版本、可复现”的工程习惯。
+- **和 Bevy 生态无缝衔接**：本仓库本身就是 Bevy 源码工作区，Bevy 里的视图结构、矩阵约定、prepass 和 PBR 材质着色器全都是 WGSL。如果硬用 HLSL，每次参考 Bevy 官方着色器都要手动翻译一遍，后续 Bevy 升级还得反复对照。
+- **当前着色器体量小，语法熟悉度不是瓶颈**：步骤 3 的着色器只有几十行，真正花精力的是绑定点布局、SPIR-V 能力声明和结构体字节偏移对齐——这部分无论写 WGSL 还是 HLSL 都一样要做。HLSL 的 `register` / `binding` 对应到 WGSL 的 `@group` / `@binding`，大概半天就能适应。
 
-1. naga 30.0.1 **没有 HLSL 输入前端**。输入侧只有 `wgsl-in`、`glsl-in`、`spv-in`；`hlsl-out` 是输出方向。证据：本地 registry `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/naga-30.0.1/Cargo.toml` 的 feature 表。"HLSL → SPIR-V" 走不通 naga，选 HLSL 必须整条工具链换成 DXC 或 glslang。
-2. Vulkan SDK 1.4.357.0 自带 `dxc.exe` 与 `glslang.exe`。证据：`C:/VulkanSDK/1.4.357.0/Bin`。备用路线的工具本机已就位，切换不产生额外安装成本。
+## 3. 什么时候才启用 HLSL 备用路线
 
-## 维持 WGSL 的理由
+我们把 `HLSL → DXC → SPIR-V` 留作明确的兜底方案，只有触发下面任意一条条件时才考虑切换：
 
-- **工具链治理一致性**：选 naga 是为了纯 Rust 依赖、build.rs 内编译、锁版本锁行为。DXC 锁的是 SDK 版本，SDK 升级则 dxc 随之漂移，与"锁定 naga 30.0.1 锁行为"的既有思路相反。
-- **Bevy 生态是 WGSL**：view 布局、矩阵约定、prepass/材质参考代码均为 WGSL；用 HLSL 等于每次参考 Bevy 源码都手工翻译，且升级后需再同步。
-- **体量与成本**：本段 shader 仅几十行，语言熟练度收益可忽略；实际工作量在 binding 布局、capability 与 SPIR-V 字段偏移核对，这部分两种语言完全一致。HLSL 的 `register`/`binding` 概念映射到 `@group`/`@binding`，迁移成本预计半天。
+- 前置小样例验证中，`naga` 对 bindless 数组扩展（`enable wgpu_binding_array;`）或推送常量地址空间（`var<immediate>`）的支持彻底卡死，且找不到可行的替代写法。
+- 后续开发中遇到了 `DXC` 能正常编译、但 `naga` 明确无法表达的必需特性。
 
-## 备用路线：HLSL → DXC → SPIR-V
+如果真的触发切换，必须同步走完两步：
 
-触发条件（满足其一才考虑切换）：
+1. 在施工计划和本段 README 里正式记录选型变更与触发原因，解除“源语言锁定 WGSL”的旧约定。
+2. 用新工具链重跑全部小样例验证：无长度数组、非一致索引（HLSL 里写为 `NonUniformResourceIndex()`）、必需的 SPIR-V 能力声明、入口函数与结构体字节偏移，全部通过 `spirv-val` 校验。设备支持、编译通过、字节码合法、最终采样正确四项标准一条不能少。
 
-- 小样例验证中 naga 的 `enable wgpu_binding_array;` 扩展或 `var<immediate>` 地址空间支持卡住，且无可行替代写法。
-- 出现 DXC 能表达而 naga 无法表达的必需特性。
+## 4. 前置验证后的最终落地结论
 
-切换时的治理要求：
+本记录原本只负责在开工前定好源语言路线。2026-09-28 执行完前置小样例验证后（完整过程见[前置闸门施工记录](前置闸门施工记录：naga小样例与set-binding表冻结.md)），实测结果非常明确：
 
-- 选型变更落账进施工计划与本面板，注明触发证据，"选型不变"的旧冻结同时解除。
-- 重跑小样例验证：数组类型、NonUniform（HLSL 写法为 `NonUniformResourceIndex()`）、所需 capability、入口与字段偏移，过 `spirv-val`；设备支持、编译成功、SPIR-V 合法、最终采样正确四个验收点不因工具链更换而豁免。
+- WGSL 整套 bindless 接口都能正常表达并编译；
+- 唯一的小缺口是 `naga` 原生输出运行时数组时漏写了 `RuntimeDescriptorArray` 能力声明（触发 `VUID-04680`），但通过 `build.rs` 里一小段 SPIR-V 能力补丁器补上之后，顺利通过 `spirv-val` 与显卡驱动验证。
 
-## 边界
-
-本记录只冻结源语言选型。前置闸门中小样例验证**已于 2026-09-28 执行**（见[前置闸门施工记录](前置闸门施工记录：naga小样例与set-binding表冻结.md)）：WGSL 接口全链能表达能编译，但 naga 原生 runtime 数组输出缺 `RuntimeDescriptorArray` capability（VUID-04680），capability 补丁后过 spirv-val——**DXC 切换条件未命中**（naga 未卡住，补丁器即"可行替代写法"）；本记录的源语言冻结继续有效。**路线已定 runtime+补丁器（2026-09-28 用户拍板，见施工记录 §4）**。
+由于补丁器已经完美解决了缺口、没有触发“卡死无替代方案”的切换条件，因此最终拍板继续沿用 **WGSL + `naga` + SPIR-V 补丁器** 路线，不切 DXC。

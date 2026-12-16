@@ -1,349 +1,360 @@
-# GPU驱动的第一课：从"CPU逐个喂参数"到"GPU自己查表"——5.1新旧两套写法对照讲解
+# GPU 驱动第一课：从逐个推送参数到 GPU 自己查表——新旧两套写法对照
 
-> 2026-10-15 收官配套讲解篇，面向第一次接触 GPU-driven 渲染的读者（即你）。全部代码摘自本仓库 5.1 前后的真实源码，旧代码标注"已退役"。读完你应该能回答四个问题：旧写法每帧在浪费什么、新写法把每一样数据搬到了哪、"写形状"和"环"为什么长那样、5.2/5.3 接下来吃什么。机制先行，比喻只做对照；Unity/UE 类比集中在 §8。
-> **2026-11 现状注**：本课停在 5.1；5.3 起逐 draw push 已完全退役（现值 0B，槽号经 `firstInstance`/`instance_index` 传入），材质记录已扩为 64B（5 条 = 320B）。下文凡"push 4B/材质 32B"均指 5.1 阶段，括号内已补现值。
-> 配套：[施工记录](5.1.1-5.1.6-常驻绘制数据施工记录：对象表、模型环与push退役.md)（判定线证据）、[流程导读](GPU常驻绘制数据流程：从账本行到实例索引的各级账面.md)（账面全景）。
+这篇教程面向第一次接触 GPU-driven（GPU 驱动渲染，也就是把“画什么、怎么画”的数据和决策尽量交给 GPU，而不是每帧由 CPU 逐个下发）的读者。文中所有代码都摘自本仓库 5.1 前后的真实源码，旧代码会明确标出“已退役”。读完之后，你就能清楚回答四个问题：旧写法每帧到底浪费了什么？新写法把数据各自搬到了哪里？为什么数据必须按更新频率拆成三张表并配合双帧槽环形缓冲？以及这套表怎么承接后面的视锥剔除和间接绘制？
 
-## §0 先立三个核心判断（全文反复回来看）
+**核心判断：GPU 驱动渲染的本质不是“用了 GPU”，而是“让 CPU 退出逐物体喂数据和下命令的循环”；把数据按更新频率分家，是 5.1 这一步最关键的设计决策。**
 
-1. **GPU-driven 的定义不是"用了 GPU"，而是"CPU 不逐对象参与绘制决策"**。旧写法里 GPU 每画一个物体都要 CPU 亲口告诉它参数；新写法 CPU 只递一个编号，参数本体住在 GPU 里，GPU 自己去查。
-2. **数据按"写形状"分家，是这一段唯一重要的设计决策**：一份 GPU 数据怎么被安全地更新，取决于它多久变一次——"基本不变"和"每帧都变"必须用两套完全不同的机制，混用要么性能崩、要么是未定义行为。
-3. **"环"不是新发明，你早就写过**：帧 UBO（相机/灯光）和 UI 顶点环就是环。5.1 只是把同样的纪律推广到逐对象数据。
+> 历史演进说明：本课讲解的是 5.1 这一步的改造过程。当时每个 draw 的推送常量从 96 B 缩到了 4 B，每条材质记录是 32 B。从 5.3 改用间接绘制后，逐 draw 的推送常量已经彻底退役为 0 B（槽号改由绘制命令的 `firstInstance` 通过 `@builtin(instance_index)` 传入）；材质记录也在后续扩展到了 64 B，现役步骤 13 则为 80 B。下文凡涉及“push 4 B / 材质 32 B”处，均会注明当时的背景与现行变化。
+> 配套阅读：[施工记录](5.1.1-5.1.6-常驻绘制数据施工记录：对象表、模型环与push退役.md) ｜ [流程导读](GPU常驻绘制数据流程：从账本行到实例索引的各级账面.md)
 
----
+## 一、旧写法：CPU 每帧逐个喂参数（已退役）
 
-## 一、旧世界：CPU 逐个喂参数（已退役的写法）
+### 1.1 数据都留在 CPU 侧
 
-### 1.1 数据在哪里
-
-4.x 收官时，每个可渲染物体在账本里有一行（`InstanceRow`）：
+在步骤 4 结束时，每个可渲染物体在 CPU 侧的实例登记表（`InstanceLedger`）里占一条记录（`InstanceRow`）：
 
 ```rust
-// 4.x（已退役）——行内容就是实例数据终值，但只活在 CPU 侧
+// 步骤 4（已退役）——实例参数只活在 CPU 内存里
 pub struct InstanceRow {
-    pub mesh: Handle<Mesh>,        // 画哪个网格
+    pub mesh: Handle<Mesh>,                 // 画哪个网格
     pub material: Handle<StandardMaterial>, // 用什么材质
-    pub model: Mat4,               // 它在哪（local→world 矩阵）
+    pub model: Mat4,                        // 物体在世界里的变换矩阵
 }
 ```
 
-GPU 侧**没有任何一份"场景里有哪些物体"的账**。GPU 知道的只有：顶点池（ mesh 的几何字节）、bindless 纹理表、每帧一份 128B 的相机/灯光 UBO。物体本身的参数——矩阵、用哪张贴图、什么颜色——每一帧、每一个物体，都由 CPU 亲手塞进 **push constant**。
+那时候，GPU 里**没有任何一张表记录“场景里有哪些物体”**。GPU 手里只有三样东西：存放顶点和索引的几何池、bindless（无绑定表，着色器靠整数下标直接挑贴图）纹理数组，以及每帧一份 128 B 的全局 UBO（Uniform Buffer，放相机矩阵和灯光参数）。
 
-### 1.2 push constant 是什么，为什么它成了瓶颈
+至于每个物体具体在什么位置、贴哪张图、是什么颜色，CPU 每一帧都要挨个塞进 **push constants**（推送常量）里递给着色器。
 
-push constant 是 Vulkan 里一种"跟着命令走的小参数"：录制命令时把字节直接写进命令流，GPU 执行到这条 draw 时就地能读。它快（无绑定开销），但有个硬约束——**总大小有上限（典型 128~256B），而且它是命令流的一部分：一个物体一份，一个都不能少**。
+### 1.2 push constants 为什么会成为瓶颈
 
-我们旧管线每个物体推 96B：
+push constants 是 Vulkan 里一种“直接写进命令流里的小块参数”：CPU 录命令时把字节直接嵌在 `draw` 命令前面，GPU 跑到这条命令时顺手就能读到。它的好处是没有描述符绑定开销，但有两个硬限制：**容量很小（通常只有 128~256 B），而且它是命令流的一部分——场上有多少物体，CPU 每帧就要推多少次。**
+
+旧管线里，每个物体要推 96 B：
 
 ```rust
 // 旧 pipeline.rs（已退役）
 pub struct PushData {
-    pub model: [f32; 16],      // 64B：local→world 矩阵
-    pub tex_index: u32,        // 贴图在 bindless 表里的下标
-    pub sampler_index: u32,    // 采样器下标
-    pub base_color: [f32; 4],  // 材质基色
+    pub model: [f32; 16],     // 64 B：模型矩阵
+    pub tex_index: u32,       // 贴图在纹理数组里的下标
+    pub sampler_index: u32,   // 采样器下标
+    pub base_color: [f32; 4], // 基础颜色
 }
-// pack_push() 把它手工排成 96B 字节，每个 draw 之前推一次
+// pack_push() 把上面字段排成 96 字节，每次 draw 之前推一次
 ```
 
-录制端逐物体循环：
+录制命令时，CPU 只能按物体数量硬跑循环：
 
 ```rust
-// 旧 frames.rs（已退役）——CPU 绘制调用数 = 物体数，push 字节 = 96 × 物体数
+// 旧帧录制代码（已退役）——绘制调用数 = 物体数，推送字节 = 96 × 物体数
 for call in draw.draws {
-    let push_bytes = pack_push(&call.push);   // CPU 每物体打包 96B
+    let push_bytes = pack_push(&call.push); // CPU 为每个物体打包 96 B
     device.cmd_push_constants(..., &push_bytes);
     device.cmd_draw_indexed(..., call.index_count, 1, call.first_index, ...);
 }
 ```
 
-而这份 `call.push` 是宿主每帧现做的——draw_frame 走访账本**全部行**，逐行查驻留、查材质容器、组装 96B：
+更麻烦的是，这个 `call.push` 是 CPU 每一帧现拼出来的：每帧都要把整张实例登记表从头扫到尾，逐个查网格在显存的位置、查材质容器里的颜色和贴图下标，再拼出 96 B：
 
 ```rust
-// 旧 host/frame.rs（已退役）——每帧 O(N) CPU 组装
+// 旧绘制准备代码（已退役）——每帧 O(N) 组装参数
 for (_entity, row) in ledger.rows() {
-    let slot = pool.resident(row.mesh.id())?;      // 现查网格在显存哪
-    let material = std_materials.get(&row.material)?; // 现查材质容器
+    let slot = pool.resident(row.mesh.id())?;         // 现查网格位置
+    let material = std_materials.get(&row.material)?; // 现查材质内容
     draws.push(DrawCall {
         push: PushData {
-            model: row.model.to_cols_array(),      // 矩阵搬进 push
-            tex_index: slots.texture,              // 贴图槽搬进 push
-            base_color: [color.red, ...],          // 颜色搬进 push
+            model: row.model.to_cols_array(), // 拷贝矩阵
+            tex_index: slots.texture,         // 拷贝贴图下标
+            base_color: [color.red, ...],     // 拷贝颜色
         },
-        vertex_base: slot.vertex_base(), ...
+        vertex_base: slot.vertex_base(),
+        ...
     });
 }
 ```
 
-### 1.3 这套写法的三条天花板
+### 1.3 旧写法的三条天花板
 
-| # | 天花板 | 具体机制 |
+| 序号 | 天花板 | 具体问题 |
 |---|---|---|
-| ① | **CPU 每帧成本随物体数线性涨** | DrawList 组装 O(N) + 96B×N 的 push 字节 + N 次录制调用。4.1 把"上传"做成了增量，但"组装绘制"还是每帧全量——物体越多，CPU 每帧越重 |
-| ② | **GPU 是哑的** | 参数全在 CPU 手里，GPU 只能"给什么画什么"。想让它自己剔除不可见的物体？它连"场景里有哪些物体"都不知道——没有表可查 |
-| ③ | 绘制调用数 = 物体数 | N 个物体 = N 条 `cmd_draw_indexed`。10 万物体 = 10 万条绘制命令，光命令处理就是负担 |
+| 1 | **CPU 每帧开销随物体数线性上涨** | 即使场景里所有物体一动不动，CPU 每帧仍要遍历全部物体、打包 `96 B × N` 的参数并录 `N` 条推送命令 |
+| 2 | **GPU 看不到全局场景** | 参数全在 CPU 内存里，GPU 只能“CPU 给一个就画一个”。如果想让 GPU 自己做视锥剔除，它连场景里有哪些物体、包围盒多大都查不到 |
+| 3 | **绘制调用数等于物体数** | 10 万个物体就要录 10 万条 `cmd_draw_indexed`，光 CPU 录命令和驱动派发就已经很吃力 |
 
-**这三条天花板就是"GPU-driven"要拆的东西**：GPU 自己拿数据（修②）→ 自己决定画谁（5.2 剔除）→ 自己写绘制命令（5.3 indirect）。5.1 干的是第一件：**把数据搬过去**。
+所谓 GPU 驱动渲染，就是分三步把这三条天花板拆掉：先把数据搬上 GPU 让它自己查（5.1），再让 GPU 自己判断谁在视野里（5.2 视锥剔除），最后让 GPU 自己写绘制命令（5.3 间接绘制）。
 
----
+## 二、第一步改造：把参数搬进显存，让着色器按编号查表
 
-## 二、第一刀：把参数搬进 GPU——对象表与实例索引
+### 2.1 在显存里建一张对象表
 
-### 2.1 对象表：一张"物体名册"
-
-新写法在 DEVICE_LOCAL 显存里立一张表，一个物体一行（我们叫**实例槽**）：
+新写法在 `DEVICE_LOCAL`（GPU 独享的纯显存，读取速度最快）里建了一张 SSBO（Storage Buffer，着色器可直接读取的大容量显存缓冲区），每个物体占一行，这个行号叫**实例槽（slot）**：
 
 ```wgsl
-// shaders/common/instance.wgsl——GPU 视角的对象表（set2 b0，只读 storage）
+// shaders/common/instance.wgsl——GPU 视角的对象表（set2 b0，只读存储缓冲）
 struct ObjectRecord {
-    first_index: u32,      // 索引池里这个 mesh 从哪开始（画的范围）
-    index_count: u32,
-    vertex_base: u32,      // 顶点池里的起始顶点号
-    material_index: u32,   // 材质环的下标（见 §四）
-    aabb_min: vec4f,       // 局部包围盒（5.2 剔除要用，5.1 先入库）
-    aabb_max: vec4f,
+    first_index: u32,    // 索引池里这个网格从哪里开始
+    index_count: u32,    // 要画多少个索引
+    vertex_base: u32,    // 顶点池里的起始顶点号
+    material_index: u32, // 材质环的下标（第四节详讲）
+    aabb_min: vec4f,     // 局部包围盒最小点（给 5.2 视锥剔除用，5.1 先存好）
+    aabb_max: vec4f,     // 局部包围盒最大点
 }
 @group(2) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 ```
 
-shader 拿到编号就自己查：
+着色器拿到物体的槽号后，直接去显存表里查：
 
 ```wgsl
-// 5.1：push 从 96B 缩到 4B；5.3 起逐 draw push 退役为 0（槽号走 firstInstance）
+// 5.1 时期：push constants 从 96 B 缩到 4 B
+// 5.3 起逐 draw push 彻底取消，槽号直接改用 @builtin(instance_index)
 struct PushParams { instance: u32 }
 var<immediate> push: PushParams;
 
 @vertex
 fn vs_main(@location(0) position: vec3f, ...) -> VsOut {
-    let obj = objects[push.instance];      // ← GPU 自己查表！
-    let model = models[push.instance];     // ← 矩阵也从表里拿（§四讲为什么单独一张表）
+    let obj = objects[push.instance];  // GPU 自己查对象表
+    let model = models[push.instance]; // 矩阵从模型环查（第三节讲为什么单独拆表）
     out.clip = frame.view_proj * (model * vec4f(position, 1.0));
-    out.material = obj.material_index;     // 材质编号传给 fragment
+    out.material = obj.material_index; // 把材质槽号传给片元着色器
     ...
 }
 ```
 
-CPU 侧从"组装 96B"变成"递一个编号"：
+CPU 录制循环立刻瘦身成只递一个 4 B 整数（到了 5.3 连这个循环也合并成一次间接绘制，推送 0 B）：
 
 ```rust
-// 5.1 的 frames.rs（现拆为 driver/host/frame.rs + render/frame/）——当时每物体 push 4B；5.3 后为 0
+// 5.1 时期（5.3 起已进一步升级为一次间接绘制，0 B 推送）
 for call in draw.draws {
-    let push_bytes = call.instance.to_le_bytes();   // 5.1 时 4B，就一个槽号
+    let push_bytes = call.instance.to_le_bytes(); // 5.1 时只推 4 B 槽号
     device.cmd_push_constants(..., &push_bytes);
-    device.cmd_draw_indexed(...);                    // 其余照旧
+    device.cmd_draw_indexed(...);
 }
 ```
 
-这就是判定线"push 字节数与对象数解耦"的**结构**含义：每个 draw 推的东西从"一整个物体的参数"退化成"一个下标"。参数本体（矩阵/贴图/颜色）零推送。
+这一步的意义非常直接：CPU 推送的不再是“物体的一整套参数本体”，而仅仅是一个编号，参数本体彻底常驻 GPU。
 
-### 2.2 为什么叫"槽"而不是"行号"
+### 2.2 为什么叫“稳定槽号”而不是“数组下标”
 
-槽（slot）是**跨帧稳定的编号**：物体 A 入场时分配 7 号，只要它活着就一直用 7 号；它删除后 7 号进回收流程，将来新物体可能复用 7 号。这和 4.1 的"稳定槽账本"是同一个思想往 GPU 侧延伸——账本行记 `instance_slot: Option<u32>`，`None` 表示还没驻留成表（不可画）。
+一个物体创建时，系统分给它比如 7 号槽；只要它还活着，就一直用 7 号槽。当它被删除时，7 号槽进入回收流程，以后新物体可以复用 7 号槽。
 
-为什么不直接用"第几个物体"当下标？因为物体每帧增删，如果用行序当下标，一个物体删除会让后面所有物体编号偏移 = 全表重写。**稳定槽 = 增量的前提**（4.1 教过的课，在第三层账上再上一遍）。
+为什么不直接用“当前第几个物体”做下标？因为物体随时会增删。如果每次删掉中间一个物体就把后面的物体往前挪一位，那么所有后续物体的编号全都会变，GPU 里的整张表就得全部重写。**保持槽号跨帧稳定，是实现增量更新的前提。** 登记表记录里保存 `instance_slot: Option<u32>`，为 `None` 就表示还没上传到对象表，暂时不参与绘制。
 
----
+## 三、核心设计课：为什么模型矩阵不能塞进对象表
 
-## 三、"写形状"：为什么 model 不能和范围参数住同一张表
+你可能会问：既然对象表已经存了网格范围、材质槽号和包围盒，为什么不顺手把 64 B 的模型矩阵也放进去，一张表搞定？
 
-这是本段最重要的设计课。假设我们把 48B 的对象记录改成"范围 + 材质槽 + **model 矩阵**"一张表全装了——看起来更简单，实际会撞上一个 Vulkan 的**规范级数据竞争**：
+如果真这么做，马上就会撞上 Vulkan 里最经典的一类并发错误。
 
-### 3.1 想象一次移动
+### 3.1 设想一个物体正在移动
 
-物体 X 在 7 号槽。用户拖动它，flush 需要把新矩阵写进 7 号槽（`vkCmdCopyBuffer`，transfer 队列）。**同一时刻**，上一帧的 draw（GPU 还在光栅化）正在读 7 号记录里的旧矩阵。
+假设物体 X 住在 7 号槽。这一帧玩家拖动了它，传输队列（transfer queue）执行 `vkCmdCopyBuffer` 往 7 号槽写新矩阵。**就在同一时刻**，GPU 的图形队列可能还在光栅化上一帧的画面，正在从 7 号槽里读取旧矩阵。
 
-一次是写、一次是读、两边没有同步依赖——这在 Vulkan 规范里是 **data race → 未定义行为**。不是"可能闪一帧"的良性竞态，是 UB；同步验证层（synchronization validation）会把它当 buffer hazard 抓出来，我们的"零 VUID"判定线直接爆。
+一边在写、一边在读，两条命令之间又没有任何同步依赖——这在 Vulkan 规范里属于**数据竞争（data race），直接导致未定义行为**。它不只是“画面闪一下”，同步验证层会直接报缓冲读写冲突（VUID 报错）。
 
-（对齐记忆：4.2/4.4 处理"同柄内容重传"时用 swap-on-commit——**新槽写新内容，旧槽进停尸房**——躲的就是同一个问题。）
+### 3.2 每次移动都“分新槽 + 延迟回收旧槽”行不行？
 
-### 3.2 swap-on-commit 救得了材质，救不了移动
+之前处理“替换网格”时，我们的确用过这招（叫 swap-on-commit）：给新内容分一个新槽，旧槽先放进延迟回收队列，等 GPU 跑完旧帧再回收。
 
-换绑/热重载走"新槽 + 旧槽停尸房"没问题，因为**稀疏**。但移动是高频操作：10 万物体里 1 万个每帧都在动，每个动的物体每帧都要"新槽 + 旧槽进停尸房"。停尸房的排空条件是"等全部帧槽的 fence"（证明没有在飞 draw 还在读）——free list 永远是空的（刚排空又塞满），于是**每帧 flush 都在等 GPU 把帧跑完 = 流水线全停**。异步上传机器直接报废。
+这套做法对“换网格、换绑”完全没问题，因为这些操作很少发生。但**移动是高频操作**：如果 10 万个物体里有 1 万个每帧都在动，每帧就要新分 1 万个槽、扔进回收队列 1 万个旧槽。回收队列想要释放旧槽，必须等待所有正在执行的帧结束（等全部 fence）。结果就是空闲列表刚清空又塞满，每帧上传都要硬等 GPU 把前面的帧全画完，整个异步流水线彻底卡死。
 
-### 3.3 落定：按"写形状"分三张表
+### 3.3 结论：按“更新频率”拆成三张表
 
-数据按**变化频率**（= 写形状）拆开，每块用配得上它的安全机制：
+一份数据该用什么方式安全更新，完全取决于它多久变一次、规模有多大。按更新频率拆开后，每一张表都能用上最合适、最省事的安全机制：
 
-| 表 | 内容 | 变化频率 | 写法 | 在飞安全凭什么 |
+| 数据表 | 存什么 | 多久变一次 | 怎么写 | 怎么保证不和执行中的 GPU 冲突 |
 |---|---|---|---|---|
-| **对象表** | mesh 范围、材质槽号、局部包围盒 | 基本不变（只有入场/换绑/换网格才变） | **每槽写一次**；更新 = 新槽 + 旧槽停尸房 | 读侧：图形提交等上传票据；写侧：复用槽必先经停尸房排空（等全部帧槽 fence） |
-| **模型环** | model 矩阵 | 每帧都可能变（动了才写） | draw_frame 增量重写：只写"这一帧里变过的行" | `wait_for_slot` 的帧槽 fence——与本帧 UBO 同一条证据链 |
-| **材质环** | base_color、贴图槽号 | 少量变 | draw_frame 每帧**全量**重写（量级 = 可绘材质数，头盔才 5 个） | 同上 |
+| **对象表** | 网格索引范围、材质槽号、局部包围盒 | 几乎不变（仅新增、换网格或换绑时变） | **每槽只写一次**；真要改就分新槽，旧槽进延迟回收队列 | 读侧等上传票据；写侧只用新槽或已排空归还的旧槽 |
+| **模型环** | 模型矩阵 | 每帧都可能变（移动了才变） | 每帧**增量写**：只写这帧动过的物体 | 双帧槽轮流写 + `wait_for_slot` 的 fence |
+| **材质环** | 颜色、物理着色参数、贴图槽号 | 偶尔变，但总数很少 | 每帧**全量重写**（按唯一材质数，比如头盔场景只有 5 种） | 同上 |
 
-理解的关键：
+拆完之后，每一张表的定位都非常干净：
 
-- **对象表不是"每帧更新的表"，是"几乎不更新的表"**——所以它敢放 DEVICE_LOCAL（GPU 独享显存，最快），也敢承诺"这个槽的内容永远不用改"（要改就换槽）。shader 读它零竞态。
-- **model 单独拆出来**，不是因为矩阵特殊，是因为它属于"移动 = 改内容"的一类。易变数据的家不是常驻表，是**环**（§四）。
-- **材质环选"全量重写"是个杠杆**：材质内容本身会变（mutate、贴图热重载），如果材质记录也走"写一次 + 换槽"，那么 10 万个实例共享 5 个材质时，改一张贴图 = 5 个材质换槽 = **10 万个对象记录跟着换槽**（它们记着材质槽号）——链式 churn。全量重写把这条链砍断：贴图变了，下一帧材质环里那 5 条记录自然就是新值，10 万个对象记录**一个都不用动**（它们记的槽号没变）。代价是每帧重写"材质数 × 64B"——几百字节，忽略不计。
+- **对象表只存物体的“固定定义”**，几乎不改，所以敢放进 GPU 读取最快的 `DEVICE_LOCAL` 纯显存，而且敢向着色器保证“任何在用槽里的内容永远完整、不会被中途篡改”。
+- **模型矩阵属于“动态状态”**，单独搬进 CPU 可直接写入的双帧槽环形缓冲（见下一节），移动时完全不需要动对象表，也不消耗传输批次。
+- **材质环选全量重写，是为了避免连锁更新**：假设 10 万个物体共用 5 种材质，现在改了其中一种材质的贴图。如果材质也走“改内容就换新槽”，那 5 个材质换了槽号，引用它们的 10 万条对象记录全得跟着换槽重写！改成每帧把那 5 条材质记录原位重算写进本帧材质环后，**10 万条对象记录一条都不用动**。代价只是每帧多写几百字节（5.1 时 5 × 32 B = 160 B；现役 5 × 80 B = 400 B），完全可以忽略。
 
-一句话总结写形状：**"写一次"的数据最贵也最安全，"增量写"的数据要自带两份轮转，"全量写"的数据必须足够小。**三类数据放错位置，要么撞 hazard，要么白搬。
+总结一句话：**几乎不变的大表用“只写一次 + 换槽”，每帧局部变动的大表用“双帧槽增量环”，数据总量很小且会变的小表用“双帧槽全量环”。**
 
----
+## 四、环形缓冲：易变数据是怎么安全写入的
 
-## 四、"环"：易变数据的家（你其实早就写过）
+其实“环形缓冲”并不是 5.1 新发明的概念——早在步骤 3 写每帧相机 UBO 和 UI 顶点缓冲时，本仓库就已经在用了。5.1 只是把同一套规则推广到了模型矩阵和材质参数上。
 
-### 4.1 环解决的问题只有一个——而且 barrier 管不了它
+### 4.1 为什么内存屏障（barrier）管不了 CPU 直接写显存
 
-一块 host-visible buffer，CPU 每帧写、GPU 每帧读。**CPU 写第 N 帧时，GPU 可能还在执行第 N-1 帧的 draw（它正在读同一块 buffer）**——直接写 = 又是 hazard。
+`HOST_VISIBLE` 缓冲允许 CPU 用指针直接 `memcpy` 往里写数据。问题是：当 CPU 准备写第 N 帧数据时，GPU 可能还在执行第 N−1 帧的绘制，并且正在读同一块缓冲。
 
-先排除一个常见误解：**"为什么不用 barrier，在绘制完之后再执行修改 buffer 的命令？"**——因为 barrier 是录进命令缓冲的指令，它排序的是 **GPU 命令之间**的访问（布局迁移、同提交内写后读、跨提交配信号量的交接，这些岗位我们一直在用屏障和票据信号量）。而环要处理的写是**宿主映射内存的直接写**（`vkMapMemory` 的指针 `memcpy`）——它根本不是一条 queue 命令，barrier 排不了它的队；规范对 mapped memory 的纪律就是"宿主访问不得与在飞 GPU 访问并发"，这句话没有命令侧的执法点，只能靠 **CPU 侧选时机**。
+很多人第一次会问：**“能不能只留一块缓冲，用 Vulkan 的 barrier 排个队，等 GPU 画完再写？”**
 
-选时机的武器 = fence：**CPU 等到"上一轮使用者已经跑完"再写**。环 ×N 份轮转给这个等待留出空间——只有一个 buffer 时，CPU 每帧都得等 GPU 全跑完（= MAX_FRAMES_IN_FLIGHT 退化成 1，异步流水线掐死）；×2 份后，CPU 写 0 号环时 0 号环的旧读者已被 fence 证明退场，GPU 正在读的是 1 号环。**环不是 barrier 的替代品，环 + fence 是宿主写的组合拳**：环解决物理重叠，fence 证明时机安全。
+答案是不行。barrier 是录在 GPU 命令流里的指令，它只能协调 **GPU 命令与 GPU 命令之间** 的先后顺序。而 CPU 通过映射指针直接 `memcpy`，根本不是一条 GPU 命令，barrier 根本管不到它。Vulkan 规范对 CPU 映射内存的要求很简单：**当 GPU 命令还在读这块内存时，CPU 绝对不能同时写它。** 唯一能做到这一点的，是靠 CPU 主动选好写入时机。
 
-解法：备 **MAX_FRAMES_IN_FLIGHT 份**（我们 = 2），按帧槽轮转。帧 N 用 0 号环，帧 N+1 用 1 号环，帧 N+2 又轮回 0 号环。**CPU 敢写 0 号环的前提，是帧 N 的提交已经跑完了**——这正是 `wait_for_slot` 里那个 fence 等的事情：
+### 4.2 双帧槽轮流用 + fence 确认时机
 
+为了既不撞车、又不让 CPU 每帧傻等 GPU 全部画完，我们准备 `MAX_FRAMES_IN_FLIGHT` 份副本（本仓库为 2 份），按帧槽奇偶轮流用：第 N 帧用 0 号环，第 N+1 帧用 1 号环，第 N+2 帧再回到 0 号环。
+
+CPU 什么时候才敢往 0 号环里写？答案是等 `wait_for_slot` 里的 fence 返回，证明上一次使用 0 号环的那一帧（第 N−2 帧）已经在 GPU 上彻底跑完：
+
+```text
+第 N-2 帧用了 0 号环
+  -> 第 N 帧开头调用 wait_for_slot，等待 0 号帧槽的 fence 返回
+  -> CPU 确认 GPU 已经不再读 0 号环
+  -> 现在可以放心地写 0 号帧 UBO、0 号模型环、0 号材质环
+  -> 与此同时，GPU 正在画的第 N-1 帧读的是 1 号环，两边互不干扰
 ```
-帧 N-2 用 0 号环 → 帧首 wait_for_slot 等它的 fence → CPU 确认 GPU 读完了
-→ 现在 CPU 写 0 号环才安全 → 帧循环里 write UBO / 写模型环 / 写材质环全在这之后
-```
 
-### 4.2 三个"环"，同一个纪律
+在代码里，相机 UBO、模型环和材质环就排在一起写，全部受同一个 `wait_for_slot` 的 fence 保护：
 
 ```rust
-// draw_frame 里三兄弟排在一起——同一套 fence 纪律
-tables.frame_ubo(frames.current_index())          // 帧 UBO：相机/灯光（3.4 就有）
+// draw_frame 里都在 wait_for_slot 之后写入，共享同一套同步保护
+tables.frame_ubo(frames.current_index())
     .write(0, &pack_frame_uniforms(...))?;
-drawlist::write_model_ring / write_material_ring(instance_tables, ledger, ...) // 模型环 + 材质环（5.1 新增；原 write_rings 已拆分）
-    .or_fatal("模型/材质环写失败，渲染链无法继续")?;
+drawlist::write_model_ring(instance_tables, ledger, ...)?;
+drawlist::write_material_ring(instance_tables, ledger, ...)?;
 ```
 
-帧 UBO 是"每帧全量重写"的环（128B 全量），UI 顶点环是"每帧整换"的环，模型环是"每帧**增量**"的环——写多少不同，安全机制完全一样。**环 = 按帧槽轮转的多份拷贝 + fence 保证写时无人读**。
+### 4.3 模型环的增量更新：为什么脏标记要准备两份
 
-### 4.3 模型环的增量写：为什么是"两个帧槽各写一次"
+模型环有 0 号和 1 号两份副本。如果第 N 帧物体 A 移动了，CPU 只把新矩阵写进 0 号模型环，那么 1 号模型环里躺着的还是旧矩阵。等到第 N+1 帧轮到用 1 号环时，物体就会突然跳回旧位置，出现“一帧新、一帧旧”的闪烁！
 
-增量写有个隐蔽问题：帧 N 改了物体 A 的矩阵，但 0 号环上 A 的旧矩阵是帧 N-2 写进去的——**1 号环还躺着旧的**。所以账本里立了**两套待写标记**（按帧槽奇偶）：
+解决办法很朴素：在登记表里维护**两套待写集合**（`model_dirty[0]` 和 `model_dirty[1]`）。只要物体移动了，就同时记进两套集合：
 
 ```rust
-// ledger.rs：改模型时，两个帧槽的环都标记"欠一次写入"
+// 物体移动时，标记两份模型环都需要更新这个物体
 pub(crate) fn mark_model_dirty(&mut self, entity: Entity) {
-    self.model_dirty[0].insert(entity);   // 0 号环欠写
-    self.model_dirty[1].insert(entity);   // 1 号环欠写
+    self.model_dirty[0].insert(entity); // 0 号环欠写一次
+    self.model_dirty[1].insert(entity); // 1 号环欠写一次
 }
-// draw_frame(frame) 只取自己奇偶的那套，写完清掉；
-// 另一套留给下一帧——两帧之后，两个环都新鲜
+// 第 N 帧只取出自己帧槽对应的那套集合写完并清空；
+// 另一套留给第 N+1 帧补写——两帧之后，两份模型环都是最新的。
 ```
 
-代价：每个改动行每帧写 64B（两个环交替），**静态场景零写入**。对比旧写法：每帧每物体 96B push——动态物体省在"只写改动的"，静态物体的参数彻底离开 CPU。
+这样一来，每移动一个物体，只需要在连续两帧里各写一次 64 B；静止不动的物体则完全零写入。
 
-### 4.3 材质环为什么敢全量重写
+### 4.4 材质环为什么直接全量重写
 
-材质记录的量级是**唯一材质数**（不是实例数！）——FlightHelmet 六个 primitive 共享 5 个材质，重写 5 条 × 64B = 320B（5.1 时为 32B/条 = 160B，后扩为 64B）。而且每帧从资产容器现读意味着：材质参数 mutate、贴图槽换指，**下一帧自动生效，不需要任何失效通道**。4.2 立的"材质没有 GPU 驻留内容"这句话在新世界里依然成立——材质环本质上是"每帧把材质参数当全局量重报一遍"。
+材质环按**唯一材质数量**算大小，而不是按物体数量算。像头盔测试场景虽然有多个子网格，但只共享 5 种材质，哪怕把它们复制成 10 万个物体，唯一材质还是只有 5 种。
 
----
+如果给材质做增量更新，就得监听材质修改、贴图替换、贴图重加载等各种事件，还要维护双份脏集合，一旦漏标就会闪烁。相比之下，每帧直接从 Bevy 资产容器现读全部在用材质、整表重写一次，才几百字节的开销，不仅省代码，还自动保证任何材质修改都在下一帧立刻生效。
 
-## 五、槽位的生与死：停尸房（你已经见过两次了）
+## 五、槽位的回收与复用
 
-实例槽是 GPU 资源，删除不能立刻复用——在飞 draw 可能还在读旧记录。这套纪律 4.4 在网格区间上建过（MeshPool 停尸房），对象表照抄同一套：
+实例槽是 GPU 资源，删掉一个物体时，不能立刻把它的槽号分给新物体。
 
-```
-despawn → update_ledger 清行，旧槽进 ledger.freed_slots（纯整数账，账本零 Vulkan）
-        → flush 开头把 freed_slots 送 InstanceTables 停尸房（仍不可复用）
-        → 下帧 flush 开头 drain_graveyard：
-              等"图形最后使用"（全部帧槽 fence = 没有任何 draw 还在跑）
-              → 归还 free list → 之后 alloc 才可能拿到它
-```
+原因很简单：删物体是在这一帧发生的，但 GPU 上可能还在跑上一帧提交的绘制命令，那一帧的绘制列表里还包含这个已经删掉的物体，着色器此刻正在读它原来占用的 7 号槽。如果立刻把 7 号槽分给新物体并写入新数据，就会覆盖正在被 GPU 读取的旧记录。
 
-**"删了就复用"为什么是 bug**：删除那一帧的上一帧提交还在 GPU 上跑，它的 DrawList 里还有这个物体（删除是这帧才发现的），它正在读 7 号记录。此刻复用 7 号 = 覆盖在飞 draw 正在读的内存。旧内容**多活一帧**是安全的价格，与网格区间/旧贴图完全同款。
+所以旧槽必须走一套和网格池、贴图缓存一样的延迟回收流程：
 
-材质槽例外：**bump-only 永不回收**。材质数量级小（唯一材质数），回收要跟踪"还有没有行引用它"，维护成本买不回那几十个槽——泄漏有界（65536 上界，超限报错）。这是工程判断：不是所有资源都值得建完整的回收链。
-
----
-
-## 六、新世界全流程：一个物体从 spawn 到上屏
-
-```
-[Update]          BRP spawn：实体入场
-[PostUpdate]      update_ledger（传播后）：
-                    行入账 {mesh柄, material柄, model终值, slot:None, bound:None}
-                    dirty 置位
-[Last·flush_uploads]
-  0. 三家停尸房排空（网格区间/旧图/旧实例槽，共用一次"等全部帧槽 fence"）
-  1. 脏行盘点：mesh 驻留? 材质五槽驻留? （4.x 语义原样）
-  2. mesh 腿完成 →
-       ensure_material_slot（材质槽 bump，跨帧稳定）
-       alloc_object_slot（free list 优先，否则 bump 游标）
-       记录身份比对 (mesh_id, ticket, material_id)——变了才换槽
-       48B 记录排进本批 staging → vkCmdCopyBuffer → 对象表
-       旧槽(若有)进停尸房
-       mark_model_dirty（两套奇偶）
-  3. 提交 transfer 批 → 票据 T
-[Last·draw_frame]
-  4. wait_for_slot（帧槽 fence）
-  5. acquire
-  6. DrawList 槽位枚举：行 → {instance: slot, 池引脚}   ← CPU 只递编号
-  7. 帧 UBO 写 + 模型环增量写 + 材质环全量写（同一条 fence 纪律之下）
-  8. 录制：绑 set0/1/2 → 5.1 时每 draw push 4B；5.3 起一次 cmd_draw_indexed_indirect（0B push）
-     （图形提交在 GPU 侧等票据 T——"对象表写完了才可画"）
-[present]
+```text
+删除物体
+  -> 登记表清掉记录，把旧槽号放进纯整数队列 ledger.freed_slots（登记表不碰 Vulkan）
+  -> flush_uploads 开头把 freed_slots 移交给 InstanceTables 的延迟回收队列（暂时不可复用）
+  -> 下一帧 flush_uploads 排空延迟回收队列：
+       先等待全部帧槽的 fence 完成（确认 GPU 上已无旧帧在读）
+       -> 把旧槽号放回空闲列表 free_list
+       -> 之后分配新实例时就能安全复用这个槽号
 ```
 
-shader 侧（新世界的完整消费端）：
+至于材质槽，设计上是**只递增分配、不回收**（上限 65536，超限报错）。因为唯一材质数量通常很小，为回收几十个槽去维护一套复杂的引用计数得不偿失，而且槽号永不回收还能保证对象表里的 `material_index` 跨帧稳定不变。
+
+## 六、把整条流程串起来：一个物体从生成到上屏
+
+```text
+[Update]            通过远程接口或代码生成新实体
+[PostUpdate]        变换传播完成后，update_ledger 把新物体写入登记表
+                    （此时 instance_slot = None），并加入脏集合
+[Last · flush_uploads]
+  1. 统一排空延迟回收队列（网格、贴图、对象槽共用一次“等全部帧槽 fence”）
+  2. 扫描脏记录，确认网格和贴图已经上传完：
+     - 为材质分配或查找稳定槽号（ensure_material_slot）
+     - 为物体分配对象槽（优先复用 free_list，否则递增分配）
+     - 比对记录身份 (mesh_id, mesh_ticket, material_id)，有变化才换槽
+     - 把 48 B 对象记录写入本批中转缓冲区，排好拷贝到对象表的命令
+     - 如有旧槽则放进延迟回收队列；同时把实体记进两份模型环的待写集合
+  3. 提交传输批次，拿到上传票据 T
+[Last · draw_frame]
+  4. wait_for_slot（等待当前帧槽的 fence 返回）
+  5. 获取交换链画面（acquire）
+  6. 枚举当前所有可绘制的实例槽号
+  7. 写帧 UBO、增量写本帧模型环、全量写本帧材质环
+  8. 绑定 set0 / set1 / set2 并提交绘制
+     （5.1 时逐物体推 4 B 槽号；5.3 起直接一次间接绘制，推送 0 B；
+       图形队列会在 GPU 侧先等票据 T 完成，确保对象表已写妥）
+[Present]           提交画面显示
+```
+
+着色器端完整消费示例（以 5.1 写法展示；5.3 起 `push.instance` 换成了 `@builtin(instance_index)`）：
 
 ```wgsl
 @vertex
-fn vs_main(@location(0) position: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f) -> VsOut {
-    let obj = objects[push.instance];    // 范围/材质槽/包围盒
-    let model = models[push.instance];   // 矩阵从模型环来
+fn vs_main(
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+) -> VsOut {
+    let obj = objects[push.instance];  // 网格范围、材质槽号、包围盒
+    let model = models[push.instance]; // 当前帧模型矩阵
     out.clip = frame.view_proj * (model * vec4f(position, 1.0));
     out.world_normal = normal_cofactor(model) * normal;
-    out.material = obj.material_index;   // flat：编号不是几何量，不插值
+    out.material = obj.material_index; // flat：整数编号不能在三角形内部插值
     out.uv = uv;
     return out;
 }
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
-    let mat = materials[in.material];    // 颜色/贴图槽从材质环来
-    let albedo = textureSampleLevel(textures[mat.tex_index], samplers[mat.sampler_index], in.uv, 0.0)
-                 * mat.base_color;
-    ... // Lambert/Unlit/Normal 三模式照旧
+    let mat = materials[in.material]; // 从材质环读颜色与贴图下标
+    let albedo = textureSampleLevel(
+        textures[mat.tex_index],
+        samplers[mat.sampler_index],
+        in.uv,
+        0.0,
+    ) * mat.base_color;
+    // 后续光照计算照旧
 }
 ```
 
-一个值得钉住的细节：`objects[push.instance]` 用 push constant 当下标——push 在一个 draw 内是常量，GPU 不需要 NonUniform 修饰（那是"同一 draw 内每线程下标不同"才需要的）。
+这里有一个值得记住的小细节：在同一次 draw 里，`push.instance`（以及 5.3 的单个间接绘制条目对应的 `instance_index`）对当前绘制里的所有线程都是同一个值，所以访问 `objects[...]` 不需要额外的 `NonUniform`（非一致索引）修饰。
 
----
+## 七、新旧写法逐项对照
 
-## 七、新旧逐项对照总表
-
-| 事项 | 旧写法（≤4.x） | 新写法（5.1 起） | 差在哪 |
+| 对比项 | 旧写法（步骤 4 及以前） | 新写法（5.1 起） | 核心变化 |
 |---|---|---|---|
-| model 矩阵 | 每 draw push 64B | 模型环 64B/槽，动了才写 | 静态物体矩阵永远不过 CPU |
-| 材质参数/贴图槽 | 每 draw push 12B，每帧从容器现读 | 材质环 64B/材质（5.1 时 32B），每帧全量重写 | 参数与物体数解耦（×材质数） |
-| mesh 范围 | CPU 侧 DrawCall 字段 | 对象表记录（副本）+ CPU 引脚并存 | GPU 可自查（5.3 indirect 的前提） |
-| draw 命令 | N 条 cmd_draw_indexed + N 次 push 96B | 1 条 cmd_draw_indexed_indirect + 0B push（5.1 时 N 条 + 4B） | **命令数解耦**（5.3 indirect 收口） |
-| DrawList 组装 | O(N) 组装 96B 参数 | O(N) 查槽号（组装参数职责已死） | CPU 每物体工作量：96B 打包 → 槽号查表（5.3 后 0B push） |
-| 场景全景表 | 无 | 对象表（GPU 可查） | **5.2 剔除的存在前提** |
-| 移动物体成本 | 96B push（每帧每个 draw） | 64B 环写（只写改动的） | 静态场景趋零 |
-| 删除/复用 | 无槽概念 | 停尸房 + free list | 第三层账（资产/实体/实例槽） |
-| 包围体 | 无 | 局部 AABB 入库（本段）+ 保守变换纯函数 | 5.2 compute 剔除的粮食 |
+| 模型矩阵 | 每个 draw 推 64 B | 放模型环，每槽 64 B，动了才写 | 静止物体的矩阵彻底不经过 CPU |
+| 材质参数与贴图槽 | 每个 draw 推 12 B，每帧现查容器 | 放材质环（5.1 为 32 B，后续 64 B，现役 80 B），每帧按唯一材质重写 | 开销只和唯一材质数有关，和物体总数脱钩 |
+| 网格索引范围 | 只存在 CPU 的绘制调用里 | 写入对象表（5.1 时 CPU 暂留一份副本，5.3 后全由 GPU 读） | 为 5.3 间接绘制铺路 |
+| 绘制命令 | N 条 `cmd_draw_indexed` + 推 `96 B × N` | 5.1 为 N 条 + 推 4 B；5.3 起合并为 **1 条间接绘制 + 0 B 推送** | 绘制调用次数与物体数量彻底脱钩 |
+| 场景全局表 | 无 | 纯显存对象表 | GPU 第一次看得到全部物体，是 5.2 剔除的前提 |
+| 移动物体开销 | 96 B 推送（每帧所有物体都要推） | 64 B 模型环写入（只写动过的物体） | 静止场景接近零写入 |
+| 删除与复用 | 无槽位概念 | 延迟回收队列 + 空闲列表 | 在资产层、实体层之外建立第三层实例槽管理 |
+| 包围盒 | 无 | 网格转换时扫出局部 AABB 存入对象表 | 直接提供给 5.2 视锥剔除 |
 
-**诚实的边界**（别高估 5.1）：CPU 仍每帧走访全部账本行（槽位枚举 O(N)），绘制命令仍逐物体录制。5.1 拆掉的是"逐对象参数的 CPU 推送"；"逐对象命令的 CPU 录制"归 5.3 indirect，"逐对象可见性判断"归 5.2 compute。三刀砍完才是完整的 GPU-driven。
+也要客观认清 5.1 这一步的边界：完成 5.1 时，CPU 仍然每帧要遍历一遍实例登记表来枚举槽位，并且当时仍按物体数量循环录绘制命令。5.1 砍掉的是“CPU 逐物体推送参数”，5.2 砍掉“CPU 决定画不画”，5.3 才真正砍掉“CPU 逐物体录绘制命令”。三步合起来才是完整的 GPU 驱动闭环。
 
----
+## 八、和 Unity / Unreal 概念的对照
 
-## 八、Unity/UE 对照（你的母语参照系）
+如果你更熟悉 Unity 或 Unreal，可以这样把本仓库的概念和商业引擎对上号：
 
-| 本工程 | Unity | UE |
+| 本仓库机制 | Unity 对应概念 | Unreal 对应概念 |
 |---|---|---|
-| 对象表（范围+材质槽+包围盒，GPU 可查） | GPU Resident Drawer 的 GPU instance data（Unity 6 内部，用户 API 不可见） | mesh pass 的 GPU scene 数据 + primitive fuzzy mapping |
-| 模型环（每帧增量写易变矩阵） | 传统路径 per-object `unity_ObjectToWorld` cbuffer（SRP Batcher 合批的那份）——本质也是环式 cbuffer | FPrimitiveSceneProxy 每帧 upload 的 primitive uniform |
-| 材质环（每帧重写小表） | SRP Batcher 的 per-material cbuffer 思想（材质数据与物体数据分列） | material uniform buffer 集 |
-| 槽号索引（5.1 push 4B；5.3 后 firstInstance/instance_index） | SRP Batcher 的 `unity_InstanceID`/instance offset——同一刀：CPU 递索引不递数据 | indirect draw 的 DrawIndexedArgs，参数在 GPU |
-| 停尸房 | 未必暴露（引擎内部 JobSystem 时序管理） | RHI 的 deferred delete 队列（等 fence 再真删） |
+| 对象表（范围 + 材质槽 + 包围盒） | Unity 6 GPU Resident Drawer 内部的 GPU instance data | GPU Scene 里的 Primitive 数据 |
+| 模型环（双帧槽增量写矩阵） | SRP Batcher 合并管理的 per-object 常量缓冲（`unity_ObjectToWorld`） | `FPrimitiveSceneProxy` 每帧上传的变换缓冲 |
+| 材质环（按唯一材质重写小表） | SRP Batcher 把材质参数拆到 per-material 常量缓冲的思路 | Material Uniform Buffer 集合 |
+| 实例槽号（5.1 为 4 B push，5.3 为 `instance_index`） | `unity_InstanceID` / instance offset，同样只递编号不递参数本体 | 间接绘制的 `DrawIndexedArgs`，参数放在显存 |
+| 延迟回收队列 | 引擎内部随任务与帧时序管理的延迟销毁 | RHI 的 Deferred Delete 队列（等 fence 完成后释放） |
 
-你之前问过的 Unity bindless 三层拆解里有一条"标准路径无 bindless"——5.1 之后可以再加一句：**Unity 6 的 GPU Resident Drawer 就是我们 5.1+5.2+5.3 三段合起来的官方版**：instance 数据常驻（5.1）+ GPU 剔除（5.2）+ indirect（5.3），Unity 只是把三刀一起卖给想省 CPU 的用户。
+简而言之，Unity 6 推出的 GPU Resident Drawer，底层原理正是把我们这里的 5.1（实例数据常驻）+ 5.2（GPU 剔除）+ 5.3（间接绘制）打包成了一整套内置管线。
 
----
+## 九、这套表如何承接 5.2 和 5.3
 
-## 九、下一步：这张表怎么被 5.2/5.3 吃掉
+- **承接 5.2（GPU 视锥剔除）**：5.2 新增的计算着色器会直接绑定同一套 set2（初始化时已提前开启 `COMPUTE` 阶段可见），对每个实例槽取出 `objects[slot]` 里的局部包围盒和 `models[slot]` 里的矩阵，算出世界空间保守包围盒，再和相机六个视锥平面求交，结果写进可见标记缓冲区。CPU 不会在绘制主路径里回读这个标记，它直接留给 5.3 消费。
+- **承接 5.3（间接绘制闭环）**：5.3 的命令组装计算着色器读取对象表里的网格索引范围和 5.2 产出的可见标记，拼出标准 `VkDrawIndexedIndirectCommand` 数组，CPU 只发一次间接绘制就能画完整个场景。正是因为对象表坚持了“每槽只写一次”的规则，计算着色器才能放心并行读取整张表。
 
-- **5.2 GPU frustum**：一个 compute shader 读同一张 set2（layout 的 stage 已声明 COMPUTE——现在就写着），对每个实例槽：拿 `models[slot]` × `objects[slot].aabb` 算世界包围盒 → 与视锥求交 → 写一个可见标记 buffer。判定线红线：CPU **不回读**这个标记——它只给 5.3 用。你已经在库里见过的 `conservative_world_aabb`（8 角点重收紧）就是 CPU 侧的参照实现。
-- **5.3 indirect 闭环**：compute 把可见实例的 `index_count/first_index/vertex_base/instance` 写进 `VkDrawIndexedIndirectCommand` 数组，CPU 一次 `vkCmdDrawIndexedIndirectCount` 画完——**N 条 cmd_draw_indexed 变 1 条**，本表"每槽写一次"的不变式让 compute 可以安全地读取全部记录。
-- 到那时再回头看：对象表=舞台名单，模型环=演员实时走位，材质环=妆容台，5.2=导演划掉不上场的，5.3=节目单交给 GPU 自己念。名字会忘，"谁负责写、多久写一次、凭什么安全"这三问不会。
+## 十、自测四问（检验是否真懂）
 
-## 十、自测四问（复述用）
-
-1. 旧管线画 100 个物体，每帧 push 多少字节？新管线呢？（9600B vs 400B；且新管线的 400B 是索引不是参数）
-2. 为什么 model 不能住对象表？说出 hazard 的两端。（transfer 队列在写 vs 图形队列在飞 draw 在读，无同步 = UB；swap-on-commit 为什么救不了：排空等待会把流水线打成每帧全停）
-3. 模型环为什么要 ×2？如果 MAX_FRAMES_IN_FLIGHT=3 要几份？（帧槽轮转写时必须无人读 → 每个在飞帧一份，3 份；待写标记也要三套奇偶——这套设计里"帧槽数"是环和脏集的维度）
-4. 删物体后它的槽为什么不能马上给新物体用？（在飞 draw 的 DrawList 里还有它；等"图形最后使用"=全部帧槽 fence 后才归还）
+1. **旧管线画 100 个物体，每帧要推多少字节的 push constants？5.1 和 5.3 分别推多少？**
+   旧管线是 `96 × 100 = 9600 B`；5.1 是 `4 × 100 = 400 B`（且传的只是编号，不是参数本体）；5.3 改用间接绘制后彻底变成 `0 B`。
+2. **为什么不能把模型矩阵直接放进对象表？**
+   原地修改会和正在执行的上一帧绘制撞成数据竞争（未定义行为）；如果每次移动都换新槽、旧槽进延迟回收队列，高频移动会迅速掏空空闲列表，迫使每帧都要停下来等全部 fence 完成，直接卡死异步流水线。
+3. **为什么模型环要准备 2 份？如果把同时在执行的帧数上限（`MAX_FRAMES_IN_FLIGHT`）改成 3，需要几份？**
+   因为 CPU 写入时，必须确保 GPU 不在读同一份缓冲；有几个并发帧槽，就需要准备几份副本，所以上限为 3 时需要 3 份模型环，待写集合 `model_dirty` 也要配 3 套。
+4. **删掉一个物体后，为什么不能马上把它的实例槽分给新物体？**
+   因为上一帧提交的绘制命令可能还在 GPU 上运行，里面仍然引用着这个槽号。必须等所有执行中帧槽的 fence 返回，确认没有任何旧绘制还在读它之后，才能归还空闲列表复用。

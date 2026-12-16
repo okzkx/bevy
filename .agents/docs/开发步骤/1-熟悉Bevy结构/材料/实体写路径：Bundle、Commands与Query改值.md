@@ -1,127 +1,163 @@
-# 实体写路径：Bundle、Commands与Query改值
+# 实体写路径：Bundle、Commands 与 Query 改值
 
-> 2026-09-17 建。收编三轮问答（spawn 的 bundle 是什么 / Commands 用法与"不走 Commands"的路径 / Query 出的组件能不能改），收敛成一个主题：**改 World 只有两条路——结构路径（Commands：增删实体组件，延迟回放、走 hook）与值路径（Query `&mut`：原地写值，立即生效、自动标脏）**。bundle 是结构路径的"出生配置单"。同步点三时机与手动控制见《System参数与数据访问》§3（本文不重复），调度与并行规则见《System与调度DSL》，数据模型见《数据层全景》。
+在 Bevy 里往世界里放东西、改东西，日常会碰到三种写法：用 `Bundle` 和 `Commands::spawn` 创建实体、用 `&mut World` 独占系统直接操作，或者在 `Query<&mut T>` 里直接改字段。它们分别管什么？为什么有时候改完立刻能读到，有时候要等到后面才生效？这篇文章把修改 `World` 的两条核心路径彻底分清。
 
-## 1. Bundle：spawn 的"出生组件清单"
+**核心判断：修改 `World` 里的数据只有两条路——改变“实体存不存在、身上有哪些组件”的结构路径（`Commands` / `Bundle`，默认延迟到同步点生效、会触发生命周期钩子），以及修改“已有组件里面的字段数值”的值路径（`Query<&mut T>`，原地立刻生效并自动标记变更）。**
 
-一句话：**bundle = 实体出生时静态声明的组件集合**。Entity 只是 ID，bundle 才是它的血肉。
+## `Bundle`：实体出生时的静态组件清单
 
-### 1.1 类型层面：一张编译期的组件清单
+一句话记住它：**`Entity` 只是一个 8 字节编号，`Bundle`（组件包）就是实体出生时一次性声明好的一整组组件清单**。
 
-`Commands::spawn<T: Bundle>`（commands/mod.rs:398）收一个 `Bundle`，trait 本体只有一个核心方法（bundle/mod.rs:207）：
+### 类型层面：编译期就确定包含哪些组件
+
+`Commands::spawn<T: Bundle>` 接收任意实现了 `Bundle` 的类型，这个 trait 的核心方法只有一个：
 
 ```rust
 pub unsafe trait Bundle: DynamicBundle + Send + Sync + 'static {
-    fn component_ids(components: &mut ComponentsRegistrator)
-        -> impl Iterator<Item = ComponentId> + use<Self>;
+    fn component_ids(
+        components: &mut ComponentsRegistrator,
+    ) -> impl Iterator<Item = ComponentId> + use<Self>;
 }
 ```
 
-bundle 的**类型本身**携带"我包含哪些组件"的完整清单，按固定顺序返回所有 `ComponentId`。实现规则：
+也就是说，`Bundle` 的**类型本身**在编译期就完整携带了“里面有哪些组件”的清单，按固定顺序给出每个 `ComponentId`。使用规则很简单：
 
-- **不能手写 impl**（unsafe trait，无安全实现途径），只能 `#[derive(Bundle)]`（字段须为组件或另一个 bundle）或用 tuple；
-- 任意 `Component` 单独就是一个 bundle（所以 `spawn(ComponentA(1))` 直接传单组件）；tuple 最多 15 个，可嵌套；`()` 是空 bundle（配 `spawn_batch` 造空实体）。
+- **不能自己手写 `impl Bundle`**（它是 `unsafe trait`），只能通过 `#[derive(Bundle)]`（要求每个字段都是组件或另一个 `Bundle`）或直接写元组（tuple）。
+- 任意单个 `Component` 本身就已经是 `Bundle`，所以 `commands.spawn(Health(100))` 可以直接传单组件。
+- 元组最多支持 15 个元素，超过 15 个可以嵌套元组；空元组 `()` 是空组件包，常配合 `spawn_batch` 批量造空实体。
 
-### 1.2 为什么存在：一步落位 archetype
+### 为什么需要 `Bundle`：一次直接放进正确的原型表
 
-组件组合编译期已知 → spawn 时直接找到（或创建）**恰好拥有这些列的 archetype 表**，实体一次性写入——而不是先建空实体再逐个 insert、每插一个搬一次表。bundle 概念的根本理由：**把 N 次插入折叠成 1 次按表落位**。
+在 Bevy ECS 底层，拥有完全相同组件组合的实体会被集中存放在同一张 **archetype（原型表）** 里。如果先建一个空实体，再连续调 5 次 `insert` 加 5 个组件，这个实体就会被迫在不同的原型表之间来回搬家 5 次。
 
-**Unity/DOTS 映射**：≈ `EntityManager.CreateEntity(entityArchetype)`，但 archetype 不用运行时手工建——从 tuple/struct 类型自动推导。`spawn((Transform, Mesh3d, Handle<Material>))` ≈ Instantiate 同时挂好全部组件、直接归入正确的原型桶。
+有了 `Bundle`，组件组合在编译期就已经确定，生成实体时直接找到（或建出）恰好拥有这些列的那张原型表，**一次写入到位**，把 N 次搬表折叠成 1 次。拿 Unity DOTS 类比，它相当于 `EntityManager.CreateEntity(entityArchetype)`，只不过 Bevy 自动从你的结构体或元组类型推导出了原型，不用手写原型描述。
 
-### 1.3 两条认知红线
+### 两条使用红线
 
-1. **Bundle 不是行为单元**。bundle/mod.rs:105 原话 "bundles are only their constituent set of components. You should not use bundles as a unit of behavior"——Bevy 故意不提供"实体是否拥有某 bundle"的 Query，系统匹配的永远是组件组合。两个 bundle 都含 `Health`（各自算逻辑不同）同时挂同一实体 = 后挂静默覆盖。`#[derive(Bundle)]` 的 `PlayerBundle` 是"组件预设"，不是 prefab 那种逻辑边界。
-2. **Bundle 同时是移除单位**。`remove::<PlayerBundle>()` 把实体上该 bundle 包含的组件逐个清掉（不要求凑齐全部）。
+1. **`Bundle` 只是组件组合预设，不是行为或查询单位**：Bevy 源码注释明确告诫，不要把 `Bundle` 当成逻辑实体类别来用——引擎故意不提供“查询拥有某 `Bundle` 的实体”的 API，系统永远只按具体组件组合匹配。如果两个 `Bundle` 里都包含 `Health` 组件并先后插到同一个实体上，后插的会静默覆盖先插的。
+2. **`Bundle` 同时也是批量移除单位**：调用 `entity_commands.remove::<PlayerBundle>()` 会把该组件包里包含的所有组件从实体上逐个清掉（即使实体当前只拥有其中一部分也能正常清理）。
 
-### 1.4 Commands::spawn 的额外语义
+顺便提醒 `Commands::spawn` 的延迟特性：调用 `spawn` 的当下，它会立刻从 `EntityAllocator` 预留出一个可用的 `Entity` 编号（`.id()` 马上就能用来建父子关系），但组件包本身会被移进命令队列，要等到下一个同步点才真正写进原型表；想当下立刻写入表里，要用独占世界的 `world.spawn`。
 
-spawn 当场从 `EntityAllocator` 分配 Entity ID（`EntityCommands`/`.id()` 立即可用），bundle **值被 move 进命令队列**（commands/mod.rs:401-406），下个同步点才落表。同帧稍早的系统此刻查不到组件；要立即落表用 `world.spawn`（同一 bundle 语义，只差插入时机）。
+## `Commands`：普通系统修改世界结构的标准入口
 
-## 2. Commands 用法全貌
+为什么普通系统不能直接增删实体和组件？因为增删实体会改动原型表结构，需要独占的 `&mut World`；而普通系统为了能多线程并行，只能各自申请互不冲突的局部借用。`Commands` 就是解决这个矛盾的桥梁：系统运行期间只往自己的命令队列里写闭包，调度器等到安全同步点独占 `World` 时，再统一串行回放（同步点的三个具体时机见 [System 参数与数据访问](System参数与数据访问.md)）。
 
-定位（commands/mod.rs:42）："A Command queue to perform structural changes to the World"——结构修改需要 `&mut World` 独占访问，普通系统只能拿互不重叠的借用才能并行，所以系统运行期只往队列塞闭包，调度器在同步点独占 World 时串行回放（回放时机见《System参数与数据访问》§3 三时机，默认自动插 `ApplyDeferred`）。
+### 常用 API 按组速查
 
-### 2.1 API 按组记（0.19.1 实测 commands/mod.rs）
+**队列级入口（`Commands` 本体）**：
 
-**队列级（Commands 本体）**：
-
-| 组 | 方法 |
+| 功能分组 | 常用方法 |
 |---|---|
-| 实体 | `spawn(bundle)` / `spawn_empty()` / `spawn_batch(iter)` / `entity(e)` / `get_entity(e)`（Result 版） |
-| 批量插入 | `insert_batch` / `insert_batch_if_new` / `try_insert_batch`（给一堆既有实体） |
-| 资源 | `init_resource` / `insert_resource` / `insert_resource_if_neq` / `remove_resource` |
-| 事件观察者 | `trigger(event)` / `add_observer(obs)` / `write_message(msg)`（0.19 消息/事件分野见《System参数与数据访问》§2.4） |
-| 子系统驱动 | `run_system(id)` / `run_system_cached(sys)` / `register_system` / `run_schedule(label)` |
-| 自定义 | `queue(cmd)` / `queue_handled` / `queue_silenced` / `append` |
+| 创建与定位实体 | `spawn(bundle)`、`spawn_empty()`、`spawn_batch(iter)`、`entity(e)`、`get_entity(e)`（返回 `Result`） |
+| 批量插入组件 | `insert_batch`、`insert_batch_if_new`、`try_insert_batch` |
+| 全局资源 | `init_resource`、`insert_resource`、`insert_resource_if_neq`、`remove_resource` |
+| 事件与消息 | `trigger(event)`、`add_observer(obs)`、`write_message(msg)` |
+| 驱动子系统或调度 | `run_system(id)`、`run_system_cached(sys)`、`register_system`、`run_schedule(label)` |
+| 自定义命令 | `queue(cmd)`、`queue_handled`、`queue_silenced`、`append` |
 
-**实体级（EntityCommands，链式）**：`insert`（含 `_if`/`_if_new`/`_if_neq` 变体）、`try_insert`、`remove`/`try_remove`/`remove_by_id`/`remove_with_requires`/`retain`、`clear`、`despawn`/`try_despawn`、`entry<T>()`（or_insert/or_default/and_modify 的 upsert 语法）、`observe`、`clone_and_spawn`（含 opt_in/opt_out 变体）、`clone_components`/`move_components`（实体间搬组件）、`add_related::<R>`/`insert_related`（关系批量挂子）。
+**单实体链式入口（`EntityCommands`）**：
 
-### 2.2 错误处理与 try_ 家族
+- **增改组件**：`insert`（含 `_if` / `_if_new` / `_if_neq` 条件变体）、`try_insert`、`entry<T>()`（支持 `or_insert` / `or_default` / `and_modify` 写法）
+- **移除与销毁**：`remove`、`try_remove`、`remove_by_id`、`remove_with_requires`、`retain`、`clear`、`despawn`、`try_despawn`
+- **观察者与拷贝搬迁**：`observe`、`clone_and_spawn`（支持白名单/黑名单配置）、`clone_components`、`move_components`
+- **关系挂载**：`add_related::<R>`、`insert_related`
 
-命令可返回 `Result`：错误交给 error handler（默认 panic，可经 `FallbackErrorHandler` 资源全局换）；`queue_handled` 单命令定制 handler，`queue_silenced` 吞掉。`try_insert`/`try_despawn` 系列 = "实体已死不炸、返回 Err"的温和版，适合可能被别处 despawn 的实体。
+### 错误处理与温和的 `try_` 系列
 
-**Unity 类比**：Commands ≈ DOTS 的 EntityCommandBuffer（先录制后回放），`ApplyDeferred` ≈ 播放点，schedule 末尾 ≈ 帧边界强制提交；`queue(closure)` ≈ 往 ECB 塞自定义 EntityCommand。
+自定义或内置命令可以返回 `Result`：一旦失败，默认交给 `FallbackErrorHandler` 资源处理（默认行为是 panic，可全局替换）；也可以对单条命令用 `queue_handled` 指定专属处理器，或用 `queue_silenced` 忽略错误。
 
-## 3. 不走 Commands：独占系统立即写
+对于可能已经被其他系统提前销毁的实体，优先用 `try_insert` / `try_despawn` 系列——实体不存在时温和返回 `Err` 而不会把整个程序炸掉。
 
-普通系统里没有第二条路做结构修改——`&mut World` 与其它参数的借用天然冲突，这正是 Commands 存在的原因。替代方案是把系统声明成**独占系统**：普通函数只要带 `&mut World` 参数，**自动**成为 exclusive system（system/mod.rs 有 `is_exclusive()` 测试佐证）：
+拿 Unity DOTS 类比，`Commands` 对应 `EntityCommandBuffer`（ECB），`ApplyDeferred` 对应回放点，调度表末尾对应帧边界强制提交，`commands.queue(|world| ...)` 相当于往 ECB 里塞入自定义命令。
+
+## 不走 `Commands`：用独占系统立刻写入
+
+普通系统里没有第二条修改世界结构的途径；如果你确实需要在同一个函数里“刚生成实体，下一行立刻读回它的组件”，可以把系统写成**独占系统（Exclusive System）**——只要函数参数里出现 `&mut World`，Bevy 就会自动把它识别成独占系统：
 
 ```rust
 fn spawn_enemies_immediately(world: &mut World) {
-    let e = world.spawn((Enemy, Health(50))).id();  // 立即落 archetype，当场生效
-    let hp = world.get::<Health>(e).unwrap();        // 同函数内马上读回，没有同步点
+    let e = world.spawn((Enemy, Health(50))).id(); // 立刻写进原型表，当场生效
+    let hp = world.get::<Health>(e).unwrap();      // 下一行马上就能读到，无需等同步点
 }
 ```
 
-- **收益**：修改立即生效可同步读写回；可批量程序化构建（初始化/测试/生成关卡）；可 `world.run_schedule` 驱动别的调度。可搭配 `In<I>`、`Local<T>`、`&mut SystemState<P>`。
-- **代价**：独占系统与**一切其他系统互斥**，调度器在它前后断开并行流水——它是串行段。≈ Unity 里回主线程用 EntityManager 直接改结构。
+- **好处**：改动立刻生效可同步读回；很适合初始化、单元测试、程序化批量建关卡，或者在内部调 `world.run_schedule` 驱动别的调度；还可以搭配 `In<I>`、`Local<T>`、`&mut SystemState<P>` 使用。
+- **代价**：独占系统与**所有其他系统互斥**，调度器必须在它前后把并行流水全部停下来等它单独跑完（就像 Unity DOTS 里回主线程直接调 `EntityManager`）。
 
-**中间形态**：`ParallelCommands`（`Query::par_iter` 等并行上下文里每线程一个局部队列，最后合并，不必退化成独占）；`commands.queue(|world: &mut World| {...})`（拿到 `&mut World` 但仍在延迟体系内）；`Deferred<T>`（自定义 SystemParam 的延迟缓冲原语，Commands 内部即 `Deferred<CommandQueue>`，Gizmos 同构案例见《System参数与数据访问》§2.7）。
+在“普通 `Commands`”和“独占 `&mut World`”之间，还有三个好用的中间工具：
 
-**选型口诀**：默认 `mut commands: Commands` 保住并行；"必须立即读回"或"批量程序化构建"才付独占的串行代价。
+- **`ParallelCommands`**：配合 `Query::par_iter` 做多线程遍历时，给每个线程开一份局部命令队列，最后自动合并，不用退化成单线程独占系统。
+- **`commands.queue(|world: &mut World| { ... })`**：在闭包里拿到完整的 `&mut World` 能力，但执行时机依然留在同步点，不破坏当前系统的并行性。
+- **`Deferred<T>`**：底层自定义延迟缓冲原语，`Commands` 内部就是 `Deferred<CommandQueue>`，`Gizmos` 也采用了同一套模式。
 
-## 4. Query 改值：另一条写路径
+选型原则很直接：**默认优先用 `mut commands: Commands` 保住多线程并行；只有在“非得当场写完当场读回”或“一次性批量程序化初始化”时，才付出独占系统的串行代价**。
 
-### 4.1 能不能改由查询签名决定
+## `Query` 改值：原地直接修改已有组件
+
+如果实体已经存在、组件也已经挂在它身上，只是想改字段数值（比如扣血、移动位置），根本不需要动用 `Commands`——直接通过可变 `Query` 原地修改即可。
+
+### 能不能改，完全由查询类型决定
 
 ```rust
-fn read_only(q: Query<&Health>)          { /* 拿到 Ref<Health>，改不了 */ }
+fn read_only(q: Query<&Health>) {
+    // 拿到 Ref<Health>，没有 DerefMut，编译期就禁止修改
+}
+
 fn writable(mut q: Query<&mut Health>) {
-    for mut hp in &mut q { hp.0 -= 10; } // 原地改，立即生效
+    for mut hp in &mut q {
+        hp.0 -= 10; // 直接原地改值，立刻生效
+    }
 }
 ```
 
-- `&T` → `Ref<T>`（params.rs:665）：内部只包 `&'w T`，**没有 `DerefMut`**——类型系统直接禁止只读查询里偷改；
-- `&mut T` → `Mut<T>`（params.rs:908）：实现 `DerefMut`，解引用即写；
-- **Immutable 组件例外**：组件可声明 `Mutability = Immutable`（`ComponentMutability` trait，component/mod.rs:688-697），此类组件 `&mut` 访问直接编译不过，只能走 insert/remove 路径"改"——通常是引擎用 hook 自维护的数据，防止绕过维护逻辑。
+背后的类型机制非常干净：
 
-单实体定点写：`q.get_mut(entity)`、`q.single_mut()`、查询数据里混 `Option<&mut T>`。
+- `&T` 产出的包装类型是 `Ref<T>`，只包着不可变引用 `&'w T`，没有实现 `DerefMut`，类型系统直接堵死在只读查询里偷改数据的可能。
+- `&mut T` 产出的包装类型是 `Mut<T>`，实现了 `DerefMut`，解引用即可原地修改。
+- **不可变组件例外**：有些组件（往往是由生命周期钩子负责维护一致性的底层组件）在定义时声明了 `Mutability = Immutable`。这类组件在编译期就禁止写 `&mut T` 查询，只能走 `insert` / `remove` 结构路径来更新，防止外部代码绕过钩子破坏不变量。
 
-### 4.2 自动变更检测
+针对单个已知实体，还可以用 `q.get_mut(entity)`、`q.single_mut()`，或在查询元组里混用 `Option<&mut T>`。
 
-`&mut` 写入自动更新 changed tick，下游 `Query<&T, Changed<T>>` 直接可见——相当于自动标脏（DOTS 手动 dirty flag 的免费版）。细控：`set_changed()` 手动标记、`set_if_neq()` 值相等免标记、`bypass_change_detection()` 完全旁路（params.rs:1365/1395）。
+### 自动变更检测与细粒度控制
 
-## 5. 两条写路径对比（本篇收敛结论）
+通过 `Mut<T>` 做可变解引用时，Bevy 会自动把该组件的变更时间戳更新为当前逻辑时钟（tick）。下游系统写 `Query<&T, Changed<T>>` 就能精准筛出“刚刚改过值的实体”，相当于免费送了一套自动脏标记。
 
-| | 结构路径（Commands / insert / remove / spawn / despawn） | 值路径（Query `&mut` 写值） |
+需要更精细控制时，`Mut<T>` 还提供了三个方法：
+
+- `set_changed()`：手动标记为已变更；
+- `set_if_neq(new_val)`：只有新值和旧值真的不相等时才写入并标脏，避免无意义的假变更；
+- `bypass_change_detection()`：绕过变更检测直接改内存（仅在明确不想惊动下游时谨慎使用）。
+
+## 两条写路径全面对比与选型
+
+把全文内容收敛成一张对照表：
+
+| 对比维度 | 结构路径（`Commands` / `spawn` / `insert` / `remove` / `despawn`） | 值路径（`Query<&mut T>` 原地写值） |
 |---|---|---|
-| 生效时机 | 同步点回放（延迟） | 立即，同函数可读回 |
-| archetype | 可能搬表（列集合变） | 原表原列 |
-| hooks/observers | 触发 on_insert/on_remove 等 | 不触发 |
-| 变更检测 | insert 更新 ticks | 自动更新，可 bypass |
-| 并行代价 | 系统本体零 World 写访，全并行 | `&mut` 是写访问，限制并行 |
-| 失败语义 | despawn 后 ID 失效，try_ 家族兜底 | 借用规则编译期保证 |
-| Unity/DOTS | 结构性更改（ECB / EntityManager） | 直接写 component data（改 Component 字段） |
+| 生效时机 | 延迟到同步点统一回放 | 立刻生效，同函数下一行就能读到 |
+| 原型表影响 | 组件集合变化时会导致实体跨表搬家 | 留在原表原列，原地改写 |
+| 钩子与观察者 | 触发 `on_insert`、`on_remove` 等生命周期钩子和观察者 | 不触发结构生命周期钩子 |
+| 变更检测 | `insert` 会更新变更时间戳 | 可变解引用自动更新，可用 `set_if_neq` 或 `bypass` 精控 |
+| 并行开销 | 系统运行期零 `World` 写访问，可完全并行 | `&mut T` 占用组件写锁，限制与其他写同组件系统的并行 |
+| 失败处理 | 实体提前销毁时可能失效，靠 `try_` 系列兜底 | 借用安全在编译期保证 |
+| Unity DOTS 对应 | 结构性修改（ECB / `EntityManager`） | 直接改组件数据字段 |
 
-**同系统冲突**：两个查询重叠持有同组件写权限 → 初始化 panic（错误码 B0001，errors/B0001.md；system/mod.rs:855 有测试），用 `Without` 把实体集划成不相交即解。**跨系统冲突**：不报错，调度器把访问冲突的系统串行化——所以**写访问是并行性资源**，只读字段尽量 `&T`（组件维度判定细则见《System参数与数据访问》§2.8）。
+关于查询冲突还要记住两条规则：
 
-**边界情况**：`insert` 到已拥有该组件的实体，列集合不变、不搬表，实质是"延迟的值替换"——但仍走 `on_replace` hook、走命令队列。判断标准不是"值变没变"，而是**走哪条机制**：凡 insert/remove/spawn/despawn 这套 API 都算结构路径，`&mut` 永远是值路径。
+- **同一个系统内部冲突**：如果同一个系统里的两个 `Query` 对同一种组件有重叠写权限（比如两个 `Query<&mut Transform>`），初始化时会直接触发 `B0001` 错误并 panic；用 `Without<...>` 把实体集合拆成互不相交的两块，或者放进 `ParamSet` 即可解决。
+- **跨系统冲突**：不会报错，调度器只是把它们排成串行。因此**写权限本身就是一种并行性预算**——只需要读的组件尽量写 `&T`，别随手全写 `&mut T`。
 
-**决策口诀**：改数据 → `&mut` 查询；改"实体有什么数据" → Commands；要立即读回 → 独占系统。
+最后看一个边界情况：对一个**已经拥有组件 `T`** 的实体调用 `commands.entity(e).insert(new_t)`，虽然它的组件集合没变、不会触发跨表搬家，但它依然走的是命令队列，而且会触发 `on_replace` 钩子。所以区分两条路径的标准不是“值有没有变”，而是**走了哪套机制**——凡是 `spawn` / `despawn` / `insert` / `remove` 都属于结构路径，凡是 `Query<&mut T>` 都属于值路径。
+
+一句话决策口诀：**改已有组件的数值用 `Query<&mut T>`；增删实体或插拔组件用 `Commands`；非得当场写完立刻读回才用 `&mut World` 独占系统**。
 
 ## 相关阅读
 
-- 《System参数与数据访问.md》——同步点三时机与手动控制、参数目录、多 Query 冲突判定、Gizmos 的 Deferred 同构
-- 《System与调度DSL.md》——同步点为何能独占 World（调度/执行机制）
-- 《数据层全景：World、Entity、Resource与Asset.md》——archetype 表结构与 Entity 位布局
-- 示例：`examples/ecs/ecs_guide.rs`、`event.rs`、`one_off.rs`
+- [System 参数与数据访问](System参数与数据访问.md)
+- [System 与调度 DSL](System与调度DSL.md)
+- [数据层全景：World、Entity、Resource 与 Asset](数据层全景：World、Entity、Resource与Asset.md)
+- [关系与层级：ChildOf、Children 与变换传播](关系与层级：ChildOf、Children与变换传播.md)
+- 官方参考示例：`examples/ecs/ecs_guide.rs`、`examples/ecs/one_shot_systems.rs`
+
+> 注：本文基于 Bevy 0.19.1 / 0.20.0-dev 本地源码整理，具体实现请以对应符号名为准。

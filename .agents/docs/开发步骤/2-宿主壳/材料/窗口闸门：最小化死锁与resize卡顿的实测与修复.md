@@ -1,88 +1,106 @@
 # 窗口闸门：最小化死锁与 resize 卡顿的实测与修复
 
-> 2026-09-22，3.1 段收官后的窗口缺陷专项。两个用户可见 bug、一次设计返工、一轮调试方法论教训。
-> 改动落点：`ash_renderer/src/host.rs`（`draw_frame` 的 `ResizeGate` + `WinitSettings` 节流）+
-> `ash_renderer/src/vulkan/swapchain.rs`（**MAILBOX 优先选型**）+
-> `crates/bevy_winit/src/state.rs`（**fork 内修**：`Resized(0,0)` 不写 Window 组件）。
-> 定案修订（同日）：初版"拖拽中整帧让路"被用户否决——**宁要渲染卡顿，不要冻结**；
-> 翻出 frenderer 当年的解法（MAILBOX + dirty 下帧重建 + CPU 侧帧率门）照方抓药。
+清屏宿主壳跑起来之后，很快冒出两个非常影响体验的桌面窗口 bug：一是把窗口最小化之后，点任务栏图标根本还原不出来、整个程序直接假死；二是用鼠标拖窗口边框改变大小时，画面严重卡顿（掉到 12 fps 左右）。这篇文章记录了两个问题的完整排查过程、前后三版方案的取舍、实测数据，以及在 Windows 上写自动化窗口测试时踩到的几个坑。
 
-## §0 判定线（修复后全部实测通过）
+**窗口最小化时必须整帧让路、绝不对失效交换链调用 `acquire`，否则会形成三方互等死锁；拖拽改变窗口大小时，用 `MAILBOX` 呈现模式配合帧首按需重建和 `WinitSettings` 刷新率节流，就能在不冻结画面的前提下兼顾流畅度与低 CPU 占用。**
 
-| 项 | 判定 | 实测 |
+## 两个问题各自是怎么发生的
+
+### 问题一：最小化后点任务栏无法还原——三方互等死锁
+
+通过实测日志和 Windows 窗口状态排查，整条死锁链路非常清晰：
+
+1. 窗口最小化时，`winit` 在处理 Windows `WM_SIZE` 消息时会无条件发出一份 `Resized(0, 0)` 事件。
+2. 旧版 `draw_frame` 收到缩放事件后去调 `rebuild`，查窗口能力发现 `current_extent` 是 `0 × 0`，于是跳过重建，**把已经过时的旧交换链原样留了下来**。
+3. 下一帧循环继续往下跑，拿这个已经过时的旧交换链去调 `acquire`。在 `FIFO`（垂直同步排队）模式下，面对一个已经不可见的窗口表面，显卡驱动在 `acquire` 里 **无限阻塞等待**。
+4. 因为 `draw_frame` 跑在主线程的 `app.update()` 里，这一卡直接把 `winit` 的 Windows 消息泵一起堵死了。用户再怎么点任务栏图标，系统发来的还原消息 `WM_SYSCOMMAND(SC_RESTORE)` 永远排不上队。
+
+现场证据坐实了这一点：`IsHungAppWindow` 返回 `True`（消息泵卡死超过 5 秒），不论发 `SC_RESTORE` 还是调 `ShowWindow` 都毫无反应，日志停死在 `ACQUIRE-OUT-OF-DATE`。还原窗口本来就需要应用主线程自己泵消息才能完成，这就成了一个典型的三方自锁：**驱动等窗口重新可见，窗口等消息泵处理还原消息，消息泵卡在驱动的 `acquire` 调用里。**
+
+### 问题二：拖拽改尺寸时画面顿挫——每步约 60 ms 的同步重建
+
+用脚本模拟连续拖拽窗口边框 25 步，测得每步同步重建交换链的耗时分布如下：
+
+| 耗时环节 | 实测耗时 | 原因说明 |
 |---|---|---|
-| 最小化保持 | SC_MINIMIZE 后窗口保持最小化、不冻结（`hung=False`） | ✅ 2s+ 稳定 |
-| 任务栏还原 | WM_SYSCOMMAND(SC_RESTORE) 还原到**原始全尺寸**，闸门重开恢复渲染 | ✅ 应用日志`窗口脱离最小化：闸门重开` |
-| 拖拽持续 | 25 步程序化拖拽（每步 +16px/16ms）→ **帧持续流动零冻结**、每步恰好一次重建、零挂死 | ✅ 26=启动1+25步，循环墙钟 1.16s |
-| 渲染节奏 | MAILBOX 去背压后 update 以官方 `WinitSettings` Reactive(1/60) 节流 | ✅ 空闲 CPU 214%→37% |
-| 渲染恢复 | 还原/重建后帧循环恢复满节奏 | ✅ CPU 增量 ≈1.1s/2s（vsync 节拍） |
-| 优雅退出 | WM_CLOSE → 反序拆除 → 进程退出 | ✅ `退出拆除完成` |
+| `device_wait_idle` | 约 32 ms | 等待 GPU 排空约 2 个垂直同步周期的在途上屏任务 |
+| `vkDestroySwapchainKHR` | 约 6 ms | 销毁旧交换链及关联资源 |
+| `vkCreateSwapchainKHR` | 约 22 ms | 驱动侧重新分配画布并与 DWM 桌面窗口管理器同步 |
+| 单步合计 | **约 60 ms+** | 连续拖拽时帧率掉到约 12 fps，肉眼顿挫明显 |
 
-## §1 两个 bug 与根因
+另外还测出一个容易被忽略的副现象：拖拽边框期间，DWM 暂停提供垂直同步背压，`acquire` 不再限速，帧循环会按 ECS 更新速度全速空转（每帧仅 3~5 ms），白白把提交队列灌满。
 
-### Bug 1：最小化后点任务栏无法还原——**stale acquire 死锁**
+## 三轮方案迭代：为什么否决“冻结”，最终选了三件套配合
 
-事件链（全部实测坐实）：
+为了同时解决这两个问题，设计前后经历了三版迭代：
 
-1. 最小化时 winit 发 `Resized(0,0)`（`winit-0.30.13` event_loop.rs 的 WM_SIZE 处理无条件转发）；
-2. 旧版 `draw_frame` 对 resize 消息调 `rebuild` → `rebuild` 查 caps 发现 `current_extent=0`，**跳过重建但保留旧 swapchain**；
-3. 帧循环继续走 → 对已 stale 的旧 swapchain `acquire` → **无限阻塞**（驱动对不可见 surface 的 FIFO 行为）；
-4. 阻塞点在 runner 的 `app.update()` 里 → **winit 消息泵冻死** → 任务栏还原点击的 `WM_SYSCOMMAND(SC_RESTORE)` 永远轮不到处理。
+- **第一版（最小化让路 + 拖拽时停歇去抖，期间继续画旧尺寸）**：窗口最小化时整帧让路，拖拽时先记下事件、等停手后再重建，拖拽过程中仍然拿旧交换链继续画帧。结果实测拖到第 3 步就再次卡死（`hung = True`）——在 `FIFO` 模式下，拿尺寸已经失配的交换链反复 `acquire` / `present` 同样会让驱动阻塞。旧代码之所以没死锁，只是因为每次收到事件都先硬重建了一遍。
+- **第二版（失配期间统一整帧让路）**：只要发现窗口最小化或正在拖拽尺寸变化，就干脆不碰 Vulkan，让 DWM 用最后一帧画面顶住。所有稳定性指标全过，但这个方案 **被直接否决了**：拖窗口时画面完全冻住一动不动，手感反而比轻微卡顿更差——目标应该是减少卡顿，而不是直接冻结画面。
+- **第三版（最终方案：借鉴 frenderer 的三项配合）**：参考 `frenderer` 处理同类问题的成熟做法，组合落地了三项改动：
 
-取证：`IsHungAppWindow=True`（泵死 5s+）、SC_RESTORE 与 ShowWindow 双双无效、日志冻结在 `ACQUIRE-OUT-OF-DATE`。还原必须由应用自己泵消息才能完成——**死锁是自锁**：驱动等窗口可见，窗口等消息泵，消息泵等 acquire。
-
-### Bug 2：拖拽 resize 的卡顿感——**每步一次 ~60ms 的同步重建**
-
-程序化拖拽（25 步）实测每帧耗时分布：
-
-| 相位 | 耗时 |
-|---|---|
-| `device_wait_idle` | **≈32ms（2 个 vsync：排干在途 present）** |
-| `vkDestroySwapchainKHR` | ≈6ms |
-| `vkCreateSwapchainKHR` | ≈22ms（驱动侧与 DWM 同步） |
-| 每步合计 | **≈60ms+（拖拽全程 ~12fps，肉眼可见顿挫）** |
-
-另测得拖拽期间 DWM 不提供 vsync 背压：acquire 不再阻塞，帧循环以 ECS 更新速度裸奔（3~5ms/帧），徒然灌满 present 队列。
-
-## §2 设计两轮返工：冻结被否决，frender 解法胜出
-
-**第一版（停歇去抖）**：最小化整帧让路 + 拖拽中去抖、停歇后重建，但拖拽中**继续 present 旧尺寸帧**。实测拖拽第 3 步即挂死（`hung=True`）——**对失配 swapchain 的反复 acquire/present 同样阻塞驱动**（FIFO 下）。旧代码"消息一到就先重建"恰好歪打正着地避开了它。
-
-**第二版（统一闸门，整帧让路）**：失配期间不碰 Vulkan，画面由 DWM 持有的最后一帧顶住。判定线全过——但**用户拍板否决冻结**："与其冻结，不如渲染卡顿，目标应当是减少卡顿"，并指路 frenderer 当年解决过同一问题。
-
-**第三版（终案，frenderer 三件套移植）：**
-
-| frenderer 先例 | ash_renderer 落地 | 效果 |
+| 借鉴做法 | `ash_renderer` 中的落地方式 | 实测效果 |
 |---|---|---|
-| `PresentMode::MAILBOX`（FIFO 兜底，swapchain_context.rs:78） | 同款选型 + MAILBOX 时 image_count 提到 ≥3 | present 替换不排队、acquire 永不阻塞 → 拖拽中帧循环不断流，FIFO 的 acquire 阻塞（死锁根源）整体消失 |
-| `dirty_swapchain` 标记 → 下一帧 `MainEventsCleared` 时 drop+重建（render_window.rs:174） | `ResizeGate.pending` → 帧首按需重建（幂等），acquire 永远落在新 swapchain 上 | 每步一建、内容持续跟上 |
-| `try_draw_new_frame` 帧率门（1/刷新率，render_window.rs:82） | 官方旋钮 `WinitSettings::Reactive(1/60)`（focused/unfocused 同 60Hz） | MAILBOX 无背压不再烧 CPU：空闲 214%→37% |
+| 优先选用 `PresentMode::MAILBOX`（`FIFO` 兜底） | 查询表面支持的模式，优先选 `MAILBOX`，且在 `MAILBOX` 下把画布数量提到至少 3 张 | 新帧直接替换待上屏旧帧、不排队等待，拖拽期间画面持续流动，彻底消除 `FIFO` 下的阻塞堆积 |
+| 标脏后下一帧统一重建（`dirty_swapchain`） | 用 `ResizeGate.pending` 标记待重建，每帧开头幂等重建一次，确保 `acquire` 永远落在匹配的新交换链上 | 每拖一步恰好重建一次，画面内容持续跟上新尺寸 |
+| CPU 侧刷新率节流门 | 改用 Bevy 官方的 `WinitSettings::Reactive(1/60)`（聚焦与失焦统一 60 Hz 节拍） | 弥补 `MAILBOX` 没有垂直同步背压的副作用，空闲 CPU 占用从 214% 降到 37% |
 
-- 最小化闸门保留：失配特例，整帧让路保消息泵（§1 死锁的唯一直接解）；
-- acquire 两道防线不变：SUBOPTIMAL 画完标 pending、OUT_OF_DATE 立即重建；
-- `device_wait_idle` 保留（严格规范安全）；MAILBOX 下在途 present ≤1，排干代价更小；
-- 已知取舍：拖拽中每步重建 ≈28~60ms 的顿挫仍在（MAILBOX 让它不再叠加 acquire 阻塞），按用户定案"接受卡顿、消灭冻结"；后续若要再压，方向是 wait_idle→frame-fence 化（3.4 后再议）。
+同时保留了三道基础防线，并明确了当前的取舍边界：
 
-## §3 fork 内修：`Resized(0,0)` 不写 Window 组件
+- **最小化闸门必须保留**：最小化时整帧直接让路，绝不调用交换链接口，这是杜绝三方死锁最直接的办法。
+- **`acquire` 的两道兜底不变**：遇到 `SUBOPTIMAL` 先画完这一帧并标记待重建，遇到 `OUT_OF_DATE` 立刻重建。
+- **保留 `device_wait_idle` 保证规范安全**：在 `MAILBOX` 下最多只有 1 帧待上屏，排空等待比以前短不少；单步拖拽重建仍有约 28~60 ms 顿挫，但不再叠加 `acquire` 阻塞，符合“宁可略有顿挫，绝不冻结卡死”的原则。
 
-`crates/bevy_winit/src/state.rs`：最小化的 `(0,0)` 原本经 `react_to_resize` 写进 `Window` 组件，把分辨率污染成 0，还给 `changed_windows` 的尺寸回写（`request_inner_size(0x0)` → 对图标态窗口 SetWindowPos 强制还原）开了通道。改为：**非零尺寸照常写组件并发消息；零尺寸只广播 `WindowResized{0,0}` 消息、不写组件**——组件分辨率保持最后有效尺寸，窗口安分待在最小化。
+> **规范边界提醒**：虽然常见桌面驱动在 `MAILBOX` 模式下不会阻塞 `acquire`，但这属于驱动实现表现，**不是 Vulkan 规范的硬性保证**。只要交换链和窗口表面失配（尤其是最小化时），仍然必须靠应用层的闸门主动拦截，不能指望呈现模式兜底。
 
-（附调试教训：本条最初被误判为"上游 bug 在官方示例也复现"——实为探针缺陷，见 §5。）
+## 修复后的实测验证结果
 
-## §4 探针与实测方法（调试方法论）
+最终方案落地后，按六项场景做完自动化实测，结果全部通过：
 
-脚本化验证用 PowerShell + P/Invoke 驱动目标窗口，本专项踩了三颗钉子，后来者务必先读：
+| 验证项 | 验收标准 | 实测结果 |
+|---|---|---|
+| 最小化保持 | 发送 `SC_MINIMIZE` 后窗口保持最小化、消息泵不冻结（`hung = False`） | 通过（稳定 2 秒以上） |
+| 任务栏还原 | 发送 `WM_SYSCOMMAND(SC_RESTORE)` 后恢复原始全尺寸，渲染自动恢复 | 通过（日志打印 `窗口脱离最小化：闸门重开`） |
+| 连续拖拽缩放 | 25 步程序化拖拽（每步 `+16 px / 16 ms`），画面持续流动零冻结、每步恰好重建一次 | 通过（共重建 26 次 = 启动 1 次 + 25 步，总耗时 1.16 s） |
+| 空闲 CPU 节流 | 切换 `MAILBOX` 后由 `WinitSettings::Reactive(1/60)` 控住空转 | 通过（空闲 CPU 占用从 214% 降至 37%） |
+| 渲染节拍恢复 | 还原或重建后帧循环恢复正常 60 Hz 节奏 | 通过（CPU 增量约 1.1 s / 2 s） |
+| 优雅退出 | 发送 `WM_CLOSE` 后按依赖反序拆除 Vulkan 资源并正常退出 | 通过（日志打印 `退出拆除完成`） |
 
-1. **进程拥有多个顶层窗口**：`EnumWindows` 下本进程至少有 5 个——bevy 主窗（class `Window Class`）、winit 事件窗口（14x14）、**conhost 控制台窗（class `ConsoleWindowClass`，默认 ~991x518）**、两个 IME 辅助窗。按"最大可见有标题窗口"选目标，**主窗最小化后（图标占位面积仅 ~4293）控制台必然胜出**——所有"窗口缩水成 991x518 / 自行还原"的观测都是它在冒充。
-2. **P/Invoke 字符串必须 `CharSet = CharSet.Unicode`**：`GetWindowTextW/GetClassNameW` 的 StringBuilder 参数漏标时被截成 1 字符，类名过滤（跳过控制台）悄悄失效。
-3. **测最小化一律用 `WM_SYSCOMMAND`（SC_MINIMIZE/SC_RESTORE）**：`ShowWindowAsync` 直接 ShowWindow 会绕过 winit 的 WM_SYSCOMMAND 标志同步，造成 winit 内部 `WindowFlags::MINIMIZED` 与 OS 脱钩，后续 flags 重应用时强制 SW_RESTORE——假性自恢复的又一来源。
-4. 顺带：PowerShell 5.1 的 `Add-Type` C# 前端只认 C#5（匿名委托须显式委托类型）；脚本块转 .NET 委托时变量作用域断链（`listwin.ps1` 全程输出空）。
+## Bevy fork 内的小修复：最小化的 `(0, 0)` 不写入 `Window` 组件
 
-**修复后判定以应用侧日志为准**（闸门状态转移三日志：最小化让路 / 脱离重开 / 停歇按需重建），OS 侧状态只作旁证。
+排查过程中还揪出了 `crates/bevy_winit/src/state.rs` 里一个隐藏问题：
 
-## §5 涉及文件与要点
+原本窗口最小化收到 `Resized(0, 0)` 时，`react_to_resize` 会直接把 `0 × 0` 写进 ECS 的 `Window` 组件里。这不仅把有效的窗口分辨率覆盖成了 0，还会触发 `Last` 阶段的 `changed_windows` 把 `request_inner_size(0 × 0)` 回写给 `winit`——在 Windows 上，对最小化图标态窗口调 `SetWindowPos` 会把它强行还原出来。
 
-- `host.rs`：`ResizeGate`（`Local`，minimized/pending/logged_minimized）+ `draw_frame` 三道闸门；`AshHostPlugin` 插入 `WinitSettings::Reactive(1/60)` 节流（官方机制，节住整个 update 循环）。
-- `bevy_winit/src/state.rs`：`Resized(0,0)` 过滤（§3）——**fork 分歧点，同步上游时需重放**。
-- `swapchain.rs`：`rebuild` 文档补成本契约（≈60ms/次，调用方必须去抖）。
-- Unity/D3D 对照：D3D 交换链 `ResizeBuffers` 无需销毁重建整条链、且 DXGI 有 `DXGI_STATUS_OCCLUDED` 可查询；Vulkan WSI 的"失配即阻塞"只能靠应用层闸门——本篇的闸门即 Vulkan 世界的 `OCCLUDED` 处理位。
+我们在本仓库的 Bevy fork 里做了一处小改：
+
+- **非零尺寸**：照常更新 `Window` 组件并广播 `WindowResized` 消息。
+- **零尺寸 `(0, 0)`**：只广播 `WindowResized { 0, 0 }` 消息通知渲染器关上最小化闸门，**不再覆盖 `Window` 组件里的有效分辨率**。
+
+这样窗口安分待在最小化状态，还原回来也能直接拿到原来的正确尺寸。**注意这是本仓库相对上游 Bevy 的一处 fork 分歧点，日后如果同步上游代码，需要记得保留或重新应用这处修改。**
+
+## Windows 自动化验证踩过的四个坑
+
+本专项用 PowerShell 调 Win32 P/Invoke 写了一套自动最小化、还原和拖拽测试脚本。过程中踩过四个很隐蔽的坑，曾经把探针自己的 bug 误判成了“上游 Bevy 窗口会自动还原”，记录下来供后面写自动化测试避坑：
+
+1. **一个进程不止一个顶层窗口**：用 `EnumWindows` 枚举本进程顶层窗口时，至少会找出 5 个——Bevy 主窗口（类名 `Window Class`）、`winit` 的 `14 × 14` 隐藏事件窗口、`conhost` 控制台窗口（类名 `ConsoleWindowClass`，默认约 `991 × 518`），以及两个输入法辅助窗口。如果按“找面积最大的可见有标题窗口”来定位目标，主窗口一最小化（图标占位面积只有约 4293），控制台窗口就会顶上来冒充主窗口，导致脚本误报“主窗口缩成了 `991 × 518` 并且自己还原了”。
+2. **P/Invoke 字符串必须标明 `CharSet = CharSet.Unicode`**：调用 `GetWindowTextW` 和 `GetClassNameW` 时如果漏写了字符集声明，`StringBuilder` 取回来的字符串会被截成 1 个字符，导致按类名过滤控制台窗口的逻辑悄悄失效。
+3. **测最小化和还原一律发 `WM_SYSCOMMAND`（`SC_MINIMIZE` / `SC_RESTORE`）**：直接调 `ShowWindowAsync` 或 `ShowWindow` 会绕过 `winit` 的消息拦截，导致 `winit` 内部记录的 `WindowFlags::MINIMIZED` 状态和 Windows 实际状态脱节，下一拍 `winit` 重应用窗口标志时就会主动调 `SW_RESTORE` 把窗口拉回来。
+4. **PowerShell 5.1 的 C# 语法与委托作用域坑**：Windows 自带 PowerShell 5.1 的 `Add-Type` 底层只认 C# 5 语法（匿名方法必须写明委托类型）；另外把脚本块直接转成 .NET 回调委托时，外部变量作用域会断开（这也是测试脚本 `listwin.ps1` 一度全程输出空的原因）。
+
+由此定下一条测试准则：**状态是否切换正确，以应用自己打出的核心日志为准**（最小化让路、脱离最小化重开、按需重建），OS 侧查询的窗口几何信息只作辅助旁证。
+
+## 涉及模块、D3D 对照与现行工程路径
+
+### 和 Unity / D3D 的概念对照
+
+在 D3D 里，`IDXGISwapChain::ResizeBuffers` 可以直接原地调整后台缓冲尺寸，不用整条交换链推倒重来；而且 DXGI 提供了 `DXGI_STATUS_OCCLUDED` 状态，能明确告诉你窗口现在是不是被遮挡或最小化了。Vulkan WSI 没有提供这两项便利，遇到失配时驱动又容易直接阻塞，因此只能在应用层自己建一道最小化与缩放闸门——本篇实现的 `ResizeGate`，承担的就是 Vulkan 世界里的 `OCCLUDED` 检测与重建编排职责。
+
+### 历史背景与现行工程对照
+
+本文最初记录在步骤 2 / 3.1 衔接阶段，当时改动落在 `ash_renderer/src/host.rs`、`ash_renderer/src/vulkan/swapchain.rs` 以及 `crates/bevy_winit/src/state.rs`。在现行工程重构后，这几部分已经各自归位：
+
+- **缩放与最小化闸门**：迁至 `ash_renderer/src/driver/resize.rs`（现在不仅重建交换链，还在同一处唯一一次 `device_wait_idle()` 后统一重建深度附件和其他尺寸相关子系统）。
+- **交换链与呈现模式**：迁至 `ash_renderer/src/render/core/device/swapchain/mod.rs`（保留 `MAILBOX` 优先与重建耗时契约注释，同时把 `render_finished` 信号量按画布分配收进 `Swapchain`）。
+- **Bevy fork 零尺寸过滤**：仍位于 `crates/bevy_winit/src/state.rs`。
+
+更完整的交换链同步与呈现机制说明，请继续阅读《[交换链与呈现](../../../笔记/同步与队列/交换链与呈现.md)》与《[代码阅读路线：地基](../../../阅读路线/地基.md)》。

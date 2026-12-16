@@ -1,144 +1,169 @@
 # 关系与层级：ChildOf、Children 与变换传播
 
-> 2026-09-21 完成，待深入清单最后一项（State 一项明确拖后到大世界阶段）。对应 `examples/ecs/hierarchy.rs`；核心源码 `crates/bevy_ecs/src/hierarchy.rs`、`crates/bevy_ecs/src/relationship/`、`crates/bevy_transform/src/systems.rs`。
+在 Bevy 这种纯 ECS（实体组件系统）架构里，物体之间的父子层级是怎么表示的？它和 Unity ECS 里的 `Parent` / `Child` 有什么异同？为什么平时只改子实体身上的 `ChildOf`，父实体身上的 `Children` 就能自动保持一致？局部 `Transform` 又是怎么一路算出世界空间里的 `GlobalTransform` 的？这篇文章把层级存储和变换传播完整串起来。
 
-## 0. 直答：Bevy 也是用 Component 关联父子吗？
+**核心判断：Bevy 的父子层级由一对通用关系组件构成——挂在子实体上的 `ChildOf(Entity)` 是唯一真实来源，挂在父实体上的 `Children(Vec<Entity>)` 是自动维护的只读反向索引；而世界坐标传播只是搭在这套关系之上、挂在 `PostUpdate` 里的三条普通系统链，与层级存储本身完全解耦。**
 
-**是，而且和 Unity ECS（com.unity.entities）几乎同构**——都是"子实体上一个指向父的组件 + 父实体上一个装子实体列表的集合组件"：
+## Bevy 的父子层级，和 Unity ECS 有多像
 
-| 概念 | Unity Entities | Bevy 0.19 |
+如果用过 Unity Entities（`com.unity.entities`），会发现 Bevy 的父子设计和它几乎一一对应——两边都是“子实体上放一个指向父的组件 + 父实体上放一个存所有子实体编号的集合组件”：
+
+| 概念 | Unity Entities（DOTS） | Bevy 0.19 |
 |---|---|---|
-| 子指向父 | `Parent : IComponentData { Entity }`（装在**子**上） | `ChildOf(Entity)`（装在**子**上，`hierarchy.rs:107`） |
-| 父装子列表 | `Child : IBufferElementData`（动态 buffer，装在**父**上） | `Children(Vec<Entity>)`（装在**父**上，`hierarchy.rs:152`） |
-| 本地变换 | `LocalTransform` | `Transform` |
+| 子指向父 | `Parent : IComponentData { Entity }`（挂在**子**实体上） | `ChildOf(Entity)`（挂在**子**实体上） |
+| 父存子列表 | `Child : IBufferElementData`（动态缓冲，挂在**父**实体上） | `Children(Vec<Entity>)`（挂在**父**实体上） |
+| 局部变换 | `LocalTransform` | `Transform` |
 | 世界变换 | `LocalToWorld` | `GlobalTransform` |
-| 变换传播 | `LocalToParentSystem` 等（TransformSystemGroup） | `mark_dirty_trees → propagate_parent_transforms → sync_simple_transforms`（PostUpdate chain） |
-| 单亲限制 | 有（Parent 单例） | 有（ChildOf 是普通组件，一实体一份） |
+| 变换传播系统 | `TransformSystemGroup`（如 `LocalToParentSystem`） | `PostUpdate` 中的三段系统链 |
+| 单亲限制 | 有（每个实体只能有一个 `Parent`） | 有（每个实体只能有一个 `ChildOf`） |
 
-两个"同构之外"的差异：
+在高度同构之外，有两个很重要的差异：
 
-1. **维护机制**：Unity ECS 两侧链接要手工维护（运行时加 `Parent` 后自己往父的 `Child` buffer append，或走 baking 生成）；**Bevy 由 ECS 组件 hook 自动维护双向一致**——你只写 `ChildOf` 一侧，`Children` 永远自动跟上。
-2. **对照 GameObject 层**：Unity GameObject 的层级骑在原生 Transform 上（m_Father/m_Children，不是 ECS 数据）；Bevy 的层级是**纯 ECS 结构**，变换传播只是搭在它上面的普通 system 三件套，理论上你可以 disable TransformPlugin 只用层级不用传播。
+1. **谁来维护两边同步**：Unity ECS 里运行时动态改父子关系，往往需要手工同步或依赖烘焙流程；而 **Bevy 靠组件生命周期钩子自动维持双向一致**——你只需要修改子实体上的 `ChildOf`，父实体的 `Children` 会永远自动跟上。
+2. **和传统 Unity `GameObject` 对比**：Unity 传统对象的层级直接写死在原生 `Transform` 上；而 Bevy 的层级是纯粹的 ECS 组件关系，变换传播只是挂在上面的普通系统——即使你把 `TransformPlugin` 禁掉，`ChildOf` 和 `Children` 层级照样可用。
 
-命名警示：Unity 叫 `Parent`、旧版 Bevy 也叫 `Parent`，0.16 起改名 `ChildOf`——语义从"我是谁的孩子"读出来更直白（`doc(alias = "IsChild", alias = "Parent")` 还留着旧名）。方向没变：都是装在**子**身上。
+顺便提醒一个命名变化：Unity 叫 `Parent`，早期 Bevy 也叫 `Parent`；从 Bevy 0.16 起改名为 `ChildOf`（文档里保留了 `Parent` 别名），这样读起来“这个实体是谁的孩子”更符合它实际挂在**子实体**身上的事实。
 
-## 1. 一对组件的分工
+## `ChildOf` 和 `Children` 的分工
 
-- **`ChildOf` = source of truth**（真身）：`pub struct ChildOf(#[entities] pub Entity)`。单值 Entity → 天然限制单亲、天然是树不是 DAG。想改父子关系，永远改它。
-- **`Children` = 反向缓存**（RelationshipTarget）：`pub struct Children(Vec<Entity>)`，内层 Vec 是**私有的**（derive 强制，防止直接改导致失同步）。对外只暴露 `iter/len` + `Deref<[Entity]>`；`swap/sort_by` 是给渲染排序留的合法口子。
-- 为什么两边都放：改子→父是"写"，一次 O(1)；查某实体的孩子若没有 Children 就得全库扫 `ChildOf`，有它就是 O(1) 取列表。用"写时多维护一份"换"读时零扫描"，和 Unity ECS 的 Child buffer 同一个动机。
-- `linked_spawn` 属性：`Children` 声明为 `linked_spawn`，含义是 **despawn 父 = 连锁 despawn 全部子孙**；同时控制"linked cloning"（深拷贝整棵子树）。
-- 一对一关系也支持：RelationshipTarget 里放单个 `Entity` 字段（如 `View(View)`），后 relate 的顶掉先 relate 的——同一套框架，不是层级专属。
+这一对组件在职责上分得很清楚：
 
-## 2. 自动维护：hook 链路（机制核心）
+- **`ChildOf` 是唯一真实来源**：定义是 `pub struct ChildOf(#[entities] pub Entity)`。因为一个实体只能挂一份同类型组件，它天然保证了单亲约束，让层级永远是一棵树而不是多父节点图（DAG）。只要想改父子关系，永远改这一侧。
+- **`Children` 是反向只读索引**：定义是 `pub struct Children(Vec<Entity>)`，里面的 `Vec` 是私有的，编译期就禁止用户直接增删元素导致两边对不上。它对外只提供 `iter`、`len` 和 `Deref<[Entity]>`，以及 `swap` / `sort_by` 这两个专门用来调整同级排列顺序（例如 UI 或渲染排序）的安全方法。
+- **为什么要两边各存一份**：修改“子 → 父”只需要一次 O(1) 操作；但如果只有 `ChildOf`、没有 `Children`，每查一次“某个父物体底下有哪些孩子”就得全库扫描所有实体的 `ChildOf`。用写入时多维护一份索引，换取读取子列表的 O(1) 零扫描——这和 Unity ECS 设计 `Child` 动态缓冲的动机完全一致。
+- **级联生命周期（`linked_spawn`）**：`Children` 声明了 `linked_spawn` 属性，意味着销毁父实体时会连锁销毁全部子孙，同时深拷贝父实体时也会连带拷贝整棵子树。
 
-声明即挂钩：`#[relationship(relationship_target = Children)]` / `#[relationship_target(relationship = ChildOf, linked_spawn)]` 由 derive 注册组件 hook（`relationship/mod.rs`）：
+值得一提的是，这套机制并不只服务于父子层级，而是 Bevy 通用的 **Relationship（关系）框架**。它甚至支持一对一关系（在目标组件里只放单个 `Entity` 字段，新关联会自动顶掉旧关联），任何业务关系（例如 `Likes` / `LikedBy`）写三行 derive 宏就能复用整套双向维护能力。
 
-1. **insert `ChildOf(parent)` → `Relationship::on_insert`（mod.rs:150）立即跑**：
-   - 自指检查：指向自己 → 警告 + 自动移除（有 `allow_self_referential` 属性可豁免）；
-   - 目标不存在（已 despawn）→ 警告 + 自动移除 ChildOf——**失效自愈**，不会留悬空引用；
-   - 一对一情形：把旧 source 的关系顶掉；
-   - 然后给父实体的 `Children` 添加自己（没有就 `with_capacity` 建一个）。hook 本体同步跑在 insert 时刻，对父侧的修改是排队命令、同一次 flush 内落地（官方文档称之为 immediate）。
-2. **移除/替换/despawn 子的 `ChildOf` → `Relationship::on_discard`（mod.rs:219，语义 on_drop）**：从旧父的 `Children` 摘除自己；摘空了 → 排队移除 `Children` 组件。执行时**再查一次**是否真的空——防"同帧摘掉又插回同一父"时误删（`on_discard` 里那个闭包注释明说了这个竞态）。
-3. **`Children` 本身被移除/父 despawn → `RelationshipTarget::on_discard`（mod.rs:307）**：给每个 source 排队 remove 其 `ChildOf`——反向也自愈。
-4. **父 despawn（LINKED_SPAWN）→ `RelationshipTarget::on_despawn`（mod.rs:332）**：给每个子排队 `try_despawn`，子的 despawn 又触发它自己的 on_despawn——命令队列**扩散式**递归（不是函数递归栈），整棵树连锁消亡。
+## 自动保持双向一致：四个生命周期钩子
 
-要点：
+`ChildOf` 上标记了 `#[relationship(relationship_target = Children)]`，`Children` 上标记了 `#[relationship_target(relationship = ChildOf, linked_spawn)]`。派生宏会自动把四个生命周期钩子注册进 ECS（位于 `crates/bevy_ecs/src/relationship/mod.rs`）：
 
-- **你永远只操作 `ChildOf` 一侧**，`Children` 是只读投影。直接塞 `Children` 组件叫 `collection_mut_risky`（risky，官方明示别碰）。
-- **逃生门 `RelationshipHookMode::Skip`** + `insert_with_relationship_hook_mode`：克隆、实体搬家时由框架手动接管集合、跳过 hook，防止重复登记（hierarchy.rs:1149 测试演示）。
-- **这不是层级专属机制，是通用 Relationship 框架**：`Likes`/`LikedBy` 三行 derive 就能造自定义关系。ChildOf/Children 只是"正典实现"。框架还带类型擦除层（`RelationshipAccessor`，entity 字段偏移 + iter 函数指针），给 BRP/反射/BSN 动态访问用。
-- 畸形层级（环、双亲）**运行期会在变换传播系统里 assert panic**（见 §5）——ECS 层的自愈只覆盖正常 insert/remove 路径，用 unsafe 强改才造得出坏树。
+1. **给子实体插入 `ChildOf(parent)` → 立刻触发 `Relationship::on_insert`**：
+   - 检查是否指向自己：如果自指，打警告并自动移除（除非显式标了 `allow_self_referential`）。
+   - 检查父实体是否还活着：如果目标已经销毁，打警告并自动移除 `ChildOf`，防止留下悬空引用。
+   - 若是一对一关系，自动拆掉旧来源的关联。
+   - 给父实体的 `Children` 追加自己（如果父实体还没有 `Children` 组件，就自动新建一个）。钩子本身在插入当下同步触发，对父侧的改动会在同一次命令刷新内生效。
+2. **移除、替换或销毁子实体的 `ChildOf` → 触发 `Relationship::on_discard`**：
+   - 把自己从旧父实体的 `Children` 列表里摘掉。
+   - 如果旧父实体的列表空了，就排队移除它的 `Children` 组件；真正执行移除前会再检查一次列表是否依然为空，防止“同一帧先摘掉又立刻挂回同一个父实体”时发生误删。
+3. **移除父实体的 `Children` 或销毁父实体 → 触发 `RelationshipTarget::on_discard`**：
+   - 给列表里的每个子实体排队移除 `ChildOf`，从反方向保证不会留下指向无效父节点的孤立引用。
+4. **销毁父实体（启用了 `LINKED_SPAWN`）→ 触发 `RelationshipTarget::on_despawn`**：
+   - 给每个子实体排队执行 `try_despawn`，子实体被销毁时再继续把它的孩子排进命令队列。这种靠命令队列逐层扩散的方式代替了函数调用栈递归，哪怕树很深也不会栈溢出。
 
-## 3. 写路径 API（EntityCommands / EntityWorldMut 双胞胎，hierarchy.rs:269-488）
+日常使用时记住两条经验：
 
-| 意图 | API |
+- **永远不要试图绕过钩子直接篡改 `Children`**（底层虽然留了 `collection_mut_risky` 和 `RelationshipHookMode::Skip`，但那是给框架内部做实体克隆、数据搬运用的逃生门）。
+- **正常 API 不会造出环状或双亲畸形树**；但如果用 `unsafe` 强行改坏了层级，后面的变换传播系统会在运行时直接触发断言 panic。
+
+## 常用增删改查 API 速查
+
+### 修改层级的常用入口
+
+`EntityCommands` 和 `EntityWorldMut` 提供了完全对称的一套方法（位于 `crates/bevy_ecs/src/hierarchy.rs`）：
+
+| 使用意图 | 对应方法 |
 |---|---|
-| spawn 时嵌套建树 | `.with_children(\|p\| p.spawn(...))`；声明式宏 `children![...]`（= `related!`，可作 bundle 的一部分一次成树） |
-| 事后挂子 | `add_child` / `add_children` |
-| 定位插入（保 sibling 顺序） | `insert_child(index)` / `insert_children(index)` |
-| 摘链不杀 | `detach_child` / `detach_children` / `detach_all_children`（0.19 由 `remove_*` 更名——旧名容易被误读成 despawn） |
-| 整批换血 | `replace_children` / `replace_children_with_difference`（性能口子：调用者自报"去/留/新增"三元组，debug 断言校验不变量，违规 panic） |
-| 排序 | `Children::swap` / `sort_by`（只动显示顺序，不动结构） |
+| 生成时直接嵌套建子树 | `.with_children(\|parent\| { parent.spawn(...); })`，或声明式宏 `children![...]`（可直接放进组件包一次成树） |
+| 给已有父实体挂新子实体 | `add_child` / `add_children` |
+| 插入到指定下标（控制同级顺序） | `insert_child(index, child)` / `insert_children(index, &[...])` |
+| 断绝父子关系但不销毁子实体 | `detach_child` / `detach_children` / `detach_all_children`（0.19 从旧名 `remove_*` 改过来，避免被误会成销毁实体） |
+| 整批替换子列表 | `replace_children` / `replace_children_with_difference`（后者允许调用方直接提供“移除/保留/新增”三组差异，减少开销并在调试模式下校验不变量） |
+| 只调整同级排列顺序 | `Children::swap` / `Children::sort_by` |
 
-**despawn 语义**（最容易踩的坑）：
+**销毁实体时最容易踩的坑**：
 
-- `despawn(parent)` → **递归杀全部子孙**（LINKED_SPAWN）；
-- `despawn(child)` → 只摘自己的链接，父的 Children 自动少一条；
-- 想"杀父留子"：先 `detach_all_children()` 再 despawn。
+- `despawn(parent)` 会**连同全部子孙一起递归销毁**；
+- `despawn(child)` 只销毁这个子实体，并自动把它从父实体的 `Children` 里摘掉；
+- 如果只想“删掉父实体、保留所有子实体”，务必先调 `detach_all_children()`，再 `despawn(parent)`。
 
-**保世界坐标的重挂载**：`bevy_transform` 的 `TransformHelper::compute_global_transform` + `propagate_transforms_for<F>`（systems.rs:11）支持"同帧移动 + 同帧渲染"的按需全局变换计算——第三/四步取数时用得上。
+### 查询与遍历层级
 
-## 4. 查询侧（relationship_query.rs）
+- **直接查组件**：`Query<&ChildOf>` 拿父实体，`Query<&Children>` 拿子列表，`With<ChildOf>` 筛选所有非根节点。
+- **使用 `Query` 关系遍历方法**（适用于任何关系组件，不限于 `ChildOf`）：`related<R>(e)`、`relationship_sources<S>(e)`、`root_ancestor<R>(e)`、`iter_ancestors`、`iter_descendants`、`iter_descendants_depth_first`、`iter_leaves`、`iter_siblings`。
+- **注意两点**：这些遍历方法全部假设结构是无环的树（有环会死循环）；并且遍历拿到的是子孙的 `Entity` 编号，想改它们的组件数据，仍需再拿编号去 `transform_query.get_mut(child)` 里取。
 
-- 直接组件路径：`Query<&ChildOf>` 拿父；`Query<&Children>` 拿子列表；`With<ChildOf>` 过滤"所有非根"。
-- `Query` 扩展方法（泛型在关系类型上，不限 ChildOf）：`related<R>(e)`（取关系目标）、`relationship_sources<S>(e)`（取 source 列表）、`root_ancestor<R>(e)`（爬到根）、`iter_ancestors` / `iter_descendants` / `iter_descendants_depth_first`（`AncestorIter`/`DescendantIter`）、`iter_leaves`、`iter_siblings`。
-- **全部假设树形**：关系带环会无限循环（文档反复警告）。
-- 遍历拿 Entity 后仍要二次 `query.get_mut(child)` 取数据（见 hierarchy.rs 的 `rotate` system：`parents_query` 拿 `&Children`，再对每个 child 查 `transform_query`）——没有内建"子孙折叠查询"。
+如果遇到“同一帧刚移动或刚重挂父节点，马上就要读最新世界坐标、等不及 `PostUpdate`”的特殊场景，可以使用 `bevy_transform` 提供的 `TransformHelper::compute_global_transform` 和 `propagate_transforms_for<F>` 按需现算。
 
-## 5. 变换传播：三系统链（层级存在的另一半意义）
+## 变换传播：`PostUpdate` 里的三段系统链
 
-`TransformPlugin` 在 **PostStartup 和 PostUpdate 各挂一遍**（首帧就对），chain 顺序 `plugins.rs:27-47`：
+`TransformPlugin` 会把同一条三系统链分别挂在 `PostStartup`（保证第一帧世界坐标就是对的）和每帧的 `PostUpdate` 里（位于 `crates/bevy_transform/src/systems.rs`）：
 
+```text
+mark_dirty_trees  ──▶  propagate_parent_transforms  ──▶  sync_simple_transforms
+ （沿祖先标脏子树）        （从根向下并发算世界矩阵）        （同步无父子的散实体和刚脱父的实体）
 ```
-mark_dirty_trees → propagate_parent_transforms → sync_simple_transforms
-```
 
-1. **`mark_dirty_trees`（systems.rs:111）——静态场景优化的脏标记**：
-   - 扫 `Changed<Transform> | Changed<ChildOf> | Added<GlobalTransform>` + `RemovedComponents<ChildOf>` 的实体，沿祖先链把 `TransformTreeChanged` 标记 set_changed；
-   - 多线程版用共享**原子 bitset**（entity index → word/bit）做跨线程去重：爬到"已标记过的祖先"就提前停——同一脏子树不会被重复爬；
-   - 源码注释自曝：`Changed<>` 是 table scan、慢，所以并行化了；
-   - 受 `StaticTransformOptimizations` 资源控制（**默认 Enabled**）——这就是 bevy_city 第五步要用的 `StaticTransformOptimizations::Enabled`。
-2. **`propagate_parent_transforms`——真正算 GlobalTransform**：
-   - 从根（`Without<ChildOf>`）`par_iter_mut` 起步：`root.global = Transform`，然后对每个子递归 `GlobalTransform = parent_global.mul_transform(local)`；
-   - `child_query.iter_many(children)` 沿 `Children` 走，**assert `child_of.parent() == 当前实体`**——双向校验，环/双亲直接 panic（安全注释里画了菱形反例）；
-   - 并行版是 work-sharing 队列（chunk=512）：深度优先走，分支进 outbox 分给别的线程；根上只钻 1 层（防单线程独钻深树），worker 里 max_depth=10_000；
-   - **`set_if_neq`**：算出来没变就不写——不污染 `Changed<GlobalTransform>`，代价是一次相等比较。第四步的变更检测直接受益：静态物体的 GlobalTransform 不会假变更。
-3. **`sync_simple_transforms`**：不在层级里的散实体（`Without<ChildOf> + Without<Children>`）直接 `GlobalTransform::from(Transform)`；外加孤儿（`RemovedComponents<ChildOf>`）补算——摘掉父的当帧也要更新。
+拆开看每一步都在做什么优化：
 
-调度位置：PostUpdate。帧内顺序是 Update（改 Transform）→ PostUpdate（传播）→ 渲染取数读 GlobalTransform，同帧生效。
+1. **`mark_dirty_trees`（大场景静态子树优化）**：
+   - 扫描 `Changed<Transform>`、`Changed<ChildOf>`、`Added<GlobalTransform>` 以及 `RemovedComponents<ChildOf>` 的实体，沿着父链一路往上把祖先的 `TransformTreeChanged` 标记设为已变更。
+   - 多线程版共享一个原子位图（atomic bitset，按实体下标记录是否标记过）：不同线程往上爬时，只要撞见已经被标记过的祖先就立刻停下，避免重复遍历同一棵子树。
+   - 这项优化由 `StaticTransformOptimizations` 资源控制，**默认开启（`Enabled`）**，专为大世界里绝大多数物体静止不动、只有少数物体移动的场景设计。
+2. **`propagate_parent_transforms`（并行计算 `GlobalTransform`）**：
+   - 从所有根节点（`Without<ChildOf>`）出发并行遍历：根节点的 `GlobalTransform` 直接等于它的局部 `Transform`，然后向下逐层计算 `GlobalTransform = parent_global.mul_transform(local)`。
+   - 遍历 `Children` 时会双向断言 `child_of.parent() == 当前实体`，一旦出现环或双亲畸形树立刻 panic。
+   - 并行调度采用工作窃取式队列（每批 chunk 大小 512，单次最大深度 10,000；根节点先只展开一层，防止单条线程独占一棵极深的树）。
+   - **关键细节 `set_if_neq`**：算出来的新世界矩阵如果和旧值相等就不写入，避免污染 `Changed<GlobalTransform>`。这样下游依靠 `Changed<GlobalTransform>` 做增量上传的系统，完全不会收到静态物体的假变更通知。
+3. **`sync_simple_transforms`（处理散实体与刚脱离父节点的实体）**：
+   - 对完全不在层级里的独立实体（`Without<ChildOf>` 且 `Without<Children>`），直接算 `GlobalTransform::from(Transform)`；同时补算本帧刚移除 `ChildOf` 的实体，确保脱离父节点当帧世界坐标也能立刻刷新。
 
-## 6. 周边效应
+整帧顺序连起来就是：`Update` 里业务代码改局部 `Transform` → `PostUpdate` 里变换传播算出 `GlobalTransform` → 渲染采集直接读取同一帧最新的 `GlobalTransform`。
 
-- **可见性传播**同走这棵树（`InheritedVisibility`，bevy_render 的 propagation systems）——hierarchy.rs 头注释明说 Transform 和 Visibility 都自动传播。
-- **实体克隆**：`linked_cloning` + LINKED_SPAWN → 深拷贝整棵子树（EntityCloner）；BSN 场景 Template 实例化走的就是这条链路（呼应《BSN场景语法》§2.3）。
-- **B0004 警告**：`TransformPlugin` 挂 `ValidateParentHasComponentPlugin<GlobalTransform>`（bevy_app/src/hierarchy.rs）——一个 `Insert` observer 检查"子有 GlobalTransform 而父没有"，发 message 延迟到 Last 再确认一次才 warn。**Observer + Message 两套机制在一个小插件里都用上了**（呼应《事件系统全景》）。这个警告的含义：传播查询假设父必有 GlobalTransform，父缺了子就无人传播。
+## 延伸机制：可见性传播、子树克隆与 `B0004` 警告
 
-## 7. 性能账与坑清单
+- **可见性传播复用同一棵树**：`InheritedVisibility` 的传播系统同样顺着 `ChildOf` / `Children` 向下算。
+- **子树深拷贝**：`EntityCloner` 结合 `linked_cloning` 和 `LINKED_SPAWN` 实现整棵子树拷贝，BSN 场景实例化就是走的这条链路（详见 [BSN 场景语法与 Unity 场景对比](BSN场景语法与Unity场景对比.md)）。
+- **防漏挂组件的 `B0004` 警告**：`TransformPlugin` 顺带挂了 `ValidateParentHasComponentPlugin<GlobalTransform>`。它用一个 `Insert` 观察者检查“子实体有 `GlobalTransform`，但父实体没有”的情况，发一条 `Message` 推迟到 `Last` 阶段再次复查，如果还缺就发出 `B0004` 警告（提醒你父实体缺 `GlobalTransform` 会导致子实体断掉传播）。这个小插件正好把 [事件系统全景](事件系统全景：Message队列与Observer回调.md) 里讲的 `Observer` 和 `Message` 两套机制组合用到了一起。
 
-- `Children` 增删 = Vec 中间插入/删除 O(子数) + 组件变更；频繁重排要批量走 `replace_children_with_difference`。
-- **子树脏标记的开销是"每次变更向上爬到根"**：静态物体多、动得少的场景赚；全场都在动（典型游戏）反而亏——所以资源是可关的（`Disabled`）。大世界正是它设计的目标场景。
-- 层级深度直接进传播成本：每层一次矩阵乘 + 一次查询取数。静态几何**拍平/合并网格**（第五步 `merge_car_meshes` 的动机之一）比维护深树便宜。
-- 单亲 + 树形：DAG（一份数据多个父引用，Unity prefab 实例那种"链接"）不适用于 ChildOf——用资产句柄/Template，别用实体父子硬造。
-- despawn 大树 = 命令队列扩散，量级 O(整棵树)，不崩但有 flush 成本。
+## 性能注意点与对本项目的实用结论
 
-## 8. 项目落点
+使用层级时有几项性能开销心里要有数：
 
-- **第三步取数**：glTF 场景 spawn 出来就是 ChildOf 树，`Query<(&Mesh3d, &GlobalTransform)>` 直接读传播结果，**不要自己算层级乘法**；同帧 spawn + 渲染的特殊场景用 `TransformHelper`。
-- **第四步变更检测**：`Changed<GlobalTransform>` 被 `set_if_neq` 保护——只有真变了才脏，拿它当上传触发器是可靠的；`Changed<ChildOf>` 也在 mark_dirty 的触发源里，重挂载会正确触发传播。
-- **第五步**：`StaticTransformOptimizations::Enabled`（默认已开）就是"静态子树跳过传播"的开关；bevy_city 同款配置，验证时注意它假设"静态树真的不动"。
-- **宿主壳（第二步）**：TransformPlugin 属于数据族不是渲染族，禁 RenderPlugin 后它照常跑——第三步之前的宿主壳里 GlobalTransform 语义就已经可用。
+- 往 `Children` 中间频繁插入或删除元素的复杂度是 O(子节点数)，批量重排应优先使用 `replace_children_with_difference`。
+- `mark_dirty_trees` 每次变更都要沿父链向上爬到根：在静态物体占大头的大世界里收益极高；但如果全场几乎每个物体每帧都在动，反而多了一层标记开销，可以把 `StaticTransformOptimizations` 切到 `Disabled`。
+- 层级越深，每帧乘法和查询次数越多；对于大场景里的静态建筑或车辆组件，把静态子网格合并成整体比维护几层深树划算得多。
+- `ChildOf` 只能表达单亲树，不要试图拿它强行拼“一份数据被多个父节点共享”的多父图——共享几何或配置应该走 `Handle` 资产句柄或场景模板。
 
-## 9. 延伸问答：为什么 Unity ECS 用 Dynamic Buffer，不像 Bevy 直接用 Vec？
+落到我们的自研渲染器项目里，结论非常直接：
 
-**前提校准**：Bevy 的 `Vec<Entity>` 也不是"存在组件里"——组件槽位里只有 24 字节的 (ptr, len, cap)，实体数据本体在 Rust 堆上。所以差异不是"有无堆"，而是**堆归谁管、能否内联进 chunk、语言能否安全转移所有权**。
+1. **渲染取数直接读 `GlobalTransform`**：glTF 加载出来的实体树会自动经过 `TransformPlugin` 传播，渲染采集只需 `Query<(&Mesh3d, &GlobalTransform)>`，绝对不要自己手动乘父矩阵。
+2. **`Changed<GlobalTransform>` 可以放心拿来驱动增量上传**：因为底层用了 `set_if_neq` 保护，静态物体不会出现假变更，重挂载父节点时 `Changed<ChildOf>` 也会正确触发重新传播。
+3. **宿主壳里开箱即用**：`TransformPlugin` 是纯数据插件，禁掉 `RenderPlugin` 后它照常运行。
 
-Unity 用 Dynamic Buffer 而不是 `List<T>`，是被三个硬约束逼的，不是不知道 Vec 好用：
+## 延伸思考：为什么 Unity ECS 用 `DynamicBuffer`，不像 Bevy 直接放 `Vec`？
 
-1. **GC**：DOTS 的存在意义就是让热数据逃离托管堆和 GC 扫描。`List<T>` 是托管对象，把它塞进组件等于把 GC 拉回来，白干。
-2. **Burst**：Burst 只能碰 unmanaged 内存，托管引用进不了 Burst 编译的 job。
-3. **Job 安全系统**：跨 job 的别名检查靠声明式句柄（`BufferTypeHandle` + 只读/读写标记）在原生指针上做，托管集合没有这套挂点。
+先纠正一个常见误解：Bevy 的 `Children(Vec<Entity>)` 并不是把所有子实体数组直接塞进组件表里——组件槽位里只占 24 字节的 `(ptr, len, cap)` 头部，真正的子实体数组在 Rust 堆上。所以两边真正的差别不是“用不用堆”，而是**堆内存归谁管、小数组能不能内联进原型块（chunk），以及语言能不能安全转移堆所有权**。
 
-而"换个非托管 List"也不行，根源是 **C# 没有所有权和移动语义**：Rust 组件搬家（加组件 → archetype 变更）是对组件槽位的浅 memcpy + 所有权转移，Vec 的堆块原地不动、旧槽位自动失效，安全且便宜；C# 复制托管引用是共享别名，"move"这个词不存在，只能深拷贝或手工句柄管理。所以 Unity 选择把可变长数据做成"**chunk 内联 + 超出外溢到堆 + chunk 里只留指针头**"（`[InternalBufferCapacity]` 声明内联容量），把所有权问题推给 ECS 内存管理器统一收权。
+Unity ECS 不用现成的 `List<T>`，是被 C# 的三个硬约束逼出来的：
 
-这笔交易两边的账：
+1. **要彻底甩开垃圾回收（GC）**：DOTS 最大的目标就是让热数据离开托管堆，把托管 `List<T>` 塞进组件等于又把 GC 请回来了。
+2. **Burst 编译器限制**：Burst 只能处理非托管内存，托管引用根本进不了 Burst 编译的高性能作业。
+3. **Job 多线程安全检查**：DOTS 靠声明式的 `BufferTypeHandle` 在原生指针上做并发读写别名检测，托管集合挂不上去。
 
-| | Unity DynamicBuffer | Bevy `Children(Vec<Entity>)` |
+那为什么 Unity 不自己写一个“非托管版 `List`”塞进组件？根源在于 **C# 没有 Rust 的所有权和移动语义**：
+
+- 在 Rust 里，给实体增删组件导致搬换原型表时，底层只是把 24 字节的 `Vec` 头部浅拷贝过去并把旧槽位作废——堆上的数组块原地不动、不会重复释放，也没有悬空别名，既安全又快。
+- 在 C# 里没有“所有权转移（move）”的概念，复制引用就会产生两个共享别名，只能深拷贝或由框架统一托管内存。因此 Unity 选择把可变长列表做成 **`DynamicBuffer`**：通过 `[InternalBufferCapacity]` 在 16KB 的原型块里直接内联一小段空间，装不下时再溢出到统一管理的非托管堆，由 ECS 内存管理器统一回收。
+
+两套方案各有得失：
+
+| 对比维度 | Unity `DynamicBuffer` | Bevy `Children(Vec<Entity>)` |
 |---|---|---|
-| 小 buffer 访问 | 内联在 16KB chunk 里，列遍历顺序访问，零指针追逐 | 每实体一次堆追逐；遍历一列 = 头连续 + 堆块散布 |
-| 元素类型 | 必须 `unmanaged`，string/托管对象放不了 | 任意组件类型都行，灵活 |
-| 容量语义 | 外露（内联容量、超容实体搬 chunk） | 不可见（Vec 自扩容） |
-| job/多线程 | 句柄声明纪律 | Rust 借用检查兜底 |
-| 失同步风险 | 读写要 `GetBuffer` 挂安全系统 | 抽象层禁止直接写，编译期挡住 |
+| 小列表遍历局部性 | 直接内联在 16KB 原型块里，顺序扫描零指针跳转 | 每个实体多一次堆指针跳转，堆块分布较散 |
+| 可存元素类型 | 只能放非托管（`unmanaged`）值类型 | 任意合法 Rust 类型都可以 |
+| 容量控制 | 需要开发者关心内联容量和跨块搬迁 | 对业务透明，`Vec` 自动扩容 |
+| 多线程安全保证 | 靠 Job 安全系统和句柄声明纪律 | 靠 Rust 借用检查在编译期兜底 |
+| 防失同步 | 读写需经 `GetBuffer` 纳入安全系统 | 字段私有，编译期直接禁止乱改 |
 
-**结论**：Bevy 的"Vec 好用"是 Rust 所有权送的——移动安全、无 GC、借用检查代替手工纪律；Unity 的"难用"是 C# 约束下保住 chunk 常驻性能模型的必要成本。两边都是在各自语言约束下的合理点，且 Bevy 侧同样留了后门：`RelationshipSourceCollection` 的后端有 `SmallVec`（内联！）、`EntityHashSet`、一对一 `Entity` 等，`Vec` 只是 `Children` 选的默认——说明"用 Vec"是封装出来的选择，不是架构必然；真遇到"一列 Children 遍历是瓶颈"的场景，Bevy 也能换成内联后端，做到 Unity 内联同款收益。
+有意思的是，Bevy 并没有把底层容器写死成 `Vec`：`RelationshipSourceCollection` trait 同样提供了 `SmallVec`（支持栈/组件内联，不走堆分配）、`EntityHashSet` 和一对一 `Entity` 等多种后端，`Vec` 只是 `Children` 选的默认实现。如果将来真遇到“遍历大量短子列表成为缓存瓶颈”的场景，Bevy 这边同样可以换成内联后端拿到类似的局部性收益。
+
+## 相关阅读
+
+- [事件系统全景：Message 队列与 Observer 回调](事件系统全景：Message队列与Observer回调.md)
+- [BSN 场景语法与 Unity 场景对比](BSN场景语法与Unity场景对比.md)
+- [glTF 加载链路：从磁盘到 Mesh3d](glTF加载链路：从磁盘到Mesh3d.md)
+- [实体写路径：Bundle、Commands 与 Query 改值](实体写路径：Bundle、Commands与Query改值.md)
+
+> 注：本文基于 Bevy 0.19.1 / 0.20.0-dev 本地源码整理，具体实现请以对应符号名为准。
