@@ -40,10 +40,18 @@
 4. **`## 任务与记录`**：简洁表 `编号 | 打算做什么 | 结果 | 记录`，链接到每条 `N.M.K-*.md` 施工记录。
 5. **`## 详细材料`**：指向本段施工计划、步骤总纲及关键配套文档。
 
-### 4. 适用口径
+### 4. 统一 YAML Frontmatter（供开发步骤 UI 插件直接渲染）
 
-- 所有新建的步骤/段 README，以及后续施工时更新的步骤/段 README，一律按本规范编写。
-- 既有历史步骤的旧 README 不强制一并回改，按需或在用户指定时整理。
+为兼顾人工阅读与右侧「开发步骤」插件（`agy-steps`）的确定性渲染，路线图与全部步骤/段 `README.md` 顶部统一携带 `schema: agy-steps/v1` YAML Frontmatter（UTF-8 无 BOM，与正文状态保持同步）：
+
+- **路线图正本（`开发步骤/学习目标实现步骤.md`）**：`kind: roadmap`，声明 `project`、`title`、`subtitle`、`updated_at`、`current_step`、`next_segment`、`archive_doc`、`registries`（`fixes` / `extensions`）、`notes_root`、`research_index`。
+- **步骤 README（`开发步骤/N-步骤名/README.md`）**：`kind: step`，必填 `id`（数字）、`title`、`status`（规范枚举：`completed` / `in_progress` / `planned`）、`status_label`（人类可读中文状态）、`summary`（一句话大白话概要）；可选 `milestone`、`updated_at`、`docs`（按 `plans` / `designs` / `research` / `reports` 分类登记本步计划、设计导读、跨目录 `../../笔记/...` 调研与验收报告）、`segments`（仅用于尚无 `N.M-*` 子目录的步骤，如未开工的计划步骤）。
+- **段 README（`开发步骤/N-步骤名/N.M-段名/README.md`）**：`kind: segment`，必填 `id`（如 `"13.12"`）、`step`（数字）、`title`、`status`（规范枚举：`completed` / `in_progress` / `planned` / `partial` / `deferred` / `promoted`）、`status_label`、`summary`；可选 `promoted_to`、`research_docs`（登记引用的跨目录调研笔记；本目录内计划/导读/施工记录由插件自动扫描归类，无需重复列出）。
+
+### 5. 适用口径
+
+- 所有新建的步骤/段 README，以及后续施工/立案/状态流转时更新的路线图与 README，一律同步维护顶部 YAML Frontmatter 与正文大白话内容。
+- 历史步骤 1～15 与全部既有段 README 已统一补齐 `agy-steps/v1` Frontmatter。
 
 ## 原因
 
