@@ -180,7 +180,7 @@ fn apply_scgi(
             let scgi_luma = dot(irr_raw, vec3f(0.2126, 0.7152, 0.0722));
             let ibl_luma = max(dot(ibl.irradiance, vec3f(0.2126, 0.7152, 0.0722)), 1e-3);
             let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-            let ao_macro = max(sqrt(gi_vis), 0.16);
+            let ao_macro = max(sqrt(gi_vis), 0.26);
             let ao_eff = min(ao_macro, mix(1.0, min(occlusion, ao), 0.6));
             let p_rough = clamp(perceptual_roughness, 0.04, 1.0);
             let spec_occ_raw = clamp(
@@ -188,7 +188,7 @@ fn apply_scgi(
                 0.0,
                 1.0,
             );
-            spec_occ = mix(1.0, max(spec_occ_raw, 0.14), cov * so_strength);
+            spec_occ = mix(1.0, max(spec_occ_raw, 0.24), cov * so_strength);
             scgi_specular = ibl.specular * spec_occ;
         }
     }
