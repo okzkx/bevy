@@ -1,5 +1,5 @@
 //! `draw_frame` 阶段 2 实现：先执行 `prepare_ray_tracing` 令 `ray_set` 在首帧与 resize 后
-//! 即刻就绪，再依次备料 SSAO / SSR / GI / 主帧 UBO / 可见性链 / 缺口 / UI / 透明 / 阴影 / 分簇 / 后链。
+//! 即刻就绪，再依次备料 SSAO / GI / SSR / 主帧 UBO / 可见性链 / 缺口 / UI / 透明 / 阴影 / 分簇 / 后链。
 
 use ash::vk;
 use bevy::prelude::*;
@@ -81,16 +81,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
     let (ssao_prepared, ssao_set) =
         c.ssao
             .prepare(&c.gpu.ctx, extent, slot, frame_set, gbuffer_set)?;
-    let refl = c.reflection.prepare(ReflectionFrameArgs {
-        ctx: &c.gpu.ctx,
-        view: &sc.view,
-        display_mode: sc.display_mode,
-        slot,
-        extent,
-        gbuffer: &c.post.gbuffer,
-        frame_set,
-        ibl_set: c.ibl.gpu.frame_set(),
-    })?;
     let gi_prepared = c.gi.prepare(
         c.gi_local,
         GiFrameArgs {
@@ -118,6 +108,18 @@ pub(super) fn run_feature_stage<'rt, 't>(
             },
         },
     )?;
+    let refl = c.reflection.prepare(ReflectionFrameArgs {
+        ctx: &c.gpu.ctx,
+        view: &sc.view,
+        display_mode: sc.display_mode,
+        slot,
+        extent,
+        gbuffer: &c.post.gbuffer,
+        frame_set,
+        ibl_set: c.ibl.gpu.frame_set(),
+        scgi_set: gi_prepared.scgi_set,
+        ssao_set,
+    })?;
     let scgi_pack = compute_scgi_pack(&c.gi.settings, gi_prepared.scgi_consumer);
     write_frame_ubo(
         &mut c.gpu.frame_uniform_table,

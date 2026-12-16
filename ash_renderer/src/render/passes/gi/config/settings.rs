@@ -111,7 +111,7 @@ pub struct GiSettings {
     pub gi_intensity: f32,
     /// 合成端间接高光遮蔽开关：开启时按 SCGI/IBL 可见度与粗糙度联合调制 `ibl.specular` 消阴影泛灰。
     pub specular_occlusion: bool,
-    /// 间接高光遮蔽强度（0.0 = 关闭 / 1.0 = 全量遮蔽；默认 0.85，兼顾背阴去灰与深色金属轮廓可读性）。
+    /// 间接高光遮蔽强度（0.0 = 关闭 / 1.0 = 全量遮蔽；默认 1.0，使封闭暗室可按真实可见度压低室外晴空高光）。
     pub specular_occlusion_strength: f32,
     /// 画质档位（Low/Medium/High/Ultra/Custom）。
     pub quality: GiQuality,
@@ -163,7 +163,7 @@ impl Default for GiSettings {
             scgi: true,
             gi_intensity: 1.0,
             specular_occlusion: true,
-            specular_occlusion_strength: 0.85,
+            specular_occlusion_strength: 1.0,
             quality: GiQuality::Medium,
             patch_seeding: true,
             bounce_alloc: true,

@@ -200,11 +200,41 @@ fn ibl_specular_from(
     return ibl_specular(env, samp, dfg, n, v, no_v, f0, p_ibl, IBL_MAX_MIP) * intensity;
 }
 
-/// 合成端与透明前向共用的 IBL 漫反射 + 高光项载体。
+/// 室内低频高光基底能量倍率（1.0 = 严格遵循各向同性房间 E = π·L 能量守恒）。
+const SCGI_INDOOR_SPEC_SCALE: f32 = 1.0;
+
+/// 合成端与透明前向共用的 IBL 漫反射 + 高光项载体（附带 DFG 菲涅尔积分 `f_env = F0·A + B` 供室内高光复用）。
 struct IblTerms {
     diffuse: vec3f,
     specular: vec3f,
     irradiance: vec3f,
+    f_env: vec3f,
+}
+
+/// Lagarde 局部微表面与屏幕空间高光遮蔽：仅刻画近景缝隙与接触遮挡，与宏观天空可见度解耦。
+fn ibl_local_specular_occlusion(
+    no_v: f32,
+    perceptual_roughness: f32,
+    occlusion: f32,
+    ssao: f32,
+) -> f32 {
+    let ao_local = mix(1.0, min(occlusion, ssao), 0.6);
+    let p_rough = clamp(perceptual_roughness, 0.04, 1.0);
+    return clamp(
+        pow(no_v + ao_local, exp2(-16.0 * p_rough - 1.0)) - 1.0 + ao_local,
+        0.0,
+        1.0,
+    );
+}
+
+/// 基于本地 SCGI 辐照度推导的低频室内高光基底（`indoor_weight` 为压低室外天空后的补权重）。
+fn scgi_indoor_specular(
+    irr_raw: vec3f,
+    gi_intensity: f32,
+    f_env: vec3f,
+    indoor_weight: f32,
+) -> vec3f {
+    return (irr_raw * gi_intensity * Fd_Lambert()) * f_env * (SCGI_INDOOR_SPEC_SCALE * indoor_weight);
 }
 
 /// 组合环境漫反射（已投影辐照度 `irradiance` × Lambert `1/π` × 强度）与 split-sum 高光项，
@@ -223,9 +253,13 @@ fn ibl_compose_terms(
     dfg: texture_2d<f32>,
 ) -> IblTerms {
     let phys_irradiance = irradiance * intensity;
+    let pre = ibl_prefiltered(env, samp, reflect(-v, n), p_ibl, IBL_MAX_MIP);
+    let ab = ibl_dfg(dfg, samp, no_v, p_ibl);
+    let f_env = f0 * ab.x + vec3f(ab.y);
     return IblTerms(
         diffuse_color * Fd_Lambert() * phys_irradiance,
-        ibl_specular_from(env, samp, dfg, n, v, no_v, p_ibl, f0, intensity),
+        pre * f_env * intensity,
         phys_irradiance,
+        f_env,
     );
 }

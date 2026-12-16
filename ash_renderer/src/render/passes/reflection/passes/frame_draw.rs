@@ -22,7 +22,7 @@ pub struct ReflectionFrameDraw {
     pub(crate) copy_pipeline: PipelineRef,
     pub(crate) composite_pipeline: PipelineRef,
     pub(crate) copy_set: DescSet,
-    pub(crate) composite_sets: [DescSet; 4],
+    pub(crate) composite_sets: [DescSet; 6],
 }
 
 impl ReflectionFrameDraw {

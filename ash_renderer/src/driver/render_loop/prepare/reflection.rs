@@ -28,6 +28,8 @@ pub(in crate::driver) struct ReflectionFrameArgs<'a> {
     pub(in crate::driver) gbuffer: &'a GBufferGpu,
     pub(in crate::driver) frame_set: DescSet,
     pub(in crate::driver) ibl_set: DescSet,
+    pub(in crate::driver) scgi_set: DescSet,
+    pub(in crate::driver) ssao_set: DescSet,
 }
 
 impl ReflectionInput<'_> {
@@ -52,6 +54,8 @@ impl ReflectionInput<'_> {
                     frame_set: args.frame_set,
                     gbuffer_set: args.gbuffer.sampled_set(args.slot),
                     ibl_set: args.ibl_set,
+                    scgi_set: args.scgi_set,
+                    ssao_set: args.ssao_set,
                 },
             )
             .or_fatal("反射目标重建失败，渲染链无法继续")
