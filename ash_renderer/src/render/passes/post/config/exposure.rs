@@ -92,12 +92,14 @@ impl ExposureSettings {
 
 impl Default for ExposureSettings {
     fn default() -> Self {
-        // key × BloomSettings::gain = 0.08 固定；min_scale=0.05 留给纯天空/日落压暗，max_scale=4.0 留给暗室内。
+        // key × BloomSettings::gain = 0.08 固定；min_scale=0.05 留给纯天空/日落压暗，
+        // max_scale=12.0 覆盖纯自发光密闭室内与半室内阴影（可无钳位适应至约 -9.85 EV），
+        // 同时在极黑负例下保持有界不放大暗部噪点。
         Self {
             mode: ExposureMode::Auto,
             key: 0.01305,
             min_scale: 0.05,
-            max_scale: 4.0,
+            max_scale: 12.0,
             rate_brighten: 0.7,
             rate_darken: 3.0,
         }
@@ -236,6 +238,17 @@ mod tests {
         assert!((2.5..3.5).contains(&default_sun));
         let sky = scale_for(-2.873, s.key, s.min_scale, s.max_scale);
         assert!((0.05..0.2).contains(&sky));
+    }
+
+    #[test]
+    fn default_max_scale_covers_dark_indoor_without_unbounded_gain() {
+        let s = ExposureSettings::default();
+        // 纯自发光暗室（约 -9.5 EV）处于有效调节区间内，不再顶死 4.0 天花板
+        let indoor_dark = scale_for(-9.5, s.key, s.min_scale, s.max_scale);
+        assert!(indoor_dark > 8.0 && indoor_dark < s.max_scale);
+        // 极黑负例（-15 EV）仍安全钳位在 max_scale 上限
+        let pitch_black = scale_for(-15.0, s.key, s.min_scale, s.max_scale);
+        assert!((pitch_black - s.max_scale).abs() < 1e-6);
     }
 
     #[test]
