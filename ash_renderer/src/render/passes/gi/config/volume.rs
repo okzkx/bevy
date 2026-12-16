@@ -109,6 +109,14 @@ pub fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     voxel_min * (1u64 << cascade.min(63)) as f32
 }
 
+/// 紧凑低矮室内自动收缩最细体素的判定边界（单位：米）：
+/// - `extents.y` 落在 `(0.5, 6.0)`（如 `zero_day` 3.43 m，排除极小测试体与 12.45 m 的 Sponza 大厅）；
+/// - `diag <= 160.0`（排除平坦超大型户外地形误触发）。
+const COMPACT_INDOOR_MIN_HEIGHT: f32 = 0.5;
+const COMPACT_INDOOR_MAX_HEIGHT: f32 = 6.0;
+const COMPACT_INDOOR_MAX_DIAG: f32 = 160.0;
+const COMPACT_INDOOR_VOXEL_MIN: f32 = 0.25;
+
 /// 按场景世界包围盒对角线自适应选择级联覆盖（保留 `voxel_min` 近场精度）：
 /// - `<= 120 m`（如 Sponza）：4 级（128 m）
 /// - `120..=260 m`：5 级（256 m）
@@ -124,6 +132,41 @@ pub fn auto_config_for_diagonal(base: SurfaceCacheConfig, scene_diag: f32) -> Su
     };
     SurfaceCacheConfig {
         cascades: cascades.min(MAX_CASCADES as u32),
+        ..base
+    }
+}
+
+/// 按场景世界包围盒三轴尺寸自适应选择最细体素与级联数（幂等，保留 `res`/`capacity`）：
+/// - 紧凑低矮室内（`0.5 < extents.y < 6.0` 且 `diag <= 160 m`，如 `zero_day` `76.8×3.43×8.28 m`）：
+///   收缩 `voxel_min = 0.25 m` 并补 1 级级联（`5` 级仍覆盖 `128 m`）；
+/// - 常规大厅与户外场景（如 Sponza `29.8×12.5×18.3 m`、Emerald Square `230×113×230 m`）：
+///   保持默认 `voxel_min = 0.5 m` 与原对角线级联档位（4 级 128 m / 6 级 512 m）。
+#[must_use]
+pub fn auto_config_for_bounds(base: SurfaceCacheConfig, extents: Vec3) -> SurfaceCacheConfig {
+    let scene_diag = if extents.is_finite() {
+        extents.length()
+    } else {
+        0.0
+    };
+    let compact_indoor = extents.is_finite()
+        && extents.y > COMPACT_INDOOR_MIN_HEIGHT
+        && extents.y < COMPACT_INDOOR_MAX_HEIGHT
+        && scene_diag <= COMPACT_INDOOR_MAX_DIAG;
+    let default_voxel = SurfaceCacheConfig::default().voxel_min;
+    let voxel_min = if compact_indoor {
+        COMPACT_INDOOR_VOXEL_MIN
+    } else {
+        default_voxel
+    };
+    let base_cascades = auto_config_for_diagonal(base, scene_diag).cascades;
+    let cascades = if compact_indoor {
+        (base_cascades + 1).min(MAX_CASCADES as u32)
+    } else {
+        base_cascades
+    };
+    SurfaceCacheConfig {
+        voxel_min,
+        cascades,
         ..base
     }
 }

@@ -77,22 +77,47 @@ fn cs_main(
                     let uv0 = vec2f(vertices[o0 + 6u], vertices[o0 + 7u]);
                     let uv1 = vec2f(vertices[o1 + 6u], vertices[o1 + 7u]);
                     let uv2 = vec2f(vertices[o2 + 6u], vertices[o2 + 7u]);
-                    let uv = (uv0 + uv1 + uv2) * (1.0 / 3.0);
-                    let tex_rgb = textureSampleLevel(
-                        textures[material.tex_emissive],
-                        samplers[material.sampler_index],
-                        uv,
-                        1.0,
+                    let tex_idx = material.tex_emissive;
+                    let smp_idx = material.sampler_index;
+                    // 按三角形 UV 纹素面积派生适配 mip，并采重心 + 三顶点内缩共 4 点均值，
+                    // 避免带局部亮条/图案的大面片单点重心踩黑而误剔除或失真。
+                    let tex_dims = vec2f(textureDimensions(textures[tex_idx], 0));
+                    let duv1 = (uv1 - uv0) * tex_dims;
+                    let duv2 = (uv2 - uv0) * tex_dims;
+                    let texel_area = 0.5 * abs(duv1.x * duv2.y - duv1.y * duv2.x);
+                    let max_mip = f32(max(textureNumLevels(textures[tex_idx]), 1u) - 1u);
+                    let mip = clamp(0.5 * log2(max(texel_area * 0.25, 1.0)), 0.0, max_mip);
+                    let uv_c = (uv0 + uv1 + uv2) * (1.0 / 3.0);
+                    let s0 = textureSampleLevel(textures[tex_idx], samplers[smp_idx], uv_c, mip).rgb;
+                    let s1 = textureSampleLevel(
+                        textures[tex_idx],
+                        samplers[smp_idx],
+                        mix(uv_c, uv0, 0.5),
+                        mip,
                     ).rgb;
-                    radiance = radiance * tex_rgb;
+                    let s2 = textureSampleLevel(
+                        textures[tex_idx],
+                        samplers[smp_idx],
+                        mix(uv_c, uv1, 0.5),
+                        mip,
+                    ).rgb;
+                    let s3 = textureSampleLevel(
+                        textures[tex_idx],
+                        samplers[smp_idx],
+                        mix(uv_c, uv2, 0.5),
+                        mip,
+                    ).rgb;
+                    radiance = radiance * ((s0 + s1 + s2 + s3) * 0.25);
                 }
-                let peak = max(radiance.r, max(radiance.g, radiance.b));
+                let clean = max(radiance, vec3f(0.0));
+                let peak = max(clean.r, max(clean.g, clean.b));
                 if (peak > EMISSIVE_MIN_LUMA) {
-                    let physical = min(radiance * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
+                    let physical = min(clean * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
+                    let flux = emissive_triangle_flux(area, physical);
                     record.p0 = vec4f(p0, area);
                     record.e1 = vec4f(e1, 0.0);
                     record.e2 = vec4f(e2, 0.0);
-                    record.emissive = vec4f(physical, 0.0);
+                    record.emissive = vec4f(physical, flux);
                     has_record = true;
                     local_idx = atomicAdd(&wg_valid, 1u);
                 } else {

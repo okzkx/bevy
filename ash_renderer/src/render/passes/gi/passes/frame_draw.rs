@@ -8,12 +8,15 @@ use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
 use crate::render::passes::gi::resources::{
-    GI_COUNTERS_SIZE, GI_EMISSIVE_META_OFFSET, GI_EMISSIVE_META_SIZE, RING_CONFIG_SIZE,
+    GI_COUNTERS_SIZE, GI_EMISSIVE_CDF_TOTAL_OFFSET, GI_EMISSIVE_META_OFFSET,
+    GI_EMISSIVE_META_SIZE, RING_CONFIG_SIZE,
 };
 use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
 
 use super::debug_view::GiViewDraw;
-use super::emissive::{GiEmissiveBuildDraw, GiEmissivePlanDraw, GiLightSampleDraw};
+use super::emissive::{
+    GiEmissiveBuildDraw, GiEmissiveCdfDraw, GiEmissivePlanDraw, GiLightSampleDraw,
+};
 use super::estimation::{GiBounceAllocDraw, GiEstimationDraw};
 use super::screen_chain::{
     GiDenoiseDraw, GiScreenGatherDraw, GiScreenGuideDraw, GiScreenTemporalDraw, GiUpsampleDraw,
@@ -31,6 +34,7 @@ pub struct GiFrameDraw {
     pub alloc: Option<GiAllocDraw>,
     pub emissive_plan: Option<GiEmissivePlanDraw>,
     pub emissive_build: Option<GiEmissiveBuildDraw>,
+    pub emissive_cdf: Option<GiEmissiveCdfDraw>,
     pub light_sampling: Option<GiLightSampleDraw>,
     pub estimation: Option<GiEstimationDraw>,
     pub bounce_alloc: Option<GiBounceAllocDraw>,
@@ -46,6 +50,7 @@ pub struct GiFrameDraw {
     pub(crate) ring_buf: vk::Buffer,
     pub(crate) counters_buf: vk::Buffer,
     pub(crate) dispatch_args_buf: vk::Buffer,
+    pub(crate) emissive_cdf_buf: vk::Buffer,
     pub(crate) stats_readback_buf: vk::Buffer,
     pub(crate) reset_emissive_meta: bool,
 }
@@ -84,10 +89,18 @@ impl GiFrameDraw {
             device.cmd_fill_buffer(cb, self.dispatch_args_buf, 0, 4, 0);
             device.cmd_fill_buffer(cb, self.dispatch_args_buf, 12, 4, 0);
 
-            // 仅在自发光表重建/清空帧重置 emissive indirect x 与 [chunk_overflow, total, overflow, culled]。
+            // 仅在自发光表重建/清空帧重置 emissive indirect x、[chunk_overflow, total, overflow, culled]
+            // 以及 CDF 末尾总功率槽（实例清空帧不跑 CDF compute 时保证总功率归零）。
             if self.reset_emissive_meta {
                 device.cmd_fill_buffer(cb, self.dispatch_args_buf, 32, 4, 0);
                 device.cmd_fill_buffer(cb, self.dispatch_args_buf, 44, 20, 0);
+                device.cmd_fill_buffer(
+                    cb,
+                    self.emissive_cdf_buf,
+                    GI_EMISSIVE_CDF_TOTAL_OFFSET,
+                    4,
+                    0,
+                );
             }
 
             MemoryBarrierDesc {
@@ -145,6 +158,9 @@ impl GiFrameDraw {
         }
         if let Some(emissive_build) = &self.emissive_build {
             emissive_build.record(device, cb);
+        }
+        if let Some(emissive_cdf) = &self.emissive_cdf {
+            emissive_cdf.record(device, cb);
         }
         if let Some(light_sampling) = &self.light_sampling {
             light_sampling.record(device, cb);

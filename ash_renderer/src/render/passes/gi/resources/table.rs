@@ -23,9 +23,10 @@ use super::table_schema::{
     gi_frame_after_submission, misc_table_bytes, patch_table_bytes, GiEmissiveBuildStat,
     SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE,
     GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE, GI_EMISSIVE_CAPACITY,
-    GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE, GI_EMISSIVE_META_WORDS,
-    GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY,
-    GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS, STATS_READBACK_SIZE,
+    GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE,
+    GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
+    GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE,
+    RING_CONFIG_WORDS, STATS_READBACK_SIZE,
 };
 use super::uniforms::{
     identity_uniforms, pack_surface_cache_uniforms, SurfaceCacheUniformsData, GI_UBO_SIZE,
@@ -58,6 +59,7 @@ pub struct SurfaceCacheTable {
     light_samples: FrameRings,
     emissive_triangles: ResidentBuffer,
     emissive_chunks: ResidentBuffer,
+    emissive_cdf: ResidentBuffer,
     patch_dirty: FrameRings,
     bounce_requests: FrameRings,
     active_patches: ResidentBuffer,
@@ -209,6 +211,13 @@ impl SurfaceCacheTable {
             BufferRole::DeviceStorage,
             ResidentUsage::GpuFrameRewrite,
         )?;
+        let emissive_cdf = ResidentBuffer::create(
+            device,
+            contract,
+            GI_EMISSIVE_CDF_SIZE,
+            BufferRole::DeviceStorage,
+            ResidentUsage::GpuFrameRewrite,
+        )?;
         let dirty_bytes = u64::from(GI_PATCH_DIRTY_CAPACITY) * GI_PATCH_DIRTY_SIZE;
         let patch_dirty =
             FrameRings::new(device, contract, dirty_bytes, BufferRole::DeviceStorage)?;
@@ -251,6 +260,7 @@ impl SurfaceCacheTable {
             (ring.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
             (emissive_triangles.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
             (emissive_chunks.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
+            (emissive_cdf.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
             (active_patches.buffer().raw(), 0, vk::WHOLE_SIZE, 0),
             (da, 0, 4, 0),
             (da, 4, 8, 1),
@@ -290,6 +300,7 @@ impl SurfaceCacheTable {
             light_samples,
             emissive_triangles,
             emissive_chunks,
+            emissive_cdf,
             patch_dirty,
             bounce_requests,
             active_patches,
@@ -369,7 +380,8 @@ impl SurfaceCacheTable {
                 .buffer(16, self.emissive_chunks.buffer(), 0, vk::WHOLE_SIZE)
                 .buffer(17, self.patch_dirty.raw(frame), 0, vk::WHOLE_SIZE)
                 .buffer(18, self.active_patches.buffer(), 0, vk::WHOLE_SIZE)
-                .buffer(19, self.dispatch_args.buffer(), 0, vk::WHOLE_SIZE);
+                .buffer(19, self.dispatch_args.buffer(), 0, vk::WHOLE_SIZE)
+                .buffer(20, self.emissive_cdf.buffer(), 0, vk::WHOLE_SIZE);
             writer.submit(device)?;
         }
         Ok(())
@@ -470,6 +482,12 @@ impl SurfaceCacheTable {
     #[must_use]
     pub fn dispatch_args_buf(&self) -> vk::Buffer {
         self.dispatch_args.buffer().raw()
+    }
+
+    /// 自发光功率前缀和 CDF 常驻缓冲原始句柄（用于清空态归零总功率槽）。
+    #[must_use]
+    pub fn emissive_cdf_buf(&self) -> vk::Buffer {
+        self.emissive_cdf.buffer().raw()
     }
 
     #[must_use]

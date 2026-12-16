@@ -196,3 +196,131 @@ fn truncated_sh_negative_lobes_do_not_transport_negative_energy() {
     assert_eq!((l0 - l1).max(Vec3::ZERO), Vec3::ZERO);
     assert_eq!((l0 + l1).max(Vec3::ZERO), l0 * 3.0);
 }
+
+#[test]
+fn emissive_power_importance_sampling_conserves_energy_and_eliminates_clamp_loss() {
+    // 契约核对：estimation.wgsl NEE 路与 hit_radiance 直中路同源使用功率概率与 CDF 二分。
+    let est = include_str!("../../../../shaders/scene/gi/estimation.wgsl");
+    assert!(est.contains("fn emissive_cdf_sample("));
+    assert!(est.contains("let p_tri = flux / total_flux;"));
+    assert!(est.contains("let p_tri_hit = flux_hit / total_flux;"));
+    assert!(est.contains("let weight = (record.p0.w / p_tri) * emissive_intensity * mis_w;"));
+    assert!(est.contains("emissive_count > 0u && total_flux > 1e-6"));
+
+    // 模拟 zero_day 分布：8 条大面积主照明灯板（0.4 m², 6250 cd/m²）+ 6000 条微面积装饰灯（2.5e-5 m², 6250 cd/m²）。
+    struct Tri {
+        area: f64,
+        radiance: f64,
+        geom: f64, // cos_tri / max(d², 0.25)
+    }
+    let mut tris = Vec::with_capacity(6008);
+    for _ in 0..8 {
+        tris.push(Tri {
+            area: 0.4,
+            radiance: 6250.0,
+            geom: 0.5 / 4.0,
+        });
+    }
+    for _ in 0..6000 {
+        tris.push(Tri {
+            area: 2.5e-5,
+            radiance: 6250.0,
+            geom: 0.5 / 4.0,
+        });
+    }
+
+    let fluxes: Vec<f64> = tris.iter().map(|t| t.area * t.radiance.max(1e-4)).collect();
+    let total_flux: f64 = fluxes.iter().sum();
+    let mut cdf = Vec::with_capacity(tris.len());
+    let mut acc = 0.0;
+    for &f in &fluxes {
+        acc += f;
+        cdf.push(acc);
+    }
+
+    // 1. PDF 归一误差 < 1e-5，且每个索引的 CDF 区间宽度精确等于 p_tri。
+    let pdf_sum: f64 = fluxes.iter().map(|&f| f / total_flux).sum();
+    assert!((pdf_sum - 1.0).abs() < 1e-12, "PDF 归一误差 {}", (pdf_sum - 1.0).abs());
+    let mut prev = 0.0;
+    let mut max_interval_err = 0.0f64;
+    for (i, &c) in cdf.iter().enumerate() {
+        let interval_p = (c - prev) / total_flux;
+        let exact_p = fluxes[i] / total_flux;
+        max_interval_err = max_interval_err.max((interval_p - exact_p).abs());
+        prev = c;
+    }
+    assert!(max_interval_err < 1e-5, "CDF 区间概率最大误差 {max_interval_err:.3e}");
+
+    // 2. 精确解析期望值与功率采样 vs 均匀采样的期望/方差/Clamp 损失对比。
+    let exact_irradiance: f64 = tris.iter().map(|t| t.radiance * t.geom * t.area).sum();
+    let clamp_limit = 15_000.0f64;
+    let n_f = tris.len() as f64;
+
+    let mut uniform_unclamped_mean = 0.0;
+    let mut uniform_clamped_mean = 0.0;
+    let mut uniform_unclamped_second = 0.0;
+    let mut power_clamped_mean = 0.0;
+    let mut power_second = 0.0;
+    let mut power_clamped_count = 0usize;
+
+    for (t, &f) in tris.iter().zip(&fluxes) {
+        let p_uni = 1.0 / n_f;
+        let est_uni = t.radiance * t.geom * (t.area / p_uni);
+        uniform_unclamped_mean += p_uni * est_uni;
+        uniform_clamped_mean += p_uni * est_uni.min(clamp_limit);
+        uniform_unclamped_second += p_uni * est_uni * est_uni;
+
+        let p_pow = f / total_flux;
+        let est_pow = t.radiance * t.geom * (t.area / p_pow);
+        if est_pow > clamp_limit {
+            power_clamped_count += 1;
+        }
+        power_clamped_mean += p_pow * est_pow.min(clamp_limit);
+        power_second += p_pow * est_pow * est_pow;
+    }
+
+    let uniform_var = uniform_unclamped_second - uniform_unclamped_mean * uniform_unclamped_mean;
+    let power_var = (power_second - power_clamped_mean * power_clamped_mean).max(0.0);
+
+    // 均匀采样在 Clamp 15000 下丢失 >90% 能量；功率重要性采样零截断、期望误差 < 1e-5、方差大幅下降。
+    assert!(
+        uniform_clamped_mean < exact_irradiance * 0.10,
+        "基线对照：均匀采样应因 Clamp 丢失绝大部分能量（保留 {:.1}%）",
+        uniform_clamped_mean / exact_irradiance * 100.0
+    );
+    assert_eq!(power_clamped_count, 0, "功率重要性采样不应撞破 EMISSIVE_NEE_MAX_CONTRIB");
+    let rel_err = (power_clamped_mean - exact_irradiance).abs() / exact_irradiance;
+    assert!(rel_err < 1e-5, "功率重要性采样期望偏差 {rel_err:.3e}");
+    assert!(
+        power_var < uniform_var * 1e-6,
+        "功率重要性采样方差应远低于均匀采样（power={power_var:.2}, uniform={uniform_var:.2}）"
+    );
+
+    // 3. 校验二分查找对均匀样本的经验分布精确匹配理论期望。
+    let sample_cdf = |u: f64| -> usize {
+        let target = u * total_flux;
+        let mut lo = 0usize;
+        let mut hi = cdf.len() - 1;
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            if cdf[mid] <= target {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    let num_samples = 4096usize;
+    let mut mc_sum = 0.0;
+    for k in 0..num_samples {
+        let u = (k as f64 + 0.5) / num_samples as f64;
+        let idx = sample_cdf(u);
+        let p_tri = fluxes[idx] / total_flux;
+        let t = &tris[idx];
+        mc_sum += (t.radiance * t.geom * (t.area / p_tri)).min(clamp_limit);
+    }
+    let mc_mean = mc_sum / num_samples as f64;
+    let mc_err = (mc_mean - exact_irradiance).abs() / exact_irradiance;
+    assert!(mc_err < 1e-4, "分层二分抽样误差 {mc_err:.3e}");
+}

@@ -25,7 +25,7 @@ pub(in crate::driver) struct GiFrameArgs<'a> {
     pub(in crate::driver) extent: vk::Extent2D,
     pub(in crate::driver) view: &'a FrameView,
     pub(in crate::driver) light: &'a FrameLight,
-    pub(in crate::driver) scene_diag: f32,
+    pub(in crate::driver) scene_extents: Vec3,
     pub(in crate::driver) scene_clean: bool,
     pub(in crate::driver) env_bake: bool,
     pub(in crate::driver) frame_set: DescSet,
@@ -52,7 +52,7 @@ impl GiInput<'_> {
             .maybe_adapt_volume(
                 args.ctx,
                 &mut self.settings,
-                args.scene_diag,
+                args.scene_extents,
                 args.instance_count,
                 args.scene_clean,
             )

@@ -89,7 +89,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             extent,
             view: &sc.view,
             light: &sc.light,
-            scene_diag: sc.scene_diag,
+            scene_extents: sc.scene_extents,
             scene_clean: sc.scene_clean,
             env_bake: !sc.ibl_plan.is_empty(),
             frame_set,
