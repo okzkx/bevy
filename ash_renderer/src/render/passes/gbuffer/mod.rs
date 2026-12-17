@@ -25,3 +25,9 @@ pub(crate) use self::resources::gbuffer_targets;
 
 pub use self::gbuffer_gpu::{GBufferGpu, GBufferStage};
 pub use self::passes::GBufferFrameDraw;
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[&gbuffer_pipeline::GBUFFER_WRITE_PIPELINE];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[&gbuffer_targets::GBUFFER_SAMPLED_SET_DESC];

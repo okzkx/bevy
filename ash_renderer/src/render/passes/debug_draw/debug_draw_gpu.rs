@@ -3,15 +3,16 @@
 //! - 启动阶段 B 创建 3D 调试线框管线 + 选中描边剪影/合成两条管线；
 //! - 动态线框顶点环与单通道剪影掩码图均按需懒分配，默认关闭/未选中态零显存负担、零绘制耗时。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 
 use super::config::{
     DebugLineVertex, OutlinePrimitiveDraw, OutlineSettings, DEBUG_LINE_VERTEX_CAPACITY,
@@ -73,31 +74,40 @@ pub struct DebugDrawGpu {
     outline_targets: OutlineTargets,
 }
 
-impl DebugDrawGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建受影响的调试/描边管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        if dirty.contains(DEBUG_LINE_PIPELINE.shader.name) {
-            self.line_pipeline = DebugLinePipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(DEBUG_LINE_PIPELINE.label);
-        }
-        if dirty.contains(OUTLINE_MASK_PIPELINE.shader.name) {
-            self.outline_mask_pipeline = OutlineMaskPipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(OUTLINE_MASK_PIPELINE.label);
-        }
-        if dirty.contains(OUTLINE_COMPOSITE_PIPELINE.shader.name) {
-            self.outline_composite_pipeline =
-                OutlineCompositePipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(OUTLINE_COMPOSITE_PIPELINE.label);
-        }
-        Ok(rebuilt)
+impl RenderPackLifecycle for DebugDrawGpu {
+    fn pack_name(&self) -> &'static str {
+        "DebugDrawGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::DebugShell
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.outline_targets.resize_idle(rc.ctx, rc.extent)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        r.custom(
+            &mut self.line_pipeline,
+            &DEBUG_LINE_PIPELINE,
+            DebugLinePipeline::new_with,
+        )?;
+        r.custom(
+            &mut self.outline_mask_pipeline,
+            &OUTLINE_MASK_PIPELINE,
+            OutlineMaskPipeline::new_with,
+        )?;
+        r.custom(
+            &mut self.outline_composite_pipeline,
+            &OUTLINE_COMPOSITE_PIPELINE,
+            OutlineCompositePipeline::new_with,
+        )?;
+        Ok(())
+    }
+}
+
+impl DebugDrawGpu {
 
     /// 窗口 resize 回调（调用方已 `device_wait_idle`）：未分配零开销，已分配同步重建剪影掩码。
     ///

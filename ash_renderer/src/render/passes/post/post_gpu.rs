@@ -1,16 +1,17 @@
 //! 后处理链运行时自治包：收拢 Bloom / Exposure / ColorScope / ColorGrading / SMAA /
 //! PresentTonemap 共 10 个后链 GPU 资源，统一两阶段初始化、帧备料（`prepare`）、resize 与拆除顺序。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 use crate::render::frame::render_mode::RenderMode;
 use crate::render::stats::prepared::SegmentOutcome;
 
@@ -139,28 +140,30 @@ pub struct PostGpu {
     smaa: SmaaTargets,
 }
 
-impl PostGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建后处理链管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        self.tonemap
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.bloom_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.exposure_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.color_scope_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.smaa_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for PostGpu {
+    fn pack_name(&self) -> &'static str {
+        "PostGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skin
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.bloom.rebuild_idle(rc.ctx, rc.extent)?;
+        self.smaa.rebuild_idle(rc.ctx, rc.extent)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        self.tonemap.reload_if_affected(r)?;
+        self.bloom_pipelines.reload_if_affected(r)?;
+        self.exposure_pipelines.reload_if_affected(r)?;
+        self.color_scope_pipelines.reload_if_affected(r)?;
+        self.smaa_pipelines.reload_if_affected(r)
+    }
+}
+
+impl PostGpu {
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建 Bloom 与 SMAA 目标。
     pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {

@@ -1,15 +1,16 @@
 //! 级联阴影运行时自治包：收拢 `ShadowPipeline` + `ShadowBuildPass` + `ScreenShadowPass` + `ShadowTargets`，
 //! 统一两阶段初始化、拆除顺序与 UI 诊断快照。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 
 use super::config::SHADOW_CASCADES;
 use super::passes::{
@@ -88,34 +89,33 @@ pub struct ShadowGpu {
     last_rt_active: bool,
 }
 
-impl ShadowGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建阴影管线；
-    /// 深度写入着色器重载时自动清空级联缓存，保证下一帧立即按新着色器重绘。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        let depth_rebuilt = self.pipeline.reload_if_affected(
-            ctx,
-            layouts,
-            self.targets.depth_format(),
-            overrides,
-            dirty,
-            &mut rebuilt,
-        )?;
-        self.build_pass
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.screen_pass
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+impl RenderPackLifecycle for ShadowGpu {
+    fn pack_name(&self) -> &'static str {
+        "ShadowGpu"
+    }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skin
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.targets.ensure_screen_extent_idle(rc.ctx, rc.extent)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let depth_rebuilt = self
+            .pipeline
+            .reload_if_affected(r, self.targets.depth_format())?;
+        self.build_pass.reload_if_affected(r)?;
+        self.screen_pass.reload_if_affected(r)?;
         if depth_rebuilt {
             self.cache.invalidate();
         }
-        Ok(rebuilt)
+        Ok(())
     }
+}
+
+impl ShadowGpu {
 
     /// 指定帧槽的阴影描述符集。
     #[must_use]

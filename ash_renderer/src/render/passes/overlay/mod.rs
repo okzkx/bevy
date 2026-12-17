@@ -19,3 +19,7 @@ pub use self::overlay_gpu::OverlayGpu;
 pub use self::passes::{UiDraw, UiDrawCall, UiPaint};
 pub(crate) use self::passes::OVERLAY_PIPELINE;
 pub(crate) use self::resources::UiVertex;
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[&OVERLAY_PIPELINE];

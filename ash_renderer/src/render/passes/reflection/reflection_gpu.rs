@@ -1,15 +1,16 @@
 //! 屏幕空间反射（SSR）自治运行时包：两阶段初始化（[`ReflectionStage`] → [`ReflectionGpu`]）、
 //! 按 `scale` 懒重建、帧备料（[`ReflectionGpu::prepare`]）与提交后历史翻转（[`ReflectionGpu::on_submitted`]）。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 
 use super::passes::scheduler::{
     prepare_reflection_draw, ReflectionPrepareInput, ReflectionPrepared, ReflectionSubmitted,
@@ -60,20 +61,28 @@ pub struct ReflectionGpu {
     targets: ReflectionTargets,
 }
 
-impl ReflectionGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 SSR 管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for ReflectionGpu {
+    fn pack_name(&self) -> &'static str {
+        "ReflectionGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skin
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        let scale = self.targets.scale();
+        self.targets.ensure_idle(rc.ctx, rc.extent, scale)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        self.pipelines
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+    }
+}
+
+impl ReflectionGpu {
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按当前 scale 幂等重建反射目标。
     ///

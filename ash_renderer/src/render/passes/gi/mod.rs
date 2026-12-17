@@ -25,3 +25,36 @@ pub use self::gi_gpu::{GiGpu, GiStage, GiUiSnapshot};
 pub use self::passes::{
     GiEmissiveIncrement, GiFrameDraw, GiFrameState, GiPrepareContext, GiPreparedFrame,
 };
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &resources::SCROLLING_PIPELINE,
+    &resources::EVICTION_PIPELINE,
+    &resources::DEFRAG_PIPELINE,
+    &resources::PATCH_ALLOC_PIPELINE,
+    &resources::PATCH_VIEW_PIPELINE,
+    &resources::PATCH_MARKER_PIPELINE,
+    &resources::VOXEL_WIRE_PIPELINE,
+    &resources::ESTIMATION_PIPELINE,
+    &resources::LIGHT_SAMPLING_PIPELINE,
+    &resources::EMISSIVE_PLAN_PIPELINE,
+    &resources::EMISSIVE_BUILD_PIPELINE,
+    &resources::EMISSIVE_CDF_BLOCK_SCAN_PIPELINE,
+    &resources::EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE,
+    &resources::EMISSIVE_CDF_ADD_BLOCKS_PIPELINE,
+    &resources::BOUNCE_ALLOC_PIPELINE,
+    &resources::SPATIAL_FILTER_PIPELINE,
+    &resources::TEMPORAL_FILTER_PIPELINE,
+    &resources::SCREEN_GUIDE_PIPELINE,
+    &resources::SCREEN_GATHER_PIPELINE,
+    &resources::SCREEN_TEMPORAL_PIPELINE,
+    &resources::DENOISE_PIPELINE,
+    &resources::UPSAMPLE_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[
+    &resources::GI_SET_DESC,
+    &resources::SCGI_TARGET_SET_DESC,
+    &resources::SCGI_SAMPLE_SET_DESC,
+];

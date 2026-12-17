@@ -13,10 +13,8 @@ use bevy::{ecs::system::NonSendMarker, prelude::*};
 use ash_macros::system;
 
 use crate::common::error_syntax::{fatal, ResultTierExt};
-use crate::driver::{
-    diagnostics::FrameStopwatch,
-    resize::{rebuild_size_dependent, ResizeTargets},
-};
+use crate::driver::{diagnostics::FrameStopwatch, resize::rebuild_size_dependent};
+use crate::render::CoreRenderPacksBorrow;
 
 use super::feature_stage::{run_feature_stage, FeaturePrepCtx};
 use super::frame_input::{FrameInput, RayTracingInput};
@@ -41,18 +39,25 @@ pub(crate) fn draw_frame(
     input
         .gate
         .rebuild_if_pending(input.gpu.swapchain.pending_rebuild(), || {
-            rebuild_size_dependent(ResizeTargets {
-                gpu: &mut input.gpu,
-                visibility: &mut input.visibility.gpu,
-                post: &mut input.post,
-                cluster: &mut input.cluster,
-                ray_tracing: &mut input.ray_tracing,
-                ssao: &mut input.ssao.gpu,
-                reflection: &mut input.reflection.gpu,
-                shadow: &mut input.shadow.gpu,
-                gi: &mut input.gi.gpu,
-                debug_draw: &mut input.debug_draw.gpu,
-            })
+            rebuild_size_dependent(
+                &mut input.gpu,
+                CoreRenderPacksBorrow {
+                    ray_tracing: input.ray_tracing.gpu.as_deref_mut(),
+                    visibility: &mut input.visibility.gpu,
+                    gbuffer: &mut input.post.gbuffer,
+                    lighting: &mut input.cluster.gpu,
+                    transparent: &mut input.transparent.gpu,
+                    ibl: &mut input.ibl.gpu,
+                    shadow: &mut input.shadow.gpu,
+                    gi: &mut input.gi.gpu,
+                    ssao: &mut input.ssao.gpu,
+                    reflection: &mut input.reflection.gpu,
+                    post: &mut input.post.gpu,
+                    debug_draw: &mut input.debug_draw.gpu,
+                    overlay: &mut input.overlay.gpu,
+                },
+                &mut input.effects,
+            )
         })?;
 
     let mut watch = FrameStopwatch::start(&mut input.timing.perf);

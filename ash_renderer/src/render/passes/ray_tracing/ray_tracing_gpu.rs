@@ -2,8 +2,6 @@
 //! 分辨率无关 `RaySceneSet` + `RayScene` 与跨帧 TLAS 构建状态机（[`RayTracingFrameState`]），
 //! 用字段声明序锁定拆除顺序（pipelines → debug_targets → scene_set → ray）。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::math::Vec3;
 use bevy::prelude::Resource;
@@ -11,10 +9,13 @@ use bevy::prelude::Resource;
 use crate::common::bytes::{put_f32s, read_f32_le, read_u32_le};
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::one_shot_readback::OneShotCmd;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 use crate::render::resident::assets::mesh_pool::MeshPool;
 use crate::render::resident::tables::instance_table::InstanceTable;
 use crate::render::stats::prepared::SegmentOutcome;
@@ -250,20 +251,27 @@ pub struct RayTracingGpu {
     last_tlas_slot: Option<usize>,
 }
 
-impl RayTracingGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建光线求交管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for RayTracingGpu {
+    fn pack_name(&self) -> &'static str {
+        "RayTracingGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skeleton
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.debug_targets.resize_idle(rc.ctx, rc.extent)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        self.pipelines
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+    }
+}
+
+impl RayTracingGpu {
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按需重建已分配的调试图（默认 `debug=false` 零开销）；
     /// `scene_set` 与分辨率无关，全程不重建、不断链。

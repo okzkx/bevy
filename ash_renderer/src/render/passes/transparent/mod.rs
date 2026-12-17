@@ -29,3 +29,14 @@ pub(crate) use self::passes::{
 };
 pub(crate) use self::resources::TRANSPARENT_SET_DESC;
 pub use self::transparent_gpu::{TransparentGpu, TransparentStage};
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &TRANSPARENT_FORWARD_PIPELINE,
+    &TRANSPARENT_COLLECT_PIPELINE,
+    &TRANSPARENT_SORT_PIPELINE,
+    &TRANSPARENT_GATHER_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[&TRANSPARENT_SET_DESC];

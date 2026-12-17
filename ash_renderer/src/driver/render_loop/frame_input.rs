@@ -15,9 +15,9 @@ use crate::{
         view::{SceneAabbCache, SceneInput},
     },
     render::{
-        debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, FramePool, FrameTrace,
-        FrameUniformTable, GiFrameState, GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings,
-        Swapchain, Uploader,
+        debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, EffectRegistry, FramePool,
+        FrameTrace, FrameUniformTable, GiFrameState, GpuTimer, PerfLedger, RayTracingGpu,
+        RayTracingSettings, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
@@ -73,6 +73,8 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) overlay: OverlayInput<'w, 's>,
     /// 3D 调试线框、光源 Gizmo 与选中物体描边取用束（默认关闭/未选中时零成本）。
     pub(in crate::driver::render_loop) debug_draw: DebugDrawInput<'w, 's>,
+    /// 衣服层动态效果注册表（默认空列表零成本，随唯一 resize 同步重建并在四挂点按需派发）。
+    pub(in crate::driver::render_loop) effects: ResMut<'w, EffectRegistry>,
     pub(in crate::driver::render_loop) gate: Local<'s, ResizeGate>,
     pub(in crate::driver::render_loop) logs: Local<'s, FrameLogs>,
     /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。

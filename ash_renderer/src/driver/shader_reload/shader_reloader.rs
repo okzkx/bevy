@@ -7,87 +7,25 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ash_shader_compiler::{compile_entry_file, locate_spirv_val, ShaderCompileError};
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use ash_macros::system;
 
 use crate::render::{
-    Context, DebugDrawGpu, GBufferGpu, GiGpu, IblGpu, LightingGpu, OverlayGpu, PostGpu,
-    RayTracingGpu, ReflectionGpu, RuntimeShader, SetLayouts, ShaderDependencyGraph,
-    ShaderOverrides, ShaderReloadState, ShaderReloadTrigger, ShadowGpu, SsaoGpu, TransparentGpu,
-    VisibilityGpu,
+    Context, CoreRenderPacksMut, EffectRegistry, PipelineReloader, RuntimeShader, SetLayouts,
+    ShaderDependencyGraph, ShaderOverrides, ShaderReloadState, ShaderReloadTrigger,
 };
 
 use super::shader_dir::{resolve_shaders_dir, ShaderDirResolution};
 use super::shader_watcher::ShaderWatcher;
 
-/// 驱动层独占的着色器热重载运行时状态（零 Vulkan 句柄，无需进 `InitChain` 拆除序）。
+/// 驱动层独占的着色器热重载运行时状态（零 Vulkan 句柄，无需进 `BaseVulkanChain` 拆除序）。
 #[derive(Resource)]
 pub(crate) struct ShaderHotReloader {
     graph: ShaderDependencyGraph,
     overrides: ShaderOverrides,
     watcher: Option<ShaderWatcher>,
     val_exe: Option<PathBuf>,
-}
-
-/// 全部 12 个自治 GPU 渲染包的可变借用束（收拢系统参数，与 `InitChain` 保持一一对应）。
-#[derive(SystemParam)]
-pub(crate) struct ReloadGpuPacks<'w> {
-    gbuffer: ResMut<'w, GBufferGpu>,
-    shadow: ResMut<'w, ShadowGpu>,
-    lighting: ResMut<'w, LightingGpu>,
-    transparent: ResMut<'w, TransparentGpu>,
-    overlay: ResMut<'w, OverlayGpu>,
-    debug_draw: ResMut<'w, DebugDrawGpu>,
-    post: ResMut<'w, PostGpu>,
-    visibility: ResMut<'w, VisibilityGpu>,
-    ibl: ResMut<'w, IblGpu>,
-    ssao: ResMut<'w, SsaoGpu>,
-    reflection: ResMut<'w, ReflectionGpu>,
-    gi: ResMut<'w, GiGpu>,
-    ray_tracing: Option<ResMut<'w, RayTracingGpu>>,
-}
-
-impl ReloadGpuPacks<'_> {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下，按脏着色器集合重建全部受影响管线。
-    fn reload_all_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> crate::common::error::Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        rebuilt.extend(self.gbuffer.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        rebuilt.extend(self.shadow.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        rebuilt.extend(self.lighting.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        rebuilt.extend(
-            self.transparent
-                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
-        );
-        rebuilt.extend(self.overlay.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        rebuilt.extend(
-            self.debug_draw
-                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
-        );
-        rebuilt.extend(self.post.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        rebuilt.extend(
-            self.visibility
-                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
-        );
-        rebuilt.extend(self.ibl.reload_pipelines_idle(ctx, overrides, dirty)?);
-        rebuilt.extend(self.ssao.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        rebuilt.extend(
-            self.reflection
-                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
-        );
-        rebuilt.extend(self.gi.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        if let Some(rt) = self.ray_tracing.as_deref_mut() {
-            rebuilt.extend(rt.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
-        }
-        Ok(rebuilt)
-    }
 }
 
 /// 启动期初始化着色器热重载：能找到外部 `shaders/` 目录就扫描依赖并开启监听，
@@ -152,7 +90,8 @@ pub(crate) fn reload_shaders(
     layouts: Res<SetLayouts>,
     mut state: ResMut<ShaderReloadState>,
     mut reloader: Option<ResMut<ShaderHotReloader>>,
-    mut gpu_packs: ReloadGpuPacks,
+    mut gpu_packs: CoreRenderPacksMut,
+    mut effects: ResMut<EffectRegistry>,
 ) {
     if crate::common::error::fatal_pending() {
         return;
@@ -190,6 +129,7 @@ pub(crate) fn reload_shaders(
                 &layouts,
                 reloader,
                 &mut gpu_packs,
+                &mut effects,
                 &mut state,
                 ShaderReloadTrigger::FileWatch,
                 stems,
@@ -219,6 +159,7 @@ pub(crate) fn reload_shaders(
             &layouts,
             reloader,
             &mut gpu_packs,
+            &mut effects,
             &mut state,
             req.trigger,
             stems,
@@ -236,7 +177,8 @@ fn execute_reload_batch(
     ctx: &Context,
     layouts: &SetLayouts,
     reloader: &mut ShaderHotReloader,
-    gpu_packs: &mut ReloadGpuPacks<'_>,
+    gpu_packs: &mut CoreRenderPacksMut<'_>,
+    effects: &mut EffectRegistry,
     state: &mut ShaderReloadState,
     trigger: ShaderReloadTrigger,
     stems: Vec<String>,
@@ -332,9 +274,18 @@ fn execute_reload_batch(
         return;
     }
 
-    // 5. 重建全部受影响管线并在排空态安全替换销毁旧句柄
-    match gpu_packs.reload_all_idle(ctx, layouts, &candidate_overrides, &dirty_set) {
-        Ok(rebuilt_labels) => {
+    // 5. 按统一生命周期契约重建全部受影响的核心包与衣服效果管线并在排空态安全替换销毁旧句柄
+    let mut rebuilt_labels = Vec::new();
+    let reload_result = {
+        let mut pipe_reloader =
+            PipelineReloader::new(ctx, layouts, &candidate_overrides, &dirty_set, &mut rebuilt_labels);
+        gpu_packs
+            .as_borrow_mut()
+            .reload_all_pipelines_idle(&mut pipe_reloader)
+            .and_then(|()| effects.reload_all_pipelines_idle(&mut pipe_reloader))
+    };
+    match reload_result {
+        Ok(()) => {
             reloader.overrides = candidate_overrides;
             let rebuilt: Vec<String> = rebuilt_labels.into_iter().map(str::to_owned).collect();
             let ms = elapsed_ms(started);

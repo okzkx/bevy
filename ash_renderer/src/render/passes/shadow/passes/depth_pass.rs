@@ -1,7 +1,5 @@
 //! shadow 深度写入管线与逐级联 indirect 录制（不透明 + MASK 两条管线）。
 
-use std::collections::HashSet;
-
 use ash::{vk, Device};
 use bevy::log::info;
 
@@ -14,6 +12,7 @@ use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, full_rect, reverse_z_depth_attachment, set_viewport_scissor,
     PipelineRef,
@@ -202,18 +201,17 @@ impl ShadowPipeline {
 
     pub(crate) fn reload_if_affected(
         &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
+        r: &mut PipelineReloader<'_>,
         depth_format: vk::Format,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
     ) -> Result<bool> {
-        let depth_dirty = dirty.contains(SHADOW_WRITE_PIPELINE.shader.name);
-        let mask_dirty = dirty.contains(SHADOW_WRITE_MASK_PIPELINE.shader.name);
+        let depth_dirty = r.is_dirty(&SHADOW_WRITE_PIPELINE);
+        let mask_dirty = r.is_dirty(&SHADOW_WRITE_MASK_PIPELINE);
         if !depth_dirty && !mask_dirty {
             return Ok(false);
         }
+        let ctx = r.ctx();
+        let layouts = r.layouts();
+        let overrides = r.overrides();
         let depth_clamp = ctx.depth_clamp_supported();
         let bias_clamp = if ctx.depth_bias_clamp_supported() {
             SHADOW_DEPTH_BIAS_CLAMP
@@ -263,7 +261,7 @@ impl ShadowPipeline {
             )?;
             self.depth_cull_back = back;
             self.depth_cull_none = none;
-            rebuilt.push(SHADOW_WRITE_PIPELINE.label);
+            r.record_rebuilt(&SHADOW_WRITE_PIPELINE);
         }
         if mask_dirty {
             self.mask = SHADOW_WRITE_MASK_PIPELINE.build_with(
@@ -286,7 +284,7 @@ impl ShadowPipeline {
                     )
                 },
             )?;
-            rebuilt.push(SHADOW_WRITE_MASK_PIPELINE.label);
+            r.record_rebuilt(&SHADOW_WRITE_MASK_PIPELINE);
         }
         Ok(true)
     }

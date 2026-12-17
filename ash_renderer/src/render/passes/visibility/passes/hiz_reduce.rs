@@ -1,30 +1,25 @@
 //! Hi-Z 深度归约 compute 管线与逐级录制逻辑（复用 `ImageBarrier::with_range`）。
 
-use std::collections::HashSet;
-
 use ash::{vk, Device};
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::record::compute::Handoff;
 
 use super::super::resources::{HizPyramid, HIZ_REDUCE_SET_DESC};
 
-pub(crate) static HIZ_DOWNSAMPLE_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "hiz_downsample",
-    shader: &shader_abi::HIZ_DOWNSAMPLE,
-    entries: &[c"cs_main"],
-    sets: &[&HIZ_REDUCE_SET_DESC],
-    push: None,
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static HIZ_DOWNSAMPLE_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "hiz_downsample",
+    &shader_abi::HIZ_DOWNSAMPLE,
+    &[&HIZ_REDUCE_SET_DESC],
+    0,
+);
 
 /// Hi-Z 深度归约 compute 管线（进程级，跨 resize 复用）。
 pub struct HizReducePass {
@@ -45,17 +40,13 @@ impl HizReducePass {
 
     pub(crate) fn reload_if_affected(
         &mut self,
-        ctx: &Context,
+        r: &mut PipelineReloader<'_>,
         reduce_layout: SetLayout,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
-        if dirty.contains(HIZ_DOWNSAMPLE_PIPELINE.shader.name) {
+        if r.is_dirty(&HIZ_DOWNSAMPLE_PIPELINE) {
             let layouts = SetLayouts::new([reduce_layout])?;
-            self.pipeline =
-                ComputePipeline::new_with(ctx, &HIZ_DOWNSAMPLE_PIPELINE, &layouts, overrides)?;
-            rebuilt.push(HIZ_DOWNSAMPLE_PIPELINE.label);
+            r.with_layouts(&layouts)
+                .compute(&mut self.pipeline, &HIZ_DOWNSAMPLE_PIPELINE)?;
         }
         Ok(())
     }

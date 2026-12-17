@@ -31,3 +31,17 @@ pub use self::resources::{
     SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
 };
 pub use self::shadow_gpu::{ShadowGpu, ShadowStage, ShadowUiSnapshot};
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &passes::SHADOW_WRITE_PIPELINE,
+    &passes::SHADOW_WRITE_MASK_PIPELINE,
+    &passes::SCREEN_SHADOW_PIPELINE,
+    &passes::SCREEN_SHADOW_RT_PIPELINE,
+    &passes::SHADOW_DENOISE_PIPELINE,
+    &passes::SHADOW_BUILD_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] =
+    &[&resources::SHADOW_SET_DESC, &resources::SHADOW_MASK_SET_DESC];

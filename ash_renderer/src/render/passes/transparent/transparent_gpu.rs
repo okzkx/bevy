@@ -1,14 +1,13 @@
 //! 透明前向层运行时自治包：收拢 `TransparentPipeline` + `TransparentPasses` +
 //! `TransparentTargets`，统一两阶段初始化、零拷贝帧备料与提交后槽位状态发布。
 
-use std::collections::HashSet;
-
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{RenderPackLifecycle, RenderPackTier};
 use crate::render::stats::prepared::Prepared;
 
 use super::config::transparent_skip_reason;
@@ -58,24 +57,28 @@ pub struct TransparentGpu {
     last_submitted: Option<(usize, bool)>,
 }
 
-impl TransparentGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建透明层管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        if dirty.contains(TRANSPARENT_FORWARD_PIPELINE.shader.name) {
-            self.pipeline = TransparentPipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(TRANSPARENT_FORWARD_PIPELINE.label);
-        }
-        self.passes
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for TransparentGpu {
+    fn pack_name(&self) -> &'static str {
+        "TransparentGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skeleton
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        r.custom(
+            &mut self.pipeline,
+            &TRANSPARENT_FORWARD_PIPELINE,
+            TransparentPipeline::new_with,
+        )?;
+        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        self.passes
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+    }
+}
+
+impl TransparentGpu {
 
     /// 备料本帧透明层录制束；空场或本帧活跃材质无透明项时自报 `AutoSkipped`，跳过全部 105 趟排序与空前向 pass。
     ///

@@ -20,3 +20,13 @@ pub(crate) use self::passes::{
     DEBUG_LINE_PIPELINE, OUTLINE_COMPOSITE_PIPELINE, OUTLINE_MASK_PIPELINE,
 };
 pub(crate) use self::resources::OUTLINE_MASK_SET_DESC;
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &DEBUG_LINE_PIPELINE,
+    &OUTLINE_MASK_PIPELINE,
+    &OUTLINE_COMPOSITE_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[&OUTLINE_MASK_SET_DESC];

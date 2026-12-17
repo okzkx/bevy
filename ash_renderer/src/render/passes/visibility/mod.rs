@@ -38,3 +38,16 @@ pub(crate) use self::passes::{
 };
 pub(crate) use self::resources::{HIZ_OCCLUSION_SET_DESC, HIZ_REDUCE_SET_DESC};
 pub use self::visibility_gpu::{VisibilityGpu, VisibilityStage};
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &CULL_PIPELINE,
+    &BUILD_INDIRECT_PIPELINE,
+    &OCCLUSION_PIPELINE,
+    &LOD_SELECT_PIPELINE,
+    &HIZ_DOWNSAMPLE_PIPELINE,
+];
+
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[&HIZ_REDUCE_SET_DESC, &HIZ_OCCLUSION_SET_DESC];

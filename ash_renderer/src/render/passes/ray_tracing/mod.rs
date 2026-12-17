@@ -36,6 +36,17 @@ pub(crate) use self::resources::{
     RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
 
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] =
+    &[&TLAS_BUILD_PIPELINE, &RAY_DEBUG_PIPELINE, &RAY_PICK_PIPELINE];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[
+    &RAY_SCENE_SET_DESC,
+    &RAY_DEBUG_SET_DESC,
+    &RAY_PICK_SET_DESC,
+];
+
 #[cfg(test)]
 mod tests {
     use ash::vk;

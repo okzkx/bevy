@@ -1,202 +1,95 @@
-//! 布局契约登记表：宿主建的全部管线配方与 set 声明的全量清单。新增管线/set
-//! 必须登记在这里，否则契约测试 `every_shader_entry_has_a_pipeline` 和
-//! `ash_renderer/layout_contract`（BRP 报表）会报。
+//! 布局契约登记表：按模块自声明清单（`PIPELINES` / `SET_LAYOUTS`）在编译期扁平汇总全仓全部
+//! 管线配方与描述符集声明。各功能包只需维护本包清单，不再向本文件手工平铺上百条单个符号。
 //!
-//! 这个模块不挂 `cfg(test)`：BRP 只读方法在运行期也要读它。
+//! 契约测试（`every_shader_entry_has_a_pipeline` 等）与运行期 BRP `ash_renderer/layout_contract`
+//! 共用同一份 `ALL_PIPELINES` / `ALL_SETS`。
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;
-use crate::render::passes::debug_draw::{
-    DEBUG_LINE_PIPELINE, OUTLINE_COMPOSITE_PIPELINE, OUTLINE_MASK_PIPELINE, OUTLINE_MASK_SET_DESC,
+use crate::render::passes::{
+    debug_draw, gbuffer, gi, ibl, lighting, overlay, post, ray_tracing, reflection, shadow, ssao,
+    transparent, visibility,
 };
-use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::gi::resources::{
-    BOUNCE_ALLOC_PIPELINE, DEFRAG_PIPELINE, DENOISE_PIPELINE, EMISSIVE_BUILD_PIPELINE,
-    EMISSIVE_CDF_ADD_BLOCKS_PIPELINE, EMISSIVE_CDF_BLOCK_SCAN_PIPELINE,
-    EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE, EMISSIVE_PLAN_PIPELINE, ESTIMATION_PIPELINE,
-    EVICTION_PIPELINE, GI_SET_DESC, LIGHT_SAMPLING_PIPELINE, PATCH_ALLOC_PIPELINE,
-    PATCH_MARKER_PIPELINE, PATCH_VIEW_PIPELINE, SCGI_SAMPLE_SET_DESC, SCGI_TARGET_SET_DESC,
-    SCREEN_GATHER_PIPELINE, SCREEN_GUIDE_PIPELINE, SCREEN_TEMPORAL_PIPELINE, SCROLLING_PIPELINE,
-    SPATIAL_FILTER_PIPELINE, TEMPORAL_FILTER_PIPELINE, UPSAMPLE_PIPELINE, VOXEL_WIRE_PIPELINE,
-};
-use crate::render::passes::ssao::{
-    SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,
-};
+use crate::render::resident::tables as resident_tables;
 
-use crate::render::passes::ibl::{
-    BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC,
-    IBL_GLOBAL_PROBE_SET_DESC, IBL_PREFILTER_SET_DESC, IBL_SET_DESC, IBL_SH_CHECK_SET_DESC,
-    IBL_SH_PROJECT_SET_DESC, IBL_SH_REDUCE_SET_DESC, PREFILTER_PIPELINE, SH_CHECK_PIPELINE,
-    SH_PROJECT_PIPELINE, SH_REDUCE_PIPELINE, SKY_CAPTURE_PIPELINE,
-};
-use crate::render::passes::lighting::cluster::{CLUSTER_BUILD_PIPELINE, LIGHT_CLUSTER_SET_DESC};
-use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
-use crate::render::passes::overlay::OVERLAY_PIPELINE;
-use crate::render::passes::post::resources::{
-    BLOOM_DOWN_PIPELINE, BLOOM_PREFILTER_PIPELINE, BLOOM_TEX_SET_DESC, BLOOM_UP_PIPELINE,
-    BLOOM_UP_SET_DESC, COLOR_GRADING_SET_DESC, COLOR_SCOPE_PIPELINE, COLOR_SCOPE_SET_DESC,
-    EXPOSURE_ADAPT_PIPELINE, EXPOSURE_MEASURE_PIPELINE, EXPOSURE_SET_DESC, EXPOSURE_STATE_SET_DESC,
-    PRESENT_TONEMAP_PIPELINE, SMAA_A_SET_DESC, SMAA_BLEND_PIPELINE, SMAA_B_SET_DESC,
-    SMAA_EDGE_PIPELINE, SMAA_NEIGHBORHOOD_PIPELINE,
-};
-use crate::render::passes::ray_tracing::{
-    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_PICK_PIPELINE, RAY_PICK_SET_DESC,
-    RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
-};
-use crate::render::passes::reflection::{
-    MARCH_SET_DESC, REFLECTION_COMPOSITE_PIPELINE, REFLECTION_COPY_PIPELINE,
-    REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC, SSR_PIPELINE, SSR_RESOLVE_PIPELINE,
-};
-use crate::render::passes::shadow::passes::{
-    SCREEN_SHADOW_PIPELINE, SCREEN_SHADOW_RT_PIPELINE, SHADOW_BUILD_PIPELINE,
-    SHADOW_DENOISE_PIPELINE, SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE,
-};
-use crate::render::passes::shadow::resources::{SHADOW_MASK_SET_DESC, SHADOW_SET_DESC};
-use crate::render::passes::transparent::{
-    TRANSPARENT_COLLECT_PIPELINE, TRANSPARENT_FORWARD_PIPELINE, TRANSPARENT_GATHER_PIPELINE,
-    TRANSPARENT_SET_DESC, TRANSPARENT_SORT_PIPELINE,
-};
-use crate::render::passes::visibility::{
-    BUILD_INDIRECT_PIPELINE, CULL_PIPELINE, HIZ_DOWNSAMPLE_PIPELINE, HIZ_OCCLUSION_SET_DESC,
-    HIZ_REDUCE_SET_DESC, LOD_SELECT_PIPELINE, OCCLUSION_PIPELINE,
-};
-use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
-use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
-use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
+const fn count_slices<T>(groups: &[&[T]]) -> usize {
+    let mut total = 0usize;
+    let mut g = 0usize;
+    while g < groups.len() {
+        total += groups[g].len();
+        g += 1;
+    }
+    total
+}
 
-/// 宿主建的全部管线。
-pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
-    &GBUFFER_WRITE_PIPELINE,
-    &SHADOW_WRITE_PIPELINE,
-    &SHADOW_WRITE_MASK_PIPELINE,
-    &SCREEN_SHADOW_PIPELINE,
-    &SCREEN_SHADOW_RT_PIPELINE,
-    &SHADOW_DENOISE_PIPELINE,
-    &TRANSPARENT_FORWARD_PIPELINE,
-    &OVERLAY_PIPELINE,
-    &DEBUG_LINE_PIPELINE,
-    &OUTLINE_MASK_PIPELINE,
-    &OUTLINE_COMPOSITE_PIPELINE,
-    &GBUFFER_COMPOSITE_PIPELINE,
-    &BLOOM_PREFILTER_PIPELINE,
-    &BLOOM_DOWN_PIPELINE,
-    &BLOOM_UP_PIPELINE,
-    &SMAA_EDGE_PIPELINE,
-    &SMAA_BLEND_PIPELINE,
-    &SMAA_NEIGHBORHOOD_PIPELINE,
-    &PRESENT_TONEMAP_PIPELINE,
-    &CULL_PIPELINE,
-    &BUILD_INDIRECT_PIPELINE,
-    &SHADOW_BUILD_PIPELINE,
-    &OCCLUSION_PIPELINE,
-    &LOD_SELECT_PIPELINE,
-    &CLUSTER_BUILD_PIPELINE,
-    &TRANSPARENT_COLLECT_PIPELINE,
-    &TRANSPARENT_SORT_PIPELINE,
-    &TRANSPARENT_GATHER_PIPELINE,
-    &HIZ_DOWNSAMPLE_PIPELINE,
-    &SKY_CAPTURE_PIPELINE,
-    &SH_PROJECT_PIPELINE,
-    &SH_REDUCE_PIPELINE,
-    &SH_CHECK_PIPELINE,
-    &GLOBAL_PROBE_PIPELINE,
-    &PREFILTER_PIPELINE,
-    &BRDF_LUT_PIPELINE,
-    // 光线求交：主机只在 光线求交支持时建（登记表恒列，契约测试按清单核对）
-    &TLAS_BUILD_PIPELINE,
-    &RAY_DEBUG_PIPELINE,
-    &RAY_PICK_PIPELINE,
-    // 表面缓存：回收三件 + 播种 + 调试视图两形态
-    &SCROLLING_PIPELINE,
-    &EVICTION_PIPELINE,
-    &DEFRAG_PIPELINE,
-    &PATCH_ALLOC_PIPELINE,
-    &PATCH_VIEW_PIPELINE,
-    &PATCH_MARKER_PIPELINE,
-    // 体素格子线框视图（LINE_LIST + alpha 混合 + 人工深度）
-    &VOXEL_WIRE_PIPELINE,
-    // 估计：只在光线求交支持的机器上建（登记表恒列，契约测试按清单核对）
-    &ESTIMATION_PIPELINE,
-    &LIGHT_SAMPLING_PIPELINE,
-    &EMISSIVE_PLAN_PIPELINE,
-    &EMISSIVE_BUILD_PIPELINE,
-    &EMISSIVE_CDF_BLOCK_SCAN_PIPELINE,
-    &EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE,
-    &EMISSIVE_CDF_ADD_BLOCKS_PIPELINE,
-    &BOUNCE_ALLOC_PIPELINE,
-    // 屏幕侧：空间/时域滤波（不受光线求交门控，恒建）
-    &SPATIAL_FILTER_PIPELINE,
-    &TEMPORAL_FILTER_PIPELINE,
-    &SCREEN_GUIDE_PIPELINE,
-    &SCREEN_GATHER_PIPELINE,
-    &SCREEN_TEMPORAL_PIPELINE,
-    &DENOISE_PIPELINE,
-    &UPSAMPLE_PIPELINE,
-    // 显示段：自动曝光（测光 + 适应），与 SCGI/IBL 无关
-    &EXPOSURE_MEASURE_PIPELINE,
-    &EXPOSURE_ADAPT_PIPELINE,
-    // 颜色校验：三域直方图采样
-    &COLOR_SCOPE_PIPELINE,
-    // SSAO：半分辨率 AO + 深度感知上采样（两条 compute）
-    &SSAO_PIPELINE,
-    &SSAO_UPSAMPLE_PIPELINE,
-    // SSR：HDR 拷贝、半分辨率步进、半分辨率解析（邻域夹取 + 时域）、全分辨率反射合成
-    &REFLECTION_COPY_PIPELINE,
-    &SSR_PIPELINE,
-    &SSR_RESOLVE_PIPELINE,
-    &REFLECTION_COMPOSITE_PIPELINE,
+const fn flatten_slices<T: Copy, const N: usize>(groups: &[&[T]], placeholder: T) -> [T; N] {
+    let mut out = [placeholder; N];
+    let mut dst = 0usize;
+    let mut g = 0usize;
+    while g < groups.len() {
+        let mut i = 0usize;
+        while i < groups[g].len() {
+            out[dst] = groups[g][i];
+            dst += 1;
+            i += 1;
+        }
+        g += 1;
+    }
+    out
+}
+
+/// 各功能包自声明的管线清单（按 骨架核心 → 皮肤 → 末段调试工具壳 顺序汇总）。
+const PIPELINE_GROUPS: &[&[&PipelineDesc]] = &[
+    // 层 1 · 骨架核心
+    visibility::PIPELINES,
+    gbuffer::PIPELINES,
+    lighting::PIPELINES,
+    transparent::PIPELINES,
+    ray_tracing::PIPELINES,
+    // 层 2 · 皮肤（核心基础渲染）
+    ibl::PIPELINES,
+    shadow::PIPELINES,
+    gi::PIPELINES,
+    ssao::PIPELINES,
+    reflection::PIPELINES,
+    post::PIPELINES,
+    // 末段 · 调试工具壳
+    debug_draw::PIPELINES,
+    overlay::PIPELINES,
 ];
 
-/// 宿主声明并建出的全部 set 布局。
-pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
-    &BINDLESS_TEXTURE_SET_DESC,
-    &FRAME_UNIFORM_SET_DESC,
-    &INSTANCE_SET_DESC,
-    &GBUFFER_SAMPLED_SET_DESC,
-    &LIGHT_CLUSTER_SET_DESC,
-    &TRANSPARENT_SET_DESC,
-    &SHADOW_SET_DESC,
-    &SHADOW_MASK_SET_DESC,
-    &BLOOM_TEX_SET_DESC,
-    &BLOOM_UP_SET_DESC,
-    &SMAA_A_SET_DESC,
-    &SMAA_B_SET_DESC,
-    &HIZ_REDUCE_SET_DESC,
-    &HIZ_OCCLUSION_SET_DESC,
-    &IBL_CAPTURE_SET_DESC,
-    &IBL_SH_PROJECT_SET_DESC,
-    &IBL_SH_REDUCE_SET_DESC,
-    &IBL_SH_CHECK_SET_DESC,
-    &IBL_GLOBAL_PROBE_SET_DESC,
-    &IBL_PREFILTER_SET_DESC,
-    &IBL_DFG_SET_DESC,
-    &IBL_SET_DESC,
-    &RAY_SCENE_SET_DESC,
-    &RAY_DEBUG_SET_DESC,
-    &RAY_PICK_SET_DESC,
-    &GI_SET_DESC,
-    // 1/4 屏幕目标（两张图各双缓冲 + 全分辨率辐照度的五个 storage image 绑定）
-    &SCGI_TARGET_SET_DESC,
-    // 合成 pass 的采样集（单张全分辨率辐照度）
-    &SCGI_SAMPLE_SET_DESC,
-    // 显示段自动曝光：测光/适应共用集 + tonemap 读适应结果
-    &EXPOSURE_SET_DESC,
-    &EXPOSURE_STATE_SET_DESC,
-    // 颜色校验采样集
-    &COLOR_SCOPE_SET_DESC,
-    // 显示域校色参数集（tonemap 的 set4）
-    &COLOR_GRADING_SET_DESC,
-    // SSAO：compute 写目标（半/全分辨率）与合成采样集（关档绑 dummy）
-    &SSAO_STORAGE_SET_DESC,
-    &SSAO_SAMPLE_SET_DESC,
-    // SSR：步进写目标（原始反射图 + 命中面键）、解析集（历史读写）、合成采样集
-    &MARCH_SET_DESC,
-    &RESOLVE_SET_DESC,
-    &REFLECTION_SAMPLE_SET_DESC,
-    // 选中物体描边单通道剪影掩码采样集（按需懒分配）
-    &OUTLINE_MASK_SET_DESC,
+/// 各常驻表与功能包自声明的描述符集布局清单（按 骨架常驻表 → 骨架通道 → 皮肤 → 调试工具壳 汇总）。
+const SET_GROUPS: &[&[&SetLayoutDesc]] = &[
+    // 层 1 · 骨架常驻表与主干通道
+    resident_tables::SET_LAYOUTS,
+    visibility::SET_LAYOUTS,
+    gbuffer::SET_LAYOUTS,
+    lighting::SET_LAYOUTS,
+    transparent::SET_LAYOUTS,
+    ray_tracing::SET_LAYOUTS,
+    // 层 2 · 皮肤（核心基础渲染）
+    ibl::SET_LAYOUTS,
+    shadow::SET_LAYOUTS,
+    gi::SET_LAYOUTS,
+    ssao::SET_LAYOUTS,
+    reflection::SET_LAYOUTS,
+    post::SET_LAYOUTS,
+    // 末段 · 调试工具壳
+    debug_draw::SET_LAYOUTS,
 ];
+
+const PIPELINE_COUNT: usize = count_slices(PIPELINE_GROUPS);
+const SET_COUNT: usize = count_slices(SET_GROUPS);
+
+const PIPELINES_FLAT: [&PipelineDesc; PIPELINE_COUNT] =
+    flatten_slices(PIPELINE_GROUPS, PIPELINE_GROUPS[0][0]);
+const SETS_FLAT: [&SetLayoutDesc; SET_COUNT] = flatten_slices(SET_GROUPS, SET_GROUPS[0][0]);
+
+/// 宿主建的全部管线（由各功能包 `PIPELINES` 编译期扁平汇总）。
+pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &PIPELINES_FLAT;
+
+/// 宿主声明并建出的全部 set 布局（由常驻表与各功能包 `SET_LAYOUTS` 编译期扁平汇总）。
+pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &SETS_FLAT;
 
 #[cfg(test)]
 mod tests;
