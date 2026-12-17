@@ -25,6 +25,23 @@ const MAX_STEP_DT: f32 = 0.25;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VirtualCursorSet;
 
+/// 用于 `overlay` 节拍门控的虚拟光标视觉签名：签名相同即可跳过重跑 egui pass。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualCursorVisualKey {
+    /// 量化后的逻辑坐标（0.05 pt 粒度，兼顾像素精度与浮点防抖）。
+    pos_q: [i32; 2],
+    /// 左/右/中按键按住态。
+    held: [bool; 3],
+    /// 量化后的不透明度（0..=255）。
+    alpha_q: u8,
+    /// 量化后的点击波纹强度（0..=64）。
+    pulse_q: u8,
+    /// 最近点击的按键槽（0=左, 1=右, 2=中）。
+    click_button: Option<u8>,
+    /// 量化后的缩放倍数（0.01 粒度）。
+    scale_q: u16,
+}
+
 /// 远程虚拟鼠标 2D 光标的逐帧只读观测状态。
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct VirtualCursorState {
@@ -177,6 +194,24 @@ impl VirtualCursorState {
             self.alpha = 1.0;
         }
         self.visible = self.alpha > 0.0;
+    }
+
+    /// 生成供 `overlay` 节拍门控比对的视觉签名；不可见时返回 `None`。
+    pub fn visual_signature(&self, scale: f32) -> Option<VirtualCursorVisualKey> {
+        if !self.visible {
+            return None;
+        }
+        let pos = self.logical_pos?;
+        Some(VirtualCursorVisualKey {
+            pos_q: [(pos.x * 20.0).round() as i32, (pos.y * 20.0).round() as i32],
+            held: self.held,
+            alpha_q: (self.alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            pulse_q: (self.click_pulse.clamp(0.0, 1.0) * 64.0).round() as u8,
+            click_button: (self.click_pulse > 0.0)
+                .then_some(self.last_click_button)
+                .flatten(),
+            scale_q: (scale.clamp(0.1, 10.0) * 100.0).round() as u16,
+        })
     }
 }
 
