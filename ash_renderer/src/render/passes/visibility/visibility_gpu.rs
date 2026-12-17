@@ -1,11 +1,14 @@
 //! 可见性链运行时自治包：收拢 `CullPass` / `OcclusionPass` / `LodPass` / `IndirectPass` /
 //! `HizReducePass` / `HizPyramid`，统一两阶段初始化、窗口 resize 与提交后状态发布。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::resident::tables::instance_table::InstanceTable;
 
@@ -75,6 +78,33 @@ pub struct VisibilityGpu {
 }
 
 impl VisibilityGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建可见性链管线。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        self.cull
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        self.occlusion
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        self.lod
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        self.indirect
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        self.hiz_reduce.reload_if_affected(
+            ctx,
+            self.hiz.reduce_layout(),
+            overrides,
+            dirty,
+            &mut rebuilt,
+        )?;
+        Ok(rebuilt)
+    }
+
     /// 单帧自治备料：统一裁决视锥/遮挡/LOD/indirect 录制束与追踪结果，并按需刷新诊断账面。
     ///
     /// # Errors

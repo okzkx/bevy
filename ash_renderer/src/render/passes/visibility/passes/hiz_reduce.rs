@@ -1,11 +1,14 @@
 //! Hi-Z 深度归约 compute 管线与逐级录制逻辑（复用 `ImageBarrier::with_range`）。
 
+use std::collections::HashSet;
+
 use ash::{vk, Device};
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::Handoff;
@@ -38,6 +41,23 @@ impl HizReducePass {
         Ok(Self {
             pipeline: ComputePipeline::new(ctx, &HIZ_DOWNSAMPLE_PIPELINE, &layouts)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        reduce_layout: SetLayout,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        if dirty.contains(HIZ_DOWNSAMPLE_PIPELINE.shader.name) {
+            let layouts = SetLayouts::new([reduce_layout])?;
+            self.pipeline =
+                ComputePipeline::new_with(ctx, &HIZ_DOWNSAMPLE_PIPELINE, &layouts, overrides)?;
+            rebuilt.push(HIZ_DOWNSAMPLE_PIPELINE.label);
+        }
+        Ok(())
     }
 
     /// 录制一帧 Hi-Z 归约链：进场全链布局屏障 → 逐级绑 set 并 dispatch → 级间 compute 屏障。

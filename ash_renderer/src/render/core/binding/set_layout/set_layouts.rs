@@ -7,7 +7,8 @@ use super::set_layout_desc::SetLayoutDesc;
 
 use super::set_layout_handle::SetLayout;
 
-/// 各资源族借出的布局登记表，管线按声明取句柄。
+/// 各资源族借出的布局登记表，管线按声明取句柄（常驻运行期供着色器热重载重建管线）。
+#[derive(bevy::prelude::Resource)]
 pub struct SetLayouts {
     entries: Vec<SetLayout>,
 }

@@ -5,6 +5,8 @@
 //!   窗口 resize 时完全不重建、不断链；
 //! - [`RAY_DEBUG_SET_DESC`]（b0 RGBA16F 调试图 / b1 8B 统计缓冲）：仅 `ray_debug` 使用，按需懒分配。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::log::info;
 
@@ -14,6 +16,7 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
@@ -99,6 +102,32 @@ impl RayTracingPipelines {
             tlas_build,
             ray_debug,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.tlas_build.reload_if_affected(
+            ctx,
+            &TLAS_BUILD_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.ray_debug.reload_if_affected(
+            ctx,
+            &RAY_DEBUG_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]

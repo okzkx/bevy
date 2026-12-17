@@ -3,6 +3,8 @@
 //! - `collect → sort` 使用 [`Handoff::ComputeReadWrite`] 保证 RAW + WAW 同步闭环；
 //! - `TransparentSortPlan<'a>` 借用预生成的 105 组 `(k, j)` 只读切片，零每帧堆克隆。
 
+use std::collections::HashSet;
+
 use ash::{vk, Device};
 use bevy::log::info;
 
@@ -11,6 +13,7 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
@@ -120,6 +123,40 @@ impl TransparentPasses {
             collect,
             gather,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.sort.reload_if_affected(
+            ctx,
+            &TRANSPARENT_SORT_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.collect.reload_if_affected(
+            ctx,
+            &TRANSPARENT_COLLECT_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.gather.reload_if_affected(
+            ctx,
+            &TRANSPARENT_GATHER_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     /// # Errors

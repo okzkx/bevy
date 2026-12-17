@@ -1,5 +1,7 @@
 //! shadow 命令组装 compute 管线与录制。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::log::info;
 
@@ -8,6 +10,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::pipeline::compute::ComputePipeline;
@@ -85,6 +88,24 @@ impl ShadowBuildPass {
         let pipeline = ComputePipeline::new(ctx, &SHADOW_BUILD_PIPELINE, layouts)?;
         info!("shadow 命令组装管线就绪: shadow_build compute（[instance_set, shadow set] + 24B push）");
         Ok(Self { pipeline })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.pipeline.reload_if_affected(
+            ctx,
+            &SHADOW_BUILD_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]

@@ -157,6 +157,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
 
     Ok(VulkanBundle {
         chain: InitChain {
+            set_layouts,
             ctx,
             swapchain,
             frame_pool,
@@ -229,8 +230,10 @@ macro_rules! init_chain {
     };
 }
 
-// 拆除顺序规则：谁引用了别人的布局/视图/池，谁就先拆；全部自治 pass 包 → 帧池/交换链 → 常驻表/池 → Context。
+// 拆除顺序规则：谁引用了别人的布局/视图/池，谁就先拆；纯借用索引表 SetLayouts 最先移出，
+// 随后是全部自治 pass 包 → 帧池/交换链 → 常驻表/池 → Context。
 init_chain! {
+    SetLayouts => set_layouts,
     VisibilityGpu => visibility_gpu,
     LightingGpu => lighting_gpu,
     SsaoGpu => ssao_gpu,

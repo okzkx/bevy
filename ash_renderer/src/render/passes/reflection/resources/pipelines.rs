@@ -1,11 +1,14 @@
 //! 屏幕空间反射四条管线（HDR 拷贝、半分辨率步进、时域解析、全分辨率合成）的配方与封装。
 
+use std::collections::HashSet;
+
 use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
@@ -115,6 +118,42 @@ impl ReflectionPipelines {
             resolve: ComputePipeline::new(ctx, &SSR_RESOLVE_PIPELINE, layouts)?,
             composite: FullscreenPipeline::new(ctx, &REFLECTION_COMPOSITE_PIPELINE, layouts)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.copy.reload_if_affected(
+            ctx,
+            &REFLECTION_COPY_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.march
+            .reload_if_affected(ctx, &SSR_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.resolve.reload_if_affected(
+            ctx,
+            &SSR_RESOLVE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.composite.reload_if_affected(
+            ctx,
+            &REFLECTION_COMPOSITE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]

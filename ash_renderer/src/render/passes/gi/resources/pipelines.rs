@@ -1,11 +1,14 @@
 //! 表面缓存全部 16 条管线配方、体素线框图形管线与 [`GiPipelines`] 聚合容器。
 
+use std::collections::HashSet;
+
 use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{stages, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
@@ -287,9 +290,20 @@ pub struct VoxelWirePipeline {
 
 impl VoxelWirePipeline {
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        VOXEL_WIRE_PIPELINE.build(ctx, layouts, |layout, stages| unsafe {
-            Self::create_pipeline(ctx, layout, stages)
-        })
+        Self::new_with(ctx, layouts, &ShaderOverrides::default())
+    }
+
+    pub(crate) fn new_with(
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+    ) -> Result<Self> {
+        VOXEL_WIRE_PIPELINE.build_with(
+            ctx,
+            layouts,
+            overrides.resolve(VOXEL_WIRE_PIPELINE.shader),
+            |layout, stages| unsafe { Self::create_pipeline(ctx, layout, stages) },
+        )
     }
 
     /// 创建体素线框图形管线。
@@ -414,6 +428,119 @@ impl GiPipelines {
             marker: FullscreenPipeline::new(ctx, &PATCH_MARKER_PIPELINE, layouts)?,
             wire: VoxelWirePipeline::new(ctx, layouts)?,
         })
+    }
+
+    /// 按脏着色器集合原位重建受影响的 GI 管线（调用方须先完成 `device_wait_idle`）。
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.scrolling
+            .reload_if_affected(ctx, &SCROLLING_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.eviction
+            .reload_if_affected(ctx, &EVICTION_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.defrag
+            .reload_if_affected(ctx, &DEFRAG_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.alloc.reload_if_affected(
+            ctx,
+            &PATCH_ALLOC_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        let mut opt = |slot: &mut Option<ComputePipeline>, desc: &PipelineDesc| -> Result<()> {
+            if let Some(pipe) = slot {
+                pipe.reload_if_affected(ctx, desc, layouts, overrides, dirty, rebuilt)?;
+            }
+            Ok(())
+        };
+        opt(&mut self.estimation, &ESTIMATION_PIPELINE)?;
+        opt(&mut self.light_sampling, &LIGHT_SAMPLING_PIPELINE)?;
+        opt(&mut self.emissive_plan, &EMISSIVE_PLAN_PIPELINE)?;
+        opt(&mut self.emissive_build, &EMISSIVE_BUILD_PIPELINE)?;
+        opt(
+            &mut self.emissive_cdf_block_scan,
+            &EMISSIVE_CDF_BLOCK_SCAN_PIPELINE,
+        )?;
+        opt(
+            &mut self.emissive_cdf_scan_blocks,
+            &EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE,
+        )?;
+        opt(
+            &mut self.emissive_cdf_add_blocks,
+            &EMISSIVE_CDF_ADD_BLOCKS_PIPELINE,
+        )?;
+        opt(&mut self.bounce_alloc, &BOUNCE_ALLOC_PIPELINE)?;
+        self.spatial_filter.reload_if_affected(
+            ctx,
+            &SPATIAL_FILTER_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.temporal_filter.reload_if_affected(
+            ctx,
+            &TEMPORAL_FILTER_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.screen_guide.reload_if_affected(
+            ctx,
+            &SCREEN_GUIDE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.screen_gather.reload_if_affected(
+            ctx,
+            &SCREEN_GATHER_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.screen_temporal.reload_if_affected(
+            ctx,
+            &SCREEN_TEMPORAL_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.denoise
+            .reload_if_affected(ctx, &DENOISE_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.upsample
+            .reload_if_affected(ctx, &UPSAMPLE_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.cover.reload_if_affected(
+            ctx,
+            &PATCH_VIEW_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.marker.reload_if_affected(
+            ctx,
+            &PATCH_MARKER_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        if dirty.contains(VOXEL_WIRE_PIPELINE.shader.name) {
+            self.wire = VoxelWirePipeline::new_with(ctx, layouts, overrides)?;
+            rebuilt.push(VOXEL_WIRE_PIPELINE.label);
+        }
+        Ok(())
     }
 
     #[must_use]

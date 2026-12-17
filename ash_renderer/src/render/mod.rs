@@ -26,6 +26,8 @@ pub use self::core::asset::image_spec::{image_spec, ImageSpec};
 pub(crate) use self::core::asset::image_spec::full_mip_chain;
 pub use self::core::asset::mesh_convert::{convert_mesh, ConvertedMesh};
 pub use self::core::binding::set_layout::{DescSet, SetLayouts};
+pub use self::core::binding::shader_dependency_graph::ShaderDependencyGraph;
+pub use self::core::binding::shader_overrides::{RuntimeShader, ShaderOverrides};
 pub use self::core::device::buffer::{take_buffer_alloc_summary, BufferHandle, GpuBuffer};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub use self::core::device::sampler::sampler_key;

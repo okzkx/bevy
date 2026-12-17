@@ -2,12 +2,15 @@
 //! 没有深度、不混合、单颜色附件、动态 viewport/scissor。合成、tonemap、Bloom、
 //! SMAA 各自传入布局配方复用它；录全屏 pass 见 `record::fullscreen`。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::log::info;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_overrides::{ShaderOverrides, ShaderSource};
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
 use crate::render::core::record::graphics::PipelineRef;
@@ -19,13 +22,48 @@ pub struct FullscreenPipeline {
 }
 
 impl FullscreenPipeline {
-    /// 按配方建管线（配方对账见 `pipeline_layout`，是否带 push 由配方 `desc.push` 决定）。
-    /// set 布局里这个 pass 用不到的 binding 可以闲置，只要描述符都写过。
+    /// 按配方建管线（默认使用编译期内嵌着色器）。
     ///
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
     pub(crate) fn new(ctx: &Context, desc: &PipelineDesc, layouts: &SetLayouts) -> Result<Self> {
-        desc.build(ctx, layouts, |layout, stages| unsafe {
+        Self::new_with_source(ctx, desc, layouts, ShaderSource::Builtin(desc.shader))
+    }
+
+    /// 按配方与运行期覆盖层建全屏管线。
+    pub(crate) fn new_with(
+        ctx: &Context,
+        desc: &PipelineDesc,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+    ) -> Result<Self> {
+        Self::new_with_source(ctx, desc, layouts, overrides.resolve(desc.shader))
+    }
+
+    /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        desc: &PipelineDesc,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        if dirty.contains(desc.shader.name) {
+            *self = Self::new_with(ctx, desc, layouts, overrides)?;
+            rebuilt.push(desc.label);
+        }
+        Ok(())
+    }
+
+    fn new_with_source(
+        ctx: &Context,
+        desc: &PipelineDesc,
+        layouts: &SetLayouts,
+        shader: ShaderSource<'_>,
+    ) -> Result<Self> {
+        desc.build_with(ctx, layouts, shader, |layout, stages| unsafe {
             Self::create_pipeline(ctx, desc, layout, stages)
         })
     }

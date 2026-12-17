@@ -1,11 +1,14 @@
 //! IBL 七条内部 compute 管线配方与非 `Option` 管线族封装。
 
+use std::collections::HashSet;
+
 use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 
@@ -117,5 +120,71 @@ impl IblPipelines {
             prefilter: ComputePipeline::new(ctx, &PREFILTER_PIPELINE, internal)?,
             brdf_lut: ComputePipeline::new(ctx, &BRDF_LUT_PIPELINE, internal)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        internal: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.capture.reload_if_affected(
+            ctx,
+            &SKY_CAPTURE_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.sh_project.reload_if_affected(
+            ctx,
+            &SH_PROJECT_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.sh_reduce.reload_if_affected(
+            ctx,
+            &SH_REDUCE_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.sh_check.reload_if_affected(
+            ctx,
+            &SH_CHECK_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.global_probe.reload_if_affected(
+            ctx,
+            &GLOBAL_PROBE_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.prefilter.reload_if_affected(
+            ctx,
+            &PREFILTER_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.brdf_lut.reload_if_affected(
+            ctx,
+            &BRDF_LUT_PIPELINE,
+            internal,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 }

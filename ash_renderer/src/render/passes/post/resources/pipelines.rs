@@ -1,11 +1,14 @@
 //! 后处理全链 10 条管线配方与非 `Resource` 管线族封装（全部统一消费 [`LDR_FORMAT`]）。
 
+use std::collections::HashSet;
+
 use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
@@ -161,6 +164,34 @@ impl BloomPipelines {
         })
     }
 
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.prefilter.reload_if_affected(
+            ctx,
+            &BLOOM_PREFILTER_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.down.reload_if_affected(
+            ctx,
+            &BLOOM_DOWN_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.up
+            .reload_if_affected(ctx, &BLOOM_UP_PIPELINE, layouts, overrides, dirty, rebuilt)
+    }
+
     #[must_use]
     pub(crate) fn prefilter_rec(&self) -> PipelineRef {
         self.prefilter.rec()
@@ -190,6 +221,32 @@ impl ExposurePipelines {
         })
     }
 
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.measure.reload_if_affected(
+            ctx,
+            &EXPOSURE_MEASURE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.adapt.reload_if_affected(
+            ctx,
+            &EXPOSURE_ADAPT_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
+    }
+
     #[must_use]
     pub(crate) fn measure(&self) -> ComputeHandles {
         self.measure.handles()
@@ -212,6 +269,24 @@ impl ColorScopePipelines {
         })
     }
 
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.scope.reload_if_affected(
+            ctx,
+            &COLOR_SCOPE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
+    }
+
     #[must_use]
     pub(crate) fn handles(&self) -> ComputeHandles {
         self.scope.handles()
@@ -227,6 +302,24 @@ impl PresentTonemapPipeline {
         Ok(Self {
             inner: FullscreenPipeline::new(ctx, &PRESENT_TONEMAP_PIPELINE, layouts)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.inner.reload_if_affected(
+            ctx,
+            &PRESENT_TONEMAP_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]
@@ -248,6 +341,40 @@ impl SmaaPipelines {
             blend: FullscreenPipeline::new(ctx, &SMAA_BLEND_PIPELINE, layouts)?,
             neighborhood: FullscreenPipeline::new(ctx, &SMAA_NEIGHBORHOOD_PIPELINE, layouts)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.edge.reload_if_affected(
+            ctx,
+            &SMAA_EDGE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.blend.reload_if_affected(
+            ctx,
+            &SMAA_BLEND_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.neighborhood.reload_if_affected(
+            ctx,
+            &SMAA_NEIGHBORHOOD_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]
