@@ -6,11 +6,19 @@ use std::collections::HashMap;
 
 use bevy::{
     camera::Camera,
-    light::DirectionalLight,
+    light::{DirectionalLight, PointLight, SpotLight},
     pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
     world_serialization::WorldAssetRoot,
 };
+
+/// 场景层级树识别出的解析光源类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SceneLightKind {
+    Directional,
+    Point,
+    Spot,
+}
 
 pub(crate) struct SceneTreeNode {
     pub(crate) label: String,
@@ -18,11 +26,32 @@ pub(crate) struct SceneTreeNode {
     pub(crate) children: Vec<Entity>,
     /// 是否有父实体。
     has_parent: bool,
+    /// 是否带有 Mesh3d（用于层级树分类筛选）。
+    pub(crate) has_mesh: bool,
+    /// 解析光源类型（方向光 / 点光 / 聚光）。
+    pub(crate) light_kind: Option<SceneLightKind>,
 }
 
 impl SceneTreeNode {
     pub(crate) fn has_parent(&self) -> bool {
         self.has_parent
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_node(
+        label: impl Into<String>,
+        children: Vec<Entity>,
+        has_parent: bool,
+        has_mesh: bool,
+        light_kind: Option<SceneLightKind>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            children,
+            has_parent,
+            has_mesh,
+            light_kind,
+        }
     }
 }
 
@@ -38,14 +67,37 @@ impl SceneTreeIndex {
     pub(crate) fn build(rows: &Query<EntityRow>) -> Self {
         let mut nodes: HashMap<Entity, SceneTreeNode> = HashMap::new();
         let mut total = 0usize;
-        for (entity, name, children, has_parent, cam, light, mesh, mat, root, local, global) in rows
+        for (
+            entity,
+            name,
+            children,
+            has_parent,
+            cam,
+            dir_light,
+            point_light,
+            spot_light,
+            mesh,
+            mat,
+            root,
+            local,
+            global,
+        ) in rows
         {
             total += 1;
+            let light_kind = if dir_light {
+                Some(SceneLightKind::Directional)
+            } else if point_light {
+                Some(SceneLightKind::Point)
+            } else if spot_light {
+                Some(SceneLightKind::Spot)
+            } else {
+                None
+            };
             let relevant = name.is_some()
                 || children.is_some()
                 || has_parent
                 || cam
-                || light
+                || light_kind.is_some()
                 || mesh
                 || mat
                 || root
@@ -55,9 +107,11 @@ impl SceneTreeIndex {
                 nodes.insert(
                     entity,
                     SceneTreeNode {
-                        label: node_label(entity, name, cam, light, mesh, mat, root),
+                        label: node_label(entity, name, cam, light_kind, mesh, mat, root),
                         children: children.map(|c| c.iter().collect()).unwrap_or_default(),
                         has_parent,
+                        has_mesh: mesh,
+                        light_kind,
                     },
                 );
             }
@@ -84,6 +138,8 @@ pub(crate) type EntityRow = (
     Has<ChildOf>,
     Has<Camera>,
     Has<DirectionalLight>,
+    Has<PointLight>,
+    Has<SpotLight>,
     Has<Mesh3d>,
     Has<MeshMaterial3d<StandardMaterial>>,
     Has<WorldAssetRoot>,
@@ -99,7 +155,7 @@ fn node_label(
     entity: Entity,
     name: Option<&Name>,
     cam: bool,
-    light: bool,
+    light_kind: Option<SceneLightKind>,
     mesh: bool,
     mat: bool,
     root: bool,
@@ -108,14 +164,25 @@ fn node_label(
         name.as_str()
     } else if cam {
         "相机"
-    } else if light {
-        "方向光"
+    } else if let Some(kind) = light_kind {
+        match kind {
+            SceneLightKind::Directional => "方向光",
+            SceneLightKind::Point => "点光源",
+            SceneLightKind::Spot => "聚光灯",
+        }
     } else if root {
         "WorldAssetRoot"
     } else {
         "实体"
     };
     let mut label = format!("{role} #{}", entity.index());
+    if let Some(kind) = light_kind {
+        label.push_str(match kind {
+            SceneLightKind::Directional => "  [方向光]",
+            SceneLightKind::Point => "  [点光]",
+            SceneLightKind::Spot => "  [聚光]",
+        });
+    }
     if mesh {
         label.push_str("  [mesh]");
     }

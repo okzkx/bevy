@@ -3,6 +3,7 @@
 use bevy::{ecs::system::SystemParam, light::DirectionalLight, prelude::*};
 
 use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
+use crate::overlay::widgets::selection_pill::SelectionPill;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
     Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
@@ -13,9 +14,10 @@ use crate::render::{
     SsaoSettings, TodGradeState,
 };
 use crate::scene::{
-    apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
-    MipStreamingStats, SelectedEntity, StreamingLoadProgress, SunOrbit, TransformEditQueue,
-    UploadBudgetSettings, VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
+    apply_sun_rotation, sun_rotation, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings,
+    CameraOrbit, MipStreamingStats, PickClickSettings, SelectedEntity, SelectionSource,
+    StreamingLoadProgress, SunOrbit, TransformEditQueue, UploadBudgetSettings,
+    VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
 };
 
 use super::camera::CameraPage;
@@ -138,6 +140,11 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     /// 选中物体描边设置与统计（与 BRP `outline_get`/`outline_set` 同源）
     outline_settings: ResMut<'w, OutlineSettings>,
     outline_stats: Res<'w, OutlineStats>,
+    /// 点选联动设置（D4 是否点选自动切到实体树页）与相机聚焦请求（快捷键 `F` / 按钮同源）
+    pick_settings: ResMut<'w, PickClickSettings>,
+    focus_request: ResMut<'w, CameraFocusRequest>,
+    /// 选中实体名称只读查表（供角落浮动条直接显示名称，不依赖实体树采集系统）
+    entity_names: Query<'w, 's, &'static Name>,
     /// 相机控制设置与双源输入仲裁态（相机控制页读写）
     camera_motion: ResMut<'w, CameraMotionSettings>,
     camera_arbiter: Res<'w, CameraInputArbiter>,
@@ -181,6 +188,9 @@ impl ToolWindowParams<'_, '_> {
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::DirectLight
                 && (self.light_gizmo_3d.is_changed() || self.light_gizmo_stats.is_changed()))
+            || (self.tool_state.visible
+                && self.tool_state.page == ToolPage::EntityTree
+                && (self.pick_settings.is_changed() || self.outline_settings.is_changed()))
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::Color
                 && self.color_scope_reader.is_changed())
@@ -237,9 +247,38 @@ impl ToolWindowParams<'_, '_> {
             self.tool_state.visible = true;
             self.tool_state.mark_dirty();
         }
-        // 按需门控可见性链的异步诊断回读：仅当工具窗口打开且停留在剔除页时才触发 GPU→CPU 拷出与扫描。
-        self.cull_diag.panel_active =
-            self.tool_state.visible && self.tool_state.page == ToolPage::Culling;
+        // 按需门控可见性链的异步诊断回读：仅当工具窗口停留在剔除页，或实体树页且选中了实体时才拷出。
+        self.cull_diag.panel_active = self.tool_state.visible
+            && (self.tool_state.page == ToolPage::Culling
+                || (self.tool_state.page == ToolPage::EntityTree
+                    && self.selected.entity().is_some()));
+
+        // 非侵入式左下角选中浮动条（D4）：当有选中对象且工具窗口隐藏或未停留在实体树页时出现。
+        if !self.selected.is_empty()
+            && (!self.tool_state.visible || self.tool_state.page != ToolPage::EntityTree)
+        {
+            let pill_label = self.selected_pill_label();
+            let action = SelectionPill {
+                ctx,
+                label: &pill_label,
+            }
+            .show();
+            if action.open_entity_tree {
+                self.tool_state.visible = true;
+                self.tool_state.page = ToolPage::EntityTree;
+                self.tool_state.mark_dirty();
+                if let Some(entity) = self.selected.entity() {
+                    self.tree_state.request_locate(entity);
+                }
+            }
+            if action.focus_camera {
+                self.focus_request.request();
+            }
+            if action.clear_selection {
+                self.selected.clear(SelectionSource::EntityTree);
+            }
+        }
+
         if !self.tool_state.visible {
             self.tool_state.maybe_save();
             return;
@@ -433,6 +472,9 @@ impl ToolWindowParams<'_, '_> {
             ToolPage::EntityTree => {
                 edit = EntityTreePage {
                     selected: &mut self.selected,
+                    pick_settings: &mut self.pick_settings,
+                    outline: &mut self.outline_settings,
+                    focus_request: &mut self.focus_request,
                     state: &mut self.tree_state,
                     details: &self.details,
                     previews: &mut self.previews,
@@ -453,6 +495,19 @@ impl ToolWindowParams<'_, '_> {
         if let Some(edit) = edit {
             self.edit_queue.0.push(edit);
         }
+    }
+
+    fn selected_pill_label(&self) -> String {
+        if let Some(entity) = self.selected.entity() {
+            if let Ok(name) = self.entity_names.get(entity) {
+                return format!("{} #{}", name.as_str(), entity.index());
+            }
+            return format!("实体 #{}", entity.index());
+        }
+        if let Some(slot) = self.selected.light_slot() {
+            return format!("局部光源 槽 #{slot}");
+        }
+        "未选中".to_owned()
     }
 }
 

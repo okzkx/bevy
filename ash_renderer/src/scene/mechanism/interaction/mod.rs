@@ -1,4 +1,5 @@
 mod camera_control;
+mod camera_focus;
 mod camera_input_arbiter;
 mod camera_motion_settings;
 mod camera_orbit;
@@ -13,6 +14,7 @@ mod virtual_cursor_settings;
 mod virtual_cursor_state;
 
 pub use camera_control::AshCameraControlPlugin;
+pub use camera_focus::{focus_camera_on_selection, CameraFocusRequest};
 pub use camera_input_arbiter::CameraInputArbiter;
 pub use camera_motion_settings::{
     CameraControlMode, CameraMotionSettings, BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE,

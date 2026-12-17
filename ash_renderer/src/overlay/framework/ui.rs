@@ -29,7 +29,8 @@ use crate::overlay::tool_window::entity_tree::{
     add_tree_dirty_observers, collect_selected_details, maintain_entity_tree,
 };
 use crate::overlay::tool_window::{
-    entity_tree_page_active, insert_tool_window_resources, ToolWindowParams,
+    entity_tree_page_active, insert_tool_window_resources, sync_auto_switch_entity_tree,
+    ToolWindowParams,
 };
 use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
@@ -65,6 +66,7 @@ impl Plugin for OverlayPlugin {
             .add_systems(
                 Update,
                 (
+                    sync_auto_switch_entity_tree,
                     maintain_entity_tree.run_if(entity_tree_page_active),
                     collect_selected_details.run_if(entity_tree_page_active),
                     load_activity_tick,

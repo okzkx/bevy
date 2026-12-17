@@ -555,6 +555,12 @@ impl RayTracingGpu {
         self.last_instances
     }
 
+    /// 只读查询指定网格是否已有常驻 BLAS（供实体检查器与 BRP 对账，不暴露设备地址）。
+    #[must_use]
+    pub fn has_blas(&self, id: bevy::asset::AssetId<bevy::mesh::Mesh>) -> bool {
+        self.ray.blas_address(id).is_some()
+    }
+
     pub(super) fn ray(&self) -> &RayScene {
         &self.ray
     }

@@ -29,8 +29,8 @@ pub use self::config::{
     OcclusionDiagnostics, OcclusionFallback, OcclusionSettings,
 };
 pub use self::passes::{
-    CullDraw, HizFrameDraw, IndirectDraw, LodDraw, OcclusionDraw, VisibilityDiagnosticsMut,
-    VisibilityPrepareInput, VisibilityPrepared,
+    CullDraw, HizFrameDraw, IndirectDraw, LodDraw, OcclusionDraw, SlotVisibilityDiag,
+    VisibilityDiagnosticsMut, VisibilityPrepareInput, VisibilityPrepared,
 };
 pub(crate) use self::passes::{
     BUILD_INDIRECT_PIPELINE, CULL_PIPELINE, HIZ_DOWNSAMPLE_PIPELINE, LOD_SELECT_PIPELINE,

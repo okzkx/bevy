@@ -15,8 +15,8 @@ use crate::render::resident::tables::instance_table::InstanceTable;
 use super::config::OcclusionGate;
 use super::passes::{
     prepare_visibility_passes, CullPass, HizReducePass, IndirectPass, LodPass, OcclusionPass,
-    VisibilityDiagnosticsMut, VisibilityOnceLogs, VisibilityPassesCtx, VisibilityPrepareInput,
-    VisibilityPrepared,
+    SlotVisibilityDiag, VisibilityDiagnosticsMut, VisibilityOnceLogs, VisibilityPassesCtx,
+    VisibilityPrepareInput, VisibilityPrepared, VisibilitySlotCache,
 };
 use super::resources::HizPyramid;
 
@@ -60,6 +60,7 @@ impl VisibilityStage {
             hiz: self.hiz,
             occlusion_gate: OcclusionGate::default(),
             logs: VisibilityOnceLogs::default(),
+            slot_cache: VisibilitySlotCache::default(),
         })
     }
 }
@@ -75,6 +76,7 @@ pub struct VisibilityGpu {
     hiz: HizPyramid,
     occlusion_gate: OcclusionGate,
     logs: VisibilityOnceLogs,
+    slot_cache: VisibilitySlotCache,
 }
 
 impl VisibilityGpu {
@@ -124,6 +126,7 @@ impl VisibilityGpu {
                 hiz: &self.hiz,
                 occlusion_gate: &mut self.occlusion_gate,
                 logs: &mut self.logs,
+                slot_cache: &mut self.slot_cache,
             },
             input,
             instances,
@@ -170,5 +173,11 @@ impl VisibilityGpu {
     #[must_use]
     pub fn hiz(&self) -> &HizPyramid {
         &self.hiz
+    }
+
+    /// 读取指定对象槽的两帧前异步可见性诊断快照（仅在诊断/实体树页打开时有值）。
+    #[must_use]
+    pub fn slot_visibility_diag(&self, slot: u32) -> SlotVisibilityDiag {
+        self.slot_cache.get(slot)
     }
 }

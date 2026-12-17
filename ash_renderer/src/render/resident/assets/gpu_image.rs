@@ -17,6 +17,7 @@ pub struct GpuImage {
     view: vk::ImageView,
     width: u32,
     height: u32,
+    format: vk::Format,
     mip_levels: u32,
     alloc_bytes: u64,
 }
@@ -146,6 +147,7 @@ impl GpuImage {
                 view,
                 width: spec.width,
                 height: spec.height,
+                format: spec.format,
                 mip_levels,
                 alloc_bytes: bound.size,
             })
@@ -173,6 +175,17 @@ impl GpuImage {
     }
 
     #[must_use]
+    pub fn format(&self) -> vk::Format {
+        self.format
+    }
+
+    /// 供界面与诊断展示的人类可读像素/压缩格式名（零堆分配）。
+    #[must_use]
+    pub fn format_label(&self) -> &'static str {
+        format_label_zh(self.format)
+    }
+
+    #[must_use]
     pub fn mip_levels(&self) -> u32 {
         self.mip_levels
     }
@@ -194,5 +207,30 @@ impl Drop for GpuImage {
             self.device.destroy_image(self.image, None);
             self.device.free_memory(self.memory, None);
         }
+    }
+}
+
+/// 将常见贴图 Vulkan 格式映射为简洁可读标签（BC7/BC5/BC3/BC1/RGBA8/RGBA16F 等）。
+#[must_use]
+pub fn format_label_zh(format: vk::Format) -> &'static str {
+    match format {
+        vk::Format::BC7_SRGB_BLOCK => "BC7 sRGB",
+        vk::Format::BC7_UNORM_BLOCK => "BC7 UNORM",
+        vk::Format::BC5_UNORM_BLOCK => "BC5 UNORM",
+        vk::Format::BC5_SNORM_BLOCK => "BC5 SNORM",
+        vk::Format::BC3_SRGB_BLOCK => "BC3 sRGB",
+        vk::Format::BC3_UNORM_BLOCK => "BC3 UNORM",
+        vk::Format::BC1_RGBA_SRGB_BLOCK | vk::Format::BC1_RGB_SRGB_BLOCK => "BC1 sRGB",
+        vk::Format::BC1_RGBA_UNORM_BLOCK | vk::Format::BC1_RGB_UNORM_BLOCK => "BC1 UNORM",
+        vk::Format::BC4_UNORM_BLOCK => "BC4 UNORM",
+        vk::Format::R8G8B8A8_SRGB => "RGBA8 sRGB",
+        vk::Format::R8G8B8A8_UNORM => "RGBA8 UNORM",
+        vk::Format::B8G8R8A8_SRGB => "BGRA8 sRGB",
+        vk::Format::B8G8R8A8_UNORM => "BGRA8 UNORM",
+        vk::Format::R16G16B16A16_SFLOAT => "RGBA16F",
+        vk::Format::R32G32B32A32_SFLOAT => "RGBA32F",
+        vk::Format::R8_UNORM => "R8 UNORM",
+        vk::Format::R8G8_UNORM => "RG8 UNORM",
+        _ => "其他格式",
     }
 }

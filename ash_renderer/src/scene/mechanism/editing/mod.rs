@@ -12,6 +12,8 @@ pub use object_ops::{
 pub(crate) use object_ops::{primitive_parts, HandleSwapReadback};
 pub(crate) use scene_op_error::ObjectOpError;
 pub use scene_op_error::{AssetOpError, TransformEditError};
+#[cfg(test)]
+pub(crate) use scene_tree::SceneLightKind;
 pub(crate) use scene_tree::{EntityRow, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH};
 pub use transform_edit::{apply_transform_edit, TransformEdit, TransformEditQueue};
 pub(crate) use transform_edit::{apply_transform_edits, euler_deg_yxz};

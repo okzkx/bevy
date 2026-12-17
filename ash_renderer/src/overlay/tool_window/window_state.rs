@@ -1,6 +1,9 @@
 //! 工具窗口的跨帧导航状态与防抖落盘（当前页、分组折叠态、显隐与几何）。
 
+use ash_macros::system;
 use bevy::prelude::*;
+
+use crate::scene::{PickClickSettings, SelectedEntity};
 
 use super::nav::{ToolPage, GROUPS};
 use super::saved_ui_state;
@@ -101,4 +104,32 @@ impl ToolWindowState {
 /// 避免隐藏或停留在其他页时每帧运行 `&mut World` 独占采集与全树重建。
 pub(in crate::overlay) fn entity_tree_page_active(tool: Option<Res<ToolWindowState>>) -> bool {
     tool.is_some_and(|s| s.visible && s.page == ToolPage::EntityTree)
+}
+
+/// D4 可选自动切页系统（排在 `maintain_entity_tree` 之前，确保切页同帧即刻展开树并采齐属性）：
+/// 默认关闭（`auto_switch_entity_tree = false`），仅当用户显式开启且产生新的 3D 点选命中时，
+/// 才自动展开工具窗口并切至实体层级树页。
+#[system]
+pub(in crate::overlay) fn sync_auto_switch_entity_tree(
+    selected: Res<SelectedEntity>,
+    pick_settings: Res<PickClickSettings>,
+    mut tool_state: Option<ResMut<ToolWindowState>>,
+    mut last_pick_seq: Local<u64>,
+) {
+    let seq = selected.viewport_pick_seq();
+    if seq == *last_pick_seq {
+        return;
+    }
+    *last_pick_seq = seq;
+    if !pick_settings.auto_switch_entity_tree || selected.is_empty() {
+        return;
+    }
+    if let Some(tool) = tool_state.as_deref_mut() {
+        let need_switch = !tool.visible || tool.page != ToolPage::EntityTree;
+        if need_switch {
+            tool.visible = true;
+            tool.page = ToolPage::EntityTree;
+            tool.mark_dirty();
+        }
+    }
 }

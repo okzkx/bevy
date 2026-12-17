@@ -50,7 +50,9 @@ pub use resident::tables::instance_table::{
     conservative_world_aabb, material_is_transparent, InstanceTable, VisibilityRingOps,
     MAX_LOD_LEVELS,
 };
-pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
+pub use resident::tables::light_record::{
+    LightRecord, SpotLightDesc, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT,
+};
 pub use resident::tables::ring_census_port;
 
 // ---- frame / stats / registry：帧编排与只读追踪 ----
@@ -75,8 +77,8 @@ pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----
 pub use passes::visibility::{
     port as visibility_port, CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics,
-    LodSettings, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings, VisibilityGpu,
-    VisibilityStage,
+    LodSettings, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings, SlotVisibilityDiag,
+    VisibilityGpu, VisibilityStage,
 };
 pub(crate) use passes::visibility as visibility_prep;
 

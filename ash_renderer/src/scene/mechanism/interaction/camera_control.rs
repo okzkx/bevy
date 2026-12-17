@@ -19,6 +19,7 @@ use bevy::{
 
 use crate::common::error_syntax::OnceLog;
 
+use super::camera_focus::{focus_camera_on_selection, CameraFocusRequest};
 use super::camera_input_arbiter::CameraInputArbiter;
 use super::camera_motion_settings::{
     apply_roam_wheel_speed, clamp_dt, effective_move_speed, pan_world_offset, shift_held,
@@ -122,6 +123,7 @@ impl Plugin for AshCameraControlPlugin {
             .init_resource::<PickClickSettings>()
             .init_resource::<PendingScenePick>()
             .init_resource::<LastScenePick>()
+            .init_resource::<CameraFocusRequest>()
             .add_systems(
                 Update,
                 (
@@ -131,6 +133,7 @@ impl Plugin for AshCameraControlPlugin {
                     camera_control
                         .in_set(CameraControlSet)
                         .after(PointerCaptureSet),
+                    apply_camera_focus.after(CameraControlSet),
                 ),
             );
     }
@@ -194,6 +197,7 @@ struct CameraControlState<'w> {
     pick_settings: Res<'w, PickClickSettings>,
     pending_pick: ResMut<'w, PendingScenePick>,
     selected: ResMut<'w, SelectedEntity>,
+    focus_request: ResMut<'w, CameraFocusRequest>,
 }
 
 /// 失焦或窗口不可交互时同步复位鼠标主三键的 `ButtonInput` 态与虚拟通道，
@@ -254,9 +258,14 @@ fn camera_control(
     let remote = state.remote_feed.take_frame();
     let ui_wants = state.capture.over_ui;
 
-    // Esc 清空当前选中（仅窗口聚焦且界面未占用键盘输入时生效，避免干扰文本框输入）。
-    if focused && !state.capture.wants_keyboard && hw.keys.just_pressed(KeyCode::Escape) {
-        state.selected.clear(SelectionSource::ViewportPick);
+    // Esc 清空当前选中；F 聚焦相机到当前选中目标（均仅在窗口聚焦且界面未占用键盘输入时生效）。
+    if focused && !state.capture.wants_keyboard {
+        if hw.keys.just_pressed(KeyCode::Escape) {
+            state.selected.clear(SelectionSource::ViewportPick);
+        }
+        if hw.keys.just_pressed(KeyCode::KeyF) && !state.selected.is_empty() {
+            state.focus_request.request();
+        }
     }
 
     let total_scroll_lines = hw.scroll.to_lines(&hw.pixels_per_line).delta.y;
@@ -588,3 +597,14 @@ fn camera_control(
 #[cfg(test)]
 #[path = "camera_control_tests.rs"]
 mod tests;
+
+/// 消费一次跨帧相机聚焦请求（由快捷键 `F` 或实体树按钮发起），将主相机对准当前选中目标。
+#[system]
+fn apply_camera_focus(world: &mut World) {
+    let should_focus = world
+        .get_resource_mut::<CameraFocusRequest>()
+        .is_some_and(|mut req| req.take());
+    if should_focus {
+        focus_camera_on_selection(world);
+    }
+}

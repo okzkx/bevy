@@ -669,6 +669,8 @@ def cmd_selection_set(args):
         params["light_slot"] = args.light_slot
     if args.clear:
         params["clear"] = True
+    if args.focus:
+        params["focus"] = True
     if args.max_click_drag_px is not None:
         params["max_click_drag_px"] = args.max_click_drag_px
     if args.auto_switch_entity_tree is not None:
@@ -1044,6 +1046,7 @@ def main():
     p.add_argument("--entity", help="目标实体位表示（Entity::to_bits）")
     p.add_argument("--light-slot", type=int, help="目标常驻局部灯槽号")
     p.add_argument("--clear", action="store_true", help="清空当前选中")
+    p.add_argument("--focus", action="store_true", help="聚焦主相机到当前选中目标（与快捷键 F 同源）")
     p.add_argument("--max-click-drag-px", type=float, help="左键点击允许最大位移（逻辑像素）")
     p.add_argument("--auto-switch-entity-tree", choices=["true", "false"], help="点选时是否自动切到实体树页")
     p.set_defaults(func=cmd_selection_set)

@@ -1,7 +1,12 @@
 //! 场景点选与选中态远程协议壳：`ash_renderer/pick_at`、`selection_get`、`selection_set`。
 //! 全部读写复用 `scene` 机制层统一 [`SelectedEntity`] 与 [`execute_scene_pick`]，与交互点击同源。
 
+use std::collections::HashSet;
+
 use bevy::{
+    asset::AssetId,
+    material::AlphaMode,
+    pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
     remote::{BrpError, BrpResult},
     window::{PrimaryWindow, Window},
@@ -12,16 +17,169 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};
-use crate::scene::{
-    execute_scene_pick, InstanceLedger, LastScenePick, PickClickSettings, ScenePickOutcome,
-    ScenePickRequest, SelectedEntity, SelectionSource, CLICK_DRAG_THRESHOLD_RANGE,
+use crate::render::{
+    ImageCache, InstanceTable, MeshPool, RayTracingGpu, RayTracingSettings, VisibilityGpu,
 };
+use crate::scene::{
+    execute_scene_pick, focus_camera_on_selection, InstanceLedger, LastScenePick, LodGroups,
+    PickClickSettings, ScenePickOutcome, ScenePickRequest, SelectedEntity, SelectionSource,
+    CLICK_DRAG_THRESHOLD_RANGE,
+};
+
+type TextureSlotGetter = fn(&StandardMaterial) -> &Option<Handle<Image>>;
+
+const GPU_TEXTURE_SLOTS: &[(&str, TextureSlotGetter)] = &[
+    ("base_color", |m| &m.base_color_texture),
+    ("emissive", |m| &m.emissive_texture),
+    ("metallic_roughness", |m| &m.metallic_roughness_texture),
+    ("normal", |m| &m.normal_map_texture),
+    ("occlusion", |m| &m.occlusion_texture),
+];
 
 fn entity_name(world: &World, entity: Entity) -> Option<String> {
     world
         .get_entity(entity)
         .ok()
         .and_then(|er| er.get::<Name>().map(|n| n.as_str().to_owned()))
+}
+
+fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
+    let er = world.get_entity(entity).ok()?;
+    let ledger = world.get_resource::<InstanceLedger>();
+    let row = ledger.and_then(|l| l.row(entity));
+    let mesh_id = row
+        .map(|r| r.mesh.id())
+        .or_else(|| er.get::<Mesh3d>().map(|m| m.0.id()));
+    let material_id = row.map(|r| r.material.id()).or_else(|| {
+        er.get::<MeshMaterial3d<StandardMaterial>>()
+            .map(|m| m.0.id())
+    });
+    if row.is_none() && mesh_id.is_none() && material_id.is_none() {
+        return None;
+    }
+
+    let instance_slot = row.and_then(|r| r.instance_slot);
+    let material_slot = material_id.and_then(|id| {
+        world
+            .get_resource::<InstanceTable>()
+            .and_then(|t| t.material_slot(id))
+    });
+    let mat = material_id.and_then(|id| {
+        world
+            .get_resource::<Assets<StandardMaterial>>()
+            .and_then(|a| a.get(id))
+    });
+    let render_pass = mat.map_or("unknown", |m| match m.alpha_mode {
+        AlphaMode::Opaque => "opaque_gbuffer",
+        AlphaMode::Mask(_) => "alpha_mask_gbuffer",
+        _ => "transparent_forward",
+    });
+    let emissive_gi = mat.is_some_and(|m| {
+        m.emissive.red.max(m.emissive.green).max(m.emissive.blue) > 1e-4
+            || m.emissive_texture.is_some()
+    });
+
+    let mesh_pool = world.get_resource::<MeshPool>();
+    let mesh_slot = mesh_id.and_then(|id| mesh_pool.and_then(|p| p.resident(id)));
+    let vertex_bytes = mesh_slot.map_or(0, |s| s.vertex.size);
+    let index_bytes = mesh_slot.map_or(0, |s| s.index.size);
+    let mesh_bytes = vertex_bytes + index_bytes;
+
+    let (lod_total, lod_resident) = mesh_id.map_or((0u32, 0u32), |id| {
+        if let Some(levels) = world
+            .get_resource::<LodGroups>()
+            .and_then(|g| g.levels_of(id))
+        {
+            let mut total = 0u32;
+            let mut resident = 0u32;
+            for h in levels.iter().flatten() {
+                total += 1;
+                if mesh_pool.is_some_and(|p| p.resident(h.id()).is_some()) {
+                    resident += 1;
+                }
+            }
+            (total, resident)
+        } else {
+            (1, u32::from(mesh_slot.is_some()))
+        }
+    });
+
+    let rt_enabled = world
+        .get_resource::<RayTracingSettings>()
+        .is_some_and(|s| s.enabled);
+    let blas_status = if !rt_enabled || world.get_resource::<RayTracingGpu>().is_none() {
+        "disabled"
+    } else if mesh_id
+        .zip(world.get_resource::<RayTracingGpu>())
+        .is_some_and(|(id, rt)| rt.has_blas(id))
+    {
+        "ready"
+    } else {
+        "pending"
+    };
+
+    let image_cache = world.get_resource::<ImageCache>();
+    let mut textures = Vec::new();
+    let mut seen_tex: HashSet<AssetId<Image>> = HashSet::new();
+    let mut unique_texture_bytes = 0u64;
+    if let Some(mat) = mat {
+        for &(slot_label, getter) in GPU_TEXTURE_SLOTS {
+            let Some(handle) = getter(mat).as_ref() else {
+                continue;
+            };
+            let id = handle.id();
+            let img = image_cache.and_then(|c| c.image(id));
+            let binding = image_cache.and_then(|c| c.slots(id));
+            let mip = image_cache.and_then(|c| c.mip_info(id));
+            let bytes = img.map_or(0, |g| g.alloc_bytes());
+            if seen_tex.insert(id) {
+                unique_texture_bytes = unique_texture_bytes.saturating_add(bytes);
+            }
+            textures.push(json!({
+                "slot": slot_label,
+                "resident": img.is_some(),
+                "tex_slot": binding.map(|b| b.texture),
+                "sampler_slot": binding.map(|b| b.sampler),
+                "width": img.map(|g| g.width()),
+                "height": img.map(|g| g.height()),
+                "full_width": mip.map(|m| m.full_width),
+                "full_height": mip.map(|m| m.full_height),
+                "format": img.map(|g| g.format_label()),
+                "mip_levels": img.map(|g| g.mip_levels()),
+                "resident_base_mip": mip.map(|m| m.resident_base_mip),
+                "bytes": bytes,
+            }));
+        }
+    }
+
+    let vis_diag = instance_slot
+        .zip(world.get_resource::<VisibilityGpu>())
+        .map(|(slot, vis)| vis.slot_visibility_diag(slot))
+        .unwrap_or_default();
+
+    Some(json!({
+        "instance_slot": instance_slot,
+        "material_slot": material_slot,
+        "render_pass": render_pass,
+        "emissive_gi": emissive_gi,
+        "visibility_diag": {
+            "frustum_visible": vis_diag.frustum_visible,
+            "hiz_visible": vis_diag.hiz_visible,
+            "lod_level": vis_diag.lod_level,
+        },
+        "mesh_resident": mesh_slot.is_some(),
+        "vertex_count": mesh_slot.map_or(0, |s| s.vertex_count),
+        "triangle_count": mesh_slot.map_or(0, |s| s.index_count / 3),
+        "vertex_bytes": vertex_bytes,
+        "index_bytes": index_bytes,
+        "mesh_bytes": mesh_bytes,
+        "lod_total": lod_total,
+        "lod_resident": lod_resident,
+        "blas_status": blas_status,
+        "textures": textures,
+        "unique_texture_bytes": unique_texture_bytes,
+        "asset_vram_subtotal_bytes": mesh_bytes.saturating_add(unique_texture_bytes),
+    }))
 }
 
 fn outcome_to_json(world: &World, o: &ScenePickOutcome) -> Value {
@@ -67,6 +225,7 @@ fn selection_snapshot_json(world: &World) -> Value {
             "max_click_drag_px": settings.max_click_drag_px,
             "auto_switch_entity_tree": settings.auto_switch_entity_tree,
         },
+        "gpu_resources": entity.and_then(|e| entity_gpu_resources_json(world, e)),
         "pick_count": last_pick.pick_count,
         "last_pick": last_pick.outcome.as_ref().map(|o| outcome_to_json(world, o)),
     })
@@ -155,13 +314,15 @@ pub(crate) fn selection_get(In(_params): In<Option<Value>>, world: &mut World) -
     Ok(selection_snapshot_json(world))
 }
 
-/// `ash_renderer/selection_set` 参数：按实体号（兼容 `"4v1"` 与 `u64` 位）/光源槽号选中、清空选中或更新点选联动设置。
+/// `ash_renderer/selection_set` 参数：按实体号（兼容 `"4v1"` 与 `u64` 位）/光源槽号选中、清空选中、更新点选联动设置，或请求相机聚焦。
 #[derive(Deserialize, Default)]
 struct SelectionSetParams {
     entity: Option<Entity>,
     light_slot: Option<u32>,
     #[serde(default)]
     clear: bool,
+    #[serde(default)]
+    focus: bool,
     max_click_drag_px: Option<f32>,
     auto_switch_entity_tree: Option<bool>,
 }
@@ -208,9 +369,20 @@ pub(crate) fn selection_set(In(params): In<Option<Value>>, world: &mut World) ->
         }
         settings.clamp_all();
     }
+    let focused = if p.focus {
+        focus_camera_on_selection(world)
+    } else {
+        false
+    };
     // 确认资源存在
     let _ = res::<SelectedEntity>(world)?;
-    Ok(selection_snapshot_json(world))
+    let mut out = selection_snapshot_json(world);
+    if p.focus
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("focused".to_owned(), json!(focused));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
