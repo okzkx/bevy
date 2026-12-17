@@ -37,6 +37,8 @@ members = [
   "examples/large_scenes/zero_day",
   # 学习项目：宿主壳 + 自研 ash Vulkan 渲染器（.agents/docs/开发步骤/2-宿主壳）
   "ash_renderer",
+  # 学习项目：构建期与运行期共用的 WGSL 编译、公共片段展开与 ABI 反射模块
+  "ash_shader_compiler",
   # 学习项目：#[system] 透明标注宏（compile_fail 子 crate 一并入组）
   "ash_macros",
   "ash_macros/compile_fail",

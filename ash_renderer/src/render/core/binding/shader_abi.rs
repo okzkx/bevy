@@ -86,3 +86,92 @@ mod generated {
 }
 
 pub(crate) use generated::*;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ash_shader_compiler::{
+        compile_entry_file, discover_shader_entries, locate_spirv_val, words_to_bytes,
+        ShaderArrayShape, ShaderDescKind, ShaderStageKind,
+    };
+
+    use super::*;
+
+    fn map_stage(stage: ShaderStageKind) -> vk::ShaderStageFlags {
+        match stage {
+            ShaderStageKind::Vertex => vk::ShaderStageFlags::VERTEX,
+            ShaderStageKind::Fragment => vk::ShaderStageFlags::FRAGMENT,
+            ShaderStageKind::Compute => vk::ShaderStageFlags::COMPUTE,
+        }
+    }
+
+    fn map_desc_kind(kind: ShaderDescKind) -> DescKind {
+        match kind {
+            ShaderDescKind::UniformBuffer => DescKind::UniformBuffer,
+            ShaderDescKind::StorageBuffer => DescKind::StorageBuffer,
+            ShaderDescKind::SampledImage => DescKind::SampledImage,
+            ShaderDescKind::StorageImage => DescKind::StorageImage,
+            ShaderDescKind::Sampler => DescKind::Sampler,
+            ShaderDescKind::AccelerationStructure => DescKind::AccelerationStructure,
+        }
+    }
+
+    fn map_array_shape(shape: ShaderArrayShape) -> ArrayShape {
+        match shape {
+            ShaderArrayShape::Single => ArrayShape::Single,
+            ShaderArrayShape::Runtime => ArrayShape::Runtime,
+        }
+    }
+
+    /// 离线对拍：运行期共享编译模块产出必须与构建期内嵌 `OUT_DIR/<stem>.spv` 及 `shader_abi::ALL` 完全一致。
+    #[test]
+    fn runtime_compiler_matches_build_embedded_spv_and_abi() {
+        let shaders_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let common_dir = shaders_dir.join("common");
+        let entries = discover_shader_entries(&shaders_dir).expect("扫描 ash_renderer/shaders");
+        assert_eq!(
+            entries.len(),
+            ALL.len(),
+            "扫描到的入口数量必须与构建期内嵌表一致"
+        );
+        let val_exe = locate_spirv_val();
+
+        for file in &entries {
+            let builtin = ALL
+                .iter()
+                .copied()
+                .find(|s| s.name == file.stem)
+                .unwrap_or_else(|| panic!("内嵌表缺少入口 {}", file.stem));
+            let (_expanded, compiled) =
+                compile_entry_file(&file.path, &common_dir, &file.stem, val_exe.as_deref())
+                    .unwrap_or_else(|e| panic!("运行期重编 {} 失败: {e}", file.stem));
+            let runtime_bytes = words_to_bytes(&compiled.spv_words);
+            assert_eq!(
+                runtime_bytes.as_slice(),
+                builtin.spv,
+                "[{}] 运行期编译产出的 SPIR-V 与构建期内嵌字节不一致",
+                file.stem
+            );
+            assert_eq!(
+                compiled.abi.entries.len(),
+                builtin.entries.len(),
+                "[{}] 反射入口数与构建期表不一致",
+                file.stem
+            );
+            for (rt_entry, bi_entry) in compiled.abi.entries.iter().zip(builtin.entries.iter()) {
+                assert_eq!(rt_entry.name, bi_entry.name);
+                assert_eq!(map_stage(rt_entry.stage), bi_entry.stage);
+                assert_eq!(rt_entry.immediate_size, bi_entry.immediate_size);
+                assert_eq!(rt_entry.color_outputs, bi_entry.color_outputs);
+                assert_eq!(rt_entry.resources.len(), bi_entry.resources.len());
+                for (rt_res, bi_res) in rt_entry.resources.iter().zip(bi_entry.resources.iter()) {
+                    assert_eq!(rt_res.set, bi_res.set);
+                    assert_eq!(rt_res.binding, bi_res.binding);
+                    assert_eq!(map_desc_kind(rt_res.kind), bi_res.kind);
+                    assert_eq!(map_array_shape(rt_res.array), bi_res.array);
+                }
+            }
+        }
+    }
+}

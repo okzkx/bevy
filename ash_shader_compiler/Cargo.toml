@@ -1,0 +1,12 @@
+[package]
+name = "ash_shader_compiler"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# 构建期（ash_renderer/build.rs）与运行期（着色器热重载）共用的 WGSL 编译、
+# 公共片段展开、跨端结构体布局守卫、SPIR-V 补丁与 ABI 反射模块。
+# 精确锁到 workspace lock 里已有的 naga 30.0.1，避免双份实现漂移。
+[dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }
