@@ -1,6 +1,7 @@
 //! 延迟光照与光源分簇（Clustered Lighting + Deferred Composite，四层自治包）。
 //!
-//! - **九段位置**：② `cluster_build`（计算各视锥簇光源列表）；⑤ `composite`（全屏合成 G-buffer → HDR）。
+//! - **三层归属**：层 1 · 骨架核心（⑥ 延迟合成壳）+ 层 2 · 皮肤（② 光源分簇与多光源着色计算）。
+//! - **帧阶段位置**：② 前置计算 `cluster_build`（计算视锥簇光源列表）；⑥ 主着色合成 `composite`（全屏合成 G-buffer → HDR）。
 //! - **输入 / 输出**：读帧 UBO + G-buffer 采样集 + 光源分簇集 + 阴影集 + IBL 集 + SCGI 辐照度 + SSAO 集 + 屏幕阴影遮罩；
 //!   写 HDR 颜色目标。
 //! - **关档策略**：主合成段恒录；空场（`indirect_count == 0`）跳过 `cluster_build` dispatch，

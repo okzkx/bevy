@@ -1,6 +1,8 @@
-//! 后处理显示链：自动曝光 → Bloom → 颜色校验采样 → Tonemap/校色到 LDR → SMAA 到 swapchain。
+//! 后处理显示链：自动曝光 → Bloom → Tonemap/校色到 LDR → ColorScope 采样 → SMAA 到 swapchain。
 //!
-//! - **九段位置**：⑦ Bloom 降/升采样链 + ⑧ 自动曝光 / 颜色校验 / Tonemap / SMAA（⑥ Hi-Z 归约之后、UI 叠画之前）。
+//! - **三层归属**：层 1 · 骨架呈现出口（Tonemap / SMAA）+ 层 2 · 皮肤润色（Exposure / Bloom / Grading）+ 调试校验（ColorScope）。
+//! - **帧阶段位置**：⑨ 后处理与呈现出口（⑧ Hi-Z 归约之后、`[挂点 PostTonemap]` 之前完成 LDR 与 SMAA 边缘/权重计算）；
+//!   ⑩ 呈现出口闭环（neighborhood 写 swapchain 并承接调试叠层与 UI）。
 //! - **输入 / 输出**：读 G-buffer HDR 目标与各后处理 UBO；经 LDR 中间图输出到 swapchain 呈现目标。
 //! - **关档策略**：Bloom / SMAA / ColorScope 各自关档零 dispatch；非 Lambert 调试模式跳过自动曝光并改绑中性倍数 1；
 //!   `tonemap == false` 退化为线性钳位直出。
