@@ -26,6 +26,8 @@ pub use self::core::asset::image_spec::{image_spec, ImageSpec};
 pub(crate) use self::core::asset::image_spec::full_mip_chain;
 pub use self::core::asset::mesh_convert::{convert_mesh, ConvertedMesh};
 pub use self::core::binding::set_layout::{DescSet, SetLayouts};
+pub use self::core::binding::shader_dependency_graph::ShaderDependencyGraph;
+pub use self::core::binding::shader_overrides::{RuntimeShader, ShaderOverrides};
 pub use self::core::device::buffer::{take_buffer_alloc_summary, BufferHandle, GpuBuffer};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub use self::core::device::sampler::sampler_key;
@@ -63,6 +65,10 @@ pub use stats::gpu_timer::{GpuFrameTimings, GpuTimer};
 pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf_ledger::{FrameSample, PerfLedger};
 pub use stats::prepared::{Prepared, SegmentOutcome};
+pub use stats::shader_reload_state::{
+    ShaderReloadMode, ShaderReloadRecord, ShaderReloadRequest, ShaderReloadState,
+    ShaderReloadTrigger,
+};
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----

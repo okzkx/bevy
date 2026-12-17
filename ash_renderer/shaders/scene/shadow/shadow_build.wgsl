@@ -2,8 +2,8 @@
 // 仅针对 push.dirty_mask 指定的脏级联，一趟完成：
 // ① 世界保守包围盒推导 → ② 级联六平面剔除 → ③ 远级联亚 texel 小投射体剔除 →
 // ④ 独立光空间阴影 LOD 选档 → ⑤ 原子压缩写入单面不透明 / 双面不透明 / MASK 命令环与诊断标记。
-// #import lod_pick
-// #import shadow_ubo
+// #import core/lod_pick
+// #import lighting/shadow_ubo
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(1) var<storage, read> models: array<mat4x4f>;
@@ -38,23 +38,16 @@ struct PushShadowBuild {
     backface_culling: u32,
 }
 
-fn aabb_outside(pl: vec4f, wmin: vec3f, wmax: vec3f) -> bool {
-    let px = select(wmin.x, wmax.x, pl.x >= 0.0);
-    let py = select(wmin.y, wmax.y, pl.y >= 0.0);
-    let pz = select(wmin.z, wmax.z, pl.z >= 0.0);
-    return pl.x * px + pl.y * py + pl.z * pz + pl.w < 0.0;
-}
-
 fn cascade_visible(c: u32, wmin: vec3f, wmax: vec3f, diag: f32) -> u32 {
-    for (var p = 0u; p < 6u; p = p + 1u) {
-        if aabb_outside(shadow.planes[c * 6u + p], wmin, wmax) {
-            return 0u;
-        }
-    }
-    // 远级联（c >= 1）分级亚 texel 小投射体剔除：越远级联越过滤无法形成可见投影的碎小物
+    // 远级联先做廉价标量尺寸剔除，再做 6 平面视锥测试
     if c >= 1u && push.min_caster_texels > 0.0 {
         let tier_scale = select(select(1.0, 2.5, c == 2u), 5.0, c == 3u);
         if diag < push.min_caster_texels * tier_scale * shadow.texel_world[c] {
+            return 0u;
+        }
+    }
+    for (var p = 0u; p < 6u; p = p + 1u) {
+        if aabb_outside(shadow.planes[c * 6u + p], wmin, wmax) {
             return 0u;
         }
     }

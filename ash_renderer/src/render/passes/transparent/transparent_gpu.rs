@@ -1,15 +1,20 @@
 //! 透明前向层运行时自治包：收拢 `TransparentPipeline` + `TransparentPasses` +
 //! `TransparentTargets`，统一两阶段初始化、零拷贝帧备料与提交后槽位状态发布。
 
+use std::collections::HashSet;
+
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::stats::prepared::Prepared;
 
 use super::config::transparent_skip_reason;
-use super::passes::{TransparentFrame, TransparentPasses, TransparentPipeline};
+use super::passes::{
+    TransparentFrame, TransparentPasses, TransparentPipeline, TRANSPARENT_FORWARD_PIPELINE,
+};
 use super::resources::TransparentTargets;
 
 /// 透明层初始化阶段 A 产物：建透明命令/键/计数环并交出 set 布局。
@@ -54,6 +59,24 @@ pub struct TransparentGpu {
 }
 
 impl TransparentGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建透明层管线。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        if dirty.contains(TRANSPARENT_FORWARD_PIPELINE.shader.name) {
+            self.pipeline = TransparentPipeline::new_with(ctx, layouts, overrides)?;
+            rebuilt.push(TRANSPARENT_FORWARD_PIPELINE.label);
+        }
+        self.passes
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        Ok(rebuilt)
+    }
+
     /// 备料本帧透明层录制束；空场或本帧活跃材质无透明项时自报 `AutoSkipped`，跳过全部 105 趟排序与空前向 pass。
     ///
     /// # Errors

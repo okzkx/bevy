@@ -3,8 +3,8 @@
 use super::*;
 
 const FILTER_SHADERS: [&str; 2] = [
-    include_str!("../../../../../shaders/scene/gi/denoise.wgsl"),
-    include_str!("../../../../../shaders/scene/gi/upsample.wgsl"),
+    include_str!("../../../../../shaders/scene/gi/screen/denoise.wgsl"),
+    include_str!("../../../../../shaders/scene/gi/screen/upsample.wgsl"),
 ];
 
 #[test]
@@ -23,7 +23,7 @@ fn low_extent_and_resize_extents_match() {
 
 #[test]
 fn full_color_l1_and_filtering_contracts_hold() {
-    let shader = include_str!("../../../../../shaders/common/gi_compression.wgsl");
+    let shader = include_str!("../../../../../shaders/common/gi/compression.wgsl");
     assert!(shader.contains("fn l1_encode_rgb("));
     assert!(shader.contains("fn l1_decode_rgb("));
     assert!(shader.contains("ratio * L1_ENCODE_SCALE + vec3f(0.5)"));

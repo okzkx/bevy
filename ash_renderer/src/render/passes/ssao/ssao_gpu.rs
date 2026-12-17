@@ -1,10 +1,13 @@
 //! SSAO 运行时自治包：两阶段初始化（[`SsaoStage`] → [`SsaoGpu`]）、resize、每帧备料与提交后新鲜度发布。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::stats::prepared::Prepared;
 
@@ -58,6 +61,20 @@ pub struct SsaoGpu {
 }
 
 impl SsaoGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 SSAO 管线。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        self.pipelines
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        Ok(rebuilt)
+    }
+
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建尺寸相关 AO 目标。
     ///
     /// # Errors

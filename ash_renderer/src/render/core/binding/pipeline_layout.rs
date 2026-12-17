@@ -16,6 +16,7 @@ use crate::render::core::device::context::Context;
 
 use super::set_layout::{SetLayoutDesc, SetLayouts};
 use super::shader_abi::{ArrayShape, Shader};
+use super::shader_overrides::ShaderSource;
 
 /// push 范围（偏移恒 0）。
 #[derive(Clone, Copy, Debug)]
@@ -39,8 +40,14 @@ pub(crate) struct PipelineDesc {
 }
 
 impl PipelineDesc {
-    /// 配方与 shader ABI 的全部不符项，空 = 通过（口径见模块注释）。
+    /// 配方与静态内嵌 shader ABI 的全部不符项，空 = 通过（口径见模块注释）。
+    #[cfg(test)]
     pub(crate) fn problems(&self) -> Vec<String> {
+        self.problems_with(ShaderSource::Builtin(self.shader))
+    }
+
+    /// 配方与指定着色器来源（内置或运行期覆盖）的全部不符项，空 = 通过。
+    pub(crate) fn problems_with(&self, shader: ShaderSource<'_>) -> Vec<String> {
         let mut out = Vec::new();
         for desc in self.sets {
             out.extend(
@@ -72,7 +79,7 @@ impl PipelineDesc {
         // 附件格式形状：有顶点入口的（图形）至少声明颜色或深度之一（depth-only
         // 合法），纯 compute 的必须没有
         let has_vs = self.entries.iter().any(|e| {
-            self.shader
+            shader
                 .entry(e.to_str().unwrap_or(""))
                 .is_some_and(|entry| entry.stage.contains(vk::ShaderStageFlags::VERTEX))
         });
@@ -89,8 +96,8 @@ impl PipelineDesc {
                 out.push("管线包含空的 shader 入口名".to_owned());
                 continue;
             }
-            let Some(entry) = self.shader.entry(name) else {
-                out.push(format!("{} 里没有入口 {name}", self.shader.name));
+            let Some(entry) = shader.entry(name) else {
+                out.push(format!("{} 里没有入口 {name}", shader.name()));
                 continue;
             };
             if seen_stages.intersects(entry.stage) {
@@ -174,19 +181,28 @@ impl PipelineDesc {
         out
     }
 
-    /// 对账，不过即报错。
+    /// 对账，不过即报错（使用静态内嵌 shader）。
     ///
     /// # Errors
     /// 任一不符项。
+    #[cfg(test)]
     pub(crate) fn check(&self) -> Result<()> {
-        let problems = self.problems();
+        self.check_with(ShaderSource::Builtin(self.shader))
+    }
+
+    /// 对账指定着色器来源，不过即报错。
+    ///
+    /// # Errors
+    /// 任一不符项。
+    pub(crate) fn check_with(&self, shader: ShaderSource<'_>) -> Result<()> {
+        let problems = self.problems_with(shader);
         if problems.is_empty() {
             return Ok(());
         }
         Err(VulkanError::Init(format!(
             "管线 {} 的布局配方与 shader {} 对不上：\n  - {}",
             self.label,
-            self.shader.name,
+            shader.name(),
             problems.join("\n  - ")
         )))
     }
@@ -195,8 +211,13 @@ impl PipelineDesc {
     ///
     /// # Errors
     /// 对账不过、有声明没登记，或创建失败。
-    fn create_layout(&self, ctx: &Context, layouts: &SetLayouts) -> Result<vk::PipelineLayout> {
-        self.check()?;
+    fn create_layout(
+        &self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        shader: ShaderSource<'_>,
+    ) -> Result<vk::PipelineLayout> {
+        self.check_with(shader)?;
         let device = &ctx.device;
         let set_layouts = self
             .sets
@@ -221,29 +242,30 @@ impl PipelineDesc {
         Ok(layout)
     }
 
-    /// 建管线的公共骨架：对账并组装 layout → shader module → 各入口的阶段信息（阶段
-    /// 取自 ABI 表）→ 交给 `assemble` 建管线本体。module 在 `assemble` 返回后销毁；
-    /// `assemble` 成功即接管 layout，失败则 layout 在这里销毁。
+    /// 建管线的公共骨架（指定着色器来源，供首次构建与运行期热重载复用同一套对账与装配逻辑）：
+    /// 对账并组装 layout → shader module → 各入口的阶段信息 → 交给 `assemble` 建管线本体。
+    /// module 在 `assemble` 返回后销毁；`assemble` 成功即接管 layout，失败则 layout 在这里销毁。
     ///
     /// # Errors
     /// 对账不过、layout / module 创建失败，或 `assemble` 的错误。
-    pub(crate) fn build<T>(
+    pub(crate) fn build_with<T>(
         &self,
         ctx: &Context,
         layouts: &SetLayouts,
+        shader: ShaderSource<'_>,
         assemble: impl FnOnce(
             vk::PipelineLayout,
             &[vk::PipelineShaderStageCreateInfo<'static>],
         ) -> Result<T>,
     ) -> Result<T> {
-        let layout = self.create_layout(ctx, layouts)?;
+        let layout = self.create_layout(ctx, layouts, shader)?;
         let device = &ctx.device;
-        let result = self.shader.create_module(device).and_then(|module| {
+        let result = shader.create_module(device).and_then(|module| {
             let stages: Vec<_> = self
                 .entries
                 .iter()
                 .filter_map(|name| {
-                    let entry = self.shader.entry(name.to_str().ok()?)?;
+                    let entry = shader.entry(name.to_str().ok()?)?;
                     Some(
                         vk::PipelineShaderStageCreateInfo::default()
                             .stage(entry.stage)

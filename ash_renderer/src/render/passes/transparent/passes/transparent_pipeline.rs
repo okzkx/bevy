@@ -7,6 +7,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::pipeline::graphics::{
     create_graphics_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
     PipelineHandle,
@@ -49,9 +50,20 @@ impl TransparentPipeline {
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
     pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        TRANSPARENT_FORWARD_PIPELINE.build(ctx, layouts, |layout, stages| unsafe {
-            Self::create_pipeline(ctx, layout, stages)
-        })
+        Self::new_with(ctx, layouts, &ShaderOverrides::default())
+    }
+
+    pub(crate) fn new_with(
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+    ) -> Result<Self> {
+        TRANSPARENT_FORWARD_PIPELINE.build_with(
+            ctx,
+            layouts,
+            overrides.resolve(TRANSPARENT_FORWARD_PIPELINE.shader),
+            |layout, stages| unsafe { Self::create_pipeline(ctx, layout, stages) },
+        )
     }
 
     /// # Safety

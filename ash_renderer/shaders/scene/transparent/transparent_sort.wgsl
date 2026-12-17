@@ -24,10 +24,10 @@ struct PushSort {
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    // 每个线程映射到一个 j 配对块中的较小下标；半数线程覆盖全长网络的
-    // 全部 N/2 对，而不是只处理数组前半段。
-    let i = (gid.x / push.j) * (2u * push.j) + (gid.x % push.j);
-    let partner = i + push.j;
+    // push.j 恒为 2 的幂：用位掩码取代整数除法与取模，逐位等价于 `(gid.x / j) * (2*j) + (gid.x % j)`。
+    let mask = push.j - 1u;
+    let i = ((gid.x & ~mask) << 1u) | (gid.x & mask);
+    let partner = i | push.j;
     // 容量与派发恒定匹配；守卫保留给越界派发配置错误的防御。
     if partner >= TRANSPARENT_CAPACITY {
         return;

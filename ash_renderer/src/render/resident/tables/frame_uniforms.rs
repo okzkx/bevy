@@ -1,5 +1,5 @@
 //! 每帧 UBO（352B）的 ABI 常量、数据结构、编译期偏移断言与 `pack`/`unpack` 编解码。
-//! 跨端布局与 `shaders/common/frame.wgsl` 及 `build.rs::HOST_LAYOUT_GATE` 三方互证。
+//! 跨端布局与 `shaders/common/core/frame.wgsl` 及 `HOST_LAYOUT_GATE` 三方互证。
 
 use bevy::math::Mat4;
 

@@ -17,10 +17,10 @@
 // 曝光是独立模块（shaders/post/exposure.wgsl），手动模式下倍数恒 1，本 shader
 // 与没有它时逐像素相同。
 // 调试显示模式（mode != 0）时 HDR 里是直出的可视化，跳过 bloom 与色调映射，免得失真。
-// #import frame
-// #import fullscreen
-// #import tonemap_shared
-// #import color_grading
+// #import core/frame
+// #import core/fullscreen
+// #import post/tonemap_shared
+// #import post/color_grading
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(2) var hdr_tex: texture_2d<f32>;
@@ -86,10 +86,8 @@ const XYZ_TO_AP1: mat3x3f = mat3x3f(
     -0.3248032942, 1.6153315917, -0.0082844420,
     -0.2364246952, 0.0167563477, 0.9883948585,
 );
-const SRGB_TO_REC2020: mat3x3f = XYZ_TO_REC2020 * SRGB_TO_XYZ;
-const REC2020_TO_SRGB: mat3x3f = XYZ_TO_SRGB * REC2020_TO_XYZ;
-const REC2020_TO_AP0: mat3x3f = AP1_TO_AP0 * XYZ_TO_AP1 * REC2020_TO_XYZ;
-const AP1_TO_REC2020: mat3x3f = XYZ_TO_REC2020 * AP1_TO_XYZ;
+const SRGB_TO_AP0: mat3x3f = AP1_TO_AP0 * XYZ_TO_AP1 * SRGB_TO_XYZ;
+const AP1_TO_SRGB: mat3x3f = XYZ_TO_SRGB * AP1_TO_XYZ;
 const LUMINANCE_AP1: vec3f = vec3f(0.272229, 0.674082, 0.0536895);
 
 fn rgb_2_saturation(rgb: vec3f) -> f32 {
@@ -101,7 +99,7 @@ fn rgb_2_saturation(rgb: vec3f) -> f32 {
 fn rgb_2_yc(rgb: vec3f) -> f32 {
     // YC = Y + K·Chroma 的亮度代理，ycRadiusWeight=1.75（RGB 111 → YC 1）
     let ycRadiusWeight = 1.75;
-    let chroma = sqrt(rgb.b * (rgb.b - rgb.g) + rgb.g * (rgb.g - rgb.r) + rgb.r * (rgb.r - rgb.b));
+    let chroma = sqrt(max(rgb.b * (rgb.b - rgb.g) + rgb.g * (rgb.g - rgb.r) + rgb.r * (rgb.r - rgb.b), 0.0));
     return (rgb.b + rgb.g + rgb.r + ycRadiusWeight * chroma) / 3.0;
 }
 
@@ -170,8 +168,8 @@ fn ACES(color: vec3f, brightness: f32) -> vec3f {
     let RRT_SAT_FACTOR = 0.96;
     let ODT_SAT_FACTOR = 0.93;
 
-    // 色域进：Rec.2020 → AP0
-    var ap0 = REC2020_TO_AP0 * color;
+    // 色域进：线性 sRGB → AP0（编译期合并矩阵，省掉逐像素中转 Rec.2020 的矩阵乘）
+    var ap0 = SRGB_TO_AP0 * color;
 
     // Glow 模块：按饱和度加低强度光晕
     let saturation = rgb_2_saturation(ap0);
@@ -211,8 +209,8 @@ fn ACES(color: vec3f, brightness: f32) -> vec3f {
     // 二级受控去饱和
     linearCV = mix(vec3f(dot(linearCV, LUMINANCE_AP1)), linearCV, ODT_SAT_FACTOR);
 
-    // 色域出：AP1 → Rec.2020
-    return AP1_TO_REC2020 * linearCV;
+    // 色域出：AP1 → 线性 sRGB（编译期合并矩阵）
+    return AP1_TO_SRGB * linearCV;
 }
 
 @fragment
@@ -241,8 +239,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (bloom_params.curve < 0.5) {
         mapped = aces_narkowicz(color);
     } else {
-        let rec2020 = SRGB_TO_REC2020 * color;
-        mapped = REC2020_TO_SRGB * ACES(rec2020, bloom_params.gain);
+        mapped = ACES(color, bloom_params.gain);
     }
     // 校色强度：1.0（默认）时原样返回 mapped，避免 mix 末位舍入偏差
     let tonemapped = apply_tonemap_strength(color, mapped, bloom_params);

@@ -8,3 +8,4 @@ pub(super) mod gpu_timer;
 pub(super) mod monitor_history;
 pub(super) mod perf_ledger;
 pub(super) mod prepared;
+pub(super) mod shader_reload_state;

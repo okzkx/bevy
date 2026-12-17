@@ -6,7 +6,7 @@
 // - ALPHA_MODE_MASK（树冠/栅栏）：`mask_alpha_test != 0` 时设 FORCE_NO_OPAQUE（由射线求交做
 //   candidate alpha test），否则设 FORCE_OPAQUE；
 // - ALPHA_MODE_OPAQUE：设 FORCE_OPAQUE（硬件全速遍历，不触发 candidate 回调）。
-// #import instance
+// #import core/instance
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(1) var<storage, read> models: array<mat4x4f>;
@@ -41,24 +41,28 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let slot = presence[i];
-    let m = models[slot];
     let obj = objects[slot];
     let mat = materials[obj.material_index];
 
     var out: TlasInstance;
-    out.transform[0] = vec4f(m[0].x, m[1].x, m[2].x, m[3].x);
-    out.transform[1] = vec4f(m[0].y, m[1].y, m[2].y, m[3].y);
-    out.transform[2] = vec4f(m[0].z, m[1].z, m[2].z, m[3].z);
     out.custom_index_mask = (slot & 0x00FFFFFFu) | (0xFFu << 24u);
 
     if (material_is_transparent(mat)) {
-        // 半透明/玻璃从 TLAS 剔除（空 BLAS 地址按 Vulkan 规范跳过求交，零遮挡）。
+        // 半透明/玻璃从 TLAS 剔除（空 BLAS 地址按 Vulkan 规范跳过求交，零遮挡，省掉矩阵读取与转置）。
+        out.transform[0] = vec4f(0.0);
+        out.transform[1] = vec4f(0.0);
+        out.transform[2] = vec4f(0.0);
         out.sbt_offset_flags = 0u;
         out.address_lo = 0u;
         out.address_hi = 0u;
         tlas_instances[i] = out;
         return;
     }
+
+    let m = models[slot];
+    out.transform[0] = vec4f(m[0].x, m[1].x, m[2].x, m[3].x);
+    out.transform[1] = vec4f(m[0].y, m[1].y, m[2].y, m[3].y);
+    out.transform[2] = vec4f(m[0].z, m[1].z, m[2].z, m[3].z);
 
     var flags = INSTANCE_TRIANGLE_FACING_CULL_DISABLE | INSTANCE_FORCE_OPAQUE;
     if (mat.alpha_mode == ALPHA_MODE_MASK && push.mask_alpha_test != 0u) {

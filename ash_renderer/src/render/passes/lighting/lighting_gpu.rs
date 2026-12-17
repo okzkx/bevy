@@ -1,12 +1,15 @@
 //! 延迟光照与光源分簇运行时自治包：收拢 `CompositePipeline` + `ClusterBuildPass` +
 //! `LightClusterTable`，统一两阶段初始化、窗口 resize、帧槽写入与提交后槽位发布。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::math::Mat4;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::stats::prepared::Prepared;
@@ -57,6 +60,22 @@ pub struct LightingGpu {
 }
 
 impl LightingGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建光照与分簇管线。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        self.composite
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        self.cluster_build
+            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        Ok(rebuilt)
+    }
+
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建分簇网格表。
     pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if self.clusters.extent() != extent {

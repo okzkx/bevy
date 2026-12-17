@@ -1,11 +1,14 @@
 //! SSAO 两条 compute 管线配方与非 `Resource` 进程级封装。
 
+use std::collections::HashSet;
+
 use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
@@ -66,6 +69,26 @@ impl SsaoPipelines {
             ssao: ComputePipeline::new(ctx, &SSAO_PIPELINE, layouts)?,
             upsample: ComputePipeline::new(ctx, &SSAO_UPSAMPLE_PIPELINE, layouts)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.ssao
+            .reload_if_affected(ctx, &SSAO_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.upsample.reload_if_affected(
+            ctx,
+            &SSAO_UPSAMPLE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]

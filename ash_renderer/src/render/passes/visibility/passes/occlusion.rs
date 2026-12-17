@@ -1,5 +1,7 @@
 //! Hi-Z 遮挡测试 compute 管线与录制输入（`[instance_set, hiz_occlusion]` 双集 + 80B push）。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::math::Mat4;
 
@@ -8,6 +10,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
@@ -85,6 +88,24 @@ impl OcclusionPass {
         Ok(Self {
             pipeline: ComputePipeline::new(ctx, &OCCLUSION_PIPELINE, layouts)?,
         })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.pipeline.reload_if_affected(
+            ctx,
+            &OCCLUSION_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     #[must_use]

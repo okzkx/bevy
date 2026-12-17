@@ -8,7 +8,7 @@
 // 接口：b0 = mip0 cube 采样（只读 mip0；显式级 0）、b1 = 采样器、b2 = 目标 mip 的
 // 2D-array storage 视图（6 层）；push = { perceptual_roughness, sample_count }。
 // dispatch = (级宽/8, 级宽/8, 6)。
-// #import ibl
+// #import lighting/ibl
 
 struct PushPrefilter {
     /// 目标级的 perceptualRoughness = mip / (mip 数 − 1)。
@@ -30,12 +30,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let uv = (vec2f(gid.xy) + vec2f(0.5)) / vec2f(dims);
     let n = cube_face_direction(gid.z, uv);
-    // 坑：重要性采样吃的是 α = p²，不是 perceptualRoughness（直接用 p 会把 lobe 拉宽）
     let a = push.perceptual_roughness * push.perceptual_roughness;
+    let a2 = a * a;
+    let basis = tangent_frame(n);
     var sum = vec3f(0.0);
     var weight = 0.0;
     for (var i = 0u; i < push.sample_count; i = i + 1u) {
-        let h = importance_sample_ggx(hammersley(i, push.sample_count), n, a);
+        let h = importance_sample_ggx_basis(hammersley(i, push.sample_count), basis, a2);
         let l = reflect(-n, h);
         let no_l = dot(n, l);
         // 背面样本丢弃（GGX 远尾在 NoL≤0 仍有分布，但辐亮度只来自上半球）

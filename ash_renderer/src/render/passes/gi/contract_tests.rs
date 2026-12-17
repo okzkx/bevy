@@ -4,7 +4,7 @@ use bevy::math::Vec3;
 
 #[test]
 fn skipped_estimation_preserves_both_ping_pong_versions() {
-    let source = include_str!("../../../../shaders/scene/gi/estimation.wgsl");
+    let source = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
     let carry = source
         .find("patch_irradiance1[patch_idx] = patch_irradiance0[patch_idx];")
         .expect("active patches must carry the previous value");
@@ -29,7 +29,7 @@ fn skipped_estimation_preserves_both_ping_pong_versions() {
 
 #[test]
 fn history_frame_identity_uses_exact_finite_components() {
-    let source = include_str!("../../../../shaders/scene/gi/temporal_filter.wgsl");
+    let source = include_str!("../../../../shaders/scene/gi/filter/temporal_filter.wgsl");
     assert!(source.contains("previous.l1x.w == f32(expected_frame >> 16u) + 1.0"));
     let stamp = |frame: u32| [(frame & 0xFFFF) as f32 + 1.0, (frame >> 16) as f32 + 1.0];
     for frame in [0, 1, 65535, 65536, (1 << 23) - 1, 1 << 23, u32::MAX] {
@@ -61,7 +61,7 @@ fn gi_restart_cannot_reuse_frozen_counter_history() {
 
 #[test]
 fn viewport_border_normals_use_valid_inward_differences() {
-    let source = include_str!("../../../../shaders/common/gi_cell.wgsl");
+    let source = include_str!("../../../../shaders/common/gi/cell.wgsl");
     for guard in [
         "uv.x >= texel.x && uv.x <= 1.0 - texel.x",
         "uv.x < texel.x",
@@ -87,7 +87,7 @@ fn viewport_border_normals_use_valid_inward_differences() {
 
 #[test]
 fn recent_visible_patches_survive_all_seed_phases() {
-    let source = include_str!("../../../../shaders/scene/gi/eviction.wgsl");
+    let source = include_str!("../../../../shaders/scene/gi/cache/eviction.wgsl");
     let age_gate = source.find("if (age <= gi.frame.y)").expect("age gate");
     let demotion = source
         .find("if (gi.frame.z != 0u)")
@@ -120,8 +120,8 @@ fn recent_visible_patches_survive_all_seed_phases() {
 
 #[test]
 fn screen_guide_identity_is_independent_of_sample_phase() {
-    let guide = include_str!("../../../../shaders/scene/gi/screen_guide.wgsl");
-    let gather = include_str!("../../../../shaders/scene/gi/screen_gather.wgsl");
+    let guide = include_str!("../../../../shaders/scene/gi/screen/screen_guide.wgsl");
+    let gather = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
     assert!(guide.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);"));
     assert!(guide.contains("guide_offset = pixel - low * 4u;"));
     assert!(guide.contains("@compute @workgroup_size(8, 8)"));
@@ -156,7 +156,7 @@ fn screen_guide_identity_is_independent_of_sample_phase() {
 
 #[test]
 fn screen_gather_color_does_not_depend_on_sample_phase() {
-    let source = include_str!("../../../../shaders/scene/gi/screen_gather.wgsl");
+    let source = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
     assert!(source.contains("var acc_l0 = reference.l0;"));
     assert!(source.contains("var weight_sum = 1.0;"));
     assert!(!source.contains("var weight_sum = 0.0;"));
@@ -167,8 +167,8 @@ fn screen_gather_color_does_not_depend_on_sample_phase() {
 
 #[test]
 fn patch_allocation_epoch_is_unique_per_frame() {
-    let seed = include_str!("../../../../shaders/scene/gi/patch_alloc.wgsl");
-    let bounce = include_str!("../../../../shaders/scene/gi/bounce_alloc.wgsl");
+    let seed = include_str!("../../../../shaders/scene/gi/cache/patch_alloc.wgsl");
+    let bounce = include_str!("../../../../shaders/scene/gi/cache/bounce_alloc.wgsl");
     assert!(!seed.contains("push.frame_index | 1u"));
     assert!(!bounce.contains("gi.frame.x | 1u"));
     assert!(seed.contains("let epoch = push.frame_index * 2u + 1u;"));
@@ -185,8 +185,8 @@ fn patch_allocation_epoch_is_unique_per_frame() {
 
 #[test]
 fn truncated_sh_negative_lobes_do_not_transport_negative_energy() {
-    let compression = include_str!("../../../../shaders/common/gi_compression.wgsl");
-    let estimation = include_str!("../../../../shaders/scene/gi/estimation.wgsl");
+    let compression = include_str!("../../../../shaders/common/gi/compression.wgsl");
+    let estimation = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
     assert!(
         compression.contains("return max(l0 + l1x * n.x + l1y * n.y + l1z * n.z, vec3f(0.0));")
     );
@@ -200,7 +200,7 @@ fn truncated_sh_negative_lobes_do_not_transport_negative_energy() {
 #[test]
 fn emissive_power_importance_sampling_conserves_energy_and_eliminates_clamp_loss() {
     // 契约核对：estimation.wgsl NEE 路与 hit_radiance 直中路同源使用功率概率与 CDF 二分。
-    let est = include_str!("../../../../shaders/scene/gi/estimation.wgsl");
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
     assert!(est.contains("fn emissive_cdf_sample("));
     assert!(est.contains("let p_tri = flux / total_flux;"));
     assert!(est.contains("let p_tri_hit = flux_hit / total_flux;"));

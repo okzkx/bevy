@@ -5,12 +5,15 @@
 //! 依靠 Rust 确定性字段 Drop 顺序在编译期保证先毁管线、再毁池与集、再毁布局、最后毁图与缓冲，
 //! 零 `Option<ComputePipeline>`、零生产 `panic!`、零手写 `Drop`。
 
+use std::collections::HashSet;
+
 use ash::{vk, Device};
 use bevy::log::info;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::resident::tables::frame_uniform_table::FrameUniformTable;
@@ -93,6 +96,25 @@ pub struct IblGpu {
 }
 
 impl IblGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 IBL 内部管线，
+    /// 并联动失效烘焙缓存使新着色器下一帧立即生效。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        let internal = self._layouts.internal_set_layouts()?;
+        self.pipelines
+            .reload_if_affected(ctx, &internal, overrides, dirty, &mut rebuilt)?;
+        if !rebuilt.is_empty() {
+            let rebuild_dfg = dirty.contains("brdf_lut");
+            self.state.invalidate_for_reload(rebuild_dfg);
+        }
+        Ok(rebuilt)
+    }
+
     /// 合成/透明前向/反射/GI 绑定的 IBL 集（group 4）。
     #[must_use]
     pub fn frame_set(&self) -> DescSet {

@@ -102,6 +102,15 @@ impl BakeState {
             self.capture_count += 1;
         }
     }
+
+    /// IBL 着色器热重载后清除缓存哈希与节流计时，强制下一帧立即重烘。
+    pub(crate) fn invalidate_for_reload(&mut self, rebuild_dfg: bool) {
+        self.captured_hash = None;
+        self.last_capture = None;
+        if rebuild_dfg {
+            self.dfg_baked = false;
+        }
+    }
 }
 
 /// `sky_hash`：把影响捕获结果的输入 f32 位模式首尾相接地滚一遍 FNV-1a。

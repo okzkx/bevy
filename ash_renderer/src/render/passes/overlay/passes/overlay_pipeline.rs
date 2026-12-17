@@ -18,6 +18,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{stages, DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
 use crate::render::core::record::graphics::{
@@ -178,9 +179,20 @@ impl OverlayPipeline {
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
     pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        OVERLAY_PIPELINE.build(ctx, layouts, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
-        })
+        Self::new_with(ctx, layouts, &ShaderOverrides::default())
+    }
+
+    pub(crate) fn new_with(
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+    ) -> Result<Self> {
+        OVERLAY_PIPELINE.build_with(
+            ctx,
+            layouts,
+            overrides.resolve(OVERLAY_PIPELINE.shader),
+            |layout, stages| unsafe { Self::create_pipeline(&ctx.device, layout, stages) },
+        )
     }
 
     /// # Safety

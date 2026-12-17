@@ -1,9 +1,7 @@
 // 阴影遮罩轻量双边空间去噪 Pass（High/Ultra 档可选）：
 // 3×3 深度 + 法线引导边缘保持滤波，消除宽半影与抖动过渡带残余高频颗粒，保住几何锐边。
-// #import fullscreen
-// #import frame
+// #import core/fullscreen
 
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
 @group(2) @binding(0) var raw_shadow_mask: texture_2d<f32>;
@@ -35,7 +33,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             // 相对深度权重 + 法线点积权重：跨墙/跨物体边界自动截断，不糊边
             let rel_d = abs(d - center_d) / max(center_d, 1e-5);
             let w_d = exp(-rel_d * 40.0);
-            let w_n = pow(max(dot(center_n, n), 0.0), 8.0);
+            let nd = max(dot(center_n, n), 0.0);
+            let nd2 = nd * nd;
+            let nd4 = nd2 * nd2;
+            let w_n = nd4 * nd4;
             let w_s = select(1.0, 2.0, dx == 0 || dy == 0);
             let w = w_d * w_n * w_s;
             sum = sum + textureLoad(raw_shadow_mask, p, 0).r * w;

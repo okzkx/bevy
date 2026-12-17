@@ -3,7 +3,7 @@
 //
 // 接口：set0 = b0 上一级纹理 + b2 采样器（BloomTargets 的降采样集，binding 编号
 // 与升采样集对齐）。
-// #import fullscreen
+// #import core/fullscreen
 
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 @group(0) @binding(2) var src_sampler: sampler;

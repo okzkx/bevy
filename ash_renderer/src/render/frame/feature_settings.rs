@@ -8,7 +8,7 @@ use crate::render::{
     CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
     IblSettings, IndirectStats, LodDiagnostics, LodSettings, OcclusionDiagnostics,
     OcclusionSettings, PerfLedger, RayTracingSettings, ReflectionSettings, RenderMode,
-    ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
+    ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
 };
 
 /// 注册全部渲染功能的纯数据设置与只读诊断资源（进程级，零 Vulkan 调用）。
@@ -51,5 +51,6 @@ pub fn register_feature_settings(app: &mut App) {
         .insert_resource(RenderMode::from_env())
         .init_resource::<FrameSyncSettings>()
         .init_resource::<PerfLedger>()
-        .init_resource::<FrameTrace>();
+        .init_resource::<FrameTrace>()
+        .init_resource::<ShaderReloadState>();
 }

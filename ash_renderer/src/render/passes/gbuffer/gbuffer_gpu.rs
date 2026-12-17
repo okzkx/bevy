@@ -1,14 +1,18 @@
 //! G-buffer 运行时自治包：收拢 `GBufferPipeline` + `GBufferTargets`，统一两阶段初始化、
 //! 静态采样器/池复用 resize 与四色 MRT 句柄出口。
 
+use std::collections::HashSet;
+
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::record::graphics::PipelineRef;
 
+use super::passes::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use super::passes::GBufferPipeline;
 use super::resources::GBufferTargets;
 
@@ -48,6 +52,22 @@ pub struct GBufferGpu {
 }
 
 impl GBufferGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 G-buffer 管线。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        if dirty.contains(GBUFFER_WRITE_PIPELINE.shader.name) {
+            self.pipeline = GBufferPipeline::new_with(ctx, layouts, overrides)?;
+            rebuilt.push(GBUFFER_WRITE_PIPELINE.label);
+        }
+        Ok(rebuilt)
+    }
+
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按新尺寸重建 G-buffer 目标。
     pub fn resize_idle(
         &mut self,

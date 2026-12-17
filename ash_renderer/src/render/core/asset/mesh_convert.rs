@@ -225,12 +225,8 @@ mod tests {
     fn ray_vertex_stride_matches_mesh_convert_stride() {
         let expected = format!("const RAY_VERTEX_STRIDE_F32: u32 = {}u;", VERTEX_STRIDE / 4);
         assert!(
-            include_str!("../../../../shaders/common/raytracing.wgsl").contains(&expected),
-            "raytracing.wgsl 的 RAY_VERTEX_STRIDE_F32 必须与 VERTEX_STRIDE ({VERTEX_STRIDE}B) 一致"
-        );
-        assert!(
-            include_str!("../../../../shaders/scene/gi/emissive_build.wgsl").contains(&expected),
-            "emissive_build.wgsl 的 RAY_VERTEX_STRIDE_F32 必须与 VERTEX_STRIDE ({VERTEX_STRIDE}B) 一致"
+            include_str!("../../../../shaders/common/core/instance.wgsl").contains(&expected),
+            "common/core/instance.wgsl 的 RAY_VERTEX_STRIDE_F32 必须与 VERTEX_STRIDE ({VERTEX_STRIDE}B) 一致"
         );
     }
 }

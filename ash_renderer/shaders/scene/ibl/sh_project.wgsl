@@ -6,7 +6,7 @@
 // 接口：b0 = mip0 cube 采样（只用 mip0；显式级 0，锐利源）、b1 = 采样器、
 // b2 = radiance 缓存（vec4/方向，w 未用）、b3 = partial 表（27×线程数）。
 // dispatch = 1（单 workgroup；线程数也是 PARTIAL 行数，sh_reduce 按同值归约）。
-// #import ibl
+// #import lighting/ibl
 
 const SH_SAMPLES: u32 = 1024u;
 const SH_THREADS: u32 = 256u;

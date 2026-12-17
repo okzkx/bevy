@@ -3,7 +3,7 @@
 //
 // 接口：set0 = b0 up 源（最小级时为 down[N-1]）+ b1 对应的 down 级 + b2 采样器
 //（BloomTargets 的升采样集；布局里的 b3 参数 UBO 本 shader 不用）。
-// #import fullscreen
+// #import core/fullscreen
 
 @group(0) @binding(0) var up_tex: texture_2d<f32>;
 @group(0) @binding(1) var down_tex: texture_2d<f32>;

@@ -1,10 +1,10 @@
-//! 八面体球↔方映射与方向桶索引的 CPU 镜像。GPU 正本在 `shaders/common/octahedral.wgsl`
+//! 八面体球↔方映射与方向桶索引的 CPU 镜像。GPU 正本在 `shaders/common/core/octahedral.wgsl`
 //!（GlobalProbe 投影、SCGI 方向桶与着色求值共用）。
 //!
 //! 两份实现必须逐式一致（同一 `res`、同一 `×res` 截断再钳 `res−1` 的取整语义）：
 //! 改一处必须同步另一处。
 
-/// 与 `shaders/common/octahedral.wgsl` 逐位一致的正交旋转矩阵，避免六轴法线落到八面体缝线。
+/// 与 `shaders/common/core/octahedral.wgsl` 逐位一致的正交旋转矩阵，避免六轴法线落到八面体缝线。
 fn oct_rotate(n: [f32; 3]) -> [f32; 3] {
     [
         0.219_658_57 * n[0] + 0.952_496_2 * n[1] - 0.210_952_83 * n[2],

@@ -1,5 +1,7 @@
 //! `cluster_build` compute 管线与单帧录制束：计算每个 3D 视锥簇的光源索引列表。
 
+use std::collections::HashSet;
+
 use ash::{vk, Device};
 use bevy::log::info;
 
@@ -7,6 +9,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::Context;
@@ -43,6 +46,24 @@ impl ClusterBuildPass {
         let pipeline = ComputePipeline::new(ctx, &CLUSTER_BUILD_PIPELINE, layouts)?;
         info!("cluster_build compute 就绪（光源分簇单集）");
         Ok(Self { pipeline })
+    }
+
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        self.pipeline.reload_if_affected(
+            ctx,
+            &CLUSTER_BUILD_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )
     }
 
     /// 每线程组 64 格。

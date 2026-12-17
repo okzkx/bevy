@@ -17,8 +17,8 @@
 // 轴：A/B 是绝对 log2（−16…+8 EV，每 bin 0.09375 EV）；C 是 sRGB 编码后的 0…1
 // （每 bin 1/256）。A/B 的 RGB 通道共用同一 log2 轴；越轴通道不落 bin，只靠
 // luma 的三个计数（低于/高于/零）暴露。
-// #import color_space
-// #import tonemap_shared
+// #import post/color_space
+// #import post/tonemap_shared
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(1) var blit_sampler: sampler;

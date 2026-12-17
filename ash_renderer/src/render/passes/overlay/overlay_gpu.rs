@@ -2,17 +2,20 @@
 //! 统一封装 `OverlayPipeline` + `UiVertexRing` + `AtlasGpu`，向上层暴露纯 Rust 字节/数组接口，
 //! 使 `overlay/` 模块完全与 `ash::vk` 解耦。
 
+use std::collections::HashSet;
+
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::{Ticket, Uploader};
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::resident::tables::bindless_texture_table::{BindlessTextureTable, SlotBinding};
 
-use super::passes::OverlayPipeline;
+use super::passes::{OverlayPipeline, OVERLAY_PIPELINE};
 use super::resources::{AtlasGpu, UiVertex, UiVertexRing};
 
 /// overlay 调试 UI 的唯一 GPU 运行时资源。
@@ -38,6 +41,22 @@ impl OverlayGpu {
             ring,
             atlas: AtlasGpu::default(),
         })
+    }
+
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 overlay 管线。
+    pub fn reload_pipelines_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        if dirty.contains(OVERLAY_PIPELINE.shader.name) {
+            self.pipeline = OverlayPipeline::new_with(ctx, layouts, overrides)?;
+            rebuilt.push(OVERLAY_PIPELINE.label);
+        }
+        Ok(rebuilt)
     }
 
     /// 整传并安装新一代字体图集（纯字节 + 尺寸接口，不向调用方暴露 `ash::vk`）。

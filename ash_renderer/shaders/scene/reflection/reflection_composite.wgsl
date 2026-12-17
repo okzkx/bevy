@@ -9,10 +9,9 @@
 // - IBL 关（`frame.ibl_enabled == 0`）时不减任何东西（合成端那时也没有 IBL/室内高光）。
 // - 不做混合：全屏管线写满每像素，所以 `clear: None` 也不需要读旧 HDR。
 
-// #import frame
-// #import fullscreen
-// #import ibl
-// #import brdf
+// #import core/frame
+// #import core/fullscreen
+// #import lighting/ibl
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -42,98 +41,84 @@ fn ssao_at(pixel: vec2i) -> f32 {
     return textureLoad(ssao_ao, coord, 0).r;
 }
 
-// 深度反投影（与 gbuffer_composite / ssao / ssr 同式；各入口自己带一份，公共片段里
-// 不放它，避免 import 顺序影响 `frame` 的可见性）。
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let clip = vec4f(ndc, 1.0);
-    let world = frame.inv_view_proj * clip;
-    return world.xyz / world.w;
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
+    // 屏幕空间法线导数必须在一致控制流内计算（早退前完成，避免非一致控制流 dpdx/dpdy 未定义行为）。
+    let n_raw0 = textureSampleLevel(normal_tex, gbuf_sampler, in.uv, 0.0).xyz;
+    let n_raw = safe_normalize(n_raw0, vec3f(0.0, 1.0, 0.0));
+    let dn_x = dpdx(n_raw);
+    let dn_y = dpdy(n_raw);
+    let n_variance = dot(dn_x, dn_x) + dot(dn_y, dn_y);
+
     let base = textureSampleLevel(hdr_copy, gbuf_sampler, in.uv, 0.0);
     let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0).r;
-    // 天空像素提前返回：避免对零法线 normalize 产生 NaN，并跳过整个 9-tap/25-tap 上采样核；恢复 HDR alpha = 1。
+    // 天空像素提前返回：跳过整个上采样核；恢复 HDR alpha = 1。
     if (depth <= 1e-6) {
         return vec4f(base.rgb, 1.0);
     }
+    // 粗糙表面提前早退：p_ibl = sqrt(matparam.b² + n_variance) >= matparam.b，
+    // 当 p_ibl >= 0.35 时 gate_target_r 恒为 0，直接跳过整个 9–25 tap 双边上采样核。
+    let matparam = textureSampleLevel(matparam_tex, gbuf_sampler, in.uv, 0.0);
+    let p_ibl = ibl_roughness_from_variance(matparam.b, n_variance);
+    let gate_target_r = saturate(1.0 - p_ibl / 0.35);
+    if (gate_target_r <= 0.0) {
+        return vec4f(base.rgb, 1.0);
+    }
+
     // 半分辨率反射图深度感知双边上采样：storage 图停在 GENERAL 布局，邻域 textureLoad 加权
     // 消除半分辨率阶梯，并按深度相似度拦住跨轮廓渗漏。
     let half = vec2f(textureDimensions(reflection));
+    let inv_half = vec2f(1.0) / half;
     let texel = in.uv * half - vec2f(0.5);
     let i0 = vec2i(floor(texel));
     let hi = vec2i(half) - vec2i(1);
-    // 核宽度按表面朝向分档：平面地板（法线朝上）用 5×5，曲面用 3×3 避免跨轮廓成串。
-    let n_raw0 = textureSampleLevel(normal_tex, gbuf_sampler, in.uv, 0.0).xyz;
-    // 核宽以「半分辨率 texel」为单位定义（地板 5×5、曲面 3×3）；反射图改全分辨率后
-    // 同样的世界足迹需要按比例放大（半分辨率 = 基准 1 倍，全分辨率 = 2 倍），否则
-    // 覆盖率噪声会随分辨率变细重新露出来。基准永远是半分辨率，不受 scale 影响。
+    // 核宽以「半分辨率 texel」为单位定义（平面地板 5×5、曲面 3×3），按分辨率比例缩放保持世界足迹一致。
     let dim_full = f32(textureDimensions(depth_tex).x);
     let kernel_scale = i32(clamp(2.0 * half.x / max(dim_full, 1.0), 1.0, 4.0));
-    let radius = select(1, 2, abs(normalize(n_raw0).y) > 0.9) * kernel_scale;
+    let radius = select(1, 2, abs(n_raw.y) > 0.9) * kernel_scale;
+    let inv_radius = 1.0 / f32(max(radius, 1));
+    let depth_thresh = max(1e-4, depth * 0.05);
     var csum = vec3f(0.0);
     var wsum = 0.0;
-    // 权重通道单独累积：只有真正命中（a > 0）的邻居才允许贡献颜色。未命中的邻居存的是
-    // 0，若按几何权重一起平均，就会把命中色拉黑，在反射边界留下一圈暗色毛刺。
     var wacc = 0.0;
-    // 5×5 帐篷权重（半分辨率整像素步长的更宽核）：
-    //   - 半分辨率的命中是「每格一次」的二进制结果，2×2 双线性会在反射区边界留下逐格
-    //     明暗交替的锯齿；3×3 只能软化一格，掠射角下的长条毛刺还会漏出来；
-    //   - 5×5（±2 半分辨率 texel ≈ ±4 屏幕像素）+ 深度相似度门控，边界才真正变成一段
-    //     覆盖率渐变，又不会跨过轮廓把别的表面糊进来。
     for (var oy = -radius; oy <= radius; oy = oy + 1) {
         for (var ox = -radius; ox <= radius; ox = ox + 1) {
             let o = vec2i(ox, oy);
-            let ip = clamp(i0 + o, vec2i(0), hi);
-            let d = vec2f(texel - vec2f(i0 + o) - vec2f(0.5));
-            let inv = 1.0 / f32(max(radius, 1));
-            let bw = max(0.0, 1.0 - abs(d.x) * inv) * max(0.0, 1.0 - abs(d.y) * inv);
+            let d = texel - vec2f(i0 + o) - vec2f(0.5);
+            let bw = max(0.0, 1.0 - abs(d.x) * inv_radius) * max(0.0, 1.0 - abs(d.y) * inv_radius);
             if (bw <= 0.0) {
                 continue;
             }
-            let tuv = (vec2f(ip) + vec2f(0.5)) / half;
+            let ip = clamp(i0 + o, vec2i(0), hi);
+            let tuv = (vec2f(ip) + vec2f(0.5)) * inv_half;
             let td = textureSampleLevel(depth_tex, gbuf_sampler, tuv, 0.0).r;
-            // 天空邻居不参与（否则反射会被糊上天空色）；深度差超过 5% 的邻居也剔除。
-            var sim = 0.0;
-            if (td > 1e-6) {
-                sim = select(0.0, 1.0, abs(td - depth) < max(1e-4, depth * 0.05));
+            // 天空邻居与深度差超过 5% 的邻居直接跳过，省掉无用反射图读取。
+            if (td <= 1e-6 || abs(td - depth) >= depth_thresh) {
+                continue;
             }
-            let wgt = bw * sim;
             let rc = textureLoad(reflection, ip, 0);
-            let wa = wgt * clamp(rc.a, 0.0, 1.0);
+            let wa = bw * clamp(rc.a, 0.0, 1.0);
             csum = csum + rc.rgb * wa;
             wacc = wacc + wa;
-            wsum = wsum + wgt;
+            wsum = wsum + bw;
         }
     }
-    // 命中色按「命中权重」归一，覆盖率按「几何权重」归一：前者不被未命中邻居污染，
-    // 后者让半分辨率边界变成一段柔和的覆盖率渐变（而不是逐格二值跳变）。
     var r = vec3f(0.0);
     var w = 0.0;
     if (wacc > 1e-5) {
         r = csum / wacc;
         w = clamp(wacc / max(wsum, 1e-5), 0.0, 1.0);
     }
-    if (w <= 0.0) {
-        return vec4f(base.rgb, 1.0);
-    }
-    let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
-    let matparam = textureSampleLevel(matparam_tex, gbuf_sampler, in.uv, 0.0);
-    let pixel = getStandardPixelParams(albedo.rgb, matparam.r, matparam.b, matparam.a);
-    let world = world_from_depth(in.uv, depth);
-    let v = normalize(frame.camera_pos.xyz - world);
-    let n_raw = normalize(n_raw0);
-    let n = ibl_normal(n_raw, v);
-    let no_v = clampNoV(saturate(dot(n, v)));
-    let p_ibl = ibl_roughness(n, matparam.b);
-    // 目标像素粗糙度软门控（截止 0.35），拦住半分辨率上采样核把光滑邻居的命中渗漏到粗糙表面。
-    let gate_target_r = saturate(1.0 - p_ibl / 0.35);
     let w_eff = w * gate_target_r;
     if (w_eff <= 0.0) {
         return vec4f(base.rgb, 1.0);
     }
+    let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
+    let pixel = getStandardPixelParams(albedo.rgb, matparam.r, matparam.b, matparam.a);
+    let world = world_from_depth(in.uv, depth, frame.inv_view_proj);
+    let v = safe_normalize(frame.camera_pos.xyz - world, vec3f(0.0, 0.0, 1.0));
+    let n = ibl_normal(n_raw, v);
+    let no_v = clampNoV(saturate(dot(n, v)));
     // split-sum 镜面 BRDF 积分第二项 `f_env = F0 * A + B`：使 ssr_spec 与被替换的 IBL 高光同量纲。
     let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v, p_ibl);
     let f_env = pixel.f0 * ab.x + vec3f(ab.y);

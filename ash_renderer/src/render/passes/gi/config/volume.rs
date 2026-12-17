@@ -1,4 +1,4 @@
-//! 格子系统 CPU 镜像：与 `shaders/common/gi_cell.wgsl` 同一组公式——体素尺寸、
+//! 格子系统 CPU 镜像：与 `shaders/common/gi/cell.wgsl` 同一组公式——体素尺寸、
 //! 球判据、级联归属、体积坐标、存储槽、cell 线性化与心跳距离。宿主侧只做两件事：
 //! 每帧算各级整数体素偏移（决定滚动是否触发）、给单元测试与 BRP 对账当参照。
 //!
@@ -17,9 +17,9 @@ pub const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 pub const MAX_CASCADES: usize = 8;
 /// 空 patch 哨兵（cell→patch 与 patch→cell 双向同值）。
 pub const INVALID_PATCH: u32 = u32::MAX;
-/// 深度边相对阈值（与 `shaders/common/gi_cell.wgsl::DEPTH_EDGE_RELATIVE` 严格一致）。
+/// 深度边相对阈值（与 `shaders/common/gi/cell.wgsl::DEPTH_EDGE_RELATIVE` 严格一致）。
 pub const DEPTH_EDGE_RELATIVE: f32 = 0.015;
-/// 法线体素微偏置比例（与 `shaders/common/gi_cell.wgsl::VOXEL_WARP_SCALE` 严格一致）。
+/// 法线体素微偏置比例（与 `shaders/common/gi/cell.wgsl::VOXEL_WARP_SCALE` 严格一致）。
 pub const VOXEL_WARP_SCALE: f32 = 0.1;
 /// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
 pub const SCROLL_VOXEL_STEP: i32 = 2;
@@ -314,7 +314,7 @@ pub(crate) fn flat_normal(
 
 /// 播种与屏幕 gather 共用的 1/4 网格口径：本帧在 4×4 块内被播种的子像素（列, 行）。
 ///
-/// WGSL 同式见 `shaders/common/gi_lookup.wgsl` 的 `seed_subsample`：
+/// WGSL 同式见 `shaders/common/gi/lookup.wgsl` 的 `seed_subsample`：
 /// `sub = (frame·7) mod 16`，列 = `sub % 4`、行 = `sub / 4`。7 与 16 互质 → 16 帧走遍
 /// 整块且是双射（不是来回两点）。改动必须两边同步，否则 gather 的命中率读数不可信。
 #[cfg(test)]
