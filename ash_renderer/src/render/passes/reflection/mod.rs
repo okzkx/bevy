@@ -29,3 +29,18 @@ pub(crate) use self::resources::{
     MARCH_SET_DESC, REFLECTION_COMPOSITE_PIPELINE, REFLECTION_COPY_PIPELINE,
     REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC, SSR_PIPELINE, SSR_RESOLVE_PIPELINE,
 };
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &REFLECTION_COPY_PIPELINE,
+    &SSR_PIPELINE,
+    &SSR_RESOLVE_PIPELINE,
+    &REFLECTION_COMPOSITE_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[
+    &MARCH_SET_DESC,
+    &RESOLVE_SET_DESC,
+    &REFLECTION_SAMPLE_SET_DESC,
+];

@@ -33,3 +33,12 @@ pub(crate) mod cluster {
 pub(crate) use self::passes::composite_pipeline;
 
 pub use self::lighting_gpu::{LightingGpu, LightingStage};
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &composite_pipeline::GBUFFER_COMPOSITE_PIPELINE,
+    &cluster::CLUSTER_BUILD_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[&cluster::LIGHT_CLUSTER_SET_DESC];

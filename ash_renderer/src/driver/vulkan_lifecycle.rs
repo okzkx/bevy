@@ -17,9 +17,9 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        BindlessTextureTable, Context, CoreRenderPacks, FramePool, FrameUniformTable, GpuTimer,
-        ImageCache, InstanceTable, MeshPool, RayTracingSettings, SetLayouts, Swapchain, Uploader,
-        MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        BindlessTextureTable, Context, CoreRenderPacks, EffectRegistry, FramePool,
+        FrameUniformTable, GpuTimer, ImageCache, InstanceTable, MeshPool, RayTracingSettings,
+        SetLayouts, Swapchain, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -45,6 +45,9 @@ pub(super) fn init_vulkan(
         debug: false,
     });
     names.extend(bundle.packs.insert_all(&mut commands));
+    // 衣服层动态注册表（默认空列表，零显存零开销，供步骤 16 起按需一行挂入炫技/自然效果）
+    commands.insert_resource(EffectRegistry::default());
+    names.push("EffectRegistry");
     info!(
         "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
         names.join(" + "),
@@ -126,13 +129,14 @@ pub(super) fn teardown_vulkan(world: &mut World) {
             Err(e) => warn!("退出排空失败（设备丢失？），继续按反序拆除: {e}"),
         }
     }
-    // 1. 先移出纯借用布局索引表，再按严格反序拆除全部 13 个核心功能包
+    // 1. 严格按「先脱衣服 → 移出布局索引 → 拆调试壳/皮肤/骨架 → 拆帧池/常驻池/Context」反序拆除
+    world.remove_resource::<EffectRegistry>();
     world.remove_resource::<SetLayouts>();
     CoreRenderPacks::remove_all(world);
     // 2. 最后拆除帧池、交换链、常驻表/池与设备根（初始化失败时全为空操作）
     BaseVulkanChain::remove_all(world);
     if had_vulkan {
-        info!("[exit] 退出拆除完成：排空 → 核心功能包（调试壳→皮肤→骨架）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
+        info!("[exit] 退出拆除完成：排空 → 衣服效果层 → 核心功能包（调试壳→皮肤→骨架）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
     }
 }
 

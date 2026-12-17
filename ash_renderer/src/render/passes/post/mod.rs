@@ -31,3 +31,29 @@ pub use self::config::{
 pub use self::passes::PostChainDraw;
 pub use self::post_gpu::{PostGpu, PostPrepareInput, PostPrepared, PostStage};
 pub use self::resources::ColorScopeReader;
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &resources::BLOOM_PREFILTER_PIPELINE,
+    &resources::BLOOM_DOWN_PIPELINE,
+    &resources::BLOOM_UP_PIPELINE,
+    &resources::SMAA_EDGE_PIPELINE,
+    &resources::SMAA_BLEND_PIPELINE,
+    &resources::SMAA_NEIGHBORHOOD_PIPELINE,
+    &resources::PRESENT_TONEMAP_PIPELINE,
+    &resources::EXPOSURE_MEASURE_PIPELINE,
+    &resources::EXPOSURE_ADAPT_PIPELINE,
+    &resources::COLOR_SCOPE_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[
+    &resources::BLOOM_TEX_SET_DESC,
+    &resources::BLOOM_UP_SET_DESC,
+    &resources::SMAA_A_SET_DESC,
+    &resources::SMAA_B_SET_DESC,
+    &resources::EXPOSURE_SET_DESC,
+    &resources::EXPOSURE_STATE_SET_DESC,
+    &resources::COLOR_SCOPE_SET_DESC,
+    &resources::COLOR_GRADING_SET_DESC,
+];

@@ -20,3 +20,12 @@ pub(crate) mod instance_records;
 pub(crate) mod instance_table;
 pub(crate) mod light_record;
 pub mod ring_census_port;
+
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+/// 常驻 GPU 表对外声明的全部描述符集布局（供 `registry` 聚合校验）。
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[
+    &bindless_texture_table::BINDLESS_TEXTURE_SET_DESC,
+    &frame_uniform_table::FRAME_UNIFORM_SET_DESC,
+    &instance_table::INSTANCE_SET_DESC,
+];

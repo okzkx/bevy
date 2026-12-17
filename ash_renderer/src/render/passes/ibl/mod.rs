@@ -32,3 +32,26 @@ pub(crate) use self::resources::{
     IBL_CAPTURE_SET_DESC, IBL_DFG_SET_DESC, IBL_GLOBAL_PROBE_SET_DESC, IBL_PREFILTER_SET_DESC,
     IBL_SET_DESC, IBL_SH_CHECK_SET_DESC, IBL_SH_PROJECT_SET_DESC, IBL_SH_REDUCE_SET_DESC,
 };
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[
+    &SKY_CAPTURE_PIPELINE,
+    &SH_PROJECT_PIPELINE,
+    &SH_REDUCE_PIPELINE,
+    &SH_CHECK_PIPELINE,
+    &GLOBAL_PROBE_PIPELINE,
+    &PREFILTER_PIPELINE,
+    &BRDF_LUT_PIPELINE,
+];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] = &[
+    &IBL_CAPTURE_SET_DESC,
+    &IBL_SH_PROJECT_SET_DESC,
+    &IBL_SH_REDUCE_SET_DESC,
+    &IBL_SH_CHECK_SET_DESC,
+    &IBL_GLOBAL_PROBE_SET_DESC,
+    &IBL_PREFILTER_SET_DESC,
+    &IBL_DFG_SET_DESC,
+    &IBL_SET_DESC,
+];

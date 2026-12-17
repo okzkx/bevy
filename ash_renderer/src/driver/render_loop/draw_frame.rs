@@ -56,6 +56,7 @@ pub(crate) fn draw_frame(
                     debug_draw: &mut input.debug_draw.gpu,
                     overlay: &mut input.overlay.gpu,
                 },
+                &mut input.effects,
             )
         })?;
 

@@ -16,6 +16,7 @@
 //! 子路径相互引用，禁止回环走本文件。
 
 mod core;
+mod effects;
 mod frame;
 mod passes;
 mod registry;
@@ -113,6 +114,9 @@ pub use passes::post::{
     ColorScopeReader, ColorScopeSettings, ExposureSettings, PostGpu, PostPrepareInput,
     PostPrepared, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
+
+// ==== 层 3 · 衣服：松耦合可拔插视觉效果层 ====
+pub use effects::{EffectFrameView, EffectRegistry, EffectSlot, EffectSummary, VisualEffect};
 
 // ==== 末段 · 开发调试与交互工具壳 ====
 pub(crate) use passes::debug_draw as debug_draw_prep;

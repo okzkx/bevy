@@ -27,3 +27,10 @@ pub use self::ssao_gpu::{SsaoGpu, SsaoStage};
 pub(crate) use self::resources::{
     SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,
 };
+
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
+use crate::render::core::binding::set_layout::SetLayoutDesc;
+
+pub(crate) const PIPELINES: &[&PipelineDesc] = &[&SSAO_PIPELINE, &SSAO_UPSAMPLE_PIPELINE];
+pub(crate) const SET_LAYOUTS: &[&SetLayoutDesc] =
+    &[&SSAO_STORAGE_SET_DESC, &SSAO_SAMPLE_SET_DESC];

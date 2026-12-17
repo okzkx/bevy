@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use ash_macros::system;
 
 use crate::render::{
-    Context, CoreRenderPacksMut, PipelineReloader, RuntimeShader, SetLayouts,
+    Context, CoreRenderPacksMut, EffectRegistry, PipelineReloader, RuntimeShader, SetLayouts,
     ShaderDependencyGraph, ShaderOverrides, ShaderReloadState, ShaderReloadTrigger,
 };
 
@@ -91,6 +91,7 @@ pub(crate) fn reload_shaders(
     mut state: ResMut<ShaderReloadState>,
     mut reloader: Option<ResMut<ShaderHotReloader>>,
     mut gpu_packs: CoreRenderPacksMut,
+    mut effects: ResMut<EffectRegistry>,
 ) {
     if crate::common::error::fatal_pending() {
         return;
@@ -128,6 +129,7 @@ pub(crate) fn reload_shaders(
                 &layouts,
                 reloader,
                 &mut gpu_packs,
+                &mut effects,
                 &mut state,
                 ShaderReloadTrigger::FileWatch,
                 stems,
@@ -157,6 +159,7 @@ pub(crate) fn reload_shaders(
             &layouts,
             reloader,
             &mut gpu_packs,
+            &mut effects,
             &mut state,
             req.trigger,
             stems,
@@ -175,6 +178,7 @@ fn execute_reload_batch(
     layouts: &SetLayouts,
     reloader: &mut ShaderHotReloader,
     gpu_packs: &mut CoreRenderPacksMut<'_>,
+    effects: &mut EffectRegistry,
     state: &mut ShaderReloadState,
     trigger: ShaderReloadTrigger,
     stems: Vec<String>,
@@ -270,7 +274,7 @@ fn execute_reload_batch(
         return;
     }
 
-    // 5. 按统一生命周期契约重建全部受影响管线并在排空态安全替换销毁旧句柄
+    // 5. 按统一生命周期契约重建全部受影响的核心包与衣服效果管线并在排空态安全替换销毁旧句柄
     let mut rebuilt_labels = Vec::new();
     let reload_result = {
         let mut pipe_reloader =
@@ -278,6 +282,7 @@ fn execute_reload_batch(
         gpu_packs
             .as_borrow_mut()
             .reload_all_pipelines_idle(&mut pipe_reloader)
+            .and_then(|()| effects.reload_all_pipelines_idle(&mut pipe_reloader))
     };
     match reload_result {
         Ok(()) => {

@@ -6,7 +6,9 @@ use bevy::{prelude::*, window::WindowResized};
 
 use crate::{
     common::error_syntax::ResultTierExt,
-    render::{Context, CoreRenderPacksBorrow, ResizeContext, MAX_FRAMES_IN_FLIGHT},
+    render::{
+        Context, CoreRenderPacksBorrow, EffectRegistry, ResizeContext, MAX_FRAMES_IN_FLIGHT,
+    },
 };
 
 use crate::driver::render_loop::frame_input::FrameGpuInput;
@@ -62,6 +64,7 @@ impl ResizeGate {
 pub(super) fn rebuild_size_dependent(
     gpu: &mut FrameGpuInput<'_, '_>,
     mut packs: CoreRenderPacksBorrow<'_>,
+    effects: &mut EffectRegistry,
 ) -> Result<(), BevyError> {
     let ctx: &Context = &gpu.ctx;
     if !gpu
@@ -93,10 +96,13 @@ pub(super) fn rebuild_size_dependent(
     let pack_count = packs
         .resize_all_idle(&rc)
         .or_fatal("核心功能包 resize 重建失败，渲染链无法继续")?;
+    let effect_count = effects
+        .resize_all_idle(ctx, extent)
+        .or_fatal("衣服效果层 resize 重建失败，渲染链无法继续")?;
 
     info!(
-        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，{} 个在场核心功能包已按统一契约同步重建）",
-        extent.width, extent.height, pack_count,
+        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，{} 核心包 + {} 衣服效果已同步重建）",
+        extent.width, extent.height, pack_count, effect_count,
     );
     Ok(())
 }
