@@ -1,22 +1,26 @@
-//! 全局渲染管线逐段追踪：本帧每个 pass / 功能段的录制状态、跳过原因与已打点 GPU 毫秒。
+//! 全局渲染管线逐段追踪：本帧每个阶段/子步骤的录制状态、跳过原因与已打点 GPU 毫秒。
 //!
 //! 由 `draw_frame` 在门控算完之后覆盖写，overlay 管线总览只读展示，**不参与任何渲染决策**。
-//! [`SegmentId`] 的顺序就是展示顺序：① 帧首、② compute 前置（含子步骤）、② 小计、③–⑨
-//! 各段，最后是合成与 ⑧ 后处理段下挂的五个功能子行。
+//! 全部阶段的顺序、中文名、分层归属与 GPU 读数提取均来自单一真源 [`super::frame_stages::FRAME_STAGES`]。
 
 use bevy::prelude::*;
 
+use crate::render::core::pipeline::render_pack_lifecycle::RenderPackTier;
+
+use super::frame_stages::{stage_spec, FrameStageSpec, StageGroup, FRAME_STAGES};
+use super::perf_ledger::FrameSample;
 use super::prepared::SegmentOutcome;
 
-/// 追踪段总数（23 条主行 + 5 个功能子行）。
-pub const SEGMENT_COUNT: usize = 28;
+/// 追踪段总数（含主段与子步骤，与 [`FRAME_STAGES`] 严格等长）。
+pub const SEGMENT_COUNT: usize = 30;
 
-/// 管线链上的一行。
+/// 管线链上的一行：变体顺序严格等于真实 GPU 执行序与面板展示序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SegmentId {
-    // —— ①
+    // ---- ① 帧首进场 ----
     FrameStart,
-    // —— ② compute 前置
+    // ---- ② 前置计算及 10 项子步骤 ----
+    ComputeTotal,
     Ibl,
     RayTracingTlas,
     RayTracingDebug,
@@ -27,31 +31,40 @@ pub enum SegmentId {
     ShadowCommands,
     ClusterBuild,
     TransparentCollect,
-    ComputeTotal,
-    // —— ③–⑨
+    // ---- ③ 阴影深度 ----
     ShadowDepth,
+    // ---- ④ 几何 G-buffer ----
     GBuffer,
+    // ---- ⑤ 屏幕前光照 ----
     Scgi,
     Ssao,
+    ScreenShadow,
+    // ---- ⑥ 主着色与反射 ----
     Composite,
+    SubSky,
     Ssr,
+    // ---- ⑦ 透明前向 ----
     TransparentForward,
+    // ---- ⑧ Hi-Z 深度归约 ----
     HiZReduce,
+    // ---- ⑨ 后处理与呈现出口 ----
     Bloom,
     PostProcess,
-    Submit,
-    // —— 合成 / ⑧ 下挂的功能子行
-    SubSky,
     SubExposure,
     SubColorScope,
     SubTonemap,
     SubSmaa,
+    // ---- ⑩ 调试叠层与界面 ----
+    DebugOverlay,
+    // ---- ⑪ 出场提交 ----
+    Submit,
 }
 
 impl SegmentId {
-    /// 全部段，按展示顺序排列；下标即数组下标。
+    /// 全部段，按执行序与展示序排列；下标恒等于枚举值。
     pub const ALL: [Self; SEGMENT_COUNT] = [
         Self::FrameStart,
+        Self::ComputeTotal,
         Self::Ibl,
         Self::RayTracingTlas,
         Self::RayTracingDebug,
@@ -62,23 +75,24 @@ impl SegmentId {
         Self::ShadowCommands,
         Self::ClusterBuild,
         Self::TransparentCollect,
-        Self::ComputeTotal,
         Self::ShadowDepth,
         Self::GBuffer,
         Self::Scgi,
         Self::Ssao,
+        Self::ScreenShadow,
         Self::Composite,
+        Self::SubSky,
         Self::Ssr,
         Self::TransparentForward,
         Self::HiZReduce,
         Self::Bloom,
         Self::PostProcess,
-        Self::Submit,
-        Self::SubSky,
         Self::SubExposure,
         Self::SubColorScope,
         Self::SubTonemap,
         Self::SubSmaa,
+        Self::DebugOverlay,
+        Self::Submit,
     ];
 
     /// 数组下标。
@@ -87,52 +101,28 @@ impl SegmentId {
         self as usize
     }
 
-    /// 面板显示名（与 `record_frame.rs` 九段编号完全对齐，无编号冲突）。
+    /// 唯一真源元数据。
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::FrameStart => "① 帧首：进场 + 计时起点",
-            Self::Ibl => "IBL 烘焙 + 应用",
-            Self::RayTracingTlas => "TLAS 组装 / 构建",
-            Self::RayTracingDebug => "调试图主射线",
-            Self::FrustumCull => "视锥剔除",
-            Self::HiZOcclusion => "Hi-Z 遮挡剔除",
-            Self::Lod => "GPU LOD 选档",
-            Self::Indirect => "indirect 命令组装",
-            Self::ShadowCommands => "阴影命令组装",
-            Self::ClusterBuild => "光源分簇",
-            Self::TransparentCollect => "透明收集 / 排序",
-            Self::ComputeTotal => "② compute 前置（10 项子步骤）",
-            Self::ShadowDepth => "③ 阴影 depth pass",
-            Self::GBuffer => "④ G-buffer",
-            Self::Scgi => "④.5 表面缓存 GI（SCGI）",
-            Self::Ssao => "④.6 环境光遮蔽（SSAO）",
-            Self::Composite => "⑤ 合成（HDR 光照 + 天空）",
-            Self::Ssr => "⑤.1 屏幕空间反射（SSR）",
-            Self::TransparentForward => "⑤.2 透明前向",
-            Self::HiZReduce => "⑥ Hi-Z 归约",
-            Self::Bloom => "⑦ Bloom 泛光链",
-            Self::PostProcess => "⑧ 后处理（tonemap + SMAA + UI）",
-            Self::Submit => "⑨ 出场 + 提交",
-            Self::SubSky => "天空背景（Sky）",
-            Self::SubExposure => "自动曝光（Exposure）",
-            Self::SubColorScope => "颜色校验（ColorScope）",
-            Self::SubTonemap => "色调映射（Tonemap）",
-            Self::SubSmaa => "抗锯齿（SMAA）",
-        }
+    pub const fn spec(self) -> &'static FrameStageSpec {
+        stage_spec(self)
     }
 
-    /// 是否是挂在父段下的功能子行（展示时缩进、无独立 ms）。
+    /// 面板展示名（来自 [`FRAME_STAGES`] 单一真源）。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.spec().label
+    }
+
+    /// 渲染三层归属（骨架 / 皮肤 / 调试工具壳）。
+    #[must_use]
+    pub const fn tier(self) -> RenderPackTier {
+        self.spec().tier
+    }
+
+    /// 是否是挂在父段下的功能子行（展示时缩进）。
     #[must_use]
     pub const fn is_sub(self) -> bool {
-        matches!(
-            self,
-            Self::SubSky
-                | Self::SubExposure
-                | Self::SubColorScope
-                | Self::SubTonemap
-                | Self::SubSmaa
-        )
+        !matches!(self.spec().group, StageGroup::TopLevel)
     }
 }
 
@@ -251,6 +241,15 @@ impl FrameTrace {
         }
     }
 
+    /// 按 [`FRAME_STAGES`] 单一真源把最近一帧 GPU 耗时自动写入对应阶段。
+    pub fn apply_gpu_sample(&mut self, sample: &FrameSample) {
+        for spec in &FRAME_STAGES {
+            if let Some(extract) = spec.gpu_ms {
+                self.statuses[spec.id.index()].ms = Some(extract(sample));
+            }
+        }
+    }
+
     /// 落本段独立 GPU 毫秒（只有打了 timestamp 的段才有）。
     pub fn set_ms(&mut self, id: SegmentId, ms: f32) {
         self.statuses[id.index()].ms = Some(ms);
@@ -268,7 +267,7 @@ impl FrameTrace {
         self.frame
     }
 
-    /// 本帧录制的段数（不含子行与 ② 小计）。
+    /// 本帧录制的顶层主段数（不含子行与 ② 汇总行）。
     #[must_use]
     pub fn recorded_count(&self) -> usize {
         SegmentId::ALL
@@ -309,6 +308,7 @@ mod tests {
             SegmentId::GBuffer,
             SegmentId::Composite,
             SegmentId::SubSky,
+            SegmentId::Ibl,
             SegmentId::ComputeTotal,
         ] {
             trace.mark(id, TraceState::Recorded);

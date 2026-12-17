@@ -196,11 +196,18 @@ pub(in crate::driver) struct ShadowDrawArgs<'a> {
     pub(in crate::driver) count: u32,
 }
 
+/// `shadow_frame_draw` 产出：录制束 + ③ 阴影深度追踪结论 + ⑤ 屏幕阴影遮罩追踪结论。
+pub(in crate::driver) struct ShadowFramePrepared {
+    pub(in crate::driver) draw: ShadowFrameDraw,
+    pub(in crate::driver) depth_outcome: SegmentOutcome,
+    pub(in crate::driver) screen_outcome: SegmentOutcome,
+}
+
 /// 一帧 shadow 录制束 + 自报追踪（命令组装 + 深度光栅化 + 独立 ScreenShadow 遮罩或可选 RT 后端）。
 pub(in crate::driver) fn shadow_frame_draw(
     shadow: &mut ShadowInput,
     args: ShadowDrawArgs<'_>,
-) -> Result<(ShadowFrameDraw, SegmentOutcome), BevyError> {
+) -> Result<ShadowFramePrepared, BevyError> {
     let ShadowDrawArgs {
         plan,
         instances,
@@ -285,7 +292,13 @@ pub(in crate::driver) fn shadow_frame_draw(
     };
 
     let mask_targets = targets.mask_targets();
-    let (screen_shadow, composite_mask_set) = if !shadow.settings.enabled || count == 0 {
+    let screen_outcome = SegmentOutcome::gate(
+        shadow.settings.enabled,
+        "ShadowSettings.enabled=false",
+        count > 0,
+        "空场",
+    );
+    let (screen_shadow, composite_mask_set) = if screen_outcome != SegmentOutcome::Recorded {
         (None, mask_targets.dummy_set())
     } else {
         let denoise = shadow.settings.denoise;
@@ -325,8 +338,8 @@ pub(in crate::driver) fn shadow_frame_draw(
         (Some(draw), mask_set)
     };
 
-    Ok((
-        ShadowFrameDraw {
+    Ok(ShadowFramePrepared {
+        draw: ShadowFrameDraw {
             passes,
             screen_shadow,
             set: shadow_set,
@@ -335,6 +348,7 @@ pub(in crate::driver) fn shadow_frame_draw(
             c0_layer: plan.c0_layer,
             init_mask,
         },
-        outcome,
-    ))
+        depth_outcome: outcome,
+        screen_outcome,
+    })
 }

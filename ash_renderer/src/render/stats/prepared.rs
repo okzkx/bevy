@@ -18,6 +18,35 @@ pub enum SegmentOutcome {
     Unknown(&'static str),
 }
 
+impl SegmentOutcome {
+    /// 由开关状态与活跃条件直接得出追踪结论（收敛各备料胶水里的重复 `if/else` 门控样板）。
+    #[must_use]
+    pub const fn gate(
+        enabled: bool,
+        disabled_reason: &'static str,
+        active: bool,
+        skip_reason: &'static str,
+    ) -> Self {
+        if !enabled {
+            Self::Disabled(disabled_reason)
+        } else if !active {
+            Self::AutoSkipped(skip_reason)
+        } else {
+            Self::Recorded
+        }
+    }
+
+    /// 仅按本帧是否有绘制工作决定录制或自动跳过（无独立用户开关的按需段）。
+    #[must_use]
+    pub const fn from_active(active: bool, skip_reason: &'static str) -> Self {
+        if active {
+            Self::Recorded
+        } else {
+            Self::AutoSkipped(skip_reason)
+        }
+    }
+}
+
 /// 功能备料的统一返回：录制束（`None` = 本帧不录）与本段自报追踪结论同源产出。
 #[derive(Debug)]
 pub struct Prepared<D> {
@@ -69,5 +98,34 @@ impl<D> Prepared<D> {
     #[must_use]
     pub fn is_recorded(&self) -> bool {
         self.draw.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_outcome_gate_prioritizes_disabled_over_skip() {
+        assert_eq!(
+            SegmentOutcome::gate(false, "off", false, "empty"),
+            SegmentOutcome::Disabled("off")
+        );
+        assert_eq!(
+            SegmentOutcome::gate(true, "off", false, "empty"),
+            SegmentOutcome::AutoSkipped("empty")
+        );
+        assert_eq!(
+            SegmentOutcome::gate(true, "off", true, "empty"),
+            SegmentOutcome::Recorded
+        );
+        assert_eq!(
+            SegmentOutcome::from_active(false, "idle"),
+            SegmentOutcome::AutoSkipped("idle")
+        );
+        assert_eq!(
+            SegmentOutcome::from_active(true, "idle"),
+            SegmentOutcome::Recorded
+        );
     }
 }

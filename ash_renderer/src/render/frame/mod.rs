@@ -6,6 +6,7 @@ pub(super) mod core_render_packs;
 pub(super) mod feature_settings;
 pub(super) mod frame_pool;
 pub(super) mod frame_sync_settings;
+pub(super) mod frame_targets;
 pub(super) mod record_frame;
 pub(super) mod render_features;
 pub(super) mod render_mode;
