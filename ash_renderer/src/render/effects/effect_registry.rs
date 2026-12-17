@@ -94,14 +94,22 @@ impl EffectRegistry {
         }
     }
 
+    /// 按注册顺序遍历指定挂点上的全部启用效果（热路径零堆分配；关总开关或空表时零迭代）。
+    fn active_in_slot(&self, slot: EffectSlot) -> impl Iterator<Item = &dyn VisualEffect> {
+        let active = self.master_enabled && !self.effects.is_empty();
+        self.effects.iter().filter_map(move |effect| {
+            if active && effect.slot() == slot && effect.is_enabled() {
+                Some(effect.as_ref())
+            } else {
+                None
+            }
+        })
+    }
+
     /// 指定挂点当前是否存在至少一件处于启用态的效果（热路径 O(N) 小列表快判）。
     #[must_use]
     pub fn has_active_in_slot(&self, slot: EffectSlot) -> bool {
-        self.master_enabled
-            && self
-                .effects
-                .iter()
-                .any(|e| e.slot() == slot && e.is_enabled())
+        self.active_in_slot(slot).next().is_some()
     }
 
     /// 按注册顺序派发指定挂点上的全部启用效果，返回实际录制的效果数量。
@@ -110,11 +118,9 @@ impl EffectRegistry {
             return 0;
         }
         let mut recorded = 0usize;
-        for effect in &self.effects {
-            if effect.slot() == slot && effect.is_enabled() {
-                effect.record(view);
-                recorded += 1;
-            }
+        for effect in self.active_in_slot(slot) {
+            effect.record(view);
+            recorded += 1;
         }
         recorded
     }
@@ -265,5 +271,94 @@ mod tests {
         reg.clear();
         assert_eq!(drop_rain.load(Ordering::SeqCst), 1);
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn multi_slot_ordering_duplicate_id_replacement_and_world_teardown() {
+        let mut reg = EffectRegistry::default();
+        let drop_fog_v1 = Arc::new(AtomicUsize::new(0));
+        let drop_fog_v2 = Arc::new(AtomicUsize::new(0));
+        let drop_cloud = Arc::new(AtomicUsize::new(0));
+        let drop_rain = Arc::new(AtomicUsize::new(0));
+        let drop_grade = Arc::new(AtomicUsize::new(0));
+
+        reg.register(Box::new(DummyEffect {
+            id: "fog",
+            label: "体积雾 v1",
+            slot: EffectSlot::PostOpaqueAtmosphere,
+            enabled: true,
+            recorded: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::clone(&drop_fog_v1),
+        }));
+        reg.register(Box::new(DummyEffect {
+            id: "rain",
+            label: "雨雪",
+            slot: EffectSlot::PostTransparent,
+            enabled: true,
+            recorded: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::clone(&drop_rain),
+        }));
+        reg.register(Box::new(DummyEffect {
+            id: "cloud",
+            label: "云层",
+            slot: EffectSlot::PostOpaqueAtmosphere,
+            enabled: true,
+            recorded: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::clone(&drop_cloud),
+        }));
+        reg.register(Box::new(DummyEffect {
+            id: "vignette",
+            label: "风格化暗角",
+            slot: EffectSlot::PostTonemap,
+            enabled: true,
+            recorded: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::clone(&drop_grade),
+        }));
+
+        // 验证每个挂点严格按注册序隔离派发
+        let atmo_ids: Vec<&str> = reg
+            .active_in_slot(EffectSlot::PostOpaqueAtmosphere)
+            .map(VisualEffect::id)
+            .collect();
+        assert_eq!(atmo_ids, vec!["fog", "cloud"]);
+        let trans_ids: Vec<&str> = reg
+            .active_in_slot(EffectSlot::PostTransparent)
+            .map(VisualEffect::id)
+            .collect();
+        assert_eq!(trans_ids, vec!["rain"]);
+        let post_ids: Vec<&str> = reg
+            .active_in_slot(EffectSlot::PostTonemap)
+            .map(VisualEffect::id)
+            .collect();
+        assert_eq!(post_ids, vec!["vignette"]);
+        assert_eq!(reg.active_in_slot(EffectSlot::PreLighting).count(), 0);
+
+        // 同名 id 热替换：旧实例立即 Drop，原有挂点执行顺序保持不变
+        reg.register(Box::new(DummyEffect {
+            id: "fog",
+            label: "体积雾 v2",
+            slot: EffectSlot::PostOpaqueAtmosphere,
+            enabled: true,
+            recorded: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::clone(&drop_fog_v2),
+        }));
+        assert_eq!(drop_fog_v1.load(Ordering::SeqCst), 1);
+        assert_eq!(drop_fog_v2.load(Ordering::SeqCst), 0);
+        assert_eq!(reg.len(), 4);
+        let atmo_ids_after: Vec<&str> = reg
+            .active_in_slot(EffectSlot::PostOpaqueAtmosphere)
+            .map(VisualEffect::id)
+            .collect();
+        assert_eq!(atmo_ids_after, vec!["fog", "cloud"]);
+        assert_eq!(reg.summaries()[0].label, "体积雾 v2");
+
+        // 模拟 Bevy World 挂载与退出移除：移出 EffectRegistry 即全部析构零泄漏
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(reg);
+        assert!(world.remove_resource::<EffectRegistry>().is_some());
+        assert_eq!(drop_fog_v2.load(Ordering::SeqCst), 1);
+        assert_eq!(drop_cloud.load(Ordering::SeqCst), 1);
+        assert_eq!(drop_rain.load(Ordering::SeqCst), 1);
+        assert_eq!(drop_grade.load(Ordering::SeqCst), 1);
     }
 }

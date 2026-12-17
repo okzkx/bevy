@@ -661,3 +661,70 @@ fn scanner_catches_multiline_imports_and_ignores_comments_and_strings() {
     assert_eq!(render_heads, vec!["effects", "Context"]);
     assert!(contains_token_prefix(&cleaned, "ash::").is_none());
 }
+
+#[test]
+fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
+    let root = src_root();
+
+    // 1. 退出拆除顺序：EffectRegistry 必须严格早于 SetLayouts、CoreRenderPacks 与 BaseVulkanChain 移除
+    let lifecycle = fs::read_to_string(root.join("driver/vulkan_lifecycle.rs"))
+        .expect("读取 vulkan_lifecycle.rs 失败");
+    let lifecycle_clean = strip_comments_and_strings(&lifecycle);
+    let teardown_body = lifecycle_clean
+        .split("fn teardown_vulkan")
+        .nth(1)
+        .expect("未找到 teardown_vulkan");
+    let pos_effects = teardown_body
+        .find("remove_resource::<EffectRegistry>()")
+        .expect("teardown_vulkan 缺少 EffectRegistry 移除");
+    let pos_layouts = teardown_body
+        .find("remove_resource::<SetLayouts>()")
+        .expect("teardown_vulkan 缺少 SetLayouts 移除");
+    let pos_packs = teardown_body
+        .find("CoreRenderPacks::remove_all")
+        .expect("teardown_vulkan 缺少 CoreRenderPacks::remove_all");
+    let pos_base = teardown_body
+        .find("BaseVulkanChain::remove_all")
+        .expect("teardown_vulkan 缺少 BaseVulkanChain::remove_all");
+    assert!(
+        pos_effects < pos_layouts && pos_layouts < pos_packs && pos_packs < pos_base,
+        "退出拆除顺序错误：必须满足 EffectRegistry < SetLayouts < CoreRenderPacks < BaseVulkanChain"
+    );
+
+    // 2. 窗口缩放与着色器热重载自动跟随 EffectRegistry，新衣服无需修改中心调度代码
+    let resize =
+        fs::read_to_string(root.join("driver/resize.rs")).expect("读取 resize.rs 失败");
+    assert!(
+        strip_comments_and_strings(&resize).contains("resize_all_idle"),
+        "driver/resize.rs 未接入 EffectRegistry::resize_all_idle"
+    );
+    let reloader = fs::read_to_string(root.join("driver/shader_reload/shader_reloader.rs"))
+        .expect("读取 shader_reloader.rs 失败");
+    assert!(
+        strip_comments_and_strings(&reloader).contains("reload_all_pipelines_idle"),
+        "shader_reloader.rs 未接入 EffectRegistry::reload_all_pipelines_idle"
+    );
+
+    // 3. 整帧录制按规范顺序接通全部四类穿衣挂点
+    let record_frame = fs::read_to_string(root.join("render/frame/record_frame.rs"))
+        .expect("读取 record_frame.rs 失败");
+    let record_clean = strip_comments_and_strings(&record_frame);
+    let slots = [
+        "EffectSlot::PreLighting",
+        "EffectSlot::PostOpaqueAtmosphere",
+        "EffectSlot::PostTransparent",
+        "EffectSlot::PostTonemap",
+    ];
+    let positions: Vec<usize> = slots
+        .iter()
+        .map(|s| {
+            record_clean
+                .find(s)
+                .unwrap_or_else(|| panic!("record_frame.rs 缺少穿衣挂点 {s}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "record_frame.rs 中四个 EffectSlot 挂点顺序异常: {positions:?}"
+    );
+}
