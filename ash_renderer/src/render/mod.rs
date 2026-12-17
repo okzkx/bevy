@@ -131,6 +131,9 @@ pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};
 // ==== 横切 · 观测与性能统计 ====
 pub use self::core::device::buffer::take_buffer_alloc_summary;
 pub use stats::egui_pass_timing::EguiPassTiming;
+pub use stats::frame_stages::{
+    FrameStageSpec, StageControl, StageDetailPage, StageGroup, StageToggle, FRAME_STAGES,
+};
 pub use stats::frame_trace::{FrameTrace, SegmentId, TraceState};
 pub use stats::gpu_timer::{GpuFrameTimings, GpuTimer};
 pub(crate) use stats::monitor_history::MonitorHistory;

@@ -8,7 +8,7 @@ use bevy::math::Vec3;
 
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::core::device::barrier::ImageBarrier;
-use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
+use crate::render::stats::gpu_timer::FrameMark;
 
 use super::super::config::{CascadeFit, ShadowCascades, ShadowQualityPreset, SHADOW_CASCADES};
 use super::super::resources::SHADOW_ARRAY_LAYERS;
@@ -277,10 +277,6 @@ impl ShadowFrameDraw {
             }
             if let Some(passes) = &self.passes {
                 passes.write.record(device, cb, self.set, mark);
-            } else {
-                mark.mark(TimestampPoint::ShadowC0);
-                mark.mark(TimestampPoint::ShadowC1);
-                mark.mark(TimestampPoint::ShadowC2);
             }
             for layer in 0..SHADOW_ARRAY_LAYERS {
                 if (write_layer_mask & (1u8 << layer)) != 0 {

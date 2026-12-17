@@ -1,103 +1,139 @@
 //! GPU timestamp 计时器：每帧槽一只 TIMESTAMP query pool（[`QUERIES_PER_FRAME`] = 24 位），
-//! 帧内写 24 个 timestamp（T0–T23），下一轮该槽 fence 等完后由 [`GpuTimer::fetch_frame`]
-//! **单次** `vkGetQueryPoolResults` 取回全部段落并统一维护 `NOT_READY` 回退缓存。
+//! 帧内按**严格递增执行序**写 24 个 timestamp（T0–T23），下一轮该槽 fence 等完后由
+//! [`GpuTimer::fetch_frame`] **单次** `vkGetQueryPoolResults` 取回全部段落并统一维护
+//! `NOT_READY` 回退缓存。
 //!
 //! 池位宽必须等于实际写入数：reset 过但没写的查询位会让 `get_query_pool_results` 报
-//! `NOT_READY`，整槽读数全丢。采样阶段：T0 用 `TOP_OF_PIPE`；其余用 `BOTTOM_OF_PIPE`。
+//! `NOT_READY`，整槽读数全丢。[`FrameMark`] 内置递增游标，凡可选子段跳过时自动在当前
+//! 命令缓冲位置补齐被越过的占位时间戳（使跳过段耗时恒为 `0.0 ms` 且永不缺位）。
+//! 采样阶段：T0 用 `TOP_OF_PIPE`；其余用 `BOTTOM_OF_PIPE`。
 //!
-//! | 位 | 采样点 | 录制序位置 | 精确分段口径 |
+//! | 位 | 采样点 | 录制阶段 | 精确分段口径 |
 //! |---|---|---|---|
-//! | T0 | `FrameStart` | ① 进场屏障前 | 原点（`TOP_OF_PIPE`） |
-//! | T1 | `IblCapture` | ② IBL 烘焙后 | IBL 捕获（`T0→T1`） |
-//! | T10 | `RayTracingTlas` | ② TLAS 构建与屏障后 | 光线求交 TLAS（`T1→T10`） |
-//! | T11 | `RayTracingRays` | ② 调试图主射线后 | 光线求交射线（`T10→T11`） |
-//! | T18 | `ShadowBuildStart` | ② `shadow_build` 前 | 阴影命令组装起点 |
-//! | T19 | `ShadowBuildEnd` | ② `shadow_build` 后 | 阴影命令组装（`T18→T19`） |
-//! | T2 | `Compute` | ② compute 前置段末 | compute 总计（`T0→T2`） |
-//! | T20 | `ShadowC0` | ③ shadow 级联 0 后 | 阴影级联 0（`T2→T20`） |
-//! | T21 | `ShadowC1` | ③ shadow 级联 1 后 | 阴影级联 1（`T20→T21`） |
-//! | T22 | `ShadowC2` | ③ shadow 级联 2 后 | 阴影级联 2（`T21→T22`） |
-//! | T3 | `Shadow` | ③ shadow 级联 3 后 | 阴影级联 3（`T22→T3`）；阴影深度总计（`T2→T3`） |
-//! | T4 | `GBuffer` | ④ G-buffer 结束 | G-buffer（`T3→T4`） |
-//! | T15 | `GiWorldPrep` | ④.5 GI 世界准备后 | GI 世界准备（`T4→T15`） |
-//! | T16 | `GiEstimate` | ④.5 GI 辐射估计后 | GI 辐射估计（`T15→T16`） |
-//! | T17 | `GiWorldFilter` | ④.5 GI 世界滤波后 | GI 世界滤波（`T16→T17`） |
-//! | T5 | `SurfaceCache` | ④.5 GI 屏幕链后 | GI 屏幕链（`T17→T5`）；GI 总计（`T4→T5`） |
-//! | T12 | `Ssao` | ④.6 SSAO 后 | SSAO（`T5→T12`） |
-//! | T23 | `ShadowEval` | ④.65 屏幕阴影遮罩后 | 屏幕阴影求值（`T12→T23`） |
-//! | T13 | `Composite` | ⑤ 合成 pass 后 | **延迟合成纯耗时（`T23→T13`）** |
-//! | T14 | `Ssr` | ⑤.1 屏幕空间反射后 | SSR（`T13→T14`） |
-//! | T6 | `Lighting` | ⑤.2 透明前向 + HDR 屏障后 | **透明前向纯耗时（`T14→T6`）** |
-//! | T7 | `HiZ` | ⑥ Hi-Z 归约后 | Hi-Z 构建（`T6→T7`） |
-//! | T8 | `PostUi` | ⑦⑧ 后处理 + UI 后 | 后处理 + UI（`T7→T8`） |
-//! | T9 | `FrameEnd` | ⑨ `end_command_buffer` 前 | 尾段（`T8→T9`）；全帧总计（`T0→T9`） |
+//! | T0 | `FrameStart` | ① 帧首进场 | 原点（`TOP_OF_PIPE`） |
+//! | T1 | `IblCapture` | ② 前置计算 | IBL 烘焙（`T0→T1`） |
+//! | T2 | `RayTracingTlas` | ② 前置计算 | 光追 TLAS 构建（`T1→T2`） |
+//! | T3 | `RayTracingRays` | ② 前置计算 | 光追调试主射线（`T2→T3`） |
+//! | T4 | `ShadowBuildStart` | ② 前置计算 | 阴影命令组装起点 |
+//! | T5 | `ShadowBuildEnd` | ② 前置计算 | 阴影命令组装（`T4→T5`） |
+//! | T6 | `Compute` | ② 前置计算 | 前置计算总计（`T0→T6`） |
+//! | T7 | `ShadowC0` | ③ 阴影深度 | 级联 0（`T6→T7`） |
+//! | T8 | `ShadowC1` | ③ 阴影深度 | 级联 1（`T7→T8`） |
+//! | T9 | `ShadowC2` | ③ 阴影深度 | 级联 2（`T8→T9`） |
+//! | T10 | `Shadow` | ③ 阴影深度 | 级联 3（`T9→T10`）；阴影深度总计（`T6→T10`） |
+//! | T11 | `GBuffer` | ④ 几何 G-buffer | G-buffer（`T10→T11`） |
+//! | T12 | `GiWorldPrep` | ⑤ 屏幕前光照 | GI 世界准备（`T11→T12`） |
+//! | T13 | `GiEstimate` | ⑤ 屏幕前光照 | GI 辐射估计（`T12→T13`） |
+//! | T14 | `GiWorldFilter` | ⑤ 屏幕前光照 | GI 世界滤波（`T13→T14`） |
+//! | T15 | `SurfaceCache` | ⑤ 屏幕前光照 | GI 屏幕链（`T14→T15`）；GI 总计（`T11→T15`） |
+//! | T16 | `Ssao` | ⑤ 屏幕前光照 | SSAO（`T15→T16`） |
+//! | T17 | `ShadowEval` | ⑤ 屏幕前光照 | 屏幕阴影遮罩（`T16→T17`） |
+//! | T18 | `Composite` | ⑥ 主着色与反射 | **延迟合成纯耗时（`T17→T18`）** |
+//! | T19 | `Ssr` | ⑥ 主着色与反射 | SSR（`T18→T19`） |
+//! | T20 | `Lighting` | ⑦ 透明前向 | **透明前向 + HDR 转只读纯耗时（`T19→T20`）** |
+//! | T21 | `HiZ` | ⑧ Hi-Z 归约 | Hi-Z 深度金字塔构建（`T20→T21`） |
+//! | T22 | `PostUi` | ⑨⑩ 后处理与界面 | 后处理 + 调试叠层 + UI（`T21→T22`） |
+//! | T23 | `FrameEnd` | ⑪ 出场提交 | 尾段（`T22→T23`）；全帧总计（`T0→T23`） |
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ash::{vk, Device};
 use bevy::log::warn;
 
 use crate::common::error::Result;
-use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 
 /// 每帧槽查询位数（= 实际写入的 T0..T23 数）。
 pub(crate) const QUERIES_PER_FRAME: u32 = 24;
 
-/// timestamp 采样点位：变体名 = 该点收尾的段，数值 = query pool 内槽位号。
-#[derive(Clone, Copy, Debug)]
+/// timestamp 采样点位：严格按真实 GPU 执行序单调递增（`0..=23`），变体名 = 该点收尾的段。
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TimestampPoint {
-    /// ① 原点：进场屏障前（`TOP_OF_PIPE`）。
+    /// ① 帧首原点：进场屏障前（`TOP_OF_PIPE`）。
     FrameStart = 0,
-    /// ② IBL 烘焙结束。
+    /// ② 前置计算：IBL 烘焙结束。
     IblCapture = 1,
-    /// ② compute 前置段结束。
-    Compute = 2,
-    /// ③ shadow depth pass 结束（含级联 3）。
-    Shadow = 3,
-    /// ④ G-buffer pass 结束。
-    GBuffer = 4,
-    /// ④.5 表面缓存 GI 结束（含屏幕链）。
-    SurfaceCache = 5,
-    /// ⑤.2 透明前向 + HDR 转只读结束。
-    Lighting = 6,
-    /// ⑥ Hi-Z 归约结束。
-    HiZ = 7,
-    /// ⑦⑧ 后处理 + UI 结束。
-    PostUi = 8,
-    /// ⑨ 全帧结束（`end_command_buffer` 前）。
-    FrameEnd = 9,
-    /// ② 光线求交 BLAS/TLAS 构建与屏障结束。
-    RayTracingTlas = 10,
-    /// ② 光线求交调试图主射线结束。
-    RayTracingRays = 11,
-    /// ④.6 屏幕空间环境光遮蔽（SSAO）结束。
-    Ssao = 12,
-    /// ⑤ 延迟光照合成 pass 结束（不含 SSR 与透明层）。
-    Composite = 13,
-    /// ⑤.1 屏幕空间反射（SSR）结束。
-    Ssr = 14,
-    /// ④.5 GI 世界侧准备结束。
-    GiWorldPrep = 15,
-    /// ④.5 GI 辐射估计 + bounce 申请结束。
-    GiEstimate = 16,
-    /// ④.5 GI 世界侧空间/时域滤波结束。
-    GiWorldFilter = 17,
-    /// ② shadow 命令组装开始。
-    ShadowBuildStart = 18,
-    /// ② shadow 命令组装结束。
-    ShadowBuildEnd = 19,
-    /// ③ shadow 级联 0 结束。
-    ShadowC0 = 20,
-    /// ③ shadow 级联 1 结束。
-    ShadowC1 = 21,
-    /// ③ shadow 级联 2 结束。
-    ShadowC2 = 22,
-    /// ④.65 独立全屏屏幕阴影遮罩（ScreenShadow）结束。
-    ShadowEval = 23,
+    /// ② 前置计算：光线求交 BLAS/TLAS 构建与屏障结束。
+    RayTracingTlas = 2,
+    /// ② 前置计算：光线求交调试图主射线结束。
+    RayTracingRays = 3,
+    /// ② 前置计算：阴影命令组装起点。
+    ShadowBuildStart = 4,
+    /// ② 前置计算：阴影命令组装结束。
+    ShadowBuildEnd = 5,
+    /// ② 前置计算：全部计算子步骤结束。
+    Compute = 6,
+    /// ③ 阴影深度：级联 0 结束。
+    ShadowC0 = 7,
+    /// ③ 阴影深度：级联 1 结束。
+    ShadowC1 = 8,
+    /// ③ 阴影深度：级联 2 结束。
+    ShadowC2 = 9,
+    /// ③ 阴影深度：级联 3 与阴影深度总段结束。
+    Shadow = 10,
+    /// ④ 几何 G-buffer 结束。
+    GBuffer = 11,
+    /// ⑤ 屏幕前光照：GI 世界侧准备结束。
+    GiWorldPrep = 12,
+    /// ⑤ 屏幕前光照：GI 辐射估计与 bounce 申请结束。
+    GiEstimate = 13,
+    /// ⑤ 屏幕前光照：GI 世界侧空间/时域滤波结束。
+    GiWorldFilter = 14,
+    /// ⑤ 屏幕前光照：表面缓存 GI 结束（含屏幕链）。
+    SurfaceCache = 15,
+    /// ⑤ 屏幕前光照：屏幕空间环境光遮蔽（SSAO）结束。
+    Ssao = 16,
+    /// ⑤ 屏幕前光照：独立全屏屏幕阴影遮罩（ScreenShadow）结束。
+    ShadowEval = 17,
+    /// ⑥ 主着色与反射：延迟光照合成 pass 结束（不含 SSR 与透明层）。
+    Composite = 18,
+    /// ⑥ 主着色与反射：屏幕空间反射（SSR）结束。
+    Ssr = 19,
+    /// ⑦ 透明前向 + HDR 转只读结束。
+    Lighting = 20,
+    /// ⑧ Hi-Z 深度金字塔归约结束。
+    HiZ = 21,
+    /// ⑨⑩ 后处理、调试叠层与界面结束。
+    PostUi = 22,
+    /// ⑪ 出场提交：全帧结束（`end_command_buffer` 前）。
+    FrameEnd = 23,
+}
+
+#[cfg(test)]
+impl TimestampPoint {
+    /// 全量采样点，按严格执行序排列，下标恒等于变体值。
+    pub const ALL: [Self; QUERIES_PER_FRAME as usize] = [
+        Self::FrameStart,
+        Self::IblCapture,
+        Self::RayTracingTlas,
+        Self::RayTracingRays,
+        Self::ShadowBuildStart,
+        Self::ShadowBuildEnd,
+        Self::Compute,
+        Self::ShadowC0,
+        Self::ShadowC1,
+        Self::ShadowC2,
+        Self::Shadow,
+        Self::GBuffer,
+        Self::GiWorldPrep,
+        Self::GiEstimate,
+        Self::GiWorldFilter,
+        Self::SurfaceCache,
+        Self::Ssao,
+        Self::ShadowEval,
+        Self::Composite,
+        Self::Ssr,
+        Self::Lighting,
+        Self::HiZ,
+        Self::PostUi,
+        Self::FrameEnd,
+    ];
 }
 
 /// 阴影六段 GPU 计时（毫秒）：`c0..c3` 首尾相接之和等于 `depth_total_ms`（`Compute → Shadow`），
-/// `build_ms` 为 ② 段命令组装，`eval_ms` 为 ④.65 屏幕阴影遮罩求值。
+/// `build_ms` 为 ② 段命令组装，`eval_ms` 为 ⑤ 段屏幕阴影遮罩求值。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShadowGpuTimings {
     pub depth_total_ms: f32,
@@ -129,13 +165,13 @@ pub struct GpuFrameTimings {
     pub gbuffer_ms: f32,
     pub gi: GiGpuTimings,
     pub ssao_ms: f32,
-    /// ⑤ 延迟光照合成纯耗时（`ShadowEval → Composite`）。
+    /// ⑥ 延迟光照合成纯耗时（`ShadowEval → Composite`）。
     pub composite_ms: f32,
-    /// ⑤.1 屏幕空间反射纯耗时（`Composite → Ssr`）。
+    /// ⑥ 屏幕空间反射纯耗时（`Composite → Ssr`）。
     pub ssr_ms: f32,
-    /// ⑤.2 透明前向 + HDR 转只读纯耗时（`Ssr → Lighting`）。
+    /// ⑦ 透明前向 + HDR 转只读纯耗时（`Ssr → Lighting`）。
     pub transparent_ms: f32,
-    /// 兼容口径汇总：`composite_ms + transparent_ms`（不再误吞 GI/SSAO/阴影求值/SSR）。
+    /// 兼容口径汇总：`composite_ms + transparent_ms`（不含 GI/SSAO/阴影求值/SSR）。
     pub lighting_ms: f32,
     pub hiz_ms: f32,
     pub present_ms: f32,
@@ -149,6 +185,20 @@ fn wrapping_timestamp_delta(start: u64, end: u64, mask: u64) -> u64 {
     end.wrapping_sub(start) & mask
 }
 
+/// 推进递增时间戳游标并返回需要写入的连续槽位半开区间 `[start, end_exclusive)`。
+///
+/// 若 `target` 已被写过（非递增误调）则返回空区间，避免重复覆写。
+#[must_use]
+fn advance_cursor(next_cursor: &mut u32, target: u32) -> std::ops::Range<u32> {
+    let start = *next_cursor;
+    if target < start {
+        return 0..0;
+    }
+    let end = target + 1;
+    *next_cursor = end;
+    start..end
+}
+
 /// 将 24 个原始硬件时间戳解码为互不重叠的全帧分段计时（纯函数，单测直接校验）。
 pub(crate) fn decode_frame_timings(
     raw: &[u64; QUERIES_PER_FRAME as usize],
@@ -157,6 +207,7 @@ pub(crate) fn decode_frame_timings(
 ) -> GpuFrameTimings {
     use TimestampPoint::*;
     let seg = |a: TimestampPoint, b: TimestampPoint| {
+        debug_assert!((a as u32) < (b as u32), "时间戳区间必须单调递增: {a:?} -> {b:?}");
         wrapping_timestamp_delta(raw[a as usize], raw[b as usize], mask) as f32 * period_ns / 1.0e6
     };
     let rt_tlas_ms = seg(IblCapture, RayTracingTlas);
@@ -273,7 +324,7 @@ impl GpuTimer {
             Vec::new()
         };
         bevy::log::info!(
-            "GPU 计时就绪：每帧槽 {QUERIES_PER_FRAME} 位 timestamp（{valid_bits} 有效位，period {period_ns} ns）——\
+            "GPU 计时就绪：每帧槽 {QUERIES_PER_FRAME} 位递增 timestamp（{valid_bits} 有效位，period {period_ns} ns）——\
              单次查池解码全帧非重叠分段"
         );
         Ok(Self {
@@ -287,7 +338,7 @@ impl GpuTimer {
         })
     }
 
-    /// 帧首：重置本槽查询位并写 T0（`record_frame` 开始录制后立即调用）。
+    /// 帧首：重置本槽查询位并写 T0（`FrameMark::begin` 自动调用）。
     pub fn reset_and_start(&self, command_buffer: vk::CommandBuffer, slot: usize) {
         if !self.enabled {
             return;
@@ -309,8 +360,8 @@ impl GpuTimer {
         }
     }
 
-    /// 段界采样（`BOTTOM_OF_PIPE`）；点位见 [`TimestampPoint`]。
-    pub fn mark(&self, command_buffer: vk::CommandBuffer, slot: usize, point: TimestampPoint) {
+    /// 写单个查询槽位（`BOTTOM_OF_PIPE`）。
+    fn write_index(&self, command_buffer: vk::CommandBuffer, slot: usize, query: u32) {
         if !self.enabled {
             return;
         }
@@ -319,7 +370,7 @@ impl GpuTimer {
                 command_buffer,
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                 self.pools[slot],
-                point as u32,
+                query,
             );
         }
     }
@@ -364,24 +415,70 @@ impl Drop for GpuTimer {
     }
 }
 
-/// 段界打点器：cb 与帧槽固定，队列族不支持 timestamp（`timer` 为 `None`）时静默跳过。
+/// 段界打点器：维护单调递增游标，队列族不支持 timestamp（`timer` 为 `None`）时静默跳过。
+///
+/// 凡可选子段被跳过而越过中间点位时，[`Self::mark`] 自动在当前命令缓冲位置补写全部被越过的
+/// 占位时间戳，保证每帧 24 槽无一缺位，从根源消除手工漏打戳导致的整槽 `NOT_READY`。
 pub(crate) struct FrameMark<'a> {
-    pub(crate) cb: vk::CommandBuffer,
-    pub(crate) slot: usize,
-    pub(crate) timer: Option<&'a GpuTimer>,
+    cb: vk::CommandBuffer,
+    slot: usize,
+    timer: Option<&'a GpuTimer>,
+    next_point: Cell<u32>,
 }
 
-impl FrameMark<'_> {
-    pub(crate) fn mark(&self, point: TimestampPoint) {
-        if let Some(timer) = self.timer {
-            timer.mark(self.cb, self.slot, point);
+impl<'a> FrameMark<'a> {
+    /// 帧首启动计时：重置查询池、写 `FrameStart`（T0），将游标推进至 T1。
+    pub(crate) fn begin(cb: vk::CommandBuffer, slot: usize, timer: Option<&'a GpuTimer>) -> Self {
+        if let Some(timer) = timer {
+            timer.reset_and_start(cb, slot);
         }
+        Self {
+            cb,
+            slot,
+            timer,
+            next_point: Cell::new(1),
+        }
+    }
+
+    /// 落在指定点位：若之前有可选子段未单独打点，则在当前位置自动补齐中间占位槽位。
+    pub(crate) fn mark(&self, point: TimestampPoint) {
+        let mut cursor = self.next_point.get();
+        let target = point as u32;
+        debug_assert!(
+            target >= cursor,
+            "TimestampPoint 乱序或重复打点: target={point:?}({target}), next_expected={cursor}"
+        );
+        let range = advance_cursor(&mut cursor, target);
+        self.next_point.set(cursor);
+        if let Some(timer) = self.timer {
+            for q in range {
+                timer.write_index(self.cb, self.slot, q);
+            }
+        }
+    }
+
+    /// 帧尾收官：落 `FrameEnd`（T23）并确保全部 24 槽均已写入。
+    pub(crate) fn finish(&self) {
+        self.mark(TimestampPoint::FrameEnd);
+        debug_assert_eq!(
+            self.next_point.get(),
+            QUERIES_PER_FRAME,
+            "帧尾时间戳槽位未写满"
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_points_are_strictly_monotonic_from_zero_to_queries_per_frame() {
+        assert_eq!(TimestampPoint::ALL.len(), QUERIES_PER_FRAME as usize);
+        for (i, pt) in TimestampPoint::ALL.iter().enumerate() {
+            assert_eq!(*pt as usize, i, "TimestampPoint::{pt:?} 槽位号与执行序下标不一致");
+        }
+    }
 
     #[test]
     fn timestamp_delta_wraps_at_device_valid_width() {
@@ -395,7 +492,7 @@ mod tests {
         // period = 1_000_000 ns → 1 tick = 1.0 ms，便于精确断言
         let mut raw = [0u64; QUERIES_PER_FRAME as usize];
         let mut t = 100u64;
-        let ordered = [
+        let deltas = [
             (TimestampPoint::FrameStart, 0),
             (TimestampPoint::IblCapture, 1),
             (TimestampPoint::RayTracingTlas, 2),
@@ -421,7 +518,7 @@ mod tests {
             (TimestampPoint::PostUi, 3),
             (TimestampPoint::FrameEnd, 1),
         ];
-        for (pt, dt) in ordered {
+        for (pt, dt) in deltas {
             t += dt;
             raw[pt as usize] = t;
         }
@@ -432,8 +529,7 @@ mod tests {
         assert_eq!(g.composite_ms, 4.0);
         assert_eq!(g.ssr_ms, 6.0);
         assert_eq!(g.transparent_ms, 2.0);
-        assert_eq!(g.lighting_ms, 6.0); // composite(4) + transparent(2), 不再包含 GI/SSAO/ShadowEval/SSR
-                                        // GBuffer(T4) → Lighting(T6) 总长 = 12 + 2 + 3 + 4 + 6 + 2 = 29，等于六段互不重叠之和
+        assert_eq!(g.lighting_ms, 6.0);
         let gbuffer_to_lighting = g.gi.total_ms
             + g.ssao_ms
             + g.shadow.eval_ms
@@ -442,5 +538,56 @@ mod tests {
             + g.transparent_ms;
         assert_eq!(gbuffer_to_lighting, 29.0);
         assert_eq!(g.total_ms, (t - 100) as f32);
+    }
+
+    #[test]
+    fn skipped_optional_stages_auto_fill_all_24_slots_with_zero_ms() {
+        // 模拟关闭 Shadow / GI / SSAO / SSR / Transparent：仅在主干边界推进游标
+        let mut cursor = 1u32;
+        let mut raw = [0u64; QUERIES_PER_FRAME as usize];
+        let mut written = [false; QUERIES_PER_FRAME as usize];
+        raw[0] = 10;
+        written[0] = true;
+
+        let mut clock = 10u64;
+        let mut emit = |pt: TimestampPoint, work_ms: u64| {
+            clock += work_ms;
+            for q in advance_cursor(&mut cursor, pt as u32) {
+                raw[q as usize] = clock;
+                written[q as usize] = true;
+            }
+        };
+
+        emit(TimestampPoint::Compute, 2);
+        emit(TimestampPoint::Shadow, 0); // 跳过全部 ShadowC0..C2 + Shadow
+        emit(TimestampPoint::GBuffer, 5);
+        emit(TimestampPoint::SurfaceCache, 0); // 跳过全部 GiWorldPrep/GiEstimate/GiWorldFilter
+        emit(TimestampPoint::Ssao, 0);
+        emit(TimestampPoint::ShadowEval, 0);
+        emit(TimestampPoint::Composite, 3);
+        emit(TimestampPoint::Ssr, 0);
+        emit(TimestampPoint::Lighting, 0);
+        emit(TimestampPoint::HiZ, 1);
+        emit(TimestampPoint::PostUi, 2);
+        emit(TimestampPoint::FrameEnd, 1);
+
+        assert_eq!(cursor, QUERIES_PER_FRAME);
+        assert!(written.iter().all(|&w| w), "24 个时间戳位必须全部写入，避免 NOT_READY");
+
+        let g = decode_frame_timings(&raw, u64::MAX, 1.0e6);
+        assert_eq!(g.compute_ms, 2.0);
+        assert_eq!(g.shadow.depth_total_ms, 0.0);
+        assert_eq!(g.shadow.c0_ms, 0.0);
+        assert_eq!(g.shadow.eval_ms, 0.0);
+        assert_eq!(g.gbuffer_ms, 5.0);
+        assert_eq!(g.gi.total_ms, 0.0);
+        assert_eq!(g.gi.world_prep_ms, 0.0);
+        assert_eq!(g.ssao_ms, 0.0);
+        assert_eq!(g.composite_ms, 3.0);
+        assert_eq!(g.ssr_ms, 0.0);
+        assert_eq!(g.transparent_ms, 0.0);
+        assert_eq!(g.hiz_ms, 1.0);
+        assert_eq!(g.present_ms, 2.0);
+        assert_eq!(g.total_ms, 14.0);
     }
 }

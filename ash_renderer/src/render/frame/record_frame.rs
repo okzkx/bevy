@@ -93,12 +93,6 @@ impl FramePool {
         let slot = self.current;
         let cb = frame.command_buffer;
         let extent = target.extent;
-        let mark = FrameMark {
-            cb,
-            slot,
-            timer: feature.timer,
-        };
-
         // ---- ① 进场：cb 开始 → 帧计时 → 7 张独立附件合批进场屏障 → 透明排序键预填 ----
         // # Safety: 本槽 fence 已等完且命令缓冲已重置，单次提交合法。
         unsafe {
@@ -108,10 +102,7 @@ impl FramePool {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
         }
-
-        if let Some(timer) = feature.timer {
-            timer.reset_and_start(cb, slot);
-        }
+        let mark = FrameMark::begin(cb, slot, feature.timer);
 
         // 7 张彼此独立的图像（swapchain 颜色 + 本槽深度 + G-buffer 4 附件 + HDR 目标）一次合批迁移：
         // swapchain 颜色依赖 acquire（COLOR_ATTACHMENT_OUTPUT），深度/G-buffer/HDR 上轮已被 fence 排空。
@@ -217,14 +208,9 @@ impl FramePool {
         // # Safety: cb 处于录制态，G-buffer 与几何池缓冲在本帧提交完成前存活。
         unsafe { gbuffer_draw.record(device, cb, &mark)? };
 
-        // ---- ④.5 表面缓存 GI：④ G-buffer 转只读之后、⑤ 合成之前 ----
+        // ---- ⑤ 屏幕前光照：表面缓存 GI → SSAO → 屏幕阴影遮罩 ----
         if let Some(gi) = feature.gi.draw.as_ref() {
             gi.record(device, cb, &mark);
-        } else {
-            // 坑：池位宽必须等于实际写入数，跳过 GI 时也要写齐子段位，避免整槽 NOT_READY。
-            mark.mark(TimestampPoint::GiWorldPrep);
-            mark.mark(TimestampPoint::GiEstimate);
-            mark.mark(TimestampPoint::GiWorldFilter);
         }
         mark.mark(TimestampPoint::SurfaceCache);
 
@@ -370,7 +356,7 @@ impl FramePool {
         // # Safety: cb 处于录制态，swapchain 渲染已闭合，可转回 PRESENT_SRC_KHR 并结束录制。
         unsafe {
             present_barrier.record(device, cb);
-            mark.mark(TimestampPoint::FrameEnd);
+            mark.finish();
             device.end_command_buffer(cb)?;
         }
 

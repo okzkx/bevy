@@ -229,6 +229,14 @@ pub(super) fn run_feature_stage<'rt, 't>(
     )?;
     let post_prepared = c.post.prepare(slot, sc.display_mode)?;
 
+    let debug_overlay = if debug_prepared.outline.is_some()
+        || debug_prepared.lines.is_some()
+        || ui.is_some()
+    {
+        crate::render::SegmentOutcome::Recorded
+    } else {
+        crate::render::SegmentOutcome::AutoSkipped("无叠层")
+    };
     let outcomes = FrameOutcomes {
         trace_ibl_bake: !sc.ibl_plan.is_empty(),
         render_mode: sc.render_mode,
@@ -249,6 +257,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
         color_scope: post_prepared.outcomes.color_scope,
         tonemap: post_prepared.outcomes.tonemap,
         smaa: post_prepared.outcomes.smaa,
+        debug_overlay,
     };
     Ok(PreparedFeatures {
         ray_tracing: rt.draw,

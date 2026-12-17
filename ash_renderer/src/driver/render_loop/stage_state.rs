@@ -65,6 +65,7 @@ pub(super) struct FrameOutcomes {
     pub(super) color_scope: SegmentOutcome,
     pub(super) tonemap: SegmentOutcome,
     pub(super) smaa: SegmentOutcome,
+    pub(super) debug_overlay: SegmentOutcome,
 }
 
 /// 阶段 2（`prepare_features`）产出的全套录制束与提交后回填元数据。
@@ -162,7 +163,7 @@ pub(super) fn build_visibility_ring_ops(
     })
 }
 
-/// 将本帧 28 个功能/结构段的状态与已打点 GPU 毫秒写入 [`FrameTrace`]。
+/// 将本帧全部阶段的自报状态与已打点 GPU 毫秒写入 [`FrameTrace`]（GPU 毫秒按 `FRAME_STAGES` 单一真源自动填充）。
 pub(super) fn apply_frame_trace(
     frame_trace: &mut FrameTrace,
     outcomes: &FrameOutcomes,
@@ -171,6 +172,7 @@ pub(super) fn apply_frame_trace(
     latest_sample: Option<&FrameSample>,
 ) {
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
+    frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::Ibl,
         ibl.trace_outcome(sky.enabled, outcomes.trace_ibl_bake),
@@ -184,42 +186,30 @@ pub(super) fn apply_frame_trace(
     frame_trace.apply(SegmentId::ShadowCommands, outcomes.shadow);
     frame_trace.apply(SegmentId::ClusterBuild, outcomes.cluster);
     frame_trace.apply(SegmentId::TransparentCollect, outcomes.transparent);
-    frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
     frame_trace.apply(SegmentId::ShadowDepth, outcomes.shadow);
     frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
     frame_trace.apply(SegmentId::Scgi, outcomes.gi);
     frame_trace.apply(SegmentId::Ssao, outcomes.ssao);
+    frame_trace.apply(SegmentId::ScreenShadow, outcomes.shadow);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
+    frame_trace.apply(
+        SegmentId::SubSky,
+        sky.trace_outcome(outcomes.render_mode == RenderMode::Lambert),
+    );
     frame_trace.apply(SegmentId::Ssr, outcomes.reflection);
     frame_trace.apply(SegmentId::TransparentForward, outcomes.transparent);
     frame_trace.mark(SegmentId::HiZReduce, TraceState::Recorded);
     frame_trace.apply(SegmentId::Bloom, outcomes.bloom);
     frame_trace.mark(SegmentId::PostProcess, TraceState::Recorded);
-    frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
-    frame_trace.apply(
-        SegmentId::SubSky,
-        sky.trace_outcome(outcomes.render_mode == RenderMode::Lambert),
-    );
     frame_trace.apply(SegmentId::SubExposure, outcomes.exposure);
     frame_trace.apply(SegmentId::SubColorScope, outcomes.color_scope);
     frame_trace.apply(SegmentId::SubTonemap, outcomes.tonemap);
     frame_trace.apply(SegmentId::SubSmaa, outcomes.smaa);
+    frame_trace.apply(SegmentId::DebugOverlay, outcomes.debug_overlay);
+    frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
 
     if let Some(sample) = latest_sample {
-        frame_trace.set_ms(SegmentId::Ibl, sample.gpu_ibl_capture_ms);
-        frame_trace.set_ms(SegmentId::RayTracingTlas, sample.gpu_ray_tracing_tlas_ms);
-        frame_trace.set_ms(SegmentId::RayTracingDebug, sample.gpu_ray_tracing_rays_ms);
-        frame_trace.set_ms(SegmentId::ComputeTotal, sample.gpu_compute_ms);
-        frame_trace.set_ms(SegmentId::ShadowCommands, sample.gpu_shadow_build_ms);
-        frame_trace.set_ms(SegmentId::ShadowDepth, sample.gpu_shadow_ms);
-        frame_trace.set_ms(SegmentId::GBuffer, sample.gpu_gbuffer_ms);
-        frame_trace.set_ms(SegmentId::Scgi, sample.gpu_gi_ms);
-        frame_trace.set_ms(SegmentId::Ssao, sample.gpu_ssao_ms);
-        frame_trace.set_ms(SegmentId::Composite, sample.gpu_composite_ms);
-        frame_trace.set_ms(SegmentId::Ssr, sample.gpu_ssr_ms);
-        frame_trace.set_ms(SegmentId::TransparentForward, sample.gpu_transparent_ms);
-        frame_trace.set_ms(SegmentId::HiZReduce, sample.gpu_hiz_ms);
-        frame_trace.set_ms(SegmentId::PostProcess, sample.gpu_present_ms);
+        frame_trace.apply_gpu_sample(sample);
     }
 }
 
@@ -248,6 +238,7 @@ mod tests {
             color_scope: SegmentOutcome::Disabled("off"),
             tonemap: SegmentOutcome::Recorded,
             smaa: SegmentOutcome::Recorded,
+            debug_overlay: SegmentOutcome::Recorded,
         }
     }
 
@@ -300,6 +291,7 @@ mod tests {
         let sample = FrameSample {
             gpu_gi_ms: 1.25,
             gpu_ssao_ms: 0.35,
+            gpu_shadow_eval_ms: 0.27,
             gpu_composite_ms: 0.42,
             gpu_ssr_ms: 0.85,
             gpu_transparent_ms: 0.18,
@@ -326,6 +318,7 @@ mod tests {
         assert_eq!(scgi.reason, Some("静态收敛冻结"));
         assert_eq!(scgi.ms, Some(1.25));
         assert_eq!(trace.status(SegmentId::Ssao).ms, Some(0.35));
+        assert_eq!(trace.status(SegmentId::ScreenShadow).ms, Some(0.27));
         assert_eq!(trace.status(SegmentId::Composite).ms, Some(0.42));
         assert_eq!(trace.status(SegmentId::Ssr).ms, Some(0.85));
         assert_eq!(trace.status(SegmentId::TransparentForward).ms, Some(0.18));
