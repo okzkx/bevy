@@ -2,6 +2,7 @@ mod assembly_cache;
 mod asset_events;
 mod asset_readiness;
 mod drawlist_verify;
+mod gltf_stream;
 mod instance_ledger;
 mod instance_snapshot;
 mod lod_groups;
@@ -11,6 +12,10 @@ pub(crate) use asset_events::{material_texture_handles, material_texture_slots};
 pub use asset_events::{AshAssetEventPlugin, AssetInvalidations, AssetRetirements};
 pub use asset_readiness::{AshReadinessPlugin, AssetReadiness};
 pub use drawlist_verify::DrawListVerify;
+pub use gltf_stream::{
+    launch_gltf_scene, AshGltfStreamPlugin, GltfStreamConfig, SceneLoaderMode,
+    StreamingLoadProgress,
+};
 pub(crate) use instance_ledger::update_ledger;
 pub use instance_ledger::{AshLedgerPlugin, InstanceLedger, InstanceRow};
 pub use instance_snapshot::{

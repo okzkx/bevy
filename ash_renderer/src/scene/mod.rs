@@ -30,16 +30,16 @@ pub(crate) use mechanism::{
     collect_resident_instances, material_texture_handles, AssetInvalidations, AssetReadiness,
     AssetRetirements, DrawListVerify, GapSnapshot, ImageMipDemand, InstanceLedger, InstanceRow,
     LodDemand, LodGroups, MipStreamingStats, ResidencySet, ResidencySettings,
-    ResidencySettingsUpdate, ResidencyStats, UploadBudgetSettings,
+    ResidencySettingsUpdate, ResidencyStats, SceneLoaderMode, UploadBudgetSettings,
 };
 
 // mechanism/editing
 pub(crate) use mechanism::{
     apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind,
-    load_world_scene, mutate_asset, reload_asset_path, replace_handles, resolve_primitive_source,
-    spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, EntityRow, HandleSwapReadback,
-    MutateAsset, ObjectOpError, SceneTreeIndex, SceneTreeNode, TransformEdit, TransformEditError,
-    TransformEditQueue, TREE_MAX_DEPTH,
+    load_world_scene_with_mode, mutate_asset, reload_asset_path, replace_handles,
+    resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError,
+    EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeIndex, SceneTreeNode,
+    TransformEdit, TransformEditError, TransformEditQueue, TREE_MAX_DEPTH,
 };
 
 // mechanism/generation
