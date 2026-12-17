@@ -94,6 +94,7 @@ pub(crate) fn tod_grade_get(In(params): In<Option<Value>>, world: &mut World) ->
     Ok(json!({
         "enabled": snap.enabled,
         "elevation_deg": snap.elevation_deg,
+        "outdoor_factor": snap.outdoor_factor,
         "interpolated": {
             "temperature_k": snap.interpolated.temperature_k,
             "ev": snap.interpolated.ev,

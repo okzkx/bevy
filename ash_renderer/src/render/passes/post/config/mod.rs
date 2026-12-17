@@ -38,5 +38,6 @@ pub use self::exposure::{
 pub use self::ranges::{PostParamRanges, POST_PARAM_RANGES};
 pub use self::smaa::{pack_smaa_info, SmaaSettings, SMAA_INFO_SIZE};
 pub use self::tod_grade::{
-    TodGradeOutput, TodGradeSettings, TodGradeState, TodKeyframe, DEFAULT_KEYFRAMES,
+    sky_openness_to_outdoor_target, TodGradeOutput, TodGradeSettings, TodGradeState, TodKeyframe,
+    DEFAULT_KEYFRAMES, TOD_INDOOR_SKY_HIGH, TOD_INDOOR_SKY_LOW, TOD_OUTDOOR_SMOOTH_RATE,
 };

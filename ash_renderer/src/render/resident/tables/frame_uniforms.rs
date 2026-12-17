@@ -216,7 +216,7 @@ pub(super) fn identity_frame_uniforms() -> FrameUniformsData {
         ibl_mode: 0,
         ibl_intensity: 0.0,
         sky_uniform: [0.0; 4],
-        scgi: [0, 1.0_f32.to_bits(), 1.0_f32.to_bits(), 0],
+        scgi: [0, 1.0_f32.to_bits(), 1.0_f32.to_bits(), 1.0_f32.to_bits()],
     }
 }
 

@@ -32,6 +32,7 @@ struct FrameUniforms {
     // 常量天空（物理自检开关）：xyz = 辐亮度；w = 1 开 / 0 关。
     // 开时 sky_radiance 直接返回 rgb（不受 sky_intensity 影响，自检锚点须精确）。
     sky_uniform: vec4f,
-    // SCGI 合成参数：x = 注入开关（0/1）；y = bitcast<f32> gi_intensity；z = bitcast<f32> 间接高光遮蔽强度；w 保留。
+    // SCGI 合成参数：x = 注入开关（0/1）；y = bitcast<f32> gi_intensity；z = bitcast<f32> 间接高光遮蔽强度；
+    // w = bitcast<f32> 相机纯几何室外天空权重（0 = 密闭无窗室内，1 = 露天，防止室内灯误判为晴空倒灌室外高光）。
     scgi: vec4u,
 }

@@ -11,24 +11,33 @@ use bevy::prelude::*;
 
 use crate::common::error_syntax::OnceLog;
 use crate::render::{
-    AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context, PostGpu,
-    TodGradeState,
+    AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context, GiGpu,
+    GiSettings, PostGpu, TodGradeState,
 };
 use crate::scene::SunOrbit;
 use ash_macros::system;
 
-/// TOD：每帧按太阳仰角插值。没有 `SunOrbit`（无太阳场景）时沿用上次仰角。
+/// TOD：每帧按太阳仰角插值，并按相机纯几何天空开放度平滑衰减封闭室内偏色。
+/// 没有 `SunOrbit`（无太阳场景）时沿用上次仰角；关闭 GI 时退回全额室外权重。
 #[system]
 pub(in crate::driver) fn update_tod_grade(
     mut tod: ResMut<TodGradeState>,
     settings: Res<ColorGradingSettings>,
     sun: Query<&SunOrbit>,
+    gi_settings: Res<GiSettings>,
+    gi_gpu: Option<Res<GiGpu>>,
+    time: Res<Time>,
 ) {
     let elevation_deg = sun
         .single()
         .map(|orbit| orbit.elevation.to_degrees())
         .unwrap_or(tod.elevation_deg);
-    tod.refresh(&settings.tod, elevation_deg);
+    let sky_openness = if !gi_settings.enabled {
+        Some(1.0)
+    } else {
+        gi_gpu.as_deref().and_then(GiGpu::camera_sky_openness)
+    };
+    tod.refresh_with_outdoor(&settings.tod, elevation_deg, sky_openness, time.delta_secs());
 }
 
 /// 自动白平衡：读颜色校验最近一次快照的 CbCr 直方图，委托 [`AutoWbState::update`]

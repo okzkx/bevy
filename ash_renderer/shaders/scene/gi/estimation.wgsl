@@ -70,6 +70,9 @@ const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 // 稳态收敛槽按 1/stride 跨帧均匀轮转。
 const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
 const GI_CALM_HYSTERESIS: f32 = 0.988;
+const GI_COUNTER_SKY_OPEN_HITS: u32 = 20u;
+const GI_COUNTER_SKY_OPEN_TOTAL: u32 = 21u;
+const SKY_PROBE_RAYS: u32 = 64u;
 
 var<workgroup> wg_rays: atomic<u32>;
 var<workgroup> wg_hits: atomic<u32>;
@@ -77,6 +80,7 @@ var<workgroup> wg_patches: atomic<u32>;
 var<workgroup> wg_samples: atomic<u32>;
 var<workgroup> wg_bounce_hits: atomic<u32>;
 var<workgroup> wg_bounce_misses: atomic<u32>;
+var<workgroup> wg_sky_open: atomic<u32>;
 
 // 未命中：采样已烘焙环境 cubemap mip 1；常量天空自检直返解析常量 L，零立方体量化误差。
 fn environment_radiance(dir: vec3f) -> vec3f {
@@ -637,13 +641,31 @@ fn cs_main(
         atomicStore(&wg_samples, 0u);
         atomicStore(&wg_bounce_hits, 0u);
         atomicStore(&wg_bounce_misses, 0u);
+        atomicStore(&wg_sky_open, 0u);
     }
     workgroupBarrier();
+
+    // 仅 workgroup 0 全部 64 线程并行从相机向上半球（仰角约 6°~90°）发射 1-hit 硬件遮挡射线，
+    // 统计纯几何天空开放度供昼夜校色室内协同，完全解耦太阳仰角与自发光亮度，零额外回读。
+    if (gid.x < SKY_PROBE_RAYS) {
+        let fi = (f32(gid.x) + 0.5) / f32(SKY_PROBE_RAYS);
+        let y = 0.10 + 0.90 * fi;
+        let r = sqrt(max(1.0 - y * y, 0.0));
+        let phi = 2.39996323 * f32(gid.x);
+        let dir = vec3f(cos(phi) * r, y, sin(phi) * r);
+        if (!trace_occluded_masked(frame.camera_pos.xyz, dir, 0.05, RAY_TMAX, RAY_MASK)) {
+            atomicAdd(&wg_sky_open, 1u);
+        }
+    }
 
     estimate_patch(gid.x);
 
     workgroupBarrier();
     if (lid.x == 0u) {
+        if (gid.x == 0u) {
+            atomicAdd(&counters[GI_COUNTER_SKY_OPEN_HITS], atomicLoad(&wg_sky_open));
+            atomicAdd(&counters[GI_COUNTER_SKY_OPEN_TOTAL], SKY_PROBE_RAYS);
+        }
         let r = atomicLoad(&wg_rays);
         if (r > 0u) {
             atomicAdd(&counters[9], r);

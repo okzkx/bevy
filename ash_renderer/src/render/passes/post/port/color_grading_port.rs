@@ -61,6 +61,7 @@ pub struct TodKeyframePatch {
 pub struct TodGradeSnapshot {
     pub enabled: bool,
     pub elevation_deg: f32,
+    pub outdoor_factor: f32,
     pub interpolated: TodGradeOutput,
     pub keyframes: [TodKeyframe; 5],
 }
@@ -292,6 +293,7 @@ pub fn read_tod_grade_snapshot(world: &World) -> Result<TodGradeSnapshot, PortEr
     Ok(TodGradeSnapshot {
         enabled: settings.tod.enabled,
         elevation_deg: state.elevation_deg,
+        outdoor_factor: state.outdoor_factor,
         interpolated: state.output,
         keyframes: settings.tod.keyframes,
     })

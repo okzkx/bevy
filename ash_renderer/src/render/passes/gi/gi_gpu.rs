@@ -15,8 +15,9 @@ use super::config::{GiSettings, SurfaceCacheConfig};
 use super::passes::scheduler::{prepare_gi_frame, GiPrepareContext, GiPreparedFrame};
 use super::resources::{
     GiPipelines, GiSetLayout, ScgiTargets, SurfaceCacheTable, COUNTER_EST_BOUNCE_HITS,
-    COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_STAT_ACTIVE,
-    COUNTER_STAT_CONVERGED, GI_EMISSIVE_CAPACITY, RING_ACTIVE,
+    COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_PATCHES, COUNTER_EST_RAYS, COUNTER_SKY_OPEN_HITS,
+    COUNTER_SKY_OPEN_TOTAL, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_EMISSIVE_CAPACITY,
+    RING_ACTIVE,
 };
 
 /// 供 egui 面板只读展示的 GI 异步统计快照（与 BRP `gi_stats` 同源，零额外 GPU 回读）。
@@ -220,6 +221,17 @@ impl GiGpu {
             emissive_overflow: emissive_raw > GI_EMISSIVE_CAPACITY,
             gate_frozen: self.tables.gate().frozen,
         }
+    }
+
+    /// 返回相机上半球纯几何天空开放度（0 = 全密闭无窗室内，1 = 露天）；无有效探针样本时返回 `None`。
+    #[must_use]
+    pub fn camera_sky_openness(&self) -> Option<f32> {
+        let counters = self.tables.cached_counters();
+        let total = counters[COUNTER_SKY_OPEN_TOTAL];
+        if total == 0 {
+            return None;
+        }
+        Some((counters[COUNTER_SKY_OPEN_HITS] as f32 / total as f32).clamp(0.0, 1.0))
     }
 
     pub(super) fn tables(&self) -> &SurfaceCacheTable {

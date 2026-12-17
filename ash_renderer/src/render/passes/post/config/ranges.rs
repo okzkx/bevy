@@ -79,7 +79,7 @@ pub const POST_PARAM_RANGES: PostParamRanges = PostParamRanges {
 
     exposure_key_ui: 0.002..=0.5,
     exposure_min_scale_ui: 0.01..=2.0,
-    exposure_max_scale_ui: 0.5..=16.0,
+    exposure_max_scale_ui: 0.5..=24.0,
     exposure_rate_ui: 0.05..=10.0,
 
     grading_strength: 0.0..=1.0,

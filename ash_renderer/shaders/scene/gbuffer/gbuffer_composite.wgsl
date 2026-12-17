@@ -184,8 +184,10 @@ fn apply_scgi(
             let ibl_iso = sh_coeffs[0].rgb * 0.28209479 * frame.ibl_intensity;
             let ibl_luma = max(max(dot(ibl.irradiance, luma_w), dot(ibl_iso, luma_w)), 1e-3);
             let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-            // 宏观天空可见度：取消旧硬下限，密闭室内低可见度区平滑压降至 0，半室外至户外顺滑恢复。
-            let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis);
+            let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
+            // 宏观天空可见度：先乘纯几何相机室外权重（密闭室内=0，根治室内自发光灯被误判为露天
+            // 晴空而倒灌室外天空高光），再结合 SCGI/IBL 遮蔽比保留半室外暗拱廊压暗。
+            let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis) * outdoor_sky_gate;
             // 局部微表面与屏幕空间高光遮蔽（Lagarde）：同时调制室外残余高光与室内低频高光基底。
             let local_spec_occ = ibl_local_specular_occlusion(NoV, perceptual_roughness, occlusion, ao);
             let blend = cov * so_strength;
