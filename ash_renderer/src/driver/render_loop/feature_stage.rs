@@ -37,7 +37,7 @@ pub(super) struct FeaturePrepCtx<'a, 'w, 's> {
     pub(super) cluster: &'a mut ClusterInput<'w, 's>,
     pub(super) gap_snapshot: &'a mut ResMut<'w, GapSnapshot>,
     pub(super) overlay: &'a mut OverlayInput<'w, 's>,
-    pub(super) debug_draw: &'a mut DebugDrawInput<'w>,
+    pub(super) debug_draw: &'a mut DebugDrawInput<'w, 's>,
     pub(super) gi: &'a mut GiInput<'w>,
     pub(super) gi_local: &'a mut Local<'s, GiFrameState>,
     pub(super) ssao: &'a mut SsaoInput<'w>,
@@ -208,7 +208,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
     )?;
     let cluster_prepared = create_cluster_build_draw(c.cluster, sc.indirect_count);
     let entity_lookup = |light_slot: u32| c.cluster.entity_for_slot(light_slot);
-    let debug_lines = prepare_debug_draw(
+    let debug_prepared = prepare_debug_draw(
         c.debug_draw,
         DebugDrawFrameArgs {
             ctx: &c.gpu.ctx,
@@ -266,7 +266,8 @@ pub(super) fn run_feature_stage<'rt, 't>(
         gi: gi_prepared.prepared.draw,
         scgi_set: gi_prepared.scgi_set,
         post: post_prepared,
-        debug_lines,
+        selection_outline: debug_prepared.outline,
+        debug_lines: debug_prepared.lines,
         ui,
         outcomes,
         visible_among_live: vis.visible_among_live,

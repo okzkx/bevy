@@ -3,7 +3,7 @@
 
 use super::frame_pool::UploadWait;
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::passes::debug_draw::DebugLineDraw;
+use crate::render::passes::debug_draw::{DebugLineDraw, OutlineFrameDraw};
 use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::ibl::IblFrameDraw;
 use crate::render::passes::lighting::cluster::ClusterFrameDraw;
@@ -72,6 +72,9 @@ pub struct RenderFeatures<'a> {
     // —— ⑦⑧ 后链 + UI ——
     /// ⑦⑧ 后链束：Bloom → tonemap → SMAA → neighborhood（全部来自 `post`）。
     pub post: PostChainDraw,
+    /// 本帧选中物体外轮廓绘制束（无选中网格实体或开关关闭时 `None` 跳过零开销）；
+    /// 第一步在 neighborhood 之前写单通道剪影掩码，第二步在 neighborhood 之后、调试线与 UI 之前合成。
+    pub selection_outline: Option<OutlineFrameDraw>,
     /// 本帧 3D 调试线框绘制束（光源 Gizmo 等，无可见线时 `None` 跳过）；画在 neighborhood 之后、UI 之前。
     pub debug_lines: Option<DebugLineDraw>,
     /// 本帧 UI 绘制束（无 UI 为 None）：overlay 线 + 绘制产物 + 顶点/索引环 buffer。

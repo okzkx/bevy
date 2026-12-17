@@ -664,7 +664,7 @@ def cmd_selection_get(args):
 def cmd_selection_set(args):
     params = {}
     if args.entity is not None:
-        params["entity"] = int(args.entity)
+        params["entity"] = int(args.entity) if args.entity.isdigit() else args.entity
     if args.light_slot is not None:
         params["light_slot"] = args.light_slot
     if args.clear:
@@ -674,6 +674,25 @@ def cmd_selection_set(args):
     if args.auto_switch_entity_tree is not None:
         params["auto_switch_entity_tree"] = args.auto_switch_entity_tree == "true"
     out(rpc(args.host, args.port, "ash_renderer/selection_set", params))
+
+
+def cmd_outline_get(args):
+    out(rpc(args.host, args.port, "ash_renderer/outline_get"))
+
+
+def cmd_outline_set(args):
+    params = {}
+    if args.enabled is not None:
+        params["enabled"] = args.enabled == "true"
+    if args.width_px is not None:
+        params["width_px"] = args.width_px
+    if args.color is not None:
+        params["color_srgb"] = args.color
+    if args.occluded_alpha is not None:
+        params["occluded_alpha"] = args.occluded_alpha
+    if args.reset:
+        params["reset"] = True
+    out(rpc(args.host, args.port, "ash_renderer/outline_set", params))
 
 
 def cmd_raw(args):
@@ -1028,6 +1047,16 @@ def main():
     p.add_argument("--max-click-drag-px", type=float, help="左键点击允许最大位移（逻辑像素）")
     p.add_argument("--auto-switch-entity-tree", choices=["true", "false"], help="点选时是否自动切到实体树页")
     p.set_defaults(func=cmd_selection_set)
+
+    sub.add_parser("outline-get", help="查询选中物体描边配置与每帧统计（ash_renderer/outline_get）").set_defaults(func=cmd_outline_get)
+
+    p = sub.add_parser("outline-set", help="开关与调节选中物体描边（ash_renderer/outline_set）")
+    p.add_argument("--enabled", choices=["true", "false"], help="描边总开关")
+    p.add_argument("--width-px", type=float, help="描边线宽（1..6 px）")
+    p.add_argument("--color", type=float, nargs=3, metavar=("R", "G", "B"), help="描边 sRGB 颜色 [0,1]")
+    p.add_argument("--occluded-alpha", type=float, help="被遮挡部分透明度 [0,1]")
+    p.add_argument("--reset", action="store_true", help="恢复默认设置")
+    p.set_defaults(func=cmd_outline_set)
 
     sub.add_parser("discover", help="列出全部可用 BRP 方法").set_defaults(func=cmd_discover)
 

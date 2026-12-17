@@ -4,7 +4,9 @@ use bevy::prelude::World;
 
 use crate::render::core::port_error::PortError;
 
-use super::super::config::{LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats};
+use super::super::config::{
+    LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats, OutlineSettings, OutlineStats,
+};
 
 /// BRP `light_gizmo_set` 的部分更新载荷。
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
@@ -106,4 +108,67 @@ pub fn apply_light_gizmo_patch(
         stats,
         badges_drawn,
     })
+}
+
+/// BRP `outline_set` 的部分更新载荷。
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+pub struct OutlinePatch {
+    pub enabled: Option<bool>,
+    pub width_px: Option<f32>,
+    pub color_srgb: Option<[f32; 3]>,
+    pub occluded_alpha: Option<f32>,
+    pub reset: Option<bool>,
+}
+
+/// BRP 选中描边读回快照：配置 + 每帧只读统计。
+#[derive(Clone, Copy, Debug)]
+pub struct OutlineSnapshot {
+    pub settings: OutlineSettings,
+    pub stats: OutlineStats,
+}
+
+/// 读取当前选中描边配置与每帧统计。
+pub fn read_outline_snapshot(world: &World) -> Result<OutlineSnapshot, PortError> {
+    let settings = *world
+        .get_resource::<OutlineSettings>()
+        .ok_or_else(|| PortError::internal("OutlineSettings 资源缺失"))?;
+    let stats = world
+        .get_resource::<OutlineStats>()
+        .copied()
+        .unwrap_or_default();
+    Ok(OutlineSnapshot { settings, stats })
+}
+
+/// 应用选中描边配置补丁并夹取合法范围，返回更新后的快照。
+pub fn apply_outline_patch(
+    patch: OutlinePatch,
+    world: &mut World,
+) -> Result<OutlineSnapshot, PortError> {
+    let settings = {
+        let mut s = world
+            .get_resource_mut::<OutlineSettings>()
+            .ok_or_else(|| PortError::internal("OutlineSettings 资源缺失"))?;
+        if patch.reset == Some(true) {
+            *s = OutlineSettings::default();
+        }
+        if let Some(v) = patch.enabled {
+            s.enabled = v;
+        }
+        if let Some(v) = patch.width_px {
+            s.width_px = v;
+        }
+        if let Some(v) = patch.color_srgb {
+            s.color_srgb = v;
+        }
+        if let Some(v) = patch.occluded_alpha {
+            s.occluded_alpha = v;
+        }
+        s.clamp_all();
+        *s
+    };
+    let stats = world
+        .get_resource::<OutlineStats>()
+        .copied()
+        .unwrap_or_default();
+    Ok(OutlineSnapshot { settings, stats })
 }

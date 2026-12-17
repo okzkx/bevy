@@ -8,8 +8,9 @@ use crate::render::{
     Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
     GiSettings, IblSettings, ImageCache, IndirectStats, LightGizmoSettings, LightGizmoStats,
     LodDiagnostics, LodSettings, MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings,
-    PerfLedger, PostGpu, RayTracingSettings, ReflectionSettings, RenderMode, ShaderReloadState,
-    ShadowGpu, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
+    OutlineSettings, OutlineStats, PerfLedger, PostGpu, RayTracingSettings, ReflectionSettings,
+    RenderMode, ShaderReloadState, ShadowGpu, ShadowSettings, SkySettings, SmaaSettings,
+    SsaoSettings, TodGradeState,
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
@@ -134,6 +135,9 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     /// 3D 光源 Gizmo 设置与最近帧统计（与 BRP 同源）
     light_gizmo_3d: ResMut<'w, LightGizmoSettings>,
     light_gizmo_stats: Res<'w, LightGizmoStats>,
+    /// 选中物体描边设置与统计（与 BRP `outline_get`/`outline_set` 同源）
+    outline_settings: ResMut<'w, OutlineSettings>,
+    outline_stats: Res<'w, OutlineStats>,
     /// 相机控制设置与双源输入仲裁态（相机控制页读写）
     camera_motion: ResMut<'w, CameraMotionSettings>,
     camera_arbiter: Res<'w, CameraInputArbiter>,
@@ -170,7 +174,10 @@ impl ToolWindowParams<'_, '_> {
             || self.tree_state.is_changed()
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::Pipeline
-                && (self.shader_reload.is_changed() || self.light_gizmo_3d.is_changed()))
+                && (self.shader_reload.is_changed()
+                    || self.light_gizmo_3d.is_changed()
+                    || self.outline_settings.is_changed()
+                    || self.outline_stats.is_changed()))
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::DirectLight
                 && (self.light_gizmo_3d.is_changed() || self.light_gizmo_stats.is_changed()))
@@ -290,6 +297,8 @@ impl ToolWindowParams<'_, '_> {
                 color_scope: &mut self.color_scope_settings,
                 shader_reload: &mut self.shader_reload,
                 light_gizmo_3d: &mut self.light_gizmo_3d,
+                outline: &mut self.outline_settings,
+                outline_stats: *self.outline_stats,
             }
             .show(body),
             ToolPage::RayTracing => {

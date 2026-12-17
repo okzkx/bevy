@@ -28,7 +28,8 @@ fn outcome_to_json(world: &World, o: &ScenePickOutcome) -> Value {
     json!({
         "hit": o.hit,
         "method": o.method.as_str(),
-        "entity": o.entity.map(Entity::to_bits),
+        "entity": o.entity.map(|e| e.to_string()),
+        "entity_bits": o.entity.map(Entity::to_bits),
         "entity_name": o.entity.and_then(|e| entity_name(world, e)),
         "light_slot": o.light_slot,
         "instance_slot": o.instance_slot,
@@ -54,7 +55,8 @@ fn selection_snapshot_json(world: &World) -> Value {
             .and_then(|r| r.instance_slot)
     });
     json!({
-        "entity": entity.map(Entity::to_bits),
+        "entity": entity.map(|e| e.to_string()),
+        "entity_bits": entity.map(Entity::to_bits),
         "entity_name": entity.and_then(|e| entity_name(world, e)),
         "light_slot": selected.light_slot(),
         "instance_slot": instance_slot,
@@ -153,10 +155,10 @@ pub(crate) fn selection_get(In(_params): In<Option<Value>>, world: &mut World) -
     Ok(selection_snapshot_json(world))
 }
 
-/// `ash_renderer/selection_set` 参数：按实体号/光源槽号选中、清空选中或更新点选联动设置。
+/// `ash_renderer/selection_set` 参数：按实体号（兼容 `"4v1"` 与 `u64` 位）/光源槽号选中、清空选中或更新点选联动设置。
 #[derive(Deserialize, Default)]
 struct SelectionSetParams {
-    entity: Option<u64>,
+    entity: Option<Entity>,
     light_slot: Option<u32>,
     #[serde(default)]
     clear: bool,
@@ -182,8 +184,7 @@ pub(crate) fn selection_set(In(params): In<Option<Value>>, world: &mut World) ->
             CLICK_DRAG_THRESHOLD_RANGE
         )));
     }
-    if let Some(bits) = p.entity {
-        let entity = Entity::from_bits(bits);
+    if let Some(entity) = p.entity {
         if world.get_entity(entity).is_err() {
             return Err(BrpError::entity_not_found(entity));
         }

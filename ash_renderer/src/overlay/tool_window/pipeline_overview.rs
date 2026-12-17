@@ -8,9 +8,10 @@ use bevy::prelude::*;
 use super::ToolPage;
 use crate::render::{
     BloomSettings, ColorScopeSettings, CullSettings, FrameTrace, GiSettings, IblSettings,
-    LightGizmoSettings, LodSettings, OcclusionSettings, PerfLedger, RayTracingSettings,
-    ReflectionSettings, RenderMode, SegmentId, ShaderReloadMode, ShaderReloadState,
-    ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TraceState,
+    LightGizmoSettings, LodSettings, OcclusionSettings, OutlineSettings, OutlineStats, PerfLedger,
+    RayTracingSettings, ReflectionSettings, RenderMode, SegmentId, ShaderReloadMode,
+    ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TraceState,
+    OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
 };
 
 /// 管线总览的跨帧 UI 状态（子行折叠）。
@@ -353,6 +354,8 @@ pub(in crate::overlay) struct PipelinePage<'a> {
     pub(in crate::overlay) color_scope: &'a mut ColorScopeSettings,
     pub(in crate::overlay) shader_reload: &'a mut ShaderReloadState,
     pub(in crate::overlay) light_gizmo_3d: &'a mut LightGizmoSettings,
+    pub(in crate::overlay) outline: &'a mut OutlineSettings,
+    pub(in crate::overlay) outline_stats: OutlineStats,
 }
 
 impl PipelinePage<'_> {
@@ -372,6 +375,28 @@ impl PipelinePage<'_> {
             ui.separator();
             ui.checkbox(&mut self.light_gizmo_3d.enabled, "光源 Gizmo")
                 .on_hover_text("一键开关场景 3D 光源线框与自发光标记（详细分类见「直接光方向」页）");
+            ui.checkbox(&mut self.outline.enabled, "选中描边")
+                .on_hover_text("开关选中物体/子树外轮廓高亮（未选中时零绘制耗时、首次选中前零掩码显存）");
+            if self.outline.enabled {
+                ui.add(
+                    egui::DragValue::new(&mut self.outline.width_px)
+                        .range(OUTLINE_WIDTH_RANGE)
+                        .speed(0.1)
+                        .prefix("宽 ")
+                        .suffix("px"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.outline.occluded_alpha)
+                        .range(OUTLINE_OCCLUDED_ALPHA_RANGE)
+                        .speed(0.02)
+                        .prefix("透 "),
+                )
+                .on_hover_text("被前方几何挡住时的透视轮廓透明度（0 = 隐藏被挡部分）");
+                ui.color_edit_button_rgb(&mut self.outline.color_srgb);
+                if self.outline_stats.active {
+                    ui.weak(format!("{} 图元", self.outline_stats.drawn_primitives));
+                }
+            }
         });
 
         show_shader_reload_bar(ui, self.shader_reload);

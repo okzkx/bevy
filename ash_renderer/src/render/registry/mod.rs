@@ -6,7 +6,9 @@
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;
-use crate::render::passes::debug_draw::DEBUG_LINE_PIPELINE;
+use crate::render::passes::debug_draw::{
+    DEBUG_LINE_PIPELINE, OUTLINE_COMPOSITE_PIPELINE, OUTLINE_MASK_PIPELINE, OUTLINE_MASK_SET_DESC,
+};
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::resources::{
@@ -74,6 +76,8 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     &TRANSPARENT_FORWARD_PIPELINE,
     &OVERLAY_PIPELINE,
     &DEBUG_LINE_PIPELINE,
+    &OUTLINE_MASK_PIPELINE,
+    &OUTLINE_COMPOSITE_PIPELINE,
     &GBUFFER_COMPOSITE_PIPELINE,
     &BLOOM_PREFILTER_PIPELINE,
     &BLOOM_DOWN_PIPELINE,
@@ -190,6 +194,8 @@ pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
     &MARCH_SET_DESC,
     &RESOLVE_SET_DESC,
     &REFLECTION_SAMPLE_SET_DESC,
+    // 选中物体描边单通道剪影掩码采样集（按需懒分配）
+    &OUTLINE_MASK_SET_DESC,
 ];
 
 #[cfg(test)]

@@ -1,8 +1,10 @@
-//! 3D 调试线框与光源 Gizmo 帧侧备料：
+//! 3D 调试线框、光源 Gizmo 与选中物体描边帧侧备料：
 //! - 收集方向光实体、常驻局部灯表（兼容 ECS 实体灯与 BRP `light_spawn` 注入灯）与自发光面光源；
-//! - 自发光列表走 `EmissiveGizmoCache` 静态帧缓存，场景与材质未变时零账本遍历；
-//! - 写入 [`DebugDrawGpu`] 动态顶点环、发布 [`LightGizmoMarkerList`] 供 overlay 叠画 2D 徽标，
-//!   并同步更新 [`LightGizmoStats`]。总开关关闭时零 GPU 工作、零懒分配。
+//! - 选中光源实体或常驻局部灯槽号时，即使全局光源 Gizmo 关闭也自动联动高亮显示该灯 3D 线框与衰减范围；
+//! - 选中带网格实体（或含网格子树的父节点）时，递归收集整棵子树已驻留图元写入单通道剪影掩码，
+//!   未选中或描边关闭时整段跳过零耗时、零懒分配。
+
+use std::collections::HashSet;
 
 use ash::vk;
 use bevy::{ecs::system::SystemParam, pbr::StandardMaterial, prelude::*};
@@ -15,20 +17,31 @@ use crate::{
         light_tint_srgb, resolve_directional_anchor, Context, DebugDrawGpu, DebugLineBuilder,
         DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight, LightClusterTable,
         LightGizmoKind, LightGizmoMarker, LightGizmoMarkerList, LightGizmoSettings,
-        LightGizmoStats, MeshPool,
+        LightGizmoStats, MeshPool, OutlineFrameDraw, OutlinePrimitiveDraw, OutlineSettings,
+        OutlineStats,
     },
-    scene::InstanceLedger,
+    scene::{InstanceLedger, SelectedEntity},
 };
 
 const LIGHT_TYPE_SPOT: u32 = 1;
 
-/// 3D 调试线框备料取用束。
+/// 3D 调试线框与选中描边备料取用束。
 #[derive(SystemParam)]
-pub(in crate::driver) struct DebugDrawInput<'w> {
+pub(in crate::driver) struct DebugDrawInput<'w, 's> {
     pub(in crate::driver) gpu: ResMut<'w, DebugDrawGpu>,
     pub(in crate::driver) settings: Res<'w, LightGizmoSettings>,
     pub(in crate::driver) stats: ResMut<'w, LightGizmoStats>,
     pub(in crate::driver) markers: ResMut<'w, LightGizmoMarkerList>,
+    pub(in crate::driver) outline_settings: Res<'w, OutlineSettings>,
+    pub(in crate::driver) outline_stats: ResMut<'w, OutlineStats>,
+    pub(in crate::driver) selected: Res<'w, SelectedEntity>,
+    pub(in crate::driver) children: Query<'w, 's, Option<&'static Children>>,
+}
+
+/// 调试绘制与选中描边单帧备料产出。
+pub(in crate::driver) struct DebugDrawPrepared {
+    pub(in crate::driver) lines: Option<DebugLineDraw>,
+    pub(in crate::driver) outline: Option<OutlineFrameDraw>,
 }
 
 /// 自发光面光源聚合缓存：静态帧且材质容器未变更时复用已排序结果，避免每帧扫描数千账本行。
@@ -117,12 +130,47 @@ pub(in crate::driver) struct DebugDrawFrameArgs<'a, 'w, 's> {
     pub(in crate::driver) emissive_cache: &'a mut EmissiveGizmoCache,
 }
 
-/// 准备本帧 3D 调试线框绘制束（方向光 / 点光源 / 聚光灯 / 自发光面光源）并发布世界标记清单。
+/// 收集选中实体（含其父节点子树）全部已驻留的可渲染图元，用于合画统一外轮廓。
+pub(crate) fn collect_selected_subtree_primitives(
+    root: Entity,
+    children: &Query<Option<&Children>>,
+    ledger: &InstanceLedger,
+    pool: &MeshPool,
+) -> Vec<OutlinePrimitiveDraw> {
+    let mut stack = vec![root];
+    let mut visited = HashSet::new();
+    let mut out = Vec::new();
+    while let Some(entity) = stack.pop() {
+        if !visited.insert(entity) {
+            continue;
+        }
+        if let Some(row) = ledger.row(entity)
+            && let Some(instance_slot) = row.instance_slot
+            && let Some(mesh_slot) = pool.resident(row.mesh.id())
+            && mesh_slot.index_count > 0
+        {
+            out.push(OutlinePrimitiveDraw {
+                first_index: mesh_slot.first_index(),
+                index_count: mesh_slot.index_count,
+                vertex_base: mesh_slot.vertex_base(),
+                instance_slot,
+            });
+        }
+        if let Ok(Some(kids)) = children.get(entity) {
+            for child in kids.iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+    out
+}
+
+/// 准备本帧 3D 调试线框与选中物体外轮廓录制束，并同步发布世界光源标记清单。
 pub(in crate::driver) fn prepare_debug_draw(
-    input: &mut DebugDrawInput<'_>,
+    input: &mut DebugDrawInput<'_, '_>,
     args: DebugDrawFrameArgs<'_, '_, '_>,
     scratch: &mut Vec<DebugLineVertex>,
-) -> Result<Option<DebugLineDraw>, BevyError> {
+) -> Result<DebugDrawPrepared, BevyError> {
     let DebugDrawFrameArgs {
         ctx,
         slot,
@@ -138,10 +186,40 @@ pub(in crate::driver) fn prepare_debug_draw(
         emissive_cache,
     } = args;
 
+    let selected_entity = input.selected.entity();
+    let selected_light_slot = input.selected.light_slot();
+
+    // ---- 1. 选中物体外轮廓（按需单通道剪影掩码，未选中时零绘制、零懒分配） ----
+    let mut outline_settings = *input.outline_settings;
+    outline_settings.clamp_all();
+    let outline_primitives = if outline_settings.enabled
+        && let Some(root) = selected_entity
+    {
+        collect_selected_subtree_primitives(root, &input.children, ledger, pool)
+    } else {
+        Vec::new()
+    };
+    let drawn_primitives = outline_primitives.len() as u32;
+    let outline = input
+        .gpu
+        .prepare_outline(ctx, slot, extent, outline_settings, outline_primitives)
+        .or_fatal("选中描边剪影掩码分配失败，渲染链无法继续")?;
+    let next_outline_stats = OutlineStats {
+        active: outline.is_some(),
+        drawn_primitives,
+        mask_gpu_bytes: input.gpu.outline_mask_gpu_bytes(),
+    };
+    if *input.outline_stats != next_outline_stats {
+        *input.outline_stats = next_outline_stats;
+    }
+
+    // ---- 2. 3D 调试线框与光源 Gizmo（支持选中光源强制高亮联动） ----
     let mut settings = *input.settings;
     settings.clamp_all();
+    let gizmo_master = settings.any_category_enabled();
+    let has_selection = selected_entity.is_some() || selected_light_slot.is_some();
 
-    if !settings.any_category_enabled() {
+    if !gizmo_master && !has_selection {
         input.markers.clear();
         let idle = LightGizmoStats {
             gpu_buffer_bytes: input.gpu.gpu_buffer_bytes(),
@@ -150,7 +228,10 @@ pub(in crate::driver) fn prepare_debug_draw(
         if *input.stats != idle {
             *input.stats = idle;
         }
-        return Ok(None);
+        return Ok(DebugDrawPrepared {
+            lines: None,
+            outline,
+        });
     }
 
     let mut builder = DebugLineBuilder::new(scratch);
@@ -162,19 +243,24 @@ pub(in crate::driver) fn prepare_debug_draw(
     let mut emissive_shown = 0u32;
     let mut emissive_max_power = 0.0f32;
 
-    if settings.show_directional {
-        for (entity, tf, light) in directional_lights.iter() {
-            directional_count += 1;
-            let (anchor, scale) = resolve_directional_anchor(tf.translation(), scene_aabb);
-            let linear = LinearRgba::from(light.color);
-            let rgb = [linear.red, linear.green, linear.blue];
-            builder.push_directional_light(DirectionalGizmoDesc {
-                anchor,
-                dir_to_light: *tf.back(),
-                color: rgb,
-                scale,
-                highlighted: false,
-            });
+    for (entity, tf, light) in directional_lights.iter() {
+        let is_selected = selected_entity == Some(entity);
+        let draw_this = (gizmo_master && settings.show_directional) || is_selected;
+        if !draw_this {
+            continue;
+        }
+        directional_count += 1;
+        let (anchor, scale) = resolve_directional_anchor(tf.translation(), scene_aabb);
+        let linear = LinearRgba::from(light.color);
+        let rgb = [linear.red, linear.green, linear.blue];
+        builder.push_directional_light(DirectionalGizmoDesc {
+            anchor,
+            dir_to_light: *tf.back(),
+            color: rgb,
+            scale,
+            highlighted: is_selected,
+        });
+        if gizmo_master && settings.show_badges || is_selected {
             let tint = light_tint_srgb(rgb, [255, 220, 110], 255);
             markers.push(LightGizmoMarker {
                 kind: LightGizmoKind::Directional,
@@ -184,29 +270,32 @@ pub(in crate::driver) fn prepare_debug_draw(
                 light_slot: None,
                 importance: 1.0e9,
                 range_hint: scale * 8.0,
-                highlighted: false,
+                highlighted: is_selected,
             });
         }
     }
 
-    if settings.show_point || settings.show_spot {
-        for light_slot in clusters.active_light_slots() {
-            let Some(record) = clusters.light_record(light_slot) else {
-                continue;
-            };
-            let is_spot = record.light_type() == LIGHT_TYPE_SPOT;
-            if is_spot {
-                if !settings.show_spot {
-                    continue;
-                }
-                spot_count += 1;
-            } else {
-                if !settings.show_point {
-                    continue;
-                }
-                point_count += 1;
-            }
-            builder.push_local_light(&record, settings.show_range, false);
+    for light_slot in clusters.active_light_slots() {
+        let Some(record) = clusters.light_record(light_slot) else {
+            continue;
+        };
+        let is_spot = record.light_type() == LIGHT_TYPE_SPOT;
+        let light_entity = entity_for_light_slot(light_slot);
+        let is_selected = selected_light_slot == Some(light_slot)
+            || (selected_entity.is_some() && selected_entity == light_entity);
+        let category_on = gizmo_master && if is_spot { settings.show_spot } else { settings.show_point };
+        if !category_on && !is_selected {
+            continue;
+        }
+        if is_spot {
+            spot_count += 1;
+        } else {
+            point_count += 1;
+        }
+        // 选中光源时强制展示其衰减范围球/光锥与高亮线框，直观核对照射范围。
+        let show_range = settings.show_range || is_selected;
+        builder.push_local_light(&record, show_range, is_selected);
+        if (gizmo_master && settings.show_badges) || is_selected {
             let rgb = [
                 record.color_intensity[0],
                 record.color_intensity[1],
@@ -230,16 +319,16 @@ pub(in crate::driver) fn prepare_debug_draw(
                     record.pos_radius[2],
                 ),
                 color_srgb: [tint[0], tint[1], tint[2]],
-                entity: entity_for_light_slot(light_slot),
+                entity: light_entity,
                 light_slot: Some(light_slot),
                 importance: record.color_intensity[3].max(1.0) * record.pos_radius[3].max(1.0),
                 range_hint: record.pos_radius[3].max(1.0),
-                highlighted: false,
+                highlighted: is_selected,
             });
         }
     }
 
-    if settings.show_emissive {
+    if gizmo_master && settings.show_emissive {
         let all_emissive = emissive_cache.get_or_update(
             ledger,
             pool,
@@ -256,7 +345,8 @@ pub(in crate::driver) fn prepare_debug_draw(
         emissive_max_power = max_p;
         emissive_shown = shown.len() as u32;
         for item in shown {
-            builder.push_emissive_area(item.wmin, item.wmax, item.color_linear, false);
+            let is_selected = selected_entity == Some(item.entity);
+            builder.push_emissive_area(item.wmin, item.wmax, item.color_linear, is_selected);
             let tint = light_tint_srgb(item.color_linear, [255, 200, 120], 255);
             markers.push(LightGizmoMarker {
                 kind: LightGizmoKind::Emissive,
@@ -266,7 +356,7 @@ pub(in crate::driver) fn prepare_debug_draw(
                 light_slot: None,
                 importance: item.power,
                 range_hint: item.extents.length().max(0.5),
-                highlighted: false,
+                highlighted: is_selected,
             });
         }
     }
@@ -277,7 +367,7 @@ pub(in crate::driver) fn prepare_debug_draw(
     let line_vertices = builder.vertex_count();
     let truncated = builder.truncated();
 
-    let draw = input
+    let lines = input
         .gpu
         .prepare_lines(ctx, slot, extent, settings.occluded_alpha, scratch)
         .or_fatal("3D 调试线框动态顶点环分配或写入失败，渲染链无法继续")?;
@@ -297,5 +387,5 @@ pub(in crate::driver) fn prepare_debug_draw(
     if *input.stats != stats {
         *input.stats = stats;
     }
-    Ok(draw)
+    Ok(DebugDrawPrepared { lines, outline })
 }

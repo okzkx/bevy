@@ -7,7 +7,8 @@ use bevy::{prelude::*, window::WindowResized};
 use crate::{
     common::error_syntax::ResultTierExt,
     render::{
-        Context, GiGpu, ReflectionGpu, ShadowGpu, SsaoGpu, VisibilityGpu, MAX_FRAMES_IN_FLIGHT,
+        Context, DebugDrawGpu, GiGpu, ReflectionGpu, ShadowGpu, SsaoGpu, VisibilityGpu,
+        MAX_FRAMES_IN_FLIGHT,
     },
 };
 
@@ -70,6 +71,7 @@ pub(super) struct ResizeTargets<'a, 'w, 's> {
     pub(super) reflection: &'a mut ReflectionGpu,
     pub(super) shadow: &'a mut ShadowGpu,
     pub(super) gi: &'a mut GiGpu,
+    pub(super) debug_draw: &'a mut DebugDrawGpu,
 }
 
 /// 尺寸变化 → 帧首统一重建（时机在 `acquire_index` 之前）：
@@ -129,9 +131,12 @@ pub(super) fn rebuild_size_dependent(t: ResizeTargets<'_, '_, '_>) -> Result<(),
         .or_fatal("阴影遮罩目标重建失败，渲染链无法继续")?;
     t.gi.resize_idle(ctx, extent)
         .or_fatal("GI SCGI 目标重建失败，渲染链无法继续")?;
+    t.debug_draw
+        .resize_idle(ctx, extent)
+        .or_fatal("选中描边剪影掩码重建失败，渲染链无法继续")?;
 
     info!(
-        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，11 项子系统含 GiGpu）",
+        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，12 项子系统含 GiGpu 与 DebugDrawGpu）",
         extent.width, extent.height,
     );
     Ok(())

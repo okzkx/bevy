@@ -51,6 +51,7 @@ pub(crate) fn draw_frame(
                 reflection: &mut input.reflection.gpu,
                 shadow: &mut input.shadow.gpu,
                 gi: &mut input.gi.gpu,
+                debug_draw: &mut input.debug_draw.gpu,
             })
         })?;
 

@@ -1,4 +1,5 @@
-//! 3D 调试绘制功能包：显示域 3D 调试线框（前景实亮 + 被挡半透）与光源 Gizmo 配置/统计/控制面。
+//! 3D 调试绘制与选中描边功能包：显示域 3D 调试线框（前景实亮 + 被挡半透）、光源 Gizmo 与
+//! 按需单通道剪影外轮廓通道。
 
 pub(crate) mod config;
 pub(crate) mod debug_draw_gpu;
@@ -11,8 +12,12 @@ pub use self::config::{
     project_world_to_logical, resolve_directional_anchor, DebugLineBuilder, DebugLineVertex,
     DirectionalGizmoDesc, EmissiveAreaLight, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
     LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,
-    DEBUG_LINE_VERTEX_CAPACITY,
+    OutlinePrimitiveDraw, OutlineSettings, OutlineStats, DEBUG_LINE_VERTEX_CAPACITY,
+    OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
 };
-pub use self::debug_draw_gpu::DebugDrawGpu;
-pub use self::passes::DebugLineDraw;
-pub(crate) use self::passes::DEBUG_LINE_PIPELINE;
+pub use self::debug_draw_gpu::{DebugDrawGpu, DebugDrawStage};
+pub use self::passes::{DebugLineDraw, OutlineFrameDraw};
+pub(crate) use self::passes::{
+    DEBUG_LINE_PIPELINE, OUTLINE_COMPOSITE_PIPELINE, OUTLINE_MASK_PIPELINE,
+};
+pub(crate) use self::resources::OUTLINE_MASK_SET_DESC;

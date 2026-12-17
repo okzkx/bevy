@@ -130,9 +130,11 @@ pub use passes::post::{
 pub use passes::debug_draw::{
     estimate_emissive_power, filter_emissive_by_power, light_tint_srgb, orthonormal_basis,
     port as debug_draw_port, project_world_to_logical, resolve_directional_anchor, DebugDrawGpu,
-    DebugLineBuilder, DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight,
-    LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker, LightGizmoMarkerList,
-    LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats, DEBUG_LINE_VERTEX_CAPACITY,
+    DebugDrawStage, DebugLineBuilder, DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc,
+    EmissiveAreaLight, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
+    LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,
+    OutlineFrameDraw, OutlinePrimitiveDraw, OutlineSettings, OutlineStats,
+    DEBUG_LINE_VERTEX_CAPACITY, OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
 };
 pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};
 pub(crate) use passes::overlay::UiVertex;

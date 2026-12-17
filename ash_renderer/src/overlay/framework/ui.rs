@@ -293,8 +293,9 @@ fn run_egui_pass(
         .visual_signature(cursor_cfg.scale);
     let cursor_changed = *gate.last_virtual_cursor != cursor_sig;
     let light_gizmo_cfg = ui.tools.light_gizmo_3d_settings();
-    let badges_active =
-        light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges && !ui.light_markers.markers.is_empty();
+    let has_highlighted_marker = ui.light_markers.markers.iter().any(|m| m.highlighted);
+    let badges_active = !ui.light_markers.markers.is_empty()
+        && ((light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges) || has_highlighted_marker);
     let light_badges_sig = if badges_active {
         cam_view.map(|(pos, rot, _)| {
             LightBadgesVisualKey::new(ui.light_markers.generation, pos, rot, size)
