@@ -117,12 +117,8 @@ pub(super) fn upload_batch(
         planned.push((id, replace, c, vertex, index));
     }
     for ((id, handle, spec, _, bcn), (_, gpu)) in image_specs.iter().zip(&gpu_images) {
-        // 上一阶段已验 Some,同一次系统调用内资产不变,取不到是状态矛盾
-        let image = image_assets
-            .get(handle)
-            .ok_or_fatal(format!("贴图 {id:?} 在规格映射与排批之间消失,状态矛盾"))?;
         if let Some(baked) = bcn {
-            // 块压缩直通：全链块数据连排，offset 对齐到块字节倍数(VUID 红线)
+            // 块压缩直通：全链或尾部子链块数据连排，offset 对齐到块字节倍数(VUID 红线)
             let bb = u64::from(block_bytes(baked.format));
             while !(staging.len() as u64).is_multiple_of(bb) {
                 staging.push(0);
@@ -139,6 +135,10 @@ pub(super) fn upload_batch(
             });
             continue;
         }
+        // RGBA8 未压缩直通：上一阶段已验 Some，取不到是状态矛盾
+        let image = image_assets
+            .get(handle)
+            .ok_or_fatal(format!("贴图 {id:?} 在规格映射与排批之间消失,状态矛盾"))?;
         let bytes = image
             .data
             .as_ref()

@@ -19,8 +19,8 @@ use thiserror::Error;
 use crate::render::full_mip_chain;
 use crate::render::transfer_abi::level_bytes;
 
-/// 缓存键与缓存文件格式都挂这个版本号：编码行为变了，旧缓存自然失效。
-pub(in crate::driver) const BAKE_VERSION: u32 = 2;
+/// 缓存键与缓存文件格式都挂这个版本号：编码行为或文件布局变了，旧缓存自然失效。
+pub(in crate::driver) const BAKE_VERSION: u32 = 3;
 
 /// 贴图数据角色。枚举顺序即优先级：同一张图被多个角色引用时取最小者（数据角色
 /// 优先于颜色角色——数据图用颜色格式会糊，颜色图用数据格式会丢通道）。
@@ -85,13 +85,6 @@ impl TextureRole {
             }),
         }
     }
-
-    /// 角色 → BCn 目标格式（sRGB 语义随角色定：颜色类 sRGB、数据类线性）。
-    /// `None` = 该角色不压缩，调用方走 RGBA8 现行路径。
-    #[must_use]
-    pub(in crate::driver) fn target_format(self, has_alpha: bool) -> Option<vk::Format> {
-        self.target_spec(has_alpha).map(|(format, _)| format)
-    }
 }
 
 /// 烘焙拒绝：不影响帧循环，调用方 warn 后按 RGBA8 现行路径兜底。
@@ -107,19 +100,65 @@ pub(in crate::driver) enum BakeError {
     Bc7(String),
 }
 
-/// 一次烘焙的产物：各级块数据连排，offset 按 [`level_bytes`] 累计即得。
-#[derive(Debug)]
+/// 一次烘焙或按需截断的产物：从 `base_mip` 到末级的块数据连排，offset 按 [`level_bytes`] 累计即得。
+#[derive(Debug, Clone)]
 pub(in crate::driver) struct BakedBcn {
     pub format: vk::Format,
-    /// level-0 宽高（已补到 4 的倍数，建 VkImage 按这对）。
+    /// 本切片对应的起始 mip 级（0 = 全高清，>0 = 尾部低清子链）。
+    pub base_mip: u32,
+    /// 原始完整 level-0 宽高（已补到 4 的倍数）。
+    pub full_width: u32,
+    pub full_height: u32,
+    /// 原始完整 mip 链总级数。
+    pub full_mip_levels: u32,
+    /// 本切片顶级（即 `base_mip`）宽高，建 VkImage 按这对。
     pub width: u32,
     pub height: u32,
+    /// 本切片包含的 mip 级数（`= full_mip_levels - base_mip`）。
     pub mip_levels: u32,
     pub data: Vec<u8>,
 }
 
+/// 某级 mip 的像素尺寸（最小夹到 1，末级合法）。
+#[must_use]
+pub(in crate::driver) fn mip_extent(full_width: u32, full_height: u32, level: u32) -> (u32, u32) {
+    ((full_width >> level).max(1), (full_height >> level).max(1))
+}
+
+/// 计算低清尾部常驻的起始 mip 级：找最精细且长宽均不超过 `max_dim` 的层级。
+/// 非 2 的幂尺寸若某级仍 ≥ 4 却不是 4 的倍数，继续向更粗级退一步以避开驱动块对齐差异；
+/// 原图本就不超过 `max_dim` 时返回 0（无需拆分）。
+#[must_use]
+pub(in crate::driver) fn tail_base_mip(
+    full_width: u32,
+    full_height: u32,
+    full_mip_levels: u32,
+    max_dim: u32,
+) -> u32 {
+    if full_mip_levels <= 1 || max_dim == 0 || full_width.max(full_height) <= max_dim {
+        return 0;
+    }
+    let last = full_mip_levels - 1;
+    let mut candidate = last;
+    for level in 0..full_mip_levels {
+        let (w, h) = mip_extent(full_width, full_height, level);
+        if w <= max_dim && h <= max_dim {
+            candidate = level;
+            break;
+        }
+    }
+    for level in candidate..full_mip_levels {
+        let (w, h) = mip_extent(full_width, full_height, level);
+        let aligned = (w < 4 || w.is_multiple_of(4)) && (h < 4 || h.is_multiple_of(4));
+        if aligned {
+            return level;
+        }
+    }
+    last
+}
+
 impl BakedBcn {
-    /// 某级 mip 的压缩字节数。
+    /// 某级 mip（相对本切片，0 = 本切片顶级）的压缩字节数。
     ///
     /// 宽/高按 `max(1)` 夹住：减半链在同一维降到 1 后不再降，末级仍写一个块。
     /// 不夹会让非方形贴图的末级算成 0 字节，与 bake 实际写入不符（staging 少分配
@@ -137,6 +176,36 @@ impl BakedBcn {
     #[must_use]
     pub(in crate::driver) fn total_bytes(&self) -> u64 {
         (0..self.mip_levels).map(|l| self.level_bytes(l)).sum()
+    }
+
+    /// 从已有链切出 `[target_base_mip..full_mip_levels]` 子链，免去重复编码或重读磁盘。
+    #[must_use]
+    pub(in crate::driver) fn slice_from(&self, target_base_mip: u32) -> Option<Self> {
+        let clamped = target_base_mip.min(self.full_mip_levels.saturating_sub(1));
+        if clamped < self.base_mip {
+            return None;
+        }
+        if clamped == self.base_mip {
+            return Some(self.clone());
+        }
+        let rel_start = clamped - self.base_mip;
+        let byte_start: usize = (0..rel_start)
+            .map(|l| self.level_bytes(l) as usize)
+            .sum();
+        let data = self.data.get(byte_start..)?.to_vec();
+        let (width, height) = mip_extent(self.full_width, self.full_height, clamped);
+        let mip_levels = self.full_mip_levels - clamped;
+        Some(Self {
+            format: self.format,
+            base_mip: clamped,
+            full_width: self.full_width,
+            full_height: self.full_height,
+            full_mip_levels: self.full_mip_levels,
+            width,
+            height,
+            mip_levels,
+            data,
+        })
     }
 }
 
@@ -222,6 +291,10 @@ pub(in crate::driver) fn bake_with_alpha(
     );
     Ok(BakedBcn {
         format,
+        base_mip: 0,
+        full_width: level0_w,
+        full_height: level0_h,
+        full_mip_levels: mip_levels,
         width: level0_w,
         height: level0_h,
         mip_levels,
@@ -415,6 +488,24 @@ mod tests {
             bake(TextureRole::Normal, &[], 4, 0),
             Err(BakeError::ZeroDimensions { width: 4, height: 0 })
         ));
+    }
+
+    #[test]
+    fn tail_base_mip_and_slice_from_match_expected_levels() {
+        assert_eq!(tail_base_mip(2048, 2048, 12, 128), 4);
+        assert_eq!(tail_base_mip(1024, 1024, 11, 128), 3);
+        assert_eq!(tail_base_mip(256, 256, 9, 128), 1);
+        assert_eq!(tail_base_mip(128, 128, 8, 128), 0);
+        assert_eq!(tail_base_mip(64, 64, 7, 128), 0);
+
+        let full = bake(TextureRole::BaseColor, &solid(32, 16, 40, 80, 120), 32, 16).unwrap();
+        let tail = full.slice_from(2).expect("切片 2 应合法");
+        assert_eq!(tail.base_mip, 2);
+        assert_eq!((tail.width, tail.height), (8, 4));
+        assert_eq!((tail.full_width, tail.full_height), (32, 16));
+        assert_eq!(tail.mip_levels, full.mip_levels - 2);
+        assert_eq!(tail.data.len() as u64, tail.total_bytes());
+        assert!(tail.slice_from(1).is_none(), "不能从低清切片反向切出更细级");
     }
 
     fn solid(width: u32, height: u32, r: u8, g: u8, b: u8) -> Vec<u8> {

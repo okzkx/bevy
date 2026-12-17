@@ -19,7 +19,7 @@
 //! `ImageSampler::Default` 按 ImagePlugin 全局默认(linear)解析,格式角色以
 //! `texture_descriptor.format` 的 Srgb 后缀为准,不二次推断。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     app::OnAppExitSystems, asset::AssetId, ecs::system::SystemParam, image::Image,
@@ -30,7 +30,7 @@ use ash_macros::system;
 
 use crate::{
     common::error_syntax::{OnceLog, ResultTierExt},
-    driver::assets::BcnCache,
+    driver::assets::{BakeError, BcnWorkOutcome, BcnWorkerPool},
     render::{
         instance_abi::OBJECT_RECORD_SIZE, BindlessTextureTable, Context, FramePool, ImageCache,
         InstanceTable, MeshPool, OverlayGpu, RayTracingGpu, Uploader,
@@ -87,8 +87,10 @@ struct UploadState {
     warned_images: HashSet<AssetId<Image>>,
     /// "脏集首次清空且账本非空"报一次(稳态零盘点零上传的基准)。
     settled_logged: OnceLog,
-    /// BCn 烘焙缓存(首次有压缩角色贴图时懒建;缓存是优化不是正确性)。
-    bcn_cache: Option<BcnCache>,
+    /// 后台 BCn 烘焙与磁盘缓存工作池（首次遇到压缩角色贴图时懒建；主线程零同步烘焙）。
+    bcn_workers: Option<BcnWorkerPool>,
+    /// 后台已产出、待主线程上传消费的 BCn 结果（按资产身份存 `(image_epoch, outcome)`）。
+    ready_bcn: HashMap<AssetId<Image>, (u64, Result<BcnWorkOutcome, BakeError>)>,
     /// BLAS 排建待重算：本帧有 mesh 提交/回收或 LOD 组变化时置位，下一轮 flush 开头重扫。
     blas_dirty: bool,
     /// 上次重扫 BLAS 时的 LOD 组代数（档位到货/退场会改变"最粗已驻留变体"）。
@@ -155,7 +157,7 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
         state.blas_dirty = true;
     }
     let (drained_slots, cleared_object_slots) = drain_graveyards(&mut data)?;
-    if reclaim_retired(&mut data, drained_slots) {
+    if reclaim_retired(&mut data, drained_slots, &mut state) {
         state.blas_dirty = true;
     }
     // BLAS 排建重扫：上帧提交的资产已驻留、退役的已出账，是排建/换档的唯一时机

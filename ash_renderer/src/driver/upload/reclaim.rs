@@ -4,7 +4,7 @@ use bevy::{asset::AssetId, ecs::error::BevyError, prelude::*};
 
 use crate::common::error_syntax::ResultTierExt;
 
-use super::UploadData;
+use super::{UploadData, UploadState};
 
 /// 统一排空点(内容重传/卸载/替换换下的旧资源):"图形最后使用 = 全部帧槽 fence"且
 /// "上传完成 = 停尸房票据"后才销毁/归还,各路径空房判定,非空才等待。排空失败不重试,
@@ -53,7 +53,11 @@ pub(super) fn drain_graveyards(data: &mut UploadData) -> Result<(usize, Vec<u32>
 ///
 /// 坑:必须先于脏行盘点——同帧"卸载又重载同身份"的行要看到驻留已出账,否则被旧条目
 /// 误判为已完成。
-pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bool {
+pub(super) fn reclaim_retired(
+    data: &mut UploadData,
+    drained_slots: usize,
+    state: &mut UploadState,
+) -> bool {
     let UploadData {
         ledger,
         invalidations,
@@ -97,6 +101,10 @@ pub(super) fn reclaim_retired(data: &mut UploadData, drained_slots: usize) -> bo
         if image_cache.retire(id, tables) {
             image_reclaimed += 1;
         }
+        if let Some(workers) = state.bcn_workers.as_mut() {
+            workers.cancel(id);
+        }
+        state.ready_bcn.remove(&id);
         invalidations.consume_image(id);
     }
     let reclaimed = mesh_reclaimed + image_reclaimed;
