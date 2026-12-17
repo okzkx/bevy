@@ -13,72 +13,69 @@ use crate::{
     scene::InstanceLedger,
 };
 
-use super::frame_input::FrameInput;
+use super::frame_input::FrameCoreInput;
 use super::stage_state::{resolve_display_mode, ScenePrepared};
 
 /// 执行阶段 1：组装 DrawList、写入阴影与分簇 UBO 以及本槽四实例环。
 pub(super) fn run_scene_stage(
-    input: &mut FrameInput,
+    core: &mut FrameCoreInput<'_, '_>,
     slot: usize,
     extent: vk::Extent2D,
     watch: &mut FrameStopwatch,
 ) -> Result<ScenePrepared, BevyError> {
     let sources = DrawabilitySources::new(
-        &input.scene.pool,
-        &input.scene.std_materials,
-        &input.scene.lod_groups,
-        input.scene.residency_settings.floor_anchor,
+        &core.scene.pool,
+        &core.scene.std_materials,
+        &core.scene.lod_groups,
+        core.scene.residency_settings.floor_anchor,
     );
-    drawlist::assemble_update(&mut input.scene.ledger, sources);
+    drawlist::assemble_update(&mut core.scene.ledger, sources);
     watch.assemble_done();
-    input
-        .scene
-        .verify
-        .verify_assembly(&input.scene.ledger, sources);
+    core.scene.verify.verify_assembly(&core.scene.ledger, sources);
 
     // 静态/模型脏判据必须在 `ParityDirty::take` 清空脏集之前取样。
     let scene_clean =
-        input.scene.ledger.is_quiescent() && !input.scene.ledger.parity_dirty_pending();
-    let model_only = input.scene.ledger.model_only_change();
-    let lod_pending = input.scene.ledger.parity_dirty_pending_lod();
-    let dirty = ParityDirty::take(&mut input.scene.ledger, slot);
-    let emissive_changed_slots = input.scene.ledger.model_dirty_slots(&dirty.model);
+        core.scene.ledger.is_quiescent() && !core.scene.ledger.parity_dirty_pending();
+    let model_only = core.scene.ledger.model_only_change();
+    let lod_pending = core.scene.ledger.parity_dirty_pending_lod();
+    let dirty = ParityDirty::take(&mut core.scene.ledger, slot);
+    let emissive_changed_slots = core.scene.ledger.model_dirty_slots(&dirty.model);
 
-    let ledger: &InstanceLedger = &input.scene.ledger;
+    let ledger: &InstanceLedger = &core.scene.ledger;
     let assembly = ledger.assembly_view();
     let indirect_count = assembly.slots.len() as u32;
     let pending_rows = ledger.len() - assembly.slots.len();
-    input
+    core.scratch
         .logs
         .log_assembly_status(pending_rows, ledger.len(), assembly.alpha_override);
     watch.rings_dirty_log_done();
 
-    let render_mode = *input.scene.render_mode;
-    let display_mode = resolve_display_mode(render_mode, input.shadow.settings.debug_mode);
-    let view = FrameView::from_camera(&input.scene.cameras, &mut input.logs);
+    let render_mode = *core.scene.render_mode;
+    let display_mode = resolve_display_mode(render_mode, core.skin.shadow.settings.debug_mode);
+    let view = FrameView::from_camera(&core.scene.cameras, &mut core.scratch.logs);
     let light = FrameLight::gather(
-        &input.scene.lights,
+        &core.scene.lights,
         &view,
-        input.scene.ambient.as_deref(),
+        core.scene.ambient.as_deref(),
         render_mode,
         ledger.is_empty(),
-        &mut input.logs,
+        &mut core.scratch.logs,
     );
     watch.rings_view_light_done();
 
-    let ibl_plan = input.ibl.prepare_plan(&input.scene.sky, &light, &view);
+    let ibl_plan = core.skin.ibl.prepare_plan(&core.scene.sky, &light, &view);
     watch.rings_ibl_done();
 
-    let scene_aabb = input.scene_aabb_cache.get_or_update(
+    let scene_aabb = core.scratch.scene_aabb_cache.get_or_update(
         ledger,
-        &input.scene.pool,
+        &core.scene.pool,
         assembly.slots.len(),
         scene_clean,
     );
     watch.rings_aabb_done();
 
-    let shadow_plan = input.shadow.prepare_ubo(super::prepare::ShadowUboArgs {
-        ctx: &input.gpu.ctx,
+    let shadow_plan = core.skin.shadow.prepare_ubo(super::prepare::ShadowUboArgs {
+        ctx: &core.gpu.ctx,
         extent,
         slot,
         view: &view,
@@ -88,28 +85,28 @@ pub(super) fn run_scene_stage(
         count: indirect_count,
     })?;
     watch.rings_shadow_ubo_done();
-    input.cluster.write_slot(slot, &view, extent)?;
+    core.skin.cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
 
-    drawlist::write_model_ring(&mut input.scene.instance_table, ledger, &dirty.model, slot)?;
+    drawlist::write_model_ring(&mut core.scene.instance_table, ledger, &dirty.model, slot)?;
     let has_transparent_material = drawlist::write_material_ring(
-        &mut input.scene.instance_table,
-        &input.scene.std_materials,
-        &input.scene.image_cache,
+        &mut core.scene.instance_table,
+        &core.scene.std_materials,
+        &core.scene.image_cache,
         assembly.materials,
         slot,
     )?;
     drawlist::write_presence_ring(
-        &mut input.scene.instance_table,
+        &mut core.scene.instance_table,
         assembly.slots,
         slot,
-        &mut input.presence_scratch,
+        &mut core.scratch.presence_scratch,
     )?;
     let clear_lod_slots = drawlist::write_lod_table_ring(
-        &mut input.scene.instance_table,
+        &mut core.scene.instance_table,
         ledger,
-        &input.scene.pool,
-        &input.scene.lod_groups,
+        &core.scene.pool,
+        &core.scene.lod_groups,
         &dirty.lod,
         slot,
     )?;

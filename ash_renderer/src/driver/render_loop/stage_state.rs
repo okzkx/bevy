@@ -55,6 +55,7 @@ pub(super) struct FrameOutcomes {
     pub(super) lod: SegmentOutcome,
     pub(super) indirect: SegmentOutcome,
     pub(super) shadow: SegmentOutcome,
+    pub(super) screen_shadow: SegmentOutcome,
     pub(super) cluster: SegmentOutcome,
     pub(super) transparent: SegmentOutcome,
     pub(super) gi: SegmentOutcome,
@@ -191,7 +192,7 @@ pub(super) fn apply_frame_trace(
     frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
     frame_trace.apply(SegmentId::Scgi, outcomes.gi);
     frame_trace.apply(SegmentId::Ssao, outcomes.ssao);
-    frame_trace.apply(SegmentId::ScreenShadow, outcomes.shadow);
+    frame_trace.apply(SegmentId::ScreenShadow, outcomes.screen_shadow);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
     frame_trace.apply(
         SegmentId::SubSky,
@@ -229,6 +230,7 @@ mod tests {
             lod: SegmentOutcome::Recorded,
             indirect: SegmentOutcome::Recorded,
             shadow: SegmentOutcome::Recorded,
+            screen_shadow: SegmentOutcome::Recorded,
             cluster: SegmentOutcome::Recorded,
             transparent: SegmentOutcome::AutoSkipped("no transparent"),
             gi,

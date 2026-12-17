@@ -1,6 +1,8 @@
-//! draw_frame 的参数束：按特性分子束声明本系统要取用的资源，编排逻辑在
-//! [`super::draw_frame`]。束只声明"系统要什么资源"，不含帧逻辑；帧槽 UBO/环写入与
-//! dispatch 都在 `super::prepare` 的各族单元里完成。
+//! `draw_frame` 的参数束：按三层架构与借用生命周期分层组织，彻底消除中间转发结构体。
+//!
+//! 顶层 [`FrameInput`] 只分三块：
+//! - [`FrameCoreInput`]（骨架底座、观测计时、场景资产、皮肤核心功能、外围与衣服注册表、帧内 scratch）；
+//! - [`RayTracingInput`] 与 [`TransparentInput`]（独立同级字段，使两者的录制束可长寿借用其 GPU 包而不阻塞 `&mut FrameCoreInput`）。
 
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
@@ -15,14 +17,14 @@ use crate::{
         view::{SceneAabbCache, SceneInput},
     },
     render::{
-        debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, EffectRegistry, FramePool,
-        FrameTrace, FrameUniformTable, GiFrameState, GpuTimer, PerfLedger, RayTracingGpu,
-        RayTracingSettings, Swapchain, Uploader,
+        debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, CoreRenderPacksBorrow,
+        EffectRegistry, FramePool, FrameTrace, FrameUniformTable, GiFrameState, GpuTimer,
+        PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
 
-/// 帧共享的设备、帧槽、描述符表与上传通道取用束。
+/// 骨架底座共享的设备、帧槽、描述符表与上传通道取用束。
 #[derive(SystemParam)]
 pub(in crate::driver) struct FrameGpuInput<'w, 's> {
     pub(in crate::driver) ctx: Res<'w, Context>,
@@ -35,11 +37,55 @@ pub(in crate::driver) struct FrameGpuInput<'w, 's> {
     pub(in crate::driver) uploader: ResMut<'w, Uploader>,
 }
 
-/// GPU 时戳与 CPU 帧样本账的取用束。
+/// GPU 时戳、CPU 帧样本账与逐段追踪的横切观测取用束。
 #[derive(SystemParam)]
 pub(super) struct FrameTimingInput<'w> {
     pub(crate) timer: ResMut<'w, GpuTimer>,
     pub(crate) perf: ResMut<'w, PerfLedger>,
+    /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
+    pub(crate) frame_trace: ResMut<'w, FrameTrace>,
+}
+
+/// 皮肤核心渲染功能取用束（IBL / CSM / GI / SSAO / SSR / 光源分簇 / G-buffer 与后处理链）。
+#[derive(SystemParam)]
+pub(super) struct SkinFeatureInputs<'w, 's> {
+    pub(super) ibl: IblInput<'w>,
+    pub(super) shadow: ShadowInput<'w>,
+    pub(super) gi: GiInput<'w>,
+    pub(super) ssao: SsaoInput<'w>,
+    pub(super) reflection: ReflectionInput<'w>,
+    pub(super) cluster: ClusterInput<'w, 's>,
+    pub(super) post: PostInput<'w>,
+}
+
+/// 可见性骨架、末段调试工具壳（Overlay / DebugDraw）、缺口快照与衣服层注册表取用束。
+#[derive(SystemParam)]
+pub(super) struct AuxFeatureInputs<'w, 's> {
+    pub(super) visibility: VisibilityInput<'w>,
+    pub(super) overlay: OverlayInput<'w, 's>,
+    pub(super) debug_draw: DebugDrawInput<'w, 's>,
+    /// GPU 缺口快照：帧起在 fence 保护内读缺口标记环的结果，供驻留管理器与 BRP 消费。
+    pub(super) gap_snapshot: ResMut<'w, GapSnapshot>,
+    /// 衣服层动态效果注册表（默认空列表零成本，随唯一 resize 同步重建并在四挂点按需派发）。
+    pub(super) effects: ResMut<'w, EffectRegistry>,
+}
+
+/// 帧循环复用的系统级 Local 状态与零堆分配 scratch 缓冲。
+#[derive(SystemParam)]
+pub(super) struct FrameScratch<'s> {
+    pub(super) gate: Local<'s, ResizeGate>,
+    pub(super) logs: Local<'s, FrameLogs>,
+    /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
+    pub(super) scene_aabb_cache: Local<'s, SceneAabbCache>,
+    pub(super) gi_local: Local<'s, GiFrameState>,
+    /// 在场环写入复用的字节 scratch 缓冲（稳态每帧零堆分配）。
+    pub(super) presence_scratch: Local<'s, Vec<u8>>,
+    /// 缺口标记环读回与零填充复用的字节 scratch 缓冲（稳态每帧零堆分配）。
+    pub(super) gap_scratch: Local<'s, Vec<u8>>,
+    /// 3D 调试线框 CPU 顶点复用的 scratch 缓冲（稳态每帧零堆分配）。
+    pub(super) debug_line_scratch: Local<'s, Vec<DebugLineVertex>>,
+    /// 自发光面光源聚合缓存（静态帧零全量遍历）。
+    pub(super) emissive_gizmo_cache: Local<'s, EmissiveGizmoCache>,
 }
 
 /// 求交器取用束：设置 + 可选自治 GPU 包（设备不支持时 `gpu` 缺席）。
@@ -51,51 +97,48 @@ pub(in crate::driver) struct RayTracingInput<'w> {
     pub(crate) gpu: Option<ResMut<'w, RayTracingGpu>>,
 }
 
-/// draw_frame 的参数束：按特性分子束，系统签名只剩本束 + 主线程标记。
+/// `draw_frame` 四阶段直接共享的核心取用束（彻底取代原先重复倒手的 `FeaturePrepCtx` 与 `RecordCtx`）。
+#[derive(SystemParam)]
+pub(super) struct FrameCoreInput<'w, 's> {
+    pub(super) gpu: FrameGpuInput<'w, 's>,
+    pub(super) timing: FrameTimingInput<'w>,
+    pub(super) scene: SceneInput<'w, 's>,
+    pub(super) skin: SkinFeatureInputs<'w, 's>,
+    pub(super) aux: AuxFeatureInputs<'w, 's>,
+    pub(super) scratch: FrameScratch<'s>,
+}
+
+/// `draw_frame` 顶层系统参数束：拆出长寿借用的 `ray_tracing` 与 `transparent`，其余全部收在 `core`。
 #[derive(SystemParam)]
 pub(crate) struct FrameInput<'w, 's> {
-    pub(in crate::driver::render_loop) gpu: FrameGpuInput<'w, 's>,
-    pub(in crate::driver::render_loop) timing: FrameTimingInput<'w>,
-    /// 全局管线逐段追踪：只读展示，不参与控制（overlay 管线总览与 BRP 读数用）。
-    pub(in crate::driver::render_loop) frame_trace: ResMut<'w, FrameTrace>,
-    pub(in crate::driver::render_loop) scene: SceneInput<'w, 's>,
-    /// 环境光照取用束（设置 + 自治 GPU 运行时包）。
-    pub(in crate::driver::render_loop) ibl: IblInput<'w>,
-    /// 可见性链取用束（自治 GPU 包 + 视锥/遮挡/LOD/indirect 设置与诊断账面）。
-    pub(in crate::driver::render_loop) visibility: VisibilityInput<'w>,
-    pub(in crate::driver::render_loop) shadow: ShadowInput<'w>,
-    pub(in crate::driver::render_loop) post: PostInput<'w>,
-    pub(in crate::driver::render_loop) cluster: ClusterInput<'w, 's>,
-    pub(in crate::driver::render_loop) transparent: TransparentInput<'w>,
-    /// GPU 缺口快照：帧起在 fence 保护内读缺口标记环的结果，驻留管理器 tick（Last，帧
-    /// 提交后）与 BRP census 经此消费，不直读环。
-    pub(in crate::driver::render_loop) gap_snapshot: ResMut<'w, GapSnapshot>,
-    pub(in crate::driver::render_loop) overlay: OverlayInput<'w, 's>,
-    /// 3D 调试线框、光源 Gizmo 与选中物体描边取用束（默认关闭/未选中时零成本）。
-    pub(in crate::driver::render_loop) debug_draw: DebugDrawInput<'w, 's>,
-    /// 衣服层动态效果注册表（默认空列表零成本，随唯一 resize 同步重建并在四挂点按需派发）。
-    pub(in crate::driver::render_loop) effects: ResMut<'w, EffectRegistry>,
-    pub(in crate::driver::render_loop) gate: Local<'s, ResizeGate>,
-    pub(in crate::driver::render_loop) logs: Local<'s, FrameLogs>,
-    /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
-    pub(in crate::driver::render_loop) scene_aabb_cache: Local<'s, SceneAabbCache>,
-    /// 求交器：光线求交资源族 + 总开关；设备不支持时 `gpu` 缺席。
-    pub(in crate::driver::render_loop) ray_tracing: RayTracingInput<'w>,
-    /// 表面缓存：设置 + 自治 GPU 运行时包 + 跨帧状态。
-    pub(in crate::driver::render_loop) gi: GiInput<'w>,
-    pub(in crate::driver::render_loop) gi_local: Local<'s, GiFrameState>,
-    /// 环境光遮蔽：设置 + 自治 GPU 运行时包（含目标/管线/帧号）。
-    pub(in crate::driver::render_loop) ssao: SsaoInput<'w>,
-    /// 屏幕空间反射：设置 + 自治 GPU 运行时包（含目标与三条管线）。
-    pub(in crate::driver::render_loop) reflection: ReflectionInput<'w>,
-    /// 在场环写入复用的字节 scratch 缓冲（稳态每帧零堆分配）。
-    pub(in crate::driver::render_loop) presence_scratch: Local<'s, Vec<u8>>,
-    /// 缺口标记环读回与零填充复用的字节 scratch 缓冲（稳态每帧零堆分配）。
-    pub(in crate::driver::render_loop) gap_scratch: Local<'s, Vec<u8>>,
-    /// 3D 调试线框 CPU 顶点复用的 scratch 缓冲（稳态每帧零堆分配）。
-    pub(in crate::driver::render_loop) debug_line_scratch: Local<'s, Vec<DebugLineVertex>>,
-    /// 自发光面光源聚合缓存（静态帧零全量遍历）。
-    pub(in crate::driver::render_loop) emissive_gizmo_cache: Local<'s, EmissiveGizmoCache>,
+    pub(super) core: FrameCoreInput<'w, 's>,
+    pub(super) ray_tracing: RayTracingInput<'w>,
+    pub(super) transparent: TransparentInput<'w>,
+}
+
+impl<'w, 's> FrameInput<'w, 's> {
+    /// 以统一视图借出全部 13 个核心 GPU 包与衣服注册表，供窗口缩放重建统一驱动。
+    pub(super) fn split_for_resize(
+        &mut self,
+    ) -> (&mut FrameGpuInput<'w, 's>, CoreRenderPacksBorrow<'_>, &mut EffectRegistry) {
+        let gpu = &mut self.core.gpu;
+        let packs = CoreRenderPacksBorrow {
+            ray_tracing: self.ray_tracing.gpu.as_deref_mut(),
+            visibility: &mut self.core.aux.visibility.gpu,
+            gbuffer: &mut self.core.skin.post.gbuffer,
+            lighting: &mut self.core.skin.cluster.gpu,
+            transparent: &mut self.transparent.gpu,
+            ibl: &mut self.core.skin.ibl.gpu,
+            shadow: &mut self.core.skin.shadow.gpu,
+            gi: &mut self.core.skin.gi.gpu,
+            ssao: &mut self.core.skin.ssao.gpu,
+            reflection: &mut self.core.skin.reflection.gpu,
+            post: &mut self.core.skin.post.gpu,
+            debug_draw: &mut self.core.aux.debug_draw.gpu,
+            overlay: &mut self.core.aux.overlay.gpu,
+        };
+        (gpu, packs, &mut self.core.aux.effects)
+    }
 }
 
 /// 本帧 compute 段的共享输入（备料单元的统一入参：槽位/上界/矩阵/在场行）。
