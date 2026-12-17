@@ -99,6 +99,7 @@ pub(super) fn run_submit_stage(
         },
         reflection: pf.reflection,
         post: pf.post.draw,
+        debug_lines: pf.debug_lines,
         ui: pf.ui.as_ref().map(|(paint, buffers)| UiDraw {
             overlay: c.overlay.gpu.pipeline_rec(),
             paint,

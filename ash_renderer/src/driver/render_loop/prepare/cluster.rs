@@ -95,6 +95,14 @@ impl ClusterInput<'_, '_> {
         }
     }
 
+    /// 按常驻灯槽号反查对应的 Bevy ECS 光源实体（BRP 手动灯返回 `None`）。
+    #[must_use]
+    pub(in crate::driver) fn entity_for_slot(&self, slot: u32) -> Option<Entity> {
+        self.synced
+            .iter()
+            .find_map(|(&entity, &s)| (s == slot).then_some(entity))
+    }
+
     /// 同步 ECS 场景灯，转发本帧槽的 cluster 均匀数据与光源脏行写入（须在 `wait_for_slot` 之后）。
     pub(in crate::driver) fn write_slot(
         &mut self,

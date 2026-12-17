@@ -9,9 +9,9 @@ use crate::render::{RenderMode, PLACEHOLDER_DIR_TO_LIGHT};
 use super::scene::FrameView;
 use crate::driver::diagnostics::FrameLogs;
 
-/// 方向光查询（取第一盏，方向 = 实体 `back()`）。
+/// 方向光查询（带实体号供 Gizmo 与拾取联动，取第一盏作主日光，方向 = 实体 `back()`）。
 pub(in crate::driver) type LightQuery<'w, 's> =
-    Query<'w, 's, (&'static GlobalTransform, &'static DirectionalLight)>;
+    Query<'w, 's, (Entity, &'static GlobalTransform, &'static DirectionalLight)>;
 
 /// 本帧光照输入（帧 UBO 与级联拟合同源）。
 pub(in crate::driver) struct FrameLight {
@@ -35,7 +35,7 @@ impl FrameLight {
     ) -> Self {
         let light_count = lights.iter().count();
         let (dir_to_light, light_color) = match lights.iter().next() {
-            Some((light_tf, light)) => {
+            Some((_, light_tf, light)) => {
                 let back = light_tf.back();
                 let [r, g, b, a] = LinearRgba::from(light.color).to_f32_array();
                 (

@@ -100,6 +100,7 @@ use self::{
             tod_grade_get, tod_grade_set,
         },
         ibl::{ibl_census, ibl_set, ibl_stats},
+        light_gizmo::{light_gizmo_get, light_gizmo_set},
         lod::{lod_census, lod_set_enabled, lod_set_params},
         ray_tracing::{ray_tracing_census, ray_tracing_dump, ray_tracing_set, ray_tracing_stats},
         render_settings::{bloom_set, exposure_get, exposure_set, set_render_mode, smaa_set},
@@ -172,6 +173,8 @@ fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugi
         .with_method_main("ash_renderer/light_update", light_update)
         .with_method_main("ash_renderer/light_remove", light_remove)
         .with_method_main("ash_renderer/light_stats", light_stats)
+        .with_method_main("ash_renderer/light_gizmo_get", light_gizmo_get)
+        .with_method_main("ash_renderer/light_gizmo_set", light_gizmo_set)
         .with_method_main("ash_renderer/cluster_census", cluster_census)
         .with_method_main(
             "ash_renderer/transparent_sort_check",
@@ -317,7 +320,7 @@ mod tests {
     use bevy::remote::RemoteMethods;
 
     #[test]
-    fn registers_all_99_custom_brp_methods() {
+    fn registers_all_101_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
@@ -327,8 +330,8 @@ mod tests {
             .filter(|name| name.starts_with("ash_renderer/"))
             .count();
         assert_eq!(
-            custom_count, 99,
-            "BRP 自定义方法总数必须为 99 项（原有 97 项全部兼容 + 2 项流式与 Mip 流送接口）"
+            custom_count, 101,
+            "BRP 自定义方法总数必须为 101 项（原有 99 项全部兼容 + 2 项光源 Gizmo 接口）"
         );
     }
 }

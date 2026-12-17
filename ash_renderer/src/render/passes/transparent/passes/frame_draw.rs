@@ -157,7 +157,8 @@ impl TransparentFrame<'_> {
             ImageBarrier {
                 src_access: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
                     | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
+                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
                 ..ImageBarrier::depth_attachment_to_read_only(depth_image)
             }
             .record(device, cb);

@@ -615,6 +615,37 @@ def cmd_streaming_set(args):
     out(rpc(args.host, args.port, "ash_renderer/streaming_set", params))
 
 
+def cmd_light_gizmo_get(args):
+    out(rpc(args.host, args.port, "ash_renderer/light_gizmo_get"))
+
+
+def cmd_light_gizmo_set(args):
+    params = {}
+    if args.enabled is not None:
+        params["enabled"] = args.enabled == "true"
+    if args.directional is not None:
+        params["show_directional"] = args.directional == "true"
+    if args.point is not None:
+        params["show_point"] = args.point == "true"
+    if args.spot is not None:
+        params["show_spot"] = args.spot == "true"
+    if args.emissive is not None:
+        params["show_emissive"] = args.emissive == "true"
+    if args.range is not None:
+        params["show_range"] = args.range == "true"
+    if args.badges is not None:
+        params["show_badges"] = args.badges == "true"
+    if args.occluded_alpha is not None:
+        params["occluded_alpha"] = args.occluded_alpha
+    if args.emissive_ratio is not None:
+        params["emissive_power_threshold_ratio"] = args.emissive_ratio
+    if args.emissive_min_power is not None:
+        params["emissive_min_power"] = args.emissive_min_power
+    if args.reset:
+        params["reset"] = True
+    out(rpc(args.host, args.port, "ash_renderer/light_gizmo_set", params))
+
+
 def cmd_raw(args):
     params = json.loads(args.params_json) if args.params_json else None
     out(rpc(args.host, args.port, args.method, params))
@@ -932,6 +963,22 @@ def main():
     p.add_argument("--default-mode", choices=["stream", "legacy"], help="默认场景加载器模式")
     p.add_argument("--reset", action="store_true", help="重置为默认预算与流送配置")
     p.set_defaults(func=cmd_streaming_set)
+
+    sub.add_parser("light-gizmo-get", help="光源 3D Gizmo 配置与每帧统计（ash_renderer/light_gizmo_get）").set_defaults(func=cmd_light_gizmo_get)
+
+    p = sub.add_parser("light-gizmo-set", help="开关与调节光源 3D Gizmo（ash_renderer/light_gizmo_set）")
+    p.add_argument("--enabled", choices=["true", "false"], help="总开关")
+    p.add_argument("--directional", choices=["true", "false"], help="显示方向光")
+    p.add_argument("--point", choices=["true", "false"], help="显示点光源")
+    p.add_argument("--spot", choices=["true", "false"], help="显示聚光灯")
+    p.add_argument("--emissive", choices=["true", "false"], help="显示自发光面光源")
+    p.add_argument("--range", choices=["true", "false"], help="显示衰减球环与光锥")
+    p.add_argument("--badges", choices=["true", "false"], help="显示 2D 屏幕徽标")
+    p.add_argument("--occluded-alpha", type=float, help="被挡线条透视强度（0..1）")
+    p.add_argument("--emissive-ratio", type=float, help="自发光相对功率过滤比例（0..1）")
+    p.add_argument("--emissive-min-power", type=float, help="自发光绝对功率下限")
+    p.add_argument("--reset", action="store_true", help="恢复默认设置")
+    p.set_defaults(func=cmd_light_gizmo_set)
 
     sub.add_parser("discover", help="列出全部可用 BRP 方法").set_defaults(func=cmd_discover)
 

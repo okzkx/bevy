@@ -18,6 +18,7 @@
 //! | `ssao` | 屏幕空间环境光遮蔽：半分辨率 SSAO、深度感知上采样与 AO 目标（AO 只乘环境项） |
 //! | `reflection` | 屏幕空间反射：HDR 拷贝、半分辨率世界空间步进、扣 IBL 高光的反射合成 |
 
+pub(crate) mod debug_draw;
 pub(crate) mod gbuffer;
 pub(crate) mod gi;
 pub(crate) mod ibl;

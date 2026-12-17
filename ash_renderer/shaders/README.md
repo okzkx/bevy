@@ -14,7 +14,7 @@
 | `common/ray_tracing/` | 硬件光线追踪命中插值与透明裁剪辅助 | `raytracing`、`raytracing_alpha` |
 | `common/post/` | 色彩空间、色调映射、调色与 SMAA 公共函数 | `color_space`、`tonemap_shared`、`color_grading`、`smaa_common` |
 
-### 2. 入口着色器（共 62 个，文件名去掉 `.wgsl` 即全局唯一标识）
+### 2. 入口着色器（共 63 个，文件名去掉 `.wgsl` 即全局唯一标识）
 
 | 目录 | 对应 Rust 阶段 | 负责的工作 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@
 | `scene/gi/screen/`（5） | `passes/gi` | 屏幕空间导引像素选取、1/4 分辨率汇聚、时域稳定、降噪与全分辨率双边上采样 |
 | `scene/gi/debug/`（2） | `passes/gi` | SCGI 表面缓存调试覆盖图/方片与体素网格线框 |
 | `post/`（9 + 2 LUT） | `passes/post` | 自动曝光、辉光（Bloom）三级滤镜、色调映射上屏、SMAA 抗锯齿与示波器直方图 |
-| `overlay/`（1） | `passes/overlay` | 界面文字与工具面板叠加绘制 |
+| `overlay/`（2） | `passes/overlay`、`passes/debug_draw` | 界面文字与工具面板叠加绘制、3D 调试线框（光源 Gizmo） |
 
 ## 编写与热重载约定
 

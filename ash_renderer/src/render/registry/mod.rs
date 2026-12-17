@@ -6,6 +6,7 @@
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;
+use crate::render::passes::debug_draw::DEBUG_LINE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::passes::gi::resources::{
@@ -71,6 +72,7 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     &SHADOW_DENOISE_PIPELINE,
     &TRANSPARENT_FORWARD_PIPELINE,
     &OVERLAY_PIPELINE,
+    &DEBUG_LINE_PIPELINE,
     &GBUFFER_COMPOSITE_PIPELINE,
     &BLOOM_PREFILTER_PIPELINE,
     &BLOOM_DOWN_PIPELINE,

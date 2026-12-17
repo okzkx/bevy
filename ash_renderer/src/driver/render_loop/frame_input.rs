@@ -5,8 +5,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, GiInput, IblInput, OverlayInput, PostInput, ReflectionInput, ShadowInput,
-    SsaoInput, TransparentInput, VisibilityInput,
+    ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, IblInput, OverlayInput, PostInput,
+    ReflectionInput, ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -15,8 +15,8 @@ use crate::{
         view::{SceneAabbCache, SceneInput},
     },
     render::{
-        BindlessTextureTable, Context, FramePool, FrameTrace, FrameUniformTable, GiFrameState,
-        GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
+        BindlessTextureTable, Context, DebugLineVertex, FramePool, FrameTrace, FrameUniformTable,
+        GiFrameState, GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
@@ -70,6 +70,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 提交后）与 BRP census 经此消费，不直读环。
     pub(in crate::driver::render_loop) gap_snapshot: ResMut<'w, GapSnapshot>,
     pub(in crate::driver::render_loop) overlay: OverlayInput<'w, 's>,
+    /// 3D 调试线框与光源 Gizmo 取用束（默认关闭时零成本）。
+    pub(in crate::driver::render_loop) debug_draw: DebugDrawInput<'w>,
     pub(in crate::driver::render_loop) gate: Local<'s, ResizeGate>,
     pub(in crate::driver::render_loop) logs: Local<'s, FrameLogs>,
     /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
@@ -87,6 +89,10 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) presence_scratch: Local<'s, Vec<u8>>,
     /// 缺口标记环读回与零填充复用的字节 scratch 缓冲（稳态每帧零堆分配）。
     pub(in crate::driver::render_loop) gap_scratch: Local<'s, Vec<u8>>,
+    /// 3D 调试线框 CPU 顶点复用的 scratch 缓冲（稳态每帧零堆分配）。
+    pub(in crate::driver::render_loop) debug_line_scratch: Local<'s, Vec<DebugLineVertex>>,
+    /// 自发光面光源聚合缓存（静态帧零全量遍历）。
+    pub(in crate::driver::render_loop) emissive_gizmo_cache: Local<'s, EmissiveGizmoCache>,
 }
 
 /// 本帧 compute 段的共享输入（备料单元的统一入参：槽位/上界/矩阵/在场行）。
