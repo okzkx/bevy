@@ -1,5 +1,6 @@
 // 只读查表基座：世界位置 + 法线 → cell 定位链与 patch 辐照度求值（纯函数，无 @group/@binding）。
 // 供屏幕查表与辐射估计共用，保证桶归属与级联边界口径同源。
+// #import core/math
 // #import gi/cell
 
 // 定位结果。`cascade == INVALID_PATCH` 表示位置在 Volume 外（屏幕侧据此写 a = 0 回 IBL）。
@@ -34,11 +35,11 @@ fn lookup_cell_key_at_cascade(
     return key;
 }
 
-// 屏幕时空蓝噪声近似（Interleaved Gradient Noise，Jimenez 2014），范围 [0, 1)。
+// 屏幕时空蓝噪声近似（Interleaved Gradient Noise），范围 [0, 1)。
 fn gi_ign(pixel: vec2f, frame_index: u32) -> f32 {
     let shift = f32(frame_index & 63u) * 5.588238;
     let p = pixel + vec2f(shift, shift * 0.618034);
-    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+    return ign_noise(p);
 }
 
 // 带边界窄带抖动的级联解析：在级联外缘 [0.88R, 1.0R] 内按蓝噪声平滑过渡至次粗级联，消同心接缝。

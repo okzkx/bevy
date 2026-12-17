@@ -12,13 +12,14 @@
 // - 12 SSAO 灰度直出
 //
 // 背景判定：reverse-Z 深度清 0 = 远平面 → 程序化天空（sky_enabled 关时回清屏色）。
-enable wgpu_binding_array;
 // #import core/frame
+// #import core/fullscreen
+// #import core/octahedral
 // #import lighting/cluster_lighting
 // #import lighting/shadow_ubo
-// #import core/fullscreen
 // #import lighting/sky
 // #import lighting/ibl
+// #import post/color_space
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -100,15 +101,7 @@ fn shadow_cascade_debug_color(world_pos: vec3f) -> vec3f {
     return vec3f(0.35, 0.35, 0.38);
 }
 
-// 深度反投影：uv → shader-NDC（uv.y = 0.5 - 0.5·ndc.y 的逆变换）→ clip → world
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let clip = vec4f(ndc, 1.0);
-    let world = frame.inv_view_proj * clip;
-    return world.xyz / world.w;
-}
-
-// 环境光照（IBL）：复用 common/ibl.wgsl 的法线翻正、specular AA 与 ibl_compose_terms。
+// 环境光照（IBL）：复用 common/lighting/ibl.wgsl 的法线翻正、specular AA 与 ibl_compose_terms。
 fn ibl_environmental(
     pixel: PixelParams,
     n_in: vec3f,
@@ -177,12 +170,11 @@ fn apply_scgi(
         scgi_diffuse = mix(ibl.diffuse * ao, replacement, cov);
 
         if (so_strength > 0.0 && cov > 0.0) {
-            let luma_w = vec3f(0.2126, 0.7152, 0.0722);
-            let scgi_luma = dot(irr_raw, luma_w);
+            let scgi_luma = luma_rec709(irr_raw);
             // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面（天花板/管道底面）因地面半球
             // IBL 偏暗而虚高 gi_vis，把室内辐射误判为高天空可见度。
             let ibl_iso = sh_coeffs[0].rgb * 0.28209479 * frame.ibl_intensity;
-            let ibl_luma = max(max(dot(ibl.irradiance, luma_w), dot(ibl_iso, luma_w)), 1e-3);
+            let ibl_luma = max(max(luma_rec709(ibl.irradiance), luma_rec709(ibl_iso)), 1e-3);
             let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
             let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
             // 宏观天空可见度：先乘纯几何相机室外权重（密闭室内=0，根治室内自发光灯被误判为露天
@@ -228,7 +220,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             return vec4f(CLEAR_COLOR, 1.0);
         }
         // 用近平面（ndc.z=1）反投影计算射线方向，避免无限远投影下 ndc.z=0 产生 w=0 退化。
-        let v = world_from_depth(in.uv, 1.0) - frame.camera_pos.xyz;
+        let v = world_from_depth(in.uv, 1.0, frame.inv_view_proj) - frame.camera_pos.xyz;
         let dir = safe_normalize(v, vec3f(0.0, 1.0, 0.0));
         return vec4f(sky_radiance(dir, true) * EXPOSURE, 1.0);
     }
@@ -249,7 +241,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(center * 0.5 + vec3f(0.5), 1.0);
     }
     if frame.mode == MODE_POSITION {
-        return vec4f(world_from_depth(in.uv, depth.r) * 0.0625 + vec3f(0.5), 1.0);
+        return vec4f(world_from_depth(in.uv, depth.r, frame.inv_view_proj) * 0.0625 + vec3f(0.5), 1.0);
     }
     if (frame.mode == MODE_METALLIC || frame.mode == MODE_ROUGHNESS
         || frame.mode == MODE_AO || frame.mode == MODE_REFLECTANCE) {
@@ -266,7 +258,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(vec3f(ssao_at(px_coord)), 1.0);
     }
     if frame.mode == MODE_DEPTH {
-        let world = world_from_depth(in.uv, depth.r);
+        let world = world_from_depth(in.uv, depth.r, frame.inv_view_proj);
         let view_depth = (frame.view_proj * vec4f(world, 1.0)).w;
         let t = saturate(view_depth / max(cluster_params.far, 1e-4));
         return vec4f(vec3f(t), 1.0);
@@ -274,7 +266,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
     // —— 材质与几何重建（IBL 调试早退与正常 Shading 共用）
     let matparam = textureSampleLevel(matparam_tex, gbuf_sampler, in.uv, 0.0);
-    let world_pos = world_from_depth(in.uv, depth.r);
+    let world_pos = world_from_depth(in.uv, depth.r, frame.inv_view_proj);
     let V = safe_normalize(frame.camera_pos.xyz - world_pos, vec3f(0.0, 0.0, 1.0));
     let NoV = clampNoV(saturate(dot(n, V)));
     let pixel = getStandardPixelParams(albedo.rgb, matparam.r, matparam.b, matparam.a);

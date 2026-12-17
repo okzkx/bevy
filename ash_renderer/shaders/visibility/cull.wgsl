@@ -15,13 +15,6 @@ struct PushCull {
     main_cull: u32,
 }
 
-fn aabb_outside(pl: vec4f, wmin: vec3f, wmax: vec3f) -> bool {
-    let px = select(wmin.x, wmax.x, pl.x >= 0.0);
-    let py = select(wmin.y, wmax.y, pl.y >= 0.0);
-    let pz = select(wmin.z, wmax.z, pl.z >= 0.0);
-    return pl.x * px + pl.y * py + pl.z * pz + pl.w < 0.0;
-}
-
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let slot = gid.x;

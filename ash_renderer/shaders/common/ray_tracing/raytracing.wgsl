@@ -2,15 +2,16 @@
 // render/passes/ray_tracing/ 的宿主模块。入口文件须自带 `enable wgpu_ray_query;`（#import 是文本展开，
 // enable 不能进片段），并声明本片段引用的全局名（名字即契约）：
 //   scene_tlas: acceleration_structure —— 本帧槽 TLAS
-//   objects: array<ObjectRecord>       —— 对象表（记录定义在 common/instance.wgsl）
+//   objects: array<ObjectRecord>       —— 对象表（记录定义在 common/core/instance.wgsl）
 //   vertices: array<f32>               —— 顶点池（36B 交错 = 9×f32/顶点：pos3+norm3+uv2+color1）
 //   indices: array<u32>                —— 索引池
 //
 // 命中只回"三角形编号"：顶点属性一律回池取（BLAS 不是几何副本）。对象记录的
 // first_index 是索引池下标、vertex_base 是 36B 单位，与宿主 MeshSlot 同语义。
+// #import core/instance
 
-// 顶点步长的 f32 数（宿主 VERTEX_STRIDE = 36B，位置 3 + 法线 3 + UV 2 + 顶点色 1）。
-const RAY_VERTEX_STRIDE_F32: u32 = 9u;
+// 射线实例掩码：全实例可见（与 TLAS 构建写入的 0xFF 匹配）。
+const RAY_MASK: u32 = 0xFFu;
 // SpvRayFlagsOpaqueKHR：覆盖实例级 FORCE_NO_OPAQUE，供不做 candidate alpha test 的调试射线直接提交。
 const RAY_FLAG_OPAQUE: u32 = 1u;
 

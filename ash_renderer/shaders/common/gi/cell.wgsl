@@ -1,12 +1,12 @@
-// 9.5 表面缓存格子系统公共片段：Volume/cell 换算、深度重建、调试视图调色。
+// 表面缓存格子系统公共片段：Volume/cell 换算与平面法线重建。
 // 只放纯函数与跨端结构定义，不声明任何 @group/@binding；播种（patch_alloc）、
 // 回收三件（scrolling/eviction/defrag）与调试视图（patch_view）共用同一份算术。
 //
-// 表面缓存格子/体素定位口径（纯函数与跨端结构定义）：
-// - 一条 patch 的身份 = (级联, 世界体素, 方向桶)；世界体素 → 存储槽的映射与相机位置无关
-//   （级联偏移在代数上被消掉，见 volume_to_storage 注释）。
-// - 级联归属用球判据（距离 < voxel·(res/2−0.5)），存储是立方体，角落 cell 判出界不分配。
-// - 方向桶复用 octahedral.wgsl 的 4×4 八面体映射（16 桶），不另写一份。
+// 表面缓存格子/体素定位口径：
+// - 一条 patch 的身份 = (级联, 世界体素, 方向桶)；世界体素 → 存储槽的映射与相机位置无关。
+// - 级联归属用球判据（距离 < voxel·(res/2−1.5)），存储是立方体，角落 cell 判出界不分配。
+// - 方向桶复用 core/octahedral.wgsl 的 4×4 八面体映射（16 桶），不另写一份。
+// #import core/frame
 // #import core/octahedral
 
 // patch 池空槽哨兵（cell→patch 与 patch→cell 双向都用它）。
@@ -49,13 +49,13 @@ struct PatchStatistics {
     state: u32,
     // 分配请求状态位（防并发重复请求）。
     request: u32,
-    // 已更新次数（9.5 恒 0，种子未参与时域混合）。
+    // 已更新次数（种子创建时清零，后续估计递增）。
     update_count: u32,
     // 心跳帧号低 16 位：淘汰距离按模 65536 的最短距算。
     heartbeat: u32,
 }
 
-// 每帧 GI 参数（宿主每帧整份写；304B，偏移见 surface_cache.rs 的静态断言表）。
+// 每帧 GI 参数（宿主每帧整份写；320B，偏移由 HOST_LAYOUT_GATE 互证）。
 struct GiUniforms {
     // 上一帧 view_proj（历史种子重投影用）。
     prev_view_proj: mat4x4f,
@@ -165,15 +165,6 @@ fn cell_cascade(cell: u32, res: u32) -> u32 {
     return cell / (res * res * res * BUCKETS_PER_CELL);
 }
 
-fn cell_storage(cell: u32, res: u32) -> vec3i {
-    let plane = (cell % (res * res * res * BUCKETS_PER_CELL)) / BUCKETS_PER_CELL;
-    return vec3i(
-        i32(plane / (res * res)),
-        i32((plane / res) % res),
-        i32(plane % res),
-    );
-}
-
 fn cell_bucket(cell: u32) -> u32 {
     return cell % BUCKETS_PER_CELL;
 }
@@ -183,14 +174,7 @@ fn heartbeat_age(frame_index: u32, heartbeat: u32) -> u32 {
     return (frame_index - heartbeat) & 0xFFFFu;
 }
 
-// ---- 深度重建 ----
-
-// 深度反投影：uv → shader-NDC（uv.y = 0.5 − 0.5·ndc.y 的逆变换）→ clip → world。
-fn world_from_depth(uv: vec2f, depth: f32, inv_view_proj: mat4x4f) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let world = inv_view_proj * vec4f(ndc, 1.0);
-    return world.xyz / world.w;
-}
+// ---- 深度重建（world_from_depth 复用 core/frame.wgsl）----
 
 // 相邻深度是否可参与差分：0 = 背景，相对差超过门限 = 不连续（前景/背景交界）。
 fn depth_neighbor_ok(d0: f32, d: f32) -> bool {

@@ -29,7 +29,6 @@ struct PushLightSampling {
     light_count: u32,
 }
 
-const RAY_MASK: u32 = 0xFFu;
 const LIGHT_RAY_TMIN: f32 = 0.01;
 
 @compute @workgroup_size(64)

@@ -2,7 +2,7 @@
 // 排在 ④ G-buffer 转只读之后、⑤ gbuffer_composite 之前，输出 R8_UNORM 阴影可见度。
 // 特性：
 // - 天空背景（depth == 0）与背光面（NoL <= 0）零采样早退
-// - 硬件 sampler_comparison + 世界角半径物理 PCSS v2 + RPDB + IGN 级间过渡 + 远距淡出
+// - 硬件 sampler_comparison + 世界角半径物理 PCSS + RPDB + IGN 级间过渡 + 远距淡出
 // - 屏幕空间短步进接触阴影（Screen-Space Contact Shadows），消灭路沿/墙脚/杆底漂浮感
 // #import core/fullscreen
 // #import core/frame
@@ -15,12 +15,6 @@
 @group(2) @binding(0) var<uniform> shadow: ShadowUniforms;
 @group(2) @binding(1) var shadow_map_array: texture_depth_2d_array;
 @group(2) @binding(2) var shadow_cmp_sampler: sampler_comparison;
-
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let world = frame.inv_view_proj * vec4f(ndc, 1.0);
-    return world.xyz / world.w;
-}
 
 // 屏幕空间短步进接触阴影：对中近距受光像素沿太阳方向在 G-buffer 深度上做短距离步进。
 fn screen_space_contact_shadow(
@@ -102,7 +96,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
 
-    let world_pos = world_from_depth(in.uv, depth);
+    let world_pos = world_from_depth(in.uv, depth, frame.inv_view_proj);
     let csm_vis = shadow_eval_screen(world_pos, n, no_l, in.clip.xy);
     var vis = csm_vis;
     if (csm_vis > 0.02) {

@@ -101,7 +101,7 @@ fn rgb_2_saturation(rgb: vec3f) -> f32 {
 fn rgb_2_yc(rgb: vec3f) -> f32 {
     // YC = Y + K·Chroma 的亮度代理，ycRadiusWeight=1.75（RGB 111 → YC 1）
     let ycRadiusWeight = 1.75;
-    let chroma = sqrt(rgb.b * (rgb.b - rgb.g) + rgb.g * (rgb.g - rgb.r) + rgb.r * (rgb.r - rgb.b));
+    let chroma = sqrt(max(rgb.b * (rgb.b - rgb.g) + rgb.g * (rgb.g - rgb.r) + rgb.r * (rgb.r - rgb.b), 0.0));
     return (rgb.b + rgb.g + rgb.r + ycRadiusWeight * chroma) / 3.0;
 }
 

@@ -13,6 +13,7 @@
 // 不接不透明专用 SCGI）。
 enable wgpu_binding_array;
 // #import core/mesh
+// #import core/octahedral
 // #import lighting/cluster_lighting
 // #import lighting/ibl
 // #import lighting/shadow_ubo

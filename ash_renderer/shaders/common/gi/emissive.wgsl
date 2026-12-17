@@ -1,6 +1,9 @@
 // 自发光三角形表跨端契约：生产者 `emissive_build.wgsl`（事件驱动、三角形并行）与
 // `emissive_cdf.wgsl`（脏帧两级前缀和），消费者 `estimation.wgsl`（功率重要性采样）。
 // Rust 镜像见 `passes/gi/resources/table_schema.rs`。
+// #import core/instance
+// #import lighting/brdf
+// #import post/color_space
 
 // 一条自发光三角形（64B）。
 struct EmissiveTriangle {
@@ -30,9 +33,18 @@ const GI_EMISSIVE_CDF_BLOCK_COUNT: u32 = 256u;
 const GI_EMISSIVE_CDF_BLOCK_OFFSET: u32 = GI_EMISSIVE_CAPACITY;
 const GI_EMISSIVE_CDF_TOTAL_INDEX: u32 = GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT;
 const GI_EMISSIVE_FLUX_LUMA_MIN: f32 = 1e-4;
+// 与主合成 pass 曝光域对齐：自发光进入物理辐射域的换算倍率与上限。
+const EMISSIVE_TO_PHYSICAL: f32 = 1.0 / EXPOSURE;
+const EMISSIVE_MAX_RADIANCE: f32 = 30000.0;
+const EMISSIVE_MIN_AREA: f32 = 1e-6;
+const EMISSIVE_MIN_LUMA: f32 = 1e-4;
+
+fn is_emissive_material(material: MaterialRecord) -> bool {
+    return any(material.emissive.rgb > vec3f(0.0)) || material.tex_emissive != NO_TEXTURE;
+}
 
 fn emissive_radiance_luma(radiance: vec3f) -> f32 {
-    return dot(max(radiance, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+    return luma_rec709(max(radiance, vec3f(0.0)));
 }
 
 fn emissive_triangle_flux(area: f32, physical_radiance: vec3f) -> f32 {

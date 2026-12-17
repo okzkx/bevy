@@ -4,13 +4,7 @@
 // 3. 辐射亮度按 `1 / EXPOSURE` 对齐主合成 pass 物理曝光域，带安全上限防止 FP16 溢出；
 // 4. workgroup 共享内存聚合一次全局 `atomicAdd(&dispatch_args[12], valid)` 写入持久表。
 enable wgpu_binding_array;
-// #import lighting/brdf
-// #import gi/cell
 // #import gi/emissive
-// #import core/instance
-
-// 宿主 VERTEX_STRIDE = 36B（位置 3 + 法线 3 + UV 2 + 顶点色 1 = 9×f32）。
-const RAY_VERTEX_STRIDE_F32: u32 = 9u;
 
 @group(0) @binding(12) var<storage, read_write> emissive_triangles: array<EmissiveTriangle>;
 @group(0) @binding(16) var<storage, read> emissive_chunks: array<vec4u>;
@@ -22,13 +16,6 @@ const RAY_VERTEX_STRIDE_F32: u32 = 9u;
 @group(2) @binding(2) var<storage, read> indices: array<u32>;
 @group(3) @binding(0) var textures: binding_array<texture_2d<f32>>;
 @group(3) @binding(1) var samplers: binding_array<sampler>;
-
-// 物理域对齐系数：gbuffer_composite 将自发光加在 `* EXPOSURE` 之外，物理辐射亮度等价 `emissive / EXPOSURE`。
-const EMISSIVE_TO_PHYSICAL: f32 = 1.0 / EXPOSURE;
-// 预曝光域落地前的单条辐亮度安全上限，防止极亮自发光在 RGBA16F 阶段溢出 Inf。
-const EMISSIVE_MAX_RADIANCE: f32 = 30000.0;
-const EMISSIVE_MIN_AREA: f32 = 1e-6;
-const EMISSIVE_MIN_LUMA: f32 = 1e-4;
 
 var<workgroup> wg_valid: atomic<u32>;
 var<workgroup> wg_culled: atomic<u32>;

@@ -1,6 +1,5 @@
-// 每帧 UBO（352B）：字段序与 src/render/resident/tables/frame_uniform_table.rs 布局
-// 镜像及 build.rs HOST_LAYOUT_GATE 互证一致（0/64/80/96/112/116/120/128/192/208/224/240/256/272/288/304/308/312/320/336），
-// 描述符 range = FRAME_UBO_SIZE。
+// 每帧 UBO（352B）：字段序与 src/render/resident/tables/frame_uniforms.rs 布局
+// 镜像及 HOST_LAYOUT_GATE 互证一致，描述符 range = FRAME_UBO_SIZE。
 // 只读前缀字段的 pass 也导入完整定义——绑定的 UBO 恒为 352B，range 足够。
 struct FrameUniforms {
     view_proj: mat4x4f,
@@ -35,4 +34,11 @@ struct FrameUniforms {
     // SCGI 合成参数：x = 注入开关（0/1）；y = bitcast<f32> gi_intensity；z = bitcast<f32> 间接高光遮蔽强度；
     // w = bitcast<f32> 相机纯几何室外天空权重（0 = 密闭无窗室内，1 = 露天，防止室内灯误判为晴空倒灌室外高光）。
     scgi: vec4u,
+}
+
+// 深度反投影：uv → shader-NDC（uv.y = 0.5 − 0.5·ndc.y 的逆变换）→ clip → world。
+fn world_from_depth(uv: vec2f, depth: f32, inv_view_proj: mat4x4f) -> vec3f {
+    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
+    let world = inv_view_proj * vec4f(ndc, 1.0);
+    return world.xyz / world.w;
 }

@@ -152,7 +152,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let base_angle = dither * GI_TWO_PI;
         for (var i = 0u; i < extra_samples; i = i + 1u) {
             let fi = f32(i);
-            let angle = base_angle + fi * 2.3999632;
+            let angle = base_angle + fi * GOLDEN_ANGLE;
             let r = sqrt((fi + 0.5) / f32(extra_samples)) * jitter_radius;
             let tap_pos = ref_pos + basis * vec3f(cos(angle) * r, sin(angle) * r, 0.0);
             let tc = resolve_cascade(gi.target_pos.xyz, tap_pos, gi.volume.x, res, cascades);

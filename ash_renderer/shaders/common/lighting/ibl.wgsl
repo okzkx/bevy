@@ -11,7 +11,6 @@
 // - 高光走 split-sum：预滤波 cubemap（mip = perceptualRoughness × (mip 数−1)）× DFG LUT。
 //   粗糙度必须用 **perceptualRoughness**（α = p² 直接喂 mip 会把粗糙面算得过锐）。
 // #import lighting/brdf
-// #import core/octahedral
 
 // 预滤波 mip 上界 = 级数 − 1（与 `passes/ibl/resources/targets.rs` 的 IBL_MAX_MIP 同源）
 const IBL_MAX_MIP: f32 = 8.0;
@@ -132,7 +131,12 @@ fn uniform_sphere(xi: vec2f) -> vec3f {
 // 端 A/B≈1，高光 ≈ 整张环境辐射——再叠法线贴图的逐像素抖动就是白点。这里翻到视向
 // 侧；直接光不用它。
 fn ibl_normal(n: vec3f, v: vec3f) -> vec3f {
-    return select(n, -n, dot(n, v) < 0.0);
+    return face_forward(n, v);
+}
+
+// 按已算好的屏幕空间法线导数方差撑开粗糙度（供需在早退前预求导数的片元着色器复用）。
+fn ibl_roughness_from_variance(perceptual_roughness: f32, variance: f32) -> f32 {
+    return clamp(sqrt(perceptual_roughness * perceptual_roughness + variance), 0.0, 1.0);
 }
 
 // IBL 高光粗糙度 + specular AA：法线贴图的高频细节逐像素改反射方向，而 mip 只由材质
@@ -142,7 +146,7 @@ fn ibl_roughness(n: vec3f, perceptual_roughness: f32) -> f32 {
     let dn_x = dpdx(n);
     let dn_y = dpdy(n);
     let variance = dot(dn_x, dn_x) + dot(dn_y, dn_y);
-    return clamp(sqrt(perceptual_roughness * perceptual_roughness + variance), 0.0, 1.0);
+    return ibl_roughness_from_variance(perceptual_roughness, variance);
 }
 
 // ---- split-sum 高光 ----
@@ -162,42 +166,6 @@ fn ibl_prefiltered(
 // DFG（split-sum 第二项）：x = A、y = B，坐标为 (NoV, perceptualRoughness)。
 fn ibl_dfg(dfg: texture_2d<f32>, samp: sampler, no_v: f32, perceptual_roughness: f32) -> vec2f {
     return textureSampleLevel(dfg, samp, vec2f(no_v, perceptual_roughness), 0.0).rg;
-}
-
-// split_sum 综合：prefiltered(R) · (F0·A + B)。R = reflect(−V, n)。
-fn ibl_specular(
-    env: texture_cube<f32>,
-    samp: sampler,
-    dfg: texture_2d<f32>,
-    n: vec3f,
-    v: vec3f,
-    no_v: f32,
-    f0: vec3f,
-    perceptual_roughness: f32,
-    max_mip: f32,
-) -> vec3f {
-    let r = reflect(-v, n);
-    let pre = ibl_prefiltered(env, samp, r, perceptual_roughness, max_mip);
-    let ab = ibl_dfg(dfg, samp, no_v, perceptual_roughness);
-    return pre * (f0 * ab.x + vec3f(ab.y));
-}
-
-/// IBL 高光的纯表达式抽取：入参是调用方已算好的 `n` / `no_v` / `p_ibl`，
-/// 本函数只做「预滤波查表 × 强度」，不碰法线翻正与粗糙度撑开（避免导数口径变化）。
-///
-/// SSR 合成 pass 用它重算该像素原本加过的 IBL 高光，与合成端共享逐字节同式。
-fn ibl_specular_from(
-    env: texture_cube<f32>,
-    samp: sampler,
-    dfg: texture_2d<f32>,
-    n: vec3f,
-    v: vec3f,
-    no_v: f32,
-    p_ibl: f32,
-    f0: vec3f,
-    intensity: f32,
-) -> vec3f {
-    return ibl_specular(env, samp, dfg, n, v, no_v, f0, p_ibl, IBL_MAX_MIP) * intensity;
 }
 
 /// 室内低频高光基底能量倍率（1.0 = 严格遵循各向同性房间 E = π·L 能量守恒）。

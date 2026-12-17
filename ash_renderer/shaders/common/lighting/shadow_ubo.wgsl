@@ -22,3 +22,8 @@ struct ShadowUniforms {
     // x = screen_width、y = screen_height、z = camera_near、w = 保留
     screen_params: vec4f,
 }
+
+// 阴影深度写入 pass 的级联序号 push 常量（shadow_write 与 shadow_write_mask 共用）。
+struct PushShadow {
+    cascade: u32,
+}

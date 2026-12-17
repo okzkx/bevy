@@ -59,9 +59,6 @@ enable wgpu_binding_array;
 const RAY_ORIGIN_OFFSET_RELATIVE: f32 = 0.001;
 const RAY_ORIGIN_OFFSET_ABSOLUTE: f32 = 1e-4;
 const RAY_TMAX: f32 = 3.4e38;
-const RAY_MASK: u32 = 0xFFu;
-const EMISSIVE_TO_PHYSICAL: f32 = 1.0 / EXPOSURE;
-const EMISSIVE_MAX_RADIANCE: f32 = 30000.0;
 const HIT_RADIANCE_MAX: f32 = 60000.0;
 const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
@@ -486,7 +483,6 @@ fn estimate_patch(gid_x: u32) {
 
     var accumulator = gi_rgbl1_zero();
     var local_hits = 0u;
-    var valid = 0u;
     for (var i = 0u; i < sample_count; i = i + 1u) {
         let u = gi_r2_sample2(rng, 0u);
         let dir = cosine_hemisphere_sample(u, normal);
@@ -510,7 +506,6 @@ fn estimate_patch(gid_x: u32) {
             let sky = environment_radiance(dir);
             gi_project_cosine_hemi(&accumulator, sky, dir);
         }
-        valid = valid + 1u;
     }
     atomicAdd(&wg_rays, sample_count);
     if (local_hits > 0u) {
@@ -518,12 +513,9 @@ fn estimate_patch(gid_x: u32) {
     }
     atomicAdd(&wg_patches, 1u);
     atomicAdd(&wg_samples, sample_count);
-    if (valid == 0u) {
-        return;
-    }
 
-    // 余弦加权半球路已完成 0.6·π 折叠，此处仅需除样本数。
-    var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(valid));
+    // 余弦加权半球路已完成 0.6·π 折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
+    var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(sample_count));
 
     // 第二路（点光/聚光间接反弹 NEE）。
     let light_sample_count = gi.estimation_l.y;
@@ -651,7 +643,7 @@ fn cs_main(
         let fi = (f32(gid.x) + 0.5) / f32(SKY_PROBE_RAYS);
         let y = 0.10 + 0.90 * fi;
         let r = sqrt(max(1.0 - y * y, 0.0));
-        let phi = 2.39996323 * f32(gid.x);
+        let phi = GOLDEN_ANGLE * f32(gid.x);
         let dir = vec3f(cos(phi) * r, y, sin(phi) * r);
         if (!trace_occluded_masked(frame.camera_pos.xyz, dir, 0.05, RAY_TMAX, RAY_MASK)) {
             atomicAdd(&wg_sky_open, 1u);

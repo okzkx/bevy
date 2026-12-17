@@ -5,7 +5,6 @@
 // 布局：x 轴 = NoV、y 轴 = perceptualRoughness；128²、RGBA16F（xy = A/B，zw 未用，
 // 与环境 cubemap 同格式，采样器/格式能力只需查一次）。
 // 接口：b0 = 目标 2D storage（单级）。dispatch = (16, 16, 1)。
-// #import lighting/brdf
 // #import lighting/ibl
 
 const DFG_SAMPLES: u32 = 256u;

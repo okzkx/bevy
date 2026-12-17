@@ -7,9 +7,6 @@
 @group(1) @binding(0) var<uniform> shadow: ShadowUniforms;
 
 var<immediate> push: PushShadow;
-struct PushShadow {
-    cascade: u32,
-}
 
 @vertex
 fn vs_main(

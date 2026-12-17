@@ -8,8 +8,8 @@
 
 | 子目录 | 作用 | 包含片段 |
 | --- | --- | --- |
-| `common/core/` | 全管线基础数据结构与通用几何工具 | `frame`、`instance`、`mesh`、`lod_pick`、`fullscreen`、`octahedral` |
-| `common/lighting/` | 光照、材质、阴影、环境光与天空公式 | `brdf`、`cluster`、`cluster_lighting`、`ibl`、`shadow`、`shadow_ubo`、`sky` |
+| `common/core/` | 全管线基础数据结构、通用数学与几何工具 | `frame`、`math`、`instance`、`mesh`、`lod_pick`、`fullscreen`、`octahedral` |
+| `common/lighting/` | 光照、材质、阴影、反射、环境光与天空公式 | `brdf`、`cluster`、`cluster_lighting`、`ibl`、`shadow`、`shadow_ubo`、`sky`、`ssr` |
 | `common/gi/` | 表面缓存全局光照（SCGI）的体素格子、采样、编码与调试色板 | `cell`、`debug`、`lookup`、`sampling`、`compression`、`ring`、`bounce`、`light_sample`、`emissive` |
 | `common/ray_tracing/` | 硬件光线追踪命中插值与透明裁剪辅助 | `raytracing`、`raytracing_alpha` |
 | `common/post/` | 色彩空间、色调映射、调色与 SMAA 公共函数 | `color_space`、`tonemap_shared`、`color_grading`、`smaa_common` |

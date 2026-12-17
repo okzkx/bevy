@@ -3,14 +3,14 @@
 // + emissive（自发光，贴图 rgb × 因子）+ 深度（reverse-Z）。光照在
 // gbuffer_composite.wgsl（全屏光照累积）。
 //
-// 材质换算（common/mesh.wgsl sample_surface）：metallic_roughness 贴图乘标量、
+// 材质换算（common/core/mesh.wgsl sample_surface）：metallic_roughness 贴图乘标量、
 // perceptualRoughness clamp 0.045、occlusion 贴图 R 通道取 AO、emissive 贴图乘因子；
 // normal map 用屏幕空间推导的 TBN 扰动世界法线（glTF 资产不保证有 TANGENT 属性）。
 //
 // 接口：
-// - set0 b0/b1：纹理数组 + sampler 数组（runtime array，build.rs 补丁器补 capability）。
+// - set0 b0/b1：纹理数组 + sampler 数组（runtime array，由编译器按需补 capability）。
 // - set1 b0：每帧 UBO（FrameUniforms；本 pass 只用 view_proj）。
-// - set2 b0/b1/b2：对象表/模型环/材质环（记录尺寸见 common/instance.wgsl）。
+// - set2 b0/b1/b2：对象表/模型环/材质环（记录尺寸见 common/core/instance.wgsl）。
 //
 // alpha：不透明 pass 不带 alpha——albedo.a 恒写 1.0（背景判定看合成端的
 // depth==0）。MASK 材质在本 pass 做片元裁切；混合行由透明层画
@@ -39,10 +39,10 @@ fn cotangent_frame(n: vec3f, p: vec3f, uv: vec2f) -> mat3x3f {
     let dp1perp = cross(n, dp1);
     let t = dp2perp * duv1.x + dp1perp * duv2.x;
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let m = max(dot(t, t), dot(b, b));
-    let invmax = select(0.0, inverseSqrt(m), m > 1e-20);
-    let t_d = select(vec3f(0.0), normalize(t * invmax), m > 1e-20);
-    let b_d = select(vec3f(0.0), normalize(b * invmax), m > 1e-20);
+    let t_len2 = dot(t, t);
+    let b_len2 = dot(b, b);
+    let t_d = select(vec3f(0.0), t * inverseSqrt(max(t_len2, 1e-20)), t_len2 > 1e-20);
+    let b_d = select(vec3f(0.0), b * inverseSqrt(max(b_len2, 1e-20)), b_len2 > 1e-20);
     return mat3x3f(t_d, b_d, n);
 }
 

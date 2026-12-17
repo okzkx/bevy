@@ -67,12 +67,9 @@ fn cs_main(
         let x = px % push.width;
         let y = px / push.width;
         let uv = (vec2f(f32(x), f32(y)) + vec2f(0.5)) / vec2f(f32(push.width), f32(push.height));
-        // 与 gbuffer_composite 的 world_from_depth 同式：uv → shader-NDC
-        let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, 1.0);
-        let edge = frame.inv_view_proj * vec4f(ndc, 1.0);
         let origin = frame.camera_pos.xyz;
-        let dir = normalize(edge.xyz / edge.w - origin);
-        let hit = trace_scene(origin, dir, 0.01, 1.0e30, 0xFFu);
+        let dir = normalize(world_from_depth(uv, 1.0, frame.inv_view_proj) - origin);
+        let hit = trace_scene(origin, dir, 0.01, 1.0e30, RAY_MASK);
         atomicAdd(&wg_rays, 1u);
         var color = MISS_COLOR;
         if (hit.hit) {

@@ -1,15 +1,16 @@
-// Shadow v2 硬件比较采样与物理 PCSS 公共片段：
+// 阴影硬件比较采样与物理 PCSS 公共片段：
 // - 单张 5 层 texture_depth_2d_array（layer 0/1 为双缓冲 c0，layer 2/3/4 为持久缓存 c1..c3）
 // - 硬件 sampler_comparison（CompareOp::GREATER_OR_EQUAL，2×2 硬件双线性 PCF）
 // - 世界角半径物理 PCSS + 全亮/全遮挡双端早退 + RPDB 接收面斜率偏置 + IGN 蓝噪声旋转
-// - IGN 抖动单采样级联过渡 / 双级平滑混合 + 末级远距平滑淡出（闭环 F30）
+// - IGN 抖动单采样级联过渡 / 双级平滑混合 + 末级远距平滑淡出
 //
 // 调用入口须声明全局：
 //   shadow: ShadowUniforms
 //   shadow_map_array: texture_depth_2d_array
 //   shadow_cmp_sampler: sampler_comparison
+// #import core/math
 
-const SHADOW_GOLDEN_ANGLE: f32 = 2.3999632;
+const SHADOW_GOLDEN_ANGLE: f32 = GOLDEN_ANGLE;
 const SHADOW_FADE_FRACTION: f32 = 0.12;
 const SHADOW_FAR_FADE_FRACTION: f32 = 0.12;
 const SHADOW_FLAG_PCSS: u32 = 1u;
@@ -21,9 +22,8 @@ fn shadow_layer(ci: u32) -> i32 {
     return select(i32(ci + 1u), c0_layer, ci == 0u);
 }
 
-// Interleaved Gradient Noise：高频蓝噪声分布、无世界坐标周期条纹，屏幕静态零沸腾。
 fn shadow_ign(pixel: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+    return ign_noise(pixel);
 }
 
 struct ShadowCascadePick {

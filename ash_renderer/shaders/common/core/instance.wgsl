@@ -1,5 +1,5 @@
-// 实例表记录族：与 src/render/resident/tables/instance_table.rs 的打包逐字节同序，
-// 记录尺寸由 build.rs 的 HOST_LAYOUT_GATE 编译期互证。
+// 实例表记录族：与 src/render/resident/tables/instance_records.rs 的打包逐字节同序，
+// 记录尺寸由 HOST_LAYOUT_GATE 编译期与运行期共同互证。
 
 // 对象表记录（48B）：基准 mesh 引脚 + 材质索引 + 局部包围盒。
 struct ObjectRecord {
@@ -70,8 +70,10 @@ struct IndirectCommand {
 
 // 贴图槽缺席哨兵（Rust 侧 NO_TEXTURE_INDEX）。
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
-// 每实例 LOD 条目数（instance_table.rs 的 MAX_LOD_LEVELS；LOD 表按它直址）。
+// 每实例 LOD 条目数（宿主 MAX_LOD_LEVELS；LOD 表按它直址）。
 const MAX_LOD_LEVELS: u32 = 4u;
+// 交错顶点池单顶点步长的 f32 数量（宿主 VERTEX_STRIDE = 36B：pos 3 + norm 3 + uv 2 + color 1）。
+const RAY_VERTEX_STRIDE_F32: u32 = 9u;
 
 // 局部包围盒第 k 个角点（k ∈ 0..8，bit2/bit1/bit0 = x/y/z 取 max）。世界保守盒
 // 与投屏都按 8 角点逐个变换，与 Rust conservative_world_aabb 逐位可比。
@@ -81,4 +83,14 @@ fn aabb_corner(rec: ObjectRecord, k: u32) -> vec3f {
         select(rec.aabb_min.y, rec.aabb_max.y, (k & 2u) != 0u),
         select(rec.aabb_min.z, rec.aabb_max.z, (k & 1u) != 0u),
     );
+}
+
+// 视锥平面保守测试：取沿平面法线最远的正顶点，若仍落在半空间外则整盒完全不可见。
+fn aabb_outside(pl: vec4f, wmin: vec3f, wmax: vec3f) -> bool {
+    let p = vec3f(
+        select(wmin.x, wmax.x, pl.x >= 0.0),
+        select(wmin.y, wmax.y, pl.y >= 0.0),
+        select(wmin.z, wmax.z, pl.z >= 0.0),
+    );
+    return dot(pl.xyz, p) + pl.w < 0.0;
 }

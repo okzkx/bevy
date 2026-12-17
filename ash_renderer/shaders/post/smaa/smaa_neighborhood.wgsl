@@ -40,9 +40,9 @@ fn fs_main(in: NeighborhoodBlendingVaryings) -> @location(0) vec4<f32> {
     // Fetch the blending weights for current pixel:
     // SMAA 关（flags.x=0）时权重清零，输出 = 输入
     let a = vec4(
-        textureSample(blend_texture, blend_sampler, in.offset.xy).a,    // Right
-        textureSample(blend_texture, blend_sampler, in.offset.zw).g,    // Top
-        textureSample(blend_texture, blend_sampler, in.tex_coord).zx,   // Bottom / Left
+        textureSampleLevel(blend_texture, blend_sampler, in.offset.xy, 0.0).a,    // Right
+        textureSampleLevel(blend_texture, blend_sampler, in.offset.zw, 0.0).g,    // Top
+        textureSampleLevel(blend_texture, blend_sampler, in.tex_coord, 0.0).zx,   // Bottom / Left
     ) * select(0.0, 1.0, smaa_info.flags.x > 0.5);
 
     // Is there any blending weight with a value greater than 0.0?

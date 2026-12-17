@@ -1,7 +1,5 @@
-// patch 级时域后滤波（compute）：把空间滤波输出（b14）与**上一帧**的时域
-// 输出（b15）做指数混合，结果仍写 b15。公式与 Unity 的 `TemporalFiltering` 同形：
-//   w = lerp(0.9, 0.95, temporal_smoothing)，B = lerp(A, B_prev, w)
-// 即 B 主要保留上一帧（权重 0.9～0.95），只吸收 5%～10% 的本帧新值。
+// patch 级时域后滤波（compute）：把空间滤波输出（b14）与上一帧时域输出（b15）做指数混合，
+// 结果仍写 b15。混合权重随 `temporal_smoothing` 在 0%～50%（由 `push.smoothing * 0.5` 控制）间平滑调节。
 //
 // 与 estimation 的 ping-pong 的关系：**两套**。estimation 的帧奇偶决定它写 b3 还是 b4
 // （辐照度双份），本文件的 b14/b15 有固定角色（空间输出 / 时域输出），不参与那个奇偶——

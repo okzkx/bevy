@@ -1,10 +1,11 @@
 // 可选光线追踪太阳阴影 Pass（复用硬件 TLAS + MASK alpha test）：
-// 直接输出至与 CSM v2 相同的全分辨率 R8_UNORM ShadowMask，下游合成与透明层零改动；
-// 既可作为 Ultra 零偏移硬/软影选项，也作为 CSM 调优的地面真值（ground truth）视觉参照。
+// 直接输出至与 CSM 相同的全分辨率 R8_UNORM ShadowMask，下游合成与透明层零改动；
+// 既可作为 Ultra 零偏移硬/软影选项，也作为 CSM 调优的地面真值视觉参照。
 enable wgpu_ray_query;
 enable wgpu_binding_array;
 // #import core/fullscreen
 // #import core/frame
+// #import core/math
 // #import lighting/shadow_ubo
 // #import core/instance
 // #import ray_tracing/raytracing
@@ -23,17 +24,6 @@ enable wgpu_binding_array;
 @group(5) @binding(2) var<storage, read> indices: array<u32>;
 
 const RT_SHADOW_TMAX: f32 = 1.0e4;
-const RT_SHADOW_MASK: u32 = 0xFFu;
-
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let world = frame.inv_view_proj * vec4f(ndc, 1.0);
-    return world.xyz / world.w;
-}
-
-fn rt_ign(pixel: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
-}
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
@@ -50,7 +40,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
 
-    let world_pos = world_from_depth(in.uv, depth);
+    let world_pos = world_from_depth(in.uv, depth, frame.inv_view_proj);
     let dist_cam = length(world_pos - frame.camera_pos.xyz);
     // 自适应微小法线抬升，避免微米级自相交，同时保持零 Peter-Panning 真值
     let origin = world_pos + n * max(0.003, dist_cam * 0.0005);
@@ -64,16 +54,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let bitangent = cross(l, tangent);
 
     var lit = 0.0;
-    let base_angle = rt_ign(in.clip.xy) * 6.2831853;
+    let base_angle = ign_noise(in.clip.xy) * TWO_PI;
     for (var s = 0u; s < spp; s = s + 1u) {
         var dir = l;
         if (tan_sun > 0.001) {
-            let u1 = rt_ign(in.clip.xy + vec2f(f32(s) * 19.0 + 3.0, f32(s) * 37.0 + 7.0));
+            let u1 = ign_noise(in.clip.xy + vec2f(f32(s) * 19.0 + 3.0, f32(s) * 37.0 + 7.0));
             let r = sqrt(u1) * tan_sun;
-            let ang = base_angle + f32(s) * 2.3999632;
+            let ang = base_angle + f32(s) * GOLDEN_ANGLE;
             dir = normalize(l + (tangent * cos(ang) + bitangent * sin(ang)) * r);
         }
-        let occluded = trace_occluded_masked(origin, dir, 0.005, RT_SHADOW_TMAX, RT_SHADOW_MASK);
+        let occluded = trace_occluded_masked(origin, dir, 0.005, RT_SHADOW_TMAX, RAY_MASK);
         lit = lit + select(1.0, 0.0, occluded);
     }
     return vec4f(lit / f32(spp), 0.0, 0.0, 1.0);

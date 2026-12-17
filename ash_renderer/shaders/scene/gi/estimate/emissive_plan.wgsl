@@ -4,7 +4,6 @@
 // 同时为变更模型槽写入世界包围球到 `patch_dirty`（b17）。
 // #import gi/cell
 // #import gi/emissive
-// #import core/instance
 
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(16) var<storage, read_write> emissive_chunks: array<vec4u>;
@@ -23,10 +22,6 @@ struct PushEmissivePlan {
 }
 
 const CHANGED_SLOT_CAPACITY: u32 = 12u;
-
-fn is_emissive_material(material: MaterialRecord) -> bool {
-    return any(material.emissive.rgb > vec3f(0.0)) || material.tex_emissive != NO_TEXTURE;
-}
 
 fn write_dirty_sphere(slot_index: u32, object: ObjectRecord, model: mat4x4f) {
     let local_center = (object.aabb_min.xyz + object.aabb_max.xyz) * 0.5;

@@ -17,11 +17,13 @@
 // 接口：set0 帧 UBO / set1 G-buffer（b1 normal、b3 depth）/ set2 GI 表 + UBO；
 // push（var<immediate>，16B）：视图号 + 法线来源 + 屏幕宽高。
 // #import core/frame
-// #import lighting/brdf
 // #import core/fullscreen
+// #import lighting/brdf
 // #import gi/cell
 // #import gi/debug
+// #import gi/lookup
 // #import gi/sampling
+// #import post/color_space
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -108,15 +110,10 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
         hit.outside_volume = true;
         return hit;
     }
-    let voxel = voxel_size(gi.volume.x, cascade);
-    let offset = gi.cascade_offsets[cascade].xyz;
-    let p_warped = voxel_warp_position(p, hit.normal, voxel);
-    let pv = volume_position(p_warped, voxel, offset, i32(res));
-    let storage = volume_to_storage(pv, offset, i32(res));
-    let bucket = direction_to_bucket_index(hit.normal, BUCKET_RESOLUTION);
+    let key = lookup_cell_key_at_cascade(p, hit.normal, cascade, gi.volume.x, res, gi.cascade_offsets);
     hit.cascade = cascade;
-    hit.cell = cell_index(cascade, storage, bucket, res);
-    hit.voxel = voxel;
+    hit.cell = key.cell;
+    hit.voxel = voxel_size(gi.volume.x, cascade);
     hit.valid = true;
     return hit;
 }
@@ -172,8 +169,8 @@ fn estimate_view_input(patch_index: u32, cell: u32) -> EstimateViewInput {
     } else {
         irr = patch_irradiance0[patch_index];
     }
-    let n = normalize(patch_geometry[patch_index].normal.xyz);
-    input.irradiance = irr.l0.x + irr.l1x.x * n.x + irr.l1y.x * n.y + irr.l1z.x * n.z;
+    let n = safe_normalize(patch_geometry[patch_index].normal.xyz, vec3f(0.0, 1.0, 0.0));
+    input.irradiance = luma_rec709(max(lookup_eval(irr, n), vec3f(0.0)));
     return input;
 }
 
@@ -282,7 +279,7 @@ fn vs_marker(
     let cascade = cell_cascade(cell, res);
     let voxel = voxel_size(gi.volume.x, cascade);
     var position = patch_geometry[instance_index].position.xyz;
-    var normal = patch_geometry[instance_index].normal.xyz;
+    var normal = safe_normalize(patch_geometry[instance_index].normal.xyz, vec3f(0.0, 1.0, 0.0));
     // 朝相机一侧偏移半个体素：方片与表面同深会整片 z-fighting
     if (dot(normal, frame.camera_pos.xyz - position) < 0.0) {
         normal = -normal;

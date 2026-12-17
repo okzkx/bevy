@@ -15,7 +15,7 @@
 // 选项位（push.options）：bit0 = 保留；bit1 = 只画最细级（聚焦观察单个体素粗细）。
 //
 // 接口：set0 帧 UBO / set1 G-buffer（b3 depth）/ set2 GI 表 + UBO；
-// push（var<immediate>，24B）：视图号 + 选项位 + 宽高 + 收缩比例（无尾部填充）。
+// push（var<immediate>，20B）：视图号 + 选项位 + 宽高 + 收缩比例（无尾部填充）。
 // #import core/frame
 // #import gi/cell
 // #import gi/debug

@@ -21,6 +21,7 @@
 // 避免「未命中帧把颜色按 (1-tw) 拉向 0」造成边界梳齿。
 
 // #import core/frame
+// #import lighting/ssr
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
@@ -31,34 +32,7 @@
 @group(2) @binding(4) var color_out: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(5) var depth_out: texture_storage_2d<rg32float, write>;
 
-// 与 ssr.wgsl 的 PushSsr 逐字节一致（两段共享同一个 128 B push 常量布局）。
-struct PushSsr {
-    full_w: u32,
-    full_h: u32,
-    half_w: u32,
-    half_h: u32,
-    steps: u32,
-    _pad0: u32,
-    max_t: f32,
-    thickness: f32,
-    roughness_cutoff: f32,
-    edge_fade: f32,
-    intensity: f32,
-    _pad1: u32,
-    prev_view_proj: mat4x4f,
-    jitter: vec2f,
-    temporal_weight: f32,
-    _pad2: f32,
-}
-
 var<immediate> push: PushSsr;
-
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let clip = vec4f(ndc, 1.0);
-    let world = frame.inv_view_proj * clip;
-    return world.xyz / world.w;
-}
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
@@ -100,21 +74,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var surf_c = vec3f(0.0);
     var prim_w = 0.0;
     if (depth_c > 1e-6) {
-        surf_c = world_from_depth(uv_c, depth_c);
-        let row_w = vec4f(
-            frame.view_proj[0].w,
-            frame.view_proj[1].w,
-            frame.view_proj[2].w,
-            frame.view_proj[3].w,
-        );
-        prim_w = dot(row_w, vec4f(surf_c, 1.0));
+        surf_c = world_from_depth(uv_c, depth_c, frame.inv_view_proj);
+        prim_w = world_view_w(frame.view_proj, surf_c);
     }
 
     let tw_in = clamp(push.temporal_weight, 0.0, 0.995);
     if (tw_in > 0.0 && prim_w > 0.0) {
         let pc = push.prev_view_proj * vec4f(surf_c, 1.0);
         if (pc.w > 1e-4) {
-            let puv = vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+            let puv = clip_to_uv(pc);
             if (puv.x >= 0.0 && puv.x <= 1.0 && puv.y >= 0.0 && puv.y <= 1.0) {
                 let hdim = vec2f(textureDimensions(hist_color_tex));
                 let hp = vec2i(clamp(puv * hdim, vec2f(0.0), hdim - vec2f(1.0)));

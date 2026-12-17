@@ -38,13 +38,6 @@ struct PushShadowBuild {
     backface_culling: u32,
 }
 
-fn aabb_outside(pl: vec4f, wmin: vec3f, wmax: vec3f) -> bool {
-    let px = select(wmin.x, wmax.x, pl.x >= 0.0);
-    let py = select(wmin.y, wmax.y, pl.y >= 0.0);
-    let pz = select(wmin.z, wmax.z, pl.z >= 0.0);
-    return pl.x * px + pl.y * py + pl.z * pz + pl.w < 0.0;
-}
-
 fn cascade_visible(c: u32, wmin: vec3f, wmax: vec3f, diag: f32) -> u32 {
     for (var p = 0u; p < 6u; p = p + 1u) {
         if aabb_outside(shadow.planes[c * 6u + p], wmin, wmax) {

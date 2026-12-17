@@ -1,4 +1,4 @@
-// 9.5 屏幕播种与分配（compute）：1/4 网格逐样本反投影 G-buffer 深度 → 平面法线 →
+// 屏幕播种与分配（compute）：1/4 网格逐样本反投影 G-buffer 深度 → 平面法线 →
 // 级联/桶/cell → 解析 patch（刷新或新分配）。只负责池槽分配与生命周期初始化。
 //
 // 接口：
@@ -6,20 +6,13 @@
 // - set1 b1/b3：G-buffer normal（A/B 着色法线）与深度（只 textureLoad，绝不 filter——
 //   D32 线性过滤不可依赖，平均后的深度反投影是错的几何）。
 // - set2 b3/b4：IBL SH-L2 系数 / GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
-// - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 gi_cell.wgsl 与
-//   resident/tables/surface_cache.rs）。
-// - set4 b0/b1：上一帧的 1/4 屏幕辐照度（rgba16float L0 + rgba8unorm L1 比值，只读
-//   storage 纹理）。历史屏幕辐照度 patch 种子来源；录制顺序保证此时里面是上一帧的终值。
+// - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 common/gi/cell.wgsl）。
+// - set4 b8..b15：上一帧 1/4 时域稳像辐照度与上一帧几何引导图（历史屏幕种子来源）。
 // - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源 + 历史有效性。
-//
-// 分配两态（照 Unity PatchAllocation 语义）：
-// - cell 已有 patch：刷几何/心跳、rank 强制 0，辐照度历史保留（本段种子只在新建时写）。
-// - 新 cell：CellAllocationMarks 纪元标签仲裁同帧同 cell（标签 = 帧号，免每帧清 8 MiB）；
-//   抢到者 ring 追加一条，池满只计失败（不增长），失败归还标签允许后续帧重试。
-// 同帧多线程写同一新 patch 的几何是"同值竞写"（与 Unity 同级的良性竞态）：冲突只发生在
-// 同 cell 的不同样本像素之间，差值是同一体素内的采样抖动。
 // #import core/frame
 // #import gi/cell
+// #import gi/compression
+// #import gi/lookup
 // #import gi/ring
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -63,8 +56,7 @@ struct PushAlloc {
     pad0: u32,
 }
 
-// 新 patch 的种子：IBL 漫反射基线（9.5 还没有低分辨率辐照度生产者，先验 = 环境光）。
-// 两种编码都给出 RGBL1 四系数，与 patch 存储同格式；IBL 关 = 全 0。
+// 新 patch 的 IBL 漫反射基线种子（两种编码都给出 RGBL1 四系数；IBL 关 = 全 0）。
 fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     var out: PatchIrradiance;
     out.l0 = vec4f(0.0);
@@ -94,15 +86,8 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     return out;
 }
 
-// ring 追加实现见 common/gi_ring.wgsl 的 ring_append（两个分配入口共用）。
-
-// 上一帧的屏幕辐照度种子：按上一帧 view_proj 重投影至 1/4 历史目标。
-//
-// 为什么不需要额外的历史纹理：`alloc` 在 `screen_gather` 之前录制，1/4 目标里天然是
-// **上一帧**的去噪终值；宿主按 `denoise_passes` 奇偶选同一个方向集，读的就是终值那张。
-// 为什么用 `prev_view_proj`：patch 的世界位置已知，反查到上一帧屏幕格即可；Unity 用运动
-// 若重投影落在屏幕内且历史目标有覆盖率，直接取历史屏幕辐照度作新 patch 种子，否则回退 IBL。
-// 的偏差说明：同半球/平面距离校验要有上一帧法线与深度，归加强版）。
+// 上一帧的屏幕辐照度种子：按上一帧 view_proj 重投影至 1/4 历史目标，
+// 并用上一帧 FP32 深度与法线做严格反遮挡检验，通过则直接作为新 patch 种子，否则回退 IBL。
 struct HistorySeed {
     irradiance: PatchIrradiance,
     accepted: u32,
@@ -158,11 +143,10 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
     let l1x_enc = textureLoad(scgi_l1x_hist, low, 0).rgb;
     let l1y_enc = textureLoad(scgi_l1y_hist, low, 0).rgb;
     let l1z_enc = textureLoad(scgi_l1z_hist, low, 0).rgb;
-    let ratio_scale = 4.0;
     out.irradiance.l0 = vec4f(l0, 0.0);
-    out.irradiance.l1x = vec4f(l0 * ((l1x_enc - vec3f(0.5)) * ratio_scale), 0.0);
-    out.irradiance.l1y = vec4f(l0 * ((l1y_enc - vec3f(0.5)) * ratio_scale), 0.0);
-    out.irradiance.l1z = vec4f(l0 * ((l1z_enc - vec3f(0.5)) * ratio_scale), 0.0);
+    out.irradiance.l1x = vec4f(l1_decode_rgb(l1x_enc, l0), 0.0);
+    out.irradiance.l1y = vec4f(l1_decode_rgb(l1y_enc, l0), 0.0);
+    out.irradiance.l1z = vec4f(l1_decode_rgb(l1z_enc, l0), 0.0);
     out.accepted = 1u;
     return out;
 }
@@ -191,11 +175,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // 处理序轮转：低分辨率像素序按帧号平移（双射），池将满时"哪些 cell 先拿预算"
     // 不固定偏向屏幕某角。子像素轮转 = 4×4 块内 16 帧走遍。
     let rotated = (gid.x + push.frame_index * 2654435761u) % total;
-    let low_x = rotated % push.low_w;
-    let low_y = rotated / push.low_w;
-    let sub = (push.frame_index * 7u) % 16u;
-    let full_x = low_x * 4u + sub % 4u;
-    let full_y = low_y * 4u + sub / 4u;
+    let low_coord = vec2u(rotated % push.low_w, rotated / push.low_w);
+    let full_coord = low_to_full(low_coord, seed_subsample(push.frame_index));
+    let full_x = full_coord.x;
+    let full_y = full_coord.y;
     if (full_x >= push.full_w || full_y >= push.full_h) {
         return;
     }
@@ -249,13 +232,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (cascade + 1u < cascades && (push.frame_index & 1u) == 1u && length(p - center) > r_fine * 0.88) {
         cascade = cascade + 1u;
     }
-    let voxel = voxel_size(voxel_min, cascade);
-    let offset = gi.cascade_offsets[cascade].xyz;
-    let p_warped = voxel_warp_position(p, n, voxel);
-    let pv = volume_position(p_warped, voxel, offset, i32(res));
-    let storage = volume_to_storage(pv, offset, i32(res));
-    let bucket = direction_to_bucket_index(n, BUCKET_RESOLUTION);
-    let cell = cell_index(cascade, storage, bucket, res);
+    let key = lookup_cell_key_at_cascade(p, n, cascade, voxel_min, res, gi.cascade_offsets);
+    let cell = key.cell;
 
     // —— 已有 patch：锁稳 patch_geometry（防每帧多线程竞写抖动射线起点），仅大漂移时修正 ——
     var existing = cell_patch[cell];

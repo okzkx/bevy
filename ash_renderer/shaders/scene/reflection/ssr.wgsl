@@ -24,6 +24,7 @@
 
 // #import core/frame
 // #import lighting/ibl
+// #import lighting/ssr
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -34,70 +35,22 @@
 @group(2) @binding(0) var raw_out: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var key_out: texture_storage_2d<r32float, write>;
 
-// push（128 B）布局与 `passes/reflection/resources/pipelines.rs::SSR_PUSH_BYTES` 一一对应：
-// 0..24 尺寸与步数、24..44 五个 f32 参数、48..112 上一帧 view_proj、112..120 抖动、
-// 120..124 时域权重（0 = 关闭）。
-struct PushSsr {
-    full_w: u32,
-    full_h: u32,
-    half_w: u32,
-    half_h: u32,
-    steps: u32,
-    _pad0: u32,
-    max_t: f32,
-    thickness: f32,
-    roughness_cutoff: f32,
-    edge_fade: f32,
-    intensity: f32,
-    _pad1: u32,
-    prev_view_proj: mat4x4f,
-    jitter: vec2f,
-    temporal_weight: f32,
-    _pad2: f32,
-}
-
 var<immediate> push: PushSsr;
-
-// 深度反投影：uv → shader-NDC → clip → world（与 gbuffer_composite / ssao 同式）。
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let clip = vec4f(ndc, 1.0);
-    let world = frame.inv_view_proj * clip;
-    return world.xyz / world.w;
-}
-
-// 视深：透视下 clip.w 就是沿视线方向的正距离（取投影矩阵第 4 行点积）。
-fn clip_w(clip: vec4f) -> f32 {
-    let row = vec4f(
-        frame.view_proj[0].w,
-        frame.view_proj[1].w,
-        frame.view_proj[2].w,
-        frame.view_proj[3].w,
-    );
-    return dot(row, clip);
-}
-
-// 裁剪空间坐标 → 屏幕 uv（调用方复用已算好的 clip，避免步进与二分循环重复 mat4×vec4）。
-fn clip_to_uv(clip: vec4f) -> vec2f {
-    let ndc = clip.xy / clip.w;
-    return vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-}
 
 fn inside(uv: vec2f) -> bool {
     return uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0;
 }
 
-// 步进结果：命中色、权重、命中表面的世界点（时域重投影要用）、是否命中。
+// 步进结果：命中色、权重、命中表面视距（时域重投影用）。
 struct SsrHit {
     color: vec3f,
     weight: f32,
-    /// 命中表面的视距（`clip.w`，米）：历史图存的就是它，下一帧按视距近似判遮挡/去鬼影。
+    // 命中表面的视距（clip.w，米）：历史图存它用于下一帧判遮挡/去鬼影。
     surface_w: f32,
-    hit: u32,
 }
 
 fn none_hit() -> SsrHit {
-    return SsrHit(vec3f(0.0), 0.0, 0.0, 0u);
+    return SsrHit(vec3f(0.0), 0.0, 0.0);
 }
 
 // 半分辨率 compute 下的 Toksvig 屏幕空间法线方差粗糙度撑开（与合成端 `ibl_roughness` 同口径）：
@@ -128,7 +81,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     if (matparam.b > push.roughness_cutoff) {
         return none_hit();
     }
-    let world = world_from_depth(uv, depth);
+    let world = world_from_depth(uv, depth, frame.inv_view_proj);
     let v = normalize(frame.camera_pos.xyz - world);
     let n_raw = normalize(textureLoad(normal_tex, pix, 0).xyz);
     // 法线翻到视向侧（双面几何），与合成端 `ibl_environmental` 同口径
@@ -147,16 +100,11 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     let max_t = max(push.max_t, t_min * 1.01);
     let ratio = exp(log(max_t / t_min) / f32(steps));
 
-    var prev_t = t_min;
-    // 上一次有效采样的深度差（在 NDC z 上比较，见下）。哨兵取「在几何后面」，让第一次
-    // 采样不可能单独构成变号：必须先见到 delta > 0（射线点在表面之前）才谈得上穿过。
-    // 取反哨兵会让「第一步就落在几何后面」的像素（掠射、轮廓内侧）在 i=0 直接判命中，
-    // 表现为物体边上的一圈假反射外壳。
+    // 上一次有效采样的深度差（在 NDC z 上比较）。哨兵取「在几何后面」，保证必须先见到 delta > 0
+    // （射线点在表面之前）才谈得上穿过表面，排除轮廓边缘的假命中外壳。
     var prev_delta = -1.0;
-    // 上一个「明确在几何之前」的采样点（reverse-Z 下 delta > 0）。命中细化必须从这对前后夹逼开始，
-    // 否则 bracket 落在几何内部，二分收敛到错误的交点，表现为掠射处一圈圈台阶带。
+    // 上一个「明确在几何之前」的采样点（reverse-Z 下 delta > 0），用于二分细化前界。
     var front_t = t_min;
-    var has_front = false;
     var hit_t = t_min;
     var found = false;
     var i = 0u;
@@ -164,9 +112,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         if (i >= steps) {
             break;
         }
-        // 步内抖动：把整条对数采样串在 t 上平移 ±半步。命中的判定是「离散采样由前转后」，
-        // 采样相位固定时，同一个像素的判定逐年不变（梳齿状死边）；相位每帧抖开，时域累积
-        // 才能把边界平均成连续过渡。
+        // 步内抖动：把整条对数采样串在 t 上平移 ±半步，配合时域累积平滑离散边界。
         let t = t_min * pow(ratio, f32(i + 1u) + phase);
         let p = origin + dir * t;
         let clip = frame.view_proj * vec4f(p, 1.0);
@@ -178,12 +124,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
             let spix = vec2i(clamp(suv * full, vec2f(0.0), full - vec2f(1.0)));
             let sd = textureLoad(depth_tex, spix, 0).r;
             if (sd > 1e-6) {
-                // 深度差在 NDC z 上算：采样点的 NDC z 与深度图同源同量纲（reverse-Z 下
-                // 越近越大），不依赖 clip_w 对 clip 点是否还是「视距」这一假设。
                 let delta = clip.z / clip.w - sd;
-                // 命中三条件：①射线点落到该像素场景之后 ②上一步采样还在表面之前（由
-                // 「前」转「后」，线段确实在两步之间穿过表面）③命中面朝向来向（掠射同
-                // 一平面时法线与射线同向，dot >= 0，直接排除自反射假命中）。
                 let hit_n = normalize(textureLoad(normal_tex, spix, 0).xyz);
                 if (delta < 0.0 && prev_delta > 0.0 && dot(hit_n, dir) < -0.05) {
                     hit_t = t;
@@ -192,24 +133,18 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
                 }
                 if (delta > 0.0) {
                     front_t = t;
-                    has_front = true;
                 }
                 prev_delta = delta;
             }
         }
-        prev_t = t;
         i = i + 1u;
     }
     if (!found) {
-        // 步进未命中屏幕几何时直接返回 none_hit()（w = 0），保留原本由 G-buffer 合成写进
-        // HDR 的 IBL 预滤波高光，禁止在无室内遮挡判据下回退到室外全亮度解析天空。
         return none_hit();
     }
 
-    // 二分细化：t0 在几何前面、t1 在后面，4 次把命中点收敛到像素级。
-    // t0 取「最后一个 delta > 0 的采样点」而不是上一个采样点——掠射时上一个采样点往往
-    // 已经在几何内部，那样二分区间不含真实交点。
-    var t0 = select(max(prev_t, t_min), front_t, has_front);
+    // 二分细化：front_t 在几何之前（命中条件保证之前至少见过一次 delta > 0），hit_t 在之后。
+    var t0 = front_t;
     var t1 = hit_t;
     for (var k = 0u; k < 4u; k = k + 1u) {
         let tm = 0.5 * (t0 + t1);
@@ -252,21 +187,18 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     if (hdepth <= 1e-6) {
         return none_hit();
     }
-    let surface_point = world_from_depth(final_uv, hdepth);
+    let surface_point = world_from_depth(final_uv, hdepth, frame.inv_view_proj);
     if (distance(surface_point, hit_point) > max(push.thickness, 1e-3)) {
         return none_hit();
     }
     let color = textureSampleLevel(hdr_tex, gbuf_sampler, final_uv, 0.0).rgb;
     // 权重三项：粗糙度、距离、屏幕边缘（边缘的命中会被裁掉，不可信）
     let gate_roughness = saturate(1.0 - perceptual_roughness / max(push.roughness_cutoff, 1e-3));
-    // 距离只在接近射程末端时淡出：原来的 `1 - t/max_t` 线性衰减会把 12 m 处的掠射反射
-    // 压到 50%，镜面反射被平白涂灰；能量上的衰减只应来自 GGX 的粗糙度项，不该按走路
-    // 距离打折。这里只保留「快出射程」的收尾，其余一律满权重。
     let gate_distance = 1.0 - smoothstep(push.max_t * 0.6, push.max_t, t1);
     let border = min(min(final_uv.x, 1.0 - final_uv.x), min(final_uv.y, 1.0 - final_uv.y));
     let edge = saturate(border / max(push.edge_fade, 1e-4));
     let w = clamp(gate_roughness * gate_distance * edge * push.intensity, 0.0, 1.0);
-    return SsrHit(color, w, clip_w(vec4f(surface_point, 1.0)), 1u);
+    return SsrHit(color, w, world_view_w(frame.view_proj, surface_point));
 }
 
 @compute @workgroup_size(8, 8)

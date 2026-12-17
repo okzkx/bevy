@@ -359,7 +359,7 @@ fn fs_main(in: BlendingWeightCalculationVaryings)
 
     var weights = vec4(0.0);
 
-    var e = textureSample(edges_texture, edges_sampler, in.tex_coord).rg;
+    var e = textureSampleLevel(edges_texture, edges_sampler, in.tex_coord, 0.0).rg;
 
     if (e.g > 0.0) {    // Edge at north
         // Diagonals have both north and west edges, so searching for them in

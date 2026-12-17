@@ -15,6 +15,7 @@
 // 输出：ao = saturate(1 - intensity · occluded / (4 · steps))。关档不录本 dispatch，
 // 合成端绑 1×1 白图，乘 1.0 逐字节恒等。
 // #import core/frame
+// #import core/math
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -36,21 +37,11 @@ struct PushSsao {
 
 var<immediate> push: PushSsao;
 
-const PI: f32 = 3.141592653589793;
-
-// 深度反投影：uv → shader-NDC → clip → world（与 gbuffer_composite 同式）。
-fn world_from_depth(uv: vec2f, depth: f32) -> vec3f {
-    let ndc = vec3f(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, depth);
-    let clip = vec4f(ndc, 1.0);
-    let world = frame.inv_view_proj * clip;
-    return world.xyz / world.w;
-}
-
 // Interleaved Gradient Noise：同帧内相邻像素的旋转角不同，把 4 方向×steps 的采样
 // 图案打散成近似均匀的半球覆盖（不做时域累积，见边界）。
 fn ign(pixel: vec2u, frame_index: u32) -> f32 {
     let p = vec2f(pixel) + vec2f(0.5) + f32(frame_index & 63u);
-    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+    return ign_noise(p);
 }
 
 fn basis_from_normal(n: vec3f) -> mat3x3f {
@@ -78,13 +69,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     let uv = (vec2f(pix) + vec2f(0.5)) / vec2f(full);
-    let world = world_from_depth(uv, depth);
+    let world = world_from_depth(uv, depth, frame.inv_view_proj);
     // 两面法线：旗面/布片这类单面写深度、法线朝背面的物体，半球会全开进墙里，
-    // 整片 AO 被算成 0（默认机位右侧悬挂旗面就是这种情况）。AO 只关心「可见这一面
-    // 外侧的半球」，所以法线按视线翻正。
-    let v = normalize(frame.camera_pos.xyz - world);
-    let n_raw = normalize(textureLoad(normal_tex, vec2i(pix), 0).xyz);
-    let n = select(n_raw, -n_raw, dot(n_raw, v) < 0.0);
+    // 整片 AO 被算成 0。AO 只关心「可见这一面外侧的半球」，所以法线按视线翻正。
+    let v = safe_normalize(frame.camera_pos.xyz - world, vec3f(0.0, 0.0, 1.0));
+    let n_raw = safe_normalize(textureLoad(normal_tex, vec2i(pix), 0).xyz, vec3f(0.0, 1.0, 0.0));
+    let n = face_forward(n_raw, v);
     let basis = basis_from_normal(n);
     // 旋转相位：正常按帧号轮换；诊断模式（flags bit1）冻结到 0，且用 pix/2 索引，
     // 让半分辨率像素 (x,y) 与全分辨率像素 (2x,2y) 拿到同一组采样方向（判定线 4 的对照口径）。
