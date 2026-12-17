@@ -13,7 +13,7 @@ use crate::render::{
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
-    SunOrbit, TransformEditQueue, WorkloadSettings,
+    SunOrbit, TransformEditQueue, VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
 };
 
 use super::camera::CameraPage;
@@ -133,6 +133,9 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     camera_motion: ResMut<'w, CameraMotionSettings>,
     camera_arbiter: Res<'w, CameraInputArbiter>,
     camera_orbits: Query<'w, 's, &'static CameraOrbit, With<Camera>>,
+    /// 远程虚拟鼠标 2D 光标配置与只读状态（与 BRP 同源，相机控制页与前景绘制共用）
+    virtual_cursor_settings: ResMut<'w, VirtualCursorSettings>,
+    virtual_cursor_state: Res<'w, VirtualCursorState>,
 }
 
 impl ToolWindowParams<'_, '_> {
@@ -179,6 +182,16 @@ impl ToolWindowParams<'_, '_> {
     /// 光方向辅助盘是否显示（面板勾选；内存态）。
     pub(in crate::overlay) fn light_gizmo_show(&self) -> bool {
         self.light_gizmo.show_light
+    }
+
+    /// 虚拟鼠标 2D 光标是否启用与缩放倍数（面板直写，BRP 同源）。
+    pub(in crate::overlay) fn virtual_cursor_settings(&self) -> VirtualCursorSettings {
+        *self.virtual_cursor_settings
+    }
+
+    /// 虚拟鼠标 2D 光标逐帧只读状态。
+    pub(in crate::overlay) fn virtual_cursor_state(&self) -> &VirtualCursorState {
+        &self.virtual_cursor_state
     }
 
     /// 建工具窗口并按当前页分发内容（须在 begin/end pass 之间调用）；实体树页
@@ -375,6 +388,8 @@ impl ToolWindowParams<'_, '_> {
                     arbiter: &self.camera_arbiter,
                     orbit: self.camera_orbits.iter().next().copied(),
                     gizmo: &mut self.light_gizmo,
+                    virtual_cursor: &mut self.virtual_cursor_settings,
+                    virtual_cursor_state: &self.virtual_cursor_state,
                 }
                 .show(body);
                 page

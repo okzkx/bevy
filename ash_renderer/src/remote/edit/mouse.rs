@@ -34,7 +34,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};
-use crate::scene::RemoteMouseFeed;
+use crate::scene::{
+    RemoteMouseFeed, VirtualCursorSettings, VirtualCursorState, VIRTUAL_CURSOR_SCALE_RANGE,
+    VIRTUAL_CURSOR_TIMEOUT_RANGE,
+};
 
 use ash_macros::system;
 
@@ -263,4 +266,140 @@ pub(crate) fn mouse_status(
             "delta": [scroll.delta.x, scroll.delta.y],
         },
     }))
+}
+
+fn virtual_cursor_held_names(held: [bool; 3]) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if held[0] {
+        names.push("left");
+    }
+    if held[1] {
+        names.push("right");
+    }
+    if held[2] {
+        names.push("middle");
+    }
+    names
+}
+
+fn virtual_cursor_json(settings: &VirtualCursorSettings, state: &VirtualCursorState) -> Value {
+    json!({
+        "enabled": settings.enabled,
+        "idle_timeout_secs": settings.idle_timeout_secs,
+        "scale": settings.scale,
+        "visible": state.visible,
+        "in_bounds": state.in_bounds,
+        "alpha": state.alpha,
+        "logical_pos": state.logical_pos.map(|p| [p.x, p.y]),
+        "physical_pos": state.physical_pos.map(|p| [p.x, p.y]),
+        "scale_factor": state.scale_factor,
+        "held": virtual_cursor_held_names(state.held),
+        "idle_secs": state.idle_secs,
+        "activity_seq": state.activity_seq,
+    })
+}
+
+/// `ash_renderer/virtual_cursor_get`：只读查询虚拟鼠标 2D 光标配置与当前可视状态。
+#[system]
+pub(crate) fn virtual_cursor_get(
+    In(_params): In<Option<Value>>,
+    settings: Res<VirtualCursorSettings>,
+    state: Res<VirtualCursorState>,
+) -> BrpResult {
+    Ok(virtual_cursor_json(&settings, &state))
+}
+
+/// `ash_renderer/virtual_cursor_set` 的请求参数（至少给一项配置）。
+#[derive(Deserialize)]
+struct VirtualCursorSetParams {
+    enabled: Option<bool>,
+    idle_timeout_secs: Option<f32>,
+    scale: Option<f32>,
+}
+
+fn validate_virtual_cursor_params(p: &VirtualCursorSetParams) -> Result<(), BrpError> {
+    if p.enabled.is_none() && p.idle_timeout_secs.is_none() && p.scale.is_none() {
+        return Err(invalid_params(
+            "至少提供一项字段（enabled / idle_timeout_secs / scale）",
+        ));
+    }
+    if let Some(timeout) = p.idle_timeout_secs
+        && (!timeout.is_finite() || !VIRTUAL_CURSOR_TIMEOUT_RANGE.contains(&timeout))
+    {
+        return Err(invalid_params(format!(
+            "idle_timeout_secs 须在 {:?} 之间（0 = 常驻）",
+            VIRTUAL_CURSOR_TIMEOUT_RANGE
+        )));
+    }
+    if let Some(scale) = p.scale
+        && (!scale.is_finite() || !VIRTUAL_CURSOR_SCALE_RANGE.contains(&scale))
+    {
+        return Err(invalid_params(format!(
+            "scale 须在 {:?} 之间",
+            VIRTUAL_CURSOR_SCALE_RANGE
+        )));
+    }
+    Ok(())
+}
+
+/// `ash_renderer/virtual_cursor_set`：调整虚拟鼠标 2D 光标开关、静止隐藏超时与缩放倍数，
+/// 与工具窗口「相机控制」页读写同一份 [`VirtualCursorSettings`]。
+#[system]
+pub(crate) fn virtual_cursor_set(
+    In(params): In<Option<Value>>,
+    mut settings: ResMut<VirtualCursorSettings>,
+    state: Res<VirtualCursorState>,
+) -> BrpResult {
+    let p: VirtualCursorSetParams = parse_params(
+        params,
+        "params 缺失：需要至少一项字段（enabled / idle_timeout_secs / scale）",
+    )?;
+    validate_virtual_cursor_params(&p)?;
+    if let Some(enabled) = p.enabled {
+        settings.enabled = enabled;
+    }
+    if let Some(timeout) = p.idle_timeout_secs {
+        settings.idle_timeout_secs = timeout;
+    }
+    if let Some(scale) = p.scale {
+        settings.scale = scale;
+    }
+    settings.clamp_all();
+    Ok(virtual_cursor_json(&settings, &state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_virtual_cursor_params_rejects_empty_and_out_of_range() {
+        let empty = VirtualCursorSetParams {
+            enabled: None,
+            idle_timeout_secs: None,
+            scale: None,
+        };
+        assert!(validate_virtual_cursor_params(&empty).is_err());
+
+        let neg_timeout = VirtualCursorSetParams {
+            enabled: None,
+            idle_timeout_secs: Some(-0.5),
+            scale: None,
+        };
+        assert!(validate_virtual_cursor_params(&neg_timeout).is_err());
+
+        let huge_scale = VirtualCursorSetParams {
+            enabled: None,
+            idle_timeout_secs: None,
+            scale: Some(5.0),
+        };
+        assert!(validate_virtual_cursor_params(&huge_scale).is_err());
+
+        let valid = VirtualCursorSetParams {
+            enabled: Some(false),
+            idle_timeout_secs: Some(0.0),
+            scale: Some(1.5),
+        };
+        assert!(validate_virtual_cursor_params(&valid).is_ok());
+    }
 }

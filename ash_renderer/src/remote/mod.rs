@@ -73,7 +73,10 @@ use self::{
             load_image_cmd, load_mesh_cmd, load_world_cmd, mutate_asset_cmd, reload_asset_cmd,
         },
         generate::{chunk_census, chunk_despawn, generate_chunks_cmd, generate_scene},
-        mouse::{mouse_button, mouse_move, mouse_status, mouse_wheel},
+        mouse::{
+            mouse_button, mouse_move, mouse_status, mouse_wheel, virtual_cursor_get,
+            virtual_cursor_set,
+        },
         objects::{increment_stats, replace_handles, spawn_primitive},
         scene::{
             camera_get, camera_motion_set, scene_tree, set_camera, set_transform, sun_get, sun_set,
@@ -110,7 +113,7 @@ use self::{
 /// 惯例只 `add_plugins`，方法注册收在本插件内（协议面注册单点）。
 pub struct AshRemotePlugin;
 
-/// 场景编辑与输入注入方法族（25 个）。
+/// 场景编辑与输入注入方法族（27 个）。
 fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/scene_tree", scene_tree)
@@ -138,6 +141,8 @@ fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/mouse_button", mouse_button)
         .with_method_main("ash_renderer/mouse_wheel", mouse_wheel)
         .with_method_main("ash_renderer/mouse_status", mouse_status)
+        .with_method_main("ash_renderer/virtual_cursor_get", virtual_cursor_get)
+        .with_method_main("ash_renderer/virtual_cursor_set", virtual_cursor_set)
 }
 
 /// 可见性、驻留、灯光与阴影方法族（24 个）。
@@ -305,7 +310,7 @@ mod tests {
     use bevy::remote::RemoteMethods;
 
     #[test]
-    fn registers_all_93_custom_brp_methods() {
+    fn registers_all_95_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
@@ -314,6 +319,9 @@ mod tests {
             .into_iter()
             .filter(|name| name.starts_with("ash_renderer/"))
             .count();
-        assert_eq!(custom_count, 93, "BRP 自定义方法总数必须严格保持 93 项");
+        assert_eq!(
+            custom_count, 95,
+            "BRP 自定义方法总数必须为 95 项（原有 93 项全部兼容 + 2 项虚拟光标接口）"
+        );
     }
 }

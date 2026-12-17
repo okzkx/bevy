@@ -26,5 +26,7 @@ pub use light_control::{
 };
 pub use pointer_capture::{PointerCapture, PointerCaptureSet};
 pub use remote_mouse_feed::RemoteMouseFeed;
-pub use virtual_cursor_settings::VirtualCursorSettings;
+pub use virtual_cursor_settings::{
+    VirtualCursorSettings, VIRTUAL_CURSOR_SCALE_RANGE, VIRTUAL_CURSOR_TIMEOUT_RANGE,
+};
 pub use virtual_cursor_state::{VirtualCursorSet, VirtualCursorState, VirtualCursorVisualKey};

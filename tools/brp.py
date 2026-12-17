@@ -169,6 +169,21 @@ def cmd_mouse_status(args):
     out(rpc(args.host, args.port, "ash_renderer/mouse_status"))
 
 
+def cmd_virtual_cursor_get(args):
+    out(rpc(args.host, args.port, "ash_renderer/virtual_cursor_get"))
+
+
+def cmd_virtual_cursor_set(args):
+    params = {}
+    if args.enabled is not None:
+        params["enabled"] = args.enabled == "true"
+    if args.timeout is not None:
+        params["idle_timeout_secs"] = args.timeout
+    if args.scale is not None:
+        params["scale"] = args.scale
+    out(rpc(args.host, args.port, "ash_renderer/virtual_cursor_set", params))
+
+
 def cmd_spawn(args):
     params = {"source": args.source}
     if args.offset:
@@ -617,6 +632,14 @@ def main():
     p.set_defaults(func=cmd_mouse_wheel)
 
     sub.add_parser("mouse-status", help="鼠标状态读回（ash_renderer/mouse_status）").set_defaults(func=cmd_mouse_status)
+
+    sub.add_parser("virtual-cursor-get", help="虚拟鼠标 2D 光标配置与可视状态查询（ash_renderer/virtual_cursor_get）").set_defaults(func=cmd_virtual_cursor_get)
+
+    p = sub.add_parser("virtual-cursor-set", help="调整虚拟鼠标 2D 光标开关/超时/缩放（ash_renderer/virtual_cursor_set）")
+    p.add_argument("--enabled", choices=["true", "false"], help="是否显示虚拟鼠标 2D 光标")
+    p.add_argument("--timeout", type=float, help="静止自动隐藏秒数（0..=60，0 = 常驻）")
+    p.add_argument("--scale", type=float, help="显示缩放倍数（0.5..=2.5）")
+    p.set_defaults(func=cmd_virtual_cursor_set)
 
     p = sub.add_parser("spawn", help="克隆 primitive（ash_renderer/spawn_primitive，共享资产柄）")
     p.add_argument("--source", required=True, help="源 primitive 实体号（树内 [mesh][mat] 行）")

@@ -5,9 +5,10 @@
 use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::scene::{
     CameraControlMode, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
-    BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE,
-    LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE,
-    SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
+    VirtualCursorSettings, VirtualCursorState, BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE,
+    LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE,
+    ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, VIRTUAL_CURSOR_SCALE_RANGE,
+    VIRTUAL_CURSOR_TIMEOUT_RANGE, ZOOM_STEP_RANGE,
 };
 
 /// 相机控制页：由 [`super::ToolWindowParams::show`] 按帧组装。
@@ -16,6 +17,8 @@ pub(super) struct CameraPage<'a> {
     pub(super) arbiter: &'a CameraInputArbiter,
     pub(super) orbit: Option<CameraOrbit>,
     pub(super) gizmo: &'a mut AxisGizmoSettings,
+    pub(super) virtual_cursor: &'a mut VirtualCursorSettings,
+    pub(super) virtual_cursor_state: &'a VirtualCursorState,
 }
 
 impl CameraPage<'_> {
@@ -144,5 +147,50 @@ impl CameraPage<'_> {
         {
             self.gizmo.show_camera = show_camera;
         }
+        ui.checkbox(&mut self.virtual_cursor.enabled, "显示远程虚拟鼠标 2D 光标")
+            .on_hover_text(
+                "纯显示：在画面最顶层叠加远程虚拟鼠标落点与左/中/右键按压状态，不改输入通路；关闭后零残留",
+            );
+        ui.add(
+            egui::Slider::new(
+                &mut self.virtual_cursor.idle_timeout_secs,
+                VIRTUAL_CURSOR_TIMEOUT_RANGE,
+            )
+            .text("虚拟光标静止隐藏")
+            .suffix(" s"),
+        )
+        .on_hover_text("远程无新操作且未按住按键时，超过该秒数自动淡出隐藏；设为 0 表示常驻显示");
+        ui.add(
+            egui::Slider::new(&mut self.virtual_cursor.scale, VIRTUAL_CURSOR_SCALE_RANGE)
+                .text("虚拟光标缩放倍数")
+                .suffix(" ×"),
+        );
+        self.virtual_cursor.clamp_all();
+        let pos_text = self
+            .virtual_cursor_state
+            .logical_pos
+            .map_or_else(|| "无".to_owned(), |p| format!("({:.1}, {:.1}) pt", p.x, p.y));
+        let held = self.virtual_cursor_state.held;
+        let held_text = match held {
+            [false, false, false] => "无",
+            [true, false, false] => "左键",
+            [false, true, false] => "右键",
+            [false, false, true] => "中键",
+            [true, true, false] => "左+右",
+            [true, false, true] => "左+中",
+            [false, true, true] => "右+中",
+            [true, true, true] => "左+右+中",
+        };
+        ui.monospace(format!(
+            "虚拟光标 {}  落点 {}  按键 {}  空闲 {:.1}s",
+            if self.virtual_cursor_state.visible {
+                "可见"
+            } else {
+                "隐藏"
+            },
+            pos_text,
+            held_text,
+            self.virtual_cursor_state.idle_secs,
+        ));
     }
 }

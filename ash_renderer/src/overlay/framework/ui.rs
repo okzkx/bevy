@@ -37,7 +37,7 @@ use crate::overlay::widgets::virtual_cursor::VirtualCursor;
 use crate::render::EguiPassTiming;
 use crate::scene::{
     apply_transform_edits, PointerCapture, PointerCaptureSet, TransformEditQueue, VirtualCursorSet,
-    VirtualCursorSettings, VirtualCursorState, VirtualCursorVisualKey,
+    VirtualCursorVisualKey,
 };
 
 use ash_macros::system;
@@ -198,10 +198,6 @@ struct DebugUiParams<'w, 's> {
     cameras: Query<'w, 's, &'static GlobalTransform, With<Camera>>,
     /// 资产加载活跃 latch（加载弹窗显示与面板直跑触发源）
     load_activity: Res<'w, LoadActivity>,
-    /// 虚拟鼠标 2D 光标配置（只读消费缩放参数）
-    virtual_cursor_settings: Res<'w, VirtualCursorSettings>,
-    /// 虚拟鼠标 2D 光标逐帧状态（只读消费可见性/逻辑坐标/按键态）
-    virtual_cursor_state: Res<'w, VirtualCursorState>,
 }
 
 /// pass 触发判定的跨帧 Local 状态束。
@@ -277,9 +273,11 @@ fn run_egui_pass(
                 .last_cam_rot
                 .is_none_or(|(last_rot, _)| last_rot != cam_rot));
     let light_changed = *gate.last_light != Some((light_rot, light_show));
+    let cursor_cfg = ui.tools.virtual_cursor_settings();
     let cursor_sig = ui
-        .virtual_cursor_state
-        .visual_signature(ui.virtual_cursor_settings.scale);
+        .tools
+        .virtual_cursor_state()
+        .visual_signature(cursor_cfg.scale);
     let cursor_changed = *gate.last_virtual_cursor != cursor_sig;
     // 指针在面板层上；与输入仲裁同一判定
     let over_ui = |pos: egui::Pos2| pointer_over_ui(&state.ctx, pos);
@@ -343,12 +341,15 @@ fn run_egui_pass(
             AssetLoadPopup { ctx: &state.ctx }.show();
         }
         // 虚拟鼠标 2D 光标画在最顶 Debug 画笔层，不拦截点击也不污染输入仲裁
-        VirtualCursor {
-            ctx: &state.ctx,
-            state: &ui.virtual_cursor_state,
-            scale: ui.virtual_cursor_settings.scale,
+        let cursor_cfg_draw = ui.tools.virtual_cursor_settings();
+        if cursor_cfg_draw.enabled {
+            VirtualCursor {
+                ctx: &state.ctx,
+                state: ui.tools.virtual_cursor_state(),
+                scale: cursor_cfg_draw.scale,
+            }
+            .show();
         }
-        .show();
         let egui::FullOutput {
             shapes,
             mut textures_delta,
@@ -374,14 +375,23 @@ fn run_egui_pass(
     let cam_show_after = ui.tools.camera_gizmo_show();
     let light_after = ui.tools.light_rotation();
     let show_after = ui.tools.light_gizmo_show();
-    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show) {
+    let cursor_cfg_after = ui.tools.virtual_cursor_settings();
+    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show)
+        || cursor_cfg_after != cursor_cfg
+    {
         *gate.force_next = true;
     }
     // 记账：pass 真跑成后才算"已绘制"（跳过帧不吃掉该重画的边沿）
     if panel_due {
         *gate.last_cam_rot = Some((cam_rot, cam_show_after));
         *gate.last_light = Some((light_after, show_after));
-        *gate.last_virtual_cursor = cursor_sig;
+        *gate.last_virtual_cursor = if cursor_cfg_after.enabled {
+            ui.tools
+                .virtual_cursor_state()
+                .visual_signature(cursor_cfg_after.scale)
+        } else {
+            None
+        };
         *gate.last_size = size;
     }
     frame.pixels_per_point = ppp;
