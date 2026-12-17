@@ -120,7 +120,11 @@ pub(super) fn run_feature_stage<'rt, 't>(
         scgi_set: gi_prepared.scgi_set,
         ssao_set,
     })?;
-    let scgi_pack = compute_scgi_pack(&c.gi.settings, gi_prepared.scgi_consumer);
+    let scgi_pack = compute_scgi_pack(
+        &c.gi.settings,
+        gi_prepared.scgi_consumer,
+        c.post.tod.outdoor_factor,
+    );
     write_frame_ubo(
         &mut c.gpu.frame_uniform_table,
         slot,

@@ -91,19 +91,28 @@ pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) submitted_normal_source: u32,
 }
 
-/// 打包写入主帧 UBO 的 SCGI 合成参数 `[enable, gi_intensity_bits, so_strength_bits, 0]`。
+/// 打包写入主帧 UBO 的 SCGI 合成参数 `[enable, gi_intensity_bits, so_strength_bits, outdoor_factor_bits]`。
 #[must_use]
-pub(super) fn compute_scgi_pack(settings: &GiSettings, scgi_this_frame: bool) -> [u32; 4] {
+pub(super) fn compute_scgi_pack(
+    settings: &GiSettings,
+    scgi_this_frame: bool,
+    outdoor_factor: f32,
+) -> [u32; 4] {
     let so_strength = if settings.specular_occlusion {
         settings.specular_occlusion_strength.clamp(0.0, 1.0)
     } else {
         0.0
     };
+    let outdoor_gate = if outdoor_factor.is_finite() {
+        outdoor_factor.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     [
         u32::from(scgi_this_frame),
         settings.gi_intensity.clamp(0.0, 4.0).to_bits(),
         so_strength.to_bits(),
-        0,
+        outdoor_gate.to_bits(),
     ]
 }
 
@@ -246,20 +255,26 @@ mod tests {
             specular_occlusion_strength: 1.5,
             ..GiSettings::default()
         };
-        let pack = compute_scgi_pack(&settings, true);
+        let pack = compute_scgi_pack(&settings, true, 0.0);
         assert_eq!(pack[0], 1);
         assert_eq!(f32::from_bits(pack[1]), 4.0);
         assert_eq!(f32::from_bits(pack[2]), 1.0);
-        assert_eq!(pack[3], 0);
+        assert_eq!(f32::from_bits(pack[3]), 0.0);
+
+        let pack_outdoor = compute_scgi_pack(&settings, true, 1.5);
+        assert_eq!(f32::from_bits(pack_outdoor[3]), 1.0);
+        let pack_nan = compute_scgi_pack(&settings, true, f32::NAN);
+        assert_eq!(f32::from_bits(pack_nan[3]), 1.0);
 
         let off = GiSettings {
             specular_occlusion: false,
             specular_occlusion_strength: 0.8,
             ..settings
         };
-        let pack_off = compute_scgi_pack(&off, false);
+        let pack_off = compute_scgi_pack(&off, false, 0.5);
         assert_eq!(pack_off[0], 0);
         assert_eq!(f32::from_bits(pack_off[2]), 0.0);
+        assert_eq!(f32::from_bits(pack_off[3]), 0.5);
     }
 
     #[test]
