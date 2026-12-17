@@ -14,7 +14,6 @@ pub enum SceneLoaderMode {
 
 impl SceneLoaderMode {
     /// 用于日志、面板与 BRP 输出的短字符串。
-    #[allow(dead_code)]
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

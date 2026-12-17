@@ -5,7 +5,6 @@ use bevy::prelude::Resource;
 
 /// 最近一次场景进场的实时流式进度快照。
 #[derive(Resource, Default, Clone, Debug)]
-#[allow(dead_code)]
 pub struct StreamingLoadProgress {
     /// 后台是否仍有未合流完的网格或贴图任务。
     pub active: bool,

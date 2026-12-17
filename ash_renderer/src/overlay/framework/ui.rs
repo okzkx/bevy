@@ -338,7 +338,11 @@ fn run_egui_pass(
         ui.tools.show(&state.ctx, window, ppp);
         // 加载弹窗最后画（右下角）；Background 层，不进指针仲裁
         if ui.load_activity.active {
-            AssetLoadPopup { ctx: &state.ctx }.show();
+            AssetLoadPopup {
+                ctx: &state.ctx,
+                text: &ui.load_activity.status_text,
+            }
+            .show();
         }
         // 虚拟鼠标 2D 光标画在最顶 Debug 画笔层，不拦截点击也不污染输入仲裁
         let cursor_cfg_draw = ui.tools.virtual_cursor_settings();

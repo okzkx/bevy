@@ -48,7 +48,6 @@ impl Default for UploadBudgetSettings {
 
 impl UploadBudgetSettings {
     /// 将所有运行期可调参数夹到安全有效范围，拒绝 NaN/负值。
-    #[allow(dead_code)]
     pub fn clamp_all(&mut self) {
         if !self.max_frame_ms.is_finite() || self.max_frame_ms < 0.0 {
             self.max_frame_ms = DEFAULT_MAX_FRAME_MS;

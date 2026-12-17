@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use super::frame_stats::FpsSnapshot;
 use super::{gib, mib};
 use crate::render::{FrameSyncSettings, ImageCache, MeshPool, MonitorHistory};
+use crate::scene::{MipStreamingStats, StreamingLoadProgress, UploadBudgetSettings};
 
 /// 统计块（曲线窗口内现算）：min/p50/p95/max + 样本数。
 struct SpanStats {
@@ -50,6 +51,10 @@ pub(in crate::overlay) struct MonitorPage<'a> {
     /// 帧率同步：刷新率读数只读展示，checkbox 写开关
     ///（即时生效——apply_frame_sync 同帧读、下轮循环生效）。
     pub(in crate::overlay) frame_sync: &'a mut FrameSyncSettings,
+    /// 流式场景进场进度、Mipmap 流送统计与每帧上传预算开关。
+    pub(in crate::overlay) stream_progress: &'a StreamingLoadProgress,
+    pub(in crate::overlay) mip_stats: &'a MipStreamingStats,
+    pub(in crate::overlay) upload_budget: &'a mut UploadBudgetSettings,
 }
 
 /// 曲线与统计的时间窗（秒）：面板聚焦近期形态，全史看导出样本。
@@ -64,6 +69,9 @@ impl MonitorPage<'_> {
             mesh_pool,
             image_cache,
             frame_sync,
+            stream_progress,
+            mip_stats,
+            upload_budget,
         } = self;
         let now = history.samples.back().map(|s| s.elapsed).unwrap_or(0.0);
         let span_start = (now - SPAN_SECS).max(0.0);
@@ -160,5 +168,38 @@ impl MonitorPage<'_> {
             mib(image_cache.resident_bytes()),
             image_cache.graveyard_len(),
         ));
+
+        ui.separator();
+        let mode_label = match stream_progress.loader_mode {
+            "stream" => "流式分批",
+            "fallback" => "自动回退整包",
+            "legacy" => "原整包",
+            _ => "未进场",
+        };
+        ui.monospace(format!(
+            "流式进场 {mode_label} · 骨架 {:.1}ms · 网格 {}/{} · 贴图 {}/{}",
+            stream_progress.skeleton_ms,
+            stream_progress.meshes_ready,
+            stream_progress.meshes_total,
+            stream_progress.images_ready,
+            stream_progress.images_total,
+        ));
+        ui.monospace(format!(
+            "Mip流送 高清 {} 张({:.1}MB) · 低清 {} 张({:.1}MB) · 降级锁 {} · 在途 {} · 升/降 {}/{}",
+            mip_stats.full_res_images,
+            mib(mip_stats.full_bytes),
+            mip_stats.tail_only_images,
+            mib(mip_stats.tail_bytes),
+            mip_stats.downgraded_images,
+            mip_stats.in_flight_bcn_jobs,
+            mip_stats.upgrades_total,
+            mip_stats.downgrades_total,
+        ));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut upload_budget.enabled, "每帧上传预算")
+                .on_hover_text("开启后按每帧耗时/字节上限分批上传，防大场景冻屏");
+            ui.checkbox(&mut upload_budget.mip_streaming_enabled, "渐进式 Mip 流送")
+                .on_hover_text("先传低清尾部消灭白图，再无缝升高清，超预算降级不退白图");
+        });
     }
 }

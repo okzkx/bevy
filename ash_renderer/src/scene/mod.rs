@@ -28,9 +28,10 @@ pub(crate) use content::{default_light_rotation, OUTDOOR_SUN};
 pub(crate) use mechanism::{
     apply_gap_mode, apply_residency_settings, collect_gap_census, collect_mesh_residency_rows,
     collect_resident_instances, material_texture_handles, AssetInvalidations, AssetReadiness,
-    AssetRetirements, DrawListVerify, GapSnapshot, ImageMipDemand, InstanceLedger, InstanceRow,
-    LodDemand, LodGroups, MipStreamingStats, ResidencySet, ResidencySettings,
-    ResidencySettingsUpdate, ResidencyStats, SceneLoaderMode, UploadBudgetSettings,
+    AssetRetirements, DrawListVerify, GapSnapshot, GltfStreamConfig, ImageMipDemand,
+    InstanceLedger, InstanceRow, LodDemand, LodGroups, MipStreamingStats, ResidencySet,
+    ResidencySettings, ResidencySettingsUpdate, ResidencyStats, SceneLoaderMode,
+    StreamingLoadProgress, UploadBudgetSettings,
 };
 
 // mechanism/editing
