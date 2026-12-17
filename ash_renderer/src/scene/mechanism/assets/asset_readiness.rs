@@ -174,6 +174,18 @@ impl AssetReadiness {
         self.stats.failed_rows_cleared_total += rows as u64;
     }
 
+    /// 该 mesh 身份当前是否正处于 pending 队列中（供预算顺延保护用）。
+    #[must_use]
+    pub fn is_pending_mesh(&self, id: AssetId<Mesh>) -> bool {
+        self.pending_meshes.contains_key(&id)
+    }
+
+    /// 该贴图身份当前是否正处于 pending 队列中（供预算顺延保护用）。
+    #[must_use]
+    pub fn is_pending_image(&self, id: AssetId<Image>) -> bool {
+        self.pending_images.contains_key(&id)
+    }
+
     /// 帧末对账（flush 收尾调用，含空批帧）：当帧仍被脏行引用的 pending 身份
     /// 等待 +1；失去全部引用的身份出账计取消（despawn/换柄的"到货时人已不在"）。
     pub fn reconcile(

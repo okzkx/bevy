@@ -551,7 +551,10 @@ def cmd_load_image(args):
 
 
 def cmd_load_world(args):
-    out(rpc(args.host, args.port, "ash_renderer/load_world", {"path": args.path}))
+    params = {"path": args.path}
+    if args.mode:
+        params["mode"] = args.mode
+    out(rpc(args.host, args.port, "ash_renderer/load_world", params))
 
 
 def cmd_reload(args):
@@ -583,6 +586,33 @@ def cmd_shader_status(args):
 def cmd_shader_reload(args):
     params = {"targets": args.target} if args.target else None
     out(rpc(args.host, args.port, "ash_renderer/shader_reload", params))
+
+
+def cmd_streaming_stats(args):
+    out(rpc(args.host, args.port, "ash_renderer/streaming_stats"))
+
+
+def cmd_streaming_set(args):
+    params = {}
+    if args.budget_enabled is not None:
+        params["budget_enabled"] = args.budget_enabled == "true"
+    if args.max_frame_ms is not None:
+        params["max_frame_ms"] = args.max_frame_ms
+    if args.max_bytes_per_frame is not None:
+        params["max_bytes_per_frame"] = args.max_bytes_per_frame
+    if args.max_meshes_per_frame is not None:
+        params["max_meshes_per_frame"] = args.max_meshes_per_frame
+    if args.max_images_per_frame is not None:
+        params["max_images_per_frame"] = args.max_images_per_frame
+    if args.mip_streaming is not None:
+        params["mip_streaming_enabled"] = args.mip_streaming == "true"
+    if args.tail_max_dim is not None:
+        params["tail_max_dim"] = args.tail_max_dim
+    if args.default_mode is not None:
+        params["default_mode"] = args.default_mode
+    if args.reset:
+        params["reset"] = True
+    out(rpc(args.host, args.port, "ash_renderer/streaming_set", params))
 
 
 def cmd_raw(args):
@@ -874,8 +904,9 @@ def main():
     p.add_argument("--entity", required=True, help="定位实体（取其材质槽写入）")
     p.set_defaults(func=cmd_load_image)
 
-    p = sub.add_parser("load-world", help="整场景动态进场：load Scene0 + WorldAssetRoot（ash_renderer/load_world，7.2 多场景共存口；.gltf/.glb 均可）")
+    p = sub.add_parser("load-world", help="整场景动态进场（支持流式分批与原整包双轨；.gltf/.glb 均可）")
     p.add_argument("--path", required=True, help='场景资产路径（相对资产根，如 "zero_day/zero_day_measure_one.glb"）')
+    p.add_argument("--mode", choices=["stream", "legacy"], help="加载模式覆写（stream=流式分批 / legacy=原整包）")
     p.set_defaults(func=cmd_load_world)
 
     p = sub.add_parser("reload", help="手动触发资产重载（ash_renderer/reload_asset，4.4 热重载链的确定性驱动；文件监听是自动通道）")
@@ -887,6 +918,20 @@ def main():
     p = sub.add_parser("shader-reload", help="手动触发着色器热重载（ash_renderer/shader_reload；省略 --target 为全量重载，可指定入口 stem 或 common 片段名）")
     p.add_argument("--target", action="append", help="目标着色器入口 stem 或公共片段名（可重复传入多个）")
     p.set_defaults(func=cmd_shader_reload)
+
+    sub.add_parser("streaming-stats", help="流式进场与 Mipmap 流送实时读数（ash_renderer/streaming_stats）").set_defaults(func=cmd_streaming_stats)
+
+    p = sub.add_parser("streaming-set", help="运行期热调流式上传预算与 Mipmap 流送参数（ash_renderer/streaming_set）")
+    p.add_argument("--budget-enabled", choices=["true", "false"], help="开关每帧上传预算")
+    p.add_argument("--max-frame-ms", type=float, help="每帧上传准备 CPU 毫秒预算")
+    p.add_argument("--max-bytes-per-frame", type=int, help="每帧上传 staging 字节上限")
+    p.add_argument("--max-meshes-per-frame", type=int, help="每帧网格上限")
+    p.add_argument("--max-images-per-frame", type=int, help="每帧贴图上限")
+    p.add_argument("--mip-streaming", choices=["true", "false"], help="开关渐进式 Mipmap 流送")
+    p.add_argument("--tail-max-dim", type=int, help="低清尾部保底最大边长（32..512）")
+    p.add_argument("--default-mode", choices=["stream", "legacy"], help="默认场景加载器模式")
+    p.add_argument("--reset", action="store_true", help="重置为默认预算与流送配置")
+    p.set_defaults(func=cmd_streaming_set)
 
     sub.add_parser("discover", help="列出全部可用 BRP 方法").set_defaults(func=cmd_discover)
 

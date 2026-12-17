@@ -18,3 +18,4 @@ pub(crate) mod shadow;
 pub(crate) mod sky;
 pub(crate) mod ssao;
 pub(crate) mod ssr;
+pub(crate) mod streaming;

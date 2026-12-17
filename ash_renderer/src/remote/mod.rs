@@ -108,6 +108,7 @@ use self::{
         sky::{sky_set, sky_stats, sky_uniform},
         ssao::{ssao_dump, ssao_set, ssao_stats},
         ssr::{ssr_set, ssr_stats},
+        streaming::{streaming_set, streaming_stats},
     },
 };
 
@@ -147,7 +148,7 @@ fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/virtual_cursor_set", virtual_cursor_set)
 }
 
-/// 可见性、驻留、灯光与阴影方法族（24 个）。
+/// 可见性、驻留、流送、灯光与阴影方法族（26 个）。
 fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/cull_stats", cull_stats)
@@ -162,6 +163,8 @@ fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugi
         .with_method_main("ash_renderer/drawlist_verify_set", drawlist_verify_set)
         .with_method_main("ash_renderer/residency_stats", residency_stats)
         .with_method_main("ash_renderer/residency_set", residency_set)
+        .with_method_main("ash_renderer/streaming_stats", streaming_stats)
+        .with_method_main("ash_renderer/streaming_set", streaming_set)
         .with_method_main("ash_renderer/gap_stats", gap_stats)
         .with_method_main("ash_renderer/gap_census", gap_census)
         .with_method_main("ash_renderer/gap_set", gap_set)
@@ -314,7 +317,7 @@ mod tests {
     use bevy::remote::RemoteMethods;
 
     #[test]
-    fn registers_all_97_custom_brp_methods() {
+    fn registers_all_99_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
@@ -324,8 +327,8 @@ mod tests {
             .filter(|name| name.starts_with("ash_renderer/"))
             .count();
         assert_eq!(
-            custom_count, 97,
-            "BRP 自定义方法总数必须为 97 项（原有 95 项全部兼容 + 2 项着色器热重载接口）"
+            custom_count, 99,
+            "BRP 自定义方法总数必须为 99 项（原有 97 项全部兼容 + 2 项流式与 Mip 流送接口）"
         );
     }
 }

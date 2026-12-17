@@ -38,7 +38,7 @@ pub use self::core::port_error::PortError;
 
 // ---- resident：常驻资产池与表 ----
 pub use resident::assets::gpu_image::GpuImage;
-pub use resident::assets::image_cache::ImageCache;
+pub use resident::assets::image_cache::{ImageCache, ImageMipInfo};
 pub use resident::assets::mesh_pool::{MeshPool, MeshSlot, PoolRange};
 pub use resident::tables::bindless_texture_table::{BindlessTextureTable, TABLE_CAPACITY};
 pub(crate) use resident::tables::bindless_texture_table::SlotBinding;

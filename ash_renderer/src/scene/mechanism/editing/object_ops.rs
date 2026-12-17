@@ -253,19 +253,41 @@ pub fn reload_asset_path(world: &World, path: &str) -> Result<(), ObjectOpError>
     Ok(())
 }
 
-/// 整场景动态进场：加载 `.gltf`/`.glb` 的 `Scene(0)` 并 spawn `WorldAssetRoot`。
+/// 整场景动态进场：按默认加载模式（或指定 `mode`）走流式分批进场或原 `#Scene0` 整包路径。
 ///
 /// # Errors
-/// 路径非法或 `AssetServer` 资源缺席。
+/// 路径非法或缺少必需资源（如 `AssetServer`）。
+#[allow(dead_code)]
 pub fn load_world_scene(world: &mut World, path: &str) -> Result<Entity, ObjectOpError> {
-    let parsed = parse_asset_path(path)?;
-    let handle = world
-        .get_resource::<AssetServer>()
-        .ok_or(ObjectOpError::ResourceMissing("AssetServer"))?
-        .load(bevy::gltf::GltfAssetLabel::Scene(0).from_asset(parsed));
-    Ok(world
-        .spawn(bevy::world_serialization::WorldAssetRoot(handle))
-        .id())
+    load_world_scene_with_mode(world, path, None).map(|(entity, _)| entity)
+}
+
+/// 整场景动态进场（可显式指定 `stream` / `legacy` 模式），返回 `(场景根实体, 实际生效模式)`。
+///
+/// # Errors
+/// 路径非法或缺少必需资源（如 `AssetServer`）。
+pub fn load_world_scene_with_mode(
+    world: &mut World,
+    path: &str,
+    mode_override: Option<crate::scene::mechanism::SceneLoaderMode>,
+) -> Result<(Entity, &'static str), ObjectOpError> {
+    let _parsed = parse_asset_path(path)?;
+    let mode = mode_override.unwrap_or_else(|| {
+        world
+            .get_resource::<crate::scene::mechanism::GltfStreamConfig>()
+            .map(|cfg| cfg.default_mode)
+            .unwrap_or(crate::scene::mechanism::SceneLoaderMode::Legacy)
+    });
+    let cam_hint = world
+        .query_filtered::<&GlobalTransform, With<Camera>>()
+        .iter(world)
+        .next()
+        .map(GlobalTransform::translation);
+    match crate::scene::mechanism::launch_gltf_scene(world, path, mode, cam_hint) {
+        Ok(outcome) => Ok((outcome.root_entity, outcome.mode)),
+        Err(msg) if msg.contains("AssetServer") => Err(ObjectOpError::ResourceMissing("AssetServer")),
+        Err(msg) => Err(ObjectOpError::InvalidAssetPath(msg)),
+    }
 }
 
 /// 解析场景生成源实体：显式给定则直接返回，缺省取场景中首个可渲染 primitive。

@@ -15,6 +15,8 @@ pub struct GpuImage {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    width: u32,
+    height: u32,
     mip_levels: u32,
     alloc_bytes: u64,
 }
@@ -142,6 +144,8 @@ impl GpuImage {
                 image,
                 memory: bound.memory,
                 view,
+                width: spec.width,
+                height: spec.height,
                 mip_levels,
                 alloc_bytes: bound.size,
             })
@@ -156,6 +160,16 @@ impl GpuImage {
     #[must_use]
     pub fn view(&self) -> vk::ImageView {
         self.view
+    }
+
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.height
     }
 
     #[must_use]

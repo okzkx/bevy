@@ -6,16 +6,15 @@
 use bevy::{
     asset::AssetPath,
     ecs::system::SystemParam,
-    gltf::GltfAssetLabel,
     image::Image,
     pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
-    world_serialization::WorldAssetRoot,
 };
 
 use ash_macros::system;
 
 use super::PendingReport;
+use crate::scene::mechanism::{launch_gltf_scene, GltfStreamConfig, SceneLoaderMode};
 
 /// 默认场景：Sponza 在 assets/ 下的相对路径（1 gltf + 1 bin + 69 贴图；节点
 /// scale 0.008 把 ~3700 单位的源模型缩到 ~30×12×18 米世界尺寸；1 mesh 拆
@@ -60,29 +59,38 @@ pub(super) struct LoadedSceneState {
     overridden: bool,
 }
 
-/// 场景进场请求（Startup）：`load` 立即返回占位 Handle、数据异步到货；
-/// [`WorldAssetRoot`] 组件到货后由 bevy_world_serialization 的
-/// `world_instance_spawner` 轮询系统（Changed 触发，非组件 Add hook）
-/// 把整棵实体树反射展开进主 World——这里只发"进场请求"，不等数据。
+/// 场景进场请求（Startup）：默认走轻量流式分批进场器（秒读 JSON 骨架 + 后台按视距建网格与解码贴图），
+/// 支持 `--scene-loader legacy` 切回原 Bevy `#Scene0` 整包加载作对照；遇到不支持扩展或骨骼动画自动回退。
 #[system]
-pub(super) fn load_scene(mut commands: Commands, server: Res<AssetServer>) {
+pub(super) fn load_scene(world: &mut World) {
     // 坑：String → AssetPath 的 From 解析失败会 panic（`AssetPath::parse` 内部 unwrap），
     // --scene 是用户输入，必须 try_parse；非法路径按"缺值回退"同一策略回默认 Sponza。
-    let (path, parsed, overridden, err) = resolve_scene_path(scene_override());
+    let (path, _parsed, overridden, err) = resolve_scene_path(scene_override());
     if let Some(detail) = err {
         warn!("--scene 路径非法（{detail}），回退默认 Sponza");
     }
-    let scene = match parsed {
-        Some(asset_path) => server.load(GltfAssetLabel::Scene(0).from_asset(asset_path)),
-        None => server.load(GltfAssetLabel::Scene(0).from_asset(SPONZA)),
-    };
-    commands.insert_resource(LoadedSceneState { overridden });
-    commands.spawn(WorldAssetRoot(scene));
+    let mode = world
+        .get_resource::<GltfStreamConfig>()
+        .map(|cfg| cfg.default_mode)
+        .unwrap_or(SceneLoaderMode::Stream);
+    // 默认 Sponza 已知进场机位，直接用来按距相机近→远排流式优先级；自定义场景由 JSON 包围盒估算自动机位
+    let cam_hint = (!overridden).then_some(super::camera::DEFAULT_SPONZA_CAMERA_POS);
+    world.insert_resource(LoadedSceneState { overridden });
     if overridden {
-        // 非默认场景：实体到齐后按包围盒自动取景（默认机位是按 Sponza 中庭反解的）。
-        commands.insert_resource(super::camera::SceneAutoFrame::request());
+        // 非默认场景：实体到齐或 JSON 包围盒就绪后自动取景（默认机位是按 Sponza 中庭反解的）。
+        world.insert_resource(super::camera::SceneAutoFrame::request());
     }
-    info!("[scene] 场景进场：已请求 {path}#Scene0，实体树待依赖就绪后异步展开");
+    match launch_gltf_scene(world, &path, mode, cam_hint) {
+        Ok(outcome) => {
+            info!(
+                "[scene] 场景进场：已按 {} 模式启动 {path}（根实体 {:?}）",
+                outcome.mode, outcome.root_entity
+            );
+        }
+        Err(e) => {
+            warn!("[scene] 场景进场 {path} 发起失败（{e}）");
+        }
+    }
 }
 
 /// 到货统计读取的资产容器组。

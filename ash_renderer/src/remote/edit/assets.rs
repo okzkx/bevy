@@ -15,8 +15,8 @@ use bevy::{
 use serde_json::{json, Value};
 
 use crate::scene::{
-    load_image_slot, load_mesh_rebind, load_world_scene, mutate_asset, reload_asset_path,
-    spawn_with_loaded_mesh, AssetOpError, MutateAsset,
+    load_image_slot, load_mesh_rebind, load_world_scene_with_mode, mutate_asset, reload_asset_path,
+    spawn_with_loaded_mesh, AssetOpError, MutateAsset, SceneLoaderMode,
 };
 
 use super::objects::{material_id_string, object_op_error};
@@ -194,19 +194,26 @@ fn asset_op_error(err: AssetOpError) -> BrpError {
 struct LoadWorldParams {
     /// 场景资产路径（相对资产根，.gltf 或 .glb，如 `zero_day/zero_day_measure_one.glb`）。
     path: String,
+    /// 可选加载模式覆写（`"stream"` 或 `"legacy"`；缺省沿用当前默认模式）。
+    #[serde(default)]
+    mode: Option<String>,
 }
 
-/// `ash_renderer/load_world`：整场景动态进场——load Scene0 并 spawn
-/// `WorldAssetRoot`，与 Startup 进场同链：到货后由 bevy_world_serialization 反射
-/// 展开成 primitive 实体树。Startup 默认场景不动，其余场景经此叠加进场。
+/// `ash_renderer/load_world`：整场景动态进场（支持流式分批与原 `#Scene0` 整包双轨切换）。
 /// 受理即返回加载中，不等到货——到货/失败看进场到货报告与加载失败事件读侧。
 #[system]
 pub(crate) fn load_world_cmd(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: LoadWorldParams = parse_params(params, "params 缺失：需要 path")?;
-    let entity = load_world_scene(world, &p.path).map_err(object_op_error)?;
+    let mode = match p.mode.as_deref() {
+        Some(raw) => Some(SceneLoaderMode::parse(raw).map_err(invalid_params)?),
+        None => None,
+    };
+    let (entity, active_mode) =
+        load_world_scene_with_mode(world, &p.path, mode).map_err(object_op_error)?;
     Ok(json!({
         "entity": entity.to_string(),
         "path": p.path,
+        "mode": active_mode,
         "state": "loading",
     }))
 }

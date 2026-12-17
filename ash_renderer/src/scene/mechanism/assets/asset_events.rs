@@ -5,7 +5,7 @@
 //! 失败记账先于事件复活，以固定同帧失败与复活的处理顺序。
 //! BRP 在 RemoteLast 写入，消息下一帧可读，因此修改后最早下一帧重传。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::{
     asset::{AssetEvent, AssetLoadFailedEvent},
@@ -25,6 +25,8 @@ use super::{instance_ledger::InstanceLedger, lod_groups::LodGroups};
 pub struct AssetInvalidations {
     meshes: HashSet<AssetId<Mesh>>,
     images: HashSet<AssetId<Image>>,
+    /// 贴图每次收到 `Modified` 递增版本号，供后台烘焙池识别并丢弃旧内容产物。
+    image_epochs: HashMap<AssetId<Image>, u64>,
 }
 
 impl AssetInvalidations {
@@ -38,6 +40,12 @@ impl AssetInvalidations {
     #[must_use]
     pub fn image_pending(&self, id: AssetId<Image>) -> bool {
         self.images.contains(&id)
+    }
+
+    /// 该贴图的内容修改代数（未修改过返回 0）。
+    #[must_use]
+    pub fn image_epoch(&self, id: AssetId<Image>) -> u64 {
+        self.image_epochs.get(&id).copied().unwrap_or(0)
     }
 
     /// 消费一个已换内容成功的 mesh 身份（flush 提交成功后调用；未成功的
@@ -263,6 +271,7 @@ fn propagate_asset_changes(
                 modified_count += 1;
                 invalidating_count += 1;
                 invalidations.images.insert(*id);
+                *invalidations.image_epochs.entry(*id).or_insert(0) += 1;
                 readiness.revive_image(*id);
             }
             AssetEvent::Removed { id } => {

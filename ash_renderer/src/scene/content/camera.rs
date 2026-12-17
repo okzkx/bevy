@@ -25,7 +25,8 @@ use crate::scene::mechanism::{
 /// 中庭东端沿长轴向西看（球坐标 yaw 90°/pitch 5°/radius 5 的直角反解）。
 /// `--scene` 指定其他场景时机位不适配（可能埋进几何里），用 WASDQE 漫游/
 /// 右键环视或 BRP `set_camera` 调整。
-const CAMERA_POS: Vec3 = Vec3::new(4.98, 3.44, 0.0);
+pub(super) const DEFAULT_SPONZA_CAMERA_POS: Vec3 = Vec3::new(4.98, 3.44, 0.0);
+const CAMERA_POS: Vec3 = DEFAULT_SPONZA_CAMERA_POS;
 const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 3.0, 0.0);
 
 /// 判定"户外大场景"的包围盒对角线阈值（米）。
@@ -154,6 +155,7 @@ impl SceneAutoFrame {
 pub(super) fn auto_frame_scene(
     mut state: ResMut<SceneAutoFrame>,
     meshes: Res<Assets<Mesh>>,
+    stream_progress: Option<Res<crate::scene::mechanism::StreamingLoadProgress>>,
     primitives: Query<(&GlobalTransform, &Mesh3d)>,
     mut cameras: Query<(&mut Transform, &mut CameraOrbit, &Camera, &Projection)>,
     mut suns: Query<(&mut SunOrbit, &mut Transform, &mut DirectionalLight), Without<Camera>>,
@@ -162,33 +164,40 @@ pub(super) fn auto_frame_scene(
     if !state.pending {
         return;
     }
-    let count = primitives.iter().count();
-    if count == 0 || count != state.last_count {
-        state.last_count = count;
-        return;
-    }
+    // 流式模式首帧即由 JSON POSITION min/max 算出精确世界包围盒，无需等全部网格到齐就能立刻摆正相机与日光
+    let json_aabb = stream_progress.as_deref().and_then(|p| p.scene_aabb);
+    let (min, max) = if let Some(aabb) = json_aabb {
+        aabb
+    } else {
+        let count = primitives.iter().count();
+        if count == 0 || count != state.last_count {
+            state.last_count = count;
+            return;
+        }
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for (tf, mesh3d) in &primitives {
+            let Some(mesh) = meshes.get(&mesh3d.0) else {
+                continue;
+            };
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                continue;
+            };
+            for p in positions {
+                let world = tf.transform_point(Vec3::from_array(*p));
+                min = min.min(world);
+                max = max.max(world);
+            }
+        }
+        (min, max)
+    };
     let Ok((mut transform, mut orbit, _camera, projection)) = cameras.single_mut() else {
         warn!("测试场景自动机位未摆：相机不是恰好 1 台");
         state.pending = false;
         return;
     };
-    let mut min = Vec3::splat(f32::INFINITY);
-    let mut max = Vec3::splat(f32::NEG_INFINITY);
-    for (tf, mesh3d) in &primitives {
-        let Some(mesh) = meshes.get(&mesh3d.0) else {
-            continue;
-        };
-        let Some(VertexAttributeValues::Float32x3(positions)) =
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            continue;
-        };
-        for p in positions {
-            let world = tf.transform_point(Vec3::from_array(*p));
-            min = min.min(world);
-            max = max.max(world);
-        }
-    }
     if !min.is_finite() || !max.is_finite() {
         warn!("测试场景自动机位未摆：进场几何没有可用 POSITION");
         state.pending = false;

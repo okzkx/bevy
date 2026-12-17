@@ -11,10 +11,13 @@
 //! - 冷却表未清空时不能走全静早退；冷却到期可能触发重新请求。
 
 mod image_budget;
+mod image_mip_demand;
 mod lod_demand;
+mod mip_streaming_stats;
 mod planner;
 mod residency_settings;
 mod residency_stats;
+mod upload_budget_settings;
 
 use ash_macros::system;
 use bevy::{
@@ -39,9 +42,12 @@ use self::{
 };
 
 pub use self::{
+    image_mip_demand::ImageMipDemand,
     lod_demand::{GapSnapshot, LodDemand},
+    mip_streaming_stats::MipStreamingStats,
     residency_settings::{anchor_level, GapMode, ResidencySettings},
     residency_stats::ResidencyStats,
+    upload_budget_settings::UploadBudgetSettings,
 };
 
 /// tick 使用的只读资源束。
@@ -65,6 +71,7 @@ struct TickState<'w> {
     ledger: ResMut<'w, InstanceLedger>,
     retirements: ResMut<'w, AssetRetirements>,
     lod_demand: ResMut<'w, LodDemand>,
+    mip_demand: ResMut<'w, ImageMipDemand>,
 }
 
 /// tick 跨帧局部沿检测与早退门控历史。
@@ -127,6 +134,7 @@ fn residency_tick(
             let count = mark_all_dirty(&mut state.ledger, false);
             info!("驻留管理器关闭：全行置脏 {count} 行（恢复全常驻基线，重传链逐帧消化）");
         }
+        state.mip_demand.clear();
         history.prev_active = active;
         state.stats.requested = 0;
         state.stats.reset_tick_counters();
@@ -224,6 +232,7 @@ fn residency_tick(
         cooldown: &mut state.cooldown,
         ledger: &mut state.ledger,
         retirements: &mut state.retirements,
+        mip_demand: &mut state.mip_demand,
     };
     image_budget.run(
         image_cache,
@@ -257,6 +266,9 @@ impl Plugin for AshResidencyPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ResidencySettings>()
             .init_resource::<ResidencyStats>()
+            .init_resource::<UploadBudgetSettings>()
+            .init_resource::<MipStreamingStats>()
+            .init_resource::<ImageMipDemand>()
             .init_resource::<EjectCooldown>()
             .init_resource::<LodDemand>()
             .init_resource::<GapSnapshot>()

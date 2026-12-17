@@ -13,7 +13,8 @@ use crate::render::{
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
-    SunOrbit, TransformEditQueue, VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
+    MipStreamingStats, StreamingLoadProgress, SunOrbit, TransformEditQueue, UploadBudgetSettings,
+    VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
 };
 
 use super::camera::CameraPage;
@@ -138,6 +139,10 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     /// 远程虚拟鼠标 2D 光标配置与只读状态（与 BRP 同源，相机控制页与前景绘制共用）
     virtual_cursor_settings: ResMut<'w, VirtualCursorSettings>,
     virtual_cursor_state: Res<'w, VirtualCursorState>,
+    /// 流式场景进场进度、Mip 流送统计与每帧上传预算（持续监控页展示与开关）
+    stream_progress: Res<'w, StreamingLoadProgress>,
+    mip_stats: Res<'w, MipStreamingStats>,
+    upload_budget: ResMut<'w, UploadBudgetSettings>,
 }
 
 impl ToolWindowParams<'_, '_> {
@@ -384,6 +389,9 @@ impl ToolWindowParams<'_, '_> {
                     mesh_pool: &self.mesh_pool,
                     image_cache: &self.image_cache,
                     frame_sync: &mut self.frame_sync,
+                    stream_progress: &self.stream_progress,
+                    mip_stats: &self.mip_stats,
+                    upload_budget: &mut self.upload_budget,
                 }
                 .show(body);
                 page
