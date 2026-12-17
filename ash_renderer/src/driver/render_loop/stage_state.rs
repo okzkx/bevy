@@ -71,6 +71,7 @@ pub(super) struct FrameOutcomes {
 /// 阶段 2（`prepare_features`）产出的全套录制束与提交后回填元数据。
 pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) ray_tracing: Option<RayTracingFrameDraw<'rt>>,
+    pub(super) ray_scene_set: Option<DescSet>,
     pub(super) transparent: Option<TransparentFrame<'t>>,
     pub(super) visibility_ring_ops: VisibilityRingOps,
     pub(super) frustum_cull: Option<CullDraw>,

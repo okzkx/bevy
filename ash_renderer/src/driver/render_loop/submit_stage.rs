@@ -9,8 +9,8 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::{diagnostics::FrameStopwatch, view::SceneInput},
     render::{
-        visibility_prep::HizFrameDraw, ClusterFrameDraw, GiFeatureDraw, RenderFeatures,
-        SceneResources, SsaoFeatureDraw, UiDraw, UploadWait,
+        visibility_prep::HizFrameDraw, ClusterFrameDraw, EffectRegistry, FrameEffects,
+        GiFeatureDraw, RenderFeatures, SceneResources, SsaoFeatureDraw, UiDraw, UploadWait,
     },
 };
 
@@ -34,6 +34,7 @@ pub(super) struct RecordCtx<'a, 'w, 's> {
     pub(super) gi: &'a mut GiInput<'w>,
     pub(super) ssao: &'a mut SsaoInput<'w>,
     pub(super) reflection: &'a mut ReflectionInput<'w>,
+    pub(super) effects: &'a EffectRegistry,
 }
 
 /// 阶段 3 回执：present 错误（若有）及留给上层释放借用后回填的提交标记。
@@ -105,6 +106,13 @@ pub(super) fn run_submit_stage(
             overlay: c.overlay.gpu.pipeline_rec(),
             paint,
             buffers: *buffers,
+        }),
+        effects: (!c.effects.is_empty() && c.effects.master_enabled()).then(|| FrameEffects {
+            registry: c.effects,
+            ray_scene_set: pf.ray_scene_set,
+            render_mode: sc.display_mode,
+            time_secs: c.post.time.elapsed_secs(),
+            dt_secs: c.post.time.delta_secs(),
         }),
         upload_wait: UploadWait::snapshot(&c.gpu.uploader),
     };

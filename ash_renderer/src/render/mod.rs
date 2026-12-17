@@ -63,7 +63,7 @@ pub use frame::core_render_packs::{
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
-pub use frame::render_features::{GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
+pub use frame::render_features::{FrameEffects, GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
 pub use frame::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};

@@ -97,6 +97,7 @@ pub(crate) fn draw_frame(
             gap_snapshot,
             overlay,
             debug_draw,
+            effects,
             ray_tracing,
             gi,
             gi_local,
@@ -154,6 +155,7 @@ pub(crate) fn draw_frame(
                 gi,
                 ssao,
                 reflection,
+                effects,
             },
         )?;
         transparent.gpu.on_submitted(slot, receipt.has_transparent);

@@ -31,6 +31,12 @@ impl PostChainDraw {
         self.exposure.is_some()
     }
 
+    /// 返回本帧槽 LDR 目标句柄（供衣服层 `EffectFrameView` 在 `PostTonemap` 边界消费）。
+    #[must_use]
+    pub fn ldr_handles(&self) -> (vk::Image, vk::ImageView) {
+        (self.smaa_nb.ldr_image, self.smaa_nb.ldr_view)
+    }
+
     /// 录制 ⑦⑧ 后链前半：Exposure → Bloom → Tonemap → ColorScope → SMAA edge/blend，
     /// 结束后 LDR 停在 `SHADER_READ_ONLY_OPTIMAL`。
     pub fn record_to_ldr(

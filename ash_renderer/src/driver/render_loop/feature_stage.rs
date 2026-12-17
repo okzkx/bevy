@@ -261,6 +261,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
     };
     Ok(PreparedFeatures {
         ray_tracing: rt.draw,
+        ray_scene_set: rt.ready_set,
         transparent: transparent_prepared.draw,
         visibility_ring_ops,
         frustum_cull: vis.frustum_cull.draw,
