@@ -26,7 +26,6 @@ const GRANDFATHERED_HOTSPOT_LIMITS: &[(&str, usize)] = &[
     ("render/passes/visibility/resources/hiz_pyramid.rs", 800),
     ("render/passes/visibility/passes/scheduler.rs", 770),
     ("scene/mechanism/assets/instance_ledger.rs", 740),
-    ("driver/upload/prepare.rs", 710),
 ];
 
 fn src_root() -> PathBuf {

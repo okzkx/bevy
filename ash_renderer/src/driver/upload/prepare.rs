@@ -1,12 +1,16 @@
-use std::collections::{HashMap, HashSet};
+//! 上传批次准备与分帧预算裁剪：消费 `RowScan` 的网格与新贴图清单，按时间/字节/数量预算
+//! 准备本帧待上传资产，并委托 [`super::mip_schedule`] 调度已驻留贴图的 Mipmap 渐进升降级。
+
+use std::collections::HashSet;
 use std::time::Instant;
 
-use bevy::{asset::AssetId, image::Image, pbr::StandardMaterial, prelude::*};
+use bevy::{asset::AssetId, image::Image, prelude::*};
 
-use crate::driver::assets::{tail_base_mip, BakedBcn, BcnWorkOutcome, BcnWorkerPool};
+use crate::driver::assets::{BakedBcn, BcnWorkOutcome, BcnWorkerPool};
 use crate::render::{convert_mesh, image_spec, ConvertedMesh, ImageMipInfo, ImageSpec};
-use crate::scene::{material_texture_handles, UploadBudgetSettings};
+use crate::scene::UploadBudgetSettings;
 
+use super::mip_schedule::{build_bcn_ready_image, schedule_mip_transitions, MAX_BCN_IN_FLIGHT};
 use super::row_scan::RowScan;
 use super::{BcnImageMeta, BcnReadyEntry, UploadData, UploadState};
 
@@ -47,13 +51,9 @@ pub(super) struct ReadyAssets {
 
 /// 每帧最多新提交多少个源像素 BCn 烘焙任务（防单帧克隆大量 16MB 像素缓冲造成内存尖峰）。
 const MAX_NEW_RGBA_SUBMITS_PER_FRAME: usize = 24;
-/// 后台 BCn 队列在途任务软上限（保持低延迟响应新近处请求与降级请求）。
-const MAX_BCN_IN_FLIGHT: usize = 48;
-/// 每帧最多新提交多少个磁盘缓存 Mip 升降级读取任务。
-const MAX_MIP_RANGE_SUBMITS_PER_FRAME: usize = 16;
 
 /// 分帧预算状态追踪器（保证每帧至少放行 1 项避免单个超大资产饿死）。
-struct FrameBudgetTracker {
+pub(super) struct FrameBudgetTracker {
     started: Instant,
     settings: UploadBudgetSettings,
     bytes: u64,
@@ -62,7 +62,7 @@ struct FrameBudgetTracker {
 }
 
 impl FrameBudgetTracker {
-    fn new(settings: UploadBudgetSettings) -> Self {
+    pub(super) fn new(settings: UploadBudgetSettings) -> Self {
         Self {
             started: Instant::now(),
             settings,
@@ -72,11 +72,11 @@ impl FrameBudgetTracker {
         }
     }
 
-    fn total_taken(&self) -> usize {
+    pub(super) fn total_taken(&self) -> usize {
         self.meshes + self.images
     }
 
-    fn elapsed_ms(&self) -> f32 {
+    pub(super) fn elapsed_ms(&self) -> f32 {
         self.started.elapsed().as_secs_f32() * 1000.0
     }
 
@@ -85,14 +85,14 @@ impl FrameBudgetTracker {
         if !self.settings.enabled || self.total_taken() == 0 {
             return false;
         }
-        let time_hit = self.settings.max_frame_ms > 0.0
-            && self.elapsed_ms() >= self.settings.max_frame_ms;
+        let time_hit =
+            self.settings.max_frame_ms > 0.0 && self.elapsed_ms() >= self.settings.max_frame_ms;
         let bytes_hit = self.settings.max_bytes_per_frame > 0
             && self.bytes >= self.settings.max_bytes_per_frame;
         time_hit || bytes_hit
     }
 
-    fn can_take_mesh(&self) -> bool {
+    pub(super) fn can_take_mesh(&self) -> bool {
         if !self.settings.enabled || self.total_taken() == 0 {
             return true;
         }
@@ -104,7 +104,7 @@ impl FrameBudgetTracker {
         !self.time_or_bytes_exhausted()
     }
 
-    fn can_take_image(&self) -> bool {
+    pub(super) fn can_take_image(&self) -> bool {
         if !self.settings.enabled || self.total_taken() == 0 {
             return true;
         }
@@ -116,12 +116,20 @@ impl FrameBudgetTracker {
         !self.time_or_bytes_exhausted()
     }
 
-    fn note_mesh(&mut self, bytes: u64) {
+    /// 降级回低清尾部只占几 KB 却立即释放数 MB 显存，仅受单帧张数上限约束。
+    pub(super) fn can_take_downgrade(&self) -> bool {
+        !self.settings.enabled
+            || self.total_taken() == 0
+            || self.settings.max_images_per_frame == 0
+            || self.images < self.settings.max_images_per_frame
+    }
+
+    pub(super) fn note_mesh(&mut self, bytes: u64) {
         self.meshes += 1;
         self.bytes = self.bytes.saturating_add(bytes);
     }
 
-    fn note_image(&mut self, bytes: u64) {
+    pub(super) fn note_image(&mut self, bytes: u64) {
         self.images += 1;
         self.bytes = self.bytes.saturating_add(bytes);
     }
@@ -153,7 +161,22 @@ pub(super) fn prepare_assets(
     let mut tracker = FrameBudgetTracker::new(settings);
     let mut ready = ReadyAssets::default();
 
-    // —— 1. 网格腿（已按距相机由近到远排序）——
+    prepare_fresh_meshes(data, scan, state, &mut tracker, &mut ready);
+    prepare_fresh_images(data, scan, state, &settings, &mut tracker, &mut ready);
+    schedule_mip_transitions(data, state, &settings, cam_pos, &mut tracker, &mut ready);
+
+    ready.prep_ms = tracker.elapsed_ms();
+    ready
+}
+
+/// 1. 网格腿（已按距相机由近到远排序）：转换并按预算裁入本帧批次。
+fn prepare_fresh_meshes(
+    data: &mut UploadData,
+    scan: &mut RowScan,
+    state: &mut UploadState,
+    tracker: &mut FrameBudgetTracker,
+    ready: &mut ReadyAssets,
+) {
     for (id, handle, replace) in scan.fresh_meshes.drain(..) {
         if !tracker.can_take_mesh() {
             ready.deferred = true;
@@ -183,8 +206,17 @@ pub(super) fn prepare_assets(
             },
         }
     }
+}
 
-    // —— 2. 新贴图腿（优先低清尾部保底，后台异步烘焙不阻塞主线程）——
+/// 2. 新贴图腿（优先低清尾部保底，后台异步烘焙不阻塞主线程）。
+fn prepare_fresh_images(
+    data: &mut UploadData,
+    scan: &mut RowScan,
+    state: &mut UploadState,
+    settings: &UploadBudgetSettings,
+    tracker: &mut FrameBudgetTracker,
+    ready: &mut ReadyAssets,
+) {
     let mut bcn_submits = 0usize;
     let fresh_images = std::mem::take(&mut scan.fresh_images);
     for (id, handle, replace) in fresh_images {
@@ -194,7 +226,7 @@ pub(super) fn prepare_assets(
             ready.marked_images.insert(id);
             continue;
         };
-        let mut spec = match image_spec(image) {
+        let spec = match image_spec(image) {
             Ok(spec) => spec,
             Err(e) => {
                 if state.warned_images.insert(id) {
@@ -204,59 +236,22 @@ pub(super) fn prepare_assets(
                 continue;
             }
         };
-        let Some(&role) = scan.image_roles.get(&id) else {
+
+        // 无压缩角色或无 CPU 像素时走 RGBA8 直通上传
+        let (Some(&role), Some(pixels)) = (scan.image_roles.get(&id), image.data.as_ref()) else {
+            let track_bytes = !scan.image_roles.contains_key(&id);
             if !tracker.can_take_image() {
                 ready.deferred = true;
-                if data.readiness.is_pending_image(id) {
+                if track_bytes && data.readiness.is_pending_image(id) {
                     ready.marked_images.insert(id);
                 }
                 continue;
             }
             state.bcn_passthrough += 1;
-            let bytes = u64::from(spec.width) * u64::from(spec.height) * 4;
-            tracker.note_image(bytes);
-            let mip_info = ImageMipInfo {
-                resident_base_mip: 0,
-                full_width: spec.width,
-                full_height: spec.height,
-                full_mip_levels: spec.mip_levels,
-                tail_base_mip: 0,
-            };
-            ready.image_specs.push(ReadyImage {
-                id,
-                handle,
-                spec,
-                replace,
-                bcn: None,
-                mip_info,
-                bcn_meta: None,
-                transition: None,
-            });
-            continue;
-        };
-        let Some(pixels) = image.data.as_ref() else {
-            if !tracker.can_take_image() {
-                ready.deferred = true;
-                continue;
+            if track_bytes {
+                tracker.note_image(u64::from(spec.width) * u64::from(spec.height) * 4);
             }
-            state.bcn_passthrough += 1;
-            let mip_info = ImageMipInfo {
-                resident_base_mip: 0,
-                full_width: spec.width,
-                full_height: spec.height,
-                full_mip_levels: spec.mip_levels,
-                tail_base_mip: 0,
-            };
-            ready.image_specs.push(ReadyImage {
-                id,
-                handle,
-                spec,
-                replace,
-                bcn: None,
-                mip_info,
-                bcn_meta: None,
-                transition: None,
-            });
+            ready.image_specs.push(passthrough_ready_image(id, handle, spec, replace));
             continue;
         };
 
@@ -284,54 +279,36 @@ pub(super) fn prepare_assets(
                     }
                     Ok(BcnWorkOutcome::CacheHit(baked)) => {
                         state.bcn_cache_hits += 1;
-                        let bytes = baked.total_bytes();
-                        tracker.note_image(bytes);
-                        let (mip_info, meta) = build_bcn_tracking(
-                            &handle,
-                            entry.cache_key,
-                            entry.role,
-                            &spec.sampler,
-                            &baked,
-                            epoch,
-                            settings.tail_max_dim,
-                        );
-                        apply_baked_spec(&mut spec, &baked);
-                        ready.image_specs.push(ReadyImage {
+                        ready.image_specs.push(build_bcn_ready_image(
                             id,
                             handle,
                             spec,
                             replace,
-                            bcn: Some(baked),
-                            mip_info,
-                            bcn_meta: Some(meta),
-                            transition: None,
-                        });
+                            entry.cache_key,
+                            entry.role,
+                            baked,
+                            epoch,
+                            settings.tail_max_dim,
+                            None,
+                            tracker,
+                        ));
                         continue;
                     }
                     Ok(BcnWorkOutcome::Baked(baked)) => {
                         state.bcn_baked += 1;
-                        let bytes = baked.total_bytes();
-                        tracker.note_image(bytes);
-                        let (mip_info, meta) = build_bcn_tracking(
-                            &handle,
-                            entry.cache_key,
-                            entry.role,
-                            &spec.sampler,
-                            &baked,
-                            epoch,
-                            settings.tail_max_dim,
-                        );
-                        apply_baked_spec(&mut spec, &baked);
-                        ready.image_specs.push(ReadyImage {
+                        ready.image_specs.push(build_bcn_ready_image(
                             id,
                             handle,
                             spec,
                             replace,
-                            bcn: Some(baked),
-                            mip_info,
-                            bcn_meta: Some(meta),
-                            transition: None,
-                        });
+                            entry.cache_key,
+                            entry.role,
+                            baked,
+                            epoch,
+                            settings.tail_max_dim,
+                            None,
+                            tracker,
+                        ));
                         continue;
                     }
                     Ok(BcnWorkOutcome::CacheMiss) => {}
@@ -371,301 +348,31 @@ pub(super) fn prepare_assets(
         data.readiness.mark_pending_image(id);
         ready.marked_images.insert(id);
     }
-
-    // —— 3. 贴图渐进式 Mipmap 升降级调度（降级省显存优先，再按距相机近→远升高清）——
-    schedule_mip_transitions(data, state, &settings, cam_pos, &mut tracker, &mut ready);
-
-    ready.prep_ms = tracker.elapsed_ms();
-    ready
 }
 
-/// 扫描已驻留的可流送贴图，驱动「低清尾部 → 高清 Mip 0」无缝升级与「超预算 → 低清尾部」降级。
-fn schedule_mip_transitions(
-    data: &mut UploadData,
-    state: &mut UploadState,
-    settings: &UploadBudgetSettings,
-    cam_pos: Option<Vec3>,
-    tracker: &mut FrameBudgetTracker,
-    ready: &mut ReadyAssets,
-) {
-    if state.bcn_meta.is_empty() {
-        return;
-    }
-    // 先筛选确实需要换挡的贴图；稳态帧列表为空，零距离遍历开销
-    let mut pending: Vec<(AssetId<Image>, u32, u32)> = Vec::new();
-    for (&id, meta) in &state.bcn_meta {
-        if data.invalidations.image_pending(id) {
-            continue; // 内容正要重传，由 fresh_images 路径接管
-        }
-        let Some(info) = data.image_cache.mip_info(id) else {
-            continue;
-        };
-        if !info.streamable() {
-            continue;
-        }
-        let desired = if !settings.mip_streaming_enabled {
-            0
-        } else {
-            data.mip_demand
-                .pinned_base_mip(id)
-                .map_or(0, |pinned| pinned.min(meta.tail_base_mip))
-        };
-        if desired != info.resident_base_mip {
-            pending.push((id, info.resident_base_mip, desired));
-        }
-    }
-    if pending.is_empty() {
-        return;
-    }
-
-    let dist_map = cam_pos
-        .map(|cam| collect_resident_image_distances(&data.ledger, &data.std_materials, cam))
-        .unwrap_or_default();
-
-    // 排序：降级（释放显存）绝对优先，其次升级按离相机由近到远
-    pending.sort_by(|a, b| {
-        let a_down = a.2 > a.1;
-        let b_down = b.2 > b.1;
-        b_down.cmp(&a_down).then_with(|| {
-            let da = dist_map.get(&a.0).copied().unwrap_or(f32::INFINITY);
-            let db = dist_map.get(&b.0).copied().unwrap_or(f32::INFINITY);
-            if a_down {
-                db.total_cmp(&da) // 降级：远处优先
-            } else {
-                da.total_cmp(&db) // 升级：近处优先
-            }
-        })
-    });
-
-    let mut range_submits = 0usize;
-    for (id, current_mip, desired_mip) in pending {
-        let Some(meta) = state.bcn_meta.get(&id).cloned() else {
-            continue;
-        };
-        let is_downgrade = desired_mip > current_mip;
-        let transition = if is_downgrade {
-            MipTransitionKind::Downgrade
-        } else {
-            MipTransitionKind::Upgrade
-        };
-
-        // 检查后台池是否已把目标 Mip 区间读好
-        let has_matching = state.ready_bcn.get(&id).is_some_and(|entry| {
-            entry.image_epoch == meta.image_epoch
-                && match &entry.outcome {
-                    Ok(BcnWorkOutcome::CacheHit(b) | BcnWorkOutcome::Baked(b)) => {
-                        b.base_mip == desired_mip
-                    }
-                    Ok(BcnWorkOutcome::CacheMiss) => true,
-                    Err(_) => false,
-                }
-        });
-
-        if has_matching {
-            // 降级只占几 KB 却能立刻省下几 MB 显存，不受单帧字节上限拦截，但受张数上限控制
-            let allowed = if is_downgrade {
-                !settings.enabled
-                    || tracker.total_taken() == 0
-                    || settings.max_images_per_frame == 0
-                    || tracker.images < settings.max_images_per_frame
-            } else {
-                tracker.can_take_image()
-            };
-            if !allowed {
-                ready.deferred = true;
-                continue;
-            }
-            if let Some(entry) = state.ready_bcn.remove(&id) {
-                match entry.outcome {
-                    Ok(BcnWorkOutcome::CacheHit(baked)) => {
-                        let bytes = baked.total_bytes();
-                        tracker.note_image(bytes);
-                        let mut spec = ImageSpec {
-                            width: baked.width,
-                            height: baked.height,
-                            format: baked.format,
-                            mip_levels: baked.mip_levels,
-                            sampler: meta.sampler.clone(),
-                        };
-                        let (mip_info, updated_meta) = build_bcn_tracking(
-                            &meta.handle,
-                            entry.cache_key,
-                            entry.role,
-                            &meta.sampler,
-                            &baked,
-                            meta.image_epoch,
-                            settings.tail_max_dim,
-                        );
-                        apply_baked_spec(&mut spec, &baked);
-                        ready.image_specs.push(ReadyImage {
-                            id,
-                            handle: meta.handle,
-                            spec,
-                            replace: true,
-                            bcn: Some(baked),
-                            mip_info,
-                            bcn_meta: Some(updated_meta),
-                            transition: Some(transition),
-                        });
-                        continue;
-                    }
-                    Ok(BcnWorkOutcome::Baked(baked)) => {
-                        let bytes = baked.total_bytes();
-                        tracker.note_image(bytes);
-                        let mut spec = ImageSpec {
-                            width: baked.width,
-                            height: baked.height,
-                            format: baked.format,
-                            mip_levels: baked.mip_levels,
-                            sampler: meta.sampler.clone(),
-                        };
-                        let (mip_info, updated_meta) = build_bcn_tracking(
-                            &meta.handle,
-                            entry.cache_key,
-                            entry.role,
-                            &meta.sampler,
-                            &baked,
-                            meta.image_epoch,
-                            settings.tail_max_dim,
-                        );
-                        apply_baked_spec(&mut spec, &baked);
-                        ready.image_specs.push(ReadyImage {
-                            id,
-                            handle: meta.handle,
-                            spec,
-                            replace: true,
-                            bcn: Some(baked),
-                            mip_info,
-                            bcn_meta: Some(updated_meta),
-                            transition: Some(transition),
-                        });
-                        continue;
-                    }
-                    Ok(BcnWorkOutcome::CacheMiss) => {
-                        // 磁盘缓存被外部删掉时回退从源像素重烤
-                        if let Some(image) = data.image_assets.get(&meta.handle)
-                            && let Some(pixels) = image.data.as_ref()
-                        {
-                            let workers = state
-                                .bcn_workers
-                                .get_or_insert_with(BcnWorkerPool::open_default);
-                            workers.submit_rgba(
-                                id,
-                                meta.image_epoch,
-                                if is_downgrade { 2 } else { 1500 },
-                                meta.role,
-                                image.width(),
-                                image.height(),
-                                pixels,
-                                Some(desired_mip),
-                                settings.tail_max_dim,
-                            );
-                        }
-                        continue;
-                    }
-                    Err(_) => continue,
-                }
-            }
-        }
-
-        // 提交快速磁盘偏移读取任务（不克隆源像素，纯按偏移 seek 读目标 Mip 区间）
-        let workers = state
-            .bcn_workers
-            .get_or_insert_with(BcnWorkerPool::open_default);
-        if range_submits < MAX_MIP_RANGE_SUBMITS_PER_FRAME
-            && workers.in_flight_count() < MAX_BCN_IN_FLIGHT
-        {
-            let dist = dist_map.get(&id).copied().unwrap_or(500.0);
-            let priority = if is_downgrade {
-                1
-            } else {
-                1000 + (dist.clamp(0.0, 2000.0) as u32)
-            };
-            if workers.submit_cache_range(
-                id,
-                meta.image_epoch,
-                priority,
-                meta.role,
-                meta.cache_key,
-                desired_mip,
-            ) {
-                range_submits += 1;
-            }
-        }
-    }
-}
-
-/// 统计当前在场引用中每张贴图离相机的最近距离（仅在有待换挡贴图时调用）。
-fn collect_resident_image_distances(
-    ledger: &crate::scene::InstanceLedger,
-    std_materials: &Assets<StandardMaterial>,
-    cam_pos: Vec3,
-) -> HashMap<AssetId<Image>, f32> {
-    let mut mat_dist: HashMap<AssetId<StandardMaterial>, f32> = HashMap::new();
-    for (_entity, row) in ledger.rows() {
-        let dist = (row.model.w_axis.truncate() - cam_pos).length();
-        mat_dist
-            .entry(row.material.id())
-            .and_modify(|d| *d = d.min(dist))
-            .or_insert(dist);
-    }
-    let mut img_dist: HashMap<AssetId<Image>, f32> = HashMap::new();
-    for (mat_id, dist) in mat_dist {
-        let Some(mat) = std_materials.get(mat_id) else {
-            continue;
-        };
-        for img_id in material_texture_handles(mat)
-            .into_iter()
-            .flatten()
-            .map(Handle::id)
-        {
-            img_dist
-                .entry(img_id)
-                .and_modify(|d| *d = d.min(dist))
-                .or_insert(dist);
-        }
-    }
-    img_dist
-}
-
-fn build_bcn_tracking(
-    handle: &Handle<Image>,
-    cache_key: u64,
-    role: crate::driver::assets::TextureRole,
-    sampler: &bevy::image::ImageSamplerDescriptor,
-    baked: &BakedBcn,
-    image_epoch: u64,
-    tail_max_dim: u32,
-) -> (ImageMipInfo, BcnImageMeta) {
-    let tail_mip = tail_base_mip(
-        baked.full_width,
-        baked.full_height,
-        baked.full_mip_levels,
-        tail_max_dim,
-    );
+fn passthrough_ready_image(
+    id: AssetId<Image>,
+    handle: Handle<Image>,
+    spec: ImageSpec,
+    replace: bool,
+) -> ReadyImage {
     let mip_info = ImageMipInfo {
-        resident_base_mip: baked.base_mip,
-        full_width: baked.full_width,
-        full_height: baked.full_height,
-        full_mip_levels: baked.full_mip_levels,
-        tail_base_mip: tail_mip,
+        resident_base_mip: 0,
+        full_width: spec.width,
+        full_height: spec.height,
+        full_mip_levels: spec.mip_levels,
+        tail_base_mip: 0,
     };
-    let meta = BcnImageMeta {
-        handle: handle.clone(),
-        cache_key,
-        role,
-        sampler: sampler.clone(),
-        tail_base_mip: tail_mip,
-        image_epoch,
-    };
-    (mip_info, meta)
-}
-
-fn apply_baked_spec(spec: &mut ImageSpec, baked: &BakedBcn) {
-    spec.format = baked.format;
-    spec.width = baked.width;
-    spec.height = baked.height;
-    spec.mip_levels = baked.mip_levels;
+    ReadyImage {
+        id,
+        handle,
+        spec,
+        replace,
+        bcn: None,
+        mip_info,
+        bcn_meta: None,
+        transition: None,
+    }
 }
 
 #[cfg(test)]

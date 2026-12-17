@@ -34,6 +34,7 @@ use crate::{
 
 mod batch;
 mod blas;
+mod mip_schedule;
 mod prepare;
 mod reclaim;
 mod row_scan;

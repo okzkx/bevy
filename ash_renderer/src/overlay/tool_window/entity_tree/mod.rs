@@ -2,6 +2,7 @@
 //! 右栏属性区（材质/光源卡片、GPU 渲染资源只读检查器、Transform 编辑、组件反射清单）。
 
 mod details;
+mod gpu_inspector;
 mod inspector;
 mod thumbnails;
 mod tree_state;

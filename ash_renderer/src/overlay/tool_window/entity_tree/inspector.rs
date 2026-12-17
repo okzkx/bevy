@@ -5,10 +5,8 @@ use bevy::prelude::*;
 
 use crate::scene::{CameraFocusRequest, SelectedEntity, SelectionSource, TransformEdit};
 
-use super::details::{
-    format_bytes, EntityGpuResources, LightSummary, MaterialSummary, SelectedDetails,
-    TextureSlotRow,
-};
+use super::details::{format_bytes, LightSummary, MaterialSummary, SelectedDetails, TextureSlotRow};
+use super::gpu_inspector::EntityGpuResources;
 use super::thumbnails::{show_thumb, TexturePreviewHandles};
 
 /// 旋转拖拽缓存：按住的整段拖拽期内欧拉三元组冻结在按下帧的表示分支，
