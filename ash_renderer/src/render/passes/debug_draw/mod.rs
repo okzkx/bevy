@@ -16,7 +16,7 @@ pub use self::config::{
     OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
 };
 pub use self::debug_draw_gpu::{DebugDrawGpu, DebugDrawStage};
-pub use self::passes::{DebugLineDraw, OutlineFrameDraw};
+pub use self::passes::{compute_outline_scissor, DebugLineDraw, OutlineFrameDraw};
 pub(crate) use self::passes::{
     DEBUG_LINE_PIPELINE, OUTLINE_COMPOSITE_PIPELINE, OUTLINE_MASK_PIPELINE,
 };

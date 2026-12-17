@@ -13,12 +13,12 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::view::LightQuery,
     render::{
-        conservative_world_aabb, estimate_emissive_power, filter_emissive_by_power,
-        light_tint_srgb, resolve_directional_anchor, Context, DebugDrawGpu, DebugLineBuilder,
-        DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight, LightClusterTable,
-        LightGizmoKind, LightGizmoMarker, LightGizmoMarkerList, LightGizmoSettings,
-        LightGizmoStats, MeshPool, OutlineFrameDraw, OutlinePrimitiveDraw, OutlineSettings,
-        OutlineStats,
+        compute_outline_scissor, conservative_world_aabb, estimate_emissive_power,
+        filter_emissive_by_power, light_tint_srgb, resolve_directional_anchor, Context,
+        DebugDrawGpu, DebugLineBuilder, DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc,
+        EmissiveAreaLight, LightClusterTable, LightGizmoKind, LightGizmoMarker,
+        LightGizmoMarkerList, LightGizmoSettings, LightGizmoStats, MeshPool, OutlineFrameDraw,
+        OutlinePrimitiveDraw, OutlineSettings, OutlineStats,
     },
     scene::{InstanceLedger, SelectedEntity},
 };
@@ -119,6 +119,7 @@ pub(in crate::driver) struct DebugDrawFrameArgs<'a, 'w, 's> {
     pub(in crate::driver) ctx: &'a Context,
     pub(in crate::driver) slot: usize,
     pub(in crate::driver) extent: vk::Extent2D,
+    pub(in crate::driver) view_proj: Mat4,
     pub(in crate::driver) scene_aabb: Option<(Vec3, Vec3)>,
     pub(in crate::driver) scene_clean: bool,
     pub(in crate::driver) ledger: &'a InstanceLedger,
@@ -130,16 +131,19 @@ pub(in crate::driver) struct DebugDrawFrameArgs<'a, 'w, 's> {
     pub(in crate::driver) emissive_cache: &'a mut EmissiveGizmoCache,
 }
 
-/// 收集选中实体（含其父节点子树）全部已驻留的可渲染图元，用于合画统一外轮廓。
+type WorldAabb = ([f32; 3], [f32; 3]);
+
+/// 收集选中实体（含其父节点子树）全部已驻留的可渲染图元及其世界 AABB，用于合画统一外轮廓与硬件 Scissor 裁剪。
 pub(crate) fn collect_selected_subtree_primitives(
     root: Entity,
     children: &Query<Option<&Children>>,
     ledger: &InstanceLedger,
     pool: &MeshPool,
-) -> Vec<OutlinePrimitiveDraw> {
+) -> (Vec<OutlinePrimitiveDraw>, Vec<WorldAabb>) {
     let mut stack = vec![root];
     let mut visited = HashSet::new();
     let mut out = Vec::new();
+    let mut aabbs = Vec::new();
     while let Some(entity) = stack.pop() {
         if !visited.insert(entity) {
             continue;
@@ -155,6 +159,11 @@ pub(crate) fn collect_selected_subtree_primitives(
                 vertex_base: mesh_slot.vertex_base(),
                 instance_slot,
             });
+            aabbs.push(conservative_world_aabb(
+                &row.model,
+                mesh_slot.local_aabb.0,
+                mesh_slot.local_aabb.1,
+            ));
         }
         if let Ok(Some(kids)) = children.get(entity) {
             for child in kids.iter().rev() {
@@ -162,7 +171,7 @@ pub(crate) fn collect_selected_subtree_primitives(
             }
         }
     }
-    out
+    (out, aabbs)
 }
 
 /// 准备本帧 3D 调试线框与选中物体外轮廓录制束，并同步发布世界光源标记清单。
@@ -175,6 +184,7 @@ pub(in crate::driver) fn prepare_debug_draw(
         ctx,
         slot,
         extent,
+        view_proj,
         scene_aabb,
         scene_clean,
         ledger,
@@ -192,17 +202,26 @@ pub(in crate::driver) fn prepare_debug_draw(
     // ---- 1. 选中物体外轮廓（按需单通道剪影掩码，未选中时零绘制、零懒分配） ----
     let mut outline_settings = *input.outline_settings;
     outline_settings.clamp_all();
-    let outline_primitives = if outline_settings.enabled
+    let (outline_primitives, outline_aabbs) = if outline_settings.enabled
         && let Some(root) = selected_entity
     {
         collect_selected_subtree_primitives(root, &input.children, ledger, pool)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let drawn_primitives = outline_primitives.len() as u32;
+    let composite_scissor =
+        compute_outline_scissor(&outline_aabbs, view_proj, extent, outline_settings.width_px);
     let outline = input
         .gpu
-        .prepare_outline(ctx, slot, extent, outline_settings, outline_primitives)
+        .prepare_outline(
+            ctx,
+            slot,
+            extent,
+            outline_settings,
+            outline_primitives,
+            composite_scissor,
+        )
         .or_fatal("选中描边剪影掩码分配失败，渲染链无法继续")?;
     let next_outline_stats = OutlineStats {
         active: outline.is_some(),

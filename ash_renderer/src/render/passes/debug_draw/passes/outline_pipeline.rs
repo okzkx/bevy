@@ -8,6 +8,7 @@ use std::slice;
 
 use ash::{vk, Device};
 use bevy::log::info;
+use bevy::math::{Mat4, Vec4};
 
 use crate::common::bytes::{put_f32s, put_u32s};
 use crate::common::error::Result;
@@ -109,6 +110,74 @@ pub struct OutlineFrameDraw {
     pub primitives: Vec<OutlinePrimitiveDraw>,
     pub mask_push: [u8; OUTLINE_MASK_PUSH_SIZE as usize],
     pub composite_push: [u8; OUTLINE_COMPOSITE_PUSH_SIZE as usize],
+    /// 选中图元世界包围盒投影后的保守硬件裁剪矩形（外扩描边半径+安全边），避免背景空白像素空跑邻域循环。
+    pub composite_scissor: vk::Rect2D,
+}
+
+/// 将一组世界包围盒保守投影到帧缓冲像素空间，外扩 `pad_px + 4` 像素生成硬件 Scissor。
+/// 若任意角点位于近平面之后（`clip.w <= 1e-4`）或数组为空，保守回退全屏以防裁切。
+pub fn compute_outline_scissor(
+    world_aabbs: &[([f32; 3], [f32; 3])],
+    view_proj: Mat4,
+    extent: vk::Extent2D,
+    pad_px: f32,
+) -> vk::Rect2D {
+    let full = vk::Rect2D {
+        offset: vk::Offset2D { x: 0, y: 0 },
+        extent,
+    };
+    if world_aabbs.is_empty() || extent.width == 0 || extent.height == 0 {
+        return full;
+    }
+    let w = extent.width as f32;
+    let h = extent.height as f32;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    for &(bmin, bmax) in world_aabbs {
+        for xi in 0..2 {
+            let x = if xi == 0 { bmin[0] } else { bmax[0] };
+            for yi in 0..2 {
+                let y = if yi == 0 { bmin[1] } else { bmax[1] };
+                for zi in 0..2 {
+                    let z = if zi == 0 { bmin[2] } else { bmax[2] };
+                    let clip = view_proj * Vec4::new(x, y, z, 1.0);
+                    if !clip.w.is_finite() || clip.w <= 1e-4 {
+                        return full;
+                    }
+                    let inv_w = 1.0 / clip.w;
+                    let ndc_x = clip.x * inv_w;
+                    let ndc_y = clip.y * inv_w;
+                    if !ndc_x.is_finite() || !ndc_y.is_finite() {
+                        return full;
+                    }
+                    let px = (ndc_x * 0.5 + 0.5) * w;
+                    let py = (0.5 - ndc_y * 0.5) * h;
+                    min_x = min_x.min(px);
+                    max_x = max_x.max(px);
+                    min_y = min_y.min(py);
+                    max_y = max_y.max(py);
+                }
+            }
+        }
+    }
+
+    let pad = pad_px.clamp(1.0, 6.0).ceil() + 4.0;
+    let x0 = (min_x - pad).floor().clamp(0.0, w) as i32;
+    let y0 = (min_y - pad).floor().clamp(0.0, h) as i32;
+    let x1 = (max_x + pad).ceil().clamp(0.0, w) as i32;
+    let y1 = (max_y + pad).ceil().clamp(0.0, h) as i32;
+    let rw = (x1 - x0).max(0) as u32;
+    let rh = (y1 - y0).max(0) as u32;
+    vk::Rect2D {
+        offset: vk::Offset2D { x: x0, y: y0 },
+        extent: vk::Extent2D {
+            width: rw,
+            height: rh,
+        },
+    }
 }
 
 impl OutlineFrameDraw {
@@ -181,14 +250,26 @@ impl OutlineFrameDraw {
         }
     }
 
-    /// 第二步（在已开启的 swapchain 动态渲染实例内、调试线与 UI 之前）：全屏外轮廓提取与混合。
+    /// 第二步（在已开启的 swapchain 动态渲染实例内、调试线与 UI 之前）：带硬件包围盒 Scissor 的外轮廓提取与混合。
     pub fn record_composite(&self, device: &Device, cb: vk::CommandBuffer, extent: vk::Extent2D) {
-        if self.primitives.is_empty() {
+        if self.primitives.is_empty()
+            || self.composite_scissor.extent.width == 0
+            || self.composite_scissor.extent.height == 0
+        {
             return;
         }
+        let viewport = vk::Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: extent.width as f32,
+            height: extent.height as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
         unsafe {
             bind_graphics(device, cb, &self.composite_pipeline, &[self.mask_set]);
-            set_viewport_scissor(device, cb, extent);
+            device.cmd_set_viewport(cb, 0, slice::from_ref(&viewport));
+            device.cmd_set_scissor(cb, 0, slice::from_ref(&self.composite_scissor));
             device.cmd_push_constants(
                 cb,
                 self.composite_pipeline.layout,
@@ -389,5 +470,49 @@ impl OutlineCompositePipeline {
     #[must_use]
     pub(crate) fn rec(&self) -> PipelineRef {
         self.handle.rec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        camera::{CameraProjection, PerspectiveProjection},
+        math::Vec3,
+        transform::components::Transform,
+    };
+
+    #[test]
+    fn compute_outline_scissor_tightens_centered_object_and_falls_back_near_camera() {
+        let extent = vk::Extent2D {
+            width: 1600,
+            height: 900,
+        };
+        let proj = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_4,
+            aspect_ratio: 1600.0 / 900.0,
+            near: 0.1,
+            ..Default::default()
+        }
+        .get_clip_from_view();
+        let view = Transform::from_xyz(0.0, 0.0, 10.0)
+            .looking_at(Vec3::ZERO, Vec3::Y)
+            .compute_affine()
+            .inverse();
+        let vp = proj * view;
+
+        // 中心 1×1×1 物体：硬件裁剪矩形应显著小于全屏且居中包裹
+        let tight = compute_outline_scissor(&[([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5])], vp, extent, 2.5);
+        assert!(tight.extent.width > 50 && tight.extent.width < 500);
+        assert!(tight.extent.height > 50 && tight.extent.height < 500);
+        let cx = tight.offset.x + (tight.extent.width / 2) as i32;
+        let cy = tight.offset.y + (tight.extent.height / 2) as i32;
+        assert!((cx - 800).abs() <= 4 && (cy - 450).abs() <= 4);
+
+        // 跨越相机近平面的大包围盒：必须保守回退全屏，绝不误裁
+        let near_cross =
+            compute_outline_scissor(&[([-2.0, -2.0, -2.0], [2.0, 2.0, 12.0])], vp, extent, 2.5);
+        assert_eq!(near_cross.offset, vk::Offset2D { x: 0, y: 0 });
+        assert_eq!(near_cross.extent, extent);
     }
 }

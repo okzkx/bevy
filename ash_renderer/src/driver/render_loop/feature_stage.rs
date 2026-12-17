@@ -214,6 +214,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             ctx: &c.gpu.ctx,
             slot,
             extent,
+            view_proj: sc.view.view_proj,
             scene_aabb: sc.scene_aabb,
             scene_clean: sc.scene_clean,
             ledger: &c.scene.ledger,

@@ -147,6 +147,7 @@ impl DebugDrawGpu {
         extent: vk::Extent2D,
         settings: OutlineSettings,
         primitives: Vec<OutlinePrimitiveDraw>,
+        composite_scissor: vk::Rect2D,
     ) -> Result<Option<OutlineFrameDraw>> {
         if !settings.enabled || primitives.is_empty() || extent.width == 0 || extent.height == 0 {
             return Ok(None);
@@ -165,6 +166,7 @@ impl DebugDrawGpu {
             primitives,
             mask_push: pack_outline_mask_push(extent),
             composite_push: pack_outline_composite_push(extent, settings),
+            composite_scissor,
         }))
     }
 
