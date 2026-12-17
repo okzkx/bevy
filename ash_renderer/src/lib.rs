@@ -55,3 +55,6 @@ pub mod overlay;
 pub mod remote;
 pub mod render;
 pub mod scene;
+
+#[cfg(test)]
+mod architecture_tests;

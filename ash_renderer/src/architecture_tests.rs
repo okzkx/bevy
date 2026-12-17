@@ -1,0 +1,673 @@
+//! 全仓六层架构与「骨架核心 → 皮肤 → 衣服」三层红线自动体检测试（零运行期开销，随 `cargo test` 执行）。
+//!
+//! 守卫项：
+//! 1. 六层单向无环依赖（`common ← render ← scene ← overlay/remote ← driver`）；
+//! 2. 非 Vulkan 层（`main.rs`、`scene`、`overlay`、`remote`、`common` 除 `error.rs` 外）零 `ash::` / `vk::` 符号；
+//! 3. `render/` 内部子模块零回环引用 `crate::render::<重出口>` 门面；
+//! 4. `render/` 内部子层单向依赖，且硬锁定「骨架核心 / 皮肤 / 末段调试壳」禁止反向依赖 `render/effects/` 衣服层；
+//! 5. 各功能包控制面命名口径统一（包内 `pub mod port;`，门面统一 `port as <feature>_port`）；
+//! 6. 双轨文件体量基线：骨架/皮肤/宿主严格执行 700 行上限与既有热点棘轮，衣服层 `render/effects/` 显式豁免行数限制。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const TOP_LAYERS: &[&str] = &["common", "render", "scene", "overlay", "remote", "driver"];
+const RENDER_DIRECT_SUBS: &[&str] = &[
+    "core", "resident", "passes", "frame", "stats", "registry", "effects",
+];
+
+/// 双轨体量守卫：骨架/皮肤/宿主常规生产文件单文件行数红线。
+const CORE_FILE_LINE_LIMIT: usize = 700;
+
+/// 既有超 700 行历史热点文件的棘轮上限（只许拆分缩减、绝不许继续膨胀；拆完后从本表移除）。
+const GRANDFATHERED_HOTSPOT_LIMITS: &[(&str, usize)] = &[
+    (
+        "scene/mechanism/assets/gltf_stream/gltf_stream_manager.rs",
+        1040,
+    ),
+    ("render/resident/tables/instance_table.rs", 860),
+    ("render/passes/visibility/resources/hiz_pyramid.rs", 800),
+    ("render/passes/visibility/passes/scheduler.rs", 770),
+    ("scene/mechanism/assets/instance_ledger.rs", 740),
+    ("driver/upload/prepare.rs", 710),
+];
+
+fn src_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn rel_posix(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// 剥离 Rust 源码中的注释（`//`、`/* ... */` 含嵌套）与字符串/字符字面量，
+/// 保留换行以维持准确行号，防止注释或日志文案引发误报。
+fn strip_comments_and_strings(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        // 行注释 //
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // 块注释 /* ... */（支持嵌套）
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let mut depth = 1usize;
+            i += 2;
+            while i < len && depth > 0 {
+                if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    if bytes[i] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // 原始字符串 r"..." / r#"..."# / br#"..."# / cr#"..."#
+        let is_raw_start = (bytes[i] == b'r'
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+            && raw_string_hashes(bytes, i + 1).is_some())
+            || ((bytes[i] == b'b' || bytes[i] == b'c')
+                && i + 1 < len
+                && bytes[i + 1] == b'r'
+                && (i == 0 || !is_ident_char(bytes[i - 1]))
+                && raw_string_hashes(bytes, i + 2).is_some());
+        if is_raw_start {
+            let r_pos = if bytes[i] == b'r' { i } else { i + 1 };
+            let hashes = raw_string_hashes(bytes, r_pos + 1).unwrap_or(0);
+            i = r_pos + 1 + hashes + 1; // 跳过 `r###"`
+            out.push(' ');
+            while i < len {
+                if bytes[i] == b'"' && has_n_hashes(bytes, i + 1, hashes) {
+                    i += 1 + hashes;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // 普通字符串 "..." / b"..." / c"..."
+        if bytes[i] == b'"' {
+            i += 1;
+            out.push(' ');
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    if bytes[i + 1] == b'\n' {
+                        out.push('\n');
+                    }
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // 字符字面量 `'a'` / `'\''`（注意避免误吞生命周期 `'a`）
+        if bytes[i] == b'\''
+            && let Some(end) = match_char_literal(bytes, i)
+        {
+            out.push(' ');
+            i = end;
+            continue;
+        }
+        // 常规源码字节（按 UTF-8 字符推进以支持中文标识符/注释外字符）
+        if let Some(ch) = src[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn raw_string_hashes(bytes: &[u8], mut i: usize) -> Option<usize> {
+    let mut hashes = 0;
+    while i < bytes.len() && bytes[i] == b'#' {
+        hashes += 1;
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'"' {
+        Some(hashes)
+    } else {
+        None
+    }
+}
+
+fn has_n_hashes(bytes: &[u8], start: usize, n: usize) -> bool {
+    start + n <= bytes.len() && bytes[start..start + n].iter().all(|&b| b == b'#')
+}
+
+fn match_char_literal(bytes: &[u8], start: usize) -> Option<usize> {
+    let i = start + 1;
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'\\' {
+        // 转义字符：找闭合单引号（上限 10 字节覆盖 \u{...}）
+        let max_end = (i + 12).min(bytes.len());
+        for (j, &b) in bytes.iter().enumerate().take(max_end).skip(i + 2) {
+            if b == b'\'' {
+                return Some(j + 1);
+            }
+            if b == b'\n' {
+                return None;
+            }
+        }
+        None
+    } else if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+        Some(i + 2)
+    } else {
+        None
+    }
+}
+
+/// 递归展开全部 `crate::...` 路径树（支持任意层嵌套的 `crate::{ a::b, c::{d, e::f} }`），
+/// 返回 `(行号, 路径段列表)`，其中段列表不含最前面的 `crate`。
+fn extract_crate_paths(cleaned: &str) -> Vec<(usize, Vec<String>)> {
+    let bytes = cleaned.as_bytes();
+    let needle = "crate::";
+    let mut results = Vec::new();
+    let mut search_from = 0usize;
+
+    while let Some(rel_pos) = cleaned[search_from..].find(needle) {
+        let pos = search_from + rel_pos;
+        search_from = pos + needle.len();
+        // 避免匹配 `foo_crate::` 之类的后缀
+        if pos > 0 && is_ident_char(bytes[pos - 1]) {
+            continue;
+        }
+        let lineno = cleaned[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+        let tail = &cleaned[pos + needle.len()..];
+        let mut prefix = Vec::new();
+        expand_path_tree(tail, lineno, &mut prefix, &mut results);
+    }
+    results
+}
+
+fn expand_path_tree(
+    s: &str,
+    lineno: usize,
+    prefix: &mut Vec<String>,
+    out: &mut Vec<(usize, Vec<String>)>,
+) {
+    let trimmed = s.trim_start();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(rest) = trimmed.strip_prefix('{') {
+        let mut depth = 1usize;
+        let mut end = rest.len();
+        for (idx, ch) in rest.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = idx;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for item in split_top_level_commas(&rest[..end]) {
+            expand_path_tree(item, lineno, prefix, out);
+        }
+        return;
+    }
+    let Some(ident) = leading_ident(trimmed) else {
+        return;
+    };
+    let after_ident = trimmed[ident.len()..].trim_start();
+    if ident == "self" {
+        if !prefix.is_empty() {
+            out.push((lineno, prefix.clone()));
+        }
+        return;
+    }
+    prefix.push(ident.to_string());
+    if let Some(rest) = after_ident.strip_prefix("::") {
+        expand_path_tree(rest, lineno, prefix, out);
+    } else {
+        out.push((lineno, prefix.clone()));
+    }
+    prefix.pop();
+}
+
+/// 按前缀路径段筛选（`&[]` = 取 `crate::` 首段，`&["render"]` = 取 `crate::render::` 后首段）。
+fn extract_prefixed_heads(cleaned: &str, prefix_segments: &[&str]) -> Vec<(usize, String)> {
+    extract_crate_paths(cleaned)
+        .into_iter()
+        .filter_map(|(lineno, segs)| {
+            if segs.len() > prefix_segments.len()
+                && prefix_segments
+                    .iter()
+                    .enumerate()
+                    .all(|(i, p)| segs[i] == *p)
+            {
+                Some((lineno, segs[prefix_segments.len()].clone()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < s.len() {
+        parts.push(&s[start..]);
+    }
+    parts
+}
+
+fn leading_ident(s: &str) -> Option<&str> {
+    let end = s
+        .bytes()
+        .take_while(|&b| is_ident_char(b))
+        .count();
+    if end == 0 {
+        None
+    } else {
+        Some(&s[..end])
+    }
+}
+
+fn contains_token_prefix(cleaned: &str, prefix: &str) -> Option<usize> {
+    let bytes = cleaned.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = cleaned[from..].find(prefix) {
+        let pos = from + rel;
+        from = pos + prefix.len();
+        if pos > 0 && is_ident_char(bytes[pos - 1]) {
+            continue;
+        }
+        let lineno = cleaned[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+        return Some(lineno);
+    }
+    None
+}
+
+#[test]
+fn six_layer_dependency_dag_is_strictly_acyclic() {
+    let allowed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
+        ("common", BTreeSet::new()),
+        ("render", BTreeSet::from(["common"])),
+        ("scene", BTreeSet::from(["common", "render"])),
+        ("overlay", BTreeSet::from(["common", "render", "scene"])),
+        ("remote", BTreeSet::from(["common", "render", "scene"])),
+        (
+            "driver",
+            BTreeSet::from(["common", "render", "scene", "overlay"]),
+        ),
+    ]);
+
+    let root = src_root();
+    let mut files = Vec::new();
+    collect_rs_files(&root, &mut files);
+
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = rel_posix(&file, &root);
+        let Some(layer) = rel.split('/').next() else {
+            continue;
+        };
+        if !TOP_LAYERS.contains(&layer) {
+            continue;
+        }
+        let allowed_targets = &allowed[layer];
+        let raw = fs::read_to_string(&file).expect("读取源文件失败");
+        let cleaned = strip_comments_and_strings(&raw);
+        for (lineno, target) in extract_prefixed_heads(&cleaned, &[]) {
+            if target != layer
+                && TOP_LAYERS.contains(&target.as_str())
+                && !allowed_targets.contains(target.as_str())
+            {
+                violations.push(format!("{rel}:{lineno} ({layer} 禁止依赖 {target})"));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "六层单向依赖被破坏：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn non_vulkan_layers_contain_no_ash_or_vk_symbols() {
+    let root = src_root();
+    let mut files = Vec::new();
+    collect_rs_files(&root, &mut files);
+
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = rel_posix(&file, &root);
+        let is_checked = rel == "main.rs"
+            || rel.starts_with("overlay/")
+            || rel.starts_with("scene/")
+            || rel.starts_with("remote/")
+            || (rel.starts_with("common/") && rel != "common/error.rs");
+        if !is_checked {
+            continue;
+        }
+        let raw = fs::read_to_string(&file).expect("读取源文件失败");
+        let cleaned = strip_comments_and_strings(&raw);
+        for forbidden in ["ash::", "vk::"] {
+            if let Some(lineno) = contains_token_prefix(&cleaned, forbidden) {
+                violations.push(format!("{rel}:{lineno} 出现底层 Vulkan 符号 `{forbidden}`"));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "非 Vulkan 层（main/overlay/scene/remote/common）不得直接引用 ash/vk：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn render_submodules_never_loop_back_through_render_facade() {
+    let root = src_root();
+    let render_dir = root.join("render");
+    let mut files = Vec::new();
+    collect_rs_files(&render_dir, &mut files);
+
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = rel_posix(&file, &root);
+        if rel == "render/mod.rs" {
+            continue;
+        }
+        let raw = fs::read_to_string(&file).expect("读取源文件失败");
+        let cleaned = strip_comments_and_strings(&raw);
+        for (lineno, head) in extract_prefixed_heads(&cleaned, &["render"]) {
+            if !RENDER_DIRECT_SUBS.contains(&head.as_str()) {
+                violations.push(format!(
+                    "{rel}:{lineno} 通过根门面回环引用 `crate::render::{head}`，应改为直接子路径"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "render 内部子模块禁止回环走 render/mod.rs 门面：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
+    let root = src_root();
+    let render_dir = root.join("render");
+    let mut files = Vec::new();
+    collect_rs_files(&render_dir, &mut files);
+
+    let mut violations = Vec::new();
+    for file in files {
+        let rel = rel_posix(&file, &root);
+        if rel == "render/mod.rs" {
+            continue;
+        }
+        let sub = rel.split('/').nth(1).unwrap_or("");
+        let raw = fs::read_to_string(&file).expect("读取源文件失败");
+        let cleaned = strip_comments_and_strings(&raw);
+        let heads = extract_prefixed_heads(&cleaned, &["render"]);
+
+        for (lineno, target) in &heads {
+            if target == sub {
+                continue;
+            }
+            // 硬锁定三层红线：骨架核心 / 皮肤 / 末段调试壳 / 契约 / 观测 禁止反向依赖衣服层 effects
+            if matches!(sub, "core" | "resident" | "passes" | "stats" | "registry")
+                && target == "effects"
+            {
+                violations.push(format!(
+                    "{rel}:{lineno} 骨架/皮肤/调试壳禁止反向依赖衣服层 `render::effects`"
+                ));
+                continue;
+            }
+            match sub {
+                "core" => {
+                    let allow_registry =
+                        rel == "render/core/binding/shader_dependency_graph.rs" && target == "registry";
+                    if !allow_registry {
+                        violations.push(format!(
+                            "{rel}:{lineno} `render/core` 禁止向上依赖 `render::{target}`"
+                        ));
+                    }
+                }
+                "resident" => {
+                    if target != "core" {
+                        violations.push(format!(
+                            "{rel}:{lineno} `render/resident` 只能依赖 `core`，禁止依赖 `render::{target}`"
+                        ));
+                    }
+                }
+                "stats" => {
+                    if target != "core" {
+                        violations.push(format!(
+                            "{rel}:{lineno} `render/stats` 只能依赖 `core`，禁止依赖 `render::{target}`"
+                        ));
+                    }
+                }
+                "passes" if target == "registry" => {
+                    violations.push(format!(
+                        "{rel}:{lineno} `render/passes` 禁止反向依赖 `render::registry`"
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // 兜底检查：骨架/皮肤/调试壳内禁止任何形式直接出现 `effects::` 路径引用
+        if matches!(sub, "core" | "resident" | "passes" | "stats" | "registry")
+            && let Some(lineno) = contains_token_prefix(&cleaned, "effects::")
+        {
+            violations.push(format!(
+                "{rel}:{lineno} 骨架/皮肤/调试壳禁止反向引用 `effects::` 衣服层"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "render 内部子层依赖或「骨架/皮肤禁止反向依赖衣服层」红线违规：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn all_render_pass_ports_follow_uniform_module_naming() {
+    let root = src_root();
+    let render_mod = fs::read_to_string(root.join("render/mod.rs")).expect("读取 render/mod.rs 失败");
+    let passes_dir = root.join("render/passes");
+
+    let mut violations = Vec::new();
+    let mut dirs: Vec<PathBuf> = fs::read_dir(&passes_dir)
+        .expect("读取 render/passes 失败")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+
+    for dir in dirs {
+        let name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let mod_rs = dir.join("mod.rs");
+        if !mod_rs.exists() {
+            continue;
+        }
+        let content = fs::read_to_string(&mod_rs).expect("读取 pass mod.rs 失败");
+        let cleaned = strip_comments_and_strings(&content);
+        if cleaned.contains("use self::port as") {
+            violations.push(format!(
+                "render/passes/{name}/mod.rs 不得在包内重导出 `port as *_port`，应统一由 render/mod.rs 重导出"
+            ));
+        }
+        if cleaned.contains("pub mod port;") {
+            let expected_alias = format!("port as {name}_port");
+            if !render_mod.contains(&expected_alias) {
+                violations.push(format!(
+                    "render/passes/{name} 定义了 `pub mod port;`，但 render/mod.rs 缺少 `{expected_alias}`"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "功能包控制面命名口径不一致：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn skeleton_and_skin_file_size_guardrails_relax_for_effects() {
+    let root = src_root();
+    let mut files = Vec::new();
+    collect_rs_files(&root, &mut files);
+
+    let hotspot_map: BTreeMap<&str, usize> = GRANDFATHERED_HOTSPOT_LIMITS.iter().copied().collect();
+    let mut seen_hotspots = BTreeSet::new();
+    let mut violations = Vec::new();
+
+    for file in files {
+        let rel = rel_posix(&file, &root);
+        // 双轨设计：衣服层（render/effects/）显式放宽单文件体量限制，只守单向不污染、零泄漏、0 VUID
+        if rel.starts_with("render/effects/") {
+            continue;
+        }
+        // 纯测试文件不计入生产文件体量上限
+        let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
+            continue;
+        }
+        let line_count = fs::read_to_string(&file)
+            .expect("读取源文件失败")
+            .lines()
+            .count();
+        if let Some(&cap) = hotspot_map.get(rel.as_str()) {
+            seen_hotspots.insert(rel.clone());
+            if line_count > cap {
+                violations.push(format!(
+                    "{rel} 已涨至 {line_count} 行，突破既有热点棘轮上限 {cap} 行（只许拆分，不许再涨）"
+                ));
+            } else if line_count <= CORE_FILE_LINE_LIMIT {
+                violations.push(format!(
+                    "{rel} 已降至 {line_count} 行（≤ {CORE_FILE_LINE_LIMIT}），请将其从 GRANDFATHERED_HOTSPOT_LIMITS 移除以收紧棘轮"
+                ));
+            }
+        } else if line_count > CORE_FILE_LINE_LIMIT {
+            violations.push(format!(
+                "{rel} 达到 {line_count} 行，超出核心/皮肤/宿主单文件 {CORE_FILE_LINE_LIMIT} 行基线，请按职责拆分"
+            ));
+        }
+    }
+
+    for &(path, _) in GRANDFATHERED_HOTSPOT_LIMITS {
+        if !seen_hotspots.contains(path) {
+            violations.push(format!(
+                "GRANDFATHERED_HOTSPOT_LIMITS 中登记的 {path} 已不存在，请清理过期项"
+            ));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "双轨文件体量守卫未通过：\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn scanner_catches_multiline_imports_and_ignores_comments_and_strings() {
+    let sample = r#"
+        // use crate::driver::Forbidden;
+        /* crate::render::effects::FogEffect; */
+        const DOC: &str = "use crate::overlay::Fake; ash::vk::Format";
+        use crate::{
+            driver::Foo,
+            render::{effects::CloudEffect, Context},
+        };
+    "#;
+    let cleaned = strip_comments_and_strings(sample);
+    let top_heads: Vec<String> = extract_prefixed_heads(&cleaned, &[])
+        .into_iter()
+        .map(|(_, h)| h)
+        .collect();
+    assert_eq!(top_heads, vec!["driver", "render", "render"]);
+    let render_heads: Vec<String> = extract_prefixed_heads(&cleaned, &["render"])
+        .into_iter()
+        .map(|(_, h)| h)
+        .collect();
+    assert_eq!(render_heads, vec!["effects", "Context"]);
+    assert!(contains_token_prefix(&cleaned, "ash::").is_none());
+}
