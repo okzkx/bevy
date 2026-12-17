@@ -1,14 +1,15 @@
 //! SSAO 运行时自治包：两阶段初始化（[`SsaoStage`] → [`SsaoGpu`]）、resize、每帧备料与提交后新鲜度发布。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 use crate::render::stats::prepared::Prepared;
 
 use super::passes::frame_draw::SsaoFrameDraw;
@@ -60,20 +61,27 @@ pub struct SsaoGpu {
     frame_index: u32,
 }
 
-impl SsaoGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 SSAO 管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for SsaoGpu {
+    fn pack_name(&self) -> &'static str {
+        "SsaoGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skin
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.targets.ensure_idle(rc.ctx, rc.extent)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        self.pipelines
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+    }
+}
+
+impl SsaoGpu {
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建尺寸相关 AO 目标。
     ///

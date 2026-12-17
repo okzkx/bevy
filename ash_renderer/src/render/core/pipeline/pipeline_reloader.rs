@@ -73,6 +73,29 @@ impl<'a> PipelineReloader<'a> {
         self.dirty.contains(desc.shader.name)
     }
 
+    /// 指定入口着色器名是否在本次脏集中。
+    #[must_use]
+    pub(crate) fn is_shader_dirty(&self, shader_name: &str) -> bool {
+        self.dirty.contains(shader_name)
+    }
+
+    /// 原始脏着色器集合（供尚未切换的嵌套管线组过渡转发）。
+    #[must_use]
+    pub(crate) fn dirty(&self) -> &'a HashSet<String> {
+        self.dirty
+    }
+
+    /// 已重建标签列表的当前长度（供模块在调用前后判断本包是否有管线重建）。
+    #[must_use]
+    pub(crate) fn rebuilt_len(&self) -> usize {
+        self.rebuilt.len()
+    }
+
+    /// 已重建标签列表可变引用（供嵌套管线组写入重建标签）。
+    pub(crate) fn rebuilt_mut(&mut self) -> &mut Vec<&'static str> {
+        self.rebuilt
+    }
+
     /// 记录一条已通过自定义流程重建完成的管线标签。
     pub(crate) fn record_rebuilt(&mut self, desc: &PipelineDesc) {
         self.rebuilt.push(desc.label);

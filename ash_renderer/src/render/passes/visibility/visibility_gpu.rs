@@ -1,16 +1,16 @@
 //! 可见性链运行时自治包：收拢 `CullPass` / `OcclusionPass` / `LodPass` / `IndirectPass` /
 //! `HizReducePass` / `HizPyramid`，统一两阶段初始化、窗口 resize 与提交后状态发布。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 use crate::render::resident::tables::instance_table::InstanceTable;
 
 use super::config::OcclusionGate;
@@ -80,29 +80,35 @@ pub struct VisibilityGpu {
     slot_cache: VisibilitySlotCache,
 }
 
-impl VisibilityGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建可见性链管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        self.cull
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.occlusion
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.lod
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.indirect
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        let mut r = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
-        self.hiz_reduce
-            .reload_if_affected(&mut r, self.hiz.reduce_layout())?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for VisibilityGpu {
+    fn pack_name(&self) -> &'static str {
+        "VisibilityGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skeleton
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.hiz.rebuild_idle(rc.ctx, rc.extent, rc.depth_images)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        self.cull
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+        self.occlusion
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+        self.lod
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+        self.indirect
+            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+        self.hiz_reduce
+            .reload_if_affected(r, self.hiz.reduce_layout())
+    }
+}
+
+impl VisibilityGpu {
 
     /// 单帧自治备料：统一裁决视锥/遮挡/LOD/indirect 录制束与追踪结果，并按需刷新诊断账面。
     ///

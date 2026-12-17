@@ -1,8 +1,6 @@
 //! 表面缓存 GI 运行时自治包：收拢 `GiPipelines` + `SurfaceCacheTable` + `ScgiTargets` +
 //! `GiSetLayout`，统一两阶段初始化、帧槽统计收割、统一帧准备与提交后发布。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::log::info;
 use bevy::math::Vec3;
@@ -10,9 +8,11 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 
 use super::config::volume::auto_config_for_bounds;
 use super::config::{GiSettings, SurfaceCacheConfig};
@@ -100,20 +100,25 @@ pub struct GiGpu {
     set_layout: GiSetLayout,
 }
 
-impl GiGpu {
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建 GI 管线。
-    pub fn reload_pipelines_idle(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-    ) -> Result<Vec<&'static str>> {
-        let mut rebuilt = Vec::new();
-        let mut reloader = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
-        self.pipelines.reload_if_affected(&mut reloader)?;
-        Ok(rebuilt)
+impl RenderPackLifecycle for GiGpu {
+    fn pack_name(&self) -> &'static str {
+        "GiGpu"
     }
+
+    fn tier(&self) -> RenderPackTier {
+        RenderPackTier::Skin
+    }
+
+    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
+        self.scgi.ensure_idle(rc.ctx, rc.extent)
+    }
+
+    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        self.pipelines.reload_if_affected(r)
+    }
+}
+
+impl GiGpu {
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下同步重建 SCGI 1/4 与全分辨率目标，
     /// 消除窗口 resize 后拖到 `acquire_next_image` 之后才懒重建的隐患。

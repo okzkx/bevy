@@ -35,6 +35,10 @@ pub(crate) use self::core::device::sampler as sampler_abi;
 pub use self::core::device::swapchain::Swapchain;
 pub(crate) use self::core::device::transfer as transfer_abi;
 pub use self::core::device::transfer::Uploader;
+pub(crate) use self::core::pipeline::pipeline_reloader::PipelineReloader;
+pub use self::core::pipeline::render_pack_lifecycle::{
+    RenderPackLifecycle, RenderPackTier, ResizeContext,
+};
 pub use self::core::port_error::PortError;
 
 pub use resident::assets::gpu_image::GpuImage;
@@ -52,6 +56,9 @@ pub use resident::tables::light_record::{
 pub use resident::tables::ring_census_port;
 
 // ==== 层 1 · 骨架核心：帧编排与基础主干通道 ====
+pub use frame::core_render_packs::{
+    CoreRenderPacks, CoreRenderPacksBorrow, CoreRenderPacksMut, CORE_PACK_MANIFEST,
+};
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
@@ -60,62 +67,59 @@ pub use frame::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
-pub use passes::gbuffer::{GBufferGpu, GBufferStage};
+pub use passes::gbuffer::GBufferGpu;
 pub use passes::lighting::cluster::{ClusterBuildDraw, ClusterFrameDraw, LightClusterTable};
-pub use passes::lighting::{port as lighting_port, LightingGpu, LightingStage};
+pub use passes::lighting::{port as lighting_port, LightingGpu};
 pub use passes::ray_tracing::{
     port as ray_tracing_port, RayScene, RayTracingFrameDraw, RayTracingGpu, RayTracingPrepareInput,
-    RayTracingPrepared, RayTracingSettings, RayTracingStage, TlasDirtyHint,
+    RayTracingPrepared, RayTracingSettings, TlasDirtyHint,
 };
-pub use passes::transparent::{
-    port as transparent_port, TransparentFrame, TransparentGpu, TransparentStage,
-};
+pub use passes::transparent::{port as transparent_port, TransparentFrame, TransparentGpu};
 pub(crate) use passes::visibility as visibility_prep;
 pub use passes::visibility::{
     port as visibility_port, CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics,
     LodSettings, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings, SlotVisibilityDiag,
-    VisibilityGpu, VisibilityStage,
+    VisibilityGpu,
 };
 
 // ==== 层 2 · 皮肤：核心基础渲染通道 ====
 pub use passes::gi::{
     port as gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality,
-    GiSettings, GiStage, GiUiSnapshot, GI_PARAM_RANGES,
+    GiSettings, GiUiSnapshot, GI_PARAM_RANGES,
 };
 pub(crate) use passes::gi::{GiFrameDraw, GiPreparedFrame};
 pub(crate) use passes::ibl::IblBakePlan;
 pub use passes::ibl::{
-    port as ibl_port, IblBakeInput, IblGpu, IblSettings, IblStage, IBL_MODE_PROBE16,
-    IBL_MODE_SH_L2, IBL_PARAM_RANGES,
+    port as ibl_port, IblBakeInput, IblGpu, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    IBL_PARAM_RANGES,
 };
 pub use passes::reflection::{
     port as reflection_port, ReflectionFrameDraw, ReflectionGpu, ReflectionPrepareInput,
-    ReflectionSettings, ReflectionStage, SSR_PARAM_RANGES,
+    ReflectionSettings, SSR_PARAM_RANGES,
 };
 pub(crate) use passes::reflection::{ReflectionPrepared, ReflectionSubmitted};
 pub(crate) use passes::shadow as shadow_prep;
 pub use passes::shadow::{
     port as shadow_port, ShadowBackend, ShadowDebugMode, ShadowFrameDraw, ShadowGpu, ShadowQuality,
-    ShadowSettings, ShadowStage, ShadowUiSnapshot, SHADOW_PARAM_RANGES,
+    ShadowSettings, ShadowUiSnapshot, SHADOW_PARAM_RANGES,
 };
 pub use passes::sky::{port as sky_port, SkySettings, SKY_PARAM_RANGES};
 pub use passes::ssao::{
-    port as ssao_port, SsaoFrameDraw, SsaoGpu, SsaoPrepareInput, SsaoSettings, SsaoStage,
-    SSAO_PARAM_RANGES,
+    port as ssao_port, SsaoFrameDraw, SsaoGpu, SsaoPrepareInput, SsaoSettings, SSAO_PARAM_RANGES,
 };
 // post 逻辑跨骨架出口（Tonemap/SMAA）与皮肤润色（Bloom/曝光/校色），保留单一物理包出口
 pub use passes::post::{
     config as post_config, port as post_port, AutoWbState, BloomSettings, ColorGradingSettings,
     ColorScopeReader, ColorScopeSettings, ExposureSettings, PostGpu, PostPrepareInput,
-    PostPrepared, PostStage, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
+    PostPrepared, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
 
 // ==== 末段 · 开发调试与交互工具壳 ====
 pub(crate) use passes::debug_draw as debug_draw_prep;
 pub use passes::debug_draw::{
-    port as debug_draw_port, DebugDrawGpu, DebugDrawStage, LightBadgeHitTarget, LightGizmoKind,
-    LightGizmoMarker, LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings,
-    LightGizmoStats, OutlineSettings, OutlineStats,
+    port as debug_draw_port, DebugDrawGpu, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
+    LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,
+    OutlineSettings, OutlineStats,
 };
 pub(crate) use passes::overlay::UiVertex;
 pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};

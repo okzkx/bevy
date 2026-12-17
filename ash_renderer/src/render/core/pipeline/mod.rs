@@ -4,3 +4,4 @@ pub(in crate::render) mod compute;
 pub(in crate::render) mod fullscreen;
 pub(in crate::render) mod graphics;
 pub(crate) mod pipeline_reloader;
+pub(crate) mod render_pack_lifecycle;
