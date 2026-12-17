@@ -47,9 +47,12 @@ pub use resident::tables::frame_uniform_table::{
 };
 pub(crate) use resident::tables::instance_table as instance_abi;
 pub use resident::tables::instance_table::{
-    conservative_world_aabb, InstanceTable, VisibilityRingOps, MAX_LOD_LEVELS,
+    conservative_world_aabb, material_is_transparent, InstanceTable, VisibilityRingOps,
+    MAX_LOD_LEVELS,
 };
-pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
+pub use resident::tables::light_record::{
+    LightRecord, SpotLightDesc, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT,
+};
 pub use resident::tables::ring_census_port;
 
 // ---- frame / stats / registry：帧编排与只读追踪 ----
@@ -74,8 +77,8 @@ pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----
 pub use passes::visibility::{
     port as visibility_port, CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics,
-    LodSettings, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings, VisibilityGpu,
-    VisibilityStage,
+    LodSettings, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings, SlotVisibilityDiag,
+    VisibilityGpu, VisibilityStage,
 };
 pub(crate) use passes::visibility as visibility_prep;
 
@@ -127,11 +130,13 @@ pub use passes::post::{
     PostPrepared, PostStage, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
 pub use passes::debug_draw::{
-    estimate_emissive_power, filter_emissive_by_power, light_tint_srgb, orthonormal_basis,
-    port as debug_draw_port, project_world_to_logical, resolve_directional_anchor, DebugDrawGpu,
-    DebugLineBuilder, DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight,
-    LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker, LightGizmoMarkerList,
-    LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats, DEBUG_LINE_VERTEX_CAPACITY,
+    compute_outline_scissor, estimate_emissive_power, filter_emissive_by_power, light_tint_srgb,
+    orthonormal_basis, port as debug_draw_port, project_world_to_logical,
+    resolve_directional_anchor, DebugDrawGpu, DebugDrawStage, DebugLineBuilder, DebugLineDraw,
+    DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight, LightBadgeHitTarget, LightGizmoKind,
+    LightGizmoMarker, LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings,
+    LightGizmoStats, OutlineFrameDraw, OutlinePrimitiveDraw, OutlineSettings, OutlineStats,
+    DEBUG_LINE_VERTEX_CAPACITY, OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
 };
 pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};
 pub(crate) use passes::overlay::UiVertex;

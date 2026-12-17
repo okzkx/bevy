@@ -32,4 +32,4 @@ pub(in crate::overlay) use common::insert_tool_window_resources;
 use common::{gib, mib};
 pub(in crate::overlay) use nav::ToolPage;
 pub(in crate::overlay) use params::ToolWindowParams;
-pub(in crate::overlay) use window_state::entity_tree_page_active;
+pub(in crate::overlay) use window_state::{entity_tree_page_active, sync_auto_switch_entity_tree};

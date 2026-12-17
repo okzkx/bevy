@@ -4,4 +4,5 @@
 pub(super) mod asset_load_popup;
 pub(super) mod axis_gizmo;
 pub(super) mod light_badges;
+pub(super) mod selection_pill;
 pub(super) mod virtual_cursor;

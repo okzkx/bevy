@@ -1,4 +1,5 @@
-//! 光源 3D Gizmo 远程读写协议壳：`light_gizmo_get` / `light_gizmo_set`。
+//! 光源 3D Gizmo 与选中物体描边远程读写协议壳：
+//! `light_gizmo_get` / `light_gizmo_set`、`outline_get` / `outline_set`。
 
 use ash_macros::system;
 use bevy::{prelude::*, remote::BrpResult};
@@ -6,7 +7,8 @@ use serde_json::{json, Value};
 
 use crate::remote::common::params::{parse_params, port_err};
 use crate::render::debug_draw_port::{
-    apply_light_gizmo_patch, read_light_gizmo_snapshot, LightGizmoPatch, LightGizmoSnapshot,
+    apply_light_gizmo_patch, apply_outline_patch, read_light_gizmo_snapshot, read_outline_snapshot,
+    LightGizmoPatch, LightGizmoSnapshot, OutlinePatch, OutlineSnapshot,
 };
 
 fn snapshot_to_json(snap: LightGizmoSnapshot) -> Value {
@@ -55,4 +57,38 @@ pub(crate) fn light_gizmo_set(In(params): In<Option<Value>>, world: &mut World) 
     };
     let snap = apply_light_gizmo_patch(patch, world).map_err(port_err)?;
     Ok(snapshot_to_json(snap))
+}
+
+fn outline_to_json(snap: OutlineSnapshot) -> Value {
+    let s = snap.settings;
+    let st = snap.stats;
+    json!({
+        "enabled": s.enabled,
+        "width_px": s.width_px,
+        "color_srgb": s.color_srgb,
+        "occluded_alpha": s.occluded_alpha,
+        "stats": {
+            "active": st.active,
+            "drawn_primitives": st.drawn_primitives,
+            "mask_gpu_bytes": st.mask_gpu_bytes,
+        },
+    })
+}
+
+/// `ash_renderer/outline_get`：只读查询选中物体外轮廓设置与每帧统计。
+#[system]
+pub(crate) fn outline_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let snap = read_outline_snapshot(world).map_err(port_err)?;
+    Ok(outline_to_json(snap))
+}
+
+/// `ash_renderer/outline_set`：部分修改选中物体外轮廓开关、线宽、颜色与遮挡透明度。
+#[system]
+pub(crate) fn outline_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let patch: OutlinePatch = match params {
+        Some(v) => parse_params(Some(v), "params 格式无效")?,
+        None => OutlinePatch::default(),
+    };
+    let snap = apply_outline_patch(patch, world).map_err(port_err)?;
+    Ok(outline_to_json(snap))
 }

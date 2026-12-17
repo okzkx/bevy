@@ -1,6 +1,7 @@
-//! 3D 调试绘制自治 GPU 运行时包（[`DebugDrawGpu`]）：
-//! 管线在初始化时建立（零显存缓冲），动态线框顶点环仅在首次实际绘制时懒分配，
-//! 默认关闭状态下显存增量与绘制耗时均为零。
+//! 3D 调试绘制与选中描边自治 GPU 运行时包（[`DebugDrawStage`] / [`DebugDrawGpu`]）：
+//! - 启动阶段 A 仅建立剪影掩码描述符集布局（零显存分配）；
+//! - 启动阶段 B 创建 3D 调试线框管线 + 选中描边剪影/合成两条管线；
+//! - 动态线框顶点环与单通道剪影掩码图均按需懒分配，默认关闭/未选中态零显存负担、零绘制耗时。
 
 use std::collections::HashSet;
 
@@ -8,37 +9,72 @@ use ash::vk;
 use bevy::prelude::Resource;
 
 use crate::common::error::Result;
-use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 
-use super::config::{DebugLineVertex, DEBUG_LINE_VERTEX_CAPACITY};
-use super::passes::{pack_debug_line_push, DebugLineDraw, DebugLinePipeline, DEBUG_LINE_PIPELINE};
-use super::resources::DebugLineRing;
+use super::config::{
+    DebugLineVertex, OutlinePrimitiveDraw, OutlineSettings, DEBUG_LINE_VERTEX_CAPACITY,
+};
+use super::passes::{
+    pack_debug_line_push, pack_outline_composite_push, pack_outline_mask_push, DebugLineDraw,
+    DebugLinePipeline, OutlineCompositePipeline, OutlineFrameDraw, OutlineMaskPipeline,
+    DEBUG_LINE_PIPELINE, OUTLINE_COMPOSITE_PIPELINE, OUTLINE_MASK_PIPELINE,
+};
+use super::resources::{DebugLineRing, OutlineTargets};
 
-/// 3D 调试绘制 GPU 运行时资源。
-///
-/// 字段声明顺序即 `Drop` 顺序：先拆管线，再拆动态顶点环。
-#[derive(Resource)]
-pub struct DebugDrawGpu {
-    line_pipeline: DebugLinePipeline,
-    line_ring: Option<DebugLineRing>,
+/// 3D 调试绘制与选中描边阶段 A 产物（交出 `OUTLINE_MASK_SET_DESC` 布局，零显存分配）。
+pub struct DebugDrawStage {
+    outline_targets: OutlineTargets,
 }
 
-impl DebugDrawGpu {
-    /// 创建 3D 调试线框管线（动态顶点环按需懒分配，默认关闭时零显存负担）。
+impl DebugDrawStage {
+    /// 阶段 A：创建剪影掩码描述符集布局（零图像/缓冲分配）。
+    ///
+    /// # Errors
+    /// 描述符集布局创建失败。
+    pub fn new(ctx: &Context) -> Result<Self> {
+        let outline_targets = OutlineTargets::new(ctx)?;
+        Ok(Self { outline_targets })
+    }
+
+    #[must_use]
+    pub fn layouts(&self) -> [SetLayout; 1] {
+        [self.outline_targets.set_layout()]
+    }
+
+    /// 阶段 B：接入 `SetLayouts` 建 3 条图形管线，产出自治资源 [`DebugDrawGpu`]。
     ///
     /// # Errors
     /// 管线配方对账或 Vulkan 管线创建失败。
-    pub fn new(ctx: &Context, set_layouts: &SetLayouts) -> Result<Self> {
+    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<DebugDrawGpu> {
         let line_pipeline = DebugLinePipeline::new(ctx, set_layouts)?;
-        Ok(Self {
+        let outline_mask_pipeline = OutlineMaskPipeline::new(ctx, set_layouts)?;
+        let outline_composite_pipeline = OutlineCompositePipeline::new(ctx, set_layouts)?;
+        Ok(DebugDrawGpu {
             line_pipeline,
+            outline_mask_pipeline,
+            outline_composite_pipeline,
             line_ring: None,
+            outline_targets: self.outline_targets,
         })
     }
+}
 
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建调试绘制管线。
+/// 3D 调试绘制与选中描边 GPU 运行时资源。
+///
+/// 字段声明顺序即 `Drop` 顺序：先拆三条管线，再拆动态线框环与剪影掩码目标。
+#[derive(Resource)]
+pub struct DebugDrawGpu {
+    line_pipeline: DebugLinePipeline,
+    outline_mask_pipeline: OutlineMaskPipeline,
+    outline_composite_pipeline: OutlineCompositePipeline,
+    line_ring: Option<DebugLineRing>,
+    outline_targets: OutlineTargets,
+}
+
+impl DebugDrawGpu {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按脏着色器集合重建受影响的调试/描边管线。
     pub fn reload_pipelines_idle(
         &mut self,
         ctx: &Context,
@@ -51,7 +87,24 @@ impl DebugDrawGpu {
             self.line_pipeline = DebugLinePipeline::new_with(ctx, layouts, overrides)?;
             rebuilt.push(DEBUG_LINE_PIPELINE.label);
         }
+        if dirty.contains(OUTLINE_MASK_PIPELINE.shader.name) {
+            self.outline_mask_pipeline = OutlineMaskPipeline::new_with(ctx, layouts, overrides)?;
+            rebuilt.push(OUTLINE_MASK_PIPELINE.label);
+        }
+        if dirty.contains(OUTLINE_COMPOSITE_PIPELINE.shader.name) {
+            self.outline_composite_pipeline =
+                OutlineCompositePipeline::new_with(ctx, layouts, overrides)?;
+            rebuilt.push(OUTLINE_COMPOSITE_PIPELINE.label);
+        }
         Ok(rebuilt)
+    }
+
+    /// 窗口 resize 回调（调用方已 `device_wait_idle`）：未分配零开销，已分配同步重建剪影掩码。
+    ///
+    /// # Errors
+    /// 剪影掩码重建失败。
+    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+        self.outline_targets.resize_idle(ctx, extent)
     }
 
     /// 写入本帧槽线框顶点并产出录制束；无有效线段时返回 `None` 且不触发懒分配。
@@ -83,9 +136,49 @@ impl DebugDrawGpu {
         }))
     }
 
+    /// 准备本帧选中物体外轮廓录制束；总开关关或无选中图元时直接返回 `None` 且不触发掩码懒分配。
+    ///
+    /// # Errors
+    /// 首次选中时剪影掩码懒分配或描述符写入失败。
+    pub fn prepare_outline(
+        &mut self,
+        ctx: &Context,
+        slot: usize,
+        extent: vk::Extent2D,
+        settings: OutlineSettings,
+        primitives: Vec<OutlinePrimitiveDraw>,
+        composite_scissor: vk::Rect2D,
+    ) -> Result<Option<OutlineFrameDraw>> {
+        if !settings.enabled || primitives.is_empty() || extent.width == 0 || extent.height == 0 {
+            return Ok(None);
+        }
+        self.outline_targets.ensure_allocated(ctx, extent)?;
+        let Some((mask_image, mask_view, mask_set)) = self.outline_targets.slot_handles(slot)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(OutlineFrameDraw {
+            mask_pipeline: self.outline_mask_pipeline.rec(),
+            composite_pipeline: self.outline_composite_pipeline.rec(),
+            mask_image,
+            mask_view,
+            mask_set,
+            primitives,
+            mask_push: pack_outline_mask_push(extent),
+            composite_push: pack_outline_composite_push(extent, settings),
+            composite_scissor,
+        }))
+    }
+
     /// 当前已分配的动态线框顶点环总字节数（未启用懒分配前恒为 0）。
     #[must_use]
     pub fn gpu_buffer_bytes(&self) -> u64 {
         self.line_ring.as_ref().map_or(0, DebugLineRing::bytes_total)
+    }
+
+    /// 当前已分配的选中描边剪影掩码总字节数（首次选中前恒为 0）。
+    #[must_use]
+    pub fn outline_mask_gpu_bytes(&self) -> u64 {
+        self.outline_targets.gpu_bytes()
     }
 }

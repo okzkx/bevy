@@ -431,3 +431,122 @@ fn focus_loss_clears_remote_held_and_button_input_without_locking_remote() {
         "回窗后 Remote 拖拽应恢复正常，实际 {yaw_after_first_remote} -> {yaw_after_second_remote}"
     );
 }
+
+/// 左键短按（位移 ≤ 4 逻辑像素）在松手时派发一次场景拾取且不旋转相机；
+/// 位移超过阈值则正常拖拽相机，松手绝不误触发点选；点在 UI 上也不触发点选。
+#[test]
+fn left_click_vs_drag_separation_and_ui_gate() {
+    let mut app = test_interaction_app();
+    app.world_mut()
+        .resource_mut::<CameraMotionSettings>()
+        .local_hold_secs = 0.0;
+    app.update();
+
+    // 1. Remote 虚拟左键短按（3px 微抖 ≤ 4px 阈值）：不转相机，松手后应产出一次 PendingScenePick
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_move(bevy::math::DVec2::new(640.0, 360.0));
+        feed.record_button(MouseButton::Left, true);
+    }
+    app.update();
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_move(bevy::math::DVec2::new(642.0, 361.0));
+    }
+    app.update();
+    let yaw_during_short_press = app
+        .world_mut()
+        .query::<&CameraOrbit>()
+        .single(app.world())
+        .unwrap()
+        .yaw;
+    assert_eq!(yaw_during_short_press, 0.0, "阈值内微抖不应转动相机");
+    assert!(app.world().resource::<PendingScenePick>().peek().is_none());
+
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_button(MouseButton::Left, false);
+    }
+    app.update();
+    let pick = app
+        .world_mut()
+        .resource_mut::<PendingScenePick>()
+        .take()
+        .expect("短按松手必须派发场景点选请求");
+    assert!((pick.screen_pos_logical - Vec2::new(642.0, 361.0)).length() < 0.1);
+
+    // 2. 左键拖拽 40px（> 4px 阈值）：相机正常转动，松手绝不误触发拾取
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_button(MouseButton::Left, true);
+        feed.record_move(bevy::math::DVec2::new(682.0, 361.0));
+    }
+    app.update();
+    let yaw_after_drag = app
+        .world_mut()
+        .query::<&CameraOrbit>()
+        .single(app.world())
+        .unwrap()
+        .yaw;
+    assert!(yaw_after_drag.abs() > 0.02, "超过阈值应正常拖拽相机");
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_button(MouseButton::Left, false);
+    }
+    app.update();
+    assert!(
+        app.world().resource::<PendingScenePick>().peek().is_none(),
+        "拖拽松手绝不得误触发点选"
+    );
+
+    // 3. 在 UI 面板上左键点击：绝不穿透触发场景点选
+    app.world_mut().resource_mut::<PointerCapture>().over_ui = true;
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_button(MouseButton::Left, true);
+    }
+    app.update();
+    {
+        let mut feed = app.world_mut().resource_mut::<RemoteMouseFeed>();
+        feed.record_button(MouseButton::Left, false);
+    }
+    app.update();
+    assert!(
+        app.world().resource::<PendingScenePick>().peek().is_none(),
+        "点击 UI 面板绝不得穿透点选场景"
+    );
+}
+
+/// Esc 在界面未占用键盘时清空当前选中，占用键盘时不误清。
+#[test]
+fn escape_clears_selection_unless_ui_wants_keyboard() {
+    let mut app = test_interaction_app();
+    let target = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .resource_mut::<SelectedEntity>()
+        .select_entity(target, None, SelectionSource::ViewportPick);
+    app.update();
+
+    // UI 占用键盘时按 Esc 不清选中
+    app.world_mut().resource_mut::<PointerCapture>().wants_keyboard = true;
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    app.update();
+    assert_eq!(app.world().resource::<SelectedEntity>().entity(), Some(target));
+
+    // 释放再按且 UI 不占键盘：应清空选中
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::Escape);
+    app.world_mut().resource_mut::<PointerCapture>().wants_keyboard = false;
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    app.update();
+    assert!(
+        app.world().resource::<SelectedEntity>().is_empty(),
+        "Esc 应清空当前选中"
+    );
+}

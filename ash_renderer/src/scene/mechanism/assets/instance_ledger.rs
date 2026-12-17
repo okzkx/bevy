@@ -149,6 +149,15 @@ impl InstanceLedger {
         self.rows.get(&entity)
     }
 
+    /// 按 GPU 对象表稳定实例槽号反查对应的 Bevy 实体（点选反查用）。
+    #[must_use]
+    pub fn entity_for_instance_slot(&self, slot: u32) -> Option<Entity> {
+        self.rows
+            .iter()
+            .find(|(_, row)| row.instance_slot == Some(slot))
+            .map(|(entity, _)| *entity)
+    }
+
     /// 全部行，按 Entity 有序（DrawList 组装的迭代序）。
     pub fn rows(&self) -> impl Iterator<Item = (Entity, &InstanceRow)> {
         self.rows.iter().map(|(e, r)| (*e, r))

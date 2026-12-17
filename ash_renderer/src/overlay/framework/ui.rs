@@ -29,7 +29,8 @@ use crate::overlay::tool_window::entity_tree::{
     add_tree_dirty_observers, collect_selected_details, maintain_entity_tree,
 };
 use crate::overlay::tool_window::{
-    entity_tree_page_active, insert_tool_window_resources, ToolWindowParams,
+    entity_tree_page_active, insert_tool_window_resources, sync_auto_switch_entity_tree,
+    ToolWindowParams,
 };
 use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
@@ -65,6 +66,7 @@ impl Plugin for OverlayPlugin {
             .add_systems(
                 Update,
                 (
+                    sync_auto_switch_entity_tree,
                     maintain_entity_tree.run_if(entity_tree_page_active),
                     collect_selected_details.run_if(entity_tree_page_active),
                     load_activity_tick,
@@ -293,8 +295,9 @@ fn run_egui_pass(
         .visual_signature(cursor_cfg.scale);
     let cursor_changed = *gate.last_virtual_cursor != cursor_sig;
     let light_gizmo_cfg = ui.tools.light_gizmo_3d_settings();
-    let badges_active =
-        light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges && !ui.light_markers.markers.is_empty();
+    let has_highlighted_marker = ui.light_markers.markers.iter().any(|m| m.highlighted);
+    let badges_active = !ui.light_markers.markers.is_empty()
+        && ((light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges) || has_highlighted_marker);
     let light_badges_sig = if badges_active {
         cam_view.map(|(pos, rot, _)| {
             LightBadgesVisualKey::new(ui.light_markers.generation, pos, rot, size)

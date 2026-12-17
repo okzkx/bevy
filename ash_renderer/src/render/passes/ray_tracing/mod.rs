@@ -32,7 +32,8 @@ pub use self::ray_tracing_gpu::{
 };
 pub use self::resources::RayScene;
 pub(crate) use self::resources::{
-    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
+    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_PICK_PIPELINE, RAY_PICK_SET_DESC,
+    RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
 
 #[cfg(test)]

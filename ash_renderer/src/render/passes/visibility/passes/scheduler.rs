@@ -66,6 +66,43 @@ pub struct VisibilityPrepared {
     pub want_diag_copy: bool,
 }
 
+/// 按对象槽查询的两帧前异步可见性诊断快照（仅供面板只读展示，绝不回灌绘制决策）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlotVisibilityDiag {
+    pub frustum_visible: Option<bool>,
+    pub hiz_visible: Option<bool>,
+    pub lod_level: Option<u32>,
+}
+
+/// 面板打开时缓存的最近一份异步可见性槽数组（关闭面板自动清空，零常驻开销）。
+#[derive(Default)]
+pub(crate) struct VisibilitySlotCache {
+    marks: Vec<u32>,
+    occ_marks: Vec<u32>,
+    lod_levels: Vec<u32>,
+}
+
+impl VisibilitySlotCache {
+    pub(crate) fn clear(&mut self) {
+        self.marks.clear();
+        self.occ_marks.clear();
+        self.lod_levels.clear();
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self, slot: u32) -> SlotVisibilityDiag {
+        let i = slot as usize;
+        SlotVisibilityDiag {
+            frustum_visible: self.marks.get(i).map(|&v| v != 0),
+            hiz_visible: self.occ_marks.get(i).map(|&v| v != 0),
+            lod_level: self
+                .lod_levels
+                .get(i)
+                .map(|&v| v.min(MAX_LOD_LEVELS - 1)),
+        }
+    }
+}
+
 /// 可见性链一次性里程碑日志状态（归 [`super::super::VisibilityGpu`] 持有）。
 #[derive(Default)]
 pub(crate) struct VisibilityOnceLogs {
@@ -152,17 +189,21 @@ fn sample_visibility_diagnostics(
     req: &DiagSampleRequest<'_>,
     reader: &mut impl VisibilityDiagReader,
     diags: &mut VisibilityDiagnosticsMut<'_>,
+    slot_cache: Option<&mut VisibilitySlotCache>,
 ) -> Result<DiagSampleOutcome> {
     let live_len = req.live.len() as u32;
     let panel_active = diags.cull.panel_active;
     let occ_dispatched = matches!(req.occ_verdict, OcclusionVerdict::Dispatch);
     let snapshot_ready = panel_active && req.bound > 0 && reader.has_snapshot(req.slot);
 
+    let mut cached_marks: Option<Vec<u32>> = None;
     let (visible, live_sampled) = if req.bound == 0 {
         (0, false)
     } else if req.cull_dispatched && snapshot_ready {
         let marks = reader.read_marks(req.slot, req.bound)?;
-        (count_marked(&marks, req.live), true)
+        let count = count_marked(&marks, req.live);
+        cached_marks = Some(marks);
+        (count, true)
     } else {
         (live_len, false)
     };
@@ -173,11 +214,14 @@ fn sample_visibility_diagnostics(
     diags.cull.visible_count = visible;
     diags.cull.live_sampled = live_sampled;
 
+    let mut cached_occ: Option<Vec<u32>> = None;
     let occ_visible = if req.bound == 0 {
         0
     } else if occ_dispatched && snapshot_ready {
         let occ_marks = reader.read_occ_marks(req.slot, req.bound)?;
-        count_marked(&occ_marks, req.live)
+        let count = count_marked(&occ_marks, req.live);
+        cached_occ = Some(occ_marks);
+        count
     } else {
         live_len
     };
@@ -189,11 +233,14 @@ fn sample_visibility_diagnostics(
     diags.occlusion.rows_compared = req.live.len();
     diags.occlusion.occlusion_visible_count = occ_visible;
 
+    let mut cached_lod: Option<Vec<u32>> = None;
     let level_counts = if req.bound == 0 {
         [0u32; MAX_LOD_LEVELS as usize]
     } else if req.lod_dispatched && snapshot_ready {
         let levels = reader.read_lod_levels(req.slot, req.bound)?;
-        count_lod_levels(&levels, req.live)
+        let counts = count_lod_levels(&levels, req.live);
+        cached_lod = Some(levels);
+        counts
     } else {
         let mut counts = [0u32; MAX_LOD_LEVELS as usize];
         counts[0] = live_len;
@@ -205,6 +252,16 @@ fn sample_visibility_diagnostics(
     diags.lod.level_counts = level_counts;
     diags.lod.rows_compared = req.live.len();
     diags.lod.marks_frame = req.slot;
+
+    if let Some(cache) = slot_cache {
+        if !panel_active {
+            cache.clear();
+        } else if snapshot_ready {
+            cache.marks = cached_marks.unwrap_or_default();
+            cache.occ_marks = cached_occ.unwrap_or_default();
+            cache.lod_levels = cached_lod.unwrap_or_default();
+        }
+    }
 
     diags.indirect.draw_calls_recorded = u32::from(live_len > 0);
     diags.indirect.command_count = live_len;
@@ -228,6 +285,7 @@ pub(crate) struct VisibilityPassesCtx<'a> {
     pub(crate) hiz: &'a HizPyramid,
     pub(crate) occlusion_gate: &'a mut OcclusionGate,
     pub(crate) logs: &'a mut VisibilityOnceLogs,
+    pub(crate) slot_cache: &'a mut VisibilitySlotCache,
 }
 
 /// 组装本帧视锥/遮挡/LOD/indirect 录制束与追踪结果，并按需刷新诊断账面。
@@ -245,6 +303,7 @@ pub(crate) fn prepare_visibility_passes(
         hiz,
         occlusion_gate,
         logs,
+        slot_cache,
     } = ctx;
     let bound = input.bound;
 
@@ -358,6 +417,7 @@ pub(crate) fn prepare_visibility_passes(
         },
         reader,
         diags,
+        Some(slot_cache),
     )?;
 
     Ok(VisibilityPrepared {
@@ -476,6 +536,7 @@ mod tests {
             },
             &mut reader,
             &mut diags,
+            None,
         )
         .unwrap();
 
@@ -524,6 +585,7 @@ mod tests {
             },
             &mut reader,
             &mut diags,
+            None,
         )
         .unwrap();
 
@@ -571,6 +633,7 @@ mod tests {
             },
             &mut reader,
             &mut diags,
+            None,
         )
         .unwrap();
 
@@ -600,6 +663,7 @@ mod tests {
             lod: &mut lod,
             indirect: &mut indirect,
         };
+        let mut cache = VisibilitySlotCache::default();
         let out = sample_visibility_diagnostics(
             &DiagSampleRequest {
                 slot: 1,
@@ -616,6 +680,7 @@ mod tests {
             },
             &mut reader,
             &mut diags,
+            Some(&mut cache),
         )
         .unwrap();
 
@@ -630,6 +695,22 @@ mod tests {
         assert_eq!(lod.level_counts, [1, 1, 1, 1]);
         assert_eq!(indirect.command_count, 4);
         assert_eq!(indirect.zero_instance_count, 1);
+        assert_eq!(
+            cache.get(2),
+            SlotVisibilityDiag {
+                frustum_visible: Some(true),
+                hiz_visible: Some(false),
+                lod_level: Some(2),
+            }
+        );
+        assert_eq!(
+            cache.get(3),
+            SlotVisibilityDiag {
+                frustum_visible: Some(false),
+                hiz_visible: Some(true),
+                lod_level: Some(3),
+            }
+        );
     }
 
     #[test]
@@ -667,6 +748,7 @@ mod tests {
             },
             &mut reader,
             &mut diags,
+            None,
         )
         .unwrap();
 

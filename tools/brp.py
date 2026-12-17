@@ -646,6 +646,57 @@ def cmd_light_gizmo_set(args):
     out(rpc(args.host, args.port, "ash_renderer/light_gizmo_set", params))
 
 
+def cmd_pick_at(args):
+    params = {"apply": not args.dry_run, "force_cpu": args.force_cpu}
+    if args.x is not None or args.y is not None:
+        params["x"] = args.x
+        params["y"] = args.y
+    if args.u is not None or args.v is not None:
+        params["u"] = args.u
+        params["v"] = args.v
+    out(rpc(args.host, args.port, "ash_renderer/pick_at", params))
+
+
+def cmd_selection_get(args):
+    out(rpc(args.host, args.port, "ash_renderer/selection_get"))
+
+
+def cmd_selection_set(args):
+    params = {}
+    if args.entity is not None:
+        params["entity"] = int(args.entity) if args.entity.isdigit() else args.entity
+    if args.light_slot is not None:
+        params["light_slot"] = args.light_slot
+    if args.clear:
+        params["clear"] = True
+    if args.focus:
+        params["focus"] = True
+    if args.max_click_drag_px is not None:
+        params["max_click_drag_px"] = args.max_click_drag_px
+    if args.auto_switch_entity_tree is not None:
+        params["auto_switch_entity_tree"] = args.auto_switch_entity_tree == "true"
+    out(rpc(args.host, args.port, "ash_renderer/selection_set", params))
+
+
+def cmd_outline_get(args):
+    out(rpc(args.host, args.port, "ash_renderer/outline_get"))
+
+
+def cmd_outline_set(args):
+    params = {}
+    if args.enabled is not None:
+        params["enabled"] = args.enabled == "true"
+    if args.width_px is not None:
+        params["width_px"] = args.width_px
+    if args.color is not None:
+        params["color_srgb"] = args.color
+    if args.occluded_alpha is not None:
+        params["occluded_alpha"] = args.occluded_alpha
+    if args.reset:
+        params["reset"] = True
+    out(rpc(args.host, args.port, "ash_renderer/outline_set", params))
+
+
 def cmd_raw(args):
     params = json.loads(args.params_json) if args.params_json else None
     out(rpc(args.host, args.port, args.method, params))
@@ -979,6 +1030,36 @@ def main():
     p.add_argument("--emissive-min-power", type=float, help="自发光绝对功率下限")
     p.add_argument("--reset", action="store_true", help="恢复默认设置")
     p.set_defaults(func=cmd_light_gizmo_set)
+
+    p = sub.add_parser("pick-at", help="按屏幕坐标精确拾取场景物体/光源（ash_renderer/pick_at）")
+    p.add_argument("--x", type=float, help="逻辑像素 X（左上原点）")
+    p.add_argument("--y", type=float, help="逻辑像素 Y（左上原点）")
+    p.add_argument("--u", type=float, help="归一化视口 U（0..1）")
+    p.add_argument("--v", type=float, help="归一化视口 V（0..1）")
+    p.add_argument("--dry-run", action="store_true", help="只测不改当前选中")
+    p.add_argument("--force-cpu", action="store_true", help="强制走 CPU 两阶段兜底路径")
+    p.set_defaults(func=cmd_pick_at)
+
+    sub.add_parser("selection-get", help="查询当前选中实体/光源与点选设置（ash_renderer/selection_get）").set_defaults(func=cmd_selection_get)
+
+    p = sub.add_parser("selection-set", help="设置/清空当前选中对象或点选联动开关（ash_renderer/selection_set）")
+    p.add_argument("--entity", help="目标实体位表示（Entity::to_bits）")
+    p.add_argument("--light-slot", type=int, help="目标常驻局部灯槽号")
+    p.add_argument("--clear", action="store_true", help="清空当前选中")
+    p.add_argument("--focus", action="store_true", help="聚焦主相机到当前选中目标（与快捷键 F 同源）")
+    p.add_argument("--max-click-drag-px", type=float, help="左键点击允许最大位移（逻辑像素）")
+    p.add_argument("--auto-switch-entity-tree", choices=["true", "false"], help="点选时是否自动切到实体树页")
+    p.set_defaults(func=cmd_selection_set)
+
+    sub.add_parser("outline-get", help="查询选中物体描边配置与每帧统计（ash_renderer/outline_get）").set_defaults(func=cmd_outline_get)
+
+    p = sub.add_parser("outline-set", help="开关与调节选中物体描边（ash_renderer/outline_set）")
+    p.add_argument("--enabled", choices=["true", "false"], help="描边总开关")
+    p.add_argument("--width-px", type=float, help="描边线宽（1..6 px）")
+    p.add_argument("--color", type=float, nargs=3, metavar=("R", "G", "B"), help="描边 sRGB 颜色 [0,1]")
+    p.add_argument("--occluded-alpha", type=float, help="被遮挡部分透明度 [0,1]")
+    p.add_argument("--reset", action="store_true", help="恢复默认设置")
+    p.set_defaults(func=cmd_outline_set)
 
     sub.add_parser("discover", help="列出全部可用 BRP 方法").set_defaults(func=cmd_discover)
 

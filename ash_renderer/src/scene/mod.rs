@@ -35,6 +35,8 @@ pub(crate) use mechanism::{
 };
 
 // mechanism/editing
+#[cfg(test)]
+pub(crate) use mechanism::SceneLightKind;
 pub(crate) use mechanism::{
     apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind,
     load_world_scene_with_mode, mutate_asset, reload_asset_path, replace_handles,
@@ -52,12 +54,14 @@ pub(crate) use mechanism::{
 
 // mechanism/interaction
 pub(crate) use mechanism::{
-    apply_camera_command, apply_sun_rotation, clamp_elevation, read_camera_orbit, sun_rotation,
-    CameraCommandError, CameraControlMode, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
-    CameraOrbitCommand, PointerCapture, PointerCaptureSet, RemoteMouseFeed, SunOrbit,
-    VirtualCursorSet, VirtualCursorSettings, VirtualCursorState, VirtualCursorVisualKey,
-    BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE,
-    LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE,
-    SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, VIRTUAL_CURSOR_SCALE_RANGE,
-    VIRTUAL_CURSOR_TIMEOUT_RANGE, ZOOM_STEP_RANGE,
+    apply_camera_command, apply_sun_rotation, clamp_elevation, execute_scene_pick,
+    focus_camera_on_selection, read_camera_orbit, sun_rotation, CameraCommandError,
+    CameraControlMode, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
+    CameraOrbitCommand, LastScenePick, PendingScenePick, PickClickSettings, PointerCapture,
+    PointerCaptureSet, RemoteMouseFeed, ScenePickOutcome, ScenePickRequest, SelectedEntity,
+    SelectionSource, SunOrbit, VirtualCursorSet, VirtualCursorSettings, VirtualCursorState,
+    VirtualCursorVisualKey, BOOST_MULTIPLIER_RANGE, CLICK_DRAG_THRESHOLD_RANGE,
+    INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE,
+    ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE,
+    VIRTUAL_CURSOR_SCALE_RANGE, VIRTUAL_CURSOR_TIMEOUT_RANGE, ZOOM_STEP_RANGE,
 };

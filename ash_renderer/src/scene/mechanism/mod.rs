@@ -33,6 +33,8 @@ pub use editing::{
     spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, MutateAsset, TransformEdit,
     TransformEditError, TransformEditQueue,
 };
+#[cfg(test)]
+pub(crate) use editing::SceneLightKind;
 pub(crate) use editing::{
     apply_transform_edits, euler_deg_yxz, primitive_parts, EntityRow, HandleSwapReadback,
     ObjectOpError, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH,
@@ -50,11 +52,14 @@ pub(crate) use interaction::{
     CameraOrbitCommand,
 };
 pub use interaction::{
-    apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
-    AshLightControlPlugin, CameraControlMode, CameraInputArbiter, CameraMotionSettings,
-    CameraOrbit, PointerCapture, PointerCaptureSet, RemoteMouseFeed, SunOrbit, VirtualCursorSet,
-    VirtualCursorSettings, VirtualCursorState, VirtualCursorVisualKey, BOOST_MULTIPLIER_RANGE,
-    INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE,
-    ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE,
-    VIRTUAL_CURSOR_SCALE_RANGE, VIRTUAL_CURSOR_TIMEOUT_RANGE, ZOOM_STEP_RANGE,
+    apply_sun_rotation, clamp_elevation, execute_scene_pick, focus_camera_on_selection,
+    sun_rotation, AshCameraControlPlugin, AshLightControlPlugin, CameraControlMode,
+    CameraFocusRequest, CameraInputArbiter, CameraMotionSettings, CameraOrbit, LastScenePick,
+    PendingScenePick, PickClickSettings, PointerCapture, PointerCaptureSet, RemoteMouseFeed,
+    ScenePickOutcome, ScenePickRequest, SelectedEntity, SelectionSource, SunOrbit,
+    VirtualCursorSet, VirtualCursorSettings, VirtualCursorState, VirtualCursorVisualKey,
+    BOOST_MULTIPLIER_RANGE, CLICK_DRAG_THRESHOLD_RANGE, INSPECT_SPEED_FACTOR_RANGE,
+    LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE,
+    ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, VIRTUAL_CURSOR_SCALE_RANGE,
+    VIRTUAL_CURSOR_TIMEOUT_RANGE, ZOOM_STEP_RANGE,
 };

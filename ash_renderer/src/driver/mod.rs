@@ -33,7 +33,7 @@ use bevy::{
 };
 
 use crate::render::{register_feature_settings, Context};
-use crate::scene::DrawListVerify;
+use crate::scene::{execute_scene_pick, DrawListVerify, PendingScenePick};
 use ash_macros::system;
 
 pub(in crate::driver) mod assets;
@@ -98,6 +98,8 @@ impl Plugin for AshDriverPlugin {
                     refresh_color_scope_snapshot
                         .after(draw_frame)
                         .run_if(resource_exists::<Context>),
+                    // 3D 视口左键点选执行：仅在鼠标抬起且位移未超阈值时运行，平时零开销。
+                    process_pending_scene_pick.after(draw_frame),
                 )
                     .chain()
                     .before(OnAppExitSystems),
@@ -116,4 +118,17 @@ impl Plugin for AshDriverPlugin {
 #[system]
 fn announce() {
     info!("[startup] 宿主壳启动：渲染族 8 插件已禁用，无 RenderApp / 无 wgpu 初始化");
+}
+
+#[system]
+fn process_pending_scene_pick(world: &mut World) {
+    let Some(req) = world
+        .get_resource_mut::<PendingScenePick>()
+        .and_then(|mut pending| pending.take())
+    else {
+        return;
+    };
+    if let Err(err) = execute_scene_pick(world, req, true) {
+        warn!("场景点选执行失败：{err}");
+    }
 }

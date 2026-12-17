@@ -7,10 +7,9 @@ use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
     CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
     IblSettings, IndirectStats, LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings,
-    LightGizmoStats, LodDiagnostics,
-    LodSettings, OcclusionDiagnostics, OcclusionSettings, PerfLedger, RayTracingSettings,
-    ReflectionSettings, RenderMode, ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings,
-    SsaoSettings, TodGradeState,
+    LightGizmoStats, LodDiagnostics, LodSettings, OcclusionDiagnostics, OcclusionSettings,
+    OutlineSettings, OutlineStats, PerfLedger, RayTracingSettings, ReflectionSettings, RenderMode,
+    ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
 };
 
 /// 注册全部渲染功能的纯数据设置与只读诊断资源（进程级，零 Vulkan 调用）。
@@ -54,6 +53,8 @@ pub fn register_feature_settings(app: &mut App) {
         .init_resource::<LightGizmoStats>()
         .init_resource::<LightGizmoMarkerList>()
         .init_resource::<LightGizmoScreenHits>()
+        .init_resource::<OutlineSettings>()
+        .init_resource::<OutlineStats>()
         .insert_resource(RenderMode::from_env())
         .init_resource::<FrameSyncSettings>()
         .init_resource::<PerfLedger>()

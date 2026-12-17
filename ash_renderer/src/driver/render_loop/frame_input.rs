@@ -70,8 +70,8 @@ pub(crate) struct FrameInput<'w, 's> {
     /// 提交后）与 BRP census 经此消费，不直读环。
     pub(in crate::driver::render_loop) gap_snapshot: ResMut<'w, GapSnapshot>,
     pub(in crate::driver::render_loop) overlay: OverlayInput<'w, 's>,
-    /// 3D 调试线框与光源 Gizmo 取用束（默认关闭时零成本）。
-    pub(in crate::driver::render_loop) debug_draw: DebugDrawInput<'w>,
+    /// 3D 调试线框、光源 Gizmo 与选中物体描边取用束（默认关闭/未选中时零成本）。
+    pub(in crate::driver::render_loop) debug_draw: DebugDrawInput<'w, 's>,
     pub(in crate::driver::render_loop) gate: Local<'s, ResizeGate>,
     pub(in crate::driver::render_loop) logs: Local<'s, FrameLogs>,
     /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。

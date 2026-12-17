@@ -316,11 +316,33 @@ impl FramePool {
             view.record(device, cb);
         }
 
-        // neighborhood + 3D 调试线框 + UI 闭环：自动配对 cmd_begin_rendering / cmd_end_rendering。
+        // 选中物体单通道剪影掩码（按需执行，无选中网格时整段跳过零开销）：
+        // 复用主网格池与实例表，读取只读场景深度区分前景(1.0)与被挡(0.5)。
         let gbuffer_sampled = res.gbuffer.sampled_set(slot);
+        if let Some(outline) = &feature.selection_outline
+            && let Ok(pool_buffers) = res.pool_buffers()
+        {
+            outline.record_mask(
+                device,
+                cb,
+                [
+                    res.bindless_set,
+                    res.frame_set,
+                    res.instance_set,
+                    gbuffer_sampled,
+                ],
+                pool_buffers,
+                extent,
+            );
+        }
+
+        // neighborhood + 选中外轮廓 + 3D 调试线框 + UI 闭环：自动配对 cmd_begin_rendering / cmd_end_rendering。
         feature
             .post
             .record_neighborhood_with(device, cb, target.view, extent, || {
+                if let Some(outline) = &feature.selection_outline {
+                    outline.record_composite(device, cb, extent);
+                }
                 if let Some(lines) = &feature.debug_lines {
                     lines.record(device, cb, res.frame_set, gbuffer_sampled, extent);
                 }
