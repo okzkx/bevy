@@ -1,20 +1,18 @@
 //! shadow 命令组装 compute 管线与录制。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::log::info;
 
 use crate::common::bytes::{put_f32, put_u32};
 use crate::common::error::Result;
-use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 
@@ -24,18 +22,12 @@ use super::super::resources::{
     SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
 };
 
-pub(crate) static SHADOW_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "shadow_build",
-    shader: &shader_abi::SHADOW_BUILD,
-    entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC, &SHADOW_SET_DESC],
-    push: Some(PushRange {
-        stages: vk::ShaderStageFlags::COMPUTE,
-        size: SHADOW_BUILD_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static SHADOW_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "shadow_build",
+    &shader_abi::SHADOW_BUILD,
+    &[&INSTANCE_SET_DESC, &SHADOW_SET_DESC],
+    SHADOW_BUILD_PUSH_SIZE,
+);
 
 /// compute push 总长（WGSL `PushShadowBuild` 同源）：
 /// count(0) + compact(4) + dirty_mask(8) + mask_cascades(12) + min_caster_texels(16) + backface_culling(20) = 24B。
@@ -90,22 +82,9 @@ impl ShadowBuildPass {
         Ok(Self { pipeline })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.pipeline.reload_if_affected(
-            ctx,
-            &SHADOW_BUILD_PIPELINE,
-            layouts,
-            overrides,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        r.compute(&mut self.pipeline, &SHADOW_BUILD_PIPELINE)?;
+        Ok(())
     }
 
     #[must_use]

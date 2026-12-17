@@ -12,6 +12,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 
 use super::config::{
     DebugLineVertex, OutlinePrimitiveDraw, OutlineSettings, DEBUG_LINE_VERTEX_CAPACITY,
@@ -83,19 +84,18 @@ impl DebugDrawGpu {
         dirty: &HashSet<String>,
     ) -> Result<Vec<&'static str>> {
         let mut rebuilt = Vec::new();
-        if dirty.contains(DEBUG_LINE_PIPELINE.shader.name) {
-            self.line_pipeline = DebugLinePipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(DEBUG_LINE_PIPELINE.label);
-        }
-        if dirty.contains(OUTLINE_MASK_PIPELINE.shader.name) {
-            self.outline_mask_pipeline = OutlineMaskPipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(OUTLINE_MASK_PIPELINE.label);
-        }
-        if dirty.contains(OUTLINE_COMPOSITE_PIPELINE.shader.name) {
-            self.outline_composite_pipeline =
-                OutlineCompositePipeline::new_with(ctx, layouts, overrides)?;
-            rebuilt.push(OUTLINE_COMPOSITE_PIPELINE.label);
-        }
+        let mut r = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
+        r.custom(&mut self.line_pipeline, &DEBUG_LINE_PIPELINE, DebugLinePipeline::new_with)?;
+        r.custom(
+            &mut self.outline_mask_pipeline,
+            &OUTLINE_MASK_PIPELINE,
+            OutlineMaskPipeline::new_with,
+        )?;
+        r.custom(
+            &mut self.outline_composite_pipeline,
+            &OUTLINE_COMPOSITE_PIPELINE,
+            OutlineCompositePipeline::new_with,
+        )?;
         Ok(rebuilt)
     }
 

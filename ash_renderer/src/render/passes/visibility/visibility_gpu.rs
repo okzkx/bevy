@@ -10,6 +10,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::resident::tables::instance_table::InstanceTable;
 
 use super::config::OcclusionGate;
@@ -97,13 +98,9 @@ impl VisibilityGpu {
             .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
         self.indirect
             .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.hiz_reduce.reload_if_affected(
-            ctx,
-            self.hiz.reduce_layout(),
-            overrides,
-            dirty,
-            &mut rebuilt,
-        )?;
+        let mut r = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
+        self.hiz_reduce
+            .reload_if_affected(&mut r, self.hiz.reduce_layout())?;
         Ok(rebuilt)
     }
 

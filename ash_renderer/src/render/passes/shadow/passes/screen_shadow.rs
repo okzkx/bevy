@@ -4,18 +4,16 @@
 //! - `ScreenShadowRt`（可选实验 RT 后端）：复用 TLAS + MASK alpha test 直写同一 `raw` 遮罩；
 //! - `ShadowDenoise`（High/Ultra 可选）：3×3 深度 + 法线边缘保持滤波，读 `raw` 输出 `final`。
 
-use std::collections::HashSet;
-
 use ash::{vk, Device};
 
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
@@ -98,40 +96,11 @@ impl ScreenShadowPass {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.eval.reload_if_affected(
-            ctx,
-            &SCREEN_SHADOW_PIPELINE,
-            layouts,
-            overrides,
-            dirty,
-            rebuilt,
-        )?;
-        if let Some(rt_eval) = &mut self.rt_eval {
-            rt_eval.reload_if_affected(
-                ctx,
-                &SCREEN_SHADOW_RT_PIPELINE,
-                layouts,
-                overrides,
-                dirty,
-                rebuilt,
-            )?;
-        }
-        self.denoise.reload_if_affected(
-            ctx,
-            &SHADOW_DENOISE_PIPELINE,
-            layouts,
-            overrides,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        r.fullscreen(&mut self.eval, &SCREEN_SHADOW_PIPELINE)?;
+        r.opt_fullscreen(&mut self.rt_eval, &SCREEN_SHADOW_RT_PIPELINE)?;
+        r.fullscreen(&mut self.denoise, &SHADOW_DENOISE_PIPELINE)?;
+        Ok(())
     }
 
     #[must_use]

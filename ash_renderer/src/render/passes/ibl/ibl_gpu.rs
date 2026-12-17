@@ -16,6 +16,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::resident::tables::frame_uniform_table::FrameUniformTable;
 
 use super::config::bake_plan::{BakeState, MIN_CAPTURE_INTERVAL_SECS};
@@ -106,8 +107,8 @@ impl IblGpu {
     ) -> Result<Vec<&'static str>> {
         let mut rebuilt = Vec::new();
         let internal = self._layouts.internal_set_layouts()?;
-        self.pipelines
-            .reload_if_affected(ctx, &internal, overrides, dirty, &mut rebuilt)?;
+        let mut r = PipelineReloader::new(ctx, &internal, overrides, dirty, &mut rebuilt);
+        self.pipelines.reload_if_affected(&mut r)?;
         if !rebuilt.is_empty() {
             let rebuild_dfg = dirty.contains("brdf_lut");
             self.state.invalidate_for_reload(rebuild_dfg);

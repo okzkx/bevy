@@ -12,6 +12,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 
 use super::config::volume::auto_config_for_bounds;
 use super::config::{GiSettings, SurfaceCacheConfig};
@@ -109,8 +110,8 @@ impl GiGpu {
         dirty: &HashSet<String>,
     ) -> Result<Vec<&'static str>> {
         let mut rebuilt = Vec::new();
-        self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        let mut reloader = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
+        self.pipelines.reload_if_affected(&mut reloader)?;
         Ok(rebuilt)
     }
 

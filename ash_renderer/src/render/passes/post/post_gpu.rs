@@ -11,6 +11,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::frame::render_mode::RenderMode;
 use crate::render::stats::prepared::SegmentOutcome;
 
@@ -149,16 +150,12 @@ impl PostGpu {
         dirty: &HashSet<String>,
     ) -> Result<Vec<&'static str>> {
         let mut rebuilt = Vec::new();
-        self.tonemap
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.bloom_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.exposure_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.color_scope_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.smaa_pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        let mut r = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
+        self.tonemap.reload_if_affected(&mut r)?;
+        self.bloom_pipelines.reload_if_affected(&mut r)?;
+        self.exposure_pipelines.reload_if_affected(&mut r)?;
+        self.color_scope_pipelines.reload_if_affected(&mut r)?;
+        self.smaa_pipelines.reload_if_affected(&mut r)?;
         Ok(rebuilt)
     }
 

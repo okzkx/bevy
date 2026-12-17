@@ -10,6 +10,7 @@ use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::context::Context;
+use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 
 use super::config::SHADOW_CASCADES;
 use super::passes::{
@@ -99,18 +100,12 @@ impl ShadowGpu {
         dirty: &HashSet<String>,
     ) -> Result<Vec<&'static str>> {
         let mut rebuilt = Vec::new();
-        let depth_rebuilt = self.pipeline.reload_if_affected(
-            ctx,
-            layouts,
-            self.targets.depth_format(),
-            overrides,
-            dirty,
-            &mut rebuilt,
-        )?;
-        self.build_pass
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
-        self.screen_pass
-            .reload_if_affected(ctx, layouts, overrides, dirty, &mut rebuilt)?;
+        let mut r = PipelineReloader::new(ctx, layouts, overrides, dirty, &mut rebuilt);
+        let depth_rebuilt = self
+            .pipeline
+            .reload_if_affected(&mut r, self.targets.depth_format())?;
+        self.build_pass.reload_if_affected(&mut r)?;
+        self.screen_pass.reload_if_affected(&mut r)?;
         if depth_rebuilt {
             self.cache.invalidate();
         }

@@ -40,6 +40,71 @@ pub(crate) struct PipelineDesc {
 }
 
 impl PipelineDesc {
+    /// 单入口 `cs_main` 计算管线配方标准构造器（`push_size == 0` 表示无 push constants）。
+    pub(crate) const fn compute(
+        label: &'static str,
+        shader: &'static Shader,
+        sets: &'static [&'static SetLayoutDesc],
+        push_size: u32,
+    ) -> Self {
+        Self::compute_entries(label, shader, &[c"cs_main"], sets, push_size)
+    }
+
+    /// 自定义入口名的计算管线配方构造器（同一着色器多入口如 `cs_measure` / `cs_adapt`）。
+    pub(crate) const fn compute_entries(
+        label: &'static str,
+        shader: &'static Shader,
+        entries: &'static [&'static CStr],
+        sets: &'static [&'static SetLayoutDesc],
+        push_size: u32,
+    ) -> Self {
+        Self {
+            label,
+            shader,
+            entries,
+            sets,
+            push: if push_size > 0 {
+                Some(PushRange {
+                    stages: vk::ShaderStageFlags::COMPUTE,
+                    size: push_size,
+                })
+            } else {
+                None
+            },
+            color_formats: &[],
+            depth_format: None,
+        }
+    }
+
+    /// 无深度、无 push 的全屏三角形图形管线配方标准构造器（`vs_main` + `fs_main`）。
+    pub(crate) const fn fullscreen(
+        label: &'static str,
+        shader: &'static Shader,
+        sets: &'static [&'static SetLayoutDesc],
+        color_formats: &'static [vk::Format],
+    ) -> Self {
+        Self::fullscreen_push(label, shader, sets, None, color_formats)
+    }
+
+    /// 带可选 push 范围的无深度全屏三角形图形管线配方构造器。
+    pub(crate) const fn fullscreen_push(
+        label: &'static str,
+        shader: &'static Shader,
+        sets: &'static [&'static SetLayoutDesc],
+        push: Option<PushRange>,
+        color_formats: &'static [vk::Format],
+    ) -> Self {
+        Self {
+            label,
+            shader,
+            entries: &[c"vs_main", c"fs_main"],
+            sets,
+            push,
+            color_formats,
+            depth_format: None,
+        }
+    }
+
     /// 配方与静态内嵌 shader ABI 的全部不符项，空 = 通过（口径见模块注释）。
     #[cfg(test)]
     pub(crate) fn problems(&self) -> Vec<String> {
