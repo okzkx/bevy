@@ -14,8 +14,8 @@
 //
 // 接口：b0 = mip0 cube 采样（捕获的锐利源，无太阳圆盘）、b1 = 采样器、
 // b2 = 16 桶 buffer。dispatch = 1（16 个线程各认领一个桶）。
-// #import ibl
-// #import octahedral
+// #import lighting/ibl
+// #import core/octahedral
 
 const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKET_COUNT: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;

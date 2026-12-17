@@ -2,8 +2,8 @@
 // 使用硬件自动导数 mip 采样（轻负 mip bias 保叶缘轮廓同时消除 mip-0 高频闪烁），
 // 覆盖多级联（Medium/High 为 c0+c1，Ultra 为 c0..c2），彻底闭环 F29。
 enable wgpu_binding_array;
-// #import instance
-// #import shadow_ubo
+// #import core/instance
+// #import lighting/shadow_ubo
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(1) var<storage, read> models: array<mat4x4f>;

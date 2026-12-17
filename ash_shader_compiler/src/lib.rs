@@ -23,7 +23,8 @@ pub use abi::{
 pub use error::ShaderCompileError;
 pub use host_layout::{check_all_gates_hit, check_host_layout, HostLayoutGate, HOST_LAYOUT_GATE};
 pub use imports::{
-    discover_shader_entries, expand_imports, ExpandedShader, ShaderEntryFile, IMPORT_DIRECTIVE,
+    common_fragment_path, discover_shader_entries, expand_imports, is_valid_import_name,
+    ExpandedShader, ShaderEntryFile, IMPORT_DIRECTIVE,
 };
 pub use spirv::{
     compile_wgsl, compile_wgsl_raw, gate_and_patch, locate_spirv_val, patch_descriptor_indexing,
@@ -100,6 +101,42 @@ mod tests {
         std::fs::write(&entry, "// #import ../escape\n").unwrap();
         let err = expand_imports(&entry, &root.join("common")).unwrap_err();
         assert!(matches!(err, ShaderCompileError::InvalidImportName { .. }));
+
+        for bad in ["/leading", "trailing/", "a//b", "win\\sep", "sub/file.wgsl"] {
+            assert!(!is_valid_import_name(bad), "应拒绝非法片段名 `{bad}`");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expand_imports_supports_nested_common_subdirectories() {
+        let root = temp_workspace("nested");
+        std::fs::create_dir_all(root.join("common/core")).unwrap();
+        std::fs::create_dir_all(root.join("common/post")).unwrap();
+        std::fs::write(
+            root.join("common/core/math.wgsl"),
+            "const MY_PI: f32 = 3.14159;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("common/post/tone.wgsl"),
+            "// #import core/math\nconst HALF_PI: f32 = MY_PI * 0.5;\n",
+        )
+        .unwrap();
+        let entry = root.join("main.wgsl");
+        std::fs::write(
+            &entry,
+            "// #import post/tone\n// #import core/math\n@compute @workgroup_size(1)\nfn cs_main() {}\n",
+        )
+        .unwrap();
+
+        let expanded = expand_imports(&entry, &root.join("common")).expect("子目录展开成功");
+        assert_eq!(
+            expanded.imports,
+            vec!["core/math".to_owned(), "post/tone".to_owned()]
+        );
+        assert_eq!(expanded.source.matches("const MY_PI").count(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

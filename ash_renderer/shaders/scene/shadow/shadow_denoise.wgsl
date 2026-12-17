@@ -1,7 +1,7 @@
 // 阴影遮罩轻量双边空间去噪 Pass（High/Ultra 档可选）：
 // 3×3 深度 + 法线引导边缘保持滤波，消除宽半影与抖动过渡带残余高频颗粒，保住几何锐边。
-// #import fullscreen
-// #import frame
+// #import core/fullscreen
+// #import core/frame
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;

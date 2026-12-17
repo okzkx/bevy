@@ -8,8 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use ash_shader_compiler::{
-    check_all_gates_hit, compile_wgsl, discover_shader_entries, emit_shader_abi_rust,
-    expand_imports, locate_spirv_val, words_to_bytes, PatchOutcome, HOST_LAYOUT_GATE,
+    check_all_gates_hit, common_fragment_path, compile_wgsl, discover_shader_entries,
+    emit_shader_abi_rust, expand_imports, locate_spirv_val, words_to_bytes, PatchOutcome,
+    HOST_LAYOUT_GATE,
 };
 
 fn main() {
@@ -36,7 +37,7 @@ fn main() {
         let expanded = expand_imports(&entry.path, &common_dir)
             .unwrap_or_else(|e| panic!("[{}] 展开公共片段失败: {e}", entry.stem));
         for fragment_name in &expanded.imports {
-            let fragment_path = common_dir.join(format!("{fragment_name}.wgsl"));
+            let fragment_path = common_fragment_path(&common_dir, fragment_name);
             println!("cargo:rerun-if-changed={}", fragment_path.display());
         }
         let expanded_path = out_dir.join(format!("{}.expanded.wgsl", entry.stem));

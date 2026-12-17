@@ -12,11 +12,11 @@
 //（b0 ClusterParams / b1 lights / b2 cluster 列表）；set4 = IBL 集（透明层接 IBL 基线，
 // 不接不透明专用 SCGI）。
 enable wgpu_binding_array;
-// #import mesh
-// #import cluster_lighting
-// #import ibl
-// #import shadow_ubo
-// #import shadow
+// #import core/mesh
+// #import lighting/cluster_lighting
+// #import lighting/ibl
+// #import lighting/shadow_ubo
+// #import lighting/shadow
 
 @group(0) @binding(0) var textures: binding_array<texture_2d<f32>>;
 @group(0) @binding(1) var samplers: binding_array<sampler>;

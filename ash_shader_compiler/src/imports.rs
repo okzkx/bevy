@@ -76,8 +76,33 @@ pub fn discover_shader_entries(shaders_dir: &Path) -> Result<Vec<ShaderEntryFile
     Ok(out)
 }
 
-/// 展开入口模块的 `// #import <name>`（递归展开、同入口去重、循环引用报错），
-/// 同时返回该入口依赖的全部公共片段名。
+/// 判定 `// #import <name>` 中的片段相对路径是否合法：
+/// 由 1 个或多个 `/` 分隔的非空路径段组成，每段只允许 `[A-Za-z0-9_]`（拒绝 `..`、`\`、首尾 `/` 与空段）。
+#[must_use]
+pub fn is_valid_import_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// 把合法的公共片段名（如 `post/tonemap_shared` 或 `frame`）拼成 `common_dir` 下的磁盘路径。
+#[must_use]
+pub fn common_fragment_path(common_dir: &Path, name: &str) -> PathBuf {
+    let mut path = common_dir.to_path_buf();
+    let mut segments = name.split('/').peekable();
+    while let Some(seg) = segments.next() {
+        if segments.peek().is_none() {
+            path.push(format!("{seg}.wgsl"));
+        } else {
+            path.push(seg);
+        }
+    }
+    path
+}
+
+/// 展开入口模块的 `// #import <name>`（支持 `common/` 下子目录路径、递归展开、同入口去重、循环引用报错），
+/// 同时返回该入口依赖的全部公共片段名（使用 `/` 分隔、不含 `.wgsl`）。
 pub fn expand_imports(entry: &Path, common_dir: &Path) -> Result<ExpandedShader, ShaderCompileError> {
     let mut source = String::new();
     let mut done: Vec<String> = Vec::new();
@@ -107,7 +132,7 @@ fn expand_into(
             continue;
         };
         let name = name.trim();
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if !is_valid_import_name(name) {
             return Err(ShaderCompileError::InvalidImportName {
                 file: path.to_path_buf(),
                 name: name.to_owned(),
@@ -122,7 +147,7 @@ fn expand_into(
         if done.iter().any(|n| n == name) {
             continue;
         }
-        let fragment = common_dir.join(format!("{name}.wgsl"));
+        let fragment = common_fragment_path(common_dir, name);
         if !fragment.is_file() {
             return Err(ShaderCompileError::MissingImport {
                 file: path.to_path_buf(),

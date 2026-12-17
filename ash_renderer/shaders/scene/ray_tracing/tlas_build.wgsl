@@ -6,7 +6,7 @@
 // - ALPHA_MODE_MASK（树冠/栅栏）：`mask_alpha_test != 0` 时设 FORCE_NO_OPAQUE（由射线求交做
 //   candidate alpha test），否则设 FORCE_OPAQUE；
 // - ALPHA_MODE_OPAQUE：设 FORCE_OPAQUE（硬件全速遍历，不触发 candidate 回调）。
-// #import instance
+// #import core/instance
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(1) var<storage, read> models: array<mat4x4f>;

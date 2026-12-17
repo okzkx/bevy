@@ -3,8 +3,8 @@
 //
 // 接口：set0 = G-buffer 采样集（只用 b2 hdr / b4 采样器，其余 binding 闲置）。
 // 阈值常量：软膝起点 1.0（HDR 域 >1 即光晕源）、膝宽 0.5（看图调的）。
-// #import fullscreen
-// #import color_space
+// #import core/fullscreen
+// #import post/color_space
 
 @group(0) @binding(2) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(4) var blit_sampler: sampler;

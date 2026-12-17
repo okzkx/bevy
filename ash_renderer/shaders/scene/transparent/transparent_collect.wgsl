@@ -10,8 +10,8 @@
 // 并发语义：atomicAdd 抢透明行下标（列表顺序 = 完成序，非在场序——排序与
 // 绘制均不依赖该顺序）；索引/键写入下标互斥，普通 store。
 // 超容量（TRANSPARENT_CAPACITY）：计数照实累加（诊断信号），行丢弃。
-// #import instance
-// #import cluster
+// #import core/instance
+// #import lighting/cluster
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(1) var<storage, read> models: array<mat4x4f>;

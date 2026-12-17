@@ -3,12 +3,12 @@
 // 既可作为 Ultra 零偏移硬/软影选项，也作为 CSM 调优的地面真值（ground truth）视觉参照。
 enable wgpu_ray_query;
 enable wgpu_binding_array;
-// #import fullscreen
-// #import frame
-// #import shadow_ubo
-// #import instance
-// #import raytracing
-// #import raytracing_alpha
+// #import core/fullscreen
+// #import core/frame
+// #import lighting/shadow_ubo
+// #import core/instance
+// #import ray_tracing/raytracing
+// #import ray_tracing/raytracing_alpha
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;

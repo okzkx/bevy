@@ -81,12 +81,29 @@ impl ShaderDependencyGraph {
         stems
     }
 
-    /// 某公共片段被哪些入口着色器直接或间接引用。
+    /// 某公共片段被哪些入口着色器直接或间接引用（按规范路径键精确查找，如 `post/tonemap_shared`）。
     #[must_use]
     pub fn common_dependents(&self, fragment: &str) -> &[String] {
         self.common_dependents
             .get(fragment)
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// 按规范路径键（如 `post/tonemap_shared`）或末段短名（如 `tonemap_shared`）查找引用它的全部入口。
+    #[must_use]
+    pub fn common_dependents_matching(&self, query: &str) -> Vec<String> {
+        if let Some(exact) = self.common_dependents.get(query) {
+            return exact.clone();
+        }
+        let mut out = BTreeSet::new();
+        for (key, stems) in &self.common_dependents {
+            if key.rsplit('/').next() == Some(query) {
+                for stem in stems {
+                    out.insert(stem.clone());
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// 某入口成功重编展开后刷新它的导入列表，并同步更新公共片段反向依赖表。
@@ -100,7 +117,7 @@ impl ShaderDependencyGraph {
 
     /// 把一组变更的文件路径解析成需要重编的入口 `stem` 集合（已排序去重）。
     ///
-    /// - 改的是 `shaders/common/<frag>.wgsl`：展开到所有直接或间接引用 `<frag>` 的入口；
+    /// - 改的是 `shaders/common/<subpath>.wgsl`：展开到所有直接或间接引用 `<subpath>` 的入口；
     /// - 改的是某个业务入口 `.wgsl`：直接映射为该入口的 `stem`；
     /// - 非 `.wgsl` 文件（如 `.png` LUT 或编辑器临时交换文件）自动忽略。
     #[must_use]
@@ -110,14 +127,16 @@ impl ShaderDependencyGraph {
             if path.extension().and_then(|e| e.to_str()) != Some("wgsl") {
                 continue;
             }
+            if let Some(frag_key) = common_fragment_key(path, &self.common_dir) {
+                for dep in self.common_dependents(&frag_key) {
+                    out.insert(dep.clone());
+                }
+                continue;
+            }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if is_under_common(path, &self.common_dir) {
-                for dep in self.common_dependents(stem) {
-                    out.insert(dep.clone());
-                }
-            } else if self.entry_paths.contains_key(stem) {
+            if self.entry_paths.contains_key(stem) {
                 out.insert(stem.to_owned());
             }
         }
@@ -174,18 +193,38 @@ impl ShaderDependencyGraph {
     }
 }
 
-/// 判定路径是否位于 `common_dir` 下（同时兼容规范化绝对路径与相对路径比较）。
-fn is_under_common(path: &Path, common_dir: &Path) -> bool {
-    if path.starts_with(common_dir) {
-        return true;
+/// 若路径位于 `common_dir` 下，返回其相对于 `common_dir` 的规范片段键（`/` 分隔、去 `.wgsl` 后缀，
+/// 如 `post/tonemap_shared`）；同时兼容规范化绝对路径、相对路径及未规范化盘符路径。
+fn common_fragment_key(path: &Path, common_dir: &Path) -> Option<String> {
+    let rel = if let Ok(r) = path.strip_prefix(common_dir) {
+        r.to_path_buf()
+    } else if let (Ok(p), Ok(c)) = (std::fs::canonicalize(path), std::fs::canonicalize(common_dir))
+        && let Ok(r) = p.strip_prefix(&c)
+    {
+        r.to_path_buf()
+    } else {
+        // 兜底：当路径尚未在磁盘规范化时，查找路径组件中的 `common` 目录
+        let mut seen_common = false;
+        let mut tail = PathBuf::new();
+        for comp in path.components() {
+            if seen_common {
+                tail.push(comp);
+            } else if comp.as_os_str() == "common" {
+                seen_common = true;
+            }
+        }
+        if !seen_common || tail.as_os_str().is_empty() {
+            return None;
+        }
+        tail
+    };
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
+    let stripped = rel_str.strip_suffix(".wgsl")?;
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_owned())
     }
-    if let (Ok(p), Ok(c)) = (std::fs::canonicalize(path), std::fs::canonicalize(common_dir)) {
-        return p.starts_with(c);
-    }
-    path.parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        == Some("common")
 }
 
 #[cfg(test)]
@@ -200,15 +239,25 @@ mod tests {
         assert!(graph.entry_count() >= 50);
         assert!(graph.common_count() >= 10);
 
-        // tonemap_shared 被 present_tonemap 引用
-        let tonemap_deps = graph.common_dependents("tonemap_shared");
+        // post/tonemap_shared 被 present_tonemap 引用（完整路径键与短名查找都应命中）
+        let tonemap_deps = graph.common_dependents("post/tonemap_shared");
         assert!(
             tonemap_deps.iter().any(|s| s == "present_tonemap"),
-            "tonemap_shared 应映射到 present_tonemap，实际：{tonemap_deps:?}"
+            "post/tonemap_shared 应映射到 present_tonemap，实际：{tonemap_deps:?}"
         );
-        // 路径解析：修改 common/tonemap_shared.wgsl 命中 present_tonemap
+        assert!(
+            graph
+                .common_dependents_matching("tonemap_shared")
+                .iter()
+                .any(|s| s == "present_tonemap"),
+            "短名 tonemap_shared 也应匹配到 present_tonemap"
+        );
+        // 路径解析：修改 common/post/tonemap_shared.wgsl 命中 present_tonemap
         let affected = graph.affected_stems_for_paths(&[
-            shaders_dir.join("common").join("tonemap_shared.wgsl"),
+            shaders_dir
+                .join("common")
+                .join("post")
+                .join("tonemap_shared.wgsl"),
             shaders_dir.join("post").join("smaa").join("_smaa_area_lut.png"),
         ]);
         assert!(affected.iter().any(|s| s == "present_tonemap"));

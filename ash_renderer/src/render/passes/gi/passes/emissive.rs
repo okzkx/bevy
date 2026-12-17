@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn emissive_cdf_wgsl_contract_matches_host_schema() {
-        let wgsl = include_str!("../../../../../shaders/common/gi_emissive.wgsl");
+        let wgsl = include_str!("../../../../../shaders/common/gi/emissive.wgsl");
         assert!(wgsl.contains("const GI_EMISSIVE_CDF_BLOCK_ELEMS: u32 = 512u;"));
         assert!(wgsl.contains("const GI_EMISSIVE_CDF_BLOCK_COUNT: u32 = 256u;"));
         assert!(wgsl.contains("const GI_EMISSIVE_CDF_TOTAL_INDEX: u32 = GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT;"));

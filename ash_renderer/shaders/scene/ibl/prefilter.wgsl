@@ -8,7 +8,7 @@
 // 接口：b0 = mip0 cube 采样（只读 mip0；显式级 0）、b1 = 采样器、b2 = 目标 mip 的
 // 2D-array storage 视图（6 层）；push = { perceptual_roughness, sample_count }。
 // dispatch = (级宽/8, 级宽/8, 6)。
-// #import ibl
+// #import lighting/ibl
 
 struct PushPrefilter {
     /// 目标级的 perceptualRoughness = mip / (mip 数 − 1)。

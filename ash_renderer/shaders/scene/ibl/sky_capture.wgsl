@@ -7,9 +7,9 @@
 // 接口：set0 b0 = mip0 的 2D-array storage 视图（6 层），b1 = 帧 UBO（天空参数与
 // 相机海拔）。dispatch = (面宽/8, 面宽/8, 6)：z = 面号，一层一面；面内像素中心 →
 // 方向用 common/ibl.wgsl 的 cube_face_direction（与硬件 cube 采样同约定）。
-// #import frame
-// #import sky
-// #import ibl
+// #import core/frame
+// #import lighting/sky
+// #import lighting/ibl
 
 @group(0) @binding(0) var dst: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(1) var<uniform> frame: FrameUniforms;

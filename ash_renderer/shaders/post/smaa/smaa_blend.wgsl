@@ -1,6 +1,6 @@
 // SMAA 1x 第二 pass：混合权重计算（diag/正交搜索 + area/search LUT）。
 // 移植口径与公共段见 common/smaa_common.wgsl。
-// #import smaa_common
+// #import post/smaa_common
 
 //-----------------------------------------------------------------------------
 // Vertex Shaders

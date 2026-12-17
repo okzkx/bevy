@@ -373,17 +373,24 @@ fn resolve_manual_targets(
     }
     let mut resolved = BTreeSet::new();
     for raw in &raw_targets {
-        let name = raw
-            .trim()
-            .trim_end_matches(".wgsl")
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(raw.trim());
-        if graph.entry_path(name).is_some() {
-            resolved.insert(name.to_owned());
-        } else {
-            for dep in graph.common_dependents(name) {
-                resolved.insert(dep.clone());
+        let normalized = raw.trim().replace('\\', "/");
+        let no_ext = normalized.strip_suffix(".wgsl").unwrap_or(&normalized);
+        let stem = no_ext.rsplit('/').next().unwrap_or(no_ext);
+        if graph.entry_path(stem).is_some() {
+            resolved.insert(stem.to_owned());
+            continue;
+        }
+        let common_query = no_ext
+            .split_once("common/")
+            .map_or(no_ext, |(_, tail)| tail);
+        let deps = graph.common_dependents_matching(common_query);
+        if !deps.is_empty() {
+            for dep in deps {
+                resolved.insert(dep);
+            }
+        } else if common_query != stem {
+            for dep in graph.common_dependents_matching(stem) {
+                resolved.insert(dep);
             }
         }
     }
@@ -426,10 +433,15 @@ mod tests {
             resolve_manual_targets(&graph, Some(vec!["present_tonemap.wgsl".to_owned()]));
         assert_eq!(single, vec!["present_tonemap"]);
 
-        // 公共片段名 → 展开到全部依赖入口
+        // 公共片段名（支持短名和子目录路径）→ 展开到全部依赖入口
         let (from_common, _) =
             resolve_manual_targets(&graph, Some(vec!["tonemap_shared".to_owned()]));
         assert!(from_common.iter().any(|s| s == "present_tonemap"));
+        let (from_common_subpath, _) = resolve_manual_targets(
+            &graph,
+            Some(vec!["common/post/tonemap_shared.wgsl".to_owned()]),
+        );
+        assert!(from_common_subpath.iter().any(|s| s == "present_tonemap"));
 
         // 不存在的名字 → 空列表（调用方回报错）
         let (missing, _) =

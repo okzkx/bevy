@@ -70,7 +70,7 @@ mod tests {
     /// 锁定命中属性重心权重与 Vulkan 规范一致（防止顶点权重循环错位）。
     #[test]
     fn ray_hit_attributes_use_vulkan_vertex_weights() {
-        let source = include_str!("../../../../shaders/common/raytracing.wgsl");
+        let source = include_str!("../../../../shaders/common/ray_tracing/raytracing.wgsl");
         for expression in [
             "g.position = p0 * w + p1 * bary.x + p2 * bary.y;",
             "g.normal = n0 * w + n1 * bary.x + n2 * bary.y;",

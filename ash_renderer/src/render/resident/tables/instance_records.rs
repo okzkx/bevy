@@ -1,6 +1,6 @@
 //! 实例表记录族 ABI 常量、布局镜像断言与 `pack_*` / `decode_*` 编解码。
 //!
-//! 跨端布局与 `shaders/common/instance.wgsl` 逐字节同序，并由 `build.rs::HOST_LAYOUT_GATE`
+//! 跨端布局与 `shaders/common/core/instance.wgsl` 逐字节同序，并由 `HOST_LAYOUT_GATE`
 //! 在编译期互证。本模块纯 CPU，不碰 Vulkan 句柄。
 
 use bevy::material::AlphaMode;

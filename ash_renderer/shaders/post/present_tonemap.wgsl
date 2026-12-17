@@ -17,10 +17,10 @@
 // 曝光是独立模块（shaders/post/exposure.wgsl），手动模式下倍数恒 1，本 shader
 // 与没有它时逐像素相同。
 // 调试显示模式（mode != 0）时 HDR 里是直出的可视化，跳过 bloom 与色调映射，免得失真。
-// #import frame
-// #import fullscreen
-// #import tonemap_shared
-// #import color_grading
+// #import core/frame
+// #import core/fullscreen
+// #import post/tonemap_shared
+// #import post/color_grading
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(2) var hdr_tex: texture_2d<f32>;

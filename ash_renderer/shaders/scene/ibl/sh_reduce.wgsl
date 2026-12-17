@@ -4,7 +4,7 @@
 //
 // 接口：b0 = partial 表、b1 = SH 缓冲（9×vec4，xyz = RGB，w=0）。
 // dispatch = 1（前 9 个线程各认领一个系数；线程数取 32）。
-// #import ibl
+// #import lighting/ibl
 
 const SH_THREADS: u32 = 256u;
 

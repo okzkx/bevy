@@ -2,8 +2,8 @@
 // 仅针对 push.dirty_mask 指定的脏级联，一趟完成：
 // ① 世界保守包围盒推导 → ② 级联六平面剔除 → ③ 远级联亚 texel 小投射体剔除 →
 // ④ 独立光空间阴影 LOD 选档 → ⑤ 原子压缩写入单面不透明 / 双面不透明 / MASK 命令环与诊断标记。
-// #import lod_pick
-// #import shadow_ubo
+// #import core/lod_pick
+// #import lighting/shadow_ubo
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(1) var<storage, read> models: array<mat4x4f>;

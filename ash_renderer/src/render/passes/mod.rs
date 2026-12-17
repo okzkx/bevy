@@ -10,7 +10,7 @@
 //! | `lighting` | 光源分簇与延迟光照合成 |
 //! | `transparent` | 透明层：挑选、排序、命令组装与前向绘制 |
 //! | `post` | 后处理：Bloom、tonemap、SMAA |
-//! | `sky` | 程序化天空参数（天空函数在 `shaders/common/sky.wgsl`） |
+//! | `sky` | 程序化天空参数（天空函数在 `shaders/common/lighting/sky.wgsl`） |
 //! | `ibl` | 环境光照：天空 → 环境 cubemap、SH-L2 漫反射、GGX 预滤波高光 |
 //! | `ray_tracing` | 求交器调试面：光线求交描述符集、RGBA16F 调试图、TLAS 组装与主射线两条 compute |
 //! | `gi` | 表面缓存全局光照：Volume/cell 格子系统、patch 池与分配回收、估计与时空滤波、屏幕查表、patch 调试视图 |

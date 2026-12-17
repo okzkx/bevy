@@ -20,7 +20,7 @@
 // 只有本帧有命中（w > 0）时才夹取历史色；w = 0 的 texel 只让权重按 tw 衰减，颜色保持，
 // 避免「未命中帧把颜色按 (1-tw) 拉向 0」造成边界梳齿。
 
-// #import frame
+// #import core/frame
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;

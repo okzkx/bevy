@@ -51,7 +51,7 @@ impl fmt::Display for ShaderCompileError {
             Self::Io { path, source } => write!(f, "读写 {} 失败: {source}", path.display()),
             Self::InvalidImportName { file, name } => write!(
                 f,
-                "{}: 非法片段名 `{name}`（只允许 [A-Za-z0-9_]，对应 shaders/common/<name>.wgsl）",
+                "{}: 非法片段名 `{name}`（只允许 `/` 分隔的 [A-Za-z0-9_] 路径段，对应 shaders/common/<name>.wgsl）",
                 file.display()
             ),
             Self::CyclicImport { file, chain } => {

@@ -6,7 +6,7 @@
 //
 // 集合：只有 G-buffer 采样集（b2 = HDR 中间目标、b4 = 采样器），不需要帧 UBO。
 
-// #import fullscreen
+// #import core/fullscreen
 
 @group(0) @binding(2) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(4) var gbuf_sampler: sampler;

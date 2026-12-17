@@ -127,7 +127,7 @@ fn walkthrough_sample_matches_contract() {
 
 #[test]
 fn depth_edge_relative_and_auto_volume_match_contracts() {
-    let wgsl = include_str!("../../../../../shaders/common/gi_cell.wgsl");
+    let wgsl = include_str!("../../../../../shaders/common/gi/cell.wgsl");
     assert!(wgsl.contains("const DEPTH_EDGE_RELATIVE: f32 = 0.015;"));
     assert!(wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
     assert!(wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));

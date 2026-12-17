@@ -9,10 +9,10 @@
 // - IBL 关（`frame.ibl_enabled == 0`）时不减任何东西（合成端那时也没有 IBL/室内高光）。
 // - 不做混合：全屏管线写满每像素，所以 `clear: None` 也不需要读旧 HDR。
 
-// #import frame
-// #import fullscreen
-// #import ibl
-// #import brdf
+// #import core/frame
+// #import core/fullscreen
+// #import lighting/ibl
+// #import lighting/brdf
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;

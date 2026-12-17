@@ -22,8 +22,8 @@
 //   g = 命中面视距（场景物体是否移动），两者同时通过才接纳历史。
 //   不做 Hi-Z（线性步进）。
 
-// #import frame
-// #import ibl
+// #import core/frame
+// #import lighting/ibl
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;

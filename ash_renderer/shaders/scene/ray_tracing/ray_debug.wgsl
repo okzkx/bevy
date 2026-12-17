@@ -12,9 +12,9 @@
 // 主射线：像素 → uv → NDC（y 翻转与合成 pass 的 world_from_depth 同式）→ reverse-Z
 // 近平面点（ndc.z=1；ndc.z=0 是无限远点，w=0 反投影出 NaN）→ 方向 = 近点 - 相机。
 enable wgpu_ray_query;
-// #import frame
-// #import instance
-// #import raytracing
+// #import core/frame
+// #import core/instance
+// #import ray_tracing/raytracing
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(1) @binding(0) var<uniform> frame: FrameUniforms;

@@ -8,7 +8,7 @@
 // 接口：b0 = radiance 缓存、b1 = SH 缓冲（已折叠 A_l）、b2 = stats（16 个 f32：
 // [0]=l=0 相对误差、[1..15]=14 个法线的相对误差）。
 // dispatch = 1（线程 0 做 l=0，线程 0..13 各做一个法线；无共享内存、无屏障）。
-// #import ibl
+// #import lighting/ibl
 
 const SH_SAMPLES: u32 = 1024u;
 

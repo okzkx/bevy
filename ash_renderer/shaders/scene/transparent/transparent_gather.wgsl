@@ -8,7 +8,7 @@
 // set1 = 透明命令链集（b0 索引列表 / b2 命令环 / b3 计数）。
 // push（4B）：count = 在场行数上界（guard 用；实际条数以 t_count[0] 为准，
 // dispatch 按 CPU 上界走满、超计数的 invocation 直接返回）。
-// #import lod_pick
+// #import core/lod_pick
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(3) var<storage, read> marks: array<u32>;

@@ -4,10 +4,10 @@
 // - 天空背景（depth == 0）与背光面（NoL <= 0）零采样早退
 // - 硬件 sampler_comparison + 世界角半径物理 PCSS v2 + RPDB + IGN 级间过渡 + 远距淡出
 // - 屏幕空间短步进接触阴影（Screen-Space Contact Shadows），消灭路沿/墙脚/杆底漂浮感
-// #import fullscreen
-// #import frame
-// #import shadow_ubo
-// #import shadow
+// #import core/fullscreen
+// #import core/frame
+// #import lighting/shadow_ubo
+// #import lighting/shadow
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
