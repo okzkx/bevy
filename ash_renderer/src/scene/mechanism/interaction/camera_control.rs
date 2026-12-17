@@ -31,6 +31,8 @@ use super::camera_orbit::{
 use super::drag_session::{DragSession, FramePointerContext};
 use super::pointer_capture::{PointerCapture, PointerCaptureSet};
 use super::remote_mouse_feed::{RemoteFrameInput, RemoteMouseFeed};
+use super::virtual_cursor_settings::VirtualCursorSettings;
+use super::virtual_cursor_state::{update_virtual_cursor, VirtualCursorSet, VirtualCursorState};
 
 use ash_macros::system;
 
@@ -99,11 +101,18 @@ impl Plugin for AshCameraControlPlugin {
             .init_resource::<CameraMotionSettings>()
             .init_resource::<CameraInputArbiter>()
             .init_resource::<RemoteMouseFeed>()
+            .init_resource::<VirtualCursorSettings>()
+            .init_resource::<VirtualCursorState>()
             .add_systems(
                 Update,
-                camera_control
-                    .in_set(CameraControlSet)
-                    .after(PointerCaptureSet),
+                (
+                    update_virtual_cursor
+                        .in_set(VirtualCursorSet)
+                        .before(CameraControlSet),
+                    camera_control
+                        .in_set(CameraControlSet)
+                        .after(PointerCaptureSet),
+                ),
             );
     }
 }

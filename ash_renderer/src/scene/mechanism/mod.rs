@@ -50,8 +50,9 @@ pub(crate) use interaction::{
 pub use interaction::{
     apply_sun_rotation, clamp_elevation, sun_rotation, AshCameraControlPlugin,
     AshLightControlPlugin, CameraControlMode, CameraInputArbiter, CameraMotionSettings,
-    CameraOrbit, PointerCapture, PointerCaptureSet, RemoteMouseFeed, SunOrbit,
-    BOOST_MULTIPLIER_RANGE, INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE,
-    LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE, ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE,
-    SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE, ZOOM_STEP_RANGE,
+    CameraOrbit, PointerCapture, PointerCaptureSet, RemoteMouseFeed, SunOrbit, VirtualCursorSet,
+    VirtualCursorSettings, VirtualCursorState, VirtualCursorVisualKey, BOOST_MULTIPLIER_RANGE,
+    INSPECT_SPEED_FACTOR_RANGE, LOCAL_HOLD_SECS_RANGE, LOOK_SENSITIVITY_RANGE, MAX_DT_RANGE,
+    ROAM_SPEED_RANGE, ROAM_WHEEL_STEP_RANGE, SLOW_MULTIPLIER_RANGE, SMOOTHING_RANGE,
+    VIRTUAL_CURSOR_SCALE_RANGE, VIRTUAL_CURSOR_TIMEOUT_RANGE, ZOOM_STEP_RANGE,
 };

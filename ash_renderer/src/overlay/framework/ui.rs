@@ -33,8 +33,12 @@ use crate::overlay::tool_window::{
 };
 use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
+use crate::overlay::widgets::virtual_cursor::VirtualCursor;
 use crate::render::EguiPassTiming;
-use crate::scene::{apply_transform_edits, PointerCapture, PointerCaptureSet, TransformEditQueue};
+use crate::scene::{
+    apply_transform_edits, PointerCapture, PointerCaptureSet, TransformEditQueue, VirtualCursorSet,
+    VirtualCursorVisualKey,
+};
 
 use ash_macros::system;
 
@@ -63,7 +67,7 @@ impl Plugin for OverlayPlugin {
                     maintain_entity_tree.run_if(entity_tree_page_active),
                     collect_selected_details.run_if(entity_tree_page_active),
                     load_activity_tick,
-                    run_egui_pass,
+                    run_egui_pass.after(VirtualCursorSet),
                     apply_transform_edits,
                 )
                     .chain(),
@@ -123,8 +127,7 @@ fn publish_pointer_capture(
     *capture = match state {
         Some(state) => PointerCapture {
             over_ui: state.ctx.egui_is_using_pointer()
-                || cursor
-                    .is_some_and(|pos| pointer_over_ui(&state.ctx, egui::pos2(pos.x, pos.y))),
+                || cursor.is_some_and(|pos| pointer_over_ui(&state.ctx, egui::pos2(pos.x, pos.y))),
             wants_keyboard: state.ctx.egui_wants_keyboard_input(),
         },
         None => PointerCapture::default(),
@@ -212,6 +215,8 @@ struct PassGate<'w, 's> {
     last_cam_rot: Local<'s, Option<(Option<Quat>, bool)>>,
     /// 上次面板 pass 时读到的灯姿态与灯盘开关（变化 → 面板 pass 重跑，灯盘重画）
     last_light: Local<'s, Option<(Option<Quat>, bool)>>,
+    /// 上次面板 pass 时绘制的虚拟光标视觉签名（None = 未绘制；仅视觉变化才重画）
+    last_virtual_cursor: Local<'s, Option<VirtualCursorVisualKey>>,
     /// 面板 pass 跳过帧标记（门控翻转帧补发一次当前位置）
     skipped_since_pass: Local<'s, bool>,
     /// egui 自身请求的立即重绘（动画/悬停渐变/光标闪烁）→ 下帧强制重跑
@@ -263,8 +268,17 @@ fn run_egui_pass(
         .last_cam_rot
         .is_none_or(|(_, last_show)| last_show != cam_show);
     let cam_rot_changed = cam_show_changed
-        || (any_gizmo_visible && gate.last_cam_rot.is_none_or(|(last_rot, _)| last_rot != cam_rot));
+        || (any_gizmo_visible
+            && gate
+                .last_cam_rot
+                .is_none_or(|(last_rot, _)| last_rot != cam_rot));
     let light_changed = *gate.last_light != Some((light_rot, light_show));
+    let cursor_cfg = ui.tools.virtual_cursor_settings();
+    let cursor_sig = ui
+        .tools
+        .virtual_cursor_state()
+        .visual_signature(cursor_cfg.scale);
+    let cursor_changed = *gate.last_virtual_cursor != cursor_sig;
     // 指针在面板层上；与输入仲裁同一判定
     let over_ui = |pos: egui::Pos2| pointer_over_ui(&state.ctx, pos);
     let mut panel_events = false;
@@ -291,6 +305,8 @@ fn run_egui_pass(
         // 相机旋转/灯姿态变化：坐标轴指示器在面板 pass 里画，须同帧跟上
         || cam_rot_changed
         || light_changed
+        // 虚拟鼠标 2D 光标位置/按键/显隐/动画变化才触发重画，静止或关闭零开销
+        || cursor_changed
         || panel_events;
     *gate.force_next = false;
 
@@ -324,6 +340,16 @@ fn run_egui_pass(
         if ui.load_activity.active {
             AssetLoadPopup { ctx: &state.ctx }.show();
         }
+        // 虚拟鼠标 2D 光标画在最顶 Debug 画笔层，不拦截点击也不污染输入仲裁
+        let cursor_cfg_draw = ui.tools.virtual_cursor_settings();
+        if cursor_cfg_draw.enabled {
+            VirtualCursor {
+                ctx: &state.ctx,
+                state: ui.tools.virtual_cursor_state(),
+                scale: cursor_cfg_draw.scale,
+            }
+            .show();
+        }
         let egui::FullOutput {
             shapes,
             mut textures_delta,
@@ -349,13 +375,23 @@ fn run_egui_pass(
     let cam_show_after = ui.tools.camera_gizmo_show();
     let light_after = ui.tools.light_rotation();
     let show_after = ui.tools.light_gizmo_show();
-    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show) {
+    let cursor_cfg_after = ui.tools.virtual_cursor_settings();
+    if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show)
+        || cursor_cfg_after != cursor_cfg
+    {
         *gate.force_next = true;
     }
     // 记账：pass 真跑成后才算"已绘制"（跳过帧不吃掉该重画的边沿）
     if panel_due {
         *gate.last_cam_rot = Some((cam_rot, cam_show_after));
         *gate.last_light = Some((light_after, show_after));
+        *gate.last_virtual_cursor = if cursor_cfg_after.enabled {
+            ui.tools
+                .virtual_cursor_state()
+                .visual_signature(cursor_cfg_after.scale)
+        } else {
+            None
+        };
         *gate.last_size = size;
     }
     frame.pixels_per_point = ppp;
