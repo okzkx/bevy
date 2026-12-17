@@ -2,6 +2,7 @@
 //! `render_loop` 的 `draw_frame`。GPU 实现本体在 `crate::render::passes`，与本目录同名。
 
 mod cluster;
+mod debug_draw;
 mod gi;
 mod ibl;
 mod overlay;
@@ -14,6 +15,9 @@ mod transparent;
 mod visibility;
 
 pub(in crate::driver) use self::cluster::{create_cluster_build_draw, ClusterInput};
+pub(in crate::driver) use self::debug_draw::{
+    prepare_debug_draw, DebugDrawFrameArgs, DebugDrawInput,
+};
 pub(in crate::driver) use self::gi::{GiFrameArgs, GiInput};
 pub(in crate::driver) use self::ibl::IblInput;
 pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput, UiDrawOutput};

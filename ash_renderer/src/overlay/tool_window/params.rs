@@ -6,10 +6,10 @@ use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
     Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
-    GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool,
-    MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger, PostGpu,
-    RayTracingSettings, ReflectionSettings, RenderMode, ShaderReloadState, ShadowGpu,
-    ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
+    GiSettings, IblSettings, ImageCache, IndirectStats, LightGizmoSettings, LightGizmoStats,
+    LodDiagnostics, LodSettings, MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings,
+    PerfLedger, PostGpu, RayTracingSettings, ReflectionSettings, RenderMode, ShaderReloadState,
+    ShadowGpu, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
@@ -132,6 +132,9 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     direct_light_ui: ResMut<'w, DirectLightUiState>,
     /// 坐标轴指示器开关（相机盘 + 光方向辅助盘；内存态）
     light_gizmo: ResMut<'w, AxisGizmoSettings>,
+    /// 3D 光源 Gizmo 设置与最近帧统计（与 BRP 同源）
+    light_gizmo_3d: ResMut<'w, LightGizmoSettings>,
+    light_gizmo_stats: Res<'w, LightGizmoStats>,
     /// 相机控制设置与双源输入仲裁态（相机控制页读写）
     camera_motion: ResMut<'w, CameraMotionSettings>,
     camera_arbiter: Res<'w, CameraInputArbiter>,
@@ -168,7 +171,10 @@ impl ToolWindowParams<'_, '_> {
             || self.tree_state.is_changed()
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::Pipeline
-                && self.shader_reload.is_changed())
+                && (self.shader_reload.is_changed() || self.light_gizmo_3d.is_changed()))
+            || (self.tool_state.visible
+                && self.tool_state.page == ToolPage::DirectLight
+                && (self.light_gizmo_3d.is_changed() || self.light_gizmo_stats.is_changed()))
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::Color
                 && self.color_scope_reader.is_changed())
@@ -279,6 +285,7 @@ impl ToolWindowParams<'_, '_> {
                 smaa: &mut self.smaa_settings,
                 color_scope: &mut self.color_scope_settings,
                 shader_reload: &mut self.shader_reload,
+                light_gizmo_3d: &mut self.light_gizmo_3d,
             }
             .show(body),
             ToolPage::RayTracing => {
@@ -304,6 +311,8 @@ impl ToolWindowParams<'_, '_> {
                     &self.grading_settings.tod.keyframes,
                     &mut self.direct_light_ui.all_lights,
                     &mut self.light_gizmo,
+                    &mut self.light_gizmo_3d,
+                    *self.light_gizmo_stats,
                 );
                 page
             }
@@ -434,6 +443,7 @@ impl ToolWindowParams<'_, '_> {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "直接光页聚合日光查询与 2D/3D 光源辅助开关")]
 fn show_direct_light(
     body: &mut egui::Ui,
     lights: &mut Query<
@@ -448,6 +458,8 @@ fn show_direct_light(
     keyframes: &[crate::render::post_config::TodKeyframe; 5],
     all_lights: &mut bool,
     gizmo: &mut AxisGizmoSettings,
+    light_gizmo_3d: &mut LightGizmoSettings,
+    light_gizmo_stats: LightGizmoStats,
 ) {
     let mut count = 0usize;
     let mut first: Option<(Entity, SunOrbit, f32)> = None;
@@ -476,6 +488,8 @@ fn show_direct_light(
         keyframes,
         all_lights,
         gizmo,
+        light_gizmo_3d,
+        light_gizmo_stats,
     }
     .show(body);
     if let Some(edit) = edit {

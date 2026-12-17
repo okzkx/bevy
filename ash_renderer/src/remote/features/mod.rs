@@ -10,6 +10,7 @@ pub(crate) mod gap;
 pub(crate) mod gi;
 pub(crate) mod grading;
 pub(crate) mod ibl;
+pub(crate) mod light_gizmo;
 pub(crate) mod lod;
 pub(crate) mod ray_tracing;
 pub(crate) mod render_settings;

@@ -16,12 +16,12 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        BindlessTextureTable, Context, FramePool, FrameUniformTable, GBufferGpu, GBufferStage,
-        GiGpu, GiStage, GpuTimer, IblGpu, IblStage, ImageCache, InstanceTable, LightingGpu,
-        LightingStage, MeshPool, OverlayGpu, PostGpu, PostStage, RayTracingGpu, RayTracingSettings,
-        RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu, ShadowStage,
-        SsaoGpu, SsaoStage, Swapchain, TransparentGpu, TransparentStage, Uploader, VisibilityGpu,
-        VisibilityStage, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        BindlessTextureTable, Context, DebugDrawGpu, FramePool, FrameUniformTable, GBufferGpu,
+        GBufferStage, GiGpu, GiStage, GpuTimer, IblGpu, IblStage, ImageCache, InstanceTable,
+        LightingGpu, LightingStage, MeshPool, OverlayGpu, PostGpu, PostStage, RayTracingGpu,
+        RayTracingSettings, RayTracingStage, ReflectionGpu, ReflectionStage, SetLayouts, ShadowGpu,
+        ShadowStage, SsaoGpu, SsaoStage, Swapchain, TransparentGpu, TransparentStage, Uploader,
+        VisibilityGpu, VisibilityStage, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -145,6 +145,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let shadow_gpu = shadow_stage.finish(&ctx, &set_layouts, ray_tracing_stage.is_some())?;
     let transparent_gpu = transparent_stage.finish(&ctx, &set_layouts)?;
     let overlay_gpu = OverlayGpu::new(&ctx, &set_layouts)?;
+    let debug_draw_gpu = DebugDrawGpu::new(&ctx, &set_layouts)?;
     let lighting_gpu = lighting_stage.finish(&ctx, &set_layouts)?;
     let ssao_gpu = ssao_stage.finish(&ctx, &set_layouts)?;
     let reflection_gpu = reflection_stage.finish(&ctx, &set_layouts)?;
@@ -174,6 +175,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             shadow_gpu,
             transparent_gpu,
             overlay_gpu,
+            debug_draw_gpu,
             lighting_gpu,
             ssao_gpu,
             reflection_gpu,
@@ -245,6 +247,7 @@ init_chain! {
     ShadowGpu => shadow_gpu,
     IblGpu => ibl_gpu,
     OverlayGpu => overlay_gpu,
+    DebugDrawGpu => debug_draw_gpu,
     FramePool => frame_pool,
     Swapchain => swapchain,
     InstanceTable => instance_table,

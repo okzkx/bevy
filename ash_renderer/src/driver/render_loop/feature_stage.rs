@@ -10,16 +10,17 @@ use crate::{
         streaming::sample_gaps,
         view::{write_frame_ubo, FrameUboWriteArgs, SceneInput},
     },
-    render::{GiEmissiveIncrement, GiFrameState, TlasDirtyHint},
+    render::{DebugLineVertex, GiEmissiveIncrement, GiFrameState, TlasDirtyHint},
     scene::GapSnapshot,
 };
 
 use super::frame_input::{FrameGpuInput, PassFrame, RayTracingInput};
 use super::prepare::{
-    create_cluster_build_draw, create_overlay_draw, prepare_ray_tracing, prepare_visibility,
-    shadow_frame_draw, transparent_draw, ClusterInput, GiFrameArgs, GiInput, IblInput,
-    OverlayInput, PostInput, RayTracingFrameArgs, ReflectionFrameArgs, ReflectionInput,
-    ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
+    create_cluster_build_draw, create_overlay_draw, prepare_debug_draw, prepare_ray_tracing,
+    prepare_visibility, shadow_frame_draw, transparent_draw, ClusterInput, DebugDrawFrameArgs,
+    DebugDrawInput, GiFrameArgs, GiInput, IblInput, OverlayInput, PostInput, RayTracingFrameArgs,
+    ReflectionFrameArgs, ReflectionInput, ShadowInput, SsaoInput, TransparentInput,
+    VisibilityInput,
 };
 use super::stage_state::{
     build_visibility_ring_ops, compute_scgi_pack, FrameOutcomes, PreparedFeatures, ScenePrepared,
@@ -36,11 +37,13 @@ pub(super) struct FeaturePrepCtx<'a, 'w, 's> {
     pub(super) cluster: &'a mut ClusterInput<'w, 's>,
     pub(super) gap_snapshot: &'a mut ResMut<'w, GapSnapshot>,
     pub(super) overlay: &'a mut OverlayInput<'w, 's>,
+    pub(super) debug_draw: &'a mut DebugDrawInput<'w>,
     pub(super) gi: &'a mut GiInput<'w>,
     pub(super) gi_local: &'a mut Local<'s, GiFrameState>,
     pub(super) ssao: &'a mut SsaoInput<'w>,
     pub(super) reflection: &'a mut ReflectionInput<'w>,
     pub(super) gap_scratch: &'a mut Vec<u8>,
+    pub(super) debug_line_scratch: &'a mut Vec<DebugLineVertex>,
 }
 
 /// 执行阶段 2：`prepare_ray_tracing` 严格早于 GI 与 RT 阴影消费 `ray_set`。
@@ -203,6 +206,18 @@ pub(super) fn run_feature_stage<'rt, 't>(
         },
     )?;
     let cluster_prepared = create_cluster_build_draw(c.cluster, sc.indirect_count);
+    let debug_lines = prepare_debug_draw(
+        c.debug_draw,
+        DebugDrawFrameArgs {
+            ctx: &c.gpu.ctx,
+            slot,
+            extent,
+            scene_aabb: sc.scene_aabb,
+            directional_lights: &c.scene.lights,
+            clusters: c.cluster.gpu.clusters(),
+        },
+        c.debug_line_scratch,
+    )?;
     let post_prepared = c.post.prepare(slot, sc.display_mode)?;
 
     let outcomes = FrameOutcomes {
@@ -243,6 +258,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
         gi: gi_prepared.prepared.draw,
         scgi_set: gi_prepared.scgi_set,
         post: post_prepared,
+        debug_lines,
         ui,
         outcomes,
         visible_among_live: vis.visible_among_live,

@@ -122,6 +122,7 @@ pub(super) fn run_scene_stage(
         display_mode,
         ibl_plan,
         shadow_plan,
+        scene_aabb,
         scene_extents: scene_aabb.map_or(Vec3::ZERO, |(mn, mx)| mx - mn),
         scene_clean,
         model_only,

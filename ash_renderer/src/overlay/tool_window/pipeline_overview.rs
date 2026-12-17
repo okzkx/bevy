@@ -8,9 +8,9 @@ use bevy::prelude::*;
 use super::ToolPage;
 use crate::render::{
     BloomSettings, ColorScopeSettings, CullSettings, FrameTrace, GiSettings, IblSettings,
-    LodSettings, OcclusionSettings, PerfLedger, RayTracingSettings, ReflectionSettings, RenderMode,
-    SegmentId, ShaderReloadMode, ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings,
-    SsaoSettings, TraceState,
+    LightGizmoSettings, LodSettings, OcclusionSettings, PerfLedger, RayTracingSettings,
+    ReflectionSettings, RenderMode, SegmentId, ShaderReloadMode, ShaderReloadState,
+    ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TraceState,
 };
 
 /// 管线总览的跨帧 UI 状态（子行折叠）。
@@ -352,6 +352,7 @@ pub(in crate::overlay) struct PipelinePage<'a> {
     pub(in crate::overlay) smaa: &'a mut SmaaSettings,
     pub(in crate::overlay) color_scope: &'a mut ColorScopeSettings,
     pub(in crate::overlay) shader_reload: &'a mut ShaderReloadState,
+    pub(in crate::overlay) light_gizmo_3d: &'a mut LightGizmoSettings,
 }
 
 impl PipelinePage<'_> {
@@ -368,6 +369,9 @@ impl PipelinePage<'_> {
             }
             ui.separator();
             ui.monospace(mode_name(self.mode));
+            ui.separator();
+            ui.checkbox(&mut self.light_gizmo_3d.enabled, "光源 Gizmo")
+                .on_hover_text("一键开关场景 3D 光源线框与自发光标记（详细分类见「直接光方向」页）");
         });
 
         show_shader_reload_bar(ui, self.shader_reload);

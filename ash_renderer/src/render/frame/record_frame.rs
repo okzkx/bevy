@@ -316,10 +316,14 @@ impl FramePool {
             view.record(device, cb);
         }
 
-        // neighborhood + UI 闭环：自动配对 cmd_begin_rendering / cmd_end_rendering。
+        // neighborhood + 3D 调试线框 + UI 闭环：自动配对 cmd_begin_rendering / cmd_end_rendering。
+        let gbuffer_sampled = res.gbuffer.sampled_set(slot);
         feature
             .post
             .record_neighborhood_with(device, cb, target.view, extent, || {
+                if let Some(lines) = &feature.debug_lines {
+                    lines.record(device, cb, res.frame_set, gbuffer_sampled, extent);
+                }
                 if let Some(ui) = &feature.ui {
                     ui.record(device, cb, res.bindless_set, extent);
                 }

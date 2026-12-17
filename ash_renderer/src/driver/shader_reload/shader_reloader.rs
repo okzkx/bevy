@@ -13,9 +13,10 @@ use bevy::prelude::*;
 use ash_macros::system;
 
 use crate::render::{
-    Context, GBufferGpu, GiGpu, IblGpu, LightingGpu, OverlayGpu, PostGpu, RayTracingGpu,
-    ReflectionGpu, RuntimeShader, SetLayouts, ShaderDependencyGraph, ShaderOverrides,
-    ShaderReloadState, ShaderReloadTrigger, ShadowGpu, SsaoGpu, TransparentGpu, VisibilityGpu,
+    Context, DebugDrawGpu, GBufferGpu, GiGpu, IblGpu, LightingGpu, OverlayGpu, PostGpu,
+    RayTracingGpu, ReflectionGpu, RuntimeShader, SetLayouts, ShaderDependencyGraph,
+    ShaderOverrides, ShaderReloadState, ShaderReloadTrigger, ShadowGpu, SsaoGpu, TransparentGpu,
+    VisibilityGpu,
 };
 
 use super::shader_dir::{resolve_shaders_dir, ShaderDirResolution};
@@ -38,6 +39,7 @@ pub(crate) struct ReloadGpuPacks<'w> {
     lighting: ResMut<'w, LightingGpu>,
     transparent: ResMut<'w, TransparentGpu>,
     overlay: ResMut<'w, OverlayGpu>,
+    debug_draw: ResMut<'w, DebugDrawGpu>,
     post: ResMut<'w, PostGpu>,
     visibility: ResMut<'w, VisibilityGpu>,
     ibl: ResMut<'w, IblGpu>,
@@ -65,6 +67,10 @@ impl ReloadGpuPacks<'_> {
                 .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
         );
         rebuilt.extend(self.overlay.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(
+            self.debug_draw
+                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
+        );
         rebuilt.extend(self.post.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
         rebuilt.extend(
             self.visibility

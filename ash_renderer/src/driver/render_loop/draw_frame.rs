@@ -90,12 +90,14 @@ pub(crate) fn draw_frame(
             transparent,
             gap_snapshot,
             overlay,
+            debug_draw,
             ray_tracing,
             gi,
             gi_local,
             ssao,
             reflection,
             gap_scratch,
+            debug_line_scratch,
             ..
         } = &mut input;
         let prepared_features = prepare_features(
@@ -113,11 +115,13 @@ pub(crate) fn draw_frame(
                 cluster,
                 gap_snapshot,
                 overlay,
+                debug_draw,
                 gi,
                 gi_local,
                 ssao,
                 reflection,
                 gap_scratch,
+                debug_line_scratch,
             },
             ray_tracing,
             transparent,

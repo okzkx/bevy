@@ -126,5 +126,10 @@ pub use passes::post::{
     ColorScopeReader, ColorScopeSettings, ExposureSettings, PostGpu, PostPrepareInput,
     PostPrepared, PostStage, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
+pub use passes::debug_draw::{
+    light_tint_srgb, orthonormal_basis, port as debug_draw_port, resolve_directional_anchor,
+    DebugDrawGpu, DebugLineBuilder, DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc,
+    LightGizmoSettings, LightGizmoStats, DEBUG_LINE_VERTEX_CAPACITY,
+};
 pub use passes::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint};
 pub(crate) use passes::overlay::UiVertex;
