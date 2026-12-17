@@ -9,6 +9,7 @@ use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{stages, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
@@ -27,7 +28,6 @@ use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::Context;
 
 use super::table_schema::GI_SET_DESC;
 use super::targets::{SCGI_SAMPLE_SET_DESC, SCGI_TARGET_SET_DESC};
@@ -194,22 +194,14 @@ pub(crate) static SCREEN_GUIDE_PIPELINE: PipelineDesc = compute_desc(
 pub(crate) static SCREEN_GATHER_PIPELINE: PipelineDesc = compute_desc(
     "gi_screen_gather",
     &shader_abi::SCREEN_GATHER,
-    &[
-        &FRAME_UNIFORM_SET_DESC,
-        &GI_SET_DESC,
-        &SCGI_TARGET_SET_DESC,
-    ],
+    &[&FRAME_UNIFORM_SET_DESC, &GI_SET_DESC, &SCGI_TARGET_SET_DESC],
     GI_SCREEN_GATHER_PUSH_SIZE,
 );
 
 pub(crate) static SCREEN_TEMPORAL_PIPELINE: PipelineDesc = compute_desc(
     "gi_screen_temporal",
     &shader_abi::SCREEN_TEMPORAL,
-    &[
-        &FRAME_UNIFORM_SET_DESC,
-        &GI_SET_DESC,
-        &SCGI_TARGET_SET_DESC,
-    ],
+    &[&FRAME_UNIFORM_SET_DESC, &GI_SET_DESC, &SCGI_TARGET_SET_DESC],
     GI_SCREEN_TEMPORAL_PUSH_SIZE,
 );
 
@@ -439,12 +431,30 @@ impl GiPipelines {
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
-        self.scrolling
-            .reload_if_affected(ctx, &SCROLLING_PIPELINE, layouts, overrides, dirty, rebuilt)?;
-        self.eviction
-            .reload_if_affected(ctx, &EVICTION_PIPELINE, layouts, overrides, dirty, rebuilt)?;
-        self.defrag
-            .reload_if_affected(ctx, &DEFRAG_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.scrolling.reload_if_affected(
+            ctx,
+            &SCROLLING_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.eviction.reload_if_affected(
+            ctx,
+            &EVICTION_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.defrag.reload_if_affected(
+            ctx,
+            &DEFRAG_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
         self.alloc.reload_if_affected(
             ctx,
             &PATCH_ALLOC_PIPELINE,
@@ -516,10 +526,22 @@ impl GiPipelines {
             dirty,
             rebuilt,
         )?;
-        self.denoise
-            .reload_if_affected(ctx, &DENOISE_PIPELINE, layouts, overrides, dirty, rebuilt)?;
-        self.upsample
-            .reload_if_affected(ctx, &UPSAMPLE_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+        self.denoise.reload_if_affected(
+            ctx,
+            &DENOISE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
+        self.upsample.reload_if_affected(
+            ctx,
+            &UPSAMPLE_PIPELINE,
+            layouts,
+            overrides,
+            dirty,
+            rebuilt,
+        )?;
         self.cover.reload_if_affected(
             ctx,
             &PATCH_VIEW_PIPELINE,

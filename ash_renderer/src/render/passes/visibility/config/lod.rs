@@ -3,7 +3,7 @@
 use bevy::prelude::Resource;
 
 use crate::render::core::port_error::PortError;
-use crate::render::MAX_LOD_LEVELS;
+use crate::render::resident::tables::instance_table::MAX_LOD_LEVELS;
 
 /// 屏幕覆盖尺寸 → 自然档位：`floor(log2(threshold / s))`，`s` 每减半升一档，
 /// clamp 进 `[0, max_levels-1]`（`s ≥ 阈值` → 0 最细档；完全离屏 `s=0` → 最粗档）。
@@ -105,7 +105,7 @@ pub struct LodDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::{lod_hysteresis_level, lod_raw_level, validate_lod_params};
-    use crate::render::MAX_LOD_LEVELS as MAX_LEVELS;
+    use crate::render::resident::tables::instance_table::MAX_LOD_LEVELS as MAX_LEVELS;
 
     #[test]
     fn raw_level_bands() {

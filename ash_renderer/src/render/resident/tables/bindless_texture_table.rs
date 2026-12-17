@@ -5,7 +5,7 @@
 //! - **建表先核对限额**：设备的 UPDATE_AFTER_BIND 限额是单独一套（不看普通的
 //!   `maxPerStageDescriptorSampledImages`），不够 [`TABLE_CAPACITY`] 就报错，不缩容量。
 //! - **UPDATE_AFTER_BIND 要三处一起开**：binding 旗标、layout 的 `UPDATE_AFTER_BIND_POOL`、
-//!   pool 的 `UPDATE_AFTER_BIND`，漏一处报 VUID-03000；设备 feature 在 [`crate::render::Context`]。
+//!   pool 的 `UPDATE_AFTER_BIND`，漏一处报 VUID-03000；设备 feature 在 [`crate::render::core::device::context::Context`]。
 //! - **槽 0 是 fallback**：白色 1×1 + 线性采样器，建表时占好、永不回收。缺贴图的 draw 用它，
 //!   因为 PARTIALLY_BOUND 的空槽不能访问。
 //! - **只往新槽写**：UPDATE_AFTER_BIND 允许绑定后更新描述符，但不允许覆盖在飞 draw 还在读的

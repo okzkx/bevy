@@ -6,7 +6,7 @@ use crate::{
     common::error_syntax::{OptionTierExt, ResultTierExt},
     render::{
         instance_abi::OBJECT_RECORD_SIZE,
-        sampler_key,
+        sampler_abi::sampler_key,
         transfer_abi::{block_bytes, StagingCopy, StagingImageCopy, UploadBatch},
         ConvertedMesh, GpuImage, MeshSlot, PoolRange,
     },
@@ -135,9 +135,10 @@ pub(super) fn upload_batch(
             continue;
         }
         // RGBA8 未压缩直通：上一阶段已验 Some，取不到是状态矛盾
-        let image = image_assets
-            .get(&item.handle)
-            .ok_or_fatal(format!("贴图 {:?} 在规格映射与排批之间消失,状态矛盾", item.id))?;
+        let image = image_assets.get(&item.handle).ok_or_fatal(format!(
+            "贴图 {:?} 在规格映射与排批之间消失,状态矛盾",
+            item.id
+        ))?;
         let bytes = image
             .data
             .as_ref()

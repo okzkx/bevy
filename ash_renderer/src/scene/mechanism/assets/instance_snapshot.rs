@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
-use crate::render::{conservative_world_aabb, visibility_port::decode_lod_gap_bits, MeshPool};
-
-use super::{
-    AssetInvalidations, GapMode, GapSnapshot, InstanceLedger, ResidencySettings,
+use crate::render::{
+    instance_abi::conservative_world_aabb, visibility_port::decode_lod_gap_bits, MeshPool,
 };
+
+use super::{AssetInvalidations, GapMode, GapSnapshot, InstanceLedger, ResidencySettings};
 
 /// 单条已分配实例槽且网格已常驻的可绘行快照。
 #[derive(Clone, Copy, Debug)]

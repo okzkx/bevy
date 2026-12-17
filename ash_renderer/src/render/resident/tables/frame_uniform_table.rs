@@ -13,8 +13,9 @@ use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::{
     BufferHandle, BufferRole, FrameRings, GpuBuffer, MemoryContract,
 };
-use crate::render::MAX_FRAMES_IN_FLIGHT;
+use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 
+use super::frame_uniforms::identity_frame_uniforms;
 pub use super::frame_uniforms::{
     pack_frame_uniforms, unpack_frame_uniforms, FrameUniformsData, FRAME_MODE_AO, FRAME_MODE_DEPTH,
     FRAME_MODE_IBL_DIFFUSE, FRAME_MODE_IBL_SPECULAR, FRAME_MODE_LAMBERT, FRAME_MODE_METALLIC,
@@ -22,7 +23,6 @@ pub use super::frame_uniforms::{
     FRAME_MODE_ROUGHNESS, FRAME_MODE_SSAO, FRAME_MODE_UNLIT, FRAME_UBO_SIZE,
     PLACEHOLDER_DIR_TO_LIGHT,
 };
-use super::frame_uniforms::identity_frame_uniforms;
 
 /// set1 每帧 UBO（b0，[`FRAME_UBO_SIZE`]）。
 pub(crate) static FRAME_UNIFORM_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(

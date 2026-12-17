@@ -9,7 +9,8 @@ use std::f32::consts::TAU;
 use bevy::math::{ops, Mat4, Quat, Vec2, Vec3};
 
 use crate::render::{
-    project_world_to_logical, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
+    debug_draw_port::project_world_to_logical, LightBadgeHitTarget, LightGizmoKind,
+    LightGizmoMarker,
 };
 
 /// 单帧最多绘制的 2D 光源徽标数（避免极密集场景图标堆成一团）。
@@ -48,7 +49,11 @@ impl LightBadgesVisualKey {
         let r = if cam_rot.w < 0.0 { -cam_rot } else { cam_rot };
         Self {
             generation,
-            cam_pos_mm: [q(cam_pos.x, 1000.0), q(cam_pos.y, 1000.0), q(cam_pos.z, 1000.0)],
+            cam_pos_mm: [
+                q(cam_pos.x, 1000.0),
+                q(cam_pos.y, 1000.0),
+                q(cam_pos.z, 1000.0),
+            ],
             cam_rot_q: [
                 q(r.x, 10000.0),
                 q(r.y, 10000.0),
@@ -93,7 +98,12 @@ impl LightBadges<'_> {
                 continue;
             };
             let distance_m = (marker.world_pos - self.cam_pos).length();
-            let alpha = distance_fade(marker.kind, distance_m, marker.range_hint, marker.highlighted);
+            let alpha = distance_fade(
+                marker.kind,
+                distance_m,
+                marker.range_hint,
+                marker.highlighted,
+            );
             if alpha <= 0.04 {
                 continue;
             }
@@ -115,21 +125,28 @@ impl LightBadges<'_> {
             b.marker
                 .highlighted
                 .cmp(&a.marker.highlighted)
-                .then_with(|| a.marker.kind.priority_rank().cmp(&b.marker.kind.priority_rank()))
+                .then_with(|| {
+                    a.marker
+                        .kind
+                        .priority_rank()
+                        .cmp(&b.marker.kind.priority_rank())
+                })
                 .then_with(|| b.marker.importance.total_cmp(&a.marker.importance))
                 .then_with(|| a.distance_m.total_cmp(&b.distance_m))
         });
 
-        let mut accepted: Vec<ProjectedBadge> = Vec::with_capacity(candidates.len().min(MAX_DRAWN_BADGES));
+        let mut accepted: Vec<ProjectedBadge> =
+            Vec::with_capacity(candidates.len().min(MAX_DRAWN_BADGES));
         for cand in candidates {
             if accepted.len() >= MAX_DRAWN_BADGES && !cand.marker.highlighted {
                 break;
             }
-            let min_dist = if cand.marker.kind == LightGizmoKind::Emissive && !cand.marker.highlighted {
-                EMISSIVE_MIN_SPACING_PT
-            } else {
-                ANALYTIC_MIN_SPACING_PT
-            };
+            let min_dist =
+                if cand.marker.kind == LightGizmoKind::Emissive && !cand.marker.highlighted {
+                    EMISSIVE_MIN_SPACING_PT
+                } else {
+                    ANALYTIC_MIN_SPACING_PT
+                };
             let min_dist_sq = min_dist * min_dist;
             let crowded = accepted
                 .iter()
@@ -210,7 +227,11 @@ fn badge_radius(kind: LightGizmoKind, highlighted: bool) -> f32 {
         LightGizmoKind::Point | LightGizmoKind::Spot => 11.0,
         LightGizmoKind::Emissive => 8.5,
     };
-    if highlighted { base + 2.5 } else { base }
+    if highlighted {
+        base + 2.5
+    } else {
+        base
+    }
 }
 
 fn rgba(rgb: [u8; 3], alpha: f32) -> egui::Color32 {
@@ -226,7 +247,14 @@ fn draw_badge(painter: &egui::Painter, item: &ProjectedBadge) {
     let border_w = if item.marker.highlighted { 2.0 } else { 1.3 };
     let bg = rgba([14, 17, 24], 175.0 * a);
     let fg = rgba(tint, 245.0 * a);
-    let ring = rgba(tint, if item.marker.highlighted { 255.0 } else { 205.0 } * a);
+    let ring = rgba(
+        tint,
+        if item.marker.highlighted {
+            255.0
+        } else {
+            205.0
+        } * a,
+    );
 
     match item.marker.kind {
         LightGizmoKind::Directional => {
@@ -300,10 +328,19 @@ mod tests {
 
     #[test]
     fn distance_fade_drops_smoothly_and_preserves_highlighted() {
-        assert_eq!(distance_fade(LightGizmoKind::Emissive, 5.0, 1.0, false), 1.0);
+        assert_eq!(
+            distance_fade(LightGizmoKind::Emissive, 5.0, 1.0, false),
+            1.0
+        );
         assert!(distance_fade(LightGizmoKind::Emissive, 25.0, 1.0, false) < 1.0);
-        assert_eq!(distance_fade(LightGizmoKind::Emissive, 200.0, 1.0, false), 0.0);
-        assert_eq!(distance_fade(LightGizmoKind::Emissive, 500.0, 1.0, true), 1.0);
+        assert_eq!(
+            distance_fade(LightGizmoKind::Emissive, 200.0, 1.0, false),
+            0.0
+        );
+        assert_eq!(
+            distance_fade(LightGizmoKind::Emissive, 500.0, 1.0, true),
+            1.0
+        );
         assert!(distance_fade(LightGizmoKind::Directional, 500.0, 10.0, false) > 0.3);
     }
 

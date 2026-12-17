@@ -13,12 +13,16 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::view::LightQuery,
     render::{
-        compute_outline_scissor, conservative_world_aabb, estimate_emissive_power,
-        filter_emissive_by_power, light_tint_srgb, resolve_directional_anchor, Context,
-        DebugDrawGpu, DebugLineBuilder, DebugLineDraw, DebugLineVertex, DirectionalGizmoDesc,
-        EmissiveAreaLight, LightClusterTable, LightGizmoKind, LightGizmoMarker,
-        LightGizmoMarkerList, LightGizmoSettings, LightGizmoStats, MeshPool, OutlineFrameDraw,
-        OutlinePrimitiveDraw, OutlineSettings, OutlineStats,
+        debug_draw_prep::{
+            compute_outline_scissor, estimate_emissive_power, filter_emissive_by_power,
+            light_tint_srgb, resolve_directional_anchor, DebugLineBuilder, DebugLineDraw,
+            DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight, OutlineFrameDraw,
+            OutlinePrimitiveDraw,
+        },
+        instance_abi::conservative_world_aabb,
+        Context, DebugDrawGpu, LightClusterTable, LightGizmoKind, LightGizmoMarker,
+        LightGizmoMarkerList, LightGizmoSettings, LightGizmoStats, MeshPool, OutlineSettings,
+        OutlineStats,
     },
     scene::{InstanceLedger, SelectedEntity},
 };
@@ -105,8 +109,11 @@ impl EmissiveGizmoCache {
             });
         }
         // 按估算辐射功率降序：优先绘制最强主力灯板，顶点上限触发时低功率微饰灯自然靠后。
-        self.items
-            .sort_by(|a, b| b.power.total_cmp(&a.power).then_with(|| a.entity.cmp(&b.entity)));
+        self.items.sort_by(|a, b| {
+            b.power
+                .total_cmp(&a.power)
+                .then_with(|| a.entity.cmp(&b.entity))
+        });
         self.last_ledger_len = ledger.len();
         self.last_live_count = live_count;
         self.valid = true;
@@ -302,7 +309,12 @@ pub(in crate::driver) fn prepare_debug_draw(
         let light_entity = entity_for_light_slot(light_slot);
         let is_selected = selected_light_slot == Some(light_slot)
             || (selected_entity.is_some() && selected_entity == light_entity);
-        let category_on = gizmo_master && if is_spot { settings.show_spot } else { settings.show_point };
+        let category_on = gizmo_master
+            && if is_spot {
+                settings.show_spot
+            } else {
+                settings.show_point
+            };
         if !category_on && !is_selected {
             continue;
         }

@@ -8,7 +8,7 @@ use ash::{vk, Device};
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::create_bound_image_memory;
-use crate::render::Context;
+use crate::render::core::device::context::Context;
 
 /// 深度数组总层数：2 层双缓冲 c0 + 3 层持久缓存 c1..c3。
 pub const SHADOW_ARRAY_LAYERS: usize = 5;
@@ -54,7 +54,10 @@ impl ShadowDepthArray {
                     .array_layers(SHADOW_ARRAY_LAYERS as u32)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED)
+                    .usage(
+                        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                            | vk::ImageUsageFlags::SAMPLED,
+                    )
                     .sharing_mode(vk::SharingMode::EXCLUSIVE)
                     .initial_layout(vk::ImageLayout::UNDEFINED),
                 None,
@@ -178,10 +181,7 @@ impl ShadowDepthArray {
             vk::Format::D16_UNORM => 2u64,
             _ => 4u64,
         };
-        u64::from(self.map_size)
-            * u64::from(self.map_size)
-            * (SHADOW_ARRAY_LAYERS as u64)
-            * bpp
+        u64::from(self.map_size) * u64::from(self.map_size) * (SHADOW_ARRAY_LAYERS as u64) * bpp
     }
 }
 

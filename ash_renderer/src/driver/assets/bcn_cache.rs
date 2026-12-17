@@ -17,7 +17,7 @@ use bevy::log::warn;
 
 use super::bcn::{mip_extent, BakedBcn, TextureRole, BAKE_VERSION};
 use crate::common::bytes::{read_i32_le, read_u32_le, read_u64_le};
-use crate::render::full_mip_chain;
+use crate::render::image_abi::full_mip_chain;
 use crate::render::transfer_abi::{block_bytes, level_bytes};
 
 /// 缓存目录（相对运行目录；与资产根同侧，gitignore 挡住不入库）。
@@ -94,7 +94,10 @@ impl BcnCache {
     #[must_use]
     pub(in crate::driver) fn open_dir(dir: PathBuf) -> Self {
         if let Err(e) = fs::create_dir_all(&dir) {
-            warn!("BCn 缓存目录 {} 创建失败({e}),本次全程现烤不落盘", dir.display());
+            warn!(
+                "BCn 缓存目录 {} 创建失败({e}),本次全程现烤不落盘",
+                dir.display()
+            );
         }
         Self { dir }
     }
@@ -268,7 +271,9 @@ fn read_header_from_file(file: &mut File, file_len: u64) -> Result<BcnCacheHeade
         .ok_or_else(|| "Mip 偏移表长度溢出".to_string())?;
     let payload_start = FIXED_HEADER_LEN as u64 + table_bytes_len as u64;
     if file_len < payload_start {
-        return Err(format!("文件长度 {file_len}B 不足头部+偏移表 {payload_start}B"));
+        return Err(format!(
+            "文件长度 {file_len}B 不足头部+偏移表 {payload_start}B"
+        ));
     }
     let mut table_bytes = vec![0u8; table_bytes_len];
     file.read_exact(&mut table_bytes)
@@ -294,7 +299,10 @@ fn read_header_from_file(file: &mut File, file_len: u64) -> Result<BcnCacheHeade
 /// 解析固定 28 字节头部并校验语义（格式/尺寸/级数有界，防 shift 溢出或非法 VkImage）。
 fn parse_fixed_header(bytes: &[u8]) -> Result<(vk::Format, u32, u32, u32), String> {
     if bytes.len() < FIXED_HEADER_LEN {
-        return Err(format!("连 {FIXED_HEADER_LEN}B 都不够,实际 {}B", bytes.len()));
+        return Err(format!(
+            "连 {FIXED_HEADER_LEN}B 都不够,实际 {}B",
+            bytes.len()
+        ));
     }
     if &bytes[..8] != MAGIC {
         return Err("魔数不符".into());
@@ -371,7 +379,10 @@ fn cache_from_bytes(bytes: &[u8]) -> Result<BakedBcn, String> {
     let table_len = mip_levels as usize * MIP_ENTRY_LEN;
     let payload_start = FIXED_HEADER_LEN + table_len;
     if bytes.len() < payload_start {
-        return Err(format!("字节长度 {}B 不足偏移表 {payload_start}B", bytes.len()));
+        return Err(format!(
+            "字节长度 {}B 不足偏移表 {payload_start}B",
+            bytes.len()
+        ));
     }
     let _table = parse_mip_table(
         &bytes[FIXED_HEADER_LEN..payload_start],
@@ -441,7 +452,9 @@ mod tests {
         let full_loaded = cache.load(key).expect("应可读出全链");
         assert_eq!(full_loaded.data, full.data);
 
-        let tail = cache.load_range(key, 3).expect("应可按偏移直读尾部 Mip 3..6");
+        let tail = cache
+            .load_range(key, 3)
+            .expect("应可按偏移直读尾部 Mip 3..6");
         let expected_tail = full.slice_from(3).unwrap();
         assert_eq!(tail.base_mip, 3);
         assert_eq!((tail.width, tail.height), (4, 4));

@@ -7,11 +7,11 @@ use bevy::prelude::*;
 
 use super::ToolPage;
 use crate::render::{
+    debug_draw_port::{OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE},
     BloomSettings, ColorScopeSettings, CullSettings, FrameTrace, GiSettings, IblSettings,
     LightGizmoSettings, LodSettings, OcclusionSettings, OutlineSettings, OutlineStats, PerfLedger,
     RayTracingSettings, ReflectionSettings, RenderMode, SegmentId, ShaderReloadMode,
     ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TraceState,
-    OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
 };
 
 /// 管线总览的跨帧 UI 状态（子行折叠）。
@@ -374,9 +374,13 @@ impl PipelinePage<'_> {
             ui.monospace(mode_name(self.mode));
             ui.separator();
             ui.checkbox(&mut self.light_gizmo_3d.enabled, "光源 Gizmo")
-                .on_hover_text("一键开关场景 3D 光源线框与自发光标记（详细分类见「直接光方向」页）");
+                .on_hover_text(
+                    "一键开关场景 3D 光源线框与自发光标记（详细分类见「直接光方向」页）",
+                );
             ui.checkbox(&mut self.outline.enabled, "选中描边")
-                .on_hover_text("开关选中物体/子树外轮廓高亮（未选中时零绘制耗时、首次选中前零掩码显存）");
+                .on_hover_text(
+                    "开关选中物体/子树外轮廓高亮（未选中时零绘制耗时、首次选中前零掩码显存）",
+                );
             if self.outline.enabled {
                 ui.add(
                     egui::DragValue::new(&mut self.outline.width_px)

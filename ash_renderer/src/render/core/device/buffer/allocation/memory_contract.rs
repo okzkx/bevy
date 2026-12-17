@@ -13,7 +13,7 @@ pub fn align_up(value: u64, alignment: u64) -> u64 {
     (value + (alignment - 1)) & !(alignment - 1)
 }
 
-/// 设备内存事实的快照。内容恒定，克隆即拷贝：原件住 [`crate::render::Context`]，
+/// 设备内存事实的快照。内容恒定，克隆即拷贝：原件住 [`crate::render::core::device::context::Context`]，
 /// 池和上传器各持一份。
 #[derive(Clone)]
 pub struct MemoryContract {

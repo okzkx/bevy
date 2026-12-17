@@ -16,6 +16,7 @@ use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{
     create_graphics_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
     PipelineHandle,
@@ -24,7 +25,6 @@ use crate::render::core::record::graphics::PipelineRef;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::Context;
 
 use super::super::resources::{ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, NORMAL_FORMAT};
 

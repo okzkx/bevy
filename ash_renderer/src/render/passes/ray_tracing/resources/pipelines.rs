@@ -17,12 +17,12 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::Context;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
@@ -31,7 +31,11 @@ const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 pub(crate) static RAY_SCENE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "ray_scene",
     &[
-        BindingDesc::new(0, DescKind::AccelerationStructure, stages(&[COMPUTE, FRAGMENT])),
+        BindingDesc::new(
+            0,
+            DescKind::AccelerationStructure,
+            stages(&[COMPUTE, FRAGMENT]),
+        ),
         BindingDesc::new(1, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
         BindingDesc::new(2, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
     ],

@@ -29,8 +29,9 @@ use super::thumbnails::{
     TextureThumbnails,
 };
 use crate::render::{
-    conservative_world_aabb, ImageCache, InstanceTable, LightingGpu, MeshPool, RayTracingGpu,
-    RayTracingSettings, SlotVisibilityDiag, VisibilityGpu, LIGHT_FLAG_SHADOW, LIGHT_TYPE_SPOT,
+    instance_abi::conservative_world_aabb, ImageCache, InstanceTable, LightingGpu, MeshPool,
+    RayTracingGpu, RayTracingSettings, SlotVisibilityDiag, VisibilityGpu, LIGHT_FLAG_SHADOW,
+    LIGHT_TYPE_SPOT,
 };
 use crate::scene::{InstanceLedger, LodGroups, SelectedEntity};
 
@@ -230,8 +231,11 @@ pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
     let material_id = er
         .get::<MeshMaterial3d<StandardMaterial>>()
         .map(|m| m.0.id());
-    details.light_card = collect_entity_light_summary(&er, selected.light_slot())
-        .or_else(|| selected.light_slot().and_then(|s| collect_light_slot_summary(world, s)));
+    details.light_card = collect_entity_light_summary(&er, selected.light_slot()).or_else(|| {
+        selected
+            .light_slot()
+            .and_then(|s| collect_light_slot_summary(world, s))
+    });
     if let Some(t) = er.get::<Transform>() {
         let (yaw, pitch, roll) = t.rotation.to_euler(EulerRot::YXZ);
         details.local = Some(TransformVals {
@@ -384,7 +388,9 @@ fn build_material_summary(mat: &StandardMaterial) -> MaterialSummary {
 }
 
 fn collect_entity_light_summary(er: &EntityRef, light_slot: Option<u32>) -> Option<LightSummary> {
-    let pos = er.get::<GlobalTransform>().map(|g| g.translation().to_array());
+    let pos = er
+        .get::<GlobalTransform>()
+        .map(|g| g.translation().to_array());
     if let Some(dir) = er.get::<DirectionalLight>() {
         let srgb = dir.color.to_srgba();
         return Some(LightSummary {
@@ -504,12 +510,12 @@ fn build_gpu_resources(
     let world_aabb_size = mesh_slot.zip(ledger_row).map(|(slot, row)| {
         let (bmin, bmax) =
             conservative_world_aabb(&row.model, slot.local_aabb.0, slot.local_aabb.1);
-            [
-                (bmax[0] - bmin[0]).abs(),
-                (bmax[1] - bmin[1]).abs(),
-                (bmax[2] - bmin[2]).abs(),
-            ]
-        });
+        [
+            (bmax[0] - bmin[0]).abs(),
+            (bmax[1] - bmin[1]).abs(),
+            (bmax[2] - bmin[2]).abs(),
+        ]
+    });
 
     let (lod_total, lod_resident) = mesh_id.map_or((0, 0), |id| {
         if let Some(levels) = world

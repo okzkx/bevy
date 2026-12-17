@@ -17,7 +17,7 @@ use crate::render::core::device::buffer::{
 use crate::render::core::device::one_shot_readback::fill_device_buffer_ranges;
 use crate::render::passes::gi::config::{GiGateSnapshot, SurfaceCacheConfig};
 use crate::render::resident::tables::light_record::{LightRecord, LIGHT_RECORD_SIZE};
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use super::table_schema::{
     gi_frame_after_submission, misc_table_bytes, patch_table_bytes, GiEmissiveBuildStat,
@@ -25,8 +25,8 @@ use super::table_schema::{
     GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE, GI_EMISSIVE_CAPACITY,
     GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE,
     GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
-    GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE,
-    RING_CONFIG_WORDS, STATS_READBACK_SIZE,
+    GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS,
+    STATS_READBACK_SIZE,
 };
 use super::uniforms::{
     identity_uniforms, pack_surface_cache_uniforms, SurfaceCacheUniformsData, GI_UBO_SIZE,
@@ -144,8 +144,12 @@ impl SurfaceCacheTable {
             BufferRole::DeviceStorage,
             ResidentUsage::GpuSlotLifecycle,
         )?;
-        let patch_irradiance =
-            FrameParity::new(device, contract, irradiance_bytes, BufferRole::DeviceStorage)?;
+        let patch_irradiance = FrameParity::new(
+            device,
+            contract,
+            irradiance_bytes,
+            BufferRole::DeviceStorage,
+        )?;
         let filtered_irradiance0 = ResidentBuffer::create(
             device,
             contract,
@@ -187,7 +191,12 @@ impl SurfaceCacheTable {
         for ubo in ubos.iter_mut() {
             ubo.write(0, &initial)?;
         }
-        let counters = FrameRings::new(device, contract, GI_COUNTERS_SIZE, BufferRole::DeviceStorage)?;
+        let counters = FrameRings::new(
+            device,
+            contract,
+            GI_COUNTERS_SIZE,
+            BufferRole::DeviceStorage,
+        )?;
         let light_bytes = u64::from(GI_LIGHT_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
         let mut gi_lights = FrameRings::new(device, contract, light_bytes, BufferRole::Storage)?;
         for buffer in gi_lights.iter_mut() {

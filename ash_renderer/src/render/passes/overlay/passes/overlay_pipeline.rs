@@ -20,12 +20,12 @@ use crate::render::core::binding::set_layout::{stages, DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::buffer::BufferHandle;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
 use crate::render::core::record::graphics::{
     bind_graphics, bind_vertex_index, set_viewport, PipelineRef,
 };
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
-use crate::render::Context;
 
 /// push 范围覆盖全 16B、双阶段：screen_size 在 vertex 用，槽位在 fragment 用。
 pub(crate) static OVERLAY_PIPELINE: PipelineDesc = PipelineDesc {

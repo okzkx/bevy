@@ -5,8 +5,8 @@ use ash::{vk, Device};
 use crate::common::error::Result;
 use crate::render::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use crate::render::core::device::buffer::create_bound_image_memory;
+use crate::render::core::device::context::Context;
 use crate::render::core::device::one_shot_readback::OneShotReadback;
-use crate::render::Context;
 
 pub(super) struct ScgiImage {
     device: Device,

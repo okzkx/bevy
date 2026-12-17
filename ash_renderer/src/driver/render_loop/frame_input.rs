@@ -15,8 +15,9 @@ use crate::{
         view::{SceneAabbCache, SceneInput},
     },
     render::{
-        BindlessTextureTable, Context, DebugLineVertex, FramePool, FrameTrace, FrameUniformTable,
-        GiFrameState, GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
+        debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, FramePool, FrameTrace,
+        FrameUniformTable, GiFrameState, GpuTimer, PerfLedger, RayTracingGpu, RayTracingSettings,
+        Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };

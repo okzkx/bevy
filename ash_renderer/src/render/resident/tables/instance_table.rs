@@ -34,9 +34,9 @@ use crate::render::core::device::buffer::{
     ResidentUsage,
 };
 use crate::render::core::device::context::Context;
+use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 use crate::render::core::device::one_shot_readback::{fill_device_buffer_ranges, readback_buffer};
 use crate::render::core::device::slot_allocator::SlotAllocator;
-use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 pub use super::instance_records::{
     conservative_world_aabb, material_alpha_fields, material_is_transparent, pack_lod_entry,
@@ -718,7 +718,12 @@ impl InstanceTable {
     ///
     /// # Errors
     /// 回读提交/映射失败。
-    pub fn readback_occ_marks(&self, ctx: &Context, frame: usize, count: usize) -> Result<Vec<u32>> {
+    pub fn readback_occ_marks(
+        &self,
+        ctx: &Context,
+        frame: usize,
+        count: usize,
+    ) -> Result<Vec<u32>> {
         readback_u32_ring(ctx, self.occ_mark_rings.raw(frame), count)
     }
 

@@ -14,8 +14,8 @@ use crate::render::core::binding::set_layout::{
 };
 use crate::render::core::binding::storage_sets;
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings};
+use crate::render::core::device::context::Context;
 use crate::render::core::device::one_shot_readback::readback_buffer;
-use crate::render::Context;
 
 use super::super::config::TRANSPARENT_CAPACITY;
 
@@ -91,8 +91,9 @@ impl TransparentTargets {
             commands,
             counts,
         };
-        let mut slots = Vec::with_capacity(crate::render::MAX_FRAMES_IN_FLIGHT);
-        for slot in 0..crate::render::MAX_FRAMES_IN_FLIGHT {
+        let mut slots =
+            Vec::with_capacity(crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT);
+        for slot in 0..crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT {
             slots.push([
                 this.index_lists.raw(slot),
                 this.keys.raw(slot),
@@ -145,8 +146,7 @@ impl TransparentTargets {
     pub fn readback_count(&self, ctx: &Context, slot: usize) -> Result<u32> {
         let mut bytes = [0u8; 4];
         readback_buffer(ctx, self.counts.raw(slot), &mut bytes)?;
-        read_u32_le(&bytes, 0)
-            .ok_or_else(|| VulkanError::Contract("透明行计数回读解码失败".into()))
+        read_u32_le(&bytes, 0).ok_or_else(|| VulkanError::Contract("透明行计数回读解码失败".into()))
     }
 
     /// 低频 BRP 诊断同步回读第 `slot` 帧槽的索引列表和深度键。
