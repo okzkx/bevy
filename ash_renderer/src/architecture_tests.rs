@@ -20,18 +20,8 @@ const RENDER_DIRECT_SUBS: &[&str] = &[
 /// 双轨体量守卫：骨架/皮肤/宿主常规生产文件单文件行数红线。
 const CORE_FILE_LINE_LIMIT: usize = 700;
 
-/// 既有超 700 行历史热点文件的棘轮上限（只许拆分缩减、绝不许继续膨胀；拆完后从本表移除）。
-const GRANDFATHERED_HOTSPOT_LIMITS: &[(&str, usize)] = &[
-    (
-        "scene/mechanism/assets/gltf_stream/gltf_stream_manager.rs",
-        1040,
-    ),
-    ("render/resident/tables/instance_table.rs", 860),
-    ("render/passes/visibility/resources/hiz_pyramid.rs", 800),
-    ("render/passes/visibility/passes/scheduler.rs", 770),
-    ("scene/mechanism/assets/instance_ledger.rs", 740),
-    ("driver/upload/prepare.rs", 710),
-];
+/// 既有超 700 行历史热点文件的棘轮上限（已全部拆分清零，不再豁免任何核心生产文件）。
+const GRANDFATHERED_HOTSPOT_LIMITS: &[(&str, usize)] = &[];
 
 fn src_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")

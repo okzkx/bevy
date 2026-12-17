@@ -1,8 +1,11 @@
 //! GPU 驱动的可见性链：四层自治包（配置 → 资源 → 执行 → 控制面），涵盖视锥剔除、
 //! Hi-Z 遮挡剔除、LOD 选档、间接绘制命令组装与 Hi-Z 深度归约。
 //!
-//! - **九段位置**：② 前置计算（`frustum_cull → hiz_occlusion → lod_select → build_indirect`）；
-//!   ⑥ Hi-Z 深度归约（⑤.5 透明前向之后，供两帧后遮挡测试采样）。
+//! - **三层归属**：层 1 · 骨架核心（GPU-driven 裁剪与间接命令主干）。
+//! - **帧阶段位置**：② 前置计算（`frustum_cull → hiz_occlusion → lod_select → build_indirect`）；
+//!   ⑧ Hi-Z 深度金字塔归约（⑦ 透明前向之后、⑨ 后处理之前，供下帧遮挡与 SSR 采样）。
+//! - **输入 / 输出**：读实例表 + 帧 UBO + 上帧 Hi-Z 金字塔；写 b3/b6/b8 可见性环、b5 间接命令环与本帧 Hi-Z 金字塔。
+//! - **关档策略**：剔除 / 遮挡 / LOD 各自关档由 GPU 填全可见或最细档；空场跳过全部 dispatch。
 //! - **对外稳定契约**：通过 `pub(crate) use self::config::cull;` 稳定提供
 //!   `visibility::cull::{frustum_planes, aabb_visible}` 给 `passes/shadow`。
 //!

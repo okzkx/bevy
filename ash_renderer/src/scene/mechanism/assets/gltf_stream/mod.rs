@@ -4,8 +4,10 @@
 mod gltf_header;
 mod gltf_image_reader;
 mod gltf_mesh_reader;
+mod gltf_skeleton_builder;
 mod gltf_stream_config;
 mod gltf_stream_manager;
+mod gltf_stream_workers;
 mod streaming_load_progress;
 
 pub use gltf_stream_config::{GltfStreamConfig, SceneLoaderMode};

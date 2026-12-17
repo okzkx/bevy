@@ -7,6 +7,7 @@
 //! | [`error_syntax`] | 错误处理语法糖（`or_warn`/`or_fatal`/`ok_or_fatal`/`fatal` 一行冒泡、`unwrap_or_return!` 判空早退） |
 //! | [`once_log`] | 一次性日志门控 [`once_log::OnceLog`]（替代散落 `Local<bool>` 告警去重样板） |
 //! | [`ppm`] | 零 `expect` 的 RGB8/RGBA8 → PPM (P6) 编码与写盘助手 |
+//! | [`priority_worker_pool`] | 通用最小堆优先级后台工作线程池（支持每线程独立状态与优雅退出） |
 //!
 //! 依赖方向：本层是最底层，不依赖任何其他顶层模块；其余各层都可以向下依赖
 //! 本层（分层总览见 lib.rs）。
@@ -16,3 +17,4 @@ pub mod error;
 pub mod error_syntax;
 pub mod once_log;
 pub mod ppm;
+pub mod priority_worker_pool;

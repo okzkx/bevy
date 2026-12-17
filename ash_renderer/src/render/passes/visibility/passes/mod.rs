@@ -1,6 +1,7 @@
 //! 可见性链执行层：视锥剔除、Hi-Z 遮挡、LOD 选档、Indirect 组装与 Hi-Z 深度归约 pass。
 
 pub mod cull;
+pub mod diag_sampler;
 pub mod hiz_frame;
 pub mod hiz_reduce;
 pub mod indirect;

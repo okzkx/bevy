@@ -1,6 +1,8 @@
 //! 屏幕空间反射（SSR）：合成后 HDR 上的世界空间光线步进 + 时域重投影，命中失败回退 IBL。
 //!
-//! - **九段位置**：④.7（⑤ 合成写完 HDR 之后、⑤.5 透明层之前），按 `HDR 拷贝 → 步进/解析 compute → 全分辨率合成` 三步执行。
+//! - **三层归属**：层 2 · 皮肤（核心基础屏幕空间镜面反射）。
+//! - **帧阶段位置**：⑥ 主着色与反射后半（延迟合成写完 HDR 之后、`[挂点 PostOpaqueAtmosphere]` 与 ⑦ 透明前向之前），
+//!   按 `HDR 拷贝 → 步进/解析 compute → 全分辨率合成` 三步执行。
 //! - **输入 / 输出**：读合成后 HDR + G-buffer 采样集 + 帧 UBO + IBL 集；写反射图（rgb = 命中色，a = 权重 w）
 //!   并增量回写 HDR（`HDR = hdr_copy + w·(hit − ibl_spec)`）。
 //! - **关档策略**：`ReflectionSettings::enabled == false` 或非 Lambert 调试模式时三段全跳过（`None`），
