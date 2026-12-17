@@ -1,43 +1,34 @@
 //! 上传编排:消费 [`InstanceLedger`] 的**待盘点行**(新增/换柄的增量,非全量快照),
-//! 把未驻留的 `Assets<Mesh>` 去重转换、未驻留的贴图经材质五槽去重建图,合成
-//! **一个批次**送进 GPU(网格进池、贴图进 dedicated memory)。零裸 Vulkan 调用——
-//! 资源操作全部走 [`crate::render`] 的 pool/uploader/images 出口。
+//! 把未驻留的 `Assets<Mesh>` 去重转换、未驻留的贴图经材质五槽去重建图,按每帧预算合成
+//! **一个批次**送进 GPU(网格进池、贴图进 dedicated memory)，并驱动贴图渐进式 Mipmap
+//! 流送（低清尾部先驻留保底，近处无缝换槽升至高清，超预算降级回低清不退白图）。
 //!
-//! 时序:PostUpdate 账本对账 → Last:准备 + 上传提交 → 同帧图形提交(draw 挂 ticket
-//! 信号量等待,见 render/frame/record.rs)。排序在 [`AshUploadPlugin`] 声明。
-//!
-//! 失败分流:资产未到货/转换拒绝 = 循环内逐项降级,就地 warn 下帧重试,不进错误通道;
-//! 提前 return 的 Vulkan/账本失败 = `or_fatal`/`ok_or_fatal` 冒泡致命退出。提交失败不
-//! 发布票据,池内 bump 游标随下次容量保证自然前移,不留指向未上传数据的账本行。
-//!
-//! 增量:发现侧只把"新增/换柄"的行放进脏集,静态场景脏集为空,零盘点零上传;已全驻留
-//! 的行就地清标,空批不提交。资产身份跨行跨帧去重,只有驻留缓存查无才转换上传。未到货
-//! 的行保持脏标下帧重试,记账在 [`AssetReadiness`](pending 身份 → 等待帧数);加载
-//! 失败/转换拒绝进 failed 集不再重试,有失败腿且无 pending 腿的行出队。
-//!
-//! 贴图上传:staging 字节 → `vkCmdCopyBufferToImage`,前后置布局屏障在 uploader 图像段;
-//! `ImageSampler::Default` 按 ImagePlugin 全局默认(linear)解析,格式角色以
-//! `texture_descriptor.format` 的 Srgb 后缀为准,不二次推断。
+//! 时序:PostUpdate 账本对账 → Last:驻留 tick → 上传准备与提交 → 同帧图形提交。
 
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
-    app::OnAppExitSystems, asset::AssetId, ecs::system::SystemParam, image::Image,
-    pbr::StandardMaterial, prelude::*,
+    app::OnAppExitSystems,
+    asset::AssetId,
+    camera::Camera,
+    ecs::system::SystemParam,
+    image::{Image, ImageSamplerDescriptor},
+    pbr::StandardMaterial,
+    prelude::*,
 };
 
 use ash_macros::system;
 
 use crate::{
     common::error_syntax::{OnceLog, ResultTierExt},
-    driver::assets::{BakeError, BcnWorkOutcome, BcnWorkerPool},
+    driver::assets::{BakeError, BcnWorkOutcome, BcnWorkerPool, TextureRole},
     render::{
         instance_abi::OBJECT_RECORD_SIZE, BindlessTextureTable, Context, FramePool, ImageCache,
         InstanceTable, MeshPool, OverlayGpu, RayTracingGpu, Uploader,
     },
     scene::{
-        AssetInvalidations, AssetReadiness, AssetRetirements, InstanceLedger, LodDemand, LodGroups,
-        ResidencySet,
+        AssetInvalidations, AssetReadiness, AssetRetirements, ImageMipDemand, InstanceLedger,
+        LodDemand, LodGroups, MipStreamingStats, ResidencySet, UploadBudgetSettings,
     },
 };
 
@@ -71,6 +62,9 @@ impl Plugin for AshUploadPlugin {
                 .run_if(resource_exists::<AssetInvalidations>)
                 .run_if(resource_exists::<AssetReadiness>)
                 .run_if(resource_exists::<AssetRetirements>)
+                .run_if(resource_exists::<UploadBudgetSettings>)
+                .run_if(resource_exists::<ImageMipDemand>)
+                .run_if(resource_exists::<MipStreamingStats>)
                 .after(ResidencySet)
                 .before(crate::driver::draw_frame)
                 .before(OnAppExitSystems),
@@ -78,7 +72,26 @@ impl Plugin for AshUploadPlugin {
     }
 }
 
-/// 上传状态(跨帧 `Local`):warn 去重 + "增量链首次清账"一次性日志。
+/// 后台 BCn 线程池已完成、待主线程上传消费的单条结果。
+pub(super) struct BcnReadyEntry {
+    pub(super) image_epoch: u64,
+    pub(super) cache_key: u64,
+    pub(super) role: TextureRole,
+    pub(super) outcome: Result<BcnWorkOutcome, BakeError>,
+}
+
+/// 已纳入 Mipmap 流送追踪的贴图元信息（用于后台 `FromCache` 升降级，不碰源像素）。
+#[derive(Clone)]
+pub(super) struct BcnImageMeta {
+    pub(super) handle: Handle<Image>,
+    pub(super) cache_key: u64,
+    pub(super) role: TextureRole,
+    pub(super) sampler: ImageSamplerDescriptor,
+    pub(super) tail_base_mip: u32,
+    pub(super) image_epoch: u64,
+}
+
+/// 上传状态(跨帧 `Local`):warn 去重、后台 BCn 池、流送追踪账与一次性日志。
 #[derive(Default)]
 struct UploadState {
     /// 转换拒绝已 warn 过的 mesh 身份(一次一资产,不刷屏)。
@@ -89,8 +102,10 @@ struct UploadState {
     settled_logged: OnceLog,
     /// 后台 BCn 烘焙与磁盘缓存工作池（首次遇到压缩角色贴图时懒建；主线程零同步烘焙）。
     bcn_workers: Option<BcnWorkerPool>,
-    /// 后台已产出、待主线程上传消费的 BCn 结果（按资产身份存 `(image_epoch, outcome)`）。
-    ready_bcn: HashMap<AssetId<Image>, (u64, Result<BcnWorkOutcome, BakeError>)>,
+    /// 后台已产出、待主线程上传消费的 BCn 结果。
+    ready_bcn: HashMap<AssetId<Image>, BcnReadyEntry>,
+    /// 已驻留 BCn 贴图的流送元信息（缓存键、角色、采样器、尾部低清级）。
+    bcn_meta: HashMap<AssetId<Image>, BcnImageMeta>,
     /// BLAS 排建待重算：本帧有 mesh 提交/回收或 LOD 组变化时置位，下一轮 flush 开头重扫。
     blas_dirty: bool,
     /// 上次重扫 BLAS 时的 LOD 组代数（档位到货/退场会改变"最粗已驻留变体"）。
@@ -109,10 +124,12 @@ struct UploadState {
 
 /// flush_uploads 的参数束(SystemParam):系统访问的全部资源。
 #[derive(SystemParam)]
-struct UploadData<'w> {
+struct UploadData<'w, 's> {
     meshes: Res<'w, Assets<Mesh>>,
     std_materials: Res<'w, Assets<StandardMaterial>>,
     image_assets: Res<'w, Assets<Image>>,
+    /// 主相机位置（按离相机由近到远排序优先上传近处物体与贴图）。
+    cameras: Query<'w, 's, &'static GlobalTransform, With<Camera>>,
     /// 账本(独占:消费脏行、写上传计量)。
     ledger: ResMut<'w, InstanceLedger>,
     /// 资产失效凭据:换内容成功的身份在此销账,未成功的保留供行级重试。
@@ -121,6 +138,12 @@ struct UploadData<'w> {
     readiness: ResMut<'w, AssetReadiness>,
     /// 卸载回收账面:事件读侧记下的待回收身份,本系统独占消费。
     retirements: ResMut<'w, AssetRetirements>,
+    /// 每帧上传预算与 Mip 流送参数（只读）。
+    budget_settings: Res<'w, UploadBudgetSettings>,
+    /// 驻留管理器写入的贴图降级锁定表（只读）。
+    mip_demand: Res<'w, ImageMipDemand>,
+    /// Mip 流送与分帧上传只读统计（本系统刷新）。
+    mip_stats: ResMut<'w, MipStreamingStats>,
     /// GPU 常驻绘制数据:实例槽分配与记录换槽的写点独占本系统;环的写入在 draw_frame。
     instance_table: ResMut<'w, InstanceTable>,
     /// LOD 组登记处:档位盘点与到货反查。
@@ -140,17 +163,14 @@ struct UploadData<'w> {
     ray: Option<ResMut<'w, RayTracingGpu>>,
 }
 
-/// 账本脏行 → 去重(mesh 直读 + 贴图经材质五槽)→ 转换/建图 → 容量保证 → 合批提交 →
-/// 驻留登记。空批次(无新资产)不提交。
+/// 账本脏行 → 按视距优先排序 → 按每帧预算转换/建图与 Mip 升降级 → 合批提交 → 驻留登记。
 ///
 /// 提前 return 的失败一律 `or_fatal`/`ok_or_fatal` 冒泡,本系统只管控制流。
 #[system]
 fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<(), BevyError> {
-    // 已置位致命错误：同步/账本状态不可信，再提交上传只会给没人等的票据加活。
     if crate::common::error::fatal_pending() {
         return Ok(());
     }
-    // LOD 组代数变化 = 锚档规则可能换变体（最粗已驻留），BLAS 归属要重扫
     let lod_generation = data.lod_groups.generation();
     if lod_generation != state.last_lod_generation {
         state.last_lod_generation = lod_generation;
@@ -160,29 +180,25 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
     if reclaim_retired(&mut data, drained_slots, &mut state) {
         state.blas_dirty = true;
     }
-    // BLAS 排建重扫：上帧提交的资产已驻留、退役的已出账，是排建/换档的唯一时机
     if state.blas_dirty {
         reconcile_blas_builds(&mut data)?;
         state.blas_dirty = false;
     }
-    // overlay 图集旧代:同样要等帧侧 + 上传票据。旧代的描述符槽已在整传帧交回表,由下一轮
-    // drain_retired_slots 归还
-    let UploadData {
-        overlay_gpu,
-        uploader,
-        frames,
-        ..
-    } = &mut data;
-    if let Some(overlay_gpu) = overlay_gpu {
-        overlay_gpu
-            .drain_graveyard(uploader, &mut || frames.wait_all_inflight())
-            .or_fatal("图集待回收队列排空失败(双条件等待),上传链无法继续")?;
+    {
+        let UploadData {
+            overlay_gpu,
+            uploader,
+            frames,
+            ..
+        } = &mut data;
+        if let Some(overlay_gpu) = overlay_gpu {
+            overlay_gpu
+                .drain_graveyard(uploader, &mut || frames.wait_all_inflight())
+                .or_fatal("图集待回收队列排空失败(双条件等待),上传链无法继续")?;
+        }
     }
-    let mut scan = scan_dirty_rows(&mut data)?;
-    // 退役槽的 48B 对象记录必须清零：对象表是"写一次"的，不清理的话全表扫描的自发光重建
-    // （`emissive_build.wgsl` 每帧扫满 OBJECT_TABLE_CAPACITY 个槽）会把删掉/换绑掉的旧记录
-    // 当活对象继续展开，GI 里留下幽灵光源。清零副本排在本帧新记录之前——同一槽同帧被复用
-    // 时，命令缓冲里的写序保证最后落地的是新记录。
+    let cam_pos = data.cameras.iter().next().map(GlobalTransform::translation);
+    let mut scan = scan_dirty_rows(&mut data, cam_pos)?;
     if !cleared_object_slots.is_empty() {
         let mut staged: Vec<(u32, [u8; OBJECT_RECORD_SIZE as usize])> = cleared_object_slots
             .into_iter()
@@ -191,17 +207,30 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
         staged.append(&mut scan.staged_records);
         scan.staged_records = staged;
     }
-    let ready = prepare_assets(&mut data, &mut scan, &mut state);
-    if ready.converted.is_empty() && ready.image_specs.is_empty() && scan.staged_records.is_empty()
+    let ready = prepare_assets(&mut data, &mut scan, &mut state, cam_pos);
+    let prep_ms = ready.prep_ms;
+    let deferred = ready.deferred;
+    let frame_meshes = ready.converted.len();
+    let frame_images = ready.image_specs.len();
+    let frame_bytes = if ready.converted.is_empty()
+        && ready.image_specs.is_empty()
+        && scan.staged_records.is_empty()
     {
-        // 空批不提交;pending 帧末对账照走,未到货的等待帧数照常累计
         data.readiness
             .reconcile(&ready.marked_meshes, &ready.marked_images);
+        0
     } else {
-        upload_batch(&mut data, &scan, ready, &mut state)?;
-    }
-    // 脏集清空且账本非空 = 全部资产驻留,此后每帧盘点 0 行、上传 0B。放到 upload_batch
-    // 之后（空批/非空批共同落点）：清空脏集的那帧可能同时提交对象记录批，汇总才不漏这批。
+        upload_batch(&mut data, &scan, ready, &mut state)?
+    };
+    refresh_mip_stats(
+        &mut data,
+        &state,
+        deferred,
+        frame_meshes,
+        frame_images,
+        frame_bytes,
+        prep_ms,
+    );
     if data.ledger.dirty_count() == 0 && !data.ledger.is_empty() {
         let (bcn_hits, bcn_baked, bcn_pass) = (
             state.bcn_cache_hits,
@@ -240,4 +269,47 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
         });
     }
     Ok(())
+}
+
+/// 刷新 Mipmap 流送与分帧上传只读统计快照。
+fn refresh_mip_stats(
+    data: &mut UploadData,
+    state: &UploadState,
+    deferred: bool,
+    frame_meshes: usize,
+    frame_images: usize,
+    frame_bytes: u64,
+    prep_ms: f32,
+) {
+    let mut tail_only = 0usize;
+    let mut full_res = 0usize;
+    let mut tail_bytes = 0u64;
+    let mut full_bytes = 0u64;
+    for (_id, gpu, info) in data.image_cache.iter_resident() {
+        if info.resident_base_mip > 0 {
+            tail_only += 1;
+            tail_bytes = tail_bytes.saturating_add(gpu.alloc_bytes());
+        } else {
+            full_res += 1;
+            full_bytes = full_bytes.saturating_add(gpu.alloc_bytes());
+        }
+    }
+    let stats = &mut *data.mip_stats;
+    stats.tracked_images = state.bcn_meta.len();
+    stats.tail_only_images = tail_only;
+    stats.full_res_images = full_res;
+    stats.downgraded_images = data.mip_demand.pinned_count();
+    stats.in_flight_bcn_jobs = state
+        .bcn_workers
+        .as_ref()
+        .map_or(0, BcnWorkerPool::in_flight_count);
+    stats.tail_bytes = tail_bytes;
+    stats.full_bytes = full_bytes;
+    if deferred {
+        stats.deferred_frames_total += 1;
+    }
+    stats.last_frame_meshes = frame_meshes;
+    stats.last_frame_images = frame_images;
+    stats.last_frame_bytes = frame_bytes;
+    stats.last_frame_ms = prep_ms;
 }

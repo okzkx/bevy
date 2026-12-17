@@ -21,8 +21,9 @@ pub use assets::{
     apply_gap_mode, apply_residency_settings, collect_gap_census, collect_mesh_residency_rows,
     collect_resident_instances, AshAssetEventPlugin, AshLedgerPlugin, AshReadinessPlugin,
     AshResidencyPlugin, AssetInvalidations, AssetReadiness, AssetRetirements, DrawListVerify,
-    GapSnapshot, InstanceLedger, InstanceRow, LodDemand, LodGroups, ResidencySet,
-    ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
+    GapSnapshot, ImageMipDemand, InstanceLedger, InstanceRow, LodDemand, LodGroups,
+    MipStreamingStats, ResidencySet, ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
+    UploadBudgetSettings,
 };
 pub(crate) use assets::{material_texture_handles, material_texture_slots, update_ledger};
 pub use editing::{

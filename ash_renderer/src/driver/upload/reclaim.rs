@@ -105,6 +105,7 @@ pub(super) fn reclaim_retired(
             workers.cancel(id);
         }
         state.ready_bcn.remove(&id);
+        state.bcn_meta.remove(&id);
         invalidations.consume_image(id);
     }
     let reclaimed = mesh_reclaimed + image_reclaimed;

@@ -53,9 +53,7 @@ pub(in crate::driver) struct BcnJobResult {
     pub id: AssetId<Image>,
     pub request_gen: u64,
     pub image_epoch: u64,
-    #[allow(dead_code)]
     pub cache_key: u64,
-    #[allow(dead_code)]
     pub role: TextureRole,
     pub outcome: Result<BcnWorkOutcome, BakeError>,
 }
@@ -158,7 +156,6 @@ impl BcnWorkerPool {
     }
 
     /// 当前在途（尚未被主线程收割）的贴图任务数。
-    #[allow(dead_code)]
     #[must_use]
     pub(in crate::driver) fn in_flight_count(&self) -> usize {
         self.in_flight.len()
@@ -215,7 +212,6 @@ impl BcnWorkerPool {
     }
 
     /// 提交已知缓存键的快速 Mip 升降级读取任务；同图同目标已在途则去重忽略。
-    #[allow(dead_code)]
     pub(in crate::driver) fn submit_cache_range(
         &mut self,
         id: AssetId<Image>,

@@ -19,6 +19,6 @@ pub use instance_snapshot::{
 };
 pub use lod_groups::LodGroups;
 pub use residency::{
-    AshResidencyPlugin, GapMode, GapSnapshot, LodDemand, ResidencySet, ResidencySettings,
-    ResidencyStats,
+    AshResidencyPlugin, GapMode, GapSnapshot, ImageMipDemand, LodDemand, MipStreamingStats,
+    ResidencySet, ResidencySettings, ResidencyStats, UploadBudgetSettings,
 };

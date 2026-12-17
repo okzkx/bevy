@@ -74,6 +74,9 @@ pub(super) struct RowScan {
     pub(super) fresh_images: Vec<(AssetId<Image>, Handle<Image>, bool)>,
     /// 本次盘点登记的贴图角色（材质五槽点时顺带，同图多角色取优先者）。
     pub(super) image_roles: HashMap<AssetId<Image>, TextureRole>,
+    /// 本次盘点中每个 mesh / 贴图离相机的最近距离（用于近处优先分帧上传）。
+    pub(super) mesh_min_dist: HashMap<AssetId<Mesh>, f32>,
+    pub(super) image_min_dist: HashMap<AssetId<Image>, f32>,
     /// 待写对象记录:(实例槽, 记录),排批时并入 staging。
     pub(super) staged_records: Vec<(u32, [u8; OBJECT_RECORD_SIZE as usize])>,
     /// 统一 mesh 身份去重集（锚腿、LOD 变体腿、基准高档腿共用，避免同一资产重复入批）。
@@ -86,8 +89,12 @@ pub(super) struct RowScan {
 }
 
 impl RowScan {
-    /// 跨腿统一去重入队 mesh（锚/LOD 变体/基准高档共用 `mesh_seen`）。
-    fn enqueue_mesh(&mut self, id: AssetId<Mesh>, handle: Handle<Mesh>, replace: bool) {
+    /// 跨腿统一去重入队 mesh（锚/LOD 变体/基准高档共用 `mesh_seen`），并记录最近距离。
+    fn enqueue_mesh(&mut self, id: AssetId<Mesh>, handle: Handle<Mesh>, replace: bool, dist: f32) {
+        self.mesh_min_dist
+            .entry(id)
+            .and_modify(|d| *d = d.min(dist))
+            .or_insert(dist);
         if self.mesh_seen.insert(id) {
             self.fresh_meshes.push((id, handle, replace));
         }
@@ -95,9 +102,11 @@ impl RowScan {
 }
 
 /// 脏行盘点(上传清单 = 账本脏行):每行查各腿资产的驻留状态,未驻留或持失效凭据的
-/// 身份进本批;全部腿完成的行就地清标,有 pending 腿的保持脏标重试。锚腿完成的行顺带
-/// 分配实例槽与对象记录。
-pub(super) fn scan_dirty_rows(data: &mut UploadData) -> Result<RowScan, BevyError> {
+/// 身份进本批并按离相机由近到远排序;全部腿完成的行就地清标,有 pending 腿的保持脏标重试。
+pub(super) fn scan_dirty_rows(
+    data: &mut UploadData,
+    cam_pos: Option<Vec3>,
+) -> Result<RowScan, BevyError> {
     let mut scan = RowScan::default();
     let mut settled_rows: Vec<Entity> = Vec::new();
     let dirty_entities: Vec<Entity> = data.ledger.dirty_entities().collect();
@@ -109,9 +118,10 @@ pub(super) fn scan_dirty_rows(data: &mut UploadData) -> Result<RowScan, BevyErro
             settled_rows.push(entity);
             continue;
         };
+        let dist = cam_pos.map_or(0.0, |cam| (row.model.w_axis.truncate() - cam).length());
         let mut legs = RowLegs::default();
-        let (anchor_id, anchor_leg) = scan_mesh_legs(data, &row, &mut legs, &mut scan);
-        scan_texture_legs(data, &row, &mut legs, &mut scan);
+        let (anchor_id, anchor_leg) = scan_mesh_legs(data, &row, dist, &mut legs, &mut scan);
+        scan_texture_legs(data, &row, dist, &mut legs, &mut scan);
         if anchor_leg == MeshLeg::Done {
             ensure_object_record(data, entity, &row, anchor_id, &mut scan)?;
         }
@@ -121,6 +131,19 @@ pub(super) fn scan_dirty_rows(data: &mut UploadData) -> Result<RowScan, BevyErro
                 scan.failed_settled_rows += 1;
             }
         }
+    }
+    // 按离相机由近到远排序，配合分帧预算让近处物体和贴图优先显形
+    if cam_pos.is_some() {
+        scan.fresh_meshes.sort_by(|a, b| {
+            let da = scan.mesh_min_dist.get(&a.0).copied().unwrap_or(f32::INFINITY);
+            let db = scan.mesh_min_dist.get(&b.0).copied().unwrap_or(f32::INFINITY);
+            da.total_cmp(&db)
+        });
+        scan.fresh_images.sort_by(|a, b| {
+            let da = scan.image_min_dist.get(&a.0).copied().unwrap_or(f32::INFINITY);
+            let db = scan.image_min_dist.get(&b.0).copied().unwrap_or(f32::INFINITY);
+            da.total_cmp(&db)
+        });
     }
     // 清标不依赖后续步骤成败:行"全驻留"是账本事实,与提交无关
     for entity in settled_rows {
@@ -141,6 +164,7 @@ pub(super) fn scan_dirty_rows(data: &mut UploadData) -> Result<RowScan, BevyErro
 fn scan_mesh_legs(
     data: &UploadData,
     row: &InstanceRow,
+    dist: f32,
     legs: &mut RowLegs,
     scan: &mut RowScan,
 ) -> (AssetId<Mesh>, MeshLeg) {
@@ -181,11 +205,21 @@ fn scan_mesh_legs(
         }
         // 完成档跳过;失败档不再重试
         if MeshLeg::of(level_id, pool, invalidations, readiness) == MeshLeg::Pending {
-            scan.enqueue_mesh(level_id, handle.clone(), pool.resident(level_id).is_some());
+            scan.enqueue_mesh(
+                level_id,
+                handle.clone(),
+                pool.resident(level_id).is_some(),
+                dist,
+            );
         }
     }
     if legs.tally(anchor_leg) {
-        scan.enqueue_mesh(anchor_id, anchor_handle, pool.resident(anchor_id).is_some());
+        scan.enqueue_mesh(
+            anchor_id,
+            anchor_handle,
+            pool.resident(anchor_id).is_some(),
+            dist,
+        );
     }
     // 基准高档腿:位图点名才进本批;未点名不算 pending(行可绘性由锚腿承载,期望档位
     // 变化时会重新置脏)
@@ -195,7 +229,12 @@ fn scan_mesh_legs(
     {
         let base_leg = MeshLeg::of(mesh_id, pool, invalidations, readiness);
         if legs.tally(base_leg) {
-            scan.enqueue_mesh(mesh_id, row.mesh.clone(), pool.resident(mesh_id).is_some());
+            scan.enqueue_mesh(
+                mesh_id,
+                row.mesh.clone(),
+                pool.resident(mesh_id).is_some(),
+                dist,
+            );
         }
     }
     (anchor_id, anchor_leg)
@@ -203,7 +242,13 @@ fn scan_mesh_legs(
 
 /// 盘点一行的贴图腿:material 柄 → 五槽解引用,未驻留或持失效凭据的身份进本批。材质
 /// 未到货 = 行保持脏标下帧重试(材质已失败则记失败腿)。
-fn scan_texture_legs(data: &UploadData, row: &InstanceRow, legs: &mut RowLegs, scan: &mut RowScan) {
+fn scan_texture_legs(
+    data: &UploadData,
+    row: &InstanceRow,
+    dist: f32,
+    legs: &mut RowLegs,
+    scan: &mut RowScan,
+) {
     let UploadData {
         std_materials,
         invalidations,
@@ -239,6 +284,10 @@ fn scan_texture_legs(data: &UploadData, row: &InstanceRow, legs: &mut RowLegs, s
                     legs.failed = true;
                 } else {
                     legs.pending = true;
+                    scan.image_min_dist
+                        .entry(id)
+                        .and_modify(|d| *d = d.min(dist))
+                        .or_insert(dist);
                     if scan.img_seen.insert(id) {
                         scan.fresh_images.push((id, handle.clone(), had_old));
                     }
@@ -322,10 +371,10 @@ mod tests {
         let other = meshes.add(Mesh::from(Sphere::new(0.25)));
 
         let mut scan = RowScan::default();
-        scan.enqueue_mesh(shared.id(), shared.clone(), false);
-        scan.enqueue_mesh(shared.id(), shared.clone(), false);
-        scan.enqueue_mesh(other.id(), other.clone(), true);
-        scan.enqueue_mesh(shared.id(), shared.clone(), true);
+        scan.enqueue_mesh(shared.id(), shared.clone(), false, 1.0);
+        scan.enqueue_mesh(shared.id(), shared.clone(), false, 2.0);
+        scan.enqueue_mesh(other.id(), other.clone(), true, 0.5);
+        scan.enqueue_mesh(shared.id(), shared.clone(), true, 3.0);
 
         assert_eq!(scan.fresh_meshes.len(), 2);
         assert_eq!(scan.fresh_meshes[0].0, shared.id());
