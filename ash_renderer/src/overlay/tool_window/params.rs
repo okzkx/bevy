@@ -210,6 +210,11 @@ impl ToolWindowParams<'_, '_> {
         &self.virtual_cursor_state
     }
 
+    /// 光源 3D Gizmo 配置快照（供 `run_egui_pass` 门控 2D 徽标重绘）。
+    pub(in crate::overlay) fn light_gizmo_3d_settings(&self) -> LightGizmoSettings {
+        *self.light_gizmo_3d
+    }
+
     /// 建工具窗口并按当前页分发内容（须在 begin/end pass 之间调用）；实体树页
     /// 的 Transform 拖改落进编辑队列。F1 显隐、F2 回管线总览在本入口消费。
     pub(in crate::overlay) fn show(&mut self, ctx: &egui::Context, window: &Window, ppp: f32) {

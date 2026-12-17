@@ -7,8 +7,10 @@ pub mod port;
 pub(crate) mod resources;
 
 pub use self::config::{
-    light_tint_srgb, orthonormal_basis, resolve_directional_anchor, DebugLineBuilder,
-    DebugLineVertex, DirectionalGizmoDesc, LightGizmoSettings, LightGizmoStats,
+    estimate_emissive_power, filter_emissive_by_power, light_tint_srgb, orthonormal_basis,
+    project_world_to_logical, resolve_directional_anchor, DebugLineBuilder, DebugLineVertex,
+    DirectionalGizmoDesc, EmissiveAreaLight, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
+    LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,
     DEBUG_LINE_VERTEX_CAPACITY,
 };
 pub use self::debug_draw_gpu::DebugDrawGpu;

@@ -34,6 +34,7 @@ fn snapshot_to_json(snap: LightGizmoSnapshot) -> Value {
             "line_vertices": st.line_vertices,
             "truncated": st.truncated,
             "gpu_buffer_bytes": st.gpu_buffer_bytes,
+            "badges_drawn": snap.badges_drawn,
         },
     })
 }

@@ -249,17 +249,23 @@ impl DirectLightPage<'_> {
                     0.0..=1.0,
                 )
                 .text("自发光功率过滤比例"),
-            );
+            )
+            .on_hover_text("按当前场景最强自发光体功率的比例过滤微弱装饰光点，0 = 显示全部");
         });
         self.light_gizmo_3d.clamp_all();
         let st = self.light_gizmo_stats;
+        let eff_thr = (st.emissive_max_power
+            * self.light_gizmo_3d.emissive_power_threshold_ratio)
+            .max(self.light_gizmo_3d.emissive_min_power);
         ui.monospace(format!(
-            "方向光 {} · 点光 {} · 聚光 {} · 自发光 {}/{} · 线段 {}{}",
+            "方向光 {} · 点光 {} · 聚光 {} · 自发光 {}/{}（峰值 {:.1} / 门槛 {:.1}）· 线段 {}{}",
             st.directional_count,
             st.point_count,
             st.spot_count,
             st.emissive_shown,
             st.emissive_total,
+            st.emissive_max_power,
+            eff_thr,
             st.line_segments,
             if st.truncated { "（已截断）" } else { "" },
         ));

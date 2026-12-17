@@ -377,6 +377,54 @@ impl<'a> DebugLineBuilder<'a> {
             }
         }
     }
+
+    /// 自发光面光源 Gizmo：发光色细线框包围盒 + 中心灯板菱标与主发射面十字交叉线，
+    /// 与解析灯的圆环/光锥形态明显区分。
+    pub fn push_emissive_area(
+        &mut self,
+        wmin: Vec3,
+        wmax: Vec3,
+        color_linear: [f32; 3],
+        highlighted: bool,
+    ) {
+        if !wmin.is_finite() || !wmax.is_finite() {
+            return;
+        }
+        let center = (wmin + wmax) * 0.5;
+        let extents = (wmax - wmin).abs();
+        let box_color = light_tint_srgb(
+            color_linear,
+            [255, 196, 118],
+            if highlighted { 245 } else { 175 },
+        );
+        let core_color = light_tint_srgb(
+            color_linear,
+            [255, 224, 160],
+            if highlighted { 255 } else { 235 },
+        );
+        self.push_aabb(wmin, wmax, box_color);
+
+        // 中心灯板小菱核 + 沿主发射面（最大两轴）画两条十字刻度，一眼识别为面光源。
+        let diag = extents.length();
+        let core_r = (diag * 0.085).clamp(0.05, 0.24);
+        self.push_diamond(center, core_r, core_color);
+        let (a1, a2) = dominant_plane_axes(extents);
+        let s1 = (extents.dot(a1) * 0.35).clamp(core_r * 1.1, 1.2);
+        let s2 = (extents.dot(a2) * 0.35).clamp(core_r * 1.1, 1.2);
+        self.push_line(center - a1 * s1, center + a1 * s1, core_color);
+        self.push_line(center - a2 * s2, center + a2 * s2, core_color);
+    }
+}
+
+/// 选出包围盒尺寸最大的两条正交坐标轴（对应面光源的主发光面）。
+fn dominant_plane_axes(extents: Vec3) -> (Vec3, Vec3) {
+    if extents.x <= extents.y && extents.x <= extents.z {
+        (Vec3::Y, Vec3::Z)
+    } else if extents.y <= extents.x && extents.y <= extents.z {
+        (Vec3::X, Vec3::Z)
+    } else {
+        (Vec3::X, Vec3::Y)
+    }
 }
 
 /// 由方向光实体位置与场景包围盒推算 3D 方向光 Gizmo 锚点与尺度。

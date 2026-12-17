@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use bevy::{
-    camera::Camera,
+    camera::{Camera, Projection},
     ecs::system::SystemParam,
     prelude::*,
     window::{PrimaryWindow, Window},
@@ -33,8 +33,9 @@ use crate::overlay::tool_window::{
 };
 use crate::overlay::widgets::asset_load_popup::{load_activity_tick, AssetLoadPopup, LoadActivity};
 use crate::overlay::widgets::axis_gizmo::AxisGizmo;
+use crate::overlay::widgets::light_badges::{LightBadges, LightBadgesVisualKey};
 use crate::overlay::widgets::virtual_cursor::VirtualCursor;
-use crate::render::EguiPassTiming;
+use crate::render::{EguiPassTiming, LightGizmoMarkerList, LightGizmoScreenHits};
 use crate::scene::{
     apply_transform_edits, PointerCapture, PointerCaptureSet, TransformEditQueue, VirtualCursorSet,
     VirtualCursorVisualKey,
@@ -194,10 +195,13 @@ struct DebugUiParams<'w, 's> {
     /// 工具窗口各页读写的资源（页面分发见 [`ToolWindowParams::show`]）
     tools: ToolWindowParams<'w, 's>,
     timing: ResMut<'w, EguiPassTiming>,
-    /// 主相机姿态（坐标轴指示器读旋转；本工程单相机，取任一）
-    cameras: Query<'w, 's, &'static GlobalTransform, With<Camera>>,
+    /// 主相机姿态与投影（坐标轴指示器读旋转，光源 2D 徽标读视图投影；本工程单相机）
+    cameras: Query<'w, 's, (&'static GlobalTransform, &'static Projection), With<Camera>>,
     /// 资产加载活跃 latch（加载弹窗显示与面板直跑触发源）
     load_activity: Res<'w, LoadActivity>,
+    /// 光源 3D Gizmo 世界标记清单与 2D 徽标屏幕命中表（背景层投影，零 Vulkan 依赖）
+    light_markers: Res<'w, LightGizmoMarkerList>,
+    light_screen_hits: ResMut<'w, LightGizmoScreenHits>,
 }
 
 /// pass 触发判定的跨帧 Local 状态束。
@@ -217,6 +221,8 @@ struct PassGate<'w, 's> {
     last_light: Local<'s, Option<(Option<Quat>, bool)>>,
     /// 上次面板 pass 时绘制的虚拟光标视觉签名（None = 未绘制；仅视觉变化才重画）
     last_virtual_cursor: Local<'s, Option<VirtualCursorVisualKey>>,
+    /// 上次面板 pass 时绘制的光源 2D 徽标视觉签名（None = 未绘制；稳态零额外重绘）
+    last_light_badges: Local<'s, Option<LightBadgesVisualKey>>,
     /// 面板 pass 跳过帧标记（门控翻转帧补发一次当前位置）
     skipped_since_pass: Local<'s, bool>,
     /// egui 自身请求的立即重绘（动画/悬停渐变/光标闪烁）→ 下帧强制重跑
@@ -257,7 +263,14 @@ fn run_egui_pass(
     // —— 触发判定 ——
     let size = [window.width(), window.height(), ppp];
     let size_changed = *gate.last_size != size;
-    let cam_rot = ui.cameras.iter().next().map(|g| g.rotation());
+    let cam_view = ui.cameras.iter().next().map(|(tf, proj)| {
+        (
+            tf.translation(),
+            tf.rotation(),
+            proj.get_clip_from_view() * tf.affine().inverse(),
+        )
+    });
+    let cam_rot = cam_view.map(|(_, rot, _)| rot);
     let cam_show = ui.tools.camera_gizmo_show();
     // 灯盘：灯实体姿态（`+Z` = 太阳方向，恰好一盏才给）+ 显隐开关；任一变化即重画
     let light_rot = ui.tools.light_rotation();
@@ -279,6 +292,17 @@ fn run_egui_pass(
         .virtual_cursor_state()
         .visual_signature(cursor_cfg.scale);
     let cursor_changed = *gate.last_virtual_cursor != cursor_sig;
+    let light_gizmo_cfg = ui.tools.light_gizmo_3d_settings();
+    let badges_active =
+        light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges && !ui.light_markers.markers.is_empty();
+    let light_badges_sig = if badges_active {
+        cam_view.map(|(pos, rot, _)| {
+            LightBadgesVisualKey::new(ui.light_markers.generation, pos, rot, size)
+        })
+    } else {
+        None
+    };
+    let light_badges_changed = *gate.last_light_badges != light_badges_sig;
     // 指针在面板层上；与输入仲裁同一判定
     let over_ui = |pos: egui::Pos2| pointer_over_ui(&state.ctx, pos);
     let mut panel_events = false;
@@ -307,6 +331,8 @@ fn run_egui_pass(
         || light_changed
         // 虚拟鼠标 2D 光标位置/按键/显隐/动画变化才触发重画，静止或关闭零开销
         || cursor_changed
+        // 光源 2D 徽标仅在开启且相机位姿或灯清单变化时重画，稳态零重绘
+        || light_badges_changed
         || panel_events;
     *gate.force_next = false;
 
@@ -325,6 +351,21 @@ fn run_egui_pass(
         state.ctx.set_pixels_per_point(ppp);
         state.ctx.begin_pass(raw);
         let plugin_host = plugin_hooks_begin(&state);
+        // 光源 2D 徽标最先画在 Background 层：绝不压过窗口、不拦截输入、不污染指针仲裁。
+        if badges_active
+            && let Some((cam_pos, _, view_proj)) = cam_view
+        {
+            LightBadges {
+                ctx: &state.ctx,
+                markers: &ui.light_markers.markers,
+                cam_pos,
+                view_proj,
+                screen_points,
+            }
+            .show(&mut ui.light_screen_hits.targets);
+        } else {
+            ui.light_screen_hits.targets.clear();
+        }
         // 坐标轴指示器与工具窗口同一个 pass（硬约束：一次 begin/end，见函数注释）。
         // 先画指示器：窗口后画，压在其上层（右上角与面板几乎不重叠，仅防遮挡）。
         AxisGizmo {
@@ -380,8 +421,10 @@ fn run_egui_pass(
     let light_after = ui.tools.light_rotation();
     let show_after = ui.tools.light_gizmo_show();
     let cursor_cfg_after = ui.tools.virtual_cursor_settings();
+    let light_gizmo_cfg_after = ui.tools.light_gizmo_3d_settings();
     if (cam_show_after, light_after, show_after) != (cam_show, light_rot, light_show)
         || cursor_cfg_after != cursor_cfg
+        || light_gizmo_cfg_after != light_gizmo_cfg
     {
         *gate.force_next = true;
     }
@@ -396,6 +439,7 @@ fn run_egui_pass(
         } else {
             None
         };
+        *gate.last_light_badges = light_badges_sig;
         *gate.last_size = size;
     }
     frame.pixels_per_point = ppp;

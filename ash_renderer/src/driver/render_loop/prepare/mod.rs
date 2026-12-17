@@ -16,7 +16,7 @@ mod visibility;
 
 pub(in crate::driver) use self::cluster::{create_cluster_build_draw, ClusterInput};
 pub(in crate::driver) use self::debug_draw::{
-    prepare_debug_draw, DebugDrawFrameArgs, DebugDrawInput,
+    prepare_debug_draw, DebugDrawFrameArgs, DebugDrawInput, EmissiveGizmoCache,
 };
 pub(in crate::driver) use self::gi::{GiFrameArgs, GiInput};
 pub(in crate::driver) use self::ibl::IblInput;

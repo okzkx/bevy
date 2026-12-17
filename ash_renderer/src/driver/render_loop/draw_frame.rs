@@ -98,6 +98,7 @@ pub(crate) fn draw_frame(
             reflection,
             gap_scratch,
             debug_line_scratch,
+            emissive_gizmo_cache,
             ..
         } = &mut input;
         let prepared_features = prepare_features(
@@ -122,6 +123,7 @@ pub(crate) fn draw_frame(
                 reflection,
                 gap_scratch,
                 debug_line_scratch,
+                emissive_gizmo_cache,
             },
             ray_tracing,
             transparent,

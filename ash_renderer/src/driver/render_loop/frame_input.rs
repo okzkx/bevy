@@ -5,8 +5,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, DebugDrawInput, GiInput, IblInput, OverlayInput, PostInput, ReflectionInput,
-    ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
+    ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, IblInput, OverlayInput, PostInput,
+    ReflectionInput, ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -91,6 +91,8 @@ pub(crate) struct FrameInput<'w, 's> {
     pub(in crate::driver::render_loop) gap_scratch: Local<'s, Vec<u8>>,
     /// 3D 调试线框 CPU 顶点复用的 scratch 缓冲（稳态每帧零堆分配）。
     pub(in crate::driver::render_loop) debug_line_scratch: Local<'s, Vec<DebugLineVertex>>,
+    /// 自发光面光源聚合缓存（静态帧零全量遍历）。
+    pub(in crate::driver::render_loop) emissive_gizmo_cache: Local<'s, EmissiveGizmoCache>,
 }
 
 /// 本帧 compute 段的共享输入（备料单元的统一入参：槽位/上界/矩阵/在场行）。

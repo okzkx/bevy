@@ -4,7 +4,7 @@ use bevy::prelude::World;
 
 use crate::render::core::port_error::PortError;
 
-use super::super::config::{LightGizmoSettings, LightGizmoStats};
+use super::super::config::{LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats};
 
 /// BRP `light_gizmo_set` 的部分更新载荷。
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
@@ -27,6 +27,7 @@ pub struct LightGizmoPatch {
 pub struct LightGizmoSnapshot {
     pub settings: LightGizmoSettings,
     pub stats: LightGizmoStats,
+    pub badges_drawn: u32,
 }
 
 /// 读取当前光源 Gizmo 配置与统计快照。
@@ -38,7 +39,14 @@ pub fn read_light_gizmo_snapshot(world: &World) -> Result<LightGizmoSnapshot, Po
         .get_resource::<LightGizmoStats>()
         .copied()
         .unwrap_or_default();
-    Ok(LightGizmoSnapshot { settings, stats })
+    let badges_drawn = world
+        .get_resource::<LightGizmoScreenHits>()
+        .map_or(0, |h| h.targets.len() as u32);
+    Ok(LightGizmoSnapshot {
+        settings,
+        stats,
+        badges_drawn,
+    })
 }
 
 /// 应用部分补丁并夹取合法范围，返回更新后的配置快照。
@@ -90,5 +98,12 @@ pub fn apply_light_gizmo_patch(
         .get_resource::<LightGizmoStats>()
         .copied()
         .unwrap_or_default();
-    Ok(LightGizmoSnapshot { settings, stats })
+    let badges_drawn = world
+        .get_resource::<LightGizmoScreenHits>()
+        .map_or(0, |h| h.targets.len() as u32);
+    Ok(LightGizmoSnapshot {
+        settings,
+        stats,
+        badges_drawn,
+    })
 }

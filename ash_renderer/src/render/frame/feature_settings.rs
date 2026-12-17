@@ -6,7 +6,8 @@ use bevy::prelude::*;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
     CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
-    IblSettings, IndirectStats, LightGizmoSettings, LightGizmoStats, LodDiagnostics,
+    IblSettings, IndirectStats, LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings,
+    LightGizmoStats, LodDiagnostics,
     LodSettings, OcclusionDiagnostics, OcclusionSettings, PerfLedger, RayTracingSettings,
     ReflectionSettings, RenderMode, ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings,
     SsaoSettings, TodGradeState,
@@ -51,6 +52,8 @@ pub fn register_feature_settings(app: &mut App) {
         // —— 帧级设置与全局观测账面 ——
         .init_resource::<LightGizmoSettings>()
         .init_resource::<LightGizmoStats>()
+        .init_resource::<LightGizmoMarkerList>()
+        .init_resource::<LightGizmoScreenHits>()
         .insert_resource(RenderMode::from_env())
         .init_resource::<FrameSyncSettings>()
         .init_resource::<PerfLedger>()
