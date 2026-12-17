@@ -9,12 +9,12 @@ pub(in crate::overlay) use details::{collect_selected_details, SelectedDetails};
 pub(in crate::overlay) use inspector::TransformDragCache;
 pub(in crate::overlay) use thumbnails::{TexturePreviewHandles, TextureThumbnails};
 pub(in crate::overlay) use tree_state::{
-    add_tree_dirty_observers, maintain_entity_tree, EntityTreeState, SelectedEntity,
+    add_tree_dirty_observers, maintain_entity_tree, EntityTreeState,
 };
 
 use bevy::prelude::*;
 
-use crate::scene::TransformEdit;
+use crate::scene::{SelectedEntity, SelectionSource, TransformEdit};
 
 use inspector::show_details_panel;
 use tree_state::TreeRow;
@@ -90,7 +90,7 @@ fn show_tree(ui: &mut egui::Ui, selected: &mut SelectedEntity, state: &mut Entit
                 expanded,
             } in &state.rows[range]
             {
-                let is_selected = selected.0 == Some(*entity);
+                let is_selected = selected.entity() == Some(*entity);
                 ui.horizontal(|ui| {
                     ui.set_height(row_height);
                     ui.add_space(*depth as f32 * ROW_INDENT);
@@ -100,11 +100,11 @@ fn show_tree(ui: &mut egui::Ui, selected: &mut SelectedEntity, state: &mut Entit
                             .selectable_label(is_selected, format!("{arrow}{label}"))
                             .clicked()
                         {
-                            selected.0 = Some(*entity);
+                            selected.select_entity(*entity, None, SelectionSource::EntityTree);
                             toggles.push(*entity);
                         }
                     } else if ui.selectable_label(is_selected, label).clicked() {
-                        selected.0 = Some(*entity);
+                        selected.select_entity(*entity, None, SelectionSource::EntityTree);
                     }
                 });
             }

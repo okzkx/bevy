@@ -11,11 +11,6 @@ use ash_macros::system;
 
 use crate::scene::{EntityRow, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH};
 
-/// 树内点选的实体。选中实体 despawn 后由详情区检空清账，
-/// 不残留死引用；Transform 编辑以它为目标。
-#[derive(Resource, Default)]
-pub(in crate::overlay) struct SelectedEntity(pub(in crate::overlay) Option<Entity>);
-
 /// 拍平树一行：等高行数组元素。`depth` 只用于缩进，`expanded` 在重建时
 /// 从展开态账读出（行渲染不自持折叠状态）。
 pub(super) struct TreeRow {

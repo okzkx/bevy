@@ -5,21 +5,36 @@
 use std::collections::HashSet;
 
 use ash::vk;
+use bevy::math::Vec3;
 use bevy::prelude::Resource;
 
+use crate::common::bytes::{put_f32s, read_f32_le, read_u32_le};
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::core::device::one_shot_readback::OneShotCmd;
 use crate::render::resident::assets::mesh_pool::MeshPool;
 use crate::render::resident::tables::instance_table::InstanceTable;
 use crate::render::stats::prepared::SegmentOutcome;
 
 use super::config::RayTracingSettings;
 use super::passes::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
+use super::port::{GpuRayPickHit, GpuRayPickOutcome};
 use super::resources::{
-    RayDebugTargets, RayScene, RaySceneSet, RayTracingPipelines, TlasBuildMode,
+    RayDebugTargets, RayPickTarget, RayScene, RaySceneSet, RayTracingPipelines, TlasBuildMode,
+    RAY_PICK_PUSH_SIZE, RAY_PICK_RESULT_SIZE,
 };
+
+/// 单射线拾取查询参数。
+#[derive(Clone, Copy, Debug)]
+pub struct RayPickQuery {
+    pub origin: Vec3,
+    pub dir: Vec3,
+    pub tmin: f32,
+    pub tmax: f32,
+}
 
 /// 场景脏状态输入（用于跳过静态帧 TLAS 重建或走动态 `UPDATE`）。
 #[derive(Clone, Copy, Debug, Default)]
@@ -164,34 +179,41 @@ pub struct RayTracingStage {
     ray: RayScene,
     scene_set: RaySceneSet,
     debug_targets: RayDebugTargets,
+    pick_target: RayPickTarget,
 }
 
 impl RayTracingStage {
-    /// 阶段 A：设备支持求交时建 `RayScene` + 常驻 `RaySceneSet` + 仅含布局的懒分配 `RayDebugTargets`；
-    /// 不支持返回 `Ok(None)`。默认启动零调试显存分配。
+    /// 阶段 A：设备支持求交时建 `RayScene` + 常驻 `RaySceneSet` + 仅含布局的懒分配 `RayDebugTargets`/`RayPickTarget`；
+    /// 不支持返回 `Ok(None)`。默认启动零调试/拾取显存分配。
     ///
     /// # Errors
-    /// 加速结构、场景集或调试布局创建失败。
+    /// 加速结构、场景集或调试/拾取布局创建失败。
     pub fn try_new(ctx: &Context, extent: vk::Extent2D) -> Result<Option<Self>> {
         let Some(ray) = RayScene::new(ctx)? else {
             return Ok(None);
         };
         let scene_set = RaySceneSet::new(ctx)?;
         let debug_targets = RayDebugTargets::new(ctx, extent)?;
+        let pick_target = RayPickTarget::new(ctx)?;
         Ok(Some(Self {
             ray,
             scene_set,
             debug_targets,
+            pick_target,
         }))
     }
 
-    /// 交出两套描述符集布局（`RAY_SCENE_SET_DESC` + `RAY_DEBUG_SET_DESC`）供 `SetLayouts` 登记。
+    /// 交出三套描述符集布局（`RAY_SCENE_SET_DESC` + `RAY_DEBUG_SET_DESC` + `RAY_PICK_SET_DESC`）供 `SetLayouts` 登记。
     #[must_use]
-    pub fn layouts(&self) -> [SetLayout; 2] {
-        [self.scene_set.set_layout(), self.debug_targets.set_layout()]
+    pub fn layouts(&self) -> [SetLayout; 3] {
+        [
+            self.scene_set.set_layout(),
+            self.debug_targets.set_layout(),
+            self.pick_target.set_layout(),
+        ]
     }
 
-    /// 阶段 B：接入 `SetLayouts` 建两条 compute 管线，产出单资源 [`RayTracingGpu`]。
+    /// 阶段 B：接入 `SetLayouts` 建三条 compute 管线，产出单资源 [`RayTracingGpu`]。
     ///
     /// # Errors
     /// 管线创建失败。
@@ -200,27 +222,32 @@ impl RayTracingStage {
         Ok(RayTracingGpu {
             pipelines,
             debug_targets: self.debug_targets,
+            pick_target: self.pick_target,
             scene_set: self.scene_set,
             ray: self.ray,
             state: RayTracingFrameState::default(),
             last_instances: 0,
+            last_tlas_slot: None,
         })
     }
 }
 
 /// 光线求交自治 GPU 运行时资源（仅在设备支持求交时插入 World）。
 ///
-/// 字段声明顺序即 `Drop` 顺序：先拆 `pipelines`，再拆 `debug_targets`、`scene_set`，
+/// 字段声明顺序即 `Drop` 顺序：先拆 `pipelines`，再拆 `debug_targets`、`pick_target`、`scene_set`，
 /// 最后拆 `ray`（BLAS/TLAS）。
 #[derive(Resource)]
 pub struct RayTracingGpu {
     pipelines: RayTracingPipelines,
     debug_targets: RayDebugTargets,
+    pick_target: RayPickTarget,
     scene_set: RaySceneSet,
     ray: RayScene,
     state: RayTracingFrameState,
     /// 上一帧的 TLAS 实例数（供 `ray_tracing_stats` / `ray_tracing_census` 只读查询）。
     last_instances: u32,
+    /// 最近一次已成功提交且 TLAS 非空的帧槽（供单射线精确拾取安全复用）。
+    last_tlas_slot: Option<usize>,
 }
 
 impl RayTracingGpu {
@@ -301,6 +328,8 @@ impl RayTracingGpu {
         wait: &mut dyn FnMut() -> Result<()>,
     ) -> Result<RayTracingPrepared<'a>> {
         if !input.settings.enabled {
+            self.last_instances = 0;
+            self.last_tlas_slot = None;
             self.debug_targets
                 .sync_active(input.ctx, false, input.extent, wait)?;
             return Ok(RayTracingPrepared {
@@ -322,6 +351,8 @@ impl RayTracingGpu {
         let ready = self.scene_set.ensure_bindings(handles, input.pool)?;
         let debug_skip = debug_segment_outcome(input.settings.debug, false);
         if !ready {
+            self.last_instances = 0;
+            self.last_tlas_slot = None;
             return Ok(RayTracingPrepared {
                 draw: None,
                 ready_set: None,
@@ -335,6 +366,9 @@ impl RayTracingGpu {
             self.debug_targets.clear_stats(input.slot)?;
         }
         self.last_instances = input.instance_count;
+        if input.instance_count == 0 {
+            self.last_tlas_slot = None;
+        }
 
         let Some(instance_buffer) = input.instance_table.tlas_instance_buffer(input.slot) else {
             return Ok(RayTracingPrepared {
@@ -417,11 +451,103 @@ impl RayTracingGpu {
         })
     }
 
-    /// `queue_submit` 成功后发布调试图本槽已录制状态（供 `stats`/`dump` 做 fence 同步读）。
+    /// `queue_submit` 成功后发布本槽已提交状态（供调试统计/dump 与单射线拾取安全复用）。
     pub fn on_submitted(&mut self, slot: usize, debug_recorded: bool) {
         if debug_recorded {
             self.debug_targets.mark_submitted(slot);
         }
+        if self.last_instances > 0
+            && self.scene_set.bindings_ready()
+            && self.state.slot_built[slot]
+        {
+            self.last_tlas_slot = Some(slot);
+        }
+    }
+
+    /// 返回当前可用于单射线精确拾取的最近已提交 TLAS 帧槽；未就绪或空场时为 `None`。
+    #[must_use]
+    pub(crate) fn pickable_tlas_slot(&self) -> Option<usize> {
+        if self.last_instances == 0 || !self.scene_set.bindings_ready() {
+            return None;
+        }
+        self.last_tlas_slot
+            .filter(|&slot| self.state.slot_built[slot])
+    }
+
+    /// 在调用方已排空在飞帧的前提下，派发 1 条 compute 线程执行硬件 TLAS 单射线拾取并读回 32B 结果。
+    ///
+    /// # Errors
+    /// 拾取目标懒分配、命令录制提交或结果回读失败。
+    pub(crate) fn pick_ray_idle(
+        &mut self,
+        ctx: &Context,
+        tlas_slot: usize,
+        instance_set: DescSet,
+        bindless_set: DescSet,
+        query: RayPickQuery,
+    ) -> Result<GpuRayPickOutcome> {
+        if self.last_instances == 0
+            || !self.scene_set.bindings_ready()
+            || !self.state.slot_built[tlas_slot]
+        {
+            return Ok(GpuRayPickOutcome::Unavailable);
+        }
+        let (pick_set, result_buf) = self.pick_target.ensure_allocated(ctx)?;
+        let scene_set = self.scene_set.set(tlas_slot);
+        let mut push = [0u8; RAY_PICK_PUSH_SIZE as usize];
+        put_f32s(
+            &mut push,
+            0,
+            &[
+                query.origin.x,
+                query.origin.y,
+                query.origin.z,
+                query.tmin,
+                query.dir.x,
+                query.dir.y,
+                query.dir.z,
+                query.tmax,
+            ],
+        );
+        // # Safety: 调用方已排空在飞帧，本槽 TLAS、对象表与 bindless 贴图表均只读存活至 submit_and_wait 返回。
+        unsafe {
+            let cmd = OneShotCmd::begin(ctx)?;
+            self.pipelines.ray_pick().record_no_barrier(
+                &ctx.device,
+                cmd.cb,
+                &[instance_set, bindless_set, scene_set, pick_set],
+                &push,
+                1,
+            );
+            MemoryBarrierDesc {
+                src_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
+                src_access: vk::AccessFlags::SHADER_WRITE,
+                dst_stage: vk::PipelineStageFlags::HOST,
+                dst_access: vk::AccessFlags::HOST_READ,
+            }
+            .record(&ctx.device, cmd.cb);
+            cmd.submit_and_wait(ctx)?;
+        }
+        let mut bytes = [0u8; RAY_PICK_RESULT_SIZE as usize];
+        result_buf.read(0, &mut bytes)?;
+        let hit_flag = read_u32_le(&bytes, 0).unwrap_or(0);
+        if hit_flag == 0 {
+            return Ok(GpuRayPickOutcome::Miss);
+        }
+        let instance_slot = read_u32_le(&bytes, 4).unwrap_or(0);
+        let primitive = read_u32_le(&bytes, 8).unwrap_or(0);
+        let distance = read_f32_le(&bytes, 12).unwrap_or(0.0);
+        let wx = read_f32_le(&bytes, 16).unwrap_or(0.0);
+        let wy = read_f32_le(&bytes, 20).unwrap_or(0.0);
+        let wz = read_f32_le(&bytes, 24).unwrap_or(0.0);
+        let front_face = read_u32_le(&bytes, 28).unwrap_or(0) != 0;
+        Ok(GpuRayPickOutcome::Hit(GpuRayPickHit {
+            instance_slot,
+            primitive,
+            distance,
+            world_pos: Vec3::new(wx, wy, wz),
+            front_face,
+        }))
     }
 
     #[must_use]

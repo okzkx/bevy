@@ -31,6 +31,10 @@ use super::camera_orbit::{
 use super::drag_session::{DragSession, FramePointerContext};
 use super::pointer_capture::{PointerCapture, PointerCaptureSet};
 use super::remote_mouse_feed::{RemoteFrameInput, RemoteMouseFeed};
+use super::selection::{
+    LastScenePick, PendingScenePick, PickClickSettings, ScenePickRequest, SelectedEntity,
+    SelectionSource,
+};
 use super::virtual_cursor_settings::VirtualCursorSettings;
 use super::virtual_cursor_state::{update_virtual_cursor, VirtualCursorSet, VirtualCursorState};
 
@@ -54,12 +58,22 @@ pub(super) fn active_window<'w>(
     Some(window)
 }
 
-/// 相机控制跨帧局部会话束（左键、右键、Shift+中键平移与可选平滑目标点）。
+/// 左键短按点选追踪器（区分「点击拾取」与「左键相机拖拽」）。
+#[derive(Clone, Copy, Debug)]
+struct LeftClickTracker {
+    source: CameraInputSource,
+    press_pos_logical: Vec2,
+    travel_logical: f32,
+    exceeded: bool,
+}
+
+/// 相机控制跨帧局部会话束（左键、右键、Shift+中键平移、左键点选追踪与可选平滑目标点）。
 #[derive(Default)]
 struct CameraSessions {
     left: DragSession,
     right: DragSession,
     pan: DragSession,
+    left_click: Option<LeftClickTracker>,
     /// 可选平滑模式下的期望目标点（`None` = 无待收敛位移）。
     smooth_desired_target: Option<Vec3>,
 }
@@ -69,6 +83,7 @@ impl CameraSessions {
         self.left.reset();
         self.right.reset();
         self.pan.reset();
+        self.left_click = None;
         self.smooth_desired_target = None;
     }
 
@@ -103,6 +118,10 @@ impl Plugin for AshCameraControlPlugin {
             .init_resource::<RemoteMouseFeed>()
             .init_resource::<VirtualCursorSettings>()
             .init_resource::<VirtualCursorState>()
+            .init_resource::<SelectedEntity>()
+            .init_resource::<PickClickSettings>()
+            .init_resource::<PendingScenePick>()
+            .init_resource::<LastScenePick>()
             .add_systems(
                 Update,
                 (
@@ -172,6 +191,9 @@ struct CameraControlState<'w> {
     settings: ResMut<'w, CameraMotionSettings>,
     remote_feed: ResMut<'w, RemoteMouseFeed>,
     arbiter: ResMut<'w, CameraInputArbiter>,
+    pick_settings: Res<'w, PickClickSettings>,
+    pending_pick: ResMut<'w, PendingScenePick>,
+    selected: ResMut<'w, SelectedEntity>,
 }
 
 /// 失焦或窗口不可交互时同步复位鼠标主三键的 `ButtonInput` 态与虚拟通道，
@@ -228,8 +250,14 @@ fn camera_control(
     let focused = window.focused;
     let raw_dt = hw.time.delta_secs();
     let dt = clamp_dt(raw_dt, state.settings.max_dt);
+    let remote_last_physical = state.remote_feed.last_physical_pos();
     let remote = state.remote_feed.take_frame();
     let ui_wants = state.capture.over_ui;
+
+    // Esc 清空当前选中（仅窗口聚焦且界面未占用键盘输入时生效，避免干扰文本框输入）。
+    if focused && !state.capture.wants_keyboard && hw.keys.just_pressed(KeyCode::Escape) {
+        state.selected.clear(SelectionSource::ViewportPick);
+    }
 
     let total_scroll_lines = hw.scroll.to_lines(&hw.pixels_per_line).delta.y;
     let local_scroll_lines = total_scroll_lines - remote.scroll_lines;
@@ -297,6 +325,124 @@ fn camera_control(
     pointer_ctx.allow_remote = state.arbiter.allow_remote_this_frame;
     state.arbiter.dragging_kind = sessions.dragging_kind(state.settings.mode);
 
+    // —— 左键点击 / 拖拽分离：记录非 UI 按下起点，抬起时累计位移 ≤ 阈值触发一次场景拾取 ——
+    let scale_factor = window.scale_factor().max(0.01);
+    let viewport_logical = Vec2::new(window.width(), window.height());
+    let local_cursor_logical = window.cursor_position();
+    let remote_cursor_logical = local_cursor_logical.or_else(|| {
+        remote_last_physical.map(|p| Vec2::new(p.x as f32, p.y as f32) / scale_factor)
+    });
+    let local_lmb_jp = focused
+        && hw.mouse.just_pressed(MouseButton::Left)
+        && !remote.just_pressed(MouseButton::Left);
+    let remote_lmb_jp = pointer_ctx.allow_remote && remote.just_pressed(MouseButton::Left);
+    if local_lmb_jp {
+        sessions.left_click = (!ui_wants)
+            .then_some(local_cursor_logical)
+            .flatten()
+            .filter(|pos| {
+                pos.x >= 0.0
+                    && pos.y >= 0.0
+                    && pos.x <= viewport_logical.x
+                    && pos.y <= viewport_logical.y
+            })
+            .map(|press_pos_logical| LeftClickTracker {
+                source: CameraInputSource::Local,
+                press_pos_logical,
+                travel_logical: 0.0,
+                exceeded: false,
+            });
+    } else if remote_lmb_jp && sessions.left_click.is_none_or(|t| t.source != CameraInputSource::Local)
+    {
+        sessions.left_click = (!ui_wants)
+            .then_some(remote_cursor_logical)
+            .flatten()
+            .filter(|pos| {
+                pos.x >= 0.0
+                    && pos.y >= 0.0
+                    && pos.x <= viewport_logical.x
+                    && pos.y <= viewport_logical.y
+            })
+            .map(|press_pos_logical| LeftClickTracker {
+                source: CameraInputSource::Remote,
+                press_pos_logical,
+                travel_logical: 0.0,
+                exceeded: false,
+            });
+    }
+
+    let threshold_px = state.pick_settings.max_click_drag_px.max(0.5);
+    if let Some(mut tracker) = sessions.left_click {
+        let mut drop_tracker = false;
+        let mut emit_pick_pos: Option<Vec2> = None;
+        match tracker.source {
+            CameraInputSource::Local => {
+                let motion_logical = local_motion / scale_factor;
+                tracker.travel_logical += motion_logical.length();
+                if let Some(cur) = local_cursor_logical
+                    && (cur - tracker.press_pos_logical).length() > threshold_px
+                {
+                    tracker.exceeded = true;
+                }
+                if tracker.travel_logical > threshold_px {
+                    tracker.exceeded = true;
+                }
+                let local_jr =
+                    hw.mouse.just_released(MouseButton::Left) && !remote.just_released(MouseButton::Left);
+                if !focused {
+                    drop_tracker = true;
+                } else if local_jr || !hw.mouse.pressed(MouseButton::Left) {
+                    drop_tracker = true;
+                    if !tracker.exceeded && !ui_wants {
+                        emit_pick_pos = Some(local_cursor_logical.unwrap_or(tracker.press_pos_logical));
+                    }
+                }
+            }
+            CameraInputSource::Remote => {
+                if !pointer_ctx.allow_remote {
+                    drop_tracker = true;
+                } else {
+                    let motion_logical = remote.motion / scale_factor;
+                    tracker.travel_logical += motion_logical.length();
+                    if let Some(cur) = remote_cursor_logical
+                        && (cur - tracker.press_pos_logical).length() > threshold_px
+                    {
+                        tracker.exceeded = true;
+                    }
+                    if tracker.travel_logical > threshold_px {
+                        tracker.exceeded = true;
+                    }
+                    if remote.just_released(MouseButton::Left) || !remote.pressed(MouseButton::Left)
+                    {
+                        drop_tracker = true;
+                        if !tracker.exceeded && !ui_wants {
+                            emit_pick_pos =
+                                Some(remote_cursor_logical.unwrap_or(tracker.press_pos_logical));
+                        }
+                    }
+                }
+            }
+            CameraInputSource::Idle => {
+                drop_tracker = true;
+            }
+        }
+        if let Some(pos) = emit_pick_pos {
+            let clamped = Vec2::new(
+                pos.x.clamp(0.0, viewport_logical.x),
+                pos.y.clamp(0.0, viewport_logical.y),
+            );
+            state.pending_pick.set(ScenePickRequest {
+                screen_pos_logical: clamped,
+                viewport_logical,
+                source: SelectionSource::ViewportPick,
+                force_cpu: false,
+            });
+        }
+        sessions.left_click = (!drop_tracker).then_some(tracker);
+    }
+
+    let suppress_left_orbit = sessions.left_click.is_some_and(|t| !t.exceeded);
+
     let mode = state.settings.mode;
     let mut dirty = false;
 
@@ -324,7 +470,8 @@ fn camera_control(
         }
     }
 
-    if let Some(delta) = sessions.left.drag_delta(&pointer_ctx, MouseButton::Left)
+    if !suppress_left_orbit
+        && let Some(delta) = sessions.left.drag_delta(&pointer_ctx, MouseButton::Left)
         && delta != Vec2::ZERO
     {
         let angle = turn_radians(delta, state.settings.look_sensitivity);

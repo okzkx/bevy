@@ -8,8 +8,7 @@ use crate::render::MonitorHistory;
 use super::color::ColorPageState;
 use super::direct_light::DirectLightUiState;
 use super::entity_tree::{
-    EntityTreeState, SelectedDetails, SelectedEntity, TexturePreviewHandles, TextureThumbnails,
-    TransformDragCache,
+    EntityTreeState, SelectedDetails, TexturePreviewHandles, TextureThumbnails, TransformDragCache,
 };
 use super::frame_stats::{FpsMeter, PerfPanelCache};
 use super::pipeline_overview::PipelinePageState;
@@ -28,7 +27,7 @@ pub(super) fn gib(bytes: u64) -> f64 {
 /// Startup：工具窗口各页的状态资源落地（着色模式由 driver 的宿主插件插入）。
 pub(in crate::overlay) fn insert_tool_window_resources(commands: &mut Commands) {
     commands.insert_resource(ToolWindowState::loaded());
-    commands.insert_resource(SelectedEntity::default());
+    // SelectedEntity 已由 AshCameraControlPlugin 统一初始化，供场景点选/层级树/BRP 共用
     // 默认脏 = 首帧激活时立树
     commands.insert_resource(EntityTreeState::default());
     // 采集系统按页激活重写，Startup 先落空壳

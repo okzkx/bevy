@@ -13,8 +13,8 @@ use crate::render::{
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
-    MipStreamingStats, StreamingLoadProgress, SunOrbit, TransformEditQueue, UploadBudgetSettings,
-    VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
+    MipStreamingStats, SelectedEntity, StreamingLoadProgress, SunOrbit, TransformEditQueue,
+    UploadBudgetSettings, VirtualCursorSettings, VirtualCursorState, WorkloadSettings,
 };
 
 use super::camera::CameraPage;
@@ -23,8 +23,7 @@ use super::color::{ColorPage, ColorPageState};
 use super::culling::CullingPage;
 use super::direct_light::{self, DirectLightPage, DirectLightUiState};
 use super::entity_tree::{
-    EntityTreePage, EntityTreeState, SelectedDetails, SelectedEntity, TexturePreviewHandles,
-    TransformDragCache,
+    EntityTreePage, EntityTreeState, SelectedDetails, TexturePreviewHandles, TransformDragCache,
 };
 use super::frame_stats::{ChunkRows, FpsMeter, FrameStatsPage, PerfPanelCache, RendererStats};
 use super::gi::GiPage;

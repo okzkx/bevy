@@ -39,7 +39,8 @@ use crate::render::passes::post::resources::{
     SMAA_EDGE_PIPELINE, SMAA_NEIGHBORHOOD_PIPELINE,
 };
 use crate::render::passes::ray_tracing::{
-    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
+    RAY_DEBUG_PIPELINE, RAY_DEBUG_SET_DESC, RAY_PICK_PIPELINE, RAY_PICK_SET_DESC,
+    RAY_SCENE_SET_DESC, TLAS_BUILD_PIPELINE,
 };
 use crate::render::passes::reflection::{
     MARCH_SET_DESC, REFLECTION_COMPOSITE_PIPELINE, REFLECTION_COPY_PIPELINE,
@@ -101,6 +102,7 @@ pub(crate) const ALL_PIPELINES: &[&PipelineDesc] = &[
     // 光线求交：主机只在 光线求交支持时建（登记表恒列，契约测试按清单核对）
     &TLAS_BUILD_PIPELINE,
     &RAY_DEBUG_PIPELINE,
+    &RAY_PICK_PIPELINE,
     // 表面缓存：回收三件 + 播种 + 调试视图两形态
     &SCROLLING_PIPELINE,
     &EVICTION_PIPELINE,
@@ -168,6 +170,7 @@ pub(crate) const ALL_SETS: &[&SetLayoutDesc] = &[
     &IBL_SET_DESC,
     &RAY_SCENE_SET_DESC,
     &RAY_DEBUG_SET_DESC,
+    &RAY_PICK_SET_DESC,
     &GI_SET_DESC,
     // 1/4 屏幕目标（两张图各双缓冲 + 全分辨率辐照度的五个 storage image 绑定）
     &SCGI_TARGET_SET_DESC,

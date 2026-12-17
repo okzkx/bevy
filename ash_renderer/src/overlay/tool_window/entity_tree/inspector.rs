@@ -2,11 +2,10 @@
 
 use bevy::prelude::*;
 
-use crate::scene::TransformEdit;
+use crate::scene::{SelectedEntity, SelectionSource, TransformEdit};
 
 use super::details::SelectedDetails;
 use super::thumbnails::{show_thumb, TexturePreviewHandles};
-use super::tree_state::SelectedEntity;
 
 /// 旋转拖拽缓存：按住的整段拖拽期内欧拉三元组冻结在按下帧的表示分支，
 /// 防止跨 ±90°/±180° 欧拉分解边界时另两位翻转造成姿态闪烁。
@@ -40,7 +39,7 @@ fn show_details(
         return None;
     };
     if !details.exists {
-        selected.0 = None;
+        selected.clear(SelectionSource::EntityTree);
         ui.weak("（选中实体已不存在，已清空选择）");
         return None;
     }

@@ -14,7 +14,7 @@
 | `common/ray_tracing/` | 硬件光线追踪命中插值与透明裁剪辅助 | `raytracing`、`raytracing_alpha` |
 | `common/post/` | 色彩空间、色调映射、调色与 SMAA 公共函数 | `color_space`、`tonemap_shared`、`color_grading`、`smaa_common` |
 
-### 2. 入口着色器（共 63 个，文件名去掉 `.wgsl` 即全局唯一标识）
+### 2. 入口着色器（共 64 个，文件名去掉 `.wgsl` 即全局唯一标识）
 
 | 目录 | 对应 Rust 阶段 | 负责的工作 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 | `scene/ibl/`（7） | `passes/ibl` | 天空捕获、球谐投影/归约/校验、全局探针、镜面预滤波与 BRDF 查表烘焙 |
 | `scene/reflection/`（4） | `passes/reflection` | 屏幕空间反射（SSR）光线步进、时域解析、双边合成与历史帧拷贝 |
 | `scene/transparent/`（4） | `passes/transparent` | 半透明物体收集、GPU 双调深度排序、前向着色与归集 |
-| `scene/ray_tracing/`（2） | `passes/ray_tracing` | 顶层加速结构（TLAS）实例表构建与光追调试视图 |
+| `scene/ray_tracing/`（3） | `passes/ray_tracing` | 顶层加速结构（TLAS）实例表构建、光追调试视图与按需单射线精确拾取 |
 | `scene/gi/cache/`（5） | `passes/gi` | SCGI 表面缓存池的屏幕播种、多跳分配、相机滚动回收、老化淘汰与碎片整理 |
 | `scene/gi/estimate/`（5） | `passes/gi` | 自发光三角形收集/CDF 构建、光源清单抽样与表面缓存直接+多跳辐照度估计 |
 | `scene/gi/filter/`（2） | `passes/gi` | 世界空间缓存的空间邻域滤波与时域平滑滤波 |

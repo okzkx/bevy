@@ -22,7 +22,7 @@ use super::thumbnails::{
     make_thumbnail, resolve_cached_thumbnail, TexturePreviewHandles, TextureThumb,
     TextureThumbnails,
 };
-use super::tree_state::SelectedEntity;
+use crate::scene::SelectedEntity;
 
 /// 选中实体属性快照：采集系统在实体树页激活时对选中实体产一份纯数据，属性区只渲染快照。
 #[derive(Resource, Default)]
@@ -85,7 +85,7 @@ const SKIP_REFLECT: &[TypeId] = &[
 /// 属性快照采集：独占 `&mut World` 直接写资源，仅在实体树页可见且激活时运行。
 #[system]
 pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
-    let Some(entity) = world.resource::<SelectedEntity>().0 else {
+    let Some(entity) = world.resource::<SelectedEntity>().entity() else {
         world.insert_resource(SelectedDetails::default());
         return;
     };

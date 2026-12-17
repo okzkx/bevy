@@ -47,7 +47,8 @@ pub use resident::tables::frame_uniform_table::{
 };
 pub(crate) use resident::tables::instance_table as instance_abi;
 pub use resident::tables::instance_table::{
-    conservative_world_aabb, InstanceTable, VisibilityRingOps, MAX_LOD_LEVELS,
+    conservative_world_aabb, material_is_transparent, InstanceTable, VisibilityRingOps,
+    MAX_LOD_LEVELS,
 };
 pub use resident::tables::light_record::{LightRecord, SpotLightDesc};
 pub use resident::tables::ring_census_port;

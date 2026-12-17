@@ -83,6 +83,7 @@ use self::{
         scene::{
             camera_get, camera_motion_set, scene_tree, set_camera, set_transform, sun_get, sun_set,
         },
+        selection::{pick_at, selection_get, selection_set},
         shapes::{spawn_lod, spawn_shape},
     },
     features::{
@@ -117,7 +118,7 @@ use self::{
 /// 惯例只 `add_plugins`，方法注册收在本插件内（协议面注册单点）。
 pub struct AshRemotePlugin;
 
-/// 场景编辑与输入注入方法族（27 个）。
+/// 场景编辑与输入注入方法族（30 个）。
 fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/scene_tree", scene_tree)
@@ -127,6 +128,9 @@ fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/camera_motion_set", camera_motion_set)
         .with_method_main("ash_renderer/sun_get", sun_get)
         .with_method_main("ash_renderer/sun_set", sun_set)
+        .with_method_main("ash_renderer/pick_at", pick_at)
+        .with_method_main("ash_renderer/selection_get", selection_get)
+        .with_method_main("ash_renderer/selection_set", selection_set)
         .with_method_main("ash_renderer/spawn_primitive", spawn_primitive)
         .with_method_main("ash_renderer/spawn_shape", spawn_shape)
         .with_method_main("ash_renderer/spawn_lod", spawn_lod)
@@ -320,7 +324,7 @@ mod tests {
     use bevy::remote::RemoteMethods;
 
     #[test]
-    fn registers_all_101_custom_brp_methods() {
+    fn registers_all_104_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
@@ -330,8 +334,8 @@ mod tests {
             .filter(|name| name.starts_with("ash_renderer/"))
             .count();
         assert_eq!(
-            custom_count, 101,
-            "BRP 自定义方法总数必须为 101 项（原有 99 项全部兼容 + 2 项光源 Gizmo 接口）"
+            custom_count, 104,
+            "BRP 自定义方法总数必须为 104 项（原有 101 项全部兼容 + 3 项场景拾取与选中接口）"
         );
     }
 }
