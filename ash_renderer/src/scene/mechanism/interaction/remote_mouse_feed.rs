@@ -21,9 +21,35 @@ pub struct RemoteMouseFeed {
     just_pressed: [bool; 3],
     /// 本帧虚拟抬起边沿（左/右/中）。
     just_released: [bool; 3],
+    /// 虚拟鼠标活动递增序号（每次写入递增，供纯只读观测判断是否有新输入）。
+    activity_seq: u64,
 }
 
 impl RemoteMouseFeed {
+    /// 最近一次虚拟移动记录的物理像素坐标（`None` = 尚未收到虚拟移动）。
+    pub fn last_physical_pos(&self) -> Option<DVec2> {
+        self.last_physical_pos
+    }
+
+    /// 虚拟按键当前按住状态（顺序：左/右/中）。
+    pub fn held_buttons(&self) -> [bool; 3] {
+        self.held
+    }
+
+    /// 本帧尚未被 `take_frame` 排空的虚拟按下边沿（顺序：左/右/中）。
+    pub fn just_pressed_buttons(&self) -> [bool; 3] {
+        self.just_pressed
+    }
+
+    /// 虚拟输入活动序号（每次移动/按键/滚轮递增）。
+    pub fn activity_seq(&self) -> u64 {
+        self.activity_seq
+    }
+
+    fn bump_activity(&mut self) {
+        self.activity_seq = self.activity_seq.wrapping_add(1);
+    }
+
     pub(super) fn button_slot(button: MouseButton) -> Option<usize> {
         match button {
             MouseButton::Left => Some(0),
@@ -40,6 +66,7 @@ impl RemoteMouseFeed {
             self.pending_motion += Vec2::new(d.x as f32, d.y as f32);
         }
         self.last_physical_pos = Some(physical_pos);
+        self.bump_activity();
     }
 
     /// 记录一次虚拟按键按下或抬起。
@@ -58,6 +85,7 @@ impl RemoteMouseFeed {
             }
             self.held[slot] = false;
         }
+        self.bump_activity();
     }
 
     /// 释放全部虚拟按住键（对应 `mouse_button(all=true)` 或失焦保险）。
@@ -68,11 +96,13 @@ impl RemoteMouseFeed {
                 self.held[slot] = false;
             }
         }
+        self.bump_activity();
     }
 
     /// 记录一次虚拟滚轮（已换算为行数）。
     pub fn record_scroll_lines(&mut self, lines: f32) {
         self.pending_scroll_lines += lines;
+        self.bump_activity();
     }
 
     /// 取出本帧单帧快照并排空边沿与脉冲计数（保持 `held` 与 `last_physical_pos`）。
