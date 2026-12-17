@@ -576,6 +576,15 @@ def cmd_discover(args):
         out(resp)
 
 
+def cmd_shader_status(args):
+    out(rpc(args.host, args.port, "ash_renderer/shader_reload_status"))
+
+
+def cmd_shader_reload(args):
+    params = {"targets": args.target} if args.target else None
+    out(rpc(args.host, args.port, "ash_renderer/shader_reload", params))
+
+
 def cmd_raw(args):
     params = json.loads(args.params_json) if args.params_json else None
     out(rpc(args.host, args.port, args.method, params))
@@ -872,6 +881,12 @@ def main():
     p = sub.add_parser("reload", help="手动触发资产重载（ash_renderer/reload_asset，4.4 热重载链的确定性驱动；文件监听是自动通道）")
     p.add_argument("--path", required=True, help="资产路径（相对资产根，含 glTF 子资产标签）")
     p.set_defaults(func=cmd_reload)
+
+    sub.add_parser("shader-status", help="着色器热重载状态查询（ash_renderer/shader_reload_status：监听模式/目录/已覆盖着色器/最近一次结果与错误摘要）").set_defaults(func=cmd_shader_status)
+
+    p = sub.add_parser("shader-reload", help="手动触发着色器热重载（ash_renderer/shader_reload；省略 --target 为全量重载，可指定入口 stem 或 common 片段名）")
+    p.add_argument("--target", action="append", help="目标着色器入口 stem 或公共片段名（可重复传入多个）")
+    p.set_defaults(func=cmd_shader_reload)
 
     sub.add_parser("discover", help="列出全部可用 BRP 方法").set_defaults(func=cmd_discover)
 

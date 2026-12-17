@@ -8,8 +8,8 @@ use crate::render::{
     Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
     GiSettings, IblSettings, ImageCache, IndirectStats, LodDiagnostics, LodSettings, MeshPool,
     MonitorHistory, OcclusionDiagnostics, OcclusionSettings, PerfLedger, PostGpu,
-    RayTracingSettings, ReflectionSettings, RenderMode, ShadowGpu, ShadowSettings, SkySettings,
-    SmaaSettings, SsaoSettings, TodGradeState,
+    RayTracingSettings, ReflectionSettings, RenderMode, ShaderReloadState, ShadowGpu,
+    ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
@@ -80,6 +80,8 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     frame_trace: Res<'w, FrameTrace>,
     /// 管线总览子行折叠态
     pipeline_page: ResMut<'w, PipelinePageState>,
+    /// 着色器热重载运行态与手动触发入口（渲染管线页展示）
+    shader_reload: ResMut<'w, ShaderReloadState>,
     /// 帧率同步开关与刷新率读数（checkbox 写，apply_frame_sync 读）
     frame_sync: ResMut<'w, FrameSyncSettings>,
     image_cache: Res<'w, ImageCache>,
@@ -159,6 +161,9 @@ impl ToolWindowParams<'_, '_> {
         self.tool_state.is_changed()
             || self.selected.is_changed()
             || self.tree_state.is_changed()
+            || (self.tool_state.visible
+                && self.tool_state.page == ToolPage::Pipeline
+                && self.shader_reload.is_changed())
             || (self.tool_state.visible
                 && self.tool_state.page == ToolPage::Color
                 && self.color_scope_reader.is_changed())
@@ -268,6 +273,7 @@ impl ToolWindowParams<'_, '_> {
                 bloom: &mut self.bloom_settings,
                 smaa: &mut self.smaa_settings,
                 color_scope: &mut self.color_scope_settings,
+                shader_reload: &mut self.shader_reload,
             }
             .show(body),
             ToolPage::RayTracing => {

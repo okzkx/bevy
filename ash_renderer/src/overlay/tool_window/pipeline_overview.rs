@@ -9,7 +9,8 @@ use super::ToolPage;
 use crate::render::{
     BloomSettings, ColorScopeSettings, CullSettings, FrameTrace, GiSettings, IblSettings,
     LodSettings, OcclusionSettings, PerfLedger, RayTracingSettings, ReflectionSettings, RenderMode,
-    SegmentId, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TraceState,
+    SegmentId, ShaderReloadMode, ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings,
+    SsaoSettings, TraceState,
 };
 
 /// 管线总览的跨帧 UI 状态（子行折叠）。
@@ -350,6 +351,7 @@ pub(in crate::overlay) struct PipelinePage<'a> {
     pub(in crate::overlay) bloom: &'a mut BloomSettings,
     pub(in crate::overlay) smaa: &'a mut SmaaSettings,
     pub(in crate::overlay) color_scope: &'a mut ColorScopeSettings,
+    pub(in crate::overlay) shader_reload: &'a mut ShaderReloadState,
 }
 
 impl PipelinePage<'_> {
@@ -367,6 +369,8 @@ impl PipelinePage<'_> {
             ui.separator();
             ui.monospace(mode_name(self.mode));
         });
+
+        show_shader_reload_bar(ui, self.shader_reload);
 
         ui.horizontal_wrapped(|ui| {
             ui.small("图例");
@@ -528,6 +532,89 @@ impl PipelinePage<'_> {
             Toggle::Tonemap => Some(&mut self.bloom.tonemap),
             Toggle::Smaa => Some(&mut self.smaa.enabled),
         }
+    }
+}
+
+/// 渲染管线总览页顶部的着色器热重载紧凑状态条（只读展示运行态 + 一键全量重载按钮）。
+fn show_shader_reload_bar(ui: &mut egui::Ui, reload: &mut ShaderReloadState) {
+    ui.horizontal_wrapped(|ui| {
+        let mode_color = match reload.mode {
+            ShaderReloadMode::Watching => egui::Color32::from_rgb(90, 200, 120),
+            ShaderReloadMode::BuiltinFallback => egui::Color32::from_rgb(220, 180, 90),
+        };
+        ui.strong("着色器热重载");
+        let badge = ui.colored_label(mode_color, format!("● {}", reload.mode.label_zh()));
+        if let Some(dir) = &reload.shaders_dir {
+            badge.on_hover_text(format!(
+                "监听目录：{dir}\n入口 {} 个 / 公共片段 {} 个 / spirv-val {}",
+                reload.entry_count,
+                reload.common_count,
+                if reload.spirv_val_available {
+                    "已启用"
+                } else {
+                    "未找到（无条件补丁）"
+                }
+            ));
+        } else if let Some(reason) = &reload.fallback_reason {
+            badge.on_hover_text(reason);
+        }
+        if reload.mode == ShaderReloadMode::Watching {
+            ui.weak(format!(
+                "{} 入口 / {} 公共",
+                reload.entry_count, reload.common_count
+            ));
+            if ui
+                .small_button("重载全部")
+                .on_hover_text("立即重编当前 shaders 目录下的全部入口并重建同接口管线")
+                .clicked()
+            {
+                reload.request_manual(None);
+            }
+        }
+        if let Some(last) = &reload.last {
+            ui.separator();
+            if last.ok {
+                ui.colored_label(
+                    egui::Color32::from_rgb(120, 215, 145),
+                    format!(
+                        "最近成功 #{}: {:.1} ms（{} 管线）",
+                        last.generation,
+                        last.elapsed_ms,
+                        last.rebuilt_pipelines.len()
+                    ),
+                )
+                .on_hover_text(format!(
+                    "触发：{}\n着色器：{}\n重建管线：{}",
+                    last.trigger.label_zh(),
+                    last.stems.join(", "),
+                    last.rebuilt_pipelines.join(", ")
+                ));
+            } else {
+                let tag = if last.requires_restart {
+                    "接口变动（需重启）"
+                } else {
+                    "编译失败（已保留旧管线）"
+                };
+                ui.colored_label(
+                    egui::Color32::from_rgb(240, 110, 95),
+                    format!("最近失败 #{}: {tag}", last.generation),
+                )
+                .on_hover_text(last.error.as_deref().unwrap_or("未知错误"));
+            }
+        } else if reload.mode == ShaderReloadMode::Watching {
+            ui.weak("等待保存触发");
+        }
+    });
+    if let Some(last) = &reload.last
+        && !last.ok
+        && let Some(err) = &last.error
+    {
+        let first_line = err.lines().next().unwrap_or(err.as_str());
+        ui.colored_label(
+            egui::Color32::from_rgb(240, 145, 120),
+            format!("└ {first_line}"),
+        )
+        .on_hover_text(err);
     }
 }
 

@@ -34,6 +34,7 @@
 //! | [`census::perf`] | 性能读数、原始样本导出与 workload 变更形态开关 |
 //! | [`census::monitor`] | 持续监控读数（与 egui 监控窗口同账）与帧率同步开关 |
 //! | [`census::layout_contract`](mod@census::layout_contract) | 描述符集布局与管线配方清单 |
+//! | [`census::shader_reload`](mod@census::shader_reload) | 着色器热重载状态查询与手动触发 |
 //!
 //! 分组目录：`edit`（场景编辑写通道，操作本体在 scene 机制层）/ `features`
 //! （渲染功能读数与开关）/ `census`（全帧对账与监控）/ `common`（公共标准件）。
@@ -67,6 +68,7 @@ use self::{
         monitor::{frame_sync_cmd, monitor_stats},
         perf::{perf_samples, perf_stats, workload},
         ring_census::ring_census,
+        shader_reload::{shader_reload, shader_reload_status},
     },
     edit::{
         assets::{
@@ -204,7 +206,7 @@ fn register_environment_and_gi_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/ssr_stats", ssr_stats)
 }
 
-/// 后处理、校色、示波器与全帧盘点监控方法族（22 个）。
+/// 后处理、校色、示波器与全帧盘点监控方法族（24 个）。
 fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/set_render_mode", set_render_mode)
@@ -229,6 +231,8 @@ fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/ring_census", ring_census)
         .with_method_main("ash_renderer/frame_dump", frame_dump)
         .with_method_main("ash_renderer/layout_contract", layout_contract)
+        .with_method_main("ash_renderer/shader_reload_status", shader_reload_status)
+        .with_method_main("ash_renderer/shader_reload", shader_reload)
 }
 
 fn build_remote_plugin() -> RemotePlugin {
@@ -310,7 +314,7 @@ mod tests {
     use bevy::remote::RemoteMethods;
 
     #[test]
-    fn registers_all_95_custom_brp_methods() {
+    fn registers_all_97_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
@@ -320,8 +324,8 @@ mod tests {
             .filter(|name| name.starts_with("ash_renderer/"))
             .count();
         assert_eq!(
-            custom_count, 95,
-            "BRP 自定义方法总数必须为 95 项（原有 93 项全部兼容 + 2 项虚拟光标接口）"
+            custom_count, 97,
+            "BRP 自定义方法总数必须为 97 项（原有 95 项全部兼容 + 2 项着色器热重载接口）"
         );
     }
 }
