@@ -1,0 +1,7 @@
+//! 运行期着色器热重载子模块：外部 `shaders/` 目录探测、递归文件监听与防抖、帧边界安全重载系统。
+
+mod shader_dir;
+mod shader_reloader;
+mod shader_watcher;
+
+pub(crate) use shader_reloader::{init_shader_reloader, reload_shaders};

@@ -65,6 +65,10 @@ pub use stats::gpu_timer::{GpuFrameTimings, GpuTimer};
 pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf_ledger::{FrameSample, PerfLedger};
 pub use stats::prepared::{Prepared, SegmentOutcome};
+pub use stats::shader_reload_state::{
+    ShaderReloadMode, ShaderReloadRecord, ShaderReloadRequest, ShaderReloadState,
+    ShaderReloadTrigger,
+};
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
 // ---- passes::visibility（剔除 / Hi-Z / 遮挡 / LOD / indirect）----

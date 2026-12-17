@@ -1,0 +1,439 @@
+//! 着色器热重载执行引擎：启动期扫描目录建反向依赖并开启监听；每帧边界（先于 `draw_frame`）
+//! 非阻塞消费保存事件与手动重载请求，先完成编译/布局守卫/`spirv-val`/全管线 ABI 对账，
+//! 全部通过后再执行单次 `device_wait_idle` 安全换入新管线并销毁旧句柄。
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use ash_shader_compiler::{compile_entry_file, locate_spirv_val, ShaderCompileError};
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+
+use ash_macros::system;
+
+use crate::render::{
+    Context, GBufferGpu, GiGpu, IblGpu, LightingGpu, OverlayGpu, PostGpu, RayTracingGpu,
+    ReflectionGpu, RuntimeShader, SetLayouts, ShaderDependencyGraph, ShaderOverrides,
+    ShaderReloadState, ShaderReloadTrigger, ShadowGpu, SsaoGpu, TransparentGpu, VisibilityGpu,
+};
+
+use super::shader_dir::{resolve_shaders_dir, ShaderDirResolution};
+use super::shader_watcher::ShaderWatcher;
+
+/// 驱动层独占的着色器热重载运行时状态（零 Vulkan 句柄，无需进 `InitChain` 拆除序）。
+#[derive(Resource)]
+pub(crate) struct ShaderHotReloader {
+    graph: ShaderDependencyGraph,
+    overrides: ShaderOverrides,
+    watcher: Option<ShaderWatcher>,
+    val_exe: Option<PathBuf>,
+}
+
+/// 全部 12 个自治 GPU 渲染包的可变借用束（收拢系统参数，与 `InitChain` 保持一一对应）。
+#[derive(SystemParam)]
+pub(crate) struct ReloadGpuPacks<'w> {
+    gbuffer: ResMut<'w, GBufferGpu>,
+    shadow: ResMut<'w, ShadowGpu>,
+    lighting: ResMut<'w, LightingGpu>,
+    transparent: ResMut<'w, TransparentGpu>,
+    overlay: ResMut<'w, OverlayGpu>,
+    post: ResMut<'w, PostGpu>,
+    visibility: ResMut<'w, VisibilityGpu>,
+    ibl: ResMut<'w, IblGpu>,
+    ssao: ResMut<'w, SsaoGpu>,
+    reflection: ResMut<'w, ReflectionGpu>,
+    gi: ResMut<'w, GiGpu>,
+    ray_tracing: Option<ResMut<'w, RayTracingGpu>>,
+}
+
+impl ReloadGpuPacks<'_> {
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下，按脏着色器集合重建全部受影响管线。
+    fn reload_all_idle(
+        &mut self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        overrides: &ShaderOverrides,
+        dirty: &HashSet<String>,
+    ) -> crate::common::error::Result<Vec<&'static str>> {
+        let mut rebuilt = Vec::new();
+        rebuilt.extend(self.gbuffer.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(self.shadow.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(self.lighting.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(
+            self.transparent
+                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
+        );
+        rebuilt.extend(self.overlay.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(self.post.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(
+            self.visibility
+                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
+        );
+        rebuilt.extend(self.ibl.reload_pipelines_idle(ctx, overrides, dirty)?);
+        rebuilt.extend(self.ssao.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        rebuilt.extend(
+            self.reflection
+                .reload_pipelines_idle(ctx, layouts, overrides, dirty)?,
+        );
+        rebuilt.extend(self.gi.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        if let Some(rt) = self.ray_tracing.as_deref_mut() {
+            rebuilt.extend(rt.reload_pipelines_idle(ctx, layouts, overrides, dirty)?);
+        }
+        Ok(rebuilt)
+    }
+}
+
+/// 启动期初始化着色器热重载：能找到外部 `shaders/` 目录就扫描依赖并开启监听，
+/// 找不到（如独立发布版）或初始化失败则静默回退编译期内嵌着色器。
+#[system]
+pub(crate) fn init_shader_reloader(
+    mut commands: Commands,
+    mut state: ResMut<ShaderReloadState>,
+) {
+    match resolve_shaders_dir() {
+        ShaderDirResolution::BuiltinFallback(reason) => {
+            info!("[startup] 着色器热重载：{reason}");
+            state.set_builtin_fallback(reason);
+        }
+        ShaderDirResolution::Found(dir) => {
+            let graph = match ShaderDependencyGraph::scan(&dir) {
+                Ok(g) => g,
+                Err(err) => {
+                    let reason = format!(
+                        "扫描外部着色器目录 {} 失败（{err}），已自动回退内置着色器",
+                        dir.display()
+                    );
+                    warn!("[startup] 着色器热重载：{reason}");
+                    state.set_builtin_fallback(reason);
+                    return;
+                }
+            };
+            let watcher = match ShaderWatcher::new(&dir) {
+                Ok(w) => Some(w),
+                Err(err) => {
+                    warn!("[startup] 着色器目录监听启动失败（将仅支持手动触发重载）: {err}");
+                    None
+                }
+            };
+            let val_exe = locate_spirv_val();
+            let dir_str = dir.display().to_string();
+            let entry_count = graph.entry_count();
+            let common_count = graph.common_count();
+            let has_val = val_exe.is_some();
+            state.set_watching(dir_str.clone(), entry_count, common_count, has_val);
+            commands.insert_resource(ShaderHotReloader {
+                graph,
+                overrides: ShaderOverrides::default(),
+                watcher,
+                val_exe,
+            });
+            info!(
+                "[startup] 着色器热重载就绪：监听 {dir_str}（{entry_count} 入口 / {common_count} 公共片段，spirv-val={}）",
+                if has_val { "已启用" } else { "未找到，走无条件补丁" }
+            );
+        }
+    }
+}
+
+/// 帧边界着色器热重载系统（`Last` 中先于 `draw_frame` 运行，无变更时几乎零开销）。
+///
+/// 任何编译、结构体布局、SPIR-V 校验或管线 ABI 失败均只记录错误并保留旧管线稳定渲染，
+/// 绝不触发程序退出。
+#[system]
+pub(crate) fn reload_shaders(
+    ctx: Res<Context>,
+    layouts: Res<SetLayouts>,
+    mut state: ResMut<ShaderReloadState>,
+    mut reloader: Option<ResMut<ShaderHotReloader>>,
+    mut gpu_packs: ReloadGpuPacks,
+) {
+    if crate::common::error::fatal_pending() {
+        return;
+    }
+
+    let manual_requests = state.take_pending_requests();
+    let watched_paths = reloader
+        .as_deref_mut()
+        .and_then(|r| r.watcher.as_mut().map(ShaderWatcher::poll_ready))
+        .unwrap_or_default();
+
+    if manual_requests.is_empty() && watched_paths.is_empty() {
+        return;
+    }
+
+    let Some(reloader) = reloader.as_deref_mut() else {
+        // 内置回退模式下收到手动触发请求：回填清晰提示并保持稳定运行
+        let reason = state
+            .fallback_reason
+            .clone()
+            .unwrap_or_else(|| "当前处于内置着色器回退模式，无外部 shaders 目录可重载".to_owned());
+        for req in manual_requests {
+            let targets = req.targets.unwrap_or_else(|| vec!["<all>".to_owned()]);
+            state.record_failure(req.trigger, 0.0, Vec::new(), targets, reason.clone(), false);
+        }
+        return;
+    };
+
+    if !watched_paths.is_empty() {
+        let changed_labels = format_changed_paths(&watched_paths, reloader.graph.shaders_dir());
+        let stems = reloader.graph.affected_stems_for_paths(&watched_paths);
+        if !stems.is_empty() {
+            execute_reload_batch(
+                &ctx,
+                &layouts,
+                reloader,
+                &mut gpu_packs,
+                &mut state,
+                ShaderReloadTrigger::FileWatch,
+                stems,
+                changed_labels,
+            );
+        }
+    }
+
+    for req in manual_requests {
+        let (stems, changed_labels) = resolve_manual_targets(&reloader.graph, req.targets);
+        if stems.is_empty() {
+            state.record_failure(
+                req.trigger,
+                0.0,
+                Vec::new(),
+                changed_labels.clone(),
+                format!(
+                    "未找到匹配的着色器入口或公共片段：{}",
+                    changed_labels.join(", ")
+                ),
+                false,
+            );
+            continue;
+        }
+        execute_reload_batch(
+            &ctx,
+            &layouts,
+            reloader,
+            &mut gpu_packs,
+            &mut state,
+            req.trigger,
+            stems,
+            changed_labels,
+        );
+    }
+}
+
+/// 执行一批入口着色器的完整热重载：编译校验 → 全部受影响管线 ABI 对账 → 单次 `device_wait_idle` → 原子换管线。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "集中编排单批热重载所需的编译、校验与 GPU 重建句柄，拆参数束徒增样板"
+)]
+fn execute_reload_batch(
+    ctx: &Context,
+    layouts: &SetLayouts,
+    reloader: &mut ShaderHotReloader,
+    gpu_packs: &mut ReloadGpuPacks<'_>,
+    state: &mut ShaderReloadState,
+    trigger: ShaderReloadTrigger,
+    stems: Vec<String>,
+    changed_files: Vec<String>,
+) {
+    let started = Instant::now();
+    let mut compiled_map: HashMap<String, RuntimeShader> = HashMap::with_capacity(stems.len());
+    let mut updated_imports: Vec<(String, Vec<String>)> = Vec::with_capacity(stems.len());
+
+    // 1. CPU 侧重编 + 跨端布局守卫 + naga 校验 + spirv-val 补丁（此时尚未触碰 GPU）
+    for stem in &stems {
+        let Some(entry_path) = reloader.graph.entry_path(stem).map(PathBuf::from) else {
+            let msg = format!("着色器入口 `{stem}` 不在当前目录索引中，已保留旧管线继续渲染");
+            error!("[shader-reload] {msg}");
+            state.record_failure(
+                trigger,
+                elapsed_ms(started),
+                stems,
+                changed_files,
+                msg,
+                false,
+            );
+            return;
+        };
+        match compile_entry_file(
+            &entry_path,
+            reloader.graph.common_dir(),
+            stem,
+            reloader.val_exe.as_deref(),
+        ) {
+            Ok((expanded, compiled)) => {
+                updated_imports.push((stem.clone(), expanded.imports));
+                compiled_map.insert(stem.clone(), RuntimeShader::from_compiled(compiled));
+            }
+            Err(err) => {
+                let requires_restart =
+                    matches!(err, ShaderCompileError::HostLayoutViolation { .. });
+                let msg = if requires_restart {
+                    format!("{err}（宿主结构体布局已变化，热重载已拦截并保留旧管线，请重启程序生效）")
+                } else {
+                    format!("{err}（已保留旧管线继续稳定渲染）")
+                };
+                error!("[shader-reload] 重编 `{stem}` 失败：{msg}");
+                state.record_failure(
+                    trigger,
+                    elapsed_ms(started),
+                    stems,
+                    changed_files,
+                    msg,
+                    requires_restart,
+                );
+                return;
+            }
+        }
+    }
+
+    // 2. 用新反射 ABI 对所有受影响管线跑完整 PipelineDesc::check_with() 对账
+    if let Err(abi_errors) = ShaderDependencyGraph::validate_reloaded_abi(&compiled_map) {
+        let msg = abi_errors.join("\n");
+        error!("[shader-reload] 接口对账未通过，已保留旧管线：\n{msg}");
+        state.record_failure(
+            trigger,
+            elapsed_ms(started),
+            stems,
+            changed_files,
+            msg,
+            true,
+        );
+        return;
+    }
+
+    // 3. 准备候选覆盖表并同步刷新公共片段反向依赖边
+    for (stem, imports) in updated_imports {
+        reloader.graph.refresh_entry_imports(&stem, imports);
+    }
+    let dirty_set: HashSet<String> = compiled_map.keys().cloned().collect();
+    let mut candidate_overrides = reloader.overrides.clone();
+    candidate_overrides.extend_from(compiled_map.into_values());
+
+    // 4. 帧边界唯一一次全设备排空：确保在飞帧已退出，旧管线句柄随后可安全销毁
+    // # Safety: `ctx.device` 在主线程存活期内有效。
+    if let Err(err) = unsafe { ctx.device.device_wait_idle() } {
+        let msg = format!("热重载排空 GPU 失败（{err}），已保留旧管线");
+        error!("[shader-reload] {msg}");
+        state.record_failure(
+            trigger,
+            elapsed_ms(started),
+            stems,
+            changed_files,
+            msg,
+            false,
+        );
+        return;
+    }
+
+    // 5. 重建全部受影响管线并在排空态安全替换销毁旧句柄
+    match gpu_packs.reload_all_idle(ctx, layouts, &candidate_overrides, &dirty_set) {
+        Ok(rebuilt_labels) => {
+            reloader.overrides = candidate_overrides;
+            let rebuilt: Vec<String> = rebuilt_labels.into_iter().map(str::to_owned).collect();
+            let ms = elapsed_ms(started);
+            let overridden = reloader.overrides.overridden_stems();
+            info!(
+                "[shader-reload] 热重载成功（{}，{ms:.1} ms）：重编 {} 个着色器 [{}]，重建 {} 条管线 [{}]",
+                trigger.label_zh(),
+                stems.len(),
+                stems.join(", "),
+                rebuilt.len(),
+                rebuilt.join(", ")
+            );
+            state.record_success(trigger, ms, stems, rebuilt, changed_files, overridden);
+        }
+        Err(err) => {
+            let msg = format!("重建 Vulkan 管线失败（{err}），受影响旧管线已尽量保持原状");
+            error!("[shader-reload] {msg}");
+            state.record_failure(
+                trigger,
+                elapsed_ms(started),
+                stems,
+                changed_files,
+                msg,
+                false,
+            );
+        }
+    }
+}
+
+/// 将手动触发请求的目标清单（可为空=全量，也可填入口 stem 或公共片段名）解析为去重入口列表。
+fn resolve_manual_targets(
+    graph: &ShaderDependencyGraph,
+    targets: Option<Vec<String>>,
+) -> (Vec<String>, Vec<String>) {
+    let Some(raw_targets) = targets else {
+        let all = graph.all_stems();
+        return (all, vec!["<all>".to_owned()]);
+    };
+    if raw_targets.is_empty() {
+        let all = graph.all_stems();
+        return (all, vec!["<all>".to_owned()]);
+    }
+    let mut resolved = BTreeSet::new();
+    for raw in &raw_targets {
+        let name = raw
+            .trim()
+            .trim_end_matches(".wgsl")
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(raw.trim());
+        if graph.entry_path(name).is_some() {
+            resolved.insert(name.to_owned());
+        } else {
+            for dep in graph.common_dependents(name) {
+                resolved.insert(dep.clone());
+            }
+        }
+    }
+    (resolved.into_iter().collect(), raw_targets)
+}
+
+fn format_changed_paths(paths: &[PathBuf], base: &std::path::Path) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| {
+            p.strip_prefix(base)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect()
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn resolve_manual_targets_supports_all_entry_and_common_names() {
+        let shaders_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+        let graph = ShaderDependencyGraph::scan(&shaders_dir).expect("扫描仓库着色器");
+
+        // None → 全量入口
+        let (all, labels) = resolve_manual_targets(&graph, None);
+        assert_eq!(all.len(), graph.entry_count());
+        assert_eq!(labels, vec!["<all>"]);
+
+        // 业务入口（带/不带 .wgsl 后缀）
+        let (single, _) =
+            resolve_manual_targets(&graph, Some(vec!["present_tonemap.wgsl".to_owned()]));
+        assert_eq!(single, vec!["present_tonemap"]);
+
+        // 公共片段名 → 展开到全部依赖入口
+        let (from_common, _) =
+            resolve_manual_targets(&graph, Some(vec!["tonemap_shared".to_owned()]));
+        assert!(from_common.iter().any(|s| s == "present_tonemap"));
+
+        // 不存在的名字 → 空列表（调用方回报错）
+        let (missing, _) =
+            resolve_manual_targets(&graph, Some(vec!["no_such_shader_xyz".to_owned()]));
+        assert!(missing.is_empty());
+    }
+}
