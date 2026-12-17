@@ -244,9 +244,13 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
         deviation = abs(dot(offset, hit.normal)) / hit.voxel;
     }
     let bucket = cell_bucket(hit.cell);
+    var est_input: EstimateViewInput;
+    if (push.view >= 9u || push.view == 4u) {
+        est_input = estimate_view_input(patch_index, hit.cell);
+    }
     let color = view_color(
         push.view, hit.cell, patch_index, hit.cascade, bucket, age, gi.frame.y, deviation,
-        estimate_view_input(patch_index, hit.cell),
+        est_input,
     );
     return vec4f(display_encode(color), 1.0);
 }

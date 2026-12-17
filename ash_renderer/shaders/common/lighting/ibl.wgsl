@@ -90,26 +90,24 @@ fn tangent_frame(n: vec3f) -> mat3x3f {
     return mat3x3f(t, b, n);
 }
 
+// 预置正交基版 GGX 半程向量重要性采样：循环外算一次 tangent_frame，避免循环内重复叉乘归一化。
+fn importance_sample_ggx_basis(xi: vec2f, basis: mat3x3f, a2: f32) -> vec3f {
+    let phi = TWO_PI * xi.x;
+    let cos_theta = sqrt((1.0 - xi.y) / max(1.0 + (a2 - 1.0) * xi.y, 1e-6));
+    let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
+    let h = vec3f(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
+    return normalize(basis * h);
+}
+
 // GGX（Trowbridge-Reitz）半程向量重要性采样：xi 两个均匀随机数，a = α = p²。
 // 返回世界空间的 H（以 n 为极轴）。
 fn importance_sample_ggx(xi: vec2f, n: vec3f, a: f32) -> vec3f {
-    let phi = 2.0 * PI * xi.x;
-    let cos_theta = sqrt((1.0 - xi.y) / max(1.0 + (a * a - 1.0) * xi.y, 1e-6));
-    let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
-    let h = vec3f(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
-    return normalize(tangent_frame(n) * h);
+    return importance_sample_ggx_basis(xi, tangent_frame(n), a * a);
 }
 
-// 低差异序列（Hammersley）：x = i/N，y = 二进制反转。预滤波、DFG LUT 与 SH 投影
-// 用同一实现，保证同一批方向在两处一致。
+// 低差异序列（Hammersley）：硬件位反转 reverseBits，替代软件 5 级掩码移位。
 fn radical_inverse_vdc(bits_in: u32) -> f32 {
-    var bits = bits_in;
-    bits = (bits << 16u) | (bits >> 16u);
-    bits = ((bits & 0x55555555u) << 1u) | ((bits & 0xAAAAAAAAu) >> 1u);
-    bits = ((bits & 0x33333333u) << 2u) | ((bits & 0xCCCCCCCCu) >> 2u);
-    bits = ((bits & 0x0F0F0F0Fu) << 4u) | ((bits & 0xF0F0F0F0u) >> 4u);
-    bits = ((bits & 0x00FF00FFu) << 8u) | ((bits & 0xFF00FF00u) >> 8u);
-    return f32(bits) * 2.3283064365386963e-10;
+    return f32(reverseBits(bits_in)) * 2.3283064365386963e-10;
 }
 
 fn hammersley(i: u32, n: u32) -> vec2f {

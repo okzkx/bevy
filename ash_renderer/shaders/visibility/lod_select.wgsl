@@ -43,14 +43,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let rec = objects[slot];
-    let model = models[slot];
-    // —— 8 角点世界推导 + 投屏：任一 w ≤ 0 → 恒判最细档 0 = 保守，与遮挡的"恒可见"
-    //    同方向
+    let mvp = push.view_proj * models[slot];
+    // 8 角点直乘 MVP：任一 w ≤ 0 恒判最细档 0
     var px_min = vec2f(1e30);
     var px_max = vec2f(-1e30);
     for (var k = 0u; k < 8u; k = k + 1u) {
-        let p = (model * vec4f(aabb_corner(rec, k), 1.0)).xyz;
-        let clip = push.view_proj * vec4f(p, 1.0);
+        let clip = mvp * vec4f(aabb_corner(rec, k), 1.0);
         if (clip.w <= 0.0) {
             lod_levels[slot] = 0u;
             return;

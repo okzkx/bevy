@@ -104,6 +104,33 @@ fn hit_geometry(instance_slot: u32, primitive: u32, bary: vec2f) -> HitGeometry 
     return g;
 }
 
+// 轻量透明裁切候选命中属性：只取材质号、UV 与顶点色 alpha，省掉 67% 顶点池读取与叉乘。
+struct HitAlphaSample {
+    material_index: u32,
+    uv: vec2f,
+    alpha: f32,
+}
+
+fn hit_alpha_sample(instance_slot: u32, primitive: u32, bary: vec2f) -> HitAlphaSample {
+    let rec = objects[instance_slot];
+    let base = rec.first_index + primitive * 3u;
+    let o0 = (indices[base] + rec.vertex_base) * RAY_VERTEX_STRIDE_F32;
+    let o1 = (indices[base + 1u] + rec.vertex_base) * RAY_VERTEX_STRIDE_F32;
+    let o2 = (indices[base + 2u] + rec.vertex_base) * RAY_VERTEX_STRIDE_F32;
+    let w = 1.0 - bary.x - bary.y;
+    let uv0 = vec2f(vertices[o0 + 6u], vertices[o0 + 7u]);
+    let uv1 = vec2f(vertices[o1 + 6u], vertices[o1 + 7u]);
+    let uv2 = vec2f(vertices[o2 + 6u], vertices[o2 + 7u]);
+    let a0 = unpack4x8unorm(bitcast<u32>(vertices[o0 + 8u])).a;
+    let a1 = unpack4x8unorm(bitcast<u32>(vertices[o1 + 8u])).a;
+    let a2 = unpack4x8unorm(bitcast<u32>(vertices[o2 + 8u])).a;
+    return HitAlphaSample(
+        rec.material_index,
+        uv0 * w + uv1 * bary.x + uv2 * bary.y,
+        a0 * w + a1 * bary.x + a2 * bary.y,
+    );
+}
+
 // 非均匀缩放安全的余子式矩阵（det 符号校正，等价 transpose(inverse(M)) 的方向保真版）。
 fn ray_cofactor_matrix(m: mat4x3f) -> mat3x3f {
     let c0 = cross(m[1], m[2]);

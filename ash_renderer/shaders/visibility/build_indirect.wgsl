@@ -53,8 +53,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // 执行，缺口只记录不改变绘制。
     let selected = min(lod_levels[slot], MAX_LOD_LEVELS - 1u);
     let selected_entry = lod_table[slot * MAX_LOD_LEVELS + selected];
-    gap_marks[slot] = select(0u, 1u << selected, selected_entry.index_count == 0u);
-    let pins = pick_lod_entry(rec, slot, selected);
+    let missing = selected_entry.index_count == 0u;
+    gap_marks[slot] = select(0u, 1u << selected, missing);
+    // 命中已驻留档位直接复用刚读到的条目，免去 pick_lod_entry 再次读 lod_table。
+    var pins = selected_entry;
+    if (missing) {
+        pins = pick_lod_entry(rec, slot, selected);
+    }
     let visible = marks[slot];
     // 透明行由透明层 transparent_gather 出命令（材质环驱动，GPU 决策）
     let transparent = material_is_transparent(materials[rec.material_index]);

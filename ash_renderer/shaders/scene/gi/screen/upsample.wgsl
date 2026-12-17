@@ -68,14 +68,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var valid_weight_sum = 0.0;
     var attempted_weight = 0.0;
 
-    // 边缘最近有效邻居兜底（防止细几何/掠射边双边权重坍缩时闪回未遮挡蓝天 IBL 产生光晕）。
+    // 边缘最近有效邻居兜底：循环中只记坐标与 L0，仅在双边权重坍缩（极少数像素）时才延迟读 L1，
+    // 省掉 99% 全分辨率像素的重复 L1 纹理读取与解码。
     var best_score = 0.0;
+    var best_low = vec2i(0);
     var best_l0 = vec3f(0.0);
-    var best_l1x = vec3f(0.0);
-    var best_l1y = vec3f(0.0);
-    var best_l1z = vec3f(0.0);
     var best_cov = 0.0;
     let fallback_plane_limit = max(cam_dist * 0.15, 0.5);
+    let fallback_dist_limit = max(cam_dist * 0.35, 1.5);
+    let inv_geom_scale = 1.0 / max(cam_dist * 0.01, 0.01);
 
     for (var i = 0u; i < 4u; i = i + 1u) {
         let low = low_texel_coord(base + texel_of[i]);
@@ -88,7 +89,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let cov = clamp(sample_l0.w, 0.0, 1.0);
         var geom_w = 1.0;
         if (push.mode == 0u) {
-            geom_w = scgi_geometry_weight(position, normal, nb_gpos.xyz, nb_norm, frame.camera_pos.xyz);
+            geom_w = scgi_geometry_weight_scaled(position, normal, nb_gpos.xyz, nb_norm, inv_geom_scale);
         }
         let bw = bilinear[i] * geom_w;
         attempted_weight = attempted_weight + bw;
@@ -98,19 +99,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             let n_dot = dot(normal, nb_norm);
             let delta = nb_gpos.xyz - position;
             let plane = max(abs(dot(delta, normal)), abs(dot(delta, nb_norm)));
-            let dist = length(delta);
             var score = 0.0;
             if (n_dot > 0.25 && plane < fallback_plane_limit) {
                 score = (1.0 + n_dot) * cov / (1.0 + plane * 4.0);
-            } else if (dist < max(cam_dist * 0.35, 1.5)) {
-                score = (0.05 + max(n_dot, 0.0) * 0.25) * cov / (1.0 + dist * 2.0);
+            } else {
+                let dist = length(delta);
+                if (dist < fallback_dist_limit) {
+                    score = (0.05 + max(n_dot, 0.0) * 0.25) * cov / (1.0 + dist * 2.0);
+                }
             }
             if (score > best_score) {
                 best_score = score;
+                best_low = low;
                 best_l0 = sample_l0.xyz;
-                best_l1x = l1_decode_rgb(textureLoad(scgi_l1x_in, low, 0).xyz, sample_l0.xyz);
-                best_l1y = l1_decode_rgb(textureLoad(scgi_l1y_in, low, 0).xyz, sample_l0.xyz);
-                best_l1z = l1_decode_rgb(textureLoad(scgi_l1z_in, low, 0).xyz, sample_l0.xyz);
                 best_cov = cov;
             }
         }
@@ -131,13 +132,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var irradiance = vec3f(0.0);
     var coverage = 0.0;
     if (valid_weight_sum > 1e-4) {
-        let l0 = acc_l0 / valid_weight_sum;
-        let l1x = acc_l1x / valid_weight_sum;
-        let l1y = acc_l1y / valid_weight_sum;
-        let l1z = acc_l1z / valid_weight_sum;
+        let inv_w = 1.0 / valid_weight_sum;
+        let l0 = acc_l0 * inv_w;
+        let l1x = acc_l1x * inv_w;
+        let l1y = acc_l1y * inv_w;
+        let l1z = acc_l1z * inv_w;
         irradiance = max(scgi_evaluate(l0, l1x, l1y, l1z, normal), vec3f(0.0));
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
     } else if (best_score > 0.0) {
+        let best_l1x = l1_decode_rgb(textureLoad(scgi_l1x_in, best_low, 0).xyz, best_l0);
+        let best_l1y = l1_decode_rgb(textureLoad(scgi_l1y_in, best_low, 0).xyz, best_l0);
+        let best_l1z = l1_decode_rgb(textureLoad(scgi_l1z_in, best_low, 0).xyz, best_l0);
         irradiance = max(scgi_evaluate(best_l0, best_l1x, best_l1y, best_l1z, normal), vec3f(0.0));
         coverage = best_cov;
     }

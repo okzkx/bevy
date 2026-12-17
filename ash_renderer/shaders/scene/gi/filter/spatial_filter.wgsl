@@ -87,7 +87,11 @@ fn spatial_filter(slot: u32, cell: u32, source: PatchIrradiance) -> PatchIrradia
     }
     let basis = gi_tangent_basis(normal);
     let max_plane_dist = voxel * 0.35;
-    let plane_sigma = max(voxel * 0.15, 1e-3);
+    let inv_plane_sigma = 1.0 / max(voxel * 0.15, 1e-3);
+    // 全部邻居样本共用同一法线与级联，循环外算一次方向桶与级联偏移。
+    let bucket = direction_to_bucket_index(normal, BUCKET_RESOLUTION);
+    let cascade_offset = gi.cascade_offsets[cascade].xyz;
+    let res_i = i32(res);
 
     var acc_l0 = source.l0.xyz;
     var acc_l1x = source.l1x.xyz;
@@ -106,15 +110,11 @@ fn spatial_filter(slot: u32, cell: u32, source: PatchIrradiance) -> PatchIrradia
         if (!is_inside_cascade(gi.target_pos.xyz, tap_position, voxel, res)) {
             continue;
         }
-        let key = lookup_cell_key_at_cascade(
-            tap_position,
-            normal,
-            cascade,
-            gi.volume.x,
-            res,
-            gi.cascade_offsets,
-        );
-        let neighbor_slot = cell_patch[key.cell];
+        let p_warped = voxel_warp_position(tap_position, normal, voxel);
+        let pv = volume_position(p_warped, voxel, cascade_offset, res_i);
+        let storage = volume_to_storage(pv, cascade_offset, res_i);
+        let tap_cell = cell_index(cascade, storage, bucket, res);
+        let neighbor_slot = cell_patch[tap_cell];
         if (neighbor_slot == INVALID_PATCH || neighbor_slot == slot) {
             continue;
         }
@@ -138,8 +138,10 @@ fn spatial_filter(slot: u32, cell: u32, source: PatchIrradiance) -> PatchIrradia
             continue;
         }
         let w_spatial = max(1.0 - length(jitter) / SPATIAL_JITTER_MAX, 0.0);
-        let w_plane = exp(-plane_dist / plane_sigma);
-        let w_normal = pow(n_dot, 8.0);
+        let w_plane = exp(-plane_dist * inv_plane_sigma);
+        let nd2 = n_dot * n_dot;
+        let nd4 = nd2 * nd2;
+        let w_normal = nd4 * nd4;
         let weight = w_spatial * w_plane * w_normal;
         if (weight <= 1e-4) {
             continue;

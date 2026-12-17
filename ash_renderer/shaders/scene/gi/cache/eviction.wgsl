@@ -19,6 +19,7 @@ var<workgroup> wg_active: atomic<u32>;
 var<workgroup> wg_converged: atomic<u32>;
 var<workgroup> wg_estimated: atomic<u32>;
 var<workgroup> wg_variance_q10: atomic<u32>;
+var<workgroup> wg_evicted: atomic<u32>;
 var<workgroup> wg_list_base: u32;
 
 @compute @workgroup_size(64)
@@ -31,6 +32,7 @@ fn cs_main(
         atomicStore(&wg_converged, 0u);
         atomicStore(&wg_estimated, 0u);
         atomicStore(&wg_variance_q10, 0u);
+        atomicStore(&wg_evicted, 0u);
         wg_list_base = 0u;
     }
     workgroupBarrier();
@@ -70,8 +72,7 @@ fn cs_main(
                     if (!demoted) {
                         patch_cell[slot] = INVALID_PATCH;
                         cell_patch[cell] = INVALID_PATCH;
-                        atomicSub(&ring[1], 1u);
-                        atomicAdd(&counters[2], 1u);
+                        atomicAdd(&wg_evicted, 1u);
                     }
                 }
             }
@@ -113,6 +114,11 @@ fn cs_main(
         let vq = atomicLoad(&wg_variance_q10);
         if (vq > 0u) {
             atomicAdd(&counters[19], vq);
+        }
+        let ev = atomicLoad(&wg_evicted);
+        if (ev > 0u) {
+            atomicSub(&ring[1], ev);
+            atomicAdd(&counters[2], ev);
         }
     }
     workgroupBarrier();

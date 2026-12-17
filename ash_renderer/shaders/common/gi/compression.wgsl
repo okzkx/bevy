@@ -35,12 +35,19 @@ fn scgi_stable_guide_normal(
 }
 
 // 按真实世界位置到两侧切平面的距离拒绝跨层样本，而非拿窗口 reverse-Z 差冒充平面距离。
-fn scgi_geometry_weight(p: vec3f, n: vec3f, q: vec3f, m: vec3f, camera: vec3f) -> f32 {
-    let normal_weight = pow(clamp(dot(n, m), 0.0, 1.0), 8.0);
+fn scgi_geometry_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale: f32) -> f32 {
+    let nd = clamp(dot(n, m), 0.0, 1.0);
+    let nd2 = nd * nd;
+    let nd4 = nd2 * nd2;
+    let normal_weight = nd4 * nd4;
     let delta = q - p;
     let plane_distance = max(abs(dot(delta, n)), abs(dot(delta, m)));
-    let scale = max(length(camera - p) * 0.01, 0.01);
-    return normal_weight * exp(-plane_distance / scale);
+    return normal_weight * exp(-plane_distance * inv_scale);
+}
+
+fn scgi_geometry_weight(p: vec3f, n: vec3f, q: vec3f, m: vec3f, camera: vec3f) -> f32 {
+    let inv_scale = 1.0 / max(length(camera - p) * 0.01, 0.01);
+    return scgi_geometry_weight_scaled(p, n, q, m, inv_scale);
 }
 
 // L0 判零门限：比它小的通道按"没有方向性"编码（避免除零放大噪声）。

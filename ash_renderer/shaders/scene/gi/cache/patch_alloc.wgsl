@@ -152,18 +152,18 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
 }
 
 fn select_seed(p: vec3f, n: vec3f) -> HistorySeed {
+    // 优先尝试上一帧屏幕历史种子，命中时直接跳过 IBL SH/16 桶查表。
+    if ((gi.ring.z & 2u) != 0u) {
+        let history = history_seed(p, n);
+        if (history.accepted != 0u) {
+            atomicAdd(&counters[7], 1u);
+            return history;
+        }
+    }
     var out: HistorySeed;
     out.irradiance = seed_irradiance(n);
     out.accepted = 0u;
-    if ((gi.ring.z & 2u) == 0u) {
-        return out;
-    }
-    let history = history_seed(p, n);
-    if (history.accepted == 0u) {
-        return out;
-    }
-    atomicAdd(&counters[7], 1u);
-    return history;
+    return out;
 }
 
 @compute @workgroup_size(64)

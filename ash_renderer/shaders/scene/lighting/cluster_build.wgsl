@@ -21,23 +21,10 @@
 @group(0) @binding(2) var<storage, read_write> lists: array<ClusterRecord>;
 @group(0) @binding(3) var<storage, read_write> counts: array<u32>;
 
-// 视深 → NDC z（与 CPU 参照 slice_ndc_z 同式）：透视下 clip.w = 视深 d，
-// NDC z = a + b/d；在中心射线上取两个已知 NDC z 反投影量出 d，解出 a、b。
-// 坑：不能把视空间点 (0,0,−z) 直接乘 view_proj（那是把视空间当世界空间），相机
-// 不在原点时深度片整体错位，cluster 列表按 tile 阶梯状漏灯。
-fn depth_at_ndc(ndc_z: f32) -> f32 {
-    let p = params.inv_view_proj * vec4f(0.0, 0.0, ndc_z, 1.0);
-    return (params.view_proj * vec4f(p.xyz / p.w, 1.0)).w;
-}
-
+// 视深 → NDC z（代数等价于反投影两点求解）：
+// 透视下 1/d(ndc_z) = inv_view_proj[2].w * ndc_z + inv_view_proj[3].w，直接解出 ndc_z 省去 8 次矩阵乘。
 fn slice_ndc_z(z_view: f32) -> f32 {
-    let n0 = 0.5;
-    let n1 = 0.25;
-    let d0 = depth_at_ndc(n0);
-    let d1 = depth_at_ndc(n1);
-    let b = (n0 - n1) / (1.0 / d0 - 1.0 / d1);
-    let a = n0 - b / d0;
-    return a + b / z_view;
+    return (1.0 / z_view - params.inv_view_proj[3].w) / params.inv_view_proj[2].w;
 }
 
 @compute @workgroup_size(64)
@@ -75,22 +62,21 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         aabb_max = max(aabb_max, world);
     }
     var count = 0u;
-    var record: ClusterRecord;
     for (var l = 0u; l < params.light_count; l = l + 1u) {
         let lp = lights[l].pos_radius.xyz;
         let r = lights[l].pos_radius.w;
         if (r <= 0.0) {
-            continue;  // 已回收的空槽半径为 0，跳过（CPU 参照同）
+            continue;
         }
-        let closest = clamp(lp, aabb_min, aabb_max);
-        if (distance(closest, lp) <= r) {
+        let d = clamp(lp, aabb_min, aabb_max) - lp;
+        if (dot(d, d) <= r * r) {
             if (count < MAX_PER_CLUSTER) {
-                record.indices[count] = l;
+                lists[ci].indices[count] = l;
             }
-            count = count + 1u;  // 超容量照样计数，最后截断（与 CPU 参照结果一致）
+            count = count + 1u;
         }
     }
-    record.count = min(count, MAX_PER_CLUSTER);
-    lists[ci] = record;
-    counts[ci] = record.count;
+    let clamped = min(count, MAX_PER_CLUSTER);
+    lists[ci].count = clamped;
+    counts[ci] = clamped;
 }

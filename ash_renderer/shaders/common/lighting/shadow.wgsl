@@ -11,6 +11,9 @@
 // #import core/math
 
 const SHADOW_GOLDEN_ANGLE: f32 = GOLDEN_ANGLE;
+// 预计算黄金角旋转矩阵分量（cos/sin(GOLDEN_ANGLE)），省去每像素每级联的三角函数开销。
+const SHADOW_STEP_C: f32 = -0.73736888;
+const SHADOW_STEP_S: f32 = 0.67549029;
 const SHADOW_FADE_FRACTION: f32 = 0.12;
 const SHADOW_FAR_FADE_FRACTION: f32 = 0.12;
 const SHADOW_FLAG_PCSS: u32 = 1u;
@@ -96,31 +99,29 @@ fn shadow_eval_cascade(
     let pcf_taps = clamp(u32(shadow.pcss_params.z + 0.5), 4u, 16u);
     let tan_sun = max(shadow.pcss_params.x, 0.001);
 
-    let rpdb = shadow_rpdb_analytic(ci, n, no_l, texel_world, inv_span, map_size);
-    let max_rpdb_z = 1.5 * texel_world * inv_span;
     // 微小常数偏置（适配 D16_UNORM 量化精度 ≈ 5 ULP）
     let base_bias = max(0.00008, 0.15 * texel_world * inv_span);
     let own_z = ndc.z + base_bias;
 
-    let step_c = cos(SHADOW_GOLDEN_ANGLE);
-    let step_s = sin(SHADOW_GOLDEN_ANGLE);
     let rot_c = cos(rot);
     let rot_s = sin(rot);
+    let inv_texel = 1.0 / max(texel_world, 1e-4);
 
-    var radius_texels = clamp((0.025 + 1.5 * tan_sun) / max(texel_world, 1e-4), 0.75, 2.5);
+    var radius_texels = clamp((0.025 + 1.5 * tan_sun) * inv_texel, 0.75, 2.5);
     if (use_pcss && blocker_taps > 0u) {
         // 世界尺度 blocker 搜索半径：消除近硬远糊的物理尺度倒挂
         let search_m = clamp(0.16 + 10.0 * tan_sun, 0.06, 0.55);
-        let search_texels = clamp(search_m / max(texel_world, 1e-4), 1.0, 5.5);
+        let search_texels = clamp(search_m * inv_texel, 1.0, 5.5);
         let max_px = i32(map_size) - 1;
         let center_px = uv * map_size;
+        let inv_blocker_taps = 1.0 / f32(blocker_taps);
 
         var blocker_sum = 0.0;
         var blocker_count = 0u;
         var rc = rot_c;
         var rs = rot_s;
         for (var i = 0u; i < blocker_taps; i = i + 1u) {
-            let r = sqrt((f32(i) + 0.5) / f32(blocker_taps)) * search_texels;
+            let r = sqrt((f32(i) + 0.5) * inv_blocker_taps) * search_texels;
             let off_px = vec2f(rc, rs) * r;
             let sample_px = clamp(vec2<i32>(center_px + off_px), vec2<i32>(0), vec2<i32>(max_px));
             let d = textureLoad(shadow_map_array, sample_px, layer, 0);
@@ -128,31 +129,37 @@ fn shadow_eval_cascade(
                 blocker_sum = blocker_sum + d;
                 blocker_count = blocker_count + 1u;
             }
-            let nc = rc * step_c - rs * step_s;
-            rs = rc * step_s + rs * step_c;
+            let nc = rc * SHADOW_STEP_C - rs * SHADOW_STEP_S;
+            rs = rc * SHADOW_STEP_S + rs * SHADOW_STEP_C;
             rc = nc;
         }
-        // 早退 ①：无遮挡体 → 全亮直出，跳过全部 PCF 循环
+        // 早退 ①：无遮挡体 → 全亮直出，跳过全部 PCF 循环与解析 RPDB
         if (blocker_count == 0u) {
             return 1.0;
         }
         let avg_blocker_z = blocker_sum / f32(blocker_count);
         let blocker_dist_m = max((avg_blocker_z - ndc.z) / max(inv_span, 1e-6), 0.0);
         let penumbra_m = blocker_dist_m * tan_sun * 2.0;
-        radius_texels = clamp(penumbra_m / max(texel_world, 1e-4), 0.75, 7.0);
-        // 早退 ②：搜索盘全遮挡且半影半径落于搜索盘内 → 实心影区直接返回 0.0，省去全部 PCF
+        radius_texels = clamp(penumbra_m * inv_texel, 0.75, 7.0);
+        // 早退 ②：搜索盘全遮挡且半影半径落于搜索盘内 → 实心影区直接返回 0.0，省去全部 PCF 与 RPDB
         if (blocker_count == blocker_taps && radius_texels <= search_texels * 0.95) {
             return 0.0;
         }
     }
+
+    // 推迟到 PCSS 双端早退之后再算解析 RPDB，全亮/全暗像素零额外开销
+    let rpdb = shadow_rpdb_analytic(ci, n, no_l, texel_world, inv_span, map_size);
+    let max_rpdb_z = 1.5 * texel_world * inv_span;
+    let inv_pcf_taps = 1.0 / f32(pcf_taps);
+    let radius_uv = radius_texels * inv_map;
 
     // 硬件 2×2 双线性深度比较采样（每 tap = 4 texel 硬件比较）
     var lit = 0.0;
     var rc = rot_c;
     var rs = rot_s;
     for (var i = 0u; i < pcf_taps; i = i + 1u) {
-        let r = sqrt((f32(i) + 0.5) / f32(pcf_taps)) * radius_texels;
-        let off_uv = vec2f(rc, rs) * (r * inv_map);
+        let r_uv = sqrt((f32(i) + 0.5) * inv_pcf_taps) * radius_uv;
+        let off_uv = vec2f(rc, rs) * r_uv;
         let rpdb_off = clamp(dot(rpdb, off_uv), -max_rpdb_z, max_rpdb_z);
         let ref_z = clamp(own_z + rpdb_off, 0.0, 1.0);
         lit = lit + textureSampleCompareLevel(
@@ -162,11 +169,11 @@ fn shadow_eval_cascade(
             layer,
             ref_z,
         );
-        let nc = rc * step_c - rs * step_s;
-        rs = rc * step_s + rs * step_c;
+        let nc = rc * SHADOW_STEP_C - rs * SHADOW_STEP_S;
+        rs = rc * SHADOW_STEP_S + rs * SHADOW_STEP_C;
         rc = nc;
     }
-    return lit / f32(pcf_taps);
+    return lit * inv_pcf_taps;
 }
 
 // 全屏 ScreenShadow 入口调用：选级 + IGN 抖动/双级平滑过渡（闭环 F30）+ 远距平滑淡出。

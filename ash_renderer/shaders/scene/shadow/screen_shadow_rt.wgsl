@@ -46,6 +46,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let origin = world_pos + n * max(0.003, dist_cam * 0.0005);
 
     let tan_sun = max(shadow.pcss_params.x, 0.0);
+    if (tan_sun <= 0.001) {
+        let occluded = trace_occluded_masked(origin, l, 0.005, RT_SHADOW_TMAX, RAY_MASK);
+        return vec4f(select(1.0, 0.0, occluded), 0.0, 0.0, 1.0);
+    }
+
     let pcf_taps = u32(shadow.pcss_params.z + 0.5);
     let spp = select(1u, 2u, pcf_taps >= 12u && tan_sun > 0.002);
 
@@ -56,13 +61,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     var lit = 0.0;
     let base_angle = ign_noise(in.clip.xy) * TWO_PI;
     for (var s = 0u; s < spp; s = s + 1u) {
-        var dir = l;
-        if (tan_sun > 0.001) {
-            let u1 = ign_noise(in.clip.xy + vec2f(f32(s) * 19.0 + 3.0, f32(s) * 37.0 + 7.0));
-            let r = sqrt(u1) * tan_sun;
-            let ang = base_angle + f32(s) * GOLDEN_ANGLE;
-            dir = normalize(l + (tangent * cos(ang) + bitangent * sin(ang)) * r);
-        }
+        let u1 = ign_noise(in.clip.xy + vec2f(f32(s) * 19.0 + 3.0, f32(s) * 37.0 + 7.0));
+        let r = sqrt(u1) * tan_sun;
+        let ang = base_angle + f32(s) * GOLDEN_ANGLE;
+        let dir = normalize(l + (tangent * cos(ang) + bitangent * sin(ang)) * r);
         let occluded = trace_occluded_masked(origin, dir, 0.005, RT_SHADOW_TMAX, RAY_MASK);
         lit = lit + select(1.0, 0.0, occluded);
     }

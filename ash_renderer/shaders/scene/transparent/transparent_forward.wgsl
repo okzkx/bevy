@@ -86,7 +86,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let n_ibl = ibl_normal(n, V);
         let no_v = clampNoV(saturate(dot(n_ibl, V)));
         let p_ibl = ibl_roughness(n_ibl, surf.perceptual_roughness);
-        var e = sh_irradiance(n_ibl, sh_coeffs);
+        var e: vec3f;
         if (frame.ibl_mode == 1u) {
             let base = direction_to_bucket_index(n_ibl, 4u) * 4u;
             e = probe16_eval(
@@ -95,6 +95,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                 probe_buckets[base + 1u].xyz,
                 probe_buckets[base + 2u].xyz,
                 probe_buckets[base + 3u].xyz);
+        } else {
+            e = sh_irradiance(n_ibl, sh_coeffs);
         }
         let ibl = ibl_compose_terms(
             pixel.diffuseColor,

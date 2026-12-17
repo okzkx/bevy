@@ -21,6 +21,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if slot >= push.bound {
         return;
     }
+    gap_marks[slot] = 0u;
+    if push.main_cull == 0u {
+        marks[slot] = 1u;
+        return;
+    }
     let rec = objects[slot];
     let model = models[slot];
     var wmin = vec3f(1e30);
@@ -34,8 +39,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var p = 0u; p < 6u; p = p + 1u) {
         if aabb_outside(push.planes[p], wmin, wmax) {
             visible = 0u;
+            break;
         }
     }
-    marks[slot] = select(1u, visible, push.main_cull != 0u);
-    gap_marks[slot] = 0u;
+    marks[slot] = visible;
 }

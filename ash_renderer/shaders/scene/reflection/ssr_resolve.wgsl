@@ -51,23 +51,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var color = raw.rgb;
     var w = raw.a;
 
-    // 3×3 邻域命中色 AABB（只看 a > 0 的邻居；未命中邻居存的是 0，不能参与）。
-    var mn = raw.rgb;
-    var mx = raw.rgb;
-    var any_hit = raw.a > 1e-4;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let q = clamp(p + vec2i(dx, dy), vec2i(0, 0), vec2i(dims) - vec2i(1, 1));
-            let r = textureLoad(raw_tex, q, 0);
-            if (r.a > 1e-4) {
-                mn = min(mn, r.rgb);
-                mx = max(mx, r.rgb);
-                any_hit = true;
-            }
-        }
-    }
-
-    // 时域锚点：本像素看见的表面点（不含抖动，屏幕位置逐帧对齐，复用 surf_c 避免二次反投影）。
+    // 时域锚点：本像素看见的表面点（不含抖动，屏幕位置逐帧对齐）。
     let uv_c = (vec2f(gid.xy) + vec2f(0.5)) / half_f;
     let pix_c = vec2i(clamp(uv_c * full, vec2f(0.0), full - vec2f(1.0)));
     let depth_c = textureLoad(depth_tex, pix_c, 0).r;
@@ -99,15 +83,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                         sim = 1.0 - smoothstep(near, far, d_hit);
                     }
                     let tw = tw_in * sim;
-                    var hc = textureLoad(hist_color_tex, hp, 0);
-                    if (w > 1e-4 && any_hit && sim < 0.999) {
-                        hc = vec4f(clamp(hc.rgb, mn, mx), hc.a);
+                    if (tw > 0.0) {
+                        var hc = textureLoad(hist_color_tex, hp, 0);
+                        // 仅当历史置信度下降且本帧命中时才扫 3×3 邻域做颜色 AABB 夹取，省掉静止与未命中像素的 9 次采样。
+                        if (w > 1e-4 && sim < 0.999) {
+                            let dims_hi = vec2i(dims) - vec2i(1, 1);
+                            var mn = raw.rgb;
+                            var mx = raw.rgb;
+                            for (var dy = -1; dy <= 1; dy = dy + 1) {
+                                for (var dx = -1; dx <= 1; dx = dx + 1) {
+                                    if (dx == 0 && dy == 0) {
+                                        continue;
+                                    }
+                                    let q = clamp(p + vec2i(dx, dy), vec2i(0, 0), dims_hi);
+                                    let r = textureLoad(raw_tex, q, 0);
+                                    if (r.a > 1e-4) {
+                                        mn = min(mn, r.rgb);
+                                        mx = max(mx, r.rgb);
+                                    }
+                                }
+                            }
+                            hc = vec4f(clamp(hc.rgb, mn, mx), hc.a);
+                        }
+                        // 质量加权平均：m 收敛成该 texel 的命中率，边界由 m 平滑过渡。
+                        let m = tw * hc.a + (1.0 - tw) * w;
+                        let csum = tw * hc.rgb * hc.a + (1.0 - tw) * color * w;
+                        color = csum / max(m, 1e-6);
+                        w = m;
                     }
-                    // 质量加权平均：m 收敛成该 texel 的命中率，边界由 m 平滑过渡。
-                    let m = tw * hc.a + (1.0 - tw) * w;
-                    let csum = tw * hc.rgb * hc.a + (1.0 - tw) * color * w;
-                    color = csum / max(m, 1e-6);
-                    w = m;
                 }
             }
         }

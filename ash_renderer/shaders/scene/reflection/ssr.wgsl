@@ -68,14 +68,10 @@ fn ssr_roughness_2x2(pix: vec2i, full_max: vec2i, n: vec3f, v: vec3f, raw_roughn
 }
 
 // 对单个半分辨率采样做一次步进，返回本帧结果（不含时域）。
-fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
+fn trace_ssr(uv: vec2f, pix: vec2i, depth: f32, phase: f32) -> SsrHit {
     let full = vec2f(f32(max(push.full_w, 1u)), f32(max(push.full_h, 1u)));
     let full_max = vec2i(max(i32(push.full_w) - 1, 0), max(i32(push.full_h) - 1, 0));
-    let depth = textureLoad(depth_tex, pix, 0).r;
-    // 天空：没有可反射的东西，写 0（合成 pass 加 0 恒等）
-    if (depth <= 1e-6) {
-        return none_hit();
-    }
+    let full_hi = full - vec2f(1.0);
     let matparam = textureLoad(matparam_tex, pix, 0);
     // 先按原始材质粗糙度做快速早退，省掉粗糙表面的反投影与邻居法线读取
     if (matparam.b > push.roughness_cutoff) {
@@ -95,10 +91,12 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     let origin = world + n * 0.02;
     let t_min = 0.25;
     let steps = max(push.steps, 1u);
-    // 对数步进：近处步密（薄物体/近场反射不发虚），远处步疏（一根 16 m 的射线不必每 25 cm 采一次）。
-    // 均匀步进在同样的步数下要么漏薄物体、要么把 max_t 吃掉。
+    // 对数步进：近处步密（薄物体/近场反射不发虚），远处步疏。
     let max_t = max(push.max_t, t_min * 1.01);
     let ratio = exp(log(max_t / t_min) / f32(steps));
+    // 裁剪空间线性步进：把射线起点和方向提前投到 clip 空间，步进与二分循环内只需一次 FMA，省掉每步 mat4×vec4。
+    let clip_origin = frame.view_proj * vec4f(origin, 1.0);
+    let clip_dir = frame.view_proj * vec4f(dir, 0.0);
 
     // 上一次有效采样的深度差（在 NDC z 上比较）。哨兵取「在几何后面」，保证必须先见到 delta > 0
     // （射线点在表面之前）才谈得上穿过表面，排除轮廓边缘的假命中外壳。
@@ -107,29 +105,31 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     var front_t = t_min;
     var hit_t = t_min;
     var found = false;
+    // 步内抖动：用首步 pow + 逐次连乘 ratio 替代循环内每步 pow。
+    var t = t_min * pow(ratio, 1.0 + phase);
     var i = 0u;
     loop {
         if (i >= steps) {
             break;
         }
-        // 步内抖动：把整条对数采样串在 t 上平移 ±半步，配合时域累积平滑离散边界。
-        let t = t_min * pow(ratio, f32(i + 1u) + phase);
-        let p = origin + dir * t;
-        let clip = frame.view_proj * vec4f(p, 1.0);
+        let clip = clip_origin + clip_dir * t;
         if (clip.w <= 0.0) {
             break;
         }
         let suv = clip_to_uv(clip);
         if (inside(suv)) {
-            let spix = vec2i(clamp(suv * full, vec2f(0.0), full - vec2f(1.0)));
+            let spix = vec2i(clamp(suv * full, vec2f(0.0), full_hi));
             let sd = textureLoad(depth_tex, spix, 0).r;
             if (sd > 1e-6) {
                 let delta = clip.z / clip.w - sd;
-                let hit_n = normalize(textureLoad(normal_tex, spix, 0).xyz);
-                if (delta < 0.0 && prev_delta > 0.0 && dot(hit_n, dir) < -0.05) {
-                    hit_t = t;
-                    found = true;
-                    break;
+                if (delta < 0.0 && prev_delta > 0.0) {
+                    // 仅在深度确实由前转后时才读法线判朝向，省掉未穿过步进的全部法线访存与归一化。
+                    let hit_n = normalize(textureLoad(normal_tex, spix, 0).xyz);
+                    if (dot(hit_n, dir) < -0.05) {
+                        hit_t = t;
+                        found = true;
+                        break;
+                    }
                 }
                 if (delta > 0.0) {
                     front_t = t;
@@ -137,6 +137,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
                 prev_delta = delta;
             }
         }
+        t = t * ratio;
         i = i + 1u;
     }
     if (!found) {
@@ -148,8 +149,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     var t1 = hit_t;
     for (var k = 0u; k < 4u; k = k + 1u) {
         let tm = 0.5 * (t0 + t1);
-        let p = origin + dir * tm;
-        let clip = frame.view_proj * vec4f(p, 1.0);
+        let clip = clip_origin + clip_dir * tm;
         if (clip.w <= 0.0) {
             break;
         }
@@ -157,7 +157,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         if (!inside(suv)) {
             break;
         }
-        let spix = vec2i(clamp(suv * full, vec2f(0.0), full - vec2f(1.0)));
+        let spix = vec2i(clamp(suv * full, vec2f(0.0), full_hi));
         let sd = textureLoad(depth_tex, spix, 0).r;
         if (sd <= 1e-6) {
             t0 = tm;
@@ -170,7 +170,7 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
         }
     }
 
-    let final_clip = frame.view_proj * vec4f(origin + dir * t1, 1.0);
+    let final_clip = clip_origin + clip_dir * t1;
     if (final_clip.w <= 0.0) {
         return none_hit();
     }
@@ -178,17 +178,17 @@ fn trace_ssr(uv: vec2f, pix: vec2i, phase: f32) -> SsrHit {
     if (!inside(final_uv)) {
         return none_hit();
     }
-    // 复核（世界尺度）：把射线收敛点与命中像素重建出的表面点比距离。真交点两者相距
-    // 只剩 bracket/16 的量级；轮廓处的深度跳变（球面直接跳到地面）与掠射假命中里，
-    // 两点相距等于物体的厚度或掠射偏置，用 thickness（米）就能干净地拒掉。
+    // 复核（世界尺度）：把射线收敛点与命中像素重建出的表面点比距离，过滤轮廓跳变与薄片假命中。
     let hit_point = origin + dir * (0.5 * (t0 + t1));
-    let hpix = vec2i(clamp(final_uv * full, vec2f(0.0), full - vec2f(1.0)));
+    let hpix = vec2i(clamp(final_uv * full, vec2f(0.0), full_hi));
     let hdepth = textureLoad(depth_tex, hpix, 0).r;
     if (hdepth <= 1e-6) {
         return none_hit();
     }
     let surface_point = world_from_depth(final_uv, hdepth, frame.inv_view_proj);
-    if (distance(surface_point, hit_point) > max(push.thickness, 1e-3)) {
+    let diff = surface_point - hit_point;
+    let thick = max(push.thickness, 1e-3);
+    if (dot(diff, diff) > thick * thick) {
         return none_hit();
     }
     let color = textureSampleLevel(hdr_tex, gbuf_sampler, final_uv, 0.0).rgb;
@@ -217,23 +217,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var color = vec3f(0.0);
     var w = 0.0;
     if (depth > 1e-6) {
-        let res = trace_ssr(uv, pix, push.jitter.x);
+        let res = trace_ssr(uv, pix, depth, push.jitter.x);
         color = res.color;
         w = res.weight;
     }
     let out_pix = vec2i(gid.xy);
     textureStore(raw_out, out_pix, vec4f(color, w));
 
-    // 命中面视距键必须**与抖动相位无关**：抖动在 t 与 uv 上都会改变离散步进落在哪个
-    // 面上，若直接用抖动后的命中做键，静止画面也会隔帧判失效，表现为整帧翻面（实测约
-    // 5 万像素级、相位交替）。这里用像素中心 + 零相位单独步进一次，键逐帧逐位相同；
-    // 它只在时域开启时才需要。
-    let uv_c = (vec2f(gid.xy) + vec2f(0.5)) / half_f;
-    let pix_c = vec2i(clamp(uv_c * full, vec2f(0.0), full - vec2f(1.0)));
-    let depth_c = textureLoad(depth_tex, pix_c, 0).r;
+    // 命中面视距键必须与抖动相位无关，只在时域开启时才需要。
     var key_hit_w = 0.0;
-    if (push.temporal_weight > 0.0 && depth_c > 1e-6) {
-        key_hit_w = trace_ssr(uv_c, pix_c, 0.0).surface_w;
+    if (push.temporal_weight > 0.0) {
+        let uv_c = (vec2f(gid.xy) + vec2f(0.5)) / half_f;
+        let pix_c = vec2i(clamp(uv_c * full, vec2f(0.0), full - vec2f(1.0)));
+        let depth_c = textureLoad(depth_tex, pix_c, 0).r;
+        if (depth_c > 1e-6) {
+            key_hit_w = trace_ssr(uv_c, pix_c, depth_c, 0.0).surface_w;
+        }
     }
     textureStore(key_out, out_pix, vec4f(key_hit_w, 0.0, 0.0, 0.0));
 }

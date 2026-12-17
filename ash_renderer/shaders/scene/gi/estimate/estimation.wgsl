@@ -399,7 +399,8 @@ fn is_near_dirty_box(p: vec3f) -> bool {
     let count = min(gi.scene_gate.z, 12u);
     for (var i = 0u; i < count; i = i + 1u) {
         let sphere = patch_dirty[i];
-        if (distance(p, sphere.xyz) <= sphere.w) {
+        let d = p - sphere.xyz;
+        if (dot(d, d) <= sphere.w * sphere.w) {
             return true;
         }
     }
@@ -448,9 +449,10 @@ fn estimate_patch(gid_x: u32) {
     let lighting_boost = gi.scene_gate.w != 0u;
     let boost_t = saturate(f32(gi.scene_gate.w) / 16.0);
     let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || lighting_boost;
+    let cell_seed = low_bias_hash_32(cell);
     let stride = max(gi.estimation_l.z, 1u);
     if (!is_priority && stride > 1u) {
-        if (low_bias_hash_32(cell) % stride != gi.frame.x % stride) {
+        if (cell_seed % stride != gi.frame.x % stride) {
             return;
         }
     }
@@ -465,8 +467,8 @@ fn estimate_patch(gid_x: u32) {
         sample_offset = (gi.frame.x + 1u) * samples;
     }
 
-    let cell_seed = low_bias_hash_32(cell);
     var rng = gi_r2_init(cell_seed, sample_offset);
+    let normal_basis = gi_tangent_basis(normal);
     let origin = position + normal * (gi.volume.x * RAY_ORIGIN_OFFSET_RELATIVE
         + RAY_ORIGIN_OFFSET_ABSOLUTE);
     let light_dir = safe_light_dir(frame.dir_to_light.xyz);
@@ -485,7 +487,7 @@ fn estimate_patch(gid_x: u32) {
     var local_hits = 0u;
     for (var i = 0u; i < sample_count; i = i + 1u) {
         let u = gi_r2_sample2(rng, 0u);
-        let dir = cosine_hemisphere_sample(u, normal);
+        let dir = cosine_hemisphere_sample_basis(u, normal_basis);
         gi_r2_next(&rng);
         let hit = trace_scene_masked(origin, dir, 0.0, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
         if (hit.hit) {

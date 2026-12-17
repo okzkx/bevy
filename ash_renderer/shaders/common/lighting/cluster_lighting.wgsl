@@ -15,16 +15,26 @@ fn accumulate_cluster_lights(acc: vec3f, p: ClusterParams, pixel_xy: vec2f, pixe
         let record = clusters[cluster_index(p, pixel_xy, view_depth)];
         for (var k = 0u; k < record.count; k = k + 1u) {
             let light = lights[record.indices[k]];
-            if (light.pos_radius.w <= 0.0) {
+            let radius = light.pos_radius.w;
+            if (radius <= 0.0) {
                 continue;
             }
             let posToLight = light.pos_radius.xyz - world_pos;
-            let l = normalize(posToLight);
-            let NoL = saturate(dot(n, l));
-            let falloff = 1.0 / max(light.pos_radius.w * light.pos_radius.w, 1e-8);
-            let attenuation = getDistanceAttenuation(posToLight, falloff)
+            let dist2 = dot(posToLight, posToLight);
+            let r2 = radius * radius;
+            if (dist2 >= r2) {
+                continue;
+            }
+            let inv_dist = inverseSqrt(max(dist2, 1e-12));
+            let l = posToLight * inv_dist;
+            let NoL = dot(n, l);
+            if (NoL <= 0.0) {
+                continue;
+            }
+            let falloff = 1.0 / max(r2, 1e-8);
+            let attenuation = (getSquareFalloffAttenuation(dist2, falloff) / max(dist2, 1e-4))
                 * light_spot_attenuation(light, -l);
-            if (NoL > 0.0 && attenuation > 0.0) {
+            if (attenuation > 0.0) {
                 light_sum = light_sum + surfaceShading(
                     pixel, l, light.color_intensity, attenuation, NoL, V, n, NoV, occlusion);
             }

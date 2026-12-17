@@ -209,9 +209,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(vec3f(vis), 1.0);
     }
 
-    let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
     let depth = textureSampleLevel(depth_tex, gbuf_sampler, in.uv, 0.0);
-    // 背景：reverse-Z 清 0 = 远平面，无几何写深度
+    // 背景：reverse-Z 清 0 = 远平面，无几何写深度（提前返回，省掉天空像素的 albedo 贴图读取）
     if (depth.r <= 1e-6) {
         if (frame.mode == MODE_SHADING && shadow_dbg == 2u) {
             return vec4f(vec3f(1.0), 1.0);
@@ -224,6 +223,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         let dir = safe_normalize(v, vec3f(0.0, 1.0, 0.0));
         return vec4f(sky_radiance(dir, true) * EXPOSURE, 1.0);
     }
+    let albedo = textureSampleLevel(albedo_tex, gbuf_sampler, in.uv, 0.0);
     if frame.mode == MODE_UNLIT {
         return vec4f(albedo.rgb, 1.0);
     }
@@ -264,6 +264,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(vec3f(t), 1.0);
     }
 
+    // 阴影调试视图提前早退：跳过 IBL 与 cluster 点光循环
+    if (frame.mode == MODE_SHADING && shadow_dbg == 2u) {
+        return vec4f(vec3f(shadow_mask_at(px_coord)), 1.0);
+    }
+    if (frame.mode == MODE_SHADING && shadow_dbg == 1u) {
+        let world_dbg = world_from_depth(in.uv, depth.r, frame.inv_view_proj);
+        let l_dbg = safe_light_dir(frame.dir_to_light.xyz);
+        let shadow_vis_dbg = shadow_mask_at(px_coord);
+        let tint = shadow_cascade_debug_color(world_dbg);
+        let shaded = tint * (0.28 + 0.72 * shadow_vis_dbg * max(saturate(dot(n, l_dbg)), 0.15));
+        return vec4f(shaded, 1.0);
+    }
+
     // —— 材质与几何重建（IBL 调试早退与正常 Shading 共用）
     let matparam = textureSampleLevel(matparam_tex, gbuf_sampler, in.uv, 0.0);
     let world_pos = world_from_depth(in.uv, depth.r, frame.inv_view_proj);
@@ -288,14 +301,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let l = safe_light_dir(frame.dir_to_light.xyz);
     let dir_NoL = saturate(dot(n, l));
     let shadow_vis = shadow_mask_at(px_coord);
-    if (shadow_dbg == 2u) {
-        return vec4f(vec3f(shadow_vis), 1.0);
-    }
-    if (shadow_dbg == 1u) {
-        let tint = shadow_cascade_debug_color(world_pos);
-        let shaded = tint * (0.28 + 0.72 * shadow_vis * max(dir_NoL, 0.15));
-        return vec4f(shaded, 1.0);
-    }
     if (dir_NoL > 0.0) {
         light_sum = light_sum + surfaceShading(
             pixel, l, vec4f(frame.light_color.rgb, 1.0), 1.0, dir_NoL, V, n, NoV, occlusion)

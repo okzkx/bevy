@@ -70,6 +70,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     );
     let offset = gi.cascade_offsets[cascade].xyz;
     let voxel = voxel_size(gi.volume.x, cascade);
+    var freed = 0u;
     for (var bucket = 0u; bucket < BUCKETS_PER_CELL; bucket = bucket + 1u) {
         let cell = cell_index(cascade, storage, bucket, res);
         let patch_index = cell_patch[cell];
@@ -86,7 +87,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
         cell_patch[cell] = INVALID_PATCH;
         patch_cell[patch_index] = INVALID_PATCH;
-        atomicSub(&ring[1], 1u);
-        atomicAdd(&counters[2], 1u);
+        freed = freed + 1u;
+    }
+    if (freed > 0u) {
+        atomicSub(&ring[1], freed);
+        atomicAdd(&counters[2], freed);
     }
 }

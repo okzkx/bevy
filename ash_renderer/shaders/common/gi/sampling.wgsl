@@ -95,12 +95,17 @@ fn gi_tangent_basis(n: vec3f) -> mat3x3f {
     return mat3x3f(t, bt, n);
 }
 
-// 余弦加权半球采样（pdf = cosθ / π）。
-fn cosine_hemisphere_sample(u: vec2f, n: vec3f) -> vec3f {
+// 余弦加权半球采样（预置正交基版，循环外算一次 gi_tangent_basis，pdf = cosθ / π）。
+fn cosine_hemisphere_sample_basis(u: vec2f, basis: mat3x3f) -> vec3f {
     let a = sqrt(u.x);
     let phi = GI_TWO_PI * u.y;
     let local = vec3f(a * cos(phi), a * sin(phi), sqrt(max(0.0, 1.0 - u.x)));
-    return gi_tangent_basis(n) * local;
+    return basis * local;
+}
+
+// 余弦加权半球采样（pdf = cosθ / π）。
+fn cosine_hemisphere_sample(u: vec2f, n: vec3f) -> vec3f {
+    return cosine_hemisphere_sample_basis(u, gi_tangent_basis(n));
 }
 
 // 平衡启发式（`PowerHeuristic`）：MIS 的两路概率权重。

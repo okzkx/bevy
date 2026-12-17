@@ -51,6 +51,34 @@ fn basis_from_normal(n: vec3f) -> mat3x3f {
     return mat3x3f(t, b, n);
 }
 
+fn ssao_tap_occluded(
+    clip: vec4f,
+    inv_row3: vec4f,
+    full_f: vec2f,
+    full_hi: vec2f,
+    max_delta: f32,
+) -> u32 {
+    if (clip.w <= 0.0) {
+        return 0u;
+    }
+    let ndc = clip.xy / clip.w;
+    let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) {
+        return 0u;
+    }
+    let spix = vec2i(clamp(suv * full_f, vec2f(0.0), full_hi));
+    let sd = textureLoad(depth_tex, spix, 0).r;
+    if (sd <= 1e-6) {
+        return 0u;
+    }
+    let inv_w = dot(inv_row3, vec4f(ndc, sd, 1.0));
+    if (inv_w <= 1e-12) {
+        return 0u;
+    }
+    let delta = clip.w - 1.0 / inv_w;
+    return select(0u, 1u, delta > push.bias && delta < max_delta);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let full = vec2u(push.full_w, push.full_h);
@@ -88,6 +116,20 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         frame.inv_view_proj[2].w,
         frame.inv_view_proj[3].w,
     );
+    // 循环外预旋转正交切基并投影到裁剪空间：4 个正交方向互为 90°/反向，
+    // 把 4×steps 次 cos/sin 与 mat4×vec4 压到仅 2 次三角函数 + 4 次矩阵乘。
+    let cs = cos(seed);
+    let sn = sin(seed);
+    let axis_u = basis[0] * cs + basis[1] * sn;
+    let axis_v = -basis[0] * sn + basis[1] * cs;
+    let clip_origin = frame.view_proj * vec4f(world, 1.0);
+    let clip_u = frame.view_proj * vec4f(axis_u, 0.0);
+    let clip_v = frame.view_proj * vec4f(axis_v, 0.0);
+    let clip_n = frame.view_proj * vec4f(basis[2], 0.0);
+    let full_f = vec2f(full);
+    let full_hi = full_f - vec2f(1.0);
+    let inv_steps = 1.0 / f32(steps);
+    let max_delta = 2.0 * push.radius_m;
 
     var occluded = 0u;
     var i = 0u;
@@ -95,39 +137,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if (i >= steps) {
             break;
         }
-        let t = (f32(i) + 0.5) / f32(steps);
+        let t = (f32(i) + 0.5) * inv_steps;
         let sin_t = sqrt(max(1.0 - t * t, 0.0));
-        let r = push.radius_m * (f32(i) + 1.0) / f32(steps);
-        for (var k = 0u; k < 4u; k = k + 1u) {
-            let a = seed + f32(k) * (PI * 0.5);
-            let dir = basis * vec3f(cos(a) * sin_t, sin(a) * sin_t, t);
-            let sample_world = world + dir * r;
-            let clip = frame.view_proj * vec4f(sample_world, 1.0);
-            if (clip.w <= 0.0) {
-                continue;
-            }
-            let ndc = clip.xy / clip.w;
-            let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-            if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) {
-                continue;
-            }
-            let spix = vec2i(clamp(suv * vec2f(full), vec2f(0.0), vec2f(full) - vec2f(1.0)));
-            let sd = textureLoad(depth_tex, spix, 0).r;
-            if (sd <= 1e-6) {
-                continue;
-            }
-            // 等价反投影视深：M * (M^-1 * c_ndc / (M^-1 * c_ndc).w) = c_ndc / (M^-1 * c_ndc).w，
-            // 故其 .w 恰为 1 / dot(row3(inv_view_proj), vec4(ndc, sd, 1))，省掉循环内两次 mat4×vec4。
-            let inv_w = dot(inv_row3, vec4f(ndc, sd, 1.0));
-            if (inv_w <= 1e-12) {
-                continue;
-            }
-            let sdepth = 1.0 / inv_w;
-            let delta = clip.w - sdepth;
-            if (delta > push.bias && delta < 2.0 * push.radius_m) {
-                occluded = occluded + 1u;
-            }
-        }
+        let r = push.radius_m * (f32(i) + 1.0) * inv_steps;
+        let clip_base = clip_origin + clip_n * (r * t);
+        let du = clip_u * (r * sin_t);
+        let dv = clip_v * (r * sin_t);
+        occluded = occluded
+            + ssao_tap_occluded(clip_base + du, inv_row3, full_f, full_hi, max_delta)
+            + ssao_tap_occluded(clip_base + dv, inv_row3, full_f, full_hi, max_delta)
+            + ssao_tap_occluded(clip_base - du, inv_row3, full_f, full_hi, max_delta)
+            + ssao_tap_occluded(clip_base - dv, inv_row3, full_f, full_hi, max_delta);
         i = i + 1u;
     }
 

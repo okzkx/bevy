@@ -58,15 +58,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 // 单实例保守遮挡判定：1 = 未能证明被遮挡（可见），0 = 全身被挡。
 fn occlusion_verdict(slot: u32) -> u32 {
     let rec = objects[slot];
-    let model = models[slot];
-    // —— 8 角点世界推导 + 投屏。坑：遮挡需要逐角点投影，不能坍缩成世界 AABB 再投影
-    // （世界盒的投影矩形 ≠ 逐角点投影后的矩形）
+    let mvp = push.view_proj * models[slot];
+    // 8 角点直乘 MVP（等价于 model→world→clip，省掉每角点第二次 mat4×vec4）
     var px_min = vec2f(1e30);
     var px_max = vec2f(-1e30);
     var obj_depth_max = -1e30;
     for (var k = 0u; k < 8u; k = k + 1u) {
-        let p = (model * vec4f(aabb_corner(rec, k), 1.0)).xyz;
-        let clip = push.view_proj * vec4f(p, 1.0);
+        let clip = mvp * vec4f(aabb_corner(rec, k), 1.0);
         if (clip.w <= 0.0) {
             return 1u;
         }

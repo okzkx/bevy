@@ -33,7 +33,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             // 相对深度权重 + 法线点积权重：跨墙/跨物体边界自动截断，不糊边
             let rel_d = abs(d - center_d) / max(center_d, 1e-5);
             let w_d = exp(-rel_d * 40.0);
-            let w_n = pow(max(dot(center_n, n), 0.0), 8.0);
+            let nd = max(dot(center_n, n), 0.0);
+            let nd2 = nd * nd;
+            let nd4 = nd2 * nd2;
+            let w_n = nd4 * nd4;
             let w_s = select(1.0, 2.0, dx == 0 || dy == 0);
             let w = w_d * w_n * w_s;
             sum = sum + textureLoad(raw_shadow_mask, p, 0).r * w;

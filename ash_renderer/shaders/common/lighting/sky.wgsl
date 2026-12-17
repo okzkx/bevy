@@ -48,7 +48,8 @@ fn sky_mie_phase(g: f32, cos_theta: f32) -> f32 {
     let gg = g * g;
     let k = (3.0 / (8.0 * PI)) * (1.0 - gg) / (2.0 + gg);
     let x = max(1.0 + gg - 2.0 * g * cos_theta, 1e-4);
-    return k * (1.0 + cos_theta * cos_theta) * pow(x, -1.5);
+    let inv_sqrt = inverseSqrt(x);
+    return k * (1.0 + cos_theta * cos_theta) * (inv_sqrt / x);
 }
 
 // 球求交的稳健形式：先除半径再开方，避免两个大数相减损失精度。
@@ -141,19 +142,19 @@ fn sky_ozone_optical_depth(r: f32, cos_theta: f32, dist_along_ray: f32) -> f32 {
     return optical_depth * 0.6;
 }
 
-// 到大气顶的光学深度（RGB）：瑞利/米氏走 Chapman 解析，臭氧走样本积分。
-fn sky_optical_depth(r: f32, cos_theta: f32) -> vec3f {
+// 到大气顶的光学深度（RGB）：复用调用方已算好的 exp(-height/h_r) 与 exp(-height/h_m)，避免积分步内重复 exp。
+fn sky_optical_depth_preexp(r: f32, cos_theta: f32, exp_r: f32, exp_m: f32) -> vec3f {
     let planet_r = frame.sky_geo.x;
     let h_r = max(frame.sky_rayleigh.w, 1.0);
     let h_m = max(frame.sky_mie.y, 1.0);
     let z = vec2f(r / h_r, r / h_m);
     let z0 = vec2f(planet_r / h_r, planet_r / h_m);
     var ch = vec2f(
-        sky_chapman_upper(z.x, abs(cos_theta)) * exp(z0.x - z.x),
-        sky_chapman_upper(z.y, abs(cos_theta)) * exp(z0.y - z.y),
+        sky_chapman_upper(z.x, abs(cos_theta)) * exp_r,
+        sky_chapman_upper(z.y, abs(cos_theta)) * exp_m,
     );
     if (cos_theta < 0.0) {
-        // 太阳在该点地平线附近/以下：走下半球公式（HDRP 同式）
+        // 太阳在该点地平线附近/以下：走下半球公式
         let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
         let zc = z * sin_theta;
         let b = exp(z0 - zc);
@@ -164,6 +165,14 @@ fn sky_optical_depth(r: f32, cos_theta: f32) -> vec3f {
     return ch.x * h_r * frame.sky_rayleigh.rgb
         + ch.y * h_m * vec3f(frame.sky_mie.x)
         + ozone * frame.sky_ozone.rgb;
+}
+
+fn sky_optical_depth(r: f32, cos_theta: f32) -> vec3f {
+    let planet_r = frame.sky_geo.x;
+    let height = r - planet_r;
+    let h_r = max(frame.sky_rayleigh.w, 1.0);
+    let h_m = max(frame.sky_mie.y, 1.0);
+    return sky_optical_depth_preexp(r, cos_theta, exp(-height / h_r), exp(-height / h_m));
 }
 
 struct SkyScatter {
@@ -188,10 +197,12 @@ fn sky_integrate_atmosphere(
     let cos_phase = dot(dir, sun_dir);
     let p_rayleigh = sky_rayleigh_phase(cos_phase);
     let p_mie = sky_mie_phase(frame.sky_mie.z, cos_phase);
-    let inv_4pi = 1.0 / (4.0 * PI);
+    let inv_4pi = 1.0 / FOUR_PI;
     let inv_steps = 1.0 / f32(steps);
+    let inv_hr = 1.0 / max(frame.sky_rayleigh.w, 1.0);
+    let inv_hm = 1.0 / max(frame.sky_mie.y, 1.0);
     for (var s = 0u; s < steps; s = s + 1u) {
-        // 二次分布采样：近端密、远端疏（HDRP 的 GetSample 同式）
+        // 二次分布采样：近端密、远端疏
         let f0 = f32(s) * inv_steps;
         let f1 = f32(s + 1u) * inv_steps;
         let t0 = f0 * f0 * t_end;
@@ -203,16 +214,21 @@ fn sky_integrate_atmosphere(
         let r = max(length(p), planet_r);
         let height = max(r - planet_r, 0.0);
         let n = p / r;
-        let medium = sky_sample_medium(height);
-        let seg_t = exp(-medium.extinction * dt);
+        let exp_r = exp(-height * inv_hr);
+        let exp_m = exp(-height * inv_hm);
+        let med_r = frame.sky_rayleigh.rgb * exp_r;
+        let med_m = vec3f(frame.sky_mie.x * exp_m);
+        let med_o = frame.sky_ozone.rgb * sky_ozone_density(height);
+        let extinction = med_r + med_m + med_o;
+        let seg_t = exp(-extinction * dt);
         let cos_sun = dot(n, sun_dir);
-        let t_sun = exp(-sky_optical_depth(r, cos_sun));
-        let phase = p_rayleigh * medium.rayleigh + p_mie * medium.mie;
+        let t_sun = exp(-sky_optical_depth_preexp(r, cos_sun, exp_r, exp_m));
+        let phase = p_rayleigh * med_r + p_mie * med_m;
         // 多次散射近似：各向同性散射，抬亮高光学厚度地平线与背光暗部，暮光平滑收暗
         let ms_vis = smoothstep(-0.18, 0.25, cos_sun);
-        let ms_term = ms_irrad * ms_vis * (medium.rayleigh + medium.mie) * inv_4pi;
+        let ms_term = ms_irrad * ms_vis * (med_r + med_m) * inv_4pi;
         let source = frame.light_color.rgb * (t_sun * phase + ms_term);
-        let sigma = max(medium.extinction, vec3f(1e-12));
+        let sigma = max(extinction, vec3f(1e-12));
         radiance += transmittance * (source - source * seg_t) / sigma;
         transmittance *= seg_t;
     }
@@ -319,14 +335,16 @@ fn sky_radiance(dir: vec3f, include_sun: bool) -> vec3f {
     }
 
     if (include_sun && !hit_ground) {
-        // 太阳圆盘：仅地平线以上可见，乘大气透射率（日落自然泛橙红并随光程衰减）
-        let cos_theta = clamp(dot(dir, sun_dir), -1.0, 1.0);
-        let theta = acos(cos_theta);
+        // 太阳圆盘：先用余弦快筛，99.9% 非太阳方向跳过 acos
         let radius = max(frame.sky_sun.y, 1e-4);
-        let disc = 1.0 - smoothstep(radius * 0.8, radius, theta);
-        if (disc > 0.0) {
-            radiance += frame.light_color.rgb * max(transmittance, vec3f(0.0))
-                * (frame.sky_sun.x * disc);
+        let cos_theta = clamp(dot(dir, sun_dir), -1.0, 1.0);
+        if (cos_theta > cos(radius)) {
+            let theta = acos(cos_theta);
+            let disc = 1.0 - smoothstep(radius * 0.8, radius, theta);
+            if (disc > 0.0) {
+                radiance += frame.light_color.rgb * max(transmittance, vec3f(0.0))
+                    * (frame.sky_sun.x * disc);
+            }
         }
     }
     return radiance * frame.sky_intensity;
