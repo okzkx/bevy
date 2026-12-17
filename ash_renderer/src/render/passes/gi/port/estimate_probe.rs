@@ -9,8 +9,8 @@ use crate::render::core::device::context::Context;
 use crate::render::core::device::one_shot_readback::readback_image_region;
 use crate::render::core::port_error::{
     port_f16_at as f16_at, port_f32_at as f32_at, port_internal as internal_err,
-    port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut,
-    port_words as words, PortError,
+    port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut, port_words as words,
+    PortError,
 };
 use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::{
@@ -137,7 +137,11 @@ fn pixel_input(
     let uv = (Vec2::new(pixel[0] as f32, pixel[1] as f32) + Vec2::splat(0.5)) / size;
     let view_proj = frame.view_proj.to_cols_array();
     let inv = frame.inv_view_proj;
-    let camera = Vec3::new(frame.camera_pos[0], frame.camera_pos[1], frame.camera_pos[2]);
+    let camera = Vec3::new(
+        frame.camera_pos[0],
+        frame.camera_pos[1],
+        frame.camera_pos[2],
+    );
     let light = Vec3::new(
         frame.dir_to_light[0],
         frame.dir_to_light[1],
@@ -275,7 +279,9 @@ pub fn read_gi_estimate_probe(
                 "submission": submission
             }));
         }
-        let extent = res::<crate::render::PostGpu>(world)?.smaa().ldr_extent();
+        let extent = res::<crate::render::passes::post::PostGpu>(world)?
+            .smaa()
+            .ldr_extent();
         if submitted.extent != [extent.width, extent.height] {
             return Ok(json!({
                 "enabled": true, "alive": false, "reason": "frame_extent_changed",
@@ -342,7 +348,7 @@ pub fn read_gi_estimate_probe(
         let center = ubo_data.target_pos;
         lookup = json!({
             "ubo_slot": slot, "next_frame_slot": frame_cursor,
-            "frame_slots": crate::render::MAX_FRAMES_IN_FLIGHT,
+            "frame_slots": crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT,
             "gi_frame_index": ubo_data.frame_index,
             "center": center.to_array(), "voxel_min": config.voxel_min,
             "res": config.res, "cascades": config.cascades,
@@ -447,10 +453,9 @@ pub fn read_gi_estimate_probe(
 
     let frame_index = ubo_data.frame_index;
     if frame_index != submitted.frame_index {
-        return Err(internal_err("GI UBO 与提交快照帧号不一致")(format!(
-            "UBO={frame_index}, submitted={}",
-            submitted.frame_index
-        )));
+        return Err(internal_err("GI UBO 与提交快照帧号不一致")(
+            format!("UBO={frame_index}, submitted={}", submitted.frame_index),
+        ));
     }
     let geo = PatchGeometryRecord::decode(&geo_raw);
     let stat = PatchStatisticsRecord::decode(&stat_raw);

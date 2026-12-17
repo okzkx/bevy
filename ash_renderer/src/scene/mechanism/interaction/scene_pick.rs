@@ -222,7 +222,9 @@ fn read_primary_camera(world: &mut World) -> Result<(Vec3, Mat4, f32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{project_world_to_logical, LightBadgeHitTarget, LightGizmoKind};
+    use crate::render::{
+        debug_draw_port::project_world_to_logical, LightBadgeHitTarget, LightGizmoKind,
+    };
     use crate::scene::mechanism::assets::update_ledger;
     use crate::scene::mechanism::interaction::selection::SelectionSource;
 
@@ -249,7 +251,12 @@ mod tests {
             ..Default::default()
         });
         let vp = proj.get_clip_from_view() * cam_tf.to_matrix().inverse();
-        world.spawn((Camera::default(), proj, cam_tf, GlobalTransform::from(cam_tf)));
+        world.spawn((
+            Camera::default(),
+            proj,
+            cam_tf,
+            GlobalTransform::from(cam_tf),
+        ));
 
         let box_entity = world
             .spawn((
@@ -279,7 +286,10 @@ mod tests {
         assert!(hit_box.hit);
         assert_eq!(hit_box.method, PickMethod::CpuFallback);
         assert_eq!(hit_box.entity, Some(box_entity));
-        assert_eq!(world.resource::<SelectedEntity>().entity(), Some(box_entity));
+        assert_eq!(
+            world.resource::<SelectedEntity>().entity(),
+            Some(box_entity)
+        );
 
         // 2. 在立方体前方放置点光 2D 徽标并点击之：应优先命中更近的光源徽标
         let light_pos = Vec3::new(0.0, 0.0, 2.5);

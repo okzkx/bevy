@@ -11,12 +11,13 @@ use crate::{
         view::{FrameLight, FrameView},
     },
     render::{
+        debug_draw_prep::{DebugLineDraw, OutlineFrameDraw},
         visibility_prep::{CullDraw, IndirectDraw, LodDraw, OcclusionDraw},
-        ClusterBuildDraw, DebugLineDraw, DescSet, FrameSample, FrameTrace, GiFrameDraw, GiSettings,
-        IblBakePlan, IblSettings, InstanceTable, OutlineFrameDraw, PostPrepared,
-        RayTracingFrameDraw, ReflectionFrameDraw, ReflectionSubmitted, RenderMode, SegmentId,
-        SegmentOutcome, ShadowDebugMode, ShadowFrameDraw, SkySettings, SsaoFrameDraw, TraceState,
-        TransparentFrame, VisibilityRingOps,
+        ClusterBuildDraw, DescSet, FrameSample, FrameTrace, GiFrameDraw, GiSettings, IblBakePlan,
+        IblSettings, InstanceTable, PostPrepared, RayTracingFrameDraw, ReflectionFrameDraw,
+        ReflectionSubmitted, RenderMode, SegmentId, SegmentOutcome, ShadowDebugMode,
+        ShadowFrameDraw, SkySettings, SsaoFrameDraw, TraceState, TransparentFrame,
+        VisibilityRingOps,
     },
 };
 

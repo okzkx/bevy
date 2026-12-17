@@ -7,7 +7,7 @@ pub(in crate::render) mod context;
 pub(in crate::render) mod one_shot_image;
 pub(in crate::render) mod one_shot_readback;
 pub(in crate::render) mod ray_tracing_support;
-pub(in crate::render) mod sampler;
+pub(crate) mod sampler;
 pub(in crate::render) mod slot_allocator;
 pub(in crate::render) mod swapchain;
 pub(crate) mod transfer;

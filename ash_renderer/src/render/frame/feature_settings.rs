@@ -3,13 +3,31 @@
 
 use bevy::prelude::*;
 
-use crate::render::{
-    AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiSettings,
-    IblSettings, IndirectStats, LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings,
-    LightGizmoStats, LodDiagnostics, LodSettings, OcclusionDiagnostics, OcclusionSettings,
-    OutlineSettings, OutlineStats, PerfLedger, RayTracingSettings, ReflectionSettings, RenderMode,
-    ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings, SsaoSettings, TodGradeState,
+use super::frame_sync_settings::FrameSyncSettings;
+use super::render_mode::RenderMode;
+use crate::render::passes::{
+    debug_draw::{
+        LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,
+        OutlineSettings, OutlineStats,
+    },
+    gi::GiSettings,
+    ibl::IblSettings,
+    post::{
+        AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
+        ExposureSettings, SmaaSettings, TodGradeState,
+    },
+    ray_tracing::RayTracingSettings,
+    reflection::ReflectionSettings,
+    shadow::ShadowSettings,
+    sky::SkySettings,
+    ssao::SsaoSettings,
+    visibility::{
+        CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics, LodSettings,
+        OcclusionDiagnostics, OcclusionSettings,
+    },
+};
+use crate::render::stats::{
+    frame_trace::FrameTrace, perf_ledger::PerfLedger, shader_reload_state::ShaderReloadState,
 };
 
 /// 注册全部渲染功能的纯数据设置与只读诊断资源（进程级，零 Vulkan 调用）。

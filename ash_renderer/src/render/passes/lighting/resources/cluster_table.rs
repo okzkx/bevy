@@ -14,7 +14,7 @@ use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::{BufferRole, FrameRings, GpuBuffer};
 use crate::render::core::device::one_shot_readback::readback_buffer;
 use crate::render::resident::tables::light_record::LightRecord;
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use super::super::config::{
     cluster_grid, ClusterGrid, CLUSTER_RECORD_SIZE, CLUSTER_TILE_SIZE, CLUSTER_UNIFORM_SIZE,

@@ -13,8 +13,9 @@ use bevy::{
 use crate::{
     common::error_syntax::ResultTierExt,
     render::{
-        conservative_world_aabb, pack_frame_uniforms, FrameUniformTable, FrameUniformsData,
-        IblSettings, ImageCache, InstanceTable, MeshPool, RenderMode, SkySettings,
+        frame_uniform_abi::pack_frame_uniforms, instance_abi::conservative_world_aabb,
+        FrameUniformTable, FrameUniformsData, IblSettings, ImageCache, InstanceTable, MeshPool,
+        RenderMode, SkySettings,
     },
     scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings},
 };
@@ -102,7 +103,11 @@ impl FrameView {
                 let view_proj = projection.get_clip_from_view() * global.affine().inverse();
                 let (near, fov, aspect_ratio) = match projection {
                     Projection::Perspective(p) => (p.near, p.fov, p.aspect_ratio),
-                    _ => (NON_PERSPECTIVE_NEAR, std::f32::consts::FRAC_PI_4, 16.0 / 9.0),
+                    _ => (
+                        NON_PERSPECTIVE_NEAR,
+                        std::f32::consts::FRAC_PI_4,
+                        16.0 / 9.0,
+                    ),
                 };
                 Self {
                     view_proj,

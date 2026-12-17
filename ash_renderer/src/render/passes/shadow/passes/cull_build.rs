@@ -13,10 +13,10 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::BufferHandle;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::Context;
 
 use super::super::config::SHADOW_CASCADES;
 use super::super::resources::{
@@ -146,7 +146,13 @@ impl ShadowBuildDraw {
             for c in 0..(SHADOW_CASCADES as u32) {
                 if (self.dirty_mask & (1u8 << c)) != 0 {
                     // 单面/主不透明（0..4）+ 双面不透明（4..8）同步清零，切换 backface_culling 不留脏计数。
-                    device.cmd_fill_buffer(command_buffer, self.counts.raw(), u64::from(c) * 4, 4, 0);
+                    device.cmd_fill_buffer(
+                        command_buffer,
+                        self.counts.raw(),
+                        u64::from(c) * 4,
+                        4,
+                        0,
+                    );
                     device.cmd_fill_buffer(
                         command_buffer,
                         self.counts.raw(),

@@ -10,7 +10,7 @@ use crate::{
         streaming::sample_gaps,
         view::{write_frame_ubo, FrameUboWriteArgs, SceneInput},
     },
-    render::{DebugLineVertex, GiEmissiveIncrement, GiFrameState, TlasDirtyHint},
+    render::{debug_draw_prep::DebugLineVertex, GiEmissiveIncrement, GiFrameState, TlasDirtyHint},
     scene::GapSnapshot,
 };
 

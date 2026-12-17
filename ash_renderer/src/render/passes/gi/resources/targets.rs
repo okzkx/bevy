@@ -19,7 +19,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::device::one_shot_image::{init_images_from_undefined, ImageInitOp};
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use self::targets_io::{create_target, create_view, readback_irradiance_image, ScgiImage};
 
@@ -322,8 +322,10 @@ impl ScgiTargets {
                 for (r_idx, (in_idx, out_idx)) in routes.into_iter().enumerate() {
                     let inp = &self.bundles[in_idx];
                     let out = &self.bundles[out_idx];
-                    let mut w =
-                        DescriptorWriter::new(&SCGI_TARGET_SET_DESC, self.sets[slot][parity][r_idx]);
+                    let mut w = DescriptorWriter::new(
+                        &SCGI_TARGET_SET_DESC,
+                        self.sets[slot][parity][r_idx],
+                    );
                     w.image(0, inp.l0_view, general)
                         .image(1, inp.l1x_view, general)
                         .image(2, inp.l1y_view, general)
@@ -363,7 +365,10 @@ impl ScgiTargets {
     #[must_use]
     pub fn route_set(&self, slot: usize, frame_index: u32, route: ScgiRoute) -> DescSet {
         let parity = (frame_index & 1) as usize;
-        DescSet::new(&SCGI_TARGET_SET_DESC, self.sets[slot][parity][route as usize])
+        DescSet::new(
+            &SCGI_TARGET_SET_DESC,
+            self.sets[slot][parity][route as usize],
+        )
     }
 
     #[must_use]

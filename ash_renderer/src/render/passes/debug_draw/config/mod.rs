@@ -17,8 +17,8 @@ pub use self::light_gizmo_markers::{
 pub use self::light_gizmo_settings::LightGizmoSettings;
 pub use self::light_gizmo_stats::LightGizmoStats;
 pub use self::line_builder::{
-    light_tint_srgb, orthonormal_basis, resolve_directional_anchor, DebugLineBuilder,
-    DebugLineVertex, DirectionalGizmoDesc, DEBUG_LINE_VERTEX_CAPACITY, DEBUG_LINE_VERTEX_STRIDE,
+    light_tint_srgb, resolve_directional_anchor, DebugLineBuilder, DebugLineVertex,
+    DirectionalGizmoDesc, DEBUG_LINE_VERTEX_CAPACITY, DEBUG_LINE_VERTEX_STRIDE,
 };
 pub use self::outline_settings::{
     OutlinePrimitiveDraw, OutlineSettings, OutlineStats, OUTLINE_OCCLUDED_ALPHA_RANGE,

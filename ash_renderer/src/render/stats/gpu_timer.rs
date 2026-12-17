@@ -38,7 +38,7 @@ use ash::{vk, Device};
 use bevy::log::warn;
 
 use crate::common::error::Result;
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 /// 每帧槽查询位数（= 实际写入的 T0..T23 数）。
 pub(crate) const QUERIES_PER_FRAME: u32 = 24;
@@ -433,9 +433,13 @@ mod tests {
         assert_eq!(g.ssr_ms, 6.0);
         assert_eq!(g.transparent_ms, 2.0);
         assert_eq!(g.lighting_ms, 6.0); // composite(4) + transparent(2), 不再包含 GI/SSAO/ShadowEval/SSR
-        // GBuffer(T4) → Lighting(T6) 总长 = 12 + 2 + 3 + 4 + 6 + 2 = 29，等于六段互不重叠之和
-        let gbuffer_to_lighting =
-            g.gi.total_ms + g.ssao_ms + g.shadow.eval_ms + g.composite_ms + g.ssr_ms + g.transparent_ms;
+                                        // GBuffer(T4) → Lighting(T6) 总长 = 12 + 2 + 3 + 4 + 6 + 2 = 29，等于六段互不重叠之和
+        let gbuffer_to_lighting = g.gi.total_ms
+            + g.ssao_ms
+            + g.shadow.eval_ms
+            + g.composite_ms
+            + g.ssr_ms
+            + g.transparent_ms;
         assert_eq!(gbuffer_to_lighting, 29.0);
         assert_eq!(g.total_ms, (t - 100) as f32);
     }

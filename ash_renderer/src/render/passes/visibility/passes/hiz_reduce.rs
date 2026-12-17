@@ -10,9 +10,9 @@ use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::ImageBarrier;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::Handoff;
-use crate::render::Context;
 
 use super::super::resources::{HizPyramid, HIZ_REDUCE_SET_DESC};
 

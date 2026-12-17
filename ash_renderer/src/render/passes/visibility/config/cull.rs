@@ -145,7 +145,7 @@ mod tests {
     /// 与 `conservative_world_aabb` 配合：非均匀缩放 + 旋转的世界盒在视锥内/外的判定。
     #[test]
     fn world_aabb_vs_frustum_matches_conservative_box() {
-        use crate::render::conservative_world_aabb;
+        use crate::render::resident::tables::instance_table::conservative_world_aabb;
         let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0));
         let ortho = Mat4::from_cols_array(&[
             0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 1.0, 1.0,

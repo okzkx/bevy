@@ -7,7 +7,7 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, SetLayout, SetLayoutDesc,
 };
 use crate::render::resident::tables::light_record::LIGHT_RECORD_SIZE;
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use super::uniforms::{
     GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE,
@@ -58,8 +58,7 @@ pub const GI_EMISSIVE_META_WORDS: usize = 4;
 pub const GI_EMISSIVE_META_SIZE: u64 = GI_EMISSIVE_META_WORDS as u64 * 4;
 pub const GI_EMISSIVE_META_OFFSET: u64 = 12 * 4;
 /// 每帧末异步回读环字节数：`ring`（48B）+ `counters`（96B）+ `emissive_meta`（16B）= 160B。
-pub const STATS_READBACK_SIZE: u64 =
-    RING_CONFIG_SIZE + GI_COUNTERS_SIZE + GI_EMISSIVE_META_SIZE;
+pub const STATS_READBACK_SIZE: u64 = RING_CONFIG_SIZE + GI_COUNTERS_SIZE + GI_EMISSIVE_META_SIZE;
 
 pub const GI_LIGHT_CAPACITY: u32 = 256;
 const _: () = assert!(

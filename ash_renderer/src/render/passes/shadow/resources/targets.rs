@@ -9,7 +9,7 @@ use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::device::buffer::{BufferHandle, GpuBuffer};
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use super::super::config::{ShadowQuality, ShadowQualityPreset, SHADOW_CASCADES};
 use super::buffers::{ShadowBuffers, MAX_MASK_CASCADES, SHADOW_COUNTS_SIZE};
@@ -48,8 +48,16 @@ pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
             DescKind::UniformBuffer,
             stages(&[vk::ShaderStageFlags::VERTEX, FS, CS]),
         ),
-        BindingDesc::new(SHADOW_BINDING_MAP_ARRAY, DescKind::SampledImage, stages(&[FS, CS])),
-        BindingDesc::new(SHADOW_BINDING_CMP_SAMPLER, DescKind::Sampler, stages(&[FS, CS])),
+        BindingDesc::new(
+            SHADOW_BINDING_MAP_ARRAY,
+            DescKind::SampledImage,
+            stages(&[FS, CS]),
+        ),
+        BindingDesc::new(
+            SHADOW_BINDING_CMP_SAMPLER,
+            DescKind::Sampler,
+            stages(&[FS, CS]),
+        ),
         BindingDesc::new(SHADOW_BINDING_MARK0, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_CMD0, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_CMD0 + 1, DescKind::StorageBuffer, CS),
@@ -59,10 +67,26 @@ pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 1, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 2, DescKind::StorageBuffer, CS),
         BindingDesc::new(SHADOW_BINDING_COUNTS, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 1, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 2, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 3, DescKind::StorageBuffer, CS),
+        BindingDesc::new(
+            SHADOW_BINDING_DOUBLE_SIDED_CMD0,
+            DescKind::StorageBuffer,
+            CS,
+        ),
+        BindingDesc::new(
+            SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 1,
+            DescKind::StorageBuffer,
+            CS,
+        ),
+        BindingDesc::new(
+            SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 2,
+            DescKind::StorageBuffer,
+            CS,
+        ),
+        BindingDesc::new(
+            SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 3,
+            DescKind::StorageBuffer,
+            CS,
+        ),
     ],
 );
 

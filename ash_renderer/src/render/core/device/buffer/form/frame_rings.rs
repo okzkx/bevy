@@ -8,7 +8,7 @@ use ash::Device;
 
 use super::super::allocation::{BufferHandle, BufferRole, GpuBuffer, MemoryContract};
 use crate::common::error::Result;
-use crate::render::MAX_FRAMES_IN_FLIGHT;
+use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 
 /// `MAX_FRAMES_IN_FLIGHT` 份帧槽 buffer。
 pub struct FrameRings {

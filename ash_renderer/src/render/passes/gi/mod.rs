@@ -25,4 +25,3 @@ pub use self::gi_gpu::{GiGpu, GiStage, GiUiSnapshot};
 pub use self::passes::{
     GiEmissiveIncrement, GiFrameDraw, GiFrameState, GiPrepareContext, GiPreparedFrame,
 };
-pub use self::port as gi_port;

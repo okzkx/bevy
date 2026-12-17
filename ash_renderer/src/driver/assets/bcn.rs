@@ -16,7 +16,7 @@ use bevy::log::debug;
 use texpresso;
 use thiserror::Error;
 
-use crate::render::full_mip_chain;
+use crate::render::image_abi::full_mip_chain;
 use crate::render::transfer_abi::level_bytes;
 
 /// 缓存键与缓存文件格式都挂这个版本号：编码行为或文件布局变了，旧缓存自然失效。
@@ -189,9 +189,7 @@ impl BakedBcn {
             return Some(self.clone());
         }
         let rel_start = clamped - self.base_mip;
-        let byte_start: usize = (0..rel_start)
-            .map(|l| self.level_bytes(l) as usize)
-            .sum();
+        let byte_start: usize = (0..rel_start).map(|l| self.level_bytes(l) as usize).sum();
         let data = self.data.get(byte_start..)?.to_vec();
         let (width, height) = mip_extent(self.full_width, self.full_height, clamped);
         let mip_levels = self.full_mip_levels - clamped;
@@ -482,11 +480,17 @@ mod tests {
     fn bake_rejects_zero_dimensions() {
         assert!(matches!(
             bake(TextureRole::BaseColor, &[], 0, 4),
-            Err(BakeError::ZeroDimensions { width: 0, height: 4 })
+            Err(BakeError::ZeroDimensions {
+                width: 0,
+                height: 4
+            })
         ));
         assert!(matches!(
             bake(TextureRole::Normal, &[], 4, 0),
-            Err(BakeError::ZeroDimensions { width: 4, height: 0 })
+            Err(BakeError::ZeroDimensions {
+                width: 4,
+                height: 0
+            })
         ));
     }
 

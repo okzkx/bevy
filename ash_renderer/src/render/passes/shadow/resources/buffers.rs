@@ -2,10 +2,10 @@
 
 use crate::common::error::Result;
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
+use crate::render::core::device::context::Context;
 use crate::render::resident::tables::instance_table::{
     INDIRECT_COMMAND_SIZE, MARK_SIZE, OBJECT_TABLE_CAPACITY,
 };
-use crate::render::Context;
 
 use super::super::config::SHADOW_CASCADES;
 use super::uniforms::SHADOW_UBO_SIZE;
@@ -173,7 +173,7 @@ impl ShadowBuffers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::MAX_FRAMES_IN_FLIGHT;
+    use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 
     #[test]
     fn double_sided_ring_layout_and_vram_budget_match_contract() {

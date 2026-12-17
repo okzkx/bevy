@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 
-use crate::render::Context;
+use crate::render::core::device::context::Context;
 
 /// 一个监控采样点。
 #[derive(Clone, Copy)]

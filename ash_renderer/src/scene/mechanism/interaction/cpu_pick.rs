@@ -12,7 +12,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::render::{material_is_transparent, LightBadgeHitTarget, MeshPool};
+use crate::render::{instance_abi::material_is_transparent, LightBadgeHitTarget, MeshPool};
 use crate::scene::mechanism::assets::InstanceLedger;
 
 /// 徽标屏幕点击额外宽容半径（points），降低细小图标点空的挫败感。
@@ -374,9 +374,7 @@ pub fn pick_cpu_instances(
             && t <= best_t
         {
             best_t = t;
-            let world_pos = cand
-                .model
-                .transform_point3(local_origin + local_dir * t);
+            let world_pos = cand.model.transform_point3(local_origin + local_dir * t);
             best = Some(CpuGeomHit {
                 entity: cand.entity,
                 instance_slot: cand.instance_slot,
@@ -407,7 +405,7 @@ fn compute_mesh_local_aabb(mesh: &Mesh) -> Option<([f32; 3], [f32; 3])> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{project_world_to_logical, LightGizmoKind};
+    use crate::render::{debug_draw_port::project_world_to_logical, LightGizmoKind};
     use bevy::camera::CameraProjection;
 
     #[test]

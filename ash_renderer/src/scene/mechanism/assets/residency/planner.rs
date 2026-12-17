@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use crate::{
     render::{
-        conservative_world_aabb,
+        instance_abi::conservative_world_aabb,
         visibility_port::{aabb_screen_rect, aabb_visible, lod_raw_level},
         MeshPool, MAX_LOD_LEVELS,
     },
@@ -317,7 +317,8 @@ impl FullPass<'_> {
                 continue;
             };
             let level_id = handle.id();
-            if self.pool.resident(level_id).is_none() || self.cooldown.meshes.contains_key(&level_id)
+            if self.pool.resident(level_id).is_none()
+                || self.cooldown.meshes.contains_key(&level_id)
             {
                 continue;
             }

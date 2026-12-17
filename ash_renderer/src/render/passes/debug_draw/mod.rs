@@ -8,12 +8,11 @@ pub mod port;
 pub(crate) mod resources;
 
 pub use self::config::{
-    estimate_emissive_power, filter_emissive_by_power, light_tint_srgb, orthonormal_basis,
-    project_world_to_logical, resolve_directional_anchor, DebugLineBuilder, DebugLineVertex,
-    DirectionalGizmoDesc, EmissiveAreaLight, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
-    LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,
-    OutlinePrimitiveDraw, OutlineSettings, OutlineStats, DEBUG_LINE_VERTEX_CAPACITY,
-    OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE,
+    estimate_emissive_power, filter_emissive_by_power, light_tint_srgb, resolve_directional_anchor,
+    DebugLineBuilder, DebugLineVertex, DirectionalGizmoDesc, EmissiveAreaLight,
+    LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker, LightGizmoMarkerList,
+    LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats, OutlinePrimitiveDraw,
+    OutlineSettings, OutlineStats,
 };
 pub use self::debug_draw_gpu::{DebugDrawGpu, DebugDrawStage};
 pub use self::passes::{compute_outline_scissor, DebugLineDraw, OutlineFrameDraw};

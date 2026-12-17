@@ -11,7 +11,7 @@ use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
 use crate::render::core::device::buffer::create_bound_image_memory;
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 /// 屏幕阴影遮罩附件格式：8-bit 单通道归一化可见度（1600×900 仅 1.37 MiB/张）。
 pub const SHADOW_MASK_FORMAT: vk::Format = vk::Format::R8_UNORM;
@@ -172,11 +172,7 @@ impl ShadowMaskTargets {
     }
 
     fn drop_targets(&mut self) {
-        for view in self
-            .raw_views
-            .drain(..)
-            .chain(self.final_views.drain(..))
-        {
+        for view in self.raw_views.drain(..).chain(self.final_views.drain(..)) {
             unsafe { self.device.destroy_image_view(view, None) };
         }
         self.raw.clear();

@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::render::{conservative_world_aabb, LightingGpu, MeshPool};
+use crate::render::{instance_abi::conservative_world_aabb, LightingGpu, MeshPool};
 use crate::scene::mechanism::assets::InstanceLedger;
 
 use super::camera_orbit::{CameraOrbit, MAX_ORBIT_RADIUS, MIN_ORBIT_RADIUS};
@@ -53,8 +53,8 @@ pub fn compute_focus_orbit(
     let sphere_radius = half_extents.length().max(MIN_FOCUS_SPHERE_RADIUS);
     let half_fov = (fov_y * 0.5).clamp(0.1, 1.45);
     let sin_half = ops::sin(half_fov).max(0.1);
-    let desired_radius = ((sphere_radius / sin_half) * FOCUS_FIT_PADDING)
-        .clamp(MIN_ORBIT_RADIUS, MAX_ORBIT_RADIUS);
+    let desired_radius =
+        ((sphere_radius / sin_half) * FOCUS_FIT_PADDING).clamp(MIN_ORBIT_RADIUS, MAX_ORBIT_RADIUS);
     CameraOrbit {
         target: center,
         yaw: current.yaw,

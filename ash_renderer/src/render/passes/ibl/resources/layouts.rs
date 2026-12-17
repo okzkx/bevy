@@ -7,8 +7,8 @@ use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
     merged_pool_sizes, stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
+use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 use crate::render::resident::tables::frame_uniform_table::{FrameUniformTable, FRAME_UBO_SIZE};
-use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 use super::targets::{
     IblTargets, IBL_CUBE_MIPS, IBL_PROBE_BUFFER_SIZE, IBL_SH_BUFFER_SIZE, IBL_STATS_BUFFER_SIZE,
@@ -152,7 +152,11 @@ impl OwnedDescriptorPool {
         })
     }
 
-    fn allocate(&self, layout: vk::DescriptorSetLayout, count: usize) -> Result<Vec<vk::DescriptorSet>> {
+    fn allocate(
+        &self,
+        layout: vk::DescriptorSetLayout,
+        count: usize,
+    ) -> Result<Vec<vk::DescriptorSet>> {
         let layouts = vec![layout; count];
         unsafe {
             self.device
@@ -326,9 +330,17 @@ impl IblDescriptorSets {
         {
             let mut writer = DescriptorWriter::new(&IBL_SET_DESC, frame_set);
             writer
-                .image(0, targets.full_view(), vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image(
+                    0,
+                    targets.full_view(),
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                )
                 .sampler(1, targets.sampler())
-                .image(2, targets.dfg_view(), vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image(
+                    2,
+                    targets.dfg_view(),
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                )
                 .buffer(3, targets.sh_buffer(), 0, IBL_SH_BUFFER_SIZE)
                 .buffer(4, targets.probe_buffer(), 0, IBL_PROBE_BUFFER_SIZE);
             writer.submit(device)?;

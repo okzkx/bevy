@@ -4,7 +4,7 @@
 
 use bevy::{light::GlobalAmbientLight, prelude::*};
 
-use crate::render::{RenderMode, PLACEHOLDER_DIR_TO_LIGHT};
+use crate::render::{frame_uniform_abi::PLACEHOLDER_DIR_TO_LIGHT, RenderMode};
 
 use super::scene::FrameView;
 use crate::driver::diagnostics::FrameLogs;

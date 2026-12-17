@@ -14,6 +14,7 @@ use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
 use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::ImageBarrier;
+use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::core::record::graphics::PipelineRef;
@@ -22,7 +23,6 @@ use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::Context;
 
 use super::super::resources::{SHADOW_MASK_FORMAT, SHADOW_MASK_SET_DESC, SHADOW_SET_DESC};
 
@@ -82,7 +82,11 @@ impl ScreenShadowPass {
     pub fn new(ctx: &Context, layouts: &SetLayouts, ray_tracing_available: bool) -> Result<Self> {
         let eval = FullscreenPipeline::new(ctx, &SCREEN_SHADOW_PIPELINE, layouts)?;
         let rt_eval = if ray_tracing_available {
-            Some(FullscreenPipeline::new(ctx, &SCREEN_SHADOW_RT_PIPELINE, layouts)?)
+            Some(FullscreenPipeline::new(
+                ctx,
+                &SCREEN_SHADOW_RT_PIPELINE,
+                layouts,
+            )?)
         } else {
             None
         };
@@ -177,11 +181,8 @@ impl ScreenShadowDraw {
     /// 录制 ④.65 屏幕阴影求值（`raw`）与可选 3×3 双边去噪（`final`），段末目标停在 `SHADER_READ_ONLY_OPTIMAL`。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe {
-            ImageBarrier::discard_to_color(
-                self.raw_image,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-            )
-            .record(device, cb);
+            ImageBarrier::discard_to_color(self.raw_image, vk::PipelineStageFlags::TOP_OF_PIPE)
+                .record(device, cb);
 
             if let Some(rt) = self.rt {
                 FullscreenPass {

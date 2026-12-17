@@ -18,7 +18,7 @@ use crate::render::core::binding::set_layout::{
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::buffer::create_bound_image_memory;
 use crate::render::core::device::one_shot_readback::OneShotReadback;
-use crate::render::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
@@ -753,9 +753,15 @@ mod tests {
                 height: h,
             });
             let half_levels = full_mip_chain(half.width, half.height);
-            assert_eq!(half_levels + 1, full_levels, "屏幕 {w}x{h} 应恰少 1 级死 mip 0");
+            assert_eq!(
+                half_levels + 1,
+                full_levels,
+                "屏幕 {w}x{h} 应恰少 1 级死 mip 0"
+            );
 
-            for size_px in [0, 1, 2, 3, 4, 7, 15, 31, 64, 100, 128, 255, 512, 1024, 2048, 4096] {
+            for size_px in [
+                0, 1, 2, 3, 4, 7, 15, 31, 64, 100, 128, 255, 512, 1024, 2048, 4096,
+            ] {
                 let wanted = bevy::math::ops::log2((size_px as f32).max(1.0)).ceil() as u32;
                 let old_level = wanted.clamp(1, full_levels - 1);
                 let new_level = occlusion_mip_level(size_px as f32, size_px as f32, half_levels);

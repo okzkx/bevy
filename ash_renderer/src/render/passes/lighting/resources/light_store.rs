@@ -10,11 +10,11 @@ use bevy::log::info;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::buffer::{BufferHandle, BufferRole, FrameRings, MemoryContract};
+use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 use crate::render::core::device::slot_allocator::SlotAllocator;
 use crate::render::resident::tables::light_record::{
     LightRecord, LIGHT_RECORD_SIZE, LIGHT_STORE_CAPACITY,
 };
-use crate::render::MAX_FRAMES_IN_FLIGHT;
 
 /// 全部在飞帧槽均待写的初始位图（`MAX_FRAMES_IN_FLIGHT = 2` → `0b11`）。
 const ALL_FRAME_SLOTS_MASK: u8 = (1u8 << MAX_FRAMES_IN_FLIGHT) - 1;
@@ -30,7 +30,10 @@ impl LightStore {
     ///
     /// # Errors
     /// buffer 创建/内存分配失败。
-    pub fn new(ctx: &crate::render::Context, contract: &MemoryContract) -> Result<Self> {
+    pub fn new(
+        ctx: &crate::render::core::device::context::Context,
+        contract: &MemoryContract,
+    ) -> Result<Self> {
         let bytes = u64::from(LIGHT_STORE_CAPACITY) * LIGHT_RECORD_SIZE;
         let rings = FrameRings::new(&ctx.device, contract, bytes, BufferRole::Storage)?;
         info!(

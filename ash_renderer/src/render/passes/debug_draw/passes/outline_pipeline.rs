@@ -18,6 +18,7 @@ use crate::render::core::binding::shader_abi;
 use crate::render::core::binding::shader_overrides::ShaderOverrides;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::buffer::BufferHandle;
+use crate::render::core::device::context::Context;
 use crate::render::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
 use crate::render::core::pipeline::graphics::{
     create_graphics_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
@@ -28,7 +29,6 @@ use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
-use crate::render::Context;
 
 use super::super::config::{OutlinePrimitiveDraw, OutlineSettings};
 use super::super::resources::{OUTLINE_MASK_FORMAT, OUTLINE_MASK_SET_DESC};
@@ -72,7 +72,9 @@ pub(crate) static OUTLINE_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
 };
 
 #[must_use]
-pub(crate) fn pack_outline_mask_push(extent: vk::Extent2D) -> [u8; OUTLINE_MASK_PUSH_SIZE as usize] {
+pub(crate) fn pack_outline_mask_push(
+    extent: vk::Extent2D,
+) -> [u8; OUTLINE_MASK_PUSH_SIZE as usize] {
     let mut out = [0u8; OUTLINE_MASK_PUSH_SIZE as usize];
     put_u32s(&mut out, 0, &[extent.width, extent.height]);
     out
@@ -363,9 +365,7 @@ impl OutlineMaskPipeline {
             .layout(layout)
             .push_next(&mut rendering_info);
         let pipeline = create_graphics_pipeline(device, &info)?;
-        info!(
-            "选中描边剪影管线就绪: R8_UNORM + MAX 混合（双面 + MASK 裁切 + 反 Z 深度对比）"
-        );
+        info!("选中描边剪影管线就绪: R8_UNORM + MAX 混合（双面 + MASK 裁切 + 反 Z 深度对比）");
         Ok(Self {
             handle: PipelineHandle::new(device, layout, pipeline, OUTLINE_MASK_PIPELINE.sets),
         })
@@ -458,12 +458,7 @@ impl OutlineCompositePipeline {
             OUTLINE_COMPOSITE_PIPELINE.color_formats
         );
         Ok(Self {
-            handle: PipelineHandle::new(
-                device,
-                layout,
-                pipeline,
-                OUTLINE_COMPOSITE_PIPELINE.sets,
-            ),
+            handle: PipelineHandle::new(device, layout, pipeline, OUTLINE_COMPOSITE_PIPELINE.sets),
         })
     }
 
@@ -502,7 +497,8 @@ mod tests {
         let vp = proj * view;
 
         // 中心 1×1×1 物体：硬件裁剪矩形应显著小于全屏且居中包裹
-        let tight = compute_outline_scissor(&[([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5])], vp, extent, 2.5);
+        let tight =
+            compute_outline_scissor(&[([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5])], vp, extent, 2.5);
         assert!(tight.extent.width > 50 && tight.extent.width < 500);
         assert!(tight.extent.height > 50 && tight.extent.height < 500);
         let cx = tight.offset.x + (tight.extent.width / 2) as i32;
