@@ -22,10 +22,6 @@ const CORE_FILE_LINE_LIMIT: usize = 700;
 
 /// 既有超 700 行历史热点文件的棘轮上限（只许拆分缩减、绝不许继续膨胀；拆完后从本表移除）。
 const GRANDFATHERED_HOTSPOT_LIMITS: &[(&str, usize)] = &[
-    (
-        "scene/mechanism/assets/gltf_stream/gltf_stream_manager.rs",
-        1040,
-    ),
     ("render/resident/tables/instance_table.rs", 860),
     ("render/passes/visibility/resources/hiz_pyramid.rs", 800),
     ("render/passes/visibility/passes/scheduler.rs", 770),

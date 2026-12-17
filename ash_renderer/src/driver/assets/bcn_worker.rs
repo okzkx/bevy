@@ -1,18 +1,18 @@
 //! 后台 BCn 异步烘焙与缓存读取线程池：把磁盘 `.ashbcn` 读写与耗时的 BC1/BC3/BC4/BC5/BC7
 //! 块压缩彻底迁出主线程，主线程 `flush_uploads` 每帧非阻塞收割已完成产物。
 //!
-//! 队列按优先级排序（小号先跑：例如按需 `seek` 读缓存和低清尾部优先于高清冷烘焙）；
-//! 主线程侧按 `(AssetId<Image>, image_epoch, target_base_mip)` 去重，旧代数或已被覆盖
-//! 的完成结果在收割时自动丢弃。`Drop` 时优雅通知退出并 join 全部工作线程。
+//! 底层并发队列与优雅退出复用 [`crate::common::priority_worker_pool::PriorityWorkerPool`]；
+//! 主线程侧按 `(AssetId<Image>, image_epoch, target_base_mip)` 去重，旧代数或已被覆盖的完成结果
+//! 在收割时自动丢弃。
 
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
+use std::collections::HashMap;
+use std::thread;
 
 use bevy::asset::AssetId;
 use bevy::image::Image;
 use bevy::log::warn;
+
+use crate::common::priority_worker_pool::PriorityWorkerPool;
 
 use super::bcn::{bake_with_alpha, has_alpha, tail_base_mip, BakeError, BakedBcn, TextureRole};
 use super::bcn_cache::{cache_key, BcnCache};
@@ -58,42 +58,11 @@ pub(in crate::driver) struct BcnJobResult {
     pub outcome: Result<BcnWorkOutcome, BakeError>,
 }
 
-/// 优先级队列条目：数值越小越先执行，同优先级按入队序号 FIFO。
-struct QueuedJob {
-    priority: u32,
-    seq: u64,
+struct BcnJobPayload {
     id: AssetId<Image>,
     request_gen: u64,
     image_epoch: u64,
     input: BcnJobInput,
-}
-
-impl PartialEq for QueuedJob {
-    fn eq(&self, other: &Self) -> bool {
-        self.priority == other.priority && self.seq == other.seq
-    }
-}
-impl Eq for QueuedJob {}
-
-impl PartialOrd for QueuedJob {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for QueuedJob {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // BinaryHeap 是最大堆，反向比较让最小 priority / 最小 seq 先弹出
-        other
-            .priority
-            .cmp(&self.priority)
-            .then_with(|| other.seq.cmp(&self.seq))
-    }
-}
-
-struct SharedQueue {
-    jobs: BinaryHeap<QueuedJob>,
-    shutdown: bool,
 }
 
 /// 主线程侧记录的在途签名，用于同图去重与识别过期结果。
@@ -107,10 +76,7 @@ struct InFlightKey {
 
 /// 后台 BCn 异步工作池。
 pub(in crate::driver) struct BcnWorkerPool {
-    shared: Arc<(Mutex<SharedQueue>, Condvar)>,
-    rx: mpsc::Receiver<BcnJobResult>,
-    workers: Vec<JoinHandle<()>>,
-    next_seq: u64,
+    pool: PriorityWorkerPool<BcnJobPayload, BcnJobResult>,
     in_flight: HashMap<AssetId<Image>, InFlightKey>,
 }
 
@@ -124,33 +90,14 @@ impl BcnWorkerPool {
     /// 按给定缓存目录与线程数启动工作池（测试与定制入口）。
     #[must_use]
     pub(in crate::driver) fn with_cache(cache: BcnCache, worker_count: usize) -> Self {
-        let count = worker_count.max(1);
-        let shared = Arc::new((
-            Mutex::new(SharedQueue {
-                jobs: BinaryHeap::new(),
-                shutdown: false,
-            }),
-            Condvar::new(),
-        ));
-        let (tx, rx) = mpsc::channel();
-        let mut workers = Vec::with_capacity(count);
-        for idx in 0..count {
-            let shared_ref = Arc::clone(&shared);
-            let tx_clone = tx.clone();
-            let cache_clone = cache.clone();
-            match thread::Builder::new()
-                .name(format!("ash-bcn-{idx}"))
-                .spawn(move || worker_loop(&shared_ref, &tx_clone, &cache_clone))
-            {
-                Ok(handle) => workers.push(handle),
-                Err(e) => warn!("BCn 后台工作线程 ash-bcn-{idx} 启动失败({e})"),
-            }
-        }
+        let pool = PriorityWorkerPool::spawn_with_state(
+            "ash-bcn",
+            worker_count,
+            move |_| cache.clone(),
+            |worker_cache, job| run_job(job, worker_cache),
+        );
         Self {
-            shared,
-            rx,
-            workers,
-            next_seq: 1,
+            pool,
             in_flight: HashMap::new(),
         }
     }
@@ -182,20 +129,8 @@ impl BcnWorkerPool {
         {
             return false;
         }
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        self.in_flight.insert(
-            id,
-            InFlightKey {
-                request_gen: seq,
-                image_epoch,
-                target_base_mip,
-                tail_max_dim,
-            },
-        );
-        self.push_job(QueuedJob {
-            priority,
-            seq,
+        let rgba_owned = rgba.to_vec();
+        let request_gen = self.pool.enqueue_with_seq(priority, |seq| BcnJobPayload {
             id,
             request_gen: seq,
             image_epoch,
@@ -203,11 +138,20 @@ impl BcnWorkerPool {
                 role,
                 width,
                 height,
-                rgba: rgba.to_vec(),
+                rgba: rgba_owned,
                 target_base_mip,
                 tail_max_dim,
             },
         });
+        self.in_flight.insert(
+            id,
+            InFlightKey {
+                request_gen,
+                image_epoch,
+                target_base_mip,
+                tail_max_dim,
+            },
+        );
         true
     }
 
@@ -227,20 +171,7 @@ impl BcnWorkerPool {
         {
             return false;
         }
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        self.in_flight.insert(
-            id,
-            InFlightKey {
-                request_gen: seq,
-                image_epoch,
-                target_base_mip: Some(target_base_mip),
-                tail_max_dim: 0,
-            },
-        );
-        self.push_job(QueuedJob {
-            priority,
-            seq,
+        let request_gen = self.pool.enqueue_with_seq(priority, |seq| BcnJobPayload {
             id,
             request_gen: seq,
             image_epoch,
@@ -250,6 +181,15 @@ impl BcnWorkerPool {
                 target_base_mip,
             },
         });
+        self.in_flight.insert(
+            id,
+            InFlightKey {
+                request_gen,
+                image_epoch,
+                target_base_mip: Some(target_base_mip),
+                tail_max_dim: 0,
+            },
+        );
         true
     }
 
@@ -261,7 +201,7 @@ impl BcnWorkerPool {
     /// 非阻塞收割全部已完成结果，自动过滤掉已被更新请求覆盖的过期结果。
     pub(in crate::driver) fn drain_ready(&mut self) -> Vec<BcnJobResult> {
         let mut out = Vec::new();
-        while let Ok(res) = self.rx.try_recv() {
+        for res in self.pool.drain_ready() {
             let is_latest = self
                 .in_flight
                 .get(&res.id)
@@ -273,28 +213,6 @@ impl BcnWorkerPool {
         }
         out
     }
-
-    fn push_job(&self, job: QueuedJob) {
-        let (lock, cvar) = &*self.shared;
-        if let Ok(mut guard) = lock.lock() {
-            guard.jobs.push(job);
-            cvar.notify_one();
-        }
-    }
-}
-
-impl Drop for BcnWorkerPool {
-    fn drop(&mut self) {
-        let (lock, cvar) = &*self.shared;
-        if let Ok(mut guard) = lock.lock() {
-            guard.shutdown = true;
-            guard.jobs.clear();
-            cvar.notify_all();
-        }
-        for handle in self.workers.drain(..) {
-            let _ = handle.join();
-        }
-    }
 }
 
 /// 工作线程数：编码器内部已走 rayon 并行，外层 2~3 条线程刚好掩盖磁盘 I/O 与编码空隙且不过度争抢核心。
@@ -304,38 +222,7 @@ fn default_worker_count() -> usize {
         .unwrap_or(2)
 }
 
-fn worker_loop(
-    shared: &(Mutex<SharedQueue>, Condvar),
-    tx: &mpsc::Sender<BcnJobResult>,
-    cache: &BcnCache,
-) {
-    let (lock, cvar) = shared;
-    loop {
-        let job = {
-            let Ok(mut guard) = lock.lock() else {
-                return;
-            };
-            loop {
-                if guard.shutdown {
-                    return;
-                }
-                if let Some(job) = guard.jobs.pop() {
-                    break job;
-                }
-                let Ok(next) = cvar.wait(guard) else {
-                    return;
-                };
-                guard = next;
-            }
-        };
-        let result = run_job(job, cache);
-        if tx.send(result).is_err() {
-            return;
-        }
-    }
-}
-
-fn run_job(job: QueuedJob, cache: &BcnCache) -> BcnJobResult {
+fn run_job(job: BcnJobPayload, cache: &BcnCache) -> BcnJobResult {
     match job.input {
         BcnJobInput::FromCache {
             role,
@@ -386,7 +273,12 @@ fn run_job(job: QueuedJob, cache: &BcnCache) -> BcnJobResult {
                     warn!("贴图 {:?} BCn 缓存写回失败({e}),本次现烤直用不落盘", job.id);
                 }
                 let desired = target_base_mip.unwrap_or_else(|| {
-                    tail_base_mip(full.full_width, full.full_height, full.full_mip_levels, tail_max_dim)
+                    tail_base_mip(
+                        full.full_width,
+                        full.full_height,
+                        full.full_mip_levels,
+                        tail_max_dim,
+                    )
                 });
                 let sliced = full.slice_from(desired).unwrap_or(full);
                 BcnWorkOutcome::Baked(sliced)
