@@ -585,6 +585,8 @@ fn all_render_pass_ports_follow_uniform_module_naming() {
 
     let mut violations = Vec::new();
     for (crate_name, passes_dir) in pass_roots {
+        let crate_lib = fs::read_to_string(passes_dir.join("lib.rs"))
+            .unwrap_or_else(|e| panic!("读取 {crate_name}/src/lib.rs 失败: {e}"));
         let mut dirs: Vec<PathBuf> = fs::read_dir(&passes_dir)
             .unwrap_or_else(|e| panic!("读取 {crate_name}/src 失败: {e}"))
             .flatten()
@@ -609,14 +611,20 @@ fn all_render_pass_ports_follow_uniform_module_naming() {
             let cleaned = strip_comments_and_strings(&content);
             if cleaned.contains("use self::port as") {
                 violations.push(format!(
-                    "{crate_name}/src/{name}/mod.rs 不得在包内重导出 `port as *_port`，应统一由 render/mod.rs 重导出"
+                    "{crate_name}/src/{name}/mod.rs 不得在包内重导出 `port as *_port`，应统一由包根 lib.rs 重导出"
                 ));
             }
             if cleaned.contains("pub mod port;") {
                 let expected_alias = format!("port as {name}_port");
-                if !render_mod.contains(&expected_alias) {
+                if !crate_lib.contains(&expected_alias) {
                     violations.push(format!(
-                        "{crate_name}/src/{name} 定义了 `pub mod port;`，但 render/mod.rs 缺少 `{expected_alias}`"
+                        "{crate_name}/src/{name} 定义了 `pub mod port;`，但 {crate_name}/src/lib.rs 缺少 `{expected_alias}`"
+                    ));
+                }
+                let expected_port_name = format!("{name}_port");
+                if !render_mod.contains(&expected_port_name) {
+                    violations.push(format!(
+                        "{crate_name}/src/{name} 定义了 `pub mod port;`，但 render/mod.rs 缺少 `{expected_port_name}`"
                     ));
                 }
             }
@@ -995,8 +1003,8 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
         ("driver/view/scene.rs", root.join("driver/view/scene.rs")),
         ("driver/view/grade.rs", root.join("driver/view/grade.rs")),
         (
-            "overlay/tool_window/params.rs",
-            root.join("overlay/tool_window/params.rs"),
+            "ash_overlay/tool_window/params.rs",
+            crates.join("ash_overlay/src/tool_window/params.rs"),
         ),
     ];
 

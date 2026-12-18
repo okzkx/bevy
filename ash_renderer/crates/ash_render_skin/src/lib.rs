@@ -72,3 +72,23 @@ pub const PIPELINES: &[&PipelineDesc] = &PIPELINES_FLAT;
 
 /// 本包全部皮肤层描述符集布局清单。
 pub const SET_LAYOUTS: &[&SetLayoutDesc] = &SETS_FLAT;
+
+// ==== 顶层稳定门面出口（供上层 overlay / remote / driver 按包名直取） ====
+pub use self::gi::{
+    port as gi_port, GiQuality, GiSettings, GiUiSnapshot, GI_FEATURE_ID, GI_PARAM_RANGES,
+};
+pub use self::ibl::{
+    port as ibl_port, IblSettings, IBL_FEATURE_ID, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    IBL_PARAM_RANGES,
+};
+pub use self::reflection::{
+    port as reflection_port, ReflectionSettings, REFLECTION_FEATURE_ID, SSR_PARAM_RANGES,
+};
+pub use self::shadow::{
+    port as shadow_port, ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings,
+    ShadowUiSnapshot, SHADOW_FEATURE_ID, SHADOW_PARAM_RANGES,
+};
+pub use self::sky::{port as sky_port, SkySettings, SKY_PARAM_RANGES};
+pub use self::ssao::{
+    port as ssao_port, SsaoSettings, SSAO_FEATURE_ID, SSAO_PARAM_RANGES,
+};

@@ -31,7 +31,7 @@ pub(super) fn run_scene_stage(
     );
     drawlist::assemble_update(&mut core.scene.ledger, sources);
     watch.assemble_done();
-    core.scene.verify.verify_assembly(&core.scene.ledger, sources);
+    drawlist::verify_assembly(&mut core.scene.verify, &core.scene.ledger, sources);
 
     // 静态/模型脏判据必须在 `ParityDirty::take` 清空脏集之前取样。
     let scene_clean =

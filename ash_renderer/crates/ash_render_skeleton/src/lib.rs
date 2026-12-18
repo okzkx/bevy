@@ -75,3 +75,38 @@ pub const PIPELINES: &[&PipelineDesc] = &PIPELINES_FLAT;
 
 /// 本包全部骨架与调试壳描述符集布局清单。
 pub const SET_LAYOUTS: &[&SetLayoutDesc] = &SETS_FLAT;
+
+// ==== 顶层稳定门面出口（供上层 overlay / remote / driver 按包名直取） ====
+pub use self::debug_draw as debug_draw_prep;
+pub use self::debug_draw::{
+    port as debug_draw_port, DebugDrawGpu, LightGizmoSettings, LightGizmoStats, OutlineSettings,
+    OutlineStats,
+};
+pub use self::frame::core_render_packs::{
+    CoreRenderPacks, CoreRenderPacksBorrow, CoreRenderPacksMut, CoreRenderStages,
+    CORE_PACK_MANIFEST,
+};
+pub use self::frame::feature_settings::register_skeleton_settings;
+pub use self::frame::frame_sync_settings::FrameSyncSettings;
+pub use self::frame::record_frame::record_frame;
+pub use self::frame::render_features::RenderFeatures;
+pub use self::frame::scene_resources::SceneResources;
+pub use self::gbuffer::GBufferGpu;
+pub use self::lighting::cluster::{ClusterBuildDraw, ClusterFrameDraw, LightClusterTable};
+pub use self::lighting::{port as lighting_port, LightingGpu};
+pub use self::overlay::{OverlayGpu, UiDraw, UiDrawCall, UiPaint, UiVertex};
+pub use self::post::{
+    config as post_config, port as post_port, AutoWbState, BloomSettings, ColorGradingSettings,
+    ColorScopeReader, ColorScopeSettings, PostGpu, PostPrepareInput, PostPrepared, SmaaSettings,
+    TodGradeState, POST_PARAM_RANGES,
+};
+pub use self::ray_tracing::{
+    port as ray_tracing_port, RayScene, RayTracingFrameDraw, RayTracingGpu, RayTracingPrepareInput,
+    RayTracingPrepared, RayTracingSettings, TlasDirtyHint,
+};
+pub use self::transparent::{port as transparent_port, TransparentFrame, TransparentGpu};
+pub use self::visibility as visibility_prep;
+pub use self::visibility::{
+    port as visibility_port, CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics,
+    OcclusionDiagnostics, OcclusionFallback, OcclusionSettings, SlotVisibilityDiag, VisibilityGpu,
+};

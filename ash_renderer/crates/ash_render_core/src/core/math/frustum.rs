@@ -1,7 +1,7 @@
 //! 纯 CPU 视锥平面提取、包围盒保守可见判定与 LOD 缺口位图解码（零 Vulkan / 上层通道依赖）。
 //! 供可见性链、阴影级联裁剪与场景驻留管理器共用。
 
-use bevy::math::{Mat4, Vec3, Vec4};
+use bevy::math::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::core::contracts::lod::MAX_LOD_LEVELS;
 
@@ -41,6 +41,45 @@ fn aabb_outside_plane(plane: Vec4, min: Vec3, max: Vec3) -> bool {
 #[must_use]
 pub fn aabb_visible(planes: &[Vec4; 6], min: Vec3, max: Vec3) -> bool {
     !planes.iter().any(|&p| aabb_outside_plane(p, min, max))
+}
+
+/// AABB 投屏参照（CPU 侧，`occlusion.wgsl` 同语义）：8 世界角点全投影——
+/// 像素矩形（min/max，Y 翻转与正高度视口直出同约定）+ NDC z 的 MAX（物体
+/// 深度值上界）。任一角点 `w ≤ 0` → `None`（恒判可见，与 shader 早退同语义）。
+#[must_use]
+pub fn aabb_screen_rect(
+    view_proj: &Mat4,
+    model: &Mat4,
+    aabb_min: [f32; 3],
+    aabb_max: [f32; 3],
+    screen: [f32; 2],
+) -> Option<(Vec2, Vec2, f32)> {
+    let mut px_min = Vec2::splat(f32::INFINITY);
+    let mut px_max = Vec2::splat(f32::NEG_INFINITY);
+    let mut depth_max = f32::NEG_INFINITY;
+    for x in 0..2 {
+        for y in 0..2 {
+            for z in 0..2 {
+                let corner = Vec4::new(
+                    if x == 1 { aabb_max[0] } else { aabb_min[0] },
+                    if y == 1 { aabb_max[1] } else { aabb_min[1] },
+                    if z == 1 { aabb_max[2] } else { aabb_min[2] },
+                    1.0,
+                );
+                let world = *model * corner;
+                let clip = *view_proj * world;
+                if clip.w <= 0.0 {
+                    return None;
+                }
+                let ndc = Vec2::new(clip.x, clip.y) / clip.w;
+                let px = (ndc * Vec2::new(0.5, -0.5) + Vec2::splat(0.5)) * Vec2::from_array(screen);
+                px_min = px_min.min(px);
+                px_max = px_max.max(px);
+                depth_max = depth_max.max(clip.z / clip.w);
+            }
+        }
+    }
+    Some((px_min, px_max, depth_max))
 }
 
 /// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表。

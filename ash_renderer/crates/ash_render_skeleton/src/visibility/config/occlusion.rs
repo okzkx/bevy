@@ -4,49 +4,11 @@
 //! 统一裁决不变量：[`OcclusionDiagnostics::fallback`] 与 [`SegmentOutcome`] 同源派生自
 //! [`OcclusionVerdict`]，杜绝优先级反转导致的面板/帧迹互相矛盾。
 
-use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec4};
+use bevy::math::{Quat, Vec3};
 use bevy::prelude::Resource;
 
+pub use ash_render_core::core::math::frustum::aabb_screen_rect;
 use ash_render_core::stats::prepared::SegmentOutcome;
-
-/// AABB 投屏参照（CPU 侧，`occlusion.wgsl` 同语义）：8 世界角点全投影——
-/// 像素矩形（min/max，Y 翻转与正高度视口直出同约定）+ NDC z 的 MAX（物体
-/// 深度值上界）。任一角点 `w ≤ 0` → `None`（恒判可见，与 shader 早退同语义）。
-#[must_use]
-pub fn aabb_screen_rect(
-    view_proj: &Mat4,
-    model: &Mat4,
-    aabb_min: [f32; 3],
-    aabb_max: [f32; 3],
-    screen: [f32; 2],
-) -> Option<(Vec2, Vec2, f32)> {
-    let mut px_min = Vec2::splat(f32::INFINITY);
-    let mut px_max = Vec2::splat(f32::NEG_INFINITY);
-    let mut depth_max = f32::NEG_INFINITY;
-    for x in 0..2 {
-        for y in 0..2 {
-            for z in 0..2 {
-                let corner = Vec4::new(
-                    if x == 1 { aabb_max[0] } else { aabb_min[0] },
-                    if y == 1 { aabb_max[1] } else { aabb_min[1] },
-                    if z == 1 { aabb_max[2] } else { aabb_min[2] },
-                    1.0,
-                );
-                let world = *model * corner;
-                let clip = *view_proj * world;
-                if clip.w <= 0.0 {
-                    return None;
-                }
-                let ndc = Vec2::new(clip.x, clip.y) / clip.w;
-                let px = (ndc * Vec2::new(0.5, -0.5) + Vec2::splat(0.5)) * Vec2::from_array(screen);
-                px_min = px_min.min(px);
-                px_max = px_max.max(px);
-                depth_max = depth_max.max(clip.z / clip.w);
-            }
-        }
-    }
-    Some((px_min, px_max, depth_max))
-}
 
 /// 遮挡开关（egui checkbox 与 BRP `occlusion_set_enabled` 写，帧备料读）。
 /// 关 = 不 dispatch，b3 保持视锥纯结果、b6 由 GPU `cmd_fill_buffer` 填全可见。

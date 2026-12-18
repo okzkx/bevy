@@ -37,12 +37,15 @@ members = [
   "examples/large_scenes/zero_day",
   # 学习项目：宿主壳 + 自研 ash Vulkan 渲染器（.agents/docs/开发步骤/2-宿主壳）
   "ash_renderer",
-  # 学习项目：工程分层工作区子包（15.11 拆 crate：公共工具 / 渲染四层）
+  # 学习项目：工程分层工作区子包（15.11 拆 crate：公共工具 / 渲染四层 / 场景 / 界面 / 远程）
   "ash_renderer/crates/ash_common",
   "ash_renderer/crates/ash_render_core",
   "ash_renderer/crates/ash_render_skeleton",
   "ash_renderer/crates/ash_render_skin",
   "ash_renderer/crates/ash_render_effects",
+  "ash_renderer/crates/ash_scene",
+  "ash_renderer/crates/ash_overlay",
+  "ash_renderer/crates/ash_remote",
   # 学习项目：构建期与运行期共用的 WGSL 编译、公共片段展开与 ABI 反射模块
   "ash_shader_compiler",
   # 学习项目：#[system] 透明标注宏（compile_fail 子 crate 一并入组）
@@ -5953,6 +5956,15 @@ debug = "line-tables-only"
 [profile.dev.package.ash_render_effects]
 debug = "line-tables-only"
 
+[profile.dev.package.ash_scene]
+debug = "line-tables-only"
+
+[profile.dev.package.ash_overlay]
+debug = "line-tables-only"
+
+[profile.dev.package.ash_remote]
+debug = "line-tables-only"
+
 [profile.dev-full-debug]
 inherits = "dev"
 
@@ -5972,4 +5984,13 @@ debug = 2
 debug = 2
 
 [profile.dev-full-debug.package.ash_render_effects]
+debug = 2
+
+[profile.dev-full-debug.package.ash_scene]
+debug = 2
+
+[profile.dev-full-debug.package.ash_overlay]
+debug = 2
+
+[profile.dev-full-debug.package.ash_remote]
 debug = 2

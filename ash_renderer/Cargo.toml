@@ -5,14 +5,13 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# 自研 ash Vulkan 渲染器（lib）+ 宿主壳（bin）。设计资料：.agents/docs/开发步骤/2-宿主壳/
-# 显式关闭 bevy 默认全开（彻底剔除 bevy_pbr / bevy_render / wgpu / bevy_ui / 2D / 音频 / 拾取 / 后处理等），
-# 仅按需勾选最小 ECS 宿主、窗口、资产、glTF、图像解码、调试类型名、BRP 与文件监听功能：
-# - debug：ComponentInfo::name()/DebugName 给实名，组件全清单展示依赖它；只影响类型名字符串。
-# - bevy_remote：BRP 远程直控通道（宿主再补场景语义自定义方法，见 src/remote/）。
-# - file_watcher：热重载的自动通道，监听 assets 目录，文件变更 → AssetServer 重载 → AssetEvent。
-# - jpeg：默认不含 .jpg 解码。坑：缺它时 loader 按 invalid image extension 拒载 .jpg，
-#   材质贴图槽挂着永不到货的 Handle，画面静默回退（如 Sponza 69 张全 jpg）。
+# 自研 ash Vulkan 渲染器顶层装配包（driver + registry + main 宿主壳）。
+# 业务逻辑已按分层拆入 `crates/` 下的 8 个工作区子包：
+# - 工具层：ash_common（零 Vulkan）
+# - 渲染四层：ash_render_core / ash_render_skeleton / ash_render_skin / ash_render_effects
+# - 宿主上层：ash_scene（零 Vulkan）/ ash_overlay（零 Vulkan）/ ash_remote（零 Vulkan）
+# 显式关闭 bevy 默认全开（彻底剔除 bevy_pbr / bevy_render / wgpu / bevy_ui / 2D / 音频 / 拾取 / 后处理等）。
+
 [[bin]]
 name = "ash_renderer"
 path = "src/main.rs"
@@ -27,9 +26,8 @@ default = []
 # 主程序默认构建零依赖 bevy_render / bevy_pbr / wgpu。
 official-reference = ["bevy/3d"]
 # 开发期可选动态链接（默认关闭，绝不影响 /publish 正式版独立单 exe 交付；
-# 实测 Windows MSVC + rust-lld 下即使裁剪后 bevy_dylib 仍有 328,962 个导出符号，
-# 超出 Windows PE DLL 的 65,535 硬上限，故 Windows 默认以精简静态链接为最优解，
-# 本开关主要供 Linux/macOS 开发环境按需使用）。
+# Windows MSVC + rust-lld 下即使裁剪后 bevy_dylib 仍有 328,962 个导出符号，超出 Windows PE 65,535 硬上限，
+# 故 Windows 默认以精简静态链接为最优解，本开关主要供 Linux/macOS 开发环境按需使用）。
 dynamic-linking = ["bevy/dynamic_linking"]
 
 [dependencies]
@@ -54,32 +52,22 @@ bevy = { path = "..", default-features = false, features = [
     "png",
     "jpeg",
     "hdr",
-    # 开发与远程调试通道（BRP 单独直连无 bevy_render 的 bevy_remote，避免 bevy_internal 强拉 wgpu）
+    # 开发与文件监听通道
     "debug",
     "serialize",
     "file_watcher",
 ] }
-# 直接声明不带 bevy_render 特性的 bevy_remote（保留完整 HTTP JSON-RPC + 资产检查，零 wgpu/bevy_render）
-bevy_remote = { path = "../crates/bevy_remote", default-features = false, features = ["http", "bevy_asset"] }
 ash = "0.38.0"
-# BRP 自定义方法的 params/响应都走 serde_json::Value（bevy_remote 同款形状）
-serde_json = "1.0.140"
-# 请求参数结构体反序列化（#[derive(Deserialize)] + #[serde(default)]）
-serde = { version = "1", features = ["derive"] }
-# bevy 依赖 rwh 0.6 但未再出口，读 RawHandleWrapper 里的 Win32 句柄需要它
-raw-window-handle = "0.6"
-# 类型化错误：帧循环要对 ERROR_OUT_OF_DATE_KHR 做"重建重试"分支，String 无法 match
 thiserror = "2"
-# bevy_image 的 TextureFormat/TextureDimension/Extent3d 真身（bevy_image 私有 use
-# 不再出口；图像映射按格式名核对 sRGB/线性角色），版本对齐 lock
-wgpu-types = { version = "30.0.1", default-features = false }
-egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
-# 分层工作区子包（15.11.2：工具层与渲染四层）
+# 分层工作区子包（15.11：公共工具 / 渲染四层 / 场景 / 界面 / 远程）
 ash_common = { path = "crates/ash_common" }
 ash_render_core = { path = "crates/ash_render_core" }
 ash_render_skeleton = { path = "crates/ash_render_skeleton" }
 ash_render_skin = { path = "crates/ash_render_skin" }
 ash_render_effects = { path = "crates/ash_render_effects" }
+ash_scene = { path = "crates/ash_scene" }
+ash_overlay = { path = "crates/ash_overlay" }
+ash_remote = { path = "crates/ash_remote" }
 # #[system] 透明标注：具名系统函数的阅读路标 + 编译期校验（不能带 self），零运行时成本
 ash_macros = { path = "../ash_macros" }
 # 运行期按内容哈希缓存编译、#import 展开、布局守卫与 ABI 反射模块（内部锁版 naga 30.0.1）
@@ -87,19 +75,6 @@ ash_shader_compiler = { path = "../ash_shader_compiler" }
 # 运行期监听 shaders/ 目录保存事件（版本对齐 workspace Cargo.lock，由 bevy file_watcher 同源引入）
 notify = { version = "8.2.0", default-features = false }
 # BCn 块压缩编码（BC1~BC5，纯 Rust，libsquish 血统）：显存纹理烘焙用；rayon 并行整图压缩。
-# metallicRoughness 的 BC7 不在 texpresso 能力内，另用下面这个纯 Rust 编码器。
 texpresso = { version = "2.0.2", features = ["rayon"] }
-# BC7 编码（纯 Rust，MIT/Apache，无 ISPC 工具链依赖）：除 texpresso 的 BC1~BC5 之外，
-# 只给 metallicRoughness 用；parallel 走 rayon、simd 走运行时派发。
+# BC7 编码（纯 Rust，MIT/Apache，无 ISPC 工具链依赖）：只给 metallicRoughness 用。
 texture-compressor = { version = "0.2.4", features = ["parallel"] }
-
-# 进程/系统内存读数（Windows 专用）：GetProcessMemoryInfo + GlobalMemoryStatusEx，按
-# 最小 feature 面声明（Foundation = HANDLE、Threading = GetCurrentProcess）。版本对齐
-# lock（bevy 传递依赖已带 0.62）。
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_System_ProcessStatus",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-] }
