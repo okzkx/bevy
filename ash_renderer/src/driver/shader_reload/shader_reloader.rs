@@ -1,83 +1,118 @@
-//! 着色器热重载执行引擎：启动期扫描目录建反向依赖并开启监听；每帧边界（先于 `draw_frame`）
-//! 非阻塞消费保存事件与手动重载请求，先完成编译/布局守卫/`spirv-val`/全管线 ABI 对账，
-//! 全部通过后再执行单次 `device_wait_idle` 安全换入新管线并销毁旧句柄。
+//! 着色器外部资产加载与热重载执行引擎：
+//! - 启动期直接从外部 `shaders/` 目录按内容哈希缓存多核并行加载着色器库、构建反向依赖并启动目录监听；
+//! - 帧边界（先于 `draw_frame`）非阻塞消费保存事件与手动重载请求，编译校验与全管线 ABI 对账全通过后，
+//!   单次 `device_wait_idle` 安全换入新管线并同步刷新磁盘缓存；任一步失败保留旧管线稳定渲染。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ash_shader_compiler::{compile_entry_file, locate_spirv_val, ShaderCompileError};
+use ash_shader_compiler::{
+    compile_entry_and_cache, load_or_compile_entry, locate_spirv_val, LoadedShader,
+    ShaderCompileError,
+};
 use bevy::prelude::*;
 
 use ash_macros::system;
 
+use crate::common::error::{Result, VulkanError};
 use crate::render::{
     Context, CoreRenderPacksMut, PipelineReloader, RenderFeatureHost, RuntimeShader, SetLayouts,
-    ShaderDependencyGraph, ShaderOverrides, ShaderReloadState, ShaderReloadTrigger,
+    ShaderDependencyGraph, ShaderLibrary, ShaderReloadState, ShaderReloadTrigger,
 };
 
-use super::shader_dir::{resolve_shaders_dir, ShaderDirResolution};
+use super::shader_dir::{resolve_shader_cache_dir, resolve_shaders_dir};
 use super::shader_watcher::ShaderWatcher;
 
-/// 驱动层独占的着色器热重载运行时状态（零 Vulkan 句柄，无需进 `BaseVulkanChain` 拆除序）。
+/// 驱动层独占的着色器运行态资源（零 Vulkan 句柄，无需进 `BaseVulkanChain` 拆除序）。
 #[derive(Resource)]
 pub(crate) struct ShaderHotReloader {
     graph: ShaderDependencyGraph,
-    overrides: ShaderOverrides,
+    library: ShaderLibrary,
+    cache_dir: Option<PathBuf>,
+    overridden: BTreeSet<String>,
     watcher: Option<ShaderWatcher>,
     val_exe: Option<PathBuf>,
 }
 
-/// 启动期初始化着色器热重载：能找到外部 `shaders/` 目录就扫描依赖并开启监听，
-/// 找不到（如独立发布版）或初始化失败则静默回退编译期内嵌着色器。
-#[system]
-pub(crate) fn init_shader_reloader(
-    mut commands: Commands,
-    mut state: ResMut<ShaderReloadState>,
-) {
-    match resolve_shaders_dir() {
-        ShaderDirResolution::BuiltinFallback(reason) => {
-            info!("[startup] 着色器热重载：{reason}");
-            state.set_builtin_fallback(reason);
-        }
-        ShaderDirResolution::Found(dir) => {
-            let graph = match ShaderDependencyGraph::scan(&dir) {
-                Ok(g) => g,
-                Err(err) => {
-                    let reason = format!(
-                        "扫描外部着色器目录 {} 失败（{err}），已自动回退内置着色器",
-                        dir.display()
-                    );
-                    warn!("[startup] 着色器热重载：{reason}");
-                    state.set_builtin_fallback(reason);
-                    return;
-                }
-            };
-            let watcher = match ShaderWatcher::new(&dir) {
-                Ok(w) => Some(w),
-                Err(err) => {
-                    warn!("[startup] 着色器目录监听启动失败（将仅支持手动触发重载）: {err}");
-                    None
-                }
-            };
-            let val_exe = locate_spirv_val();
-            let dir_str = dir.display().to_string();
-            let entry_count = graph.entry_count();
-            let common_count = graph.common_count();
-            let has_val = val_exe.is_some();
-            state.set_watching(dir_str.clone(), entry_count, common_count, has_val);
-            commands.insert_resource(ShaderHotReloader {
-                graph,
-                overrides: ShaderOverrides::default(),
-                watcher,
-                val_exe,
-            });
-            info!(
-                "[startup] 着色器热重载就绪：监听 {dir_str}（{entry_count} 入口 / {common_count} 公共片段，spirv-val={}）",
-                if has_val { "已启用" } else { "未找到，走无条件补丁" }
-            );
-        }
+impl ShaderHotReloader {
+    /// 启动期建管线时借用当前外部加载好的着色器库。
+    #[must_use]
+    pub(crate) fn library(&self) -> &ShaderLibrary {
+        &self.library
     }
+}
+
+/// 启动期一次性从外部 `shaders/` 目录加载着色器库（命中本地哈希缓存秒读，未命中并行编译写回）、
+/// 建立反向依赖并尝试启动目录监听；目录缺失或首次编译校验失败时向上冒泡触发优雅退出。
+pub(crate) fn load_startup_shaders(state: &mut ShaderReloadState) -> Result<ShaderHotReloader> {
+    let dir = match resolve_shaders_dir() {
+        Ok(dir) => dir,
+        Err(reason) => {
+            state.set_unavailable(reason.clone());
+            return Err(VulkanError::Init(reason));
+        }
+    };
+    let cache_dir = resolve_shader_cache_dir();
+    let val_exe = locate_spirv_val();
+
+    let (library, graph) =
+        match ShaderLibrary::load_from_dir(&dir, cache_dir.as_deref(), val_exe.as_deref()) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let reason = format!("启动加载外部着色器目录 {} 失败：{err}", dir.display());
+                state.set_unavailable(reason.clone());
+                return Err(VulkanError::Init(reason));
+            }
+        };
+
+    let watcher = match ShaderWatcher::new(&dir) {
+        Ok(w) => Some(w),
+        Err(err) => {
+            warn!("[startup] 着色器目录监听启动失败（将仅支持手动触发重载）: {err}");
+            None
+        }
+    };
+
+    let stats = library.load_stats();
+    let dir_str = dir.display().to_string();
+    let cache_str = cache_dir.as_ref().map(|p| p.display().to_string());
+    let entry_count = graph.entry_count();
+    let common_count = graph.common_count();
+    let has_val = val_exe.is_some();
+
+    state.set_external_ready(
+        dir_str.clone(),
+        cache_str.clone(),
+        entry_count,
+        common_count,
+        has_val,
+        watcher.is_some(),
+        stats.elapsed_ms,
+        stats.cache_hits,
+        stats.compiled_count,
+    );
+    info!(
+        "[startup] 外部着色器库就绪：{dir_str}（{entry_count} 入口 / {common_count} 公共，缓存命中 {} / 现编 {}，耗时 {:.1} ms，缓存={}，spirv-val={}）",
+        stats.cache_hits,
+        stats.compiled_count,
+        stats.elapsed_ms,
+        cache_str.as_deref().unwrap_or("关"),
+        if has_val {
+            "已启用"
+        } else {
+            "未找到，走无条件补丁"
+        }
+    );
+
+    Ok(ShaderHotReloader {
+        graph,
+        library,
+        cache_dir,
+        overridden: BTreeSet::new(),
+        watcher,
+        val_exe,
+    })
 }
 
 /// 帧边界着色器热重载系统（`Last` 中先于 `draw_frame` 运行，无变更时几乎零开销）。
@@ -108,11 +143,10 @@ pub(crate) fn reload_shaders(
     }
 
     let Some(reloader) = reloader.as_deref_mut() else {
-        // 内置回退模式下收到手动触发请求：回填清晰提示并保持稳定运行
         let reason = state
             .fallback_reason
             .clone()
-            .unwrap_or_else(|| "当前处于内置着色器回退模式，无外部 shaders 目录可重载".to_owned());
+            .unwrap_or_else(|| "着色器运行态未初始化，无法执行热重载".to_owned());
         for req in manual_requests {
             let targets = req.targets.unwrap_or_else(|| vec!["<all>".to_owned()]);
             state.record_failure(req.trigger, 0.0, Vec::new(), targets, reason.clone(), false);
@@ -168,7 +202,7 @@ pub(crate) fn reload_shaders(
     }
 }
 
-/// 执行一批入口着色器的完整热重载：编译校验 → 全部受影响管线 ABI 对账 → 单次 `device_wait_idle` → 原子换管线。
+/// 执行一批入口着色器的完整热重载：并行重编并刷新缓存 → 全部受影响管线 ABI 对账 → 单次 `device_wait_idle` → 原子换管线。
 #[expect(
     clippy::too_many_arguments,
     reason = "集中编排单批热重载所需的编译、校验与 GPU 重建句柄，拆参数束徒增样板"
@@ -185,10 +219,9 @@ fn execute_reload_batch(
     changed_files: Vec<String>,
 ) {
     let started = Instant::now();
-    let mut compiled_map: HashMap<String, RuntimeShader> = HashMap::with_capacity(stems.len());
-    let mut updated_imports: Vec<(String, Vec<String>)> = Vec::with_capacity(stems.len());
+    let force_recompile = trigger == ShaderReloadTrigger::Manual;
 
-    // 1. CPU 侧重编 + 跨端布局守卫 + naga 校验 + spirv-val 补丁（此时尚未触碰 GPU）
+    let mut targets: Vec<(String, PathBuf)> = Vec::with_capacity(stems.len());
     for stem in &stems {
         let Some(entry_path) = reloader.graph.entry_path(stem).map(PathBuf::from) else {
             let msg = format!("着色器入口 `{stem}` 不在当前目录索引中，已保留旧管线继续渲染");
@@ -203,15 +236,25 @@ fn execute_reload_batch(
             );
             return;
         };
-        match compile_entry_file(
-            &entry_path,
-            reloader.graph.common_dir(),
-            stem,
-            reloader.val_exe.as_deref(),
-        ) {
-            Ok((expanded, compiled)) => {
-                updated_imports.push((stem.clone(), expanded.imports));
-                compiled_map.insert(stem.clone(), RuntimeShader::from_compiled(compiled));
+        targets.push((stem.clone(), entry_path));
+    }
+
+    // 1. CPU 侧并行重编 + 跨端布局守卫 + naga 校验 + spirv-val 补丁 + 同步刷新磁盘缓存（尚未触碰 GPU）
+    let compiled_results = compile_reload_targets(
+        &targets,
+        reloader.graph.common_dir(),
+        reloader.cache_dir.as_deref(),
+        reloader.val_exe.as_deref(),
+        force_recompile,
+    );
+
+    let mut compiled_map: HashMap<String, RuntimeShader> = HashMap::with_capacity(stems.len());
+    let mut updated_imports: Vec<(String, Vec<String>)> = Vec::with_capacity(stems.len());
+    for (stem, res) in compiled_results {
+        match res {
+            Ok(loaded) => {
+                updated_imports.push((stem.clone(), loaded.imports));
+                compiled_map.insert(stem, RuntimeShader::from_compiled(loaded.compiled));
             }
             Err(err) => {
                 let requires_restart =
@@ -250,13 +293,13 @@ fn execute_reload_batch(
         return;
     }
 
-    // 3. 准备候选覆盖表并同步刷新公共片段反向依赖边
+    // 3. 准备候选着色器库并同步刷新公共片段反向依赖边
     for (stem, imports) in updated_imports {
         reloader.graph.refresh_entry_imports(&stem, imports);
     }
     let dirty_set: HashSet<String> = compiled_map.keys().cloned().collect();
-    let mut candidate_overrides = reloader.overrides.clone();
-    candidate_overrides.extend_from(compiled_map.into_values());
+    let mut candidate_library = reloader.library.clone();
+    candidate_library.extend_from(compiled_map.into_values());
 
     // 4. 帧边界唯一一次全设备排空：确保在飞帧已退出，旧管线句柄随后可安全销毁
     // # Safety: `ctx.device` 在主线程存活期内有效。
@@ -278,7 +321,7 @@ fn execute_reload_batch(
     let mut rebuilt_labels = Vec::new();
     let reload_result = {
         let mut pipe_reloader =
-            PipelineReloader::new(ctx, layouts, &candidate_overrides, &dirty_set, &mut rebuilt_labels);
+            PipelineReloader::new(ctx, layouts, &candidate_library, &dirty_set, &mut rebuilt_labels);
         gpu_packs
             .as_borrow_mut()
             .reload_all_pipelines_idle(&mut pipe_reloader)
@@ -286,10 +329,11 @@ fn execute_reload_batch(
     };
     match reload_result {
         Ok(()) => {
-            reloader.overrides = candidate_overrides;
+            reloader.library = candidate_library;
+            reloader.overridden.extend(dirty_set);
             let rebuilt: Vec<String> = rebuilt_labels.into_iter().map(str::to_owned).collect();
             let ms = elapsed_ms(started);
-            let overridden = reloader.overrides.overridden_stems();
+            let overridden: Vec<String> = reloader.overridden.iter().cloned().collect();
             info!(
                 "[shader-reload] 热重载成功（{}，{ms:.1} ms）：重编 {} 个着色器 [{}]，重建 {} 条管线 [{}]",
                 trigger.label_zh(),
@@ -313,6 +357,76 @@ fn execute_reload_batch(
             );
         }
     }
+}
+
+type ReloadCompileItem = (String, std::result::Result<LoadedShader, ShaderCompileError>);
+
+/// 批量重编多个入口（>1 个时自动走多核并行，提升全量手动重载与公共片段重载速度）。
+fn compile_reload_targets(
+    targets: &[(String, PathBuf)],
+    common_dir: &std::path::Path,
+    cache_dir: Option<&std::path::Path>,
+    val_exe: Option<&std::path::Path>,
+    force_recompile: bool,
+) -> Vec<ReloadCompileItem> {
+    let compile_one = |(stem, path): &(String, PathBuf)| {
+        let res = if force_recompile {
+            compile_entry_and_cache(path, common_dir, stem, cache_dir, val_exe)
+        } else {
+            load_or_compile_entry(path, common_dir, stem, cache_dir, val_exe)
+        };
+        (stem.clone(), res)
+    };
+    if targets.len() <= 1 {
+        return targets.iter().map(compile_one).collect();
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, 16)
+        .min(targets.len());
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let mut slots: Vec<Option<ReloadCompileItem>> = (0..targets.len()).map(|_| None).collect();
+    let chunks: Vec<Vec<(usize, ReloadCompileItem)>> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= targets.len() {
+                            break;
+                        }
+                        local.push((idx, compile_one(&targets[idx])));
+                    }
+                    local
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+    for chunk in chunks {
+        for (idx, item) in chunk {
+            slots[idx] = Some(item);
+        }
+    }
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(idx, slot)| {
+            slot.unwrap_or_else(|| {
+                let stem = targets[idx].0.clone();
+                (
+                    stem.clone(),
+                    Err(ShaderCompileError::SpvWrite {
+                        stem,
+                        message: "并行热重载线程意外中止".to_owned(),
+                    }),
+                )
+            })
+        })
+        .collect()
 }
 
 /// 将手动触发请求的目标清单（可为空=全量，也可填入口 stem 或公共片段名）解析为去重入口列表。

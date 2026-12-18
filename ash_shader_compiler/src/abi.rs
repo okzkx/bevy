@@ -1,4 +1,4 @@
-//! 着色器 ABI 反射数据结构（纯 Rust、零 Vulkan/Bevy 依赖）与 `shader_abi.rs` 源码生成。
+//! 着色器 ABI 反射数据结构（纯 Rust、零 Vulkan/Bevy 依赖）。
 
 use crate::error::ShaderCompileError;
 
@@ -8,18 +8,6 @@ pub enum ShaderStageKind {
     Vertex,
     Fragment,
     Compute,
-}
-
-impl ShaderStageKind {
-    /// 对应 `ash::vk::ShaderStageFlags` 的常量名。
-    #[must_use]
-    pub const fn vk_const_name(self) -> &'static str {
-        match self {
-            Self::Vertex => "VERTEX",
-            Self::Fragment => "FRAGMENT",
-            Self::Compute => "COMPUTE",
-        }
-    }
 }
 
 /// 入口实际访问到的描述符种类（与 `ash_renderer` 的 `DescKind` 一一对应）。
@@ -33,21 +21,6 @@ pub enum ShaderDescKind {
     AccelerationStructure,
 }
 
-impl ShaderDescKind {
-    /// 对应 `ash_renderer` 内 `DescKind` 枚举变体名。
-    #[must_use]
-    pub const fn rust_variant_name(self) -> &'static str {
-        match self {
-            Self::UniformBuffer => "UniformBuffer",
-            Self::StorageBuffer => "StorageBuffer",
-            Self::SampledImage => "SampledImage",
-            Self::StorageImage => "StorageImage",
-            Self::Sampler => "Sampler",
-            Self::AccelerationStructure => "AccelerationStructure",
-        }
-    }
-}
-
 /// 绑定变量的数组形态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShaderArrayShape {
@@ -55,17 +28,6 @@ pub enum ShaderArrayShape {
     Single,
     /// 运行期长度的 `binding_array<T>`（bindless 表）。
     Runtime,
-}
-
-impl ShaderArrayShape {
-    /// 对应 `ash_renderer` 内 `ArrayShape` 枚举变体名。
-    #[must_use]
-    pub const fn rust_variant_name(self) -> &'static str {
-        match self {
-            Self::Single => "Single",
-            Self::Runtime => "Runtime",
-        }
-    }
 }
 
 /// 入口实际读写/查询到的单个 `@group/@binding` 资源。
@@ -150,38 +112,6 @@ pub fn reflect_abi(
         name: stem.to_owned(),
         entries,
     })
-}
-
-/// 生成供 `OUT_DIR/shader_abi.rs` 使用的单个 `Shader` 静态项源码。
-#[must_use]
-pub fn emit_shader_abi_rust(abi: &ReflectedShader) -> String {
-    let stem = &abi.name;
-    let mut out = format!(
-        "pub(crate) static {}: Shader = Shader {{\n    name: \"{stem}\",\n    \
-         spv: include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{stem}.spv\")),\n    entries: &[\n",
-        stem.to_uppercase()
-    );
-    for entry in &abi.entries {
-        out.push_str(&format!(
-            "        EntryAbi {{ name: \"{}\", stage: vk::ShaderStageFlags::{}, immediate_size: {}, color_outputs: {}, resources: &[\n",
-            entry.name,
-            entry.stage.vk_const_name(),
-            entry.immediate_size,
-            entry.color_outputs,
-        ));
-        for r in &entry.resources {
-            out.push_str(&format!(
-                "            ResourceUse {{ set: {}, binding: {}, kind: DescKind::{}, array: ArrayShape::{} }},\n",
-                r.set,
-                r.binding,
-                r.kind.rust_variant_name(),
-                r.array.rust_variant_name(),
-            ));
-        }
-        out.push_str("        ] },\n");
-    }
-    out.push_str("    ],\n};\n");
-    out
 }
 
 /// 片段着色器入口实际输出的 `@location(N)` 颜色目标数量（无 FS 输出或非片段阶段返回 0）。

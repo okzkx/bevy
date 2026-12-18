@@ -7,6 +7,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -36,9 +37,14 @@ impl LightingStage {
         self.clusters.set_layout()
     }
 
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<LightingGpu> {
-        let composite = CompositePipeline::new(ctx, set_layouts)?;
-        let cluster_build = ClusterBuildPass::new(ctx, set_layouts)?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<LightingGpu> {
+        let composite = CompositePipeline::new(ctx, set_layouts, shaders)?;
+        let cluster_build = ClusterBuildPass::new(ctx, set_layouts, shaders)?;
         Ok(LightingGpu {
             composite,
             cluster_build,
@@ -74,11 +80,11 @@ impl RenderPackLifecycle for LightingGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
         self.composite
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
         self.cluster_build
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
     }
 }
 

@@ -1,6 +1,6 @@
-//! 布局契约测试：全部管线配方与 shader ABI 对账、全部 set 声明自检，以及逐类负例
-//!（改错 set 顺序/binding/描述符种类/阶段/数组形状/push/入口/布局旗标都必须被拒）。
-//! 不需要 GPU：对账只读静态声明与 build.rs 生成的 ABI 表。
+//! 布局契约测试：全部管线配方与外部着色器库（[`ShaderLibrary`]）ABI 对账、全部 set 声明自检，
+//! 以及逐类负例（改错 set 顺序/binding/描述符种类/阶段/数组形状/push/入口/缺失着色器/布局旗标都必须被拒）。
+//! 不需要 GPU：对账只读静态配方与本地哈希缓存加速的运行期着色器反射表。
 
 use ash::vk::{self, Handle};
 
@@ -9,7 +9,7 @@ use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayout, SetLayoutDesc, SetLayouts,
 };
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::binding::table::Table;
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
@@ -42,11 +42,16 @@ macro_rules! sets {
     }};
 }
 
+fn test_shaders() -> &'static ShaderLibrary {
+    ShaderLibrary::repo_test_library()
+}
+
 /// 拿一条真实配方改一处，返回对账问题。
 fn variant(desc: &PipelineDesc, change: impl FnOnce(&mut PipelineDesc)) -> Vec<String> {
+    let shaders = test_shaders();
     let mut changed = PipelineDesc { ..*desc };
     change(&mut changed);
-    changed.problems()
+    changed.problems(shaders)
 }
 
 fn assert_rejected(problems: &[String], needle: &str) {
@@ -58,6 +63,7 @@ fn assert_rejected(problems: &[String], needle: &str) {
 
 #[test]
 fn every_pipeline_matches_shader_abi() {
+    let shaders = test_shaders();
     for (i, desc) in ALL_PIPELINES.iter().enumerate() {
         assert!(
             ALL_PIPELINES[..i].iter().all(|prev| prev.label != desc.label),
@@ -71,7 +77,7 @@ fn every_pipeline_matches_shader_abi() {
             "ALL_PIPELINES 重复登记同一静态配方：{}",
             desc.label
         );
-        if let Err(e) = desc.check() {
+        if let Err(e) = desc.check(shaders) {
             panic!("{e}");
         }
     }
@@ -110,17 +116,35 @@ fn every_set_declaration_is_valid_and_uniquely_named() {
 }
 
 #[test]
+fn external_shader_dir_hits_all_host_layout_gates_and_covers_all_pipelines() {
+    let shaders = test_shaders();
+    assert_eq!(ALL_PIPELINES.len(), 70, "管线配方总数应保持 70 条");
+    assert_eq!(ALL_SETS.len(), 38, "描述符集声明总数应保持 38 个");
+    assert_eq!(
+        shaders.load_stats().total,
+        shaders.len(),
+        "加载统计总数应与着色器库条目数一致"
+    );
+    assert!(
+        ash_shader_compiler::HOST_LAYOUT_GATE.len() >= 34,
+        "跨端结构体布局守卫表不应意外缩水"
+    );
+}
+
+#[test]
 fn every_shader_entry_has_a_pipeline() {
-    for shader in shader_abi::ALL {
-        for entry in shader.entries {
+    let shaders = test_shaders();
+    for shader in shaders.iter() {
+        for entry in shader.entries() {
             let used = ALL_PIPELINES.iter().any(|d| {
-                std::ptr::eq(d.shader, *shader)
-                    && d.entries.iter().any(|e| e.to_str() == Ok(entry.name))
+                d.shader == shader.name()
+                    && d.entries.iter().any(|e| e.to_str() == Ok(entry.name.as_str()))
             });
             assert!(
                 used,
                 "{} 的入口 {} 没有任何管线配方使用",
-                shader.name, entry.name
+                shader.name(),
+                entry.name
             );
         }
     }
@@ -312,6 +336,10 @@ fn rejects_bad_push_range() {
 
 #[test]
 fn rejects_unknown_entry_and_bad_entries() {
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.shader = "definitely_missing_shader"),
+        "着色器库缺少入口 `definitely_missing_shader`",
+    );
     assert_rejected(
         &variant(&CULL_PIPELINE, |d| d.entries = &[c"main"]),
         "cull 里没有入口 main",

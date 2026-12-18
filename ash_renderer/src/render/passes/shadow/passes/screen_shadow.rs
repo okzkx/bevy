@@ -9,7 +9,7 @@ use ash::{vk, Device};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
@@ -26,7 +26,7 @@ use super::super::resources::{SHADOW_MASK_FORMAT, SHADOW_MASK_SET_DESC, SHADOW_S
 
 pub(crate) static SCREEN_SHADOW_PIPELINE: PipelineDesc = PipelineDesc {
     label: "screen_shadow",
-    shader: &shader_abi::SCREEN_SHADOW,
+    shader: "screen_shadow",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -40,7 +40,7 @@ pub(crate) static SCREEN_SHADOW_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static SCREEN_SHADOW_RT_PIPELINE: PipelineDesc = PipelineDesc {
     label: "screen_shadow_rt",
-    shader: &shader_abi::SCREEN_SHADOW_RT,
+    shader: "screen_shadow_rt",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -57,7 +57,7 @@ pub(crate) static SCREEN_SHADOW_RT_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static SHADOW_DENOISE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "shadow_denoise",
-    shader: &shader_abi::SHADOW_DENOISE,
+    shader: "shadow_denoise",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -77,18 +77,24 @@ pub struct ScreenShadowPass {
 }
 
 impl ScreenShadowPass {
-    pub fn new(ctx: &Context, layouts: &SetLayouts, ray_tracing_available: bool) -> Result<Self> {
-        let eval = FullscreenPipeline::new(ctx, &SCREEN_SHADOW_PIPELINE, layouts)?;
+    pub fn new(
+        ctx: &Context,
+        layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+        ray_tracing_available: bool,
+    ) -> Result<Self> {
+        let eval = FullscreenPipeline::new(ctx, &SCREEN_SHADOW_PIPELINE, layouts, shaders)?;
         let rt_eval = if ray_tracing_available {
             Some(FullscreenPipeline::new(
                 ctx,
                 &SCREEN_SHADOW_RT_PIPELINE,
                 layouts,
+                shaders,
             )?)
         } else {
             None
         };
-        let denoise = FullscreenPipeline::new(ctx, &SHADOW_DENOISE_PIPELINE, layouts)?;
+        let denoise = FullscreenPipeline::new(ctx, &SHADOW_DENOISE_PIPELINE, layouts, shaders)?;
         Ok(Self {
             eval,
             rt_eval,

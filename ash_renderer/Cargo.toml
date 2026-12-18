@@ -34,7 +34,7 @@ wgpu-types = { version = "30.0.1", default-features = false }
 egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
 # #[system] 透明标注：具名系统函数的阅读路标 + 编译期校验（不能带 self），零运行时成本
 ash_macros = { path = "../ash_macros" }
-# 构建期与运行期共用的 WGSL 编译、#import 展开与 ABI 反射模块（内部锁版 naga 30.0.1）
+# 运行期按内容哈希缓存编译、#import 展开、布局守卫与 ABI 反射模块（内部锁版 naga 30.0.1）
 ash_shader_compiler = { path = "../ash_shader_compiler" }
 # 运行期监听 shaders/ 目录保存事件（版本对齐 workspace Cargo.lock，由 bevy file_watcher 同源引入）
 notify = { version = "8.2.0", default-features = false }
@@ -55,7 +55,3 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
-
-# 与运行期共用同一份 WGSL 编译、布局守卫、spirv-val 与 ABI 反射实现（消除双份漂移）。
-[build-dependencies]
-ash_shader_compiler = { path = "../ash_shader_compiler" }

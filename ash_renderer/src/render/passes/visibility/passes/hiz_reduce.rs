@@ -5,7 +5,7 @@ use ash::{vk, Device};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
@@ -16,7 +16,7 @@ use super::super::resources::{HizPyramid, HIZ_REDUCE_SET_DESC};
 
 pub(crate) static HIZ_DOWNSAMPLE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "hiz_downsample",
-    &shader_abi::HIZ_DOWNSAMPLE,
+    "hiz_downsample",
     &[&HIZ_REDUCE_SET_DESC],
     0,
 );
@@ -31,10 +31,10 @@ impl HizReducePass {
     ///
     /// # Errors
     /// 配方对账不过或管线创建失败。
-    pub fn new(ctx: &Context, reduce_layout: SetLayout) -> Result<Self> {
+    pub fn new(ctx: &Context, reduce_layout: SetLayout, shaders: &ShaderLibrary) -> Result<Self> {
         let layouts = SetLayouts::new([reduce_layout])?;
         Ok(Self {
-            pipeline: ComputePipeline::new(ctx, &HIZ_DOWNSAMPLE_PIPELINE, &layouts)?,
+            pipeline: ComputePipeline::new(ctx, &HIZ_DOWNSAMPLE_PIPELINE, &layouts, shaders)?,
         })
     }
 

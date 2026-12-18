@@ -17,8 +17,7 @@ use crate::common::bytes::{put_f32s, put_u32};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{stages, DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
@@ -30,7 +29,7 @@ use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SE
 /// push 范围覆盖全 16B、双阶段：screen_size 在 vertex 用，槽位在 fragment 用。
 pub(crate) static OVERLAY_PIPELINE: PipelineDesc = PipelineDesc {
     label: "overlay_draw",
-    shader: &shader_abi::OVERLAY_DRAW,
+    shader: "overlay_draw",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[&BINDLESS_TEXTURE_SET_DESC],
     push: Some(PushRange {
@@ -178,21 +177,14 @@ impl OverlayPipeline {
     ///
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
+    pub(crate) fn new(
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
     ) -> Result<Self> {
-        OVERLAY_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(OVERLAY_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(&ctx.device, layout, stages) },
-        )
+        OVERLAY_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(&ctx.device, layout, stages)
+        })
     }
 
     /// # Safety

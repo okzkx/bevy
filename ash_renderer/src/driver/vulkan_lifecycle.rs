@@ -19,10 +19,12 @@ use crate::{
     render::{
         mount_clothes_features, BindlessTextureTable, Context, CoreRenderPacks, FeatureCreateCtx,
         FramePool, FrameUniformTable, GpuTimer, ImageCache, InstanceTable, MeshPool,
-        RayTracingSettings, RenderFeatureHost, SetLayouts, Swapchain, Uploader,
+        RayTracingSettings, RenderFeatureHost, SetLayouts, ShaderReloadState, Swapchain, Uploader,
         MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
+
+use super::shader_reload::{load_startup_shaders, ShaderHotReloader};
 
 /// 取主窗口句柄，建好全部 Vulkan 资源后插入 World；任一步失败直接报错退出。
 ///
@@ -31,12 +33,14 @@ use crate::{
 pub(super) fn init_vulkan(
     wrapper: Query<&RawHandleWrapper, With<PrimaryWindow>>,
     _main_thread: NonSendMarker,
+    mut reload_state: ResMut<ShaderReloadState>,
     mut commands: Commands,
 ) -> Result<(), BevyError> {
     let wrapper = wrapper.single().or_fatal(
         "PrimaryWindow 上取不到唯一的 RawHandleWrapper：窗口未在 Startup 前建好，时序假设被打破",
     )?;
-    let bundle = try_init_vulkan(wrapper).or_fatal("Vulkan 初始化失败，资源束一个都不插入")?;
+    let bundle = try_init_vulkan(wrapper, &mut reload_state)
+        .or_fatal("Vulkan 初始化失败，资源束一个都不插入")?;
     let rt_available = bundle.packs.ray_tracing_available();
     let mut names = bundle.base.insert_all(&mut commands);
     // 光线求交自治包只在设备支持时存在；设置已由 register_feature_settings 占位，这里按探测结果同步 enabled 初值。
@@ -50,6 +54,8 @@ pub(super) fn init_vulkan(
     let skin_count = bundle.feature_host.skin_count();
     commands.insert_resource(bundle.feature_host);
     names.push("RenderFeatureHost");
+    commands.insert_resource(bundle.shader_reloader);
+    names.push("ShaderHotReloader");
     info!(
         "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}，托管皮肤 {skin_count} + 衣服 {clothes_count}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
         names.join(" + "),
@@ -57,15 +63,22 @@ pub(super) fn init_vulkan(
     Ok(())
 }
 
-/// 初始化链总产物：底层底座/常驻资源（[`BaseVulkanChain`]）+ 统一核心包（[`CoreRenderPacks`]）+ 独立通道托管器（[`RenderFeatureHost`]）。
+/// 初始化链总产物：底层底座/常驻资源（[`BaseVulkanChain`]）+ 统一核心包（[`CoreRenderPacks`]）+ 独立通道托管器（[`RenderFeatureHost`]）+ 着色器热重载器。
 struct VulkanBundle {
     base: BaseVulkanChain,
     packs: CoreRenderPacks,
     feature_host: RenderFeatureHost,
+    shader_reloader: ShaderHotReloader,
 }
 
-/// 创建链按构造依赖分段：设备根 → 帧级执行件 → 常驻数据 → 统一核心功能包装配（阶段 A/B）。
-fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
+/// 创建链按构造依赖分段：外部着色器库 → 设备根 → 帧级执行件 → 常驻数据 → 统一核心功能包装配（阶段 A/B）。
+fn try_init_vulkan(
+    wrapper: &RawHandleWrapper,
+    reload_state: &mut ShaderReloadState,
+) -> Result<VulkanBundle> {
+    // ---- 外部着色器库（命中本地内容哈希缓存毫秒级就绪，与热重载合一） ----
+    let shader_reloader = load_startup_shaders(reload_state)?;
+
     // ---- 设备根：全局唯一，其余资源都向它借 Device ----
     let ctx = Context::new(wrapper)?;
     let swapchain = Swapchain::new(&ctx)?;
@@ -90,6 +103,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
 
     // ---- 统一核心功能包 + 皮肤层独立通道装配（阶段 A/B） ----
+    let shaders = shader_reloader.library();
     let mut feature_host = RenderFeatureHost::default();
     let (packs, set_layouts) = CoreRenderPacks::init_all(
         &ctx,
@@ -99,6 +113,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         &bindless_texture_table,
         &instance_table,
         swapchain.extent,
+        shaders,
         &mut feature_host,
     )?;
 
@@ -106,6 +121,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let mut create_ctx = FeatureCreateCtx {
         ctx: &ctx,
         set_layouts: &set_layouts,
+        shaders,
         uploader: &mut uploader,
         extent: swapchain.extent,
         ray_tracing_available: packs.ray_tracing_available(),
@@ -128,6 +144,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         },
         packs,
         feature_host,
+        shader_reloader,
     })
 }
 

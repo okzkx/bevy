@@ -15,8 +15,8 @@ use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::context::Context;
 
 use super::set_layout::{SetLayoutDesc, SetLayouts};
-use super::shader_abi::{ArrayShape, Shader};
-use super::shader_overrides::ShaderSource;
+use super::shader_abi::ArrayShape;
+use super::shader_library::{RuntimeShader, ShaderLibrary};
 
 /// push 范围（偏移恒 0）。
 #[derive(Clone, Copy, Debug)]
@@ -25,11 +25,11 @@ pub(crate) struct PushRange {
     pub size: u32,
 }
 
-/// 一条管线的布局配方。`sets[i]` 就是 set i。
+/// 一条管线的布局配方。`sets[i]` 就是 set i；`shader` 为外部着色器逻辑名（如 `"gbuffer_write"`）。
 #[derive(Debug)]
 pub(crate) struct PipelineDesc {
     pub label: &'static str,
-    pub shader: &'static Shader,
+    pub shader: &'static str,
     pub entries: &'static [&'static CStr],
     pub sets: &'static [&'static SetLayoutDesc],
     pub push: Option<PushRange>,
@@ -43,7 +43,7 @@ impl PipelineDesc {
     /// 单入口 `cs_main` 计算管线配方标准构造器（`push_size == 0` 表示无 push constants）。
     pub(crate) const fn compute(
         label: &'static str,
-        shader: &'static Shader,
+        shader: &'static str,
         sets: &'static [&'static SetLayoutDesc],
         push_size: u32,
     ) -> Self {
@@ -53,7 +53,7 @@ impl PipelineDesc {
     /// 自定义入口名的计算管线配方构造器（同一着色器多入口如 `cs_measure` / `cs_adapt`）。
     pub(crate) const fn compute_entries(
         label: &'static str,
-        shader: &'static Shader,
+        shader: &'static str,
         entries: &'static [&'static CStr],
         sets: &'static [&'static SetLayoutDesc],
         push_size: u32,
@@ -79,7 +79,7 @@ impl PipelineDesc {
     /// 无深度、无 push 的全屏三角形图形管线配方标准构造器（`vs_main` + `fs_main`）。
     pub(crate) const fn fullscreen(
         label: &'static str,
-        shader: &'static Shader,
+        shader: &'static str,
         sets: &'static [&'static SetLayoutDesc],
         color_formats: &'static [vk::Format],
     ) -> Self {
@@ -89,7 +89,7 @@ impl PipelineDesc {
     /// 带可选 push 范围的无深度全屏三角形图形管线配方构造器。
     pub(crate) const fn fullscreen_push(
         label: &'static str,
-        shader: &'static Shader,
+        shader: &'static str,
         sets: &'static [&'static SetLayoutDesc],
         push: Option<PushRange>,
         color_formats: &'static [vk::Format],
@@ -105,14 +105,17 @@ impl PipelineDesc {
         }
     }
 
-    /// 配方与静态内嵌 shader ABI 的全部不符项，空 = 通过（口径见模块注释）。
+    /// 配方与着色器库中对应模块的全部不符项，空 = 通过（口径见模块注释）。
     #[cfg(test)]
-    pub(crate) fn problems(&self) -> Vec<String> {
-        self.problems_with(ShaderSource::Builtin(self.shader))
+    pub(crate) fn problems(&self, shaders: &ShaderLibrary) -> Vec<String> {
+        match shaders.get(self.shader) {
+            Ok(shader) => self.problems_with(shader),
+            Err(err) => vec![err.to_string()],
+        }
     }
 
-    /// 配方与指定着色器来源（内置或运行期覆盖）的全部不符项，空 = 通过。
-    pub(crate) fn problems_with(&self, shader: ShaderSource<'_>) -> Vec<String> {
+    /// 配方与指定运行期着色器模块的全部不符项，空 = 通过。
+    pub(crate) fn problems_with(&self, shader: &RuntimeShader) -> Vec<String> {
         let mut out = Vec::new();
         for desc in self.sets {
             out.extend(
@@ -178,7 +181,7 @@ impl PipelineDesc {
                     self.color_formats.len()
                 ));
             }
-            for r in entry.resources {
+            for r in &entry.resources {
                 let at = format!("{name} @group({}) @binding({})", r.set, r.binding);
                 let Some(set) = self.sets.get(r.set as usize) else {
                     out.push(format!("{at}：管线只声明了 {} 个 set", self.sets.len()));
@@ -246,20 +249,21 @@ impl PipelineDesc {
         out
     }
 
-    /// 对账，不过即报错（使用静态内嵌 shader）。
+    /// 对账着色器库内对应模块，不过即报错。
     ///
     /// # Errors
-    /// 任一不符项。
+    /// 缺失着色器或任一接口不符项。
     #[cfg(test)]
-    pub(crate) fn check(&self) -> Result<()> {
-        self.check_with(ShaderSource::Builtin(self.shader))
+    pub(crate) fn check(&self, shaders: &ShaderLibrary) -> Result<()> {
+        let shader = shaders.get(self.shader)?;
+        self.check_with(shader)
     }
 
-    /// 对账指定着色器来源，不过即报错。
+    /// 对账指定运行期着色器模块，不过即报错。
     ///
     /// # Errors
     /// 任一不符项。
-    pub(crate) fn check_with(&self, shader: ShaderSource<'_>) -> Result<()> {
+    pub(crate) fn check_with(&self, shader: &RuntimeShader) -> Result<()> {
         let problems = self.problems_with(shader);
         if problems.is_empty() {
             return Ok(());
@@ -280,7 +284,7 @@ impl PipelineDesc {
         &self,
         ctx: &Context,
         layouts: &SetLayouts,
-        shader: ShaderSource<'_>,
+        shader: &RuntimeShader,
     ) -> Result<vk::PipelineLayout> {
         self.check_with(shader)?;
         let device = &ctx.device;
@@ -307,22 +311,23 @@ impl PipelineDesc {
         Ok(layout)
     }
 
-    /// 建管线的公共骨架（指定着色器来源，供首次构建与运行期热重载复用同一套对账与装配逻辑）：
-    /// 对账并组装 layout → shader module → 各入口的阶段信息 → 交给 `assemble` 建管线本体。
+    /// 建管线的公共骨架（首次构建与运行期热重载统一从 [`ShaderLibrary`] 按名查模块）：
+    /// 查模块 → 对账并组装 layout → shader module → 各入口的阶段信息 → 交给 `assemble` 建管线本体。
     /// module 在 `assemble` 返回后销毁；`assemble` 成功即接管 layout，失败则 layout 在这里销毁。
     ///
     /// # Errors
-    /// 对账不过、layout / module 创建失败，或 `assemble` 的错误。
-    pub(crate) fn build_with<T>(
+    /// 缺着色器、对账不过、layout / module 创建失败，或 `assemble` 的错误。
+    pub(crate) fn build<T>(
         &self,
         ctx: &Context,
         layouts: &SetLayouts,
-        shader: ShaderSource<'_>,
+        shaders: &ShaderLibrary,
         assemble: impl FnOnce(
             vk::PipelineLayout,
             &[vk::PipelineShaderStageCreateInfo<'static>],
         ) -> Result<T>,
     ) -> Result<T> {
+        let shader = shaders.get(self.shader)?;
         let layout = self.create_layout(ctx, layouts, shader)?;
         let device = &ctx.device;
         let result = shader.create_module(device).and_then(|module| {

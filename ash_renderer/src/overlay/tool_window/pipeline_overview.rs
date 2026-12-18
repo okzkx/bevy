@@ -340,13 +340,18 @@ fn show_shader_reload_bar(ui: &mut egui::Ui, reload: &mut ShaderReloadState) {
     ui.horizontal_wrapped(|ui| {
         let mode_color = match reload.mode {
             ShaderReloadMode::Watching => egui::Color32::from_rgb(90, 200, 120),
-            ShaderReloadMode::BuiltinFallback => egui::Color32::from_rgb(220, 180, 90),
+            ShaderReloadMode::ManualOnly => egui::Color32::from_rgb(220, 180, 90),
+            ShaderReloadMode::Unavailable => egui::Color32::from_rgb(220, 110, 100),
         };
         ui.strong("着色器热重载");
         let badge = ui.colored_label(mode_color, format!("● {}", reload.mode.label_zh()));
         if let Some(dir) = &reload.shaders_dir {
+            let cache_desc = reload.cache_dir.as_deref().unwrap_or("已关闭");
             badge.on_hover_text(format!(
-                "监听目录：{dir}\n入口 {} 个 / 公共片段 {} 个 / spirv-val {}",
+                "外部目录：{dir}\n磁盘缓存：{cache_desc}\n启动加载：{:.1} ms（缓存命中 {} / 现编 {}）\n入口 {} 个 / 公共片段 {} 个 / spirv-val {}",
+                reload.startup_load_ms,
+                reload.startup_cache_hits,
+                reload.startup_compiled_count,
                 reload.entry_count,
                 reload.common_count,
                 if reload.spirv_val_available {
@@ -358,7 +363,10 @@ fn show_shader_reload_bar(ui: &mut egui::Ui, reload: &mut ShaderReloadState) {
         } else if let Some(reason) = &reload.fallback_reason {
             badge.on_hover_text(reason);
         }
-        if reload.mode == ShaderReloadMode::Watching {
+        if matches!(
+            reload.mode,
+            ShaderReloadMode::Watching | ShaderReloadMode::ManualOnly
+        ) {
             ui.weak(format!(
                 "{} 入口 / {} 公共",
                 reload.entry_count, reload.common_count

@@ -9,8 +9,7 @@ use crate::common::bytes::{put_f32, put_f32s, put_mat4, put_u32};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -18,7 +17,7 @@ use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 
 pub(crate) static LOD_SELECT_PIPELINE: PipelineDesc = PipelineDesc {
     label: "lod_select",
-    shader: &shader_abi::LOD_SELECT,
+    shader: "lod_select",
     entries: &[c"cs_main"],
     sets: &[&INSTANCE_SET_DESC],
     push: Some(PushRange {
@@ -88,9 +87,9 @@ impl LodPass {
     ///
     /// # Errors
     /// 配方对账不过，或 shader module / layout / pipeline 创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            pipeline: ComputePipeline::new(ctx, &LOD_SELECT_PIPELINE, layouts)?,
+            pipeline: ComputePipeline::new(ctx, &LOD_SELECT_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -98,7 +97,7 @@ impl LodPass {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -106,7 +105,7 @@ impl LodPass {
             ctx,
             &LOD_SELECT_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )

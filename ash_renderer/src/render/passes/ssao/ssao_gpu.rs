@@ -4,6 +4,7 @@ use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -41,8 +42,13 @@ impl SsaoStage {
     ///
     /// # Errors
     /// 任一 compute 管线创建失败。
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<SsaoGpu> {
-        let pipelines = SsaoPipelines::new(ctx, set_layouts)?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<SsaoGpu> {
+        let pipelines = SsaoPipelines::new(ctx, set_layouts, shaders)?;
         Ok(SsaoGpu {
             pipelines,
             targets: self.targets,
@@ -73,9 +79,9 @@ impl RenderPackLifecycle for SsaoGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
         self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
     }
 }
 

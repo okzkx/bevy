@@ -9,6 +9,7 @@ use bevy::prelude::World;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
@@ -41,8 +42,13 @@ impl SsaoFeature {
     ///
     /// # Errors
     /// 任一 SSAO compute 管线创建失败。
-    pub fn from_stage(stage: SsaoStage, ctx: &Context, set_layouts: &SetLayouts) -> Result<Self> {
-        let gpu = stage.finish(ctx, set_layouts)?;
+    pub fn from_stage(
+        stage: SsaoStage,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<Self> {
+        let gpu = stage.finish(ctx, set_layouts, shaders)?;
         Ok(Self {
             gpu,
             settings: SsaoSettings::default(),

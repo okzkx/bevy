@@ -11,6 +11,7 @@ use bevy::prelude::World;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
@@ -25,6 +26,7 @@ use super::render_pass::{RenderPass, RenderPassQueue};
 pub struct FeatureCreateCtx<'a> {
     pub ctx: &'a Context,
     pub set_layouts: &'a SetLayouts,
+    pub shaders: &'a ShaderLibrary,
     pub uploader: &'a mut Uploader,
     pub extent: vk::Extent2D,
     pub ray_tracing_available: bool,

@@ -3,14 +3,16 @@
 
 use bevy::prelude::Resource;
 
-/// 着色器热重载的当前工作模式。
+/// 着色器外部资产与热重载的当前工作模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShaderReloadMode {
     /// 正在监听外部 `shaders/` 目录，保存 `.wgsl` 自动重编重建管线。
     Watching,
-    /// 未找到外部 `shaders/` 目录（或显式关闭），回退使用编译期内嵌着色器。
+    /// 已从外部 `shaders/` 目录加载着色器，但文件监听启动失败，仅支持手动重载。
+    ManualOnly,
+    /// 尚未完成启动期着色器加载或加载失败。
     #[default]
-    BuiltinFallback,
+    Unavailable,
 }
 
 impl ShaderReloadMode {
@@ -18,7 +20,8 @@ impl ShaderReloadMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Watching => "watching",
-            Self::BuiltinFallback => "builtin_fallback",
+            Self::ManualOnly => "manual_only",
+            Self::Unavailable => "unavailable",
         }
     }
 
@@ -26,7 +29,8 @@ impl ShaderReloadMode {
     pub const fn label_zh(self) -> &'static str {
         match self {
             Self::Watching => "监听中",
-            Self::BuiltinFallback => "内置回退",
+            Self::ManualOnly => "仅手动重载",
+            Self::Unavailable => "未就绪",
         }
     }
 }
@@ -91,10 +95,14 @@ pub struct ShaderReloadRequest {
 pub struct ShaderReloadState {
     pub mode: ShaderReloadMode,
     pub shaders_dir: Option<String>,
+    pub cache_dir: Option<String>,
     pub fallback_reason: Option<String>,
     pub entry_count: usize,
     pub common_count: usize,
     pub spirv_val_available: bool,
+    pub startup_load_ms: f64,
+    pub startup_cache_hits: usize,
+    pub startup_compiled_count: usize,
     pub overridden_stems: Vec<String>,
     pub success_count: u64,
     pub failure_count: u64,
@@ -104,7 +112,41 @@ pub struct ShaderReloadState {
 }
 
 impl ShaderReloadState {
-    /// 登记为监听模式就绪。
+    /// 登记为外部目录加载就绪（`watching = true` 为自动监听，`false` 为仅手动触发）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "启动期一次性同步外部着色器目录、缓存目录、数量与冷热加载统计"
+    )]
+    pub fn set_external_ready(
+        &mut self,
+        shaders_dir: String,
+        cache_dir: Option<String>,
+        entry_count: usize,
+        common_count: usize,
+        spirv_val_available: bool,
+        watching: bool,
+        startup_load_ms: f64,
+        startup_cache_hits: usize,
+        startup_compiled_count: usize,
+    ) {
+        self.mode = if watching {
+            ShaderReloadMode::Watching
+        } else {
+            ShaderReloadMode::ManualOnly
+        };
+        self.shaders_dir = Some(shaders_dir);
+        self.cache_dir = cache_dir;
+        self.fallback_reason = None;
+        self.entry_count = entry_count;
+        self.common_count = common_count;
+        self.spirv_val_available = spirv_val_available;
+        self.startup_load_ms = startup_load_ms;
+        self.startup_cache_hits = startup_cache_hits;
+        self.startup_compiled_count = startup_compiled_count;
+    }
+
+    /// 登记为监听模式就绪（测试与简写辅助）。
+    #[cfg(test)]
     pub fn set_watching(
         &mut self,
         shaders_dir: String,
@@ -112,22 +154,31 @@ impl ShaderReloadState {
         common_count: usize,
         spirv_val_available: bool,
     ) {
-        self.mode = ShaderReloadMode::Watching;
-        self.shaders_dir = Some(shaders_dir);
-        self.fallback_reason = None;
-        self.entry_count = entry_count;
-        self.common_count = common_count;
-        self.spirv_val_available = spirv_val_available;
+        self.set_external_ready(
+            shaders_dir,
+            None,
+            entry_count,
+            common_count,
+            spirv_val_available,
+            true,
+            0.0,
+            entry_count,
+            0,
+        );
     }
 
-    /// 登记为内置着色器回退模式。
-    pub fn set_builtin_fallback(&mut self, reason: String) {
-        self.mode = ShaderReloadMode::BuiltinFallback;
+    /// 登记外部着色器未就绪原因。
+    pub fn set_unavailable(&mut self, reason: String) {
+        self.mode = ShaderReloadMode::Unavailable;
         self.shaders_dir = None;
+        self.cache_dir = None;
         self.fallback_reason = Some(reason);
         self.entry_count = 0;
         self.common_count = 0;
         self.spirv_val_available = false;
+        self.startup_load_ms = 0.0;
+        self.startup_cache_hits = 0;
+        self.startup_compiled_count = 0;
     }
 
     /// 排入一次手动重载请求（`targets = None` 表示全量重载）。

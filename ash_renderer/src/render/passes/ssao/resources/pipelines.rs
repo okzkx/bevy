@@ -7,8 +7,7 @@ use ash::vk;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
@@ -22,7 +21,7 @@ const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 /// 半分辨率 SSAO：读 G-buffer 深度/法线，写半分辨率 AO。
 pub(crate) static SSAO_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ssao",
-    shader: &shader_abi::SSAO,
+    shader: "ssao",
     entries: &[c"cs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -40,7 +39,7 @@ pub(crate) static SSAO_PIPELINE: PipelineDesc = PipelineDesc {
 /// 半分辨率 AO → 全分辨率 AO（2×2 象限双边上采样）。
 pub(crate) static SSAO_UPSAMPLE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ssao_upsample",
-    shader: &shader_abi::SSAO_UPSAMPLE,
+    shader: "ssao_upsample",
     entries: &[c"cs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -64,10 +63,10 @@ pub(crate) struct SsaoPipelines {
 impl SsaoPipelines {
     /// # Errors
     /// 管线布局对账或管线创建失败。
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            ssao: ComputePipeline::new(ctx, &SSAO_PIPELINE, layouts)?,
-            upsample: ComputePipeline::new(ctx, &SSAO_UPSAMPLE_PIPELINE, layouts)?,
+            ssao: ComputePipeline::new(ctx, &SSAO_PIPELINE, layouts, shaders)?,
+            upsample: ComputePipeline::new(ctx, &SSAO_UPSAMPLE_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -75,17 +74,17 @@ impl SsaoPipelines {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
         self.ssao
-            .reload_if_affected(ctx, &SSAO_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+            .reload_if_affected(ctx, &SSAO_PIPELINE, layouts, shaders, dirty, rebuilt)?;
         self.upsample.reload_if_affected(
             ctx,
             &SSAO_UPSAMPLE_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )

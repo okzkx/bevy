@@ -6,8 +6,7 @@ use std::collections::HashSet;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::record::graphics::PipelineRef;
@@ -24,7 +23,7 @@ use super::super::resources::LIGHT_CLUSTER_SET_DESC;
 /// SSAO 全分辨率 AO、独立屏幕阴影遮罩。
 pub(crate) static GBUFFER_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gbuffer_composite",
-    shader: &shader_abi::GBUFFER_COMPOSITE,
+    shader: "gbuffer_composite",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -49,9 +48,9 @@ pub struct CompositePipeline {
 impl CompositePipeline {
     /// # Errors
     /// 配方对账不过，或 shader module / layout / pipeline 任一创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            inner: FullscreenPipeline::new(ctx, &GBUFFER_COMPOSITE_PIPELINE, layouts)?,
+            inner: FullscreenPipeline::new(ctx, &GBUFFER_COMPOSITE_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -59,7 +58,7 @@ impl CompositePipeline {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -67,7 +66,7 @@ impl CompositePipeline {
             ctx,
             &GBUFFER_COMPOSITE_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )

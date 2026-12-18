@@ -5912,6 +5912,13 @@ opt-level = 3
 [profile.dev.package.texture-compressor]
 opt-level = 3
 
+# 着色器运行期按需/冷编译：dev 构建下 naga 与共享编译器开优化，避免纯未优化冷编译拖慢启动
+[profile.dev.package.naga]
+opt-level = 2
+
+[profile.dev.package.ash_shader_compiler]
+opt-level = 2
+
 # dev 构建调试符号分级瘦身：Bevy 与默认目标仅保留行号表（panic 栈回溯与性能剖析
 # 仍精确到文件与行号），外部第三方依赖关闭调试符号，大幅缩小 target/debug 与
 # Windows PDB 体积并缩短链接耗时；ash_renderer 自身保留完整调试符号方便按需断点排查

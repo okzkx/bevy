@@ -4,4 +4,4 @@ mod shader_dir;
 mod shader_reloader;
 mod shader_watcher;
 
-pub(crate) use shader_reloader::{init_shader_reloader, reload_shaders};
+pub(crate) use shader_reloader::{load_startup_shaders, reload_shaders, ShaderHotReloader};

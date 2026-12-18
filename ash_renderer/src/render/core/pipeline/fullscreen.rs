@@ -10,7 +10,7 @@ use bevy::log::info;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_overrides::{ShaderOverrides, ShaderSource};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
 use crate::render::core::record::graphics::PipelineRef;
@@ -22,22 +22,19 @@ pub struct FullscreenPipeline {
 }
 
 impl FullscreenPipeline {
-    /// 按配方建管线（默认使用编译期内嵌着色器）。
+    /// 按配方与统一着色器库建全屏管线。
     ///
     /// # Errors
-    /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
-    pub(crate) fn new(ctx: &Context, desc: &PipelineDesc, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with_source(ctx, desc, layouts, ShaderSource::Builtin(desc.shader))
-    }
-
-    /// 按配方与运行期覆盖层建全屏管线。
-    pub(crate) fn new_with(
+    /// 缺着色器、配方对账不过，或 layout / shader module / pipeline 任一创建失败。
+    pub(crate) fn new(
         ctx: &Context,
         desc: &PipelineDesc,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
     ) -> Result<Self> {
-        Self::new_with_source(ctx, desc, layouts, overrides.resolve(desc.shader))
+        desc.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(ctx, desc, layout, stages)
+        })
     }
 
     /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
@@ -46,26 +43,15 @@ impl FullscreenPipeline {
         ctx: &Context,
         desc: &PipelineDesc,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
-        if dirty.contains(desc.shader.name) {
-            *self = Self::new_with(ctx, desc, layouts, overrides)?;
+        if dirty.contains(desc.shader) {
+            *self = Self::new(ctx, desc, layouts, shaders)?;
             rebuilt.push(desc.label);
         }
         Ok(())
-    }
-
-    fn new_with_source(
-        ctx: &Context,
-        desc: &PipelineDesc,
-        layouts: &SetLayouts,
-        shader: ShaderSource<'_>,
-    ) -> Result<Self> {
-        desc.build_with(ctx, layouts, shader, |layout, stages| unsafe {
-            Self::create_pipeline(ctx, desc, layout, stages)
-        })
     }
 
     /// 管线状态装配。

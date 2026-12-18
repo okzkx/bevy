@@ -35,7 +35,7 @@ pub(crate) fn layout_contract(In(_params): In<Option<Value>>) -> BrpResult {
         .map(|desc| {
             json!({
                 "label": desc.label,
-                "shader": desc.shader.name,
+                "shader": desc.shader,
                 "entries": desc.entries.iter().map(|e| e.to_str().unwrap_or("<非 UTF-8>")).collect::<Vec<_>>(),
                 "sets": desc.sets.iter().map(|s| s.name).collect::<Vec<_>>(),
                 "push": desc.push.map(|p| json!({

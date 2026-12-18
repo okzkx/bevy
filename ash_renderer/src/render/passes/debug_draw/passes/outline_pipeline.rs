@@ -14,8 +14,7 @@ use crate::common::bytes::{put_f32s, put_u32s};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
@@ -41,7 +40,7 @@ pub(crate) const OUTLINE_COMPOSITE_PUSH_SIZE: u32 = 32;
 /// 剪影掩码写入管线配方（登记于 `ALL_PIPELINES`）。
 pub(crate) static OUTLINE_MASK_PIPELINE: PipelineDesc = PipelineDesc {
     label: "outline_mask",
-    shader: &shader_abi::OUTLINE_MASK,
+    shader: "outline_mask",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &BINDLESS_TEXTURE_SET_DESC,
@@ -60,7 +59,7 @@ pub(crate) static OUTLINE_MASK_PIPELINE: PipelineDesc = PipelineDesc {
 /// 全屏外轮廓合成管线配方（登记于 `ALL_PIPELINES`）。
 pub(crate) static OUTLINE_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "outline_composite",
-    shader: &shader_abi::OUTLINE_COMPOSITE,
+    shader: "outline_composite",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[&OUTLINE_MASK_SET_DESC],
     push: Some(PushRange {
@@ -290,21 +289,14 @@ pub(crate) struct OutlineMaskPipeline {
 }
 
 impl OutlineMaskPipeline {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
+    pub(crate) fn new(
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
     ) -> Result<Self> {
-        OUTLINE_MASK_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(OUTLINE_MASK_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(&ctx.device, layout, stages) },
-        )
+        OUTLINE_MASK_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(&ctx.device, layout, stages)
+        })
     }
 
     /// # Safety
@@ -383,21 +375,14 @@ pub(crate) struct OutlineCompositePipeline {
 }
 
 impl OutlineCompositePipeline {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
+    pub(crate) fn new(
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
     ) -> Result<Self> {
-        OUTLINE_COMPOSITE_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(OUTLINE_COMPOSITE_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(&ctx.device, layout, stages) },
-        )
+        OUTLINE_COMPOSITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(&ctx.device, layout, stages)
+        })
     }
 
     /// # Safety

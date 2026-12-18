@@ -7,8 +7,7 @@ use crate::common::bytes::put_u32;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayoutDesc, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
@@ -40,7 +39,7 @@ const SHADOW_DEPTH_BIAS_CLAMP: f32 = -0.01;
 
 pub(crate) static SHADOW_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "shadow_write",
-    shader: &shader_abi::SHADOW_WRITE,
+    shader: "shadow_write",
     entries: &[c"vs_main"],
     sets: &[&INSTANCE_SET_DESC, &SHADOW_SET_DESC],
     push: Some(PushRange {
@@ -53,7 +52,7 @@ pub(crate) static SHADOW_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static SHADOW_WRITE_MASK_PIPELINE: PipelineDesc = PipelineDesc {
     label: "shadow_write_mask",
-    shader: &shader_abi::SHADOW_WRITE_MASK,
+    shader: "shadow_write_mask",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &INSTANCE_SET_DESC,
@@ -112,15 +111,11 @@ pub struct ShadowPipeline {
 }
 
 impl ShadowPipeline {
-    pub fn new(ctx: &Context, layouts: &SetLayouts, depth_format: vk::Format) -> Result<Self> {
-        Self::new_with(ctx, layouts, depth_format, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
+    pub fn new(
         ctx: &Context,
         layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
         depth_format: vk::Format,
-        overrides: &ShaderOverrides,
     ) -> Result<Self> {
         let depth_clamp = ctx.depth_clamp_supported();
         let bias_clamp = if ctx.depth_bias_clamp_supported() {
@@ -128,66 +123,51 @@ impl ShadowPipeline {
         } else {
             0.0
         };
-        let depth_cull_back = SHADOW_WRITE_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(SHADOW_WRITE_PIPELINE.shader),
-            |layout, stages| {
-                Self::create_pipeline(
-                    &ctx.device,
-                    layout,
-                    stages,
-                    ShadowPipelineSpec {
-                        sets: SHADOW_WRITE_PIPELINE.sets,
-                        with_uv: false,
-                        depth_clamp,
-                        bias_clamp,
-                        cull_mode: vk::CullModeFlags::BACK,
-                        depth_format,
-                    },
-                )
-            },
-        )?;
-        let depth_cull_none = SHADOW_WRITE_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(SHADOW_WRITE_PIPELINE.shader),
-            |layout, stages| {
-                Self::create_pipeline(
-                    &ctx.device,
-                    layout,
-                    stages,
-                    ShadowPipelineSpec {
-                        sets: SHADOW_WRITE_PIPELINE.sets,
-                        with_uv: false,
-                        depth_clamp,
-                        bias_clamp,
-                        cull_mode: vk::CullModeFlags::NONE,
-                        depth_format,
-                    },
-                )
-            },
-        )?;
-        let mask = SHADOW_WRITE_MASK_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(SHADOW_WRITE_MASK_PIPELINE.shader),
-            |layout, stages| {
-                Self::create_pipeline(
-                    &ctx.device,
-                    layout,
-                    stages,
-                    ShadowPipelineSpec {
-                        sets: SHADOW_WRITE_MASK_PIPELINE.sets,
-                        with_uv: true,
-                        depth_clamp,
-                        bias_clamp,
-                        cull_mode: vk::CullModeFlags::NONE,
-                        depth_format,
-                    },
-                )
-            },
-        )?;
+        let depth_cull_back = SHADOW_WRITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
+            Self::create_pipeline(
+                &ctx.device,
+                layout,
+                stages,
+                ShadowPipelineSpec {
+                    sets: SHADOW_WRITE_PIPELINE.sets,
+                    with_uv: false,
+                    depth_clamp,
+                    bias_clamp,
+                    cull_mode: vk::CullModeFlags::BACK,
+                    depth_format,
+                },
+            )
+        })?;
+        let depth_cull_none = SHADOW_WRITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
+            Self::create_pipeline(
+                &ctx.device,
+                layout,
+                stages,
+                ShadowPipelineSpec {
+                    sets: SHADOW_WRITE_PIPELINE.sets,
+                    with_uv: false,
+                    depth_clamp,
+                    bias_clamp,
+                    cull_mode: vk::CullModeFlags::NONE,
+                    depth_format,
+                },
+            )
+        })?;
+        let mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
+            Self::create_pipeline(
+                &ctx.device,
+                layout,
+                stages,
+                ShadowPipelineSpec {
+                    sets: SHADOW_WRITE_MASK_PIPELINE.sets,
+                    with_uv: true,
+                    depth_clamp,
+                    bias_clamp,
+                    cull_mode: vk::CullModeFlags::NONE,
+                    depth_format,
+                },
+            )
+        })?;
         info!(
             "shadow 管线就绪: 真正无 FS 不透明双变体（BACK/NONE）+ MASK 自动导数 mip 裁切\
              （format={depth_format:?}, depthClamp={depth_clamp}, depthBias=[{SHADOW_DEPTH_BIAS_CONSTANT}, {SHADOW_DEPTH_BIAS_SLOPE}, clamp={bias_clamp}]）"
@@ -211,7 +191,7 @@ impl ShadowPipeline {
         }
         let ctx = r.ctx();
         let layouts = r.layouts();
-        let overrides = r.overrides();
+        let shaders = r.shaders();
         let depth_clamp = ctx.depth_clamp_supported();
         let bias_clamp = if ctx.depth_bias_clamp_supported() {
             SHADOW_DEPTH_BIAS_CLAMP
@@ -219,56 +199,42 @@ impl ShadowPipeline {
             0.0
         };
         if depth_dirty {
-            let back = SHADOW_WRITE_PIPELINE.build_with(
-                ctx,
-                layouts,
-                overrides.resolve(SHADOW_WRITE_PIPELINE.shader),
-                |layout, stages| {
-                    Self::create_pipeline(
-                        &ctx.device,
-                        layout,
-                        stages,
-                        ShadowPipelineSpec {
-                            sets: SHADOW_WRITE_PIPELINE.sets,
-                            with_uv: false,
-                            depth_clamp,
-                            bias_clamp,
-                            cull_mode: vk::CullModeFlags::BACK,
-                            depth_format,
-                        },
-                    )
-                },
-            )?;
-            let none = SHADOW_WRITE_PIPELINE.build_with(
-                ctx,
-                layouts,
-                overrides.resolve(SHADOW_WRITE_PIPELINE.shader),
-                |layout, stages| {
-                    Self::create_pipeline(
-                        &ctx.device,
-                        layout,
-                        stages,
-                        ShadowPipelineSpec {
-                            sets: SHADOW_WRITE_PIPELINE.sets,
-                            with_uv: false,
-                            depth_clamp,
-                            bias_clamp,
-                            cull_mode: vk::CullModeFlags::NONE,
-                            depth_format,
-                        },
-                    )
-                },
-            )?;
+            let back = SHADOW_WRITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
+                Self::create_pipeline(
+                    &ctx.device,
+                    layout,
+                    stages,
+                    ShadowPipelineSpec {
+                        sets: SHADOW_WRITE_PIPELINE.sets,
+                        with_uv: false,
+                        depth_clamp,
+                        bias_clamp,
+                        cull_mode: vk::CullModeFlags::BACK,
+                        depth_format,
+                    },
+                )
+            })?;
+            let none = SHADOW_WRITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
+                Self::create_pipeline(
+                    &ctx.device,
+                    layout,
+                    stages,
+                    ShadowPipelineSpec {
+                        sets: SHADOW_WRITE_PIPELINE.sets,
+                        with_uv: false,
+                        depth_clamp,
+                        bias_clamp,
+                        cull_mode: vk::CullModeFlags::NONE,
+                        depth_format,
+                    },
+                )
+            })?;
             self.depth_cull_back = back;
             self.depth_cull_none = none;
             r.record_rebuilt(&SHADOW_WRITE_PIPELINE);
         }
         if mask_dirty {
-            self.mask = SHADOW_WRITE_MASK_PIPELINE.build_with(
-                ctx,
-                layouts,
-                overrides.resolve(SHADOW_WRITE_MASK_PIPELINE.shader),
-                |layout, stages| {
+            self.mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
                     Self::create_pipeline(
                         &ctx.device,
                         layout,

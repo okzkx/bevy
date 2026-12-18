@@ -6,6 +6,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::{Ticket, Uploader};
@@ -40,7 +41,7 @@ impl RenderPackLifecycle for OverlayGpu {
         r.custom(
             &mut self.pipeline,
             &OVERLAY_PIPELINE,
-            OverlayPipeline::new_with,
+            OverlayPipeline::new,
         )?;
         Ok(())
     }
@@ -51,9 +52,9 @@ impl OverlayGpu {
     ///
     /// # Errors
     /// 顶点/索引环或图形管线创建失败。
-    pub fn new(ctx: &Context, set_layouts: &SetLayouts) -> Result<Self> {
+    pub fn new(ctx: &Context, set_layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         let ring = UiVertexRing::new(ctx)?;
-        let pipeline = OverlayPipeline::new(ctx, set_layouts)?;
+        let pipeline = OverlayPipeline::new(ctx, set_layouts, shaders)?;
         Ok(Self {
             pipeline,
             ring,

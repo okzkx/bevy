@@ -14,8 +14,7 @@ use bevy::log::info;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{
     create_graphics_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
@@ -30,7 +29,7 @@ use super::super::resources::{ALBEDO_FORMAT, EMISSIVE_FORMAT, MATPARAM_FORMAT, N
 
 pub(crate) static GBUFFER_WRITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gbuffer_write",
-    shader: &shader_abi::GBUFFER_WRITE,
+    shader: "gbuffer_write",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &BINDLESS_TEXTURE_SET_DESC,
@@ -57,21 +56,10 @@ impl GBufferPipeline {
     ///
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-    ) -> Result<Self> {
-        GBUFFER_WRITE_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(GBUFFER_WRITE_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(ctx, layout, stages) },
-        )
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        GBUFFER_WRITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(ctx, layout, stages)
+        })
     }
 
     /// 管线状态装配（layout 已建；入口取自配方）。

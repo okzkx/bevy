@@ -8,7 +8,7 @@ use ash::{vk, Device};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_overrides::{ShaderOverrides, ShaderSource};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::record::compute::ComputeHandles;
 
@@ -20,48 +20,17 @@ pub struct ComputePipeline {
 }
 
 impl ComputePipeline {
-    /// 按配方建单入口 compute 管线（默认使用编译期内嵌着色器）。
+    /// 按配方与统一着色器库建单入口 compute 管线。
     ///
     /// # Errors
-    /// 配方对账不过、入口不是一个，或 layout / module / pipeline 任一创建失败。
-    pub(crate) fn new(ctx: &Context, desc: &PipelineDesc, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with_source(ctx, desc, layouts, ShaderSource::Builtin(desc.shader))
-    }
-
-    /// 按配方与运行期覆盖层建单入口 compute 管线。
-    pub(crate) fn new_with(
+    /// 缺着色器、配方对账不过、入口不是一个，或 layout / module / pipeline 任一创建失败。
+    pub(crate) fn new(
         ctx: &Context,
         desc: &PipelineDesc,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
     ) -> Result<Self> {
-        Self::new_with_source(ctx, desc, layouts, overrides.resolve(desc.shader))
-    }
-
-    /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        desc: &PipelineDesc,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        if dirty.contains(desc.shader.name) {
-            *self = Self::new_with(ctx, desc, layouts, overrides)?;
-            rebuilt.push(desc.label);
-        }
-        Ok(())
-    }
-
-    fn new_with_source(
-        ctx: &Context,
-        desc: &PipelineDesc,
-        layouts: &SetLayouts,
-        shader: ShaderSource<'_>,
-    ) -> Result<Self> {
-        desc.build_with(ctx, layouts, shader, |layout, stages| {
+        desc.build(ctx, layouts, shaders, |layout, stages| {
             let &[stage] = stages else {
                 return Err(VulkanError::Init(format!(
                     "compute 管线 {} 须恰好一个入口",
@@ -102,6 +71,23 @@ impl ComputePipeline {
                 }
             }
         })
+    }
+
+    /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
+    pub(crate) fn reload_if_affected(
+        &mut self,
+        ctx: &Context,
+        desc: &PipelineDesc,
+        layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+        dirty: &HashSet<String>,
+        rebuilt: &mut Vec<&'static str>,
+    ) -> Result<()> {
+        if dirty.contains(desc.shader) {
+            *self = Self::new(ctx, desc, layouts, shaders)?;
+            rebuilt.push(desc.label);
+        }
+        Ok(())
     }
 
     /// 录制句柄（Draw 输入束的素材）。

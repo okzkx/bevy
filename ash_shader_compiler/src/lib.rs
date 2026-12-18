@@ -1,24 +1,31 @@
-//! `ash_renderer` 构建期与运行期共用的 WGSL 编译、公共片段展开与 ABI 反射模块。
+//! `ash_renderer` 运行期外部着色器加载与热重载共用的 WGSL 编译、公共片段展开、内容哈希磁盘缓存与 ABI 反射模块。
 //!
 //! 职责边界：
 //! - 扫描入口 `.wgsl` 与递归展开 `// #import <name>`（同时产出公共片段依赖清单）；
 //! - 用精确锁版的 `naga 30.0.1` 做 WGSL 解析、跨端结构体布局守卫、IR 校验与 SPIR-V 输出；
-//! - 反射逐入口点资源使用、push 大小与片段颜色输出数，并可按需生成 `shader_abi.rs` 源码；
-//! - 按需调用 `spirv-val` 并打上幂等的 `SPV_EXT_descriptor_indexing` 能力补丁。
+//! - 反射逐入口点资源使用、push 大小与片段颜色输出数；
+//! - 按需调用 `spirv-val` 并打上幂等的 `SPV_EXT_descriptor_indexing` 能力补丁；
+//! - 按展开后源码内容哈希读写本地磁盘缓存（`<stem>.ashspv`）与多核并行全目录加载。
 //!
-//! 全部公共接口均返回 `Result<_, ShaderCompileError>`，零内部 panic，供构建脚本与运行期热重载同源复用。
+//! 全部公共接口均返回 `Result<_, ShaderCompileError>`，零内部 panic。
 
 mod abi;
+mod cache;
 mod error;
 mod host_layout;
 mod imports;
+mod sha256;
 mod spirv;
 
 use std::path::Path;
 
 pub use abi::{
-    emit_shader_abi_rust, reflect_abi, ReflectedEntry, ReflectedResource, ReflectedShader,
-    ShaderArrayShape, ShaderDescKind, ShaderStageKind,
+    reflect_abi, ReflectedEntry, ReflectedResource, ReflectedShader, ShaderArrayShape,
+    ShaderDescKind, ShaderStageKind,
+};
+pub use cache::{
+    cache_file_path, compile_entry_and_cache, compute_cache_key, load_or_compile_entry,
+    load_shaders_from_dir, LoadDirStats, LoadedShader, LoadedShaderDir,
 };
 pub use error::ShaderCompileError;
 pub use host_layout::{check_all_gates_hit, check_host_layout, HostLayoutGate, HOST_LAYOUT_GATE};
@@ -190,5 +197,83 @@ fn cs_main() {
             err,
             ShaderCompileError::HostLayoutViolation { .. }
         ));
+    }
+
+    #[test]
+    fn disk_cache_hits_invalidates_dependents_and_recovers_from_corruption() {
+        let root = temp_workspace("disk_cache");
+        let cache_dir = root.join("cache");
+        let common_dir = root.join("common");
+        std::fs::write(common_dir.join("shared.wgsl"), "const SCALE: f32 = 1.0;\n").unwrap();
+        let entry_a = root.join("entry_a.wgsl");
+        let entry_b = root.join("entry_b.wgsl");
+        std::fs::write(
+            &entry_a,
+            "// #import shared\n@group(0) @binding(0) var<storage, read_write> out_a: array<f32>;\n@compute @workgroup_size(1)\nfn cs_main() { out_a[0] = SCALE; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &entry_b,
+            "@group(0) @binding(0) var<storage, read_write> out_b: array<f32>;\n@compute @workgroup_size(1)\nfn cs_main() { out_b[0] = 2.0; }\n",
+        )
+        .unwrap();
+
+        // 1. 首次冷加载：两者均现编并落盘缓存
+        let first_a =
+            load_or_compile_entry(&entry_a, &common_dir, "entry_a", Some(&cache_dir), None)
+                .expect("冷编 entry_a");
+        let first_b =
+            load_or_compile_entry(&entry_b, &common_dir, "entry_b", Some(&cache_dir), None)
+                .expect("冷编 entry_b");
+        assert!(!first_a.cache_hit);
+        assert!(!first_b.cache_hit);
+
+        // 2. 二次热加载：均命中缓存且 SPIR-V/ABI 完全一致
+        let second_a =
+            load_or_compile_entry(&entry_a, &common_dir, "entry_a", Some(&cache_dir), None)
+                .expect("热读 entry_a");
+        let second_b =
+            load_or_compile_entry(&entry_b, &common_dir, "entry_b", Some(&cache_dir), None)
+                .expect("热读 entry_b");
+        assert!(second_a.cache_hit);
+        assert!(second_b.cache_hit);
+        assert_eq!(second_a.compiled, first_a.compiled);
+        assert_eq!(second_b.compiled, first_b.compiled);
+
+        // 3. 修改公共片段：仅依赖它的 entry_a 失效重编，无关的 entry_b 继续命中缓存
+        std::fs::write(common_dir.join("shared.wgsl"), "const SCALE: f32 = 3.0;\n").unwrap();
+        let third_a =
+            load_or_compile_entry(&entry_a, &common_dir, "entry_a", Some(&cache_dir), None)
+                .expect("重编 entry_a");
+        let third_b =
+            load_or_compile_entry(&entry_b, &common_dir, "entry_b", Some(&cache_dir), None)
+                .expect("entry_b 仍命中缓存");
+        assert!(!third_a.cache_hit);
+        assert!(third_b.cache_hit);
+        assert_ne!(third_a.compiled.spv_words, first_a.compiled.spv_words);
+
+        // 4. 破坏缓存文件：静默忽略坏缓存并回退重编，随后恢复可命中
+        let bad_cache = cache_file_path(&cache_dir, "entry_b");
+        let mut corrupted = std::fs::read(&bad_cache).unwrap();
+        let last = corrupted.len() - 1;
+        corrupted[last] ^= 0xFF;
+        std::fs::write(&bad_cache, &corrupted).unwrap();
+        let recovered_b =
+            load_or_compile_entry(&entry_b, &common_dir, "entry_b", Some(&cache_dir), None)
+                .expect("坏缓存自动回退重编");
+        assert!(!recovered_b.cache_hit);
+        assert_eq!(recovered_b.compiled, first_b.compiled);
+        let rehit_b =
+            load_or_compile_entry(&entry_b, &common_dir, "entry_b", Some(&cache_dir), None)
+                .expect("修复后再次命中缓存");
+        assert!(rehit_b.cache_hit);
+
+        // 5. 校验模式变化时缓存键不同
+        assert_ne!(
+            compute_cache_key("entry_a", "abc", false),
+            compute_cache_key("entry_a", "abc", true)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

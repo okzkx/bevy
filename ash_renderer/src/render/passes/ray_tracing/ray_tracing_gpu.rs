@@ -9,6 +9,7 @@ use bevy::prelude::Resource;
 use crate::common::bytes::{put_f32s, read_f32_le, read_u32_le};
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::one_shot_readback::OneShotCmd;
@@ -218,8 +219,8 @@ impl RayTracingStage {
     ///
     /// # Errors
     /// 管线创建失败。
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<RayTracingGpu> {
-        let pipelines = RayTracingPipelines::new(ctx, set_layouts)?;
+    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<RayTracingGpu> {
+        let pipelines = RayTracingPipelines::new(ctx, set_layouts, shaders)?;
         Ok(RayTracingGpu {
             pipelines,
             debug_targets: self.debug_targets,
@@ -265,28 +266,20 @@ impl RenderPackLifecycle for RayTracingGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
         self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
     }
 }
 
 impl RayTracingGpu {
 
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按需重建已分配的调试图（默认 `debug=false` 零开销）；
-    /// `scene_set` 与分辨率无关，全程不重建、不断链。
-    ///
-    /// # Errors
-    /// 调试图重建失败。
+    /// 窗口 resize 时按需重建调试图（默认 `debug=false` 零开销）；`scene_set` 与分辨率无关。
     pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.debug_targets.resize_idle(ctx, extent)
     }
 
-    /// 窗口 resize 时仅按需重建已分配的调试图（默认 `debug=false` 零开销）；
-    /// `scene_set` 与分辨率无关，全程不重建、不断链。
-    ///
-    /// # Errors
-    /// 调试图重建失败。
+    /// 窗口 resize 兼容入口（内部转 `resize_idle`）。
     pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.debug_targets.resize(ctx, extent)
     }

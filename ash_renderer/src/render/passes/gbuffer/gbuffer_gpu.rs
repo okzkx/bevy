@@ -6,6 +6,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -34,8 +35,13 @@ impl GBufferStage {
         self.targets.sampled_layout()
     }
 
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<GBufferGpu> {
-        let pipeline = GBufferPipeline::new(ctx, set_layouts)?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<GBufferGpu> {
+        let pipeline = GBufferPipeline::new(ctx, set_layouts, shaders)?;
         Ok(GBufferGpu {
             pipeline,
             targets: self.targets,
@@ -69,7 +75,7 @@ impl RenderPackLifecycle for GBufferGpu {
         r.custom(
             &mut self.pipeline,
             &GBUFFER_WRITE_PIPELINE,
-            GBufferPipeline::new_with,
+            GBufferPipeline::new,
         )?;
         Ok(())
     }

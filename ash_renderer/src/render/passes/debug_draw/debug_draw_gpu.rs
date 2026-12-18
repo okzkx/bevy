@@ -8,6 +8,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -48,10 +49,15 @@ impl DebugDrawStage {
     ///
     /// # Errors
     /// 管线配方对账或 Vulkan 管线创建失败。
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<DebugDrawGpu> {
-        let line_pipeline = DebugLinePipeline::new(ctx, set_layouts)?;
-        let outline_mask_pipeline = OutlineMaskPipeline::new(ctx, set_layouts)?;
-        let outline_composite_pipeline = OutlineCompositePipeline::new(ctx, set_layouts)?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<DebugDrawGpu> {
+        let line_pipeline = DebugLinePipeline::new(ctx, set_layouts, shaders)?;
+        let outline_mask_pipeline = OutlineMaskPipeline::new(ctx, set_layouts, shaders)?;
+        let outline_composite_pipeline = OutlineCompositePipeline::new(ctx, set_layouts, shaders)?;
         Ok(DebugDrawGpu {
             line_pipeline,
             outline_mask_pipeline,
@@ -91,17 +97,17 @@ impl RenderPackLifecycle for DebugDrawGpu {
         r.custom(
             &mut self.line_pipeline,
             &DEBUG_LINE_PIPELINE,
-            DebugLinePipeline::new_with,
+            DebugLinePipeline::new,
         )?;
         r.custom(
             &mut self.outline_mask_pipeline,
             &OUTLINE_MASK_PIPELINE,
-            OutlineMaskPipeline::new_with,
+            OutlineMaskPipeline::new,
         )?;
         r.custom(
             &mut self.outline_composite_pipeline,
             &OUTLINE_COMPOSITE_PIPELINE,
-            OutlineCompositePipeline::new_with,
+            OutlineCompositePipeline::new,
         )?;
         Ok(())
     }

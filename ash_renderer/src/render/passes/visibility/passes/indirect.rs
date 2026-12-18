@@ -9,8 +9,7 @@ use crate::common::bytes::put_u32;
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -18,7 +17,7 @@ use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 
 pub(crate) static BUILD_INDIRECT_PIPELINE: PipelineDesc = PipelineDesc {
     label: "build_indirect",
-    shader: &shader_abi::BUILD_INDIRECT,
+    shader: "build_indirect",
     entries: &[c"cs_main"],
     sets: &[&INSTANCE_SET_DESC],
     push: Some(PushRange {
@@ -54,8 +53,8 @@ impl IndirectPass {
     ///
     /// # Errors
     /// 配方对账不过，或 shader module / layout / pipeline 创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        let pipeline = ComputePipeline::new(ctx, &BUILD_INDIRECT_PIPELINE, layouts)?;
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        let pipeline = ComputePipeline::new(ctx, &BUILD_INDIRECT_PIPELINE, layouts, shaders)?;
         let max_draw_indirect_count = ctx.limits().max_draw_indirect_count;
         info!(
             "indirect 组装管线就绪: build_indirect compute（instance_set + 4B push count）,\
@@ -71,7 +70,7 @@ impl IndirectPass {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -79,7 +78,7 @@ impl IndirectPass {
             ctx,
             &BUILD_INDIRECT_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )

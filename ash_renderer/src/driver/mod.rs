@@ -56,7 +56,7 @@ use pacing::{apply_frame_sync, fallback_wait};
 /// 帧循环系统经本层重导出：upload 的排序引用走 `crate::driver::draw_frame`
 ///（"先上传后画"的编排契约以本层为锚点）。
 pub(crate) use render_loop::draw_frame;
-use shader_reload::{init_shader_reloader, reload_shaders};
+use shader_reload::reload_shaders;
 use view::{refresh_color_scope_snapshot, update_auto_wb, update_tod_grade};
 use vulkan_lifecycle::{init_vulkan, teardown_vulkan};
 
@@ -88,7 +88,7 @@ impl Plugin for AshDriverPlugin {
                 focused_mode: UpdateMode::reactive(fallback_wait()),
                 unfocused_mode: UpdateMode::reactive_low_power(fallback_wait()),
             })
-            .add_systems(Startup, (announce, init_vulkan, init_shader_reloader))
+            .add_systems(Startup, (announce, init_vulkan))
             .add_systems(Update, (apply_frame_sync, update_tod_grade, update_auto_wb))
             // 守卫：初始化失败时资源不插入（全有或全无），缺 Context 直接跳过，
             // 等 AppExit 走退出链——否则 Res<Context> 缺席会让帧循环每帧报错
