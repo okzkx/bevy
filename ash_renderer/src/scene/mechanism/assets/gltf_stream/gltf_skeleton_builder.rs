@@ -444,7 +444,6 @@ fn build_ash_material(
         double_sided: mat.double_sided(),
         unlit: mat.unlit(),
         alpha_mode,
-        ..Default::default()
     }
 }
 

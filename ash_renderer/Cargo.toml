@@ -26,6 +26,11 @@ default = []
 # 官方 wgpu 参照进程示例按需开启（`cargo run -p ash_renderer --example official_reference --features official-reference`），
 # 主程序默认构建零依赖 bevy_render / bevy_pbr / wgpu。
 official-reference = ["bevy/3d"]
+# 开发期可选动态链接（默认关闭，绝不影响 /publish 正式版独立单 exe 交付；
+# 实测 Windows MSVC + rust-lld 下即使裁剪后 bevy_dylib 仍有 328,962 个导出符号，
+# 超出 Windows PE DLL 的 65,535 硬上限，故 Windows 默认以精简静态链接为最优解，
+# 本开关主要供 Linux/macOS 开发环境按需使用）。
+dynamic-linking = ["bevy/dynamic_linking"]
 
 [dependencies]
 bevy = { path = "..", default-features = false, features = [
