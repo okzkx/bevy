@@ -42,8 +42,8 @@ macro_rules! sets {
     }};
 }
 
-fn test_shaders() -> ShaderLibrary {
-    ShaderLibrary::from_builtin()
+fn test_shaders() -> &'static ShaderLibrary {
+    ShaderLibrary::repo_test_library()
 }
 
 /// 拿一条真实配方改一处，返回对账问题。
@@ -51,7 +51,7 @@ fn variant(desc: &PipelineDesc, change: impl FnOnce(&mut PipelineDesc)) -> Vec<S
     let shaders = test_shaders();
     let mut changed = PipelineDesc { ..*desc };
     change(&mut changed);
-    changed.problems(&shaders)
+    changed.problems(shaders)
 }
 
 fn assert_rejected(problems: &[String], needle: &str) {
@@ -77,7 +77,7 @@ fn every_pipeline_matches_shader_abi() {
             "ALL_PIPELINES 重复登记同一静态配方：{}",
             desc.label
         );
-        if let Err(e) = desc.check(&shaders) {
+        if let Err(e) = desc.check(shaders) {
             panic!("{e}");
         }
     }

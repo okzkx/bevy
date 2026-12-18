@@ -1,12 +1,13 @@
-//! `ash_renderer` 构建期与运行期共用的 WGSL 编译、公共片段展开与 ABI 反射模块。
+//! `ash_renderer` 运行期外部着色器加载与热重载共用的 WGSL 编译、公共片段展开、内容哈希磁盘缓存与 ABI 反射模块。
 //!
 //! 职责边界：
 //! - 扫描入口 `.wgsl` 与递归展开 `// #import <name>`（同时产出公共片段依赖清单）；
 //! - 用精确锁版的 `naga 30.0.1` 做 WGSL 解析、跨端结构体布局守卫、IR 校验与 SPIR-V 输出；
-//! - 反射逐入口点资源使用、push 大小与片段颜色输出数，并可按需生成 `shader_abi.rs` 源码；
-//! - 按需调用 `spirv-val` 并打上幂等的 `SPV_EXT_descriptor_indexing` 能力补丁。
+//! - 反射逐入口点资源使用、push 大小与片段颜色输出数；
+//! - 按需调用 `spirv-val` 并打上幂等的 `SPV_EXT_descriptor_indexing` 能力补丁；
+//! - 按展开后源码内容哈希读写本地磁盘缓存（`<stem>.ashspv`）与多核并行全目录加载。
 //!
-//! 全部公共接口均返回 `Result<_, ShaderCompileError>`，零内部 panic，供构建脚本与运行期热重载同源复用。
+//! 全部公共接口均返回 `Result<_, ShaderCompileError>`，零内部 panic。
 
 mod abi;
 mod cache;
@@ -19,8 +20,8 @@ mod spirv;
 use std::path::Path;
 
 pub use abi::{
-    emit_shader_abi_rust, reflect_abi, ReflectedEntry, ReflectedResource, ReflectedShader,
-    ShaderArrayShape, ShaderDescKind, ShaderStageKind,
+    reflect_abi, ReflectedEntry, ReflectedResource, ReflectedShader, ShaderArrayShape,
+    ShaderDescKind, ShaderStageKind,
 };
 pub use cache::{
     cache_file_path, compile_entry_and_cache, compute_cache_key, load_or_compile_entry,

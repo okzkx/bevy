@@ -40,10 +40,18 @@ if (-not (Test-Path $exe)) { throw "Build output not found: $exe" }
 New-Item -ItemType Directory -Force $Dest | Out-Null
 Copy-Item $exe (Join-Path $Dest "ash_renderer.exe") -Force
 
+# Ship external shaders alongside the published exe (Unity-style pure external asset layout)
+$srcShaders = Join-Path $repo "ash_renderer\shaders"
+$dstShaders = Join-Path $Dest "shaders"
+if (-not (Test-Path $srcShaders)) { throw "Shaders directory not found: $srcShaders" }
+if (Test-Path $dstShaders) { Remove-Item $dstShaders -Recurse -Force }
+Copy-Item $srcShaders $dstShaders -Recurse -Force
+
 $commit = (git -C $repo rev-parse --short HEAD).Trim()
 $dirty = if (git -C $repo status --porcelain) { " (with uncommitted changes)" } else { "" }
-$info = "commit: $commit$dirty`r`nprofile: $BuildProfile`r`nbrp: http://127.0.0.1:15710 (override with ASH_BRP_PORT)`r`npublished: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`r`n"
+$info = "commit: $commit$dirty`r`nprofile: $BuildProfile`r`nshaders: ./shaders`r`nbrp: http://127.0.0.1:15710 (override with ASH_BRP_PORT)`r`npublished: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`r`n"
 [System.IO.File]::WriteAllText((Join-Path $Dest "VERSION.txt"), $info, (New-Object System.Text.UTF8Encoding $false))
 
 Write-Output "Published: $(Join-Path $Dest 'ash_renderer.exe')"
+Write-Output "Shaders:   $dstShaders"
 Write-Output $info

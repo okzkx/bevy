@@ -196,7 +196,7 @@ mod tests {
             REFLECTION_COMPOSITE_PIPELINE.sets[5],
             &SSAO_SAMPLE_SET_DESC
         ));
-        let shaders = ShaderLibrary::from_builtin();
-        assert!(REFLECTION_COMPOSITE_PIPELINE.check(&shaders).is_ok());
+        let shaders = ShaderLibrary::repo_test_library();
+        assert!(REFLECTION_COMPOSITE_PIPELINE.check(shaders).is_ok());
     }
 }

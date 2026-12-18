@@ -102,6 +102,24 @@ impl ShaderLibrary {
         Ok(Self::from_loaded_dir(shaders_dir, loaded))
     }
 
+    /// 测试辅助：进程内一次性加载本仓库 `shaders/`（复用本地 `.temp/shader_cache` 与 `spirv-val`），
+    /// 供离线契约单测共享且保持单测秒级完成。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn repo_test_library() -> &'static Self {
+        static LIB: std::sync::OnceLock<ShaderLibrary> = std::sync::OnceLock::new();
+        LIB.get_or_init(|| {
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let shaders_dir = manifest.join("shaders");
+            let cache_dir = manifest.join(".temp").join("shader_cache");
+            let val_exe = ash_shader_compiler::locate_spirv_val();
+            let (lib, _) =
+                Self::load_from_dir(&shaders_dir, Some(&cache_dir), val_exe.as_deref())
+                    .expect("加载仓库 shaders/ 目录构建测试着色器库失败");
+            lib
+        })
+    }
+
     /// 从已完成加载的 [`LoadedShaderDir`] 组装着色器库与反向依赖图。
     #[must_use]
     pub fn from_loaded_dir(
@@ -121,49 +139,6 @@ impl ShaderLibrary {
             },
             graph,
         )
-    }
-
-    /// 过渡期桥接：由构建期内嵌表组装初始库（下一小步切外部加载后彻底删除）。
-    pub(crate) fn from_builtin() -> Self {
-        use super::shader_abi;
-        let mut entries = HashMap::with_capacity(shader_abi::ALL.len());
-        for shader in shader_abi::ALL {
-            let spv_words: Vec<u32> = shader
-                .spv
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| u32::from_le_bytes(*c))
-                .collect();
-            let runtime_entries = shader
-                .entries
-                .iter()
-                .map(|e| RuntimeEntryAbi {
-                    name: e.name.to_owned(),
-                    stage: e.stage,
-                    immediate_size: e.immediate_size,
-                    color_outputs: e.color_outputs,
-                    resources: e.resources.to_vec(),
-                })
-                .collect();
-            entries.insert(
-                shader.name.to_owned(),
-                RuntimeShader {
-                    name: shader.name.to_owned(),
-                    spv_words,
-                    entries: runtime_entries,
-                },
-            );
-        }
-        Self {
-            load_stats: LoadDirStats {
-                total: entries.len(),
-                cache_hits: entries.len(),
-                compiled_count: 0,
-                elapsed_ms: 0.0,
-            },
-            entries,
-        }
     }
 
     /// 按逻辑名查询着色器模块；缺失时返回明确初始化错误。
