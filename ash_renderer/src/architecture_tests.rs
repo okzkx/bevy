@@ -728,3 +728,56 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
         "record_frame.rs 中四个 EffectSlot 挂点顺序异常: {positions:?}"
     );
 }
+
+#[test]
+fn production_functions_avoid_order_numbered_stage_or_phase_prefixes() {
+    let root = src_root();
+    let mut files = Vec::new();
+    collect_rs_files(&root, &mut files);
+
+    let mut violations = Vec::new();
+    for file in files {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "tests.rs" || name.ends_with("_tests.rs") {
+            continue;
+        }
+        let rel = rel_posix(&file, &root);
+        let content = fs::read_to_string(&file).expect("读取源文件失败");
+        let cleaned = strip_comments_and_strings(&content);
+        for (line_no, line) in cleaned.lines().enumerate() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed
+                .strip_prefix("fn ")
+                .or_else(|| trimmed.split(" fn ").nth(1))
+            else {
+                continue;
+            };
+            let fn_name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let has_order_prefix = ["stage_", "step_", "pass_", "phase_"]
+                .iter()
+                .any(|p| {
+                    fn_name.strip_prefix(p).is_some_and(|tail| {
+                        tail.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    })
+                })
+                || fn_name.contains("phase_a_")
+                || fn_name.contains("phase_b_")
+                || fn_name.contains("phase_c_");
+            if has_order_prefix {
+                violations.push(format!(
+                    "{rel}:{} `fn {fn_name}` 带顺序编号前缀（调整顺序即失真），请按方法本身职责命名",
+                    line_no + 1
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "发现与顺序耦合的函数命名：\n{}",
+        violations.join("\n")
+    );
+}

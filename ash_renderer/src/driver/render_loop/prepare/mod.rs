@@ -14,7 +14,7 @@ mod ssao;
 mod transparent;
 mod visibility;
 
-pub(in crate::driver) use self::cluster::{create_cluster_build_draw, ClusterInput};
+pub(in crate::driver) use self::cluster::ClusterInput;
 pub(in crate::driver) use self::debug_draw::{
     prepare_debug_draw, DebugDrawFrameArgs, DebugDrawInput, EmissiveGizmoCache,
 };

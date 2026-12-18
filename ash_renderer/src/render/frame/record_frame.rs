@@ -13,6 +13,7 @@ use super::frame_targets;
 use super::render_features::RenderFeatures;
 use super::scene_resources::SceneResources;
 use crate::common::error::Result;
+use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::swapchain::PresentTarget;
 use crate::render::core::record::fullscreen::FullscreenPass;
 use crate::render::effects::{EffectFrameView, EffectSlot};
@@ -48,7 +49,10 @@ fn collect_submit_waits(
 }
 
 impl FramePool {
-    /// 录制并提交一帧（规范阶段 ①～⑪ + 四个衣服挂点，详查 [`Self::record_frame_steps`]）。
+    /// 录制并提交一整帧（骨架核心 → 皮肤 → 四类穿衣挂点 → 调试壳 → 呈现提交）。
+    ///
+    /// 前提由帧循环在调用前建立（`draw_frame` 先 `wait_for_slot` 再 `acquire_index`）；
+    /// `target`、`feature` 与 `res` 内句柄须按当前帧槽取且在提交完成前存活。
     ///
     /// # Errors
     /// 录制、资源句柄缺失、fence 重置或 `queue_submit` 失败（调用方须按致命错误冒泡）。
@@ -58,64 +62,34 @@ impl FramePool {
         feature: &mut RenderFeatures<'_>,
         res: &SceneResources<'_>,
     ) -> Result<()> {
-        // # Safety: 前提由帧循环在调用前建立（draw_frame 先 wait_for_slot 再 acquire_index）。
-        unsafe { self.record_frame_steps(target, feature, res) }
-    }
-
-    /// 整帧录制总目录（骨架 → 皮肤 → 四类穿衣挂点 → 调试壳 → 提交）：
-    ///
-    /// 1. **① 帧首进场（骨架）**：开始录制、重置计时起点、7 图合批进场屏障、透明排序预填
-    /// 2. **② 前置计算（骨架+皮肤）**：IBL → 光追 TLAS/调试 → 剔除/遮挡/LOD/indirect → 阴影命令 → 分簇 → 透明收集
-    /// 3. **③ 阴影深度（皮肤）**：CSM 级联深度光栅化
-    /// 4. **④ 几何 G-buffer（骨架）**：不透明物体写 G-buffer + 5 图转只读
-    ///    - *`[挂点 1 · PreLighting]`*（G-buffer & Depth 只读，HDR 写就绪）
-    /// 5. **⑤ 屏幕前光照（皮肤）**：SCGI → SSAO → 屏幕阴影遮罩
-    /// 6. **⑥ 主着色与反射（骨架合成 + 皮肤 SSR）**
-    ///    - *`[挂点 2 · PostOpaqueAtmosphere]`*（大气透视 / 体积雾 / 夜空 / 云层）
-    /// 7. **⑦ 透明前向（骨架）**：HDR LOAD+混合，深度用完即归还 `SHADER_READ_ONLY`
-    ///    - *`[挂点 3 · PostTransparent]`*（雨雪 / 闪电 / 彩虹 / 太阳光晕）
-    ///    - *HDR 边界*：`COLOR_ATTACHMENT → SHADER_READ_ONLY`
-    /// 8. **⑧ Hi-Z 深度归约（骨架）**
-    /// 9. **⑨ 后处理前半（皮肤+骨架）**：Exposure → Bloom → Tonemap → ColorScope → SMAA edge/blend
-    ///    - *`[挂点 4 · PostTonemap]`*（LDR 只读，交换链写就绪）
-    /// 10. **⑩ 呈现出口与调试叠层（骨架+工具壳）**：neighborhood + 描边 + 3D 调试线 + UI
-    /// 11. **⑪ 出场提交（骨架）**：交换链转呈现布局、结束录制、重置 fence 并提交
-    ///
-    /// # Safety
-    /// 本槽 fence 已由 `wait_for_slot` 等完；`target` 四件套属于同一次 `acquire_index`；
-    /// `feature` 与 `res` 内句柄均按当前 slot 取且在提交完成前存活。
-    unsafe fn record_frame_steps(
-        &self,
-        target: &PresentTarget,
-        feature: &mut RenderFeatures<'_>,
-        res: &SceneResources<'_>,
-    ) -> Result<()> {
         let slot = self.current;
         let cb = self.frames[slot].command_buffer;
+        let device = &self.device;
         let extent = target.extent;
 
-        // ---- ① 帧首进场（骨架） ----
-        let mark = unsafe { self.stage_01_frame_entry(cb, slot, target, feature, res)? };
+        // ---- 帧首进场（骨架）：开始录制、7 图合批转写入、透明预填 ----
+        let mark = unsafe { self.begin_frame_recording(cb, slot, target, feature, res)? };
 
-        // ---- ② 前置计算（骨架+皮肤） ----
-        unsafe { self.stage_02_pre_compute(cb, slot, feature, res, &mark) };
+        // ---- 前置计算（骨架+皮肤）：IBL / 光追 / 剔除遮挡 LOD indirect / 阴影命令 / 分簇 / 透明 ----
+        unsafe { self.record_pre_compute(cb, slot, feature, res, &mark) };
 
-        // ---- ③ 阴影深度（皮肤） ----
-        self.stage_03_shadow_depth(cb, feature, &mark);
+        // ---- 阴影深度（皮肤）：CSM 级联光栅化 ----
+        feature.shadow.record_depth(device, cb, &mark);
+        mark.mark(TimestampPoint::Shadow);
 
-        // ---- ④ 几何 G-buffer（骨架） ----
-        unsafe { self.stage_04_gbuffer(cb, slot, extent, res, &mark)? };
+        // ---- 几何 G-buffer（骨架）：不透明几何写入并转只读 ----
+        unsafe { self.record_gbuffer(cb, slot, extent, res, &mark)? };
 
-        // ---- [穿衣挂点 1 · PreLighting] ----
+        // ---- [穿衣挂点 · PreLighting] ----
         self.dispatch_effect_slot(cb, slot, extent, target, feature, res, EffectSlot::PreLighting);
 
-        // ---- ⑤ 屏幕前光照（皮肤：SCGI / SSAO / 屏幕阴影） ----
-        self.stage_05_pre_lighting(cb, feature, &mark);
+        // ---- 屏幕前光照（皮肤）：SCGI / SSAO / 屏幕阴影遮罩 ----
+        self.record_pre_lighting(cb, feature, &mark);
 
-        // ---- ⑥ 主着色与反射（骨架合成 + 皮肤 SSR） ----
-        unsafe { self.stage_06_shading_and_reflection(cb, slot, extent, feature, res, &mark) };
+        // ---- 主着色与反射（骨架合成 + 皮肤 SSR） ----
+        unsafe { self.record_shading_and_reflection(cb, slot, extent, feature, res, &mark) };
 
-        // ---- [穿衣挂点 2 · PostOpaqueAtmosphere] ----
+        // ---- [穿衣挂点 · PostOpaqueAtmosphere] ----
         self.dispatch_effect_slot(
             cb,
             slot,
@@ -126,10 +100,10 @@ impl FramePool {
             EffectSlot::PostOpaqueAtmosphere,
         );
 
-        // ---- ⑦ 透明前向（骨架） ----
-        unsafe { self.stage_07_transparent_forward(cb, slot, extent, feature, res)? };
+        // ---- 透明前向（骨架）：HDR LOAD 混合，用完立即归还只读深度 ----
+        unsafe { self.record_transparent_forward(cb, slot, extent, feature, res)? };
 
-        // ---- [穿衣挂点 3 · PostTransparent] ----
+        // ---- [穿衣挂点 · PostTransparent] ----
         self.dispatch_effect_slot(
             cb,
             slot,
@@ -140,31 +114,37 @@ impl FramePool {
             EffectSlot::PostTransparent,
         );
 
-        // ⑦→⑧ 边界：HDR 转只读供后处理采样
-        unsafe { frame_targets::transition_hdr_to_sampled(&self.device, cb, res.gbuffer.hdr_image(slot)) };
+        // HDR 转只读供后处理采样
+        unsafe { ImageBarrier::color_to_sampled(res.gbuffer.hdr_image(slot)).record(device, cb) };
         mark.mark(TimestampPoint::Lighting);
 
-        // ---- ⑧ Hi-Z 深度金字塔归约（骨架） ----
-        self.stage_08_hiz_reduce(cb, slot, feature, &mark);
+        // ---- Hi-Z 深度金字塔归约（骨架） ----
+        feature.hiz.record_reduction(device, cb, slot);
+        mark.mark(TimestampPoint::HiZ);
 
-        // ---- ⑨ 后处理前半（皮肤+骨架：Exposure / Bloom / Tonemap / ColorScope / SMAA） ----
-        self.stage_09_post_to_ldr(cb, slot, feature, res);
+        // ---- 后处理前半（皮肤+骨架）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
+        feature
+            .post
+            .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
+        if let Some(view) = feature.gi.draw.as_ref().and_then(|gi| gi.view.as_ref()) {
+            view.record(device, cb);
+        }
 
-        // ---- [穿衣挂点 4 · PostTonemap] ----
+        // ---- [穿衣挂点 · PostTonemap] ----
         self.dispatch_effect_slot(cb, slot, extent, target, feature, res, EffectSlot::PostTonemap);
 
-        // ---- ⑩ 呈现出口与调试叠层（骨架+调试工具壳） ----
-        self.stage_10_present_and_overlay(cb, slot, extent, target, feature, res, &mark);
+        // ---- 呈现出口与调试叠层（骨架+调试工具壳）：neighborhood + 描边 + 调试线 + UI ----
+        self.record_present_and_overlay(cb, slot, extent, target, feature, res, &mark);
 
-        // ---- ⑪ 出场屏障与队列提交（骨架） ----
-        unsafe { self.stage_11_exit_and_submit(cb, slot, target, feature, &mark) }
+        // ---- 出场屏障与队列提交（骨架） ----
+        unsafe { self.finish_and_submit_frame(cb, slot, target, feature, &mark) }
     }
 
-    /// ① 帧首进场：开始主命令缓冲、初始化递增时间戳游标、7 张核心图像合批进场屏障、透明排序预填。
+    /// 开始命令缓冲录制、初始化递增时间戳游标、7 张核心图像合批进场屏障与透明排序预填。
     ///
     /// # Safety
     /// 本槽 fence 已完成且命令缓冲可录制，`target` 与 `res` 句柄在本帧提交前存活。
-    unsafe fn stage_01_frame_entry<'a>(
+    unsafe fn begin_frame_recording<'a>(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,
@@ -197,11 +177,11 @@ impl FramePool {
         Ok(mark)
     }
 
-    /// ② 前置计算：IBL 烘焙 → 光追 TLAS/调试 → 视锥/遮挡/LOD/indirect → 阴影命令 → 分簇 → 透明收集。
+    /// 前置计算：IBL 烘焙 → 光追 TLAS/调试 → 视锥/遮挡/LOD/indirect → 阴影命令 → 分簇 → 透明收集。
     ///
     /// # Safety
     /// `cb` 处于录制态，所有可见性环与间接缓冲句柄均按本槽存活。
-    unsafe fn stage_02_pre_compute(
+    unsafe fn record_pre_compute(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,
@@ -259,22 +239,11 @@ impl FramePool {
         mark.mark(TimestampPoint::Compute);
     }
 
-    /// ③ 阴影深度：进场屏障 → 逐级联 indirect 深度光栅化 → 出场转只读。
-    fn stage_03_shadow_depth(
-        &self,
-        cb: vk::CommandBuffer,
-        feature: &RenderFeatures<'_>,
-        mark: &FrameMark<'_>,
-    ) {
-        feature.shadow.record_depth(&self.device, cb, mark);
-        mark.mark(TimestampPoint::Shadow);
-    }
-
-    /// ④ 几何 G-buffer：不透明物体写四色附件与深度，随后 5 图合批转为 `SHADER_READ_ONLY_OPTIMAL`。
+    /// 几何 G-buffer：不透明物体写四色附件与深度，随后 5 图合批转为 `SHADER_READ_ONLY_OPTIMAL`。
     ///
     /// # Safety
     /// `cb` 处于录制态，G-buffer 与几何池缓冲在本帧提交完成前存活。
-    unsafe fn stage_04_gbuffer(
+    unsafe fn record_gbuffer(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,
@@ -305,8 +274,8 @@ impl FramePool {
         unsafe { gbuffer_draw.record(&self.device, cb, mark) }
     }
 
-    /// ⑤ 屏幕前光照：表面缓存 GI（SCGI）→ 环境光遮蔽（SSAO）→ 独立屏幕阴影遮罩。
-    fn stage_05_pre_lighting(
+    /// 屏幕前光照：表面缓存 GI（SCGI）→ 环境光遮蔽（SSAO）→ 独立屏幕阴影遮罩。
+    fn record_pre_lighting(
         &self,
         cb: vk::CommandBuffer,
         feature: &RenderFeatures<'_>,
@@ -327,11 +296,11 @@ impl FramePool {
         mark.mark(TimestampPoint::ShadowEval);
     }
 
-    /// ⑥ 主着色与反射：全屏延迟光照合成（含程序化天空）→ SSR 屏幕空间反射，HDR 保持 `COLOR_ATTACHMENT_OPTIMAL`。
+    /// 主着色与反射：全屏延迟光照合成（含程序化天空）→ SSR 屏幕空间反射，HDR 保持 `COLOR_ATTACHMENT_OPTIMAL`。
     ///
     /// # Safety
     /// `cb` 处于录制态，HDR 处于 `COLOR_ATTACHMENT_OPTIMAL`，全部 8 套采样描述符集存活有效。
-    unsafe fn stage_06_shading_and_reflection(
+    unsafe fn record_shading_and_reflection(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,
@@ -367,11 +336,11 @@ impl FramePool {
         mark.mark(TimestampPoint::Ssr);
     }
 
-    /// ⑦ 透明前向：在同一 HDR 目标上 `LOAD` + 混合，深度重绑只测不写，结束后立即将深度归还 `SHADER_READ_ONLY_OPTIMAL`。
+    /// 透明前向：在同一 HDR 目标上 `LOAD` + 混合，深度重绑只测不写，结束后立即将深度归还 `SHADER_READ_ONLY_OPTIMAL`。
     ///
     /// # Safety
     /// `cb` 处于录制态，HDR/深度/顶点索引缓冲与 6 套描述符集按本槽存活。
-    unsafe fn stage_07_transparent_forward(
+    unsafe fn record_transparent_forward(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,
@@ -411,38 +380,9 @@ impl FramePool {
         Ok(())
     }
 
-    /// ⑧ 深度金字塔 Hi-Z 归约：逐级下采样本帧只读深度供下帧遮挡与 SSR 消费。
-    fn stage_08_hiz_reduce(
-        &self,
-        cb: vk::CommandBuffer,
-        slot: usize,
-        feature: &RenderFeatures<'_>,
-        mark: &FrameMark<'_>,
-    ) {
-        feature.hiz.record_reduction(&self.device, cb, slot);
-        mark.mark(TimestampPoint::HiZ);
-    }
-
-    /// ⑨ 后处理前半：Exposure → Bloom → Tonemap → ColorScope → SMAA edge/blend（含可选 GI 调试视口）。
-    fn stage_09_post_to_ldr(
-        &self,
-        cb: vk::CommandBuffer,
-        slot: usize,
-        feature: &RenderFeatures<'_>,
-        res: &SceneResources<'_>,
-    ) {
-        let device = &self.device;
-        feature
-            .post
-            .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
-        if let Some(view) = feature.gi.draw.as_ref().and_then(|gi| gi.view.as_ref()) {
-            view.record(device, cb);
-        }
-    }
-
-    /// ⑩ 呈现出口与调试叠层：按需录制选中物体剪影掩码，随后闭环录制 neighborhood + 选中外轮廓 + 3D 调试线 + UI。
+    /// 呈现出口与调试叠层：按需录制选中物体剪影掩码，随后闭环录制 neighborhood + 选中外轮廓 + 3D 调试线 + UI。
     #[allow(clippy::too_many_arguments)]
-    fn stage_10_present_and_overlay(
+    fn record_present_and_overlay(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,
@@ -487,11 +427,11 @@ impl FramePool {
         mark.mark(TimestampPoint::PostUi);
     }
 
-    /// ⑪ 出场提交：交换链转 `PRESENT_SRC_KHR` → 落帧尾时间戳 → 结束命令缓冲 → 重置 fence → 零分配提交。
+    /// 出场提交：交换链转 `PRESENT_SRC_KHR` → 落帧尾时间戳 → 结束命令缓冲 → 重置 fence → 零分配提交。
     ///
     /// # Safety
     /// 本槽 fence 上轮已完成，等待/信号量句柄存活，且 `cb` 已闭合全部动态渲染。
-    unsafe fn stage_11_exit_and_submit(
+    unsafe fn finish_and_submit_frame(
         &self,
         cb: vk::CommandBuffer,
         slot: usize,

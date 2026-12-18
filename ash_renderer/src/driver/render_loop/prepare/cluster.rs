@@ -9,7 +9,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use crate::{
     common::error_syntax::{OnceLog, ResultTierExt},
-    render::{ClusterBuildDraw, LightRecord, LightingGpu, Prepared, SpotLightDesc},
+    render::{LightRecord, LightingGpu, SpotLightDesc},
 };
 
 use crate::driver::view::FrameView;
@@ -144,12 +144,4 @@ fn sync_one_light(
             }
         }
     }
-}
-
-/// `cluster_build` 录制输入与自报追踪。
-pub(in crate::driver) fn create_cluster_build_draw(
-    cluster: &ClusterInput<'_, '_>,
-    count: u32,
-) -> Prepared<ClusterBuildDraw> {
-    cluster.gpu.prepare_cluster_build(count)
 }

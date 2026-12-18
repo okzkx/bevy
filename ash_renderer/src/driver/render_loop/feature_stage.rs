@@ -1,10 +1,8 @@
-//! `draw_frame` 阶段 2 实现：用强类型子阶段显式表达「骨架 → 皮肤」备料依赖顺序，
-//! 彻底消除旧 `FeaturePrepCtx` 参数倒手：
-//! - **子阶段 A（骨架光追就绪）**：[`prep_phase_a_ray_tracing`] 产出 [`RayTracingReady`]，确保 `ray_set`
-//!   在首帧与 resize 后即刻可用；
-//! - **子阶段 B（皮肤前光照与帧 UBO）**：[`prep_phase_b_skin_lighting_and_frame_ubo`] 消费 `&RayTracingReady`，
-//!   完成 SSAO → GI → SSR 备料并统一写入主帧 UBO（含 `scgi_pack`）；
-//! - **子阶段 C（骨架可见性/透明与阴影/分簇/调试/后处理）**：消费 `&RayTracingReady` 与共享核心束完成其余录制束备料。
+//! `draw_frame` 功能备料阶段：按数据依赖顺序备齐各功能录制束（直接借用 [`FrameCoreInput`]，
+//! 零中间上下文结构体倒手）：
+//! - 先执行 [`prepare_ray_tracing`] 产出 [`RayTracingPrepared`]，确保 `ready_set` 在首帧与缩窗后即刻就绪；
+//! - 再由 [`prepare_skin_lighting_and_frame_ubo`] 消费 `&RayTracingPrepared`，完成 SSAO → GI → SSR 备料并写入主帧 UBO；
+//! - 最后备齐可见性、缺口采样、透明、阴影、分簇、调试绘、UI 与后处理录制束。
 
 use ash::vk;
 use bevy::prelude::*;
@@ -23,34 +21,23 @@ use crate::{
 
 use super::frame_input::{FrameCoreInput, PassFrame, RayTracingInput};
 use super::prepare::{
-    create_cluster_build_draw, create_overlay_draw, prepare_debug_draw, prepare_ray_tracing,
-    prepare_visibility, shadow_frame_draw, transparent_draw, DebugDrawFrameArgs, GiFrameArgs,
-    RayTracingFrameArgs, ReflectionFrameArgs, ShadowDrawArgs, TransparentInput,
+    create_overlay_draw, prepare_debug_draw, prepare_ray_tracing, prepare_visibility,
+    shadow_frame_draw, transparent_draw, DebugDrawFrameArgs, GiFrameArgs, RayTracingFrameArgs,
+    ReflectionFrameArgs, ShadowDrawArgs, TransparentInput,
 };
 use super::stage_state::{
     build_visibility_ring_ops, compute_scgi_pack, FrameOutcomes, PreparedFeatures, ScenePrepared,
 };
 
-/// 子阶段 A 强类型凭证：只有完成求交器备料后才产出，供 GI 与 RT 阴影消费 `ray_set`。
-struct RayTracingReady<'rt> {
-    prepared: RayTracingPrepared<'rt>,
-}
-
-impl RayTracingReady<'_> {
-    fn ray_set(&self) -> Option<DescSet> {
-        self.prepared.ready_set
-    }
-}
-
-/// 子阶段 B 产出：皮肤屏幕前光照/反射录制束与主帧 UBO 已写入凭证。
-struct SkinLightingReady {
+/// 皮肤屏幕前光照/反射录制束产出（同时代表本帧主帧 UBO 已写入）。
+struct SkinLightingPrepared {
     ssao: Prepared<SsaoFrameDraw>,
     ssao_set: DescSet,
     gi: GiPreparedFrame,
     refl: ReflectionPrepared,
 }
 
-/// 执行阶段 2：按 A（骨架光追）→ B（皮肤光照 + 主帧 UBO）→ C（可见性/阴影/透明/调试/后链）推进。
+/// 备齐本帧全部功能录制束（光追先就绪，随后皮肤光照与主帧 UBO，最后可见性/阴影/透明/调试/后链）。
 pub(super) fn run_feature_stage<'rt, 't>(
     sc: &ScenePrepared,
     slot: usize,
@@ -60,14 +47,34 @@ pub(super) fn run_feature_stage<'rt, 't>(
     ray_tracing: &'rt mut RayTracingInput<'_>,
     transparent: &'t TransparentInput<'_>,
 ) -> Result<PreparedFeatures<'rt, 't>, BevyError> {
-    // 子阶段 A：骨架光追 TLAS 与 `RAY_SCENE_SET_DESC` 就绪（早于 GI 与 RT 阴影）。
-    let rt = prep_phase_a_ray_tracing(sc, slot, extent, core, ray_tracing)?;
+    // 骨架光追 TLAS 与 `RAY_SCENE_SET_DESC` 先就绪（早于 GI 与 RT 阴影消费 `ready_set`）。
+    let rt = prepare_ray_tracing(
+        ray_tracing,
+        &core.gpu.ctx,
+        &core.gpu.frames,
+        &mut core.scene.instance_table,
+        RayTracingFrameArgs {
+            ledger: &core.scene.ledger,
+            pool: &core.scene.pool,
+            lod_groups: &core.scene.lod_groups,
+            dirty_models: &sc.dirty_models,
+            dirty_hint: TlasDirtyHint {
+                scene_clean: sc.scene_clean,
+                model_only: sc.model_only,
+                lod_pending: sc.lod_pending,
+                mask_alpha_test: core.skin.gi.settings.mask_alpha_test,
+            },
+            slot,
+            instance_count: sc.indirect_count,
+            extent,
+        },
+    )?;
 
-    // 子阶段 B：皮肤 SSAO / GI / SSR 备料并写入含 SCGI 打包参数的主帧 UBO。
-    let skin = prep_phase_b_skin_lighting_and_frame_ubo(sc, slot, extent, core, &rt)?;
+    // 皮肤 SSAO / GI / SSR 备料并写入含 SCGI 打包参数的主帧 UBO。
+    let skin = prepare_skin_lighting_and_frame_ubo(sc, slot, extent, core, &rt)?;
     watch.rings_prepare_gi_done();
 
-    // 子阶段 C：骨架可见性/缺口/透明 + 皮肤阴影/分簇/后链 + 调试叠层/UI。
+    // 骨架可见性/缺口/透明 + 皮肤阴影/分簇/后链 + 调试叠层/UI。
     let frame_set = core.gpu.frame_uniform_table.frame_set(slot);
     let gbuffer_set = core.skin.post.gbuffer.sampled_set(slot);
     let pass_frame = PassFrame {
@@ -127,13 +134,13 @@ pub(super) fn run_feature_stage<'rt, 't>(
             frame_set,
             gbuffer_set,
             bindless_set: core.gpu.tables.descriptor_set(),
-            ray_set: rt.ray_set(),
+            ray_set: rt.ready_set,
             extent,
             slot,
             count: sc.indirect_count,
         },
     )?;
-    let cluster_prepared = create_cluster_build_draw(&core.skin.cluster, sc.indirect_count);
+    let cluster_prepared = core.skin.cluster.gpu.prepare_cluster_build(sc.indirect_count);
     let entity_lookup = |light_slot: u32| core.skin.cluster.entity_for_slot(light_slot);
     let debug_prepared = prepare_debug_draw(
         &mut core.aux.debug_draw,
@@ -163,8 +170,8 @@ pub(super) fn run_feature_stage<'rt, 't>(
     let outcomes = FrameOutcomes {
         trace_ibl_bake: !sc.ibl_plan.is_empty(),
         render_mode: sc.render_mode,
-        rt_tlas: rt.prepared.tlas_outcome,
-        rt_debug: rt.prepared.debug_outcome,
+        rt_tlas: rt.tlas_outcome,
+        rt_debug: rt.debug_outcome,
         frustum_cull: vis.frustum_cull.outcome,
         occlusion: vis.occlusion.outcome,
         lod: vis.lod.outcome,
@@ -184,8 +191,8 @@ pub(super) fn run_feature_stage<'rt, 't>(
         debug_overlay,
     };
     Ok(PreparedFeatures {
-        ray_tracing: rt.prepared.draw,
-        ray_scene_set: rt.prepared.ready_set,
+        ray_tracing: rt.draw,
+        ray_scene_set: rt.ready_set,
         transparent: transparent_prepared.draw,
         visibility_ring_ops,
         frustum_cull: vis.frustum_cull.draw,
@@ -212,46 +219,14 @@ pub(super) fn run_feature_stage<'rt, 't>(
     })
 }
 
-/// 子阶段 A：确保光追 TLAS 与 `RAY_SCENE_SET_DESC` 先于 GI 与 RT 阴影就绪。
-fn prep_phase_a_ray_tracing<'rt>(
+/// 消费已就绪的光追场景集，备料皮肤 SSAO / GI / SSR 并写入主帧 UBO。
+fn prepare_skin_lighting_and_frame_ubo(
     sc: &ScenePrepared,
     slot: usize,
     extent: vk::Extent2D,
     core: &mut FrameCoreInput<'_, '_>,
-    ray_tracing: &'rt mut RayTracingInput<'_>,
-) -> Result<RayTracingReady<'rt>, BevyError> {
-    let prepared = prepare_ray_tracing(
-        ray_tracing,
-        &core.gpu.ctx,
-        &core.gpu.frames,
-        &mut core.scene.instance_table,
-        RayTracingFrameArgs {
-            ledger: &core.scene.ledger,
-            pool: &core.scene.pool,
-            lod_groups: &core.scene.lod_groups,
-            dirty_models: &sc.dirty_models,
-            dirty_hint: TlasDirtyHint {
-                scene_clean: sc.scene_clean,
-                model_only: sc.model_only,
-                lod_pending: sc.lod_pending,
-                mask_alpha_test: core.skin.gi.settings.mask_alpha_test,
-            },
-            slot,
-            instance_count: sc.indirect_count,
-            extent,
-        },
-    )?;
-    Ok(RayTracingReady { prepared })
-}
-
-/// 子阶段 B：消费 `RayTracingReady`，备料皮肤 SSAO / GI / SSR 并写入主帧 UBO。
-fn prep_phase_b_skin_lighting_and_frame_ubo(
-    sc: &ScenePrepared,
-    slot: usize,
-    extent: vk::Extent2D,
-    core: &mut FrameCoreInput<'_, '_>,
-    rt: &RayTracingReady<'_>,
-) -> Result<SkinLightingReady, BevyError> {
+    rt: &RayTracingPrepared<'_>,
+) -> Result<SkinLightingPrepared, BevyError> {
     let frame_set = core.gpu.frame_uniform_table.frame_set(slot);
     let gbuffer_set = core.skin.post.gbuffer.sampled_set(slot);
     let (ssao, ssao_set) =
@@ -275,7 +250,7 @@ fn prep_phase_b_skin_lighting_and_frame_ubo(
             ldr: core.skin.post.gpu.ldr_target(slot),
             instance_set: core.scene.instance_table.frame_set(slot),
             texture_set: core.gpu.tables.descriptor_set(),
-            ray_set: rt.ray_set(),
+            ray_set: rt.ready_set,
             instance_count: sc.indirect_count,
             lights: core.skin.cluster.gpu.clusters(),
             emissive_increment: GiEmissiveIncrement {
@@ -314,7 +289,7 @@ fn prep_phase_b_skin_lighting_and_frame_ubo(
             scgi: scgi_pack,
         },
     )?;
-    Ok(SkinLightingReady {
+    Ok(SkinLightingPrepared {
         ssao,
         ssao_set,
         gi,

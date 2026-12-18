@@ -21,8 +21,7 @@ use crate::{
     },
 };
 
-/// 阶段 1（`prepare_scene_and_ubos`）的聚合产出：相机/灯光/IBL/阴影计划、单一权威
-/// `scene_clean` 与四环写入元数据。
+/// `run_scene_stage` 的聚合产出：相机/灯光/IBL/阴影计划、单一权威 `scene_clean` 与四环写入元数据。
 pub(super) struct ScenePrepared {
     pub(super) view: FrameView,
     pub(super) light: FrameLight,
@@ -43,7 +42,7 @@ pub(super) struct ScenePrepared {
     pub(super) clear_lod_slots: Vec<u32>,
 }
 
-/// 各功能段自报追踪结论的集中快照（传给阶段 4 `record_frame_trace`）。
+/// 各功能段自报追踪结论的集中快照（供帧尾 `apply_frame_trace` 落账）。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FrameOutcomes {
     pub(super) trace_ibl_bake: bool,
@@ -69,7 +68,7 @@ pub(super) struct FrameOutcomes {
     pub(super) debug_overlay: SegmentOutcome,
 }
 
-/// 阶段 2（`prepare_features`）产出的全套录制束与提交后回填元数据。
+/// `run_feature_stage` 产出的全套录制束与提交后回填元数据。
 pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) ray_tracing: Option<RayTracingFrameDraw<'rt>>,
     pub(super) ray_scene_set: Option<DescSet>,

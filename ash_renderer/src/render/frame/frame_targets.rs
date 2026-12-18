@@ -18,7 +18,7 @@ use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::passes::gbuffer::gbuffer_targets::GBufferTargets;
 use crate::render::passes::gbuffer::GBufferFrameDraw;
 
-/// ① 进场合批屏障：一次性把交换链颜色 + 本槽深度 + G-buffer 四色附件 + HDR 目标（共 7 张独立图像）
+/// 进场合批屏障：一次性把交换链颜色 + 本槽深度 + G-buffer 四色附件 + HDR 目标（共 7 张独立图像）
 /// 迁入写入布局。交换链颜色依赖 acquire（`COLOR_ATTACHMENT_OUTPUT`），其余 6 张上轮已被帧槽 fence 排空。
 ///
 /// # Safety
@@ -52,21 +52,7 @@ pub(super) unsafe fn record_frame_entry_barriers(
     unsafe { ImageBarrier::record_batch(device, cb, &entry_barriers) };
 }
 
-/// ⑦→⑧ 边界：将 HDR 目标从 `COLOR_ATTACHMENT_OPTIMAL` 转为 `SHADER_READ_ONLY_OPTIMAL`，
-/// 供 ⑨ 段的 Exposure / Bloom / Tonemap 采样。
-///
-/// # Safety
-/// `cb` 处于录制态且 `hdr_image` 处于 `COLOR_ATTACHMENT_OPTIMAL`。
-pub(super) unsafe fn transition_hdr_to_sampled(
-    device: &Device,
-    cb: vk::CommandBuffer,
-    hdr_image: vk::Image,
-) {
-    // # Safety: 由调用方保证 cb 录制态与 hdr_image 布局前提。
-    unsafe { ImageBarrier::color_to_sampled(hdr_image).record(device, cb) };
-}
-
-/// ⑪ 出场边界：将交换链颜色图从 `COLOR_ATTACHMENT_OPTIMAL` 转为 `PRESENT_SRC_KHR`。
+/// 出场边界：将交换链颜色图从 `COLOR_ATTACHMENT_OPTIMAL` 转为 `PRESENT_SRC_KHR`。
 ///
 /// # Safety
 /// `cb` 处于录制态且交换链动态渲染已闭合。
