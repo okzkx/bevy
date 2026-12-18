@@ -1,10 +1,10 @@
-//! 骨架核心、直管皮肤与末段调试工具壳全部直管自治 GPU 功能包的唯一权威装配与生命周期清单。
+//! 骨架核心与末段调试工具壳全部直管自治 GPU 功能包的唯一权威装配与生命周期清单。
 //!
 //! 把原本分散在 `driver/vulkan_lifecycle.rs`（阶段 A/B 创建与反序拆除）、`driver/resize.rs`
 //! （缩放重建）和 `driver/shader_reload/shader_reloader.rs`（热重载）的
 //! 三份手工点名表收口为单一真源，保证三处顺序、可选光追退化与拆除依赖完全同源：
-//! - 装配与 resize/reload 序：**骨架核心 → 皮肤核心渲染 → 末段调试工具壳**；
-//! - 退出拆除序：严格反序（**末段调试工具壳 → 皮肤核心渲染 → 骨架核心**），且早于帧池/交换链/常驻池。
+//! - 装配与 resize/reload 序：**骨架核心（6 包）→ 末段调试工具壳（2 包）**（全部 5 个独立核心皮肤包由 `RenderFeatureHost` 统一托管）；
+//! - 退出拆除序：严格反序（**末段调试工具壳 → 骨架核心**），且晚于 `RenderFeatureHost`（先脱衣服再拆皮肤）与 `SetLayouts`、早于帧池/交换链/常驻池。
 
 use ash::vk;
 use bevy::ecs::system::SystemParam;
@@ -219,8 +219,8 @@ impl CoreRenderPacks {
         names
     }
 
-    /// 按严格反序（末段调试壳 → 皮肤 → 骨架）从 World 移除全部直管核心 GPU 包。
-    /// 调用方须先完成 `device_wait_idle` 并在之后拆除 `FramePool` / `Swapchain` / 常驻池 / `Context`。
+    /// 按严格反序（末段调试壳 → 骨架核心）从 World 移除全部直管核心 GPU 包。
+    /// 调用方须先完成 `device_wait_idle`，并已移除 `RenderFeatureHost` 与 `SetLayouts`，在之后拆除 `FramePool` / `Swapchain` / 常驻池 / `Context`。
     pub fn remove_all(world: &mut World) {
         // 末段 · 调试工具壳
         world.remove_resource::<OverlayGpu>();
@@ -248,7 +248,7 @@ pub struct CoreRenderPacksBorrow<'a> {
 }
 
 impl CoreRenderPacksBorrow<'_> {
-    /// 按确定顺序（骨架 → 皮肤 → 调试工具壳）逐一访问全部在场核心 GPU 包。
+    /// 按确定顺序（骨架核心 → 末段调试工具壳）逐一访问全部在场直管核心 GPU 包。
     fn for_each_mut(
         &mut self,
         mut visit: impl FnMut(&mut dyn RenderPackLifecycle) -> Result<()>,

@@ -6,7 +6,8 @@
 //! 3. `render/` 内部子模块零回环引用 `crate::render::<重出口>` 门面；
 //! 4. `render/` 内部子层单向依赖，且硬锁定「骨架核心 / 皮肤 / 末段调试壳」禁止反向依赖 `render/effects/` 衣服层；
 //! 5. 各功能包控制面命名口径统一（包内 `pub mod port;`，门面统一 `port as <feature>_port`）；
-//! 6. 双轨文件体量基线：骨架/皮肤/宿主严格执行 700 行上限与既有热点棘轮，衣服层 `render/effects/` 显式豁免行数限制。
+//! 6. 双轨文件体量基线：骨架/皮肤/宿主严格执行 700 行上限且零豁免，衣服层 `render/effects/` 显式豁免行数限制；
+//! 7. 三层独立通道硬红线：骨架直管清单仅含 6 骨架 + 2 调试壳（零皮肤残留），全部 5 个核心皮肤包（IBL/Shadow/GI/SSAO/Reflection）声明 `FeatureTier::Skin` 并按依赖序注册入 `RenderFeatureHost`，骨架/主干/视图/工具面板零硬编码引用具体皮肤类型。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -653,6 +654,10 @@ fn skeleton_and_skin_file_size_guardrails_relax_for_effects() {
     }
 
     assert!(
+        GRANDFATHERED_HOTSPOT_LIMITS.is_empty(),
+        "核心/皮肤/宿主 700 行红线已清零豁免，不得新增 GRANDFATHERED_HOTSPOT_LIMITS"
+    );
+    assert!(
         violations.is_empty(),
         "双轨文件体量守卫未通过：\n{}",
         violations.join("\n")
@@ -713,12 +718,44 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
         "退出拆除顺序错误：必须满足 RenderFeatureHost < SetLayouts < CoreRenderPacks < BaseVulkanChain"
     );
 
-    // 2. 设置同步、窗口缩放、着色器热重载与提交回执全部自动跟随 RenderFeatureHost
+    // 2. 设置同步、帧末回写、帧初/槽位回调、皮肤→衣服分阶段准备、窗口缩放、着色器热重载与提交回执全部自动跟随 RenderFeatureHost
     let driver_mod =
         fs::read_to_string(root.join("driver/mod.rs")).expect("读取 driver/mod.rs 失败");
+    let driver_mod_clean = strip_comments_and_strings(&driver_mod);
     assert!(
-        strip_comments_and_strings(&driver_mod).contains("extract_feature_settings"),
+        driver_mod_clean.contains("extract_feature_settings"),
         "driver/mod.rs 未注册每帧设置同步系统 extract_feature_settings"
+    );
+    assert!(
+        driver_mod_clean.contains("flush_feature_world_updates"),
+        "driver/mod.rs 未注册帧末回写系统 flush_feature_world_updates"
+    );
+    let draw_frame = fs::read_to_string(root.join("driver/render_loop/draw_frame.rs"))
+        .expect("读取 draw_frame.rs 失败");
+    let draw_frame_clean = strip_comments_and_strings(&draw_frame);
+    assert!(
+        draw_frame_clean.contains("on_frame_begin_all"),
+        "draw_frame.rs 未接入 RenderFeatureHost::on_frame_begin_all"
+    );
+    assert!(
+        draw_frame_clean.contains("on_slot_ready_all"),
+        "draw_frame.rs 未接入 RenderFeatureHost::on_slot_ready_all"
+    );
+    let feature_stage = fs::read_to_string(root.join("driver/render_loop/feature_stage.rs"))
+        .expect("读取 feature_stage.rs 失败");
+    let feature_stage_clean = strip_comments_and_strings(&feature_stage);
+    let pos_skin = feature_stage_clean
+        .find("prepare_skin(")
+        .expect("feature_stage.rs 缺少皮肤层 prepare_skin 调用");
+    let pos_clothes = feature_stage_clean
+        .find("prepare_clothes(")
+        .expect("feature_stage.rs 缺少衣物层 prepare_clothes 调用");
+    let pos_finalize = feature_stage_clean
+        .find("finalize_queue(")
+        .expect("feature_stage.rs 缺少队列锁定 finalize_queue 调用");
+    assert!(
+        pos_skin < pos_clothes && pos_clothes < pos_finalize,
+        "feature_stage.rs 必须严格满足 prepare_skin < prepare_clothes < finalize_queue"
     );
     let resize =
         fs::read_to_string(root.join("driver/resize.rs")).expect("读取 resize.rs 失败");
@@ -853,8 +890,26 @@ fn production_functions_avoid_order_numbered_stage_or_phase_prefixes() {
 #[test]
 fn migrated_skin_features_have_no_backbone_hardwiring() {
     let root = src_root();
-    // 已迁入统一独立通道托管器的皮肤包，不得回流到主干核心容器或帧循环硬点名代码中
-    let migrated_tokens = [
+    // 全部 5 个核心皮肤包已迁入统一独立通道托管器，不得回流到主干核心容器、帧循环、视图逻辑、工具面板或骨架通道实现中
+    let migrated_gpu_tokens = [
+        "IblGpu",
+        "IblFrameDraw",
+        "IblInput",
+        "IblBakePlan",
+        "ShadowGpu",
+        "ShadowFrameDraw",
+        "ShadowInput",
+        "ShadowPlan",
+        "ShadowBuildDraw",
+        "ShadowCascadeDraw",
+        "ShadowScreenDraw",
+        "GiGpu",
+        "GiFrameDraw",
+        "GiFeatureDraw",
+        "GiInput",
+        "GiFrameState",
+        "GiMainDraw",
+        "GiDebugDraw",
         "SsaoGpu",
         "SsaoFrameDraw",
         "SsaoFeatureDraw",
@@ -863,14 +918,26 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
         "ReflectionFrameDraw",
         "ReflectionInput",
     ];
+    let migrated_feature_tokens = [
+        "IblFeature",
+        "ShadowFeature",
+        "GiFeature",
+        "SsaoFeature",
+        "ReflectionFeature",
+    ];
     let backbone_files = [
         "render/frame/core_render_packs.rs",
         "render/frame/render_features.rs",
         "render/frame/record_frame.rs",
+        "driver/render_loop/draw_frame.rs",
         "driver/render_loop/frame_input.rs",
+        "driver/render_loop/scene_stage.rs",
         "driver/render_loop/feature_stage.rs",
         "driver/render_loop/stage_state.rs",
         "driver/render_loop/submit_stage.rs",
+        "driver/view/scene.rs",
+        "driver/view/grade.rs",
+        "overlay/tool_window/params.rs",
     ];
 
     let mut violations = Vec::new();
@@ -878,18 +945,129 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
         let raw = fs::read_to_string(root.join(rel))
             .unwrap_or_else(|e| panic!("读取主干文件 {rel} 失败: {e}"));
         let cleaned = strip_comments_and_strings(&raw);
-        for token in migrated_tokens {
+        for token in migrated_gpu_tokens {
             if let Some(lineno) = contains_token_prefix(&cleaned, token) {
                 violations.push(format!(
                     "{rel}:{lineno} 出现已迁出皮肤类型 `{token}`（必须经 RenderFeatureHost + FrameBlackboard 交互）"
                 ));
             }
         }
+        // 除 core_render_packs.rs 的 init_all 注册入口外，其余主干/循环/面板文件亦不得直接点名具体 *Feature 类型
+        if rel != "render/frame/core_render_packs.rs" {
+            for token in migrated_feature_tokens {
+                if let Some(lineno) = contains_token_prefix(&cleaned, token) {
+                    violations.push(format!(
+                        "{rel}:{lineno} 出现具体皮肤特性类型 `{token}`（主干只认 RenderFeatureHost 统一入口）"
+                    ));
+                }
+            }
+        }
+    }
+
+    // 骨架 6 大核心通道源码目录自身严禁直接引用任何具体皮肤类型（只允许引用静态 *_SET_DESC 布局描述符常量）
+    let skeleton_pass_dirs = [
+        "render/passes/ray_tracing",
+        "render/passes/visibility",
+        "render/passes/gbuffer",
+        "render/passes/lighting",
+        "render/passes/transparent",
+        "render/passes/post",
+    ];
+    for dir_rel in skeleton_pass_dirs {
+        let mut files = Vec::new();
+        collect_rs_files(&root.join(dir_rel), &mut files);
+        for file in files {
+            let rel = rel_posix(&file, &root);
+            let raw = fs::read_to_string(&file).expect("读取骨架通道源文件失败");
+            let cleaned = strip_comments_and_strings(&raw);
+            for token in migrated_gpu_tokens
+                .iter()
+                .chain(migrated_feature_tokens.iter())
+            {
+                if let Some(lineno) = contains_token_prefix(&cleaned, token) {
+                    violations.push(format!(
+                        "{rel}:{lineno} 骨架通道禁止直接引用具体皮肤类型 `{token}`（必须经 FrameBlackboard 解耦）"
+                    ));
+                }
+            }
+        }
     }
 
     assert!(
         violations.is_empty(),
-        "已迁入独立通道范式的皮肤功能包回流到主干硬连线：\n{}",
+        "已迁入独立通道范式的皮肤功能包回流到骨架/主干硬连线：\n{}",
         violations.join("\n")
+    );
+}
+
+#[test]
+fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
+    use crate::render::{CORE_PACK_MANIFEST, RenderPackTier};
+
+    // 1. 骨架与末段调试壳直管清单必须恰好是 6 骨架 + 2 调试壳，零皮肤残留
+    let expected_direct: &[(&str, RenderPackTier)] = &[
+        ("RayTracingGpu", RenderPackTier::Skeleton),
+        ("VisibilityGpu", RenderPackTier::Skeleton),
+        ("GBufferGpu", RenderPackTier::Skeleton),
+        ("LightingGpu", RenderPackTier::Skeleton),
+        ("TransparentGpu", RenderPackTier::Skeleton),
+        ("PostGpu", RenderPackTier::Skeleton),
+        ("DebugDrawGpu", RenderPackTier::DebugShell),
+        ("OverlayGpu", RenderPackTier::DebugShell),
+    ];
+    assert_eq!(
+        CORE_PACK_MANIFEST, expected_direct,
+        "CORE_PACK_MANIFEST 必须严格锁定为 6 骨架直管包 + 2 调试壳，禁止将皮肤包退回直管清单"
+    );
+
+    // 2. 全部 5 个核心皮肤包必须声明为 FeatureTier::Skin（核心常驻不可卸载/不可整包关闭）
+    let root = src_root();
+    let skin_feature_files = [
+        ("IblFeature", "render/passes/ibl/ibl_feature.rs"),
+        ("ShadowFeature", "render/passes/shadow/shadow_feature.rs"),
+        ("GiFeature", "render/passes/gi/gi_feature.rs"),
+        ("SsaoFeature", "render/passes/ssao/ssao_feature.rs"),
+        (
+            "ReflectionFeature",
+            "render/passes/reflection/reflection_feature.rs",
+        ),
+    ];
+    for (name, rel) in skin_feature_files {
+        let raw = fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("读取皮肤特性文件 {rel} 失败: {e}"));
+        let cleaned = strip_comments_and_strings(&raw);
+        assert!(
+            cleaned.contains("FeatureTier::Skin"),
+            "{name} ({rel}) 必须声明 FeatureTier::Skin 核心常驻层级"
+        );
+    }
+
+    // 3. CoreRenderPacks::init_all 必须按帧内数据依赖序注册全部 5 皮肤：IBL → Shadow → GI → SSAO → Reflection
+    let core_packs_raw = fs::read_to_string(root.join("render/frame/core_render_packs.rs"))
+        .expect("读取 core_render_packs.rs 失败");
+    let core_packs_clean = strip_comments_and_strings(&core_packs_raw);
+    let init_body = core_packs_clean
+        .split("pub fn init_all")
+        .nth(1)
+        .and_then(|s| s.split("pub fn ray_tracing_available").next())
+        .expect("未找到 CoreRenderPacks::init_all 函数体");
+    let expected_order = [
+        "IblFeature::from_stage",
+        "ShadowFeature::from_stage",
+        "GiFeature::from_stage",
+        "SsaoFeature::from_stage",
+        "ReflectionFeature::from_stage",
+    ];
+    let positions: Vec<usize> = expected_order
+        .iter()
+        .map(|call| {
+            init_body
+                .find(call)
+                .unwrap_or_else(|| panic!("CoreRenderPacks::init_all 缺少皮肤注册调用 {call}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|w| w[0] < w[1]),
+        "皮肤注册顺序偏离帧内依赖序（要求 IBL < Shadow < GI < SSAO < Reflection）：{positions:?}"
     );
 }
