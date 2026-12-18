@@ -7,8 +7,8 @@ use std::fmt::Display;
 use bevy::{
     ecs::component::Mutable,
     prelude::*,
-    remote::{builtin_methods::parse, error_codes, BrpError},
 };
+use bevy_remote::{builtin_methods::parse, error_codes, BrpError};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 

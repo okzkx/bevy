@@ -3,7 +3,8 @@
 //! 样本与通用测试载具。操作本体在 [`crate::scene::spawn_test_shape`]
 //! 等机制层封装，本模块只做参数解析与协议错误映射。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::scene::{spawn_lod_ladder, spawn_test_shape, TestShape, TestShapeParams};

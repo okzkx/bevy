@@ -3,9 +3,10 @@
 
 use bevy::{
     camera::{Camera, Projection},
-    pbr::StandardMaterial,
     prelude::*,
 };
+
+use crate::common::material::AshMaterial;
 
 use crate::render::{
     ray_tracing_port::{gpu_ray_pick, GpuRayPickOutcome},
@@ -81,7 +82,7 @@ pub fn execute_scene_pick(
         let ledger = world.get_resource::<InstanceLedger>();
         let pool = world.get_resource::<MeshPool>();
         let meshes = world.get_resource::<Assets<Mesh>>();
-        let materials = world.get_resource::<Assets<StandardMaterial>>();
+        let materials = world.get_resource::<Assets<AshMaterial>>();
         ledger.and_then(|l| {
             pick_cpu_instances(
                 origin, dir, tmin, cpu_tmax, cpu_scope, l, pool, meshes, materials,
@@ -230,11 +231,12 @@ mod tests {
 
     #[test]
     fn execute_scene_pick_handles_cpu_fallback_badge_and_sky_clear() {
+        use crate::common::material::AshMeshMaterial;
         let mut world = World::new();
         let mut meshes = Assets::<Mesh>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<AshMaterial>::default();
         let cube = meshes.add(Mesh::from(Cuboid::new(2.0, 2.0, 2.0)));
-        let mat = materials.add(StandardMaterial::default());
+        let mat = materials.add(AshMaterial::default());
         world.insert_resource(meshes);
         world.insert_resource(materials);
         world.insert_resource(InstanceLedger::default());
@@ -261,7 +263,7 @@ mod tests {
         let box_entity = world
             .spawn((
                 Mesh3d(cube),
-                MeshMaterial3d(mat),
+                AshMeshMaterial(mat),
                 GlobalTransform::from_xyz(0.0, 0.0, 0.0),
             ))
             .id();

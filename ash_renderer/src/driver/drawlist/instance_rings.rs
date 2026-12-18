@@ -10,11 +10,11 @@
 //! `driver → render`，不反向。
 
 use bevy::asset::AssetId;
-use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
 use crate::common::bytes::put_u32s;
 use crate::common::error_syntax::ResultTierExt;
+use crate::common::material::AshMaterial;
 use crate::render::{
     instance_abi::{
         material_alpha_fields, material_is_transparent, pack_lod_entry, pack_material_record,
@@ -60,9 +60,9 @@ pub(crate) fn write_model_ring(
 /// 里，还得另开通道补齐。
 pub(crate) fn write_material_ring(
     table: &mut InstanceTable,
-    std_materials: &Assets<StandardMaterial>,
+    std_materials: &Assets<AshMaterial>,
     image_cache: &ImageCache,
-    materials: &[AssetId<StandardMaterial>],
+    materials: &[AssetId<AshMaterial>],
     frame: usize,
 ) -> Result<bool, BevyError> {
     let mut has_transparent = false;
@@ -179,26 +179,26 @@ pub(crate) fn write_lod_table_ring(
 
 #[cfg(test)]
 mod tests {
+    use crate::common::material::AshMaterial;
     use crate::render::instance_abi::material_is_transparent;
-    use bevy::pbr::StandardMaterial;
     use bevy::prelude::AlphaMode;
 
-    fn any_transparent<'a>(materials: impl IntoIterator<Item = &'a StandardMaterial>) -> bool {
+    fn any_transparent<'a>(materials: impl IntoIterator<Item = &'a AshMaterial>) -> bool {
         materials.into_iter().any(material_is_transparent)
     }
 
     /// 0 → 1 → 0 动态切换材质 alpha_mode（不透明 ↔ 半透明）必须实时翻转判定，不滞后。
     #[test]
     fn transparent_material_detection_tracks_dynamic_toggles() {
-        let opaque = StandardMaterial {
+        let opaque = AshMaterial {
             alpha_mode: AlphaMode::Opaque,
             ..Default::default()
         };
-        let mask = StandardMaterial {
+        let mask = AshMaterial {
             alpha_mode: AlphaMode::Mask(0.5),
             ..Default::default()
         };
-        let mut dynamic = StandardMaterial {
+        let mut dynamic = AshMaterial {
             alpha_mode: AlphaMode::Opaque,
             ..Default::default()
         };

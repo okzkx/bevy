@@ -5,7 +5,8 @@
 //! 读数时点：residency_tick 在 Last（先于上传），handler 在 RemoteLast——读数 =
 //! 本帧 tick 之后的快照（没有 GPU 标记那种两帧滞后）。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

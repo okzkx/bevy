@@ -8,9 +8,10 @@
 use bevy::{
     asset::Assets,
     mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues},
-    pbr::StandardMaterial,
     prelude::*,
 };
+
+use crate::common::material::AshMaterial;
 
 use crate::render::{instance_abi::material_is_transparent, LightBadgeHitTarget, MeshPool};
 use crate::scene::mechanism::assets::InstanceLedger;
@@ -278,7 +279,7 @@ pub fn pick_cpu_instances(
     ledger: &InstanceLedger,
     pool: Option<&MeshPool>,
     meshes: Option<&Assets<Mesh>>,
-    materials: Option<&Assets<StandardMaterial>>,
+    materials: Option<&Assets<AshMaterial>>,
 ) -> Option<CpuGeomHit> {
     struct Candidate {
         entity: Entity,
@@ -533,13 +534,15 @@ mod tests {
 
     #[test]
     fn cpu_mesh_pick_respects_non_uniform_scale_and_transparent_filter() {
+        use crate::common::material::AshMeshMaterial;
+        use bevy::material::AlphaMode;
         let mut world = World::new();
         let mut meshes = Assets::<Mesh>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<AshMaterial>::default();
 
         let cube_mesh = meshes.add(Mesh::from(Cuboid::new(2.0, 2.0, 2.0)));
-        let opaque_mat = materials.add(StandardMaterial::default());
-        let glass_mat = materials.add(StandardMaterial {
+        let opaque_mat = materials.add(AshMaterial::default());
+        let glass_mat = materials.add(AshMaterial {
             base_color: Color::srgba(0.6, 0.8, 1.0, 0.35),
             alpha_mode: AlphaMode::Blend,
             ..default()
@@ -548,14 +551,14 @@ mod tests {
         let opaque_e = world
             .spawn((
                 Mesh3d(cube_mesh.clone()),
-                MeshMaterial3d(opaque_mat),
+                AshMeshMaterial(opaque_mat),
                 GlobalTransform::from_xyz(0.0, 0.0, -8.0),
             ))
             .id();
         let glass_e = world
             .spawn((
                 Mesh3d(cube_mesh),
-                MeshMaterial3d(glass_mat),
+                AshMeshMaterial(glass_mat),
                 GlobalTransform::from(
                     Transform::from_xyz(0.0, 0.0, -4.0).with_scale(Vec3::new(1.0, 2.0, 0.5)),
                 ),

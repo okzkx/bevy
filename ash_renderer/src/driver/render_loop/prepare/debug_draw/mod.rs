@@ -9,11 +9,11 @@ pub(in crate::driver) use self::light_gizmos::EmissiveGizmoCache;
 use std::collections::HashSet;
 
 use ash::vk;
-use bevy::{ecs::system::SystemParam, pbr::StandardMaterial, prelude::*};
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use self::light_gizmos::{collect_light_gizmos, LightGizmoCollectArgs};
 use crate::{
-    common::error_syntax::ResultTierExt,
+    common::{error_syntax::ResultTierExt, material::AshMaterial},
     driver::view::LightQuery,
     render::{
         debug_draw_prep::{
@@ -56,7 +56,7 @@ pub(in crate::driver) struct DebugDrawFrameArgs<'a, 'w, 's> {
     pub(in crate::driver) scene_clean: bool,
     pub(in crate::driver) ledger: &'a InstanceLedger,
     pub(in crate::driver) pool: &'a MeshPool,
-    pub(in crate::driver) std_materials: &'a Res<'w, Assets<StandardMaterial>>,
+    pub(in crate::driver) std_materials: &'a Res<'w, Assets<AshMaterial>>,
     pub(in crate::driver) directional_lights: &'a LightQuery<'w, 's>,
     pub(in crate::driver) clusters: &'a LightClusterTable,
     pub(in crate::driver) entity_for_light_slot: &'a dyn Fn(u32) -> Option<Entity>,

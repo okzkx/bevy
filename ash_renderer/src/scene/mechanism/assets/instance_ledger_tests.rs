@@ -5,7 +5,7 @@ use super::*;
 struct Fixture {
     world: World,
     meshes: Assets<Mesh>,
-    materials: Assets<StandardMaterial>,
+    materials: Assets<AshMaterial>,
 }
 
 impl Fixture {
@@ -13,7 +13,7 @@ impl Fixture {
         Self {
             world: World::default(),
             meshes: Assets::<Mesh>::default(),
-            materials: Assets::<StandardMaterial>::default(),
+            materials: Assets::<AshMaterial>::default(),
         }
     }
 
@@ -21,7 +21,7 @@ impl Fixture {
         (0..n).map(|_| self.world.spawn_empty().id()).collect()
     }
 
-    fn row(&mut self, mat: Handle<StandardMaterial>, slot: Option<u32>) -> InstanceRow {
+    fn row(&mut self, mat: Handle<AshMaterial>, slot: Option<u32>) -> InstanceRow {
         InstanceRow {
             mesh: self.meshes.add(Mesh::from(Sphere::new(0.5))),
             material: mat,
@@ -32,7 +32,7 @@ impl Fixture {
     }
 }
 
-fn eval(row: &InstanceRow) -> Option<(u32, AssetId<StandardMaterial>, bool)> {
+fn eval(row: &InstanceRow) -> Option<(u32, AssetId<AshMaterial>, bool)> {
     row.instance_slot.map(|s| (s, row.material.id(), false))
 }
 
@@ -44,7 +44,7 @@ fn insert_row(ledger: &mut InstanceLedger, entity: Entity, row: InstanceRow) {
 #[test]
 fn assembly_seed_order_and_pending() {
     let mut fx = Fixture::new();
-    let mat = fx.materials.add(StandardMaterial::default());
+    let mat = fx.materials.add(AshMaterial::default());
     let [e1, e2, e3] = {
         let mut es = fx.entities(3);
         [es.remove(0), es.remove(0), es.remove(0)]
@@ -64,7 +64,7 @@ fn assembly_seed_order_and_pending() {
 #[test]
 fn assembly_stale_transitions() {
     let mut fx = Fixture::new();
-    let mat = fx.materials.add(StandardMaterial::default());
+    let mat = fx.materials.add(AshMaterial::default());
     let e = fx.entities(1).remove(0);
     let mesh_id = fx.meshes.iter().next().map(|(id, _)| id);
     let mut ledger = InstanceLedger::default();
@@ -83,8 +83,8 @@ fn assembly_stale_transitions() {
 #[test]
 fn assembly_material_refcount() {
     let mut fx = Fixture::new();
-    let mat = fx.materials.add(StandardMaterial::default());
-    let other = fx.materials.add(StandardMaterial::default());
+    let mat = fx.materials.add(AshMaterial::default());
+    let other = fx.materials.add(AshMaterial::default());
     let [e1, e2, e3] = {
         let mut es = fx.entities(3);
         [es.remove(0), es.remove(0), es.remove(0)]
@@ -113,7 +113,7 @@ fn assembly_material_refcount() {
 #[test]
 fn assembly_rebuild_triggers() {
     let mut fx = Fixture::new();
-    let mat = fx.materials.add(StandardMaterial::default());
+    let mat = fx.materials.add(AshMaterial::default());
     let e = fx.entities(1).remove(0);
     let mut ledger = InstanceLedger::default();
     insert_row(&mut ledger, e, fx.row(mat, Some(5)));
@@ -130,7 +130,7 @@ fn assembly_rebuild_triggers() {
 #[test]
 fn assembly_alpha_counter() {
     let mut fx = Fixture::new();
-    let mat = fx.materials.add(StandardMaterial::default());
+    let mat = fx.materials.add(AshMaterial::default());
     let e = fx.entities(1).remove(0);
     let mut ledger = InstanceLedger::default();
     insert_row(&mut ledger, e, fx.row(mat, Some(3)));
@@ -147,7 +147,7 @@ fn assembly_alpha_counter() {
 #[test]
 fn assembly_stale_unchanged_short_circuits_without_corrupting_refcounts() {
     let mut fx = Fixture::new();
-    let mat = fx.materials.add(StandardMaterial::default());
+    let mat = fx.materials.add(AshMaterial::default());
     let e = fx.entities(1).remove(0);
     let mut ledger = InstanceLedger::default();
     insert_row(&mut ledger, e, fx.row(mat, Some(9)));

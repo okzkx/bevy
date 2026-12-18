@@ -7,7 +7,8 @@
 //! 只是协议薄壳。写操作是场景编辑意图（与 set_transform/spawn 同类），不涉及读数
 //! 回灌绘制决策。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

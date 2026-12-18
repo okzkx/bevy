@@ -2,7 +2,8 @@
 //! - `ash_renderer/streaming_stats`（只读）：返回骨架耗时、网格/贴图进场进度、Mip 低清/高清统计与当前预算；
 //! - `ash_renderer/streaming_set`（读写）：运行期热调每帧上传预算、低清保底尺寸、Mip 流送开关与默认加载器模式。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

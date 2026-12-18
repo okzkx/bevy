@@ -7,10 +7,11 @@ use std::collections::HashMap;
 use bevy::{
     camera::Camera,
     light::{DirectionalLight, PointLight, SpotLight},
-    pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
     world_serialization::WorldAssetRoot,
 };
+
+use crate::common::material::AshMeshMaterial;
 
 /// 场景层级树识别出的解析光源类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +142,7 @@ pub(crate) type EntityRow = (
     Has<PointLight>,
     Has<SpotLight>,
     Has<Mesh3d>,
-    Has<MeshMaterial3d<StandardMaterial>>,
+    Has<AshMeshMaterial>,
     Has<WorldAssetRoot>,
     Has<Transform>,
     Has<GlobalTransform>,

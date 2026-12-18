@@ -2,7 +2,8 @@
 //! [`crate::render::ring_census_port::read_ring_census`] 执行 GPU 读回与类型化解码，
 //! 本模块零 GPU 句柄依赖、零裸字节偏移。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

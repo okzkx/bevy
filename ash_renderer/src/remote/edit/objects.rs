@@ -12,13 +12,13 @@
 
 use bevy::{
     ecs::system::SystemParam,
-    pbr::StandardMaterial,
     prelude::*,
-    remote::{BrpError, BrpResult},
 };
+use bevy_remote::{BrpError, BrpResult};
 use serde_json::{json, Value};
 
 use crate::{
+    common::material::AshMeshMaterial,
     render::{
         instance_abi::OBJECT_TABLE_CAPACITY, BindlessTextureTable, ImageCache, InstanceTable,
         MeshPool,
@@ -75,7 +75,7 @@ pub(crate) fn object_op_error(err: ObjectOpError) -> BrpError {
 /// 实体材质柄身份的字符串读回；刚 spawn/换柄成功组件必在，查无按空串读回不报错。
 pub(crate) fn material_id_string(world: &World, entity: Entity) -> String {
     world
-        .get::<MeshMaterial3d<StandardMaterial>>(entity)
+        .get::<AshMeshMaterial>(entity)
         .map(|m| m.0.id().to_string())
         .unwrap_or_default()
 }

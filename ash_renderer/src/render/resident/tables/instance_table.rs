@@ -18,9 +18,8 @@ use std::collections::HashMap;
 use ash::{vk, Device};
 use bevy::asset::AssetId;
 use bevy::log::{debug, info};
-use bevy::pbr::StandardMaterial;
-
 use crate::common::error::{Result, VulkanError};
+use crate::common::material::AshMaterial;
 
 use crate::render::core::binding::descriptor_pool::allocate_descriptor_sets_with_pool;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
@@ -114,7 +113,7 @@ pub struct InstanceTable {
     diag_stride: [u64; MAX_FRAMES_IN_FLIGHT],
     diag_copied_bound: [u32; MAX_FRAMES_IN_FLIGHT],
     object_slots: SlotAllocator,
-    material_slots: HashMap<AssetId<StandardMaterial>, u32>,
+    material_slots: HashMap<AssetId<AshMaterial>, u32>,
     used_materials: u32,
     set2_layout: vk::DescriptorSetLayout,
     frame_sets: Vec<vk::DescriptorSet>,
@@ -623,7 +622,7 @@ impl InstanceTable {
         Ok(slots)
     }
 
-    pub fn ensure_material_slot(&mut self, id: AssetId<StandardMaterial>) -> Result<u32> {
+    pub fn ensure_material_slot(&mut self, id: AssetId<AshMaterial>) -> Result<u32> {
         if let Some(&slot) = self.material_slots.get(&id) {
             return Ok(slot);
         }
@@ -640,7 +639,7 @@ impl InstanceTable {
     }
 
     #[must_use]
-    pub fn material_slot(&self, id: AssetId<StandardMaterial>) -> Option<u32> {
+    pub fn material_slot(&self, id: AssetId<AshMaterial>) -> Option<u32> {
         self.material_slots.get(&id).copied()
     }
 

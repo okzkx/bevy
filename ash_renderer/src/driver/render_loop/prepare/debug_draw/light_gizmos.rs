@@ -2,9 +2,10 @@
 //! - 缓存静态帧的自发光面光源清单（[`EmissiveGizmoCache`]），避免每帧全量扫描数千账本行；
 //! - 收集方向光实体、常驻局部点/聚光灯与功率筛选后的自发光面光源，并在选中光源时强制高亮显示衰减范围。
 
-use bevy::{pbr::StandardMaterial, prelude::*};
+use bevy::prelude::*;
 
 use crate::{
+    common::material::AshMaterial,
     driver::view::LightQuery,
     render::{
         debug_draw_prep::{
@@ -34,7 +35,7 @@ impl EmissiveGizmoCache {
         &mut self,
         ledger: &InstanceLedger,
         pool: &MeshPool,
-        std_materials: &Assets<StandardMaterial>,
+        std_materials: &Assets<AshMaterial>,
         scene_clean: bool,
         materials_changed: bool,
     ) -> &[EmissiveAreaLight] {
@@ -103,7 +104,7 @@ pub(super) struct LightGizmoCollectArgs<'a, 'w, 's> {
     pub(super) scene_clean: bool,
     pub(super) ledger: &'a InstanceLedger,
     pub(super) pool: &'a MeshPool,
-    pub(super) std_materials: &'a Res<'w, Assets<StandardMaterial>>,
+    pub(super) std_materials: &'a Res<'w, Assets<AshMaterial>>,
     pub(super) directional_lights: &'a LightQuery<'w, 's>,
     pub(super) clusters: &'a LightClusterTable,
     pub(super) entity_for_light_slot: &'a dyn Fn(u32) -> Option<Entity>,

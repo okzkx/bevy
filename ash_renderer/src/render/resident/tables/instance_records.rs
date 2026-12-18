@@ -5,11 +5,11 @@
 
 use bevy::material::AlphaMode;
 use bevy::math::Mat4;
-use bevy::pbr::StandardMaterial;
 
 use crate::common::bytes::{
     put_f32s, put_mat4, put_u32, put_u32s, put_vec4, read_f32_le, read_i32_le, read_u32_le,
 };
+use crate::common::material::AshMaterial;
 
 /// 对象表容量（实例槽数）：131072 ≥ 10 万实例压测档，用尽报错不截断。
 pub const OBJECT_TABLE_CAPACITY: u32 = 1 << 17;
@@ -30,7 +30,7 @@ pub const ALPHA_MODE_MASK: u32 = 1;
 /// 混合：进透明层。
 pub const ALPHA_MODE_BLEND: u32 = 2;
 
-/// 材质标志位（落 `MaterialRecord.flags` @ 60）：bit0 = 双面渲染（来自 `StandardMaterial.double_sided`）。
+/// 材质标志位（落 `MaterialRecord.flags` @ 60）：bit0 = 双面渲染（来自 `AshMaterial.double_sided`）。
 pub const MATERIAL_FLAG_DOUBLE_SIDED: u32 = 1;
 
 /// 贴图槽缺席哨兵：材质没挂该贴图时写本值，shader 跳过采样（base_color 总是有槽，
@@ -114,7 +114,7 @@ pub struct IndirectCommandData {
 /// 材质 alpha 分类（CPU 侧唯一口径，GPU 记录与透明层筛选同源）。
 ///
 /// blend 族统一按混合处理。`AlphaToCoverage` 在单采样下退化为 `Mask(0.5)`（Bevy 同义）。
-pub fn material_alpha_fields(material: &StandardMaterial) -> MaterialAlpha {
+pub fn material_alpha_fields(material: &AshMaterial) -> MaterialAlpha {
     let flags = if material.double_sided {
         MATERIAL_FLAG_DOUBLE_SIDED
     } else {
@@ -148,7 +148,7 @@ pub fn material_alpha_fields(material: &StandardMaterial) -> MaterialAlpha {
 
 /// 是否进透明层：blend 族恒透明；opaque 材质保留 factor alpha<1 的兜底。
 /// Mask 行恒走不透明 pass（片元端裁切），即使 base_color.a < 1 也不进混合层。
-pub fn material_is_transparent(material: &StandardMaterial) -> bool {
+pub fn material_is_transparent(material: &AshMaterial) -> bool {
     match material_alpha_fields(material).mode {
         ALPHA_MODE_BLEND => true,
         ALPHA_MODE_OPAQUE => material.base_color.to_linear().alpha < 1.0,

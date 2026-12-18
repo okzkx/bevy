@@ -3,7 +3,8 @@
 //! `render/registry/mod.rs`，与 shader ABI 对账同源，
 //! 免翻代码即可对账 set/binding 表。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

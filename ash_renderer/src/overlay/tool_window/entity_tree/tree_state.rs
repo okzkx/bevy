@@ -4,11 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::{
     ecs::lifecycle::{DespawnEvent, InsertEvent, RemoveEvent},
-    pbr::StandardMaterial,
     prelude::*,
 };
 
 use ash_macros::system;
+
+use crate::common::material::AshMaterial;
 
 use crate::scene::{
     EntityRow, InstanceLedger, SceneTreeIndex, SceneTreeNode, SelectedEntity, TREE_MAX_DEPTH,
@@ -126,7 +127,7 @@ impl EntityTreeState {
         &mut self,
         rows: &Query<EntityRow>,
         ledger: Option<&InstanceLedger>,
-        materials: Option<&Assets<StandardMaterial>>,
+        materials: Option<&Assets<AshMaterial>>,
     ) {
         let index = SceneTreeIndex::build(rows);
         let emissive_entities = collect_emissive_entities(ledger, materials);
@@ -269,7 +270,7 @@ impl EntityTreeState {
 
 fn collect_emissive_entities(
     ledger: Option<&InstanceLedger>,
-    materials: Option<&Assets<StandardMaterial>>,
+    materials: Option<&Assets<AshMaterial>>,
 ) -> HashSet<Entity> {
     let mut set = HashSet::new();
     let (Some(ledger), Some(materials)) = (ledger, materials) else {
@@ -386,7 +387,7 @@ pub(in crate::overlay) fn maintain_entity_tree(
     mut st: ResMut<EntityTreeState>,
     selected: Res<SelectedEntity>,
     ledger: Option<Res<InstanceLedger>>,
-    materials: Option<Res<Assets<StandardMaterial>>>,
+    materials: Option<Res<Assets<AshMaterial>>>,
     rows: Query<EntityRow>,
 ) {
     let pick_seq = selected.viewport_pick_seq();

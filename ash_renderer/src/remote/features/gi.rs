@@ -5,7 +5,8 @@
 //! `Context`、`SurfaceCacheTable`、`ScgiTargets`、`readback_*` 或任何 GI 内部布局常量。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::Value;
 
 use crate::remote::common::params::{

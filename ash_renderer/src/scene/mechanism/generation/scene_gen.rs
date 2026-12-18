@@ -1,8 +1,8 @@
 //! 运行期场景生成：共享资产句柄批量生成实例，或按空间块生成并管理实例。
 //! 生成位置由 seed 和实例索引确定；相同参数可重现相同位置。
 
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 use crate::scene::mechanism::{primitive_parts, ObjectOpError};
-use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
 /// 生成器参数：克隆源 + 规模 + 布局。全部显式给值（无缺省推导——
@@ -33,7 +33,7 @@ pub struct SceneGenReadback {
     pub first: Entity,
     pub last: Entity,
     pub mesh: AssetId<Mesh>,
-    pub material: AssetId<StandardMaterial>,
+    pub material: AssetId<AshMaterial>,
 }
 
 /// 生成网格实例并按索引编号；实体共享源资产且不带父实体。
@@ -101,7 +101,7 @@ pub(super) fn add_jitter(v: &mut Vec3, seed: u64, index: u32, jitter: f32) {
 fn spawn_one(
     world: &mut World,
     mesh: &Mesh3d,
-    material: &MeshMaterial3d<StandardMaterial>,
+    material: &AshMeshMaterial,
     base: &Transform,
     source_name: &str,
     i: u32,

@@ -3,7 +3,8 @@
 //! 仅负责 JSON 参数解包与强类型控制面快照序列化，核心校验与回读逻辑全部在 `render::passes::ibl::port`。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_params, port_err};

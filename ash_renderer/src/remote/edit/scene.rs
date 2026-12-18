@@ -2,10 +2,8 @@
 //! `set_camera`（相机轨道给值）、`sun_get`/`sun_set`（太阳方位/仰角读改）。写侧
 //! 全部直调 scene 机制层的既有封装，与 egui 面板/鼠标拖拽同一实现、不养两份逻辑。
 
-use bevy::{
-    prelude::*,
-    remote::{BrpError, BrpResult},
-};
+use bevy::prelude::*;
+use bevy_remote::{BrpError, BrpResult};
 use serde_json::{json, Value};
 
 use ash_macros::system;

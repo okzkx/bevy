@@ -1,7 +1,8 @@
 //! 性能读数与变更形态方法族：`perf_stats`（单次快照 + 复用 scratch 一次排序求全部分位数与均值）、
 //! `perf_samples`（原始样本导出）、`workload`（变更形态开关）。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

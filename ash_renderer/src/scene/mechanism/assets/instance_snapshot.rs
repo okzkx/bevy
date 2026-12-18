@@ -5,8 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
+
+use crate::common::material::AshMaterial;
 
 use crate::render::{
     instance_abi::conservative_world_aabb, visibility_port::decode_lod_gap_bits, MeshPool,
@@ -20,7 +21,7 @@ pub struct ResidentInstanceSnapshot {
     pub entity: Entity,
     pub slot: u32,
     pub mesh_id: AssetId<Mesh>,
-    pub material_id: AssetId<StandardMaterial>,
+    pub material_id: AssetId<AshMaterial>,
     pub model: Mat4,
     pub local_aabb: ([f32; 3], [f32; 3]),
 }

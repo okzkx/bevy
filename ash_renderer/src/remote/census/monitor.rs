@@ -1,7 +1,8 @@
 //! 持续监控读数方法族：`monitor_stats` 与 `frame_sync`。
 //! `monitor_stats` 通过 [`PerfLedger::latest`] O(1) 读取最近一帧墙钟耗时，避免全窗口克隆。
 
-use bevy::{ecs::system::SystemParam, prelude::*, remote::BrpResult};
+use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

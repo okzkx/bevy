@@ -11,7 +11,7 @@ use bevy::{
 };
 
 use crate::{
-    common::error_syntax::ResultTierExt,
+    common::{error_syntax::ResultTierExt, material::AshMaterial},
     render::{
         frame_uniform_abi::pack_frame_uniforms, instance_abi::conservative_world_aabb,
         FrameUniformTable, FrameUniformsData, ImageCache, InstanceTable, MeshPool, RenderMode,
@@ -40,7 +40,7 @@ pub(in crate::driver) type CameraQuery<'w, 's> = Query<
 pub(in crate::driver) struct SceneInput<'w, 's> {
     /// 稳定槽账本（跨帧增量维护；模型环待写集的独占消费点在本系统）。
     pub(in crate::driver) ledger: ResMut<'w, InstanceLedger>,
-    pub(in crate::driver) std_materials: Res<'w, Assets<StandardMaterial>>,
+    pub(in crate::driver) std_materials: Res<'w, Assets<AshMaterial>>,
     pub(in crate::driver) pool: Res<'w, MeshPool>,
     pub(in crate::driver) image_cache: Res<'w, ImageCache>,
     /// GPU 常驻绘制数据（对象表/各帧槽环）：本帧环写入与标记环读写的写点。

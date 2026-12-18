@@ -146,7 +146,7 @@ mod tests {
         ));
 
         world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<crate::common::material::AshMaterial>>();
         world.init_resource::<LodGroups>();
 
         let a = spawn_lod_ladder(

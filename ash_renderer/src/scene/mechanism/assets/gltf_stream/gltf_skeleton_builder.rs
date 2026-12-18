@@ -8,9 +8,11 @@ use bevy::{
     asset::AssetId,
     gltf::gltf,
     image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor},
-    pbr::{MeshMaterial3d, StandardMaterial},
+    material::AlphaMode,
     prelude::*,
 };
+
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 
 use super::{
     gltf_header::{percent_decode_uri, BufferSource, ParsedGltfHeader},
@@ -91,18 +93,18 @@ pub(super) fn build_scene_skeleton(
         }
     }
 
-    // 3. 立即生成全部 StandardMaterial（首帧即带正确基色/自发光/粗糙度与占位贴图柄）
-    let mut material_handles: Vec<Handle<StandardMaterial>> =
+    // 3. 立即生成全部 AshMaterial（首帧即带正确基色/自发光/粗糙度与占位贴图柄）
+    let mut material_handles: Vec<Handle<AshMaterial>> =
         Vec::with_capacity(doc.materials().len());
-    let default_material: Handle<StandardMaterial>;
+    let default_material: Handle<AshMaterial>;
     {
         let mut mats_res = world
-            .get_resource_mut::<Assets<StandardMaterial>>()
-            .ok_or_else(|| "Assets<StandardMaterial> 资源缺席".to_string())?;
+            .get_resource_mut::<Assets<AshMaterial>>()
+            .ok_or_else(|| "Assets<AshMaterial> 资源缺席".to_string())?;
         for mat in doc.materials() {
-            material_handles.push(mats_res.add(build_standard_material(&mat, &texture_handles)));
+            material_handles.push(mats_res.add(build_ash_material(&mat, &texture_handles)));
         }
-        default_material = mats_res.add(StandardMaterial::default());
+        default_material = mats_res.add(AshMaterial::default());
     }
 
     // 4. 预分配唯一 (mesh_idx, prim_idx) 的 Handle<Mesh> 与几何读取任务
@@ -202,8 +204,8 @@ pub(super) fn estimate_auto_frame_camera_pos(min: Vec3, max: Vec3) -> Vec3 {
 struct SpawnCtx<'a> {
     prim_handles: &'a HashMap<(usize, usize), Handle<Mesh>>,
     prim_local_aabbs: &'a HashMap<(usize, usize), (Vec3, Vec3)>,
-    material_handles: &'a [Handle<StandardMaterial>],
-    default_material: &'a Handle<StandardMaterial>,
+    material_handles: &'a [Handle<AshMaterial>],
+    default_material: &'a Handle<AshMaterial>,
     mat_image_ids: &'a [Vec<AssetId<Image>>],
     total_nodes: &'a mut usize,
     total_primitives: &'a mut usize,
@@ -247,7 +249,7 @@ fn spawn_node_recursive(
                 .unwrap_or_else(|| format!("Mesh{}.Prim{}", mesh.index(), prim.index()));
             world.spawn((
                 Mesh3d(mesh_handle.clone()),
-                MeshMaterial3d(mat_handle.clone()),
+                AshMeshMaterial(mat_handle.clone()),
                 Transform::IDENTITY,
                 Name::new(prim_name),
                 ChildOf(node_entity),
@@ -398,10 +400,10 @@ fn map_wrap(mode: gltf::texture::WrappingMode) -> ImageAddressMode {
     }
 }
 
-fn build_standard_material(
+fn build_ash_material(
     mat: &gltf::Material<'_>,
     textures: &[Option<Handle<Image>>],
-) -> StandardMaterial {
+) -> AshMaterial {
     let pbr = mat.pbr_metallic_roughness();
     let color = pbr.base_color_factor();
     let pick = |idx: usize| textures.get(idx).cloned().flatten();
@@ -428,7 +430,7 @@ fn build_standard_material(
         .specular()
         .map(|s| (s.specular_factor() * 0.5).clamp(0.0, 1.0))
         .unwrap_or(0.5);
-    StandardMaterial {
+    AshMaterial {
         base_color: Color::linear_rgba(color[0], color[1], color[2], color[3]),
         base_color_texture,
         perceptual_roughness: pbr.roughness_factor(),
@@ -442,7 +444,6 @@ fn build_standard_material(
         double_sided: mat.double_sided(),
         unlit: mat.unlit(),
         alpha_mode,
-        ..Default::default()
     }
 }
 

@@ -3,7 +3,8 @@
 //! 参数校验与 UBO/标记回读收归 `render/passes/shadow/port/`，本模块只做 JSON 协议适配。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{invalid_params, parse_enabled, parse_params, port_err, res};

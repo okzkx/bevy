@@ -7,7 +7,8 @@
 //! 读数时点：GapSnapshot 由帧循环在本帧槽 fence 等待后采样（两帧前 compute 的
 //! 输出），handler 读的是这份快照，不直读环，避免与在飞 compute 的写竞争。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

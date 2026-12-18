@@ -4,9 +4,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy::{pbr::StandardMaterial, prelude::*};
+use bevy::prelude::*;
 
 use crate::{
+    common::material::AshMaterial,
     render::{ImageCache, ImageMipInfo},
     scene::mechanism::assets::{
         asset_events::{material_texture_slots, AssetRetirements},
@@ -41,7 +42,7 @@ impl ImageBudgetPass<'_> {
     pub(super) fn run(
         &mut self,
         image_cache: &ImageCache,
-        std_materials: &Assets<StandardMaterial>,
+        std_materials: &Assets<AshMaterial>,
         cam_pos: Vec3,
         requested_rows: &HashSet<Entity>,
         used_image: u64,
@@ -251,10 +252,10 @@ impl ImageBudgetPass<'_> {
 /// 贴图聚合：材质 → (最近引用行距离, 引用行) → 贴图 → (最近距离, 引用行)。
 fn collect_image_groups(
     ledger: &InstanceLedger,
-    std_materials: &Assets<StandardMaterial>,
+    std_materials: &Assets<AshMaterial>,
     cam_pos: Vec3,
 ) -> HashMap<AssetId<Image>, (f32, Vec<Entity>)> {
-    let mut mat_dist: HashMap<AssetId<StandardMaterial>, (f32, Vec<Entity>)> = HashMap::new();
+    let mut mat_dist: HashMap<AssetId<AshMaterial>, (f32, Vec<Entity>)> = HashMap::new();
     for (entity, row) in ledger.rows() {
         let dist = (row.model.w_axis.truncate() - cam_pos).length();
         let e = mat_dist

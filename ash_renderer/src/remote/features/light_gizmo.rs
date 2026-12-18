@@ -2,7 +2,8 @@
 //! `light_gizmo_get` / `light_gizmo_set`、`outline_get` / `outline_set`。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{parse_params, port_err};

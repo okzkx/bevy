@@ -23,9 +23,10 @@ use ash_macros::system;
 use bevy::{
     camera::{Camera, Projection},
     ecs::system::SystemParam,
-    pbr::StandardMaterial,
     prelude::*,
 };
+
+use crate::common::material::AshMaterial;
 
 use crate::render::{
     visibility_port::frustum_planes, ImageCache, LodSettings, MeshPool, Swapchain,
@@ -59,7 +60,7 @@ struct TickResources<'w> {
     lod_settings: Res<'w, LodSettings>,
     swapchain: Res<'w, Swapchain>,
     snapshot: Res<'w, GapSnapshot>,
-    std_materials: Res<'w, Assets<StandardMaterial>>,
+    std_materials: Res<'w, Assets<AshMaterial>>,
     lod_groups: Res<'w, LodGroups>,
 }
 
@@ -280,7 +281,7 @@ impl Plugin for AshResidencyPlugin {
                     .run_if(resource_exists::<ImageCache>)
                     .run_if(resource_exists::<InstanceLedger>)
                     .run_if(resource_exists::<LodGroups>)
-                    .run_if(resource_exists::<Assets<StandardMaterial>>)
+                    .run_if(resource_exists::<Assets<AshMaterial>>)
                     .run_if(resource_exists::<AssetRetirements>)
                     .run_if(resource_exists::<Swapchain>)
                     .run_if(resource_exists::<LodSettings>),

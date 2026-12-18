@@ -1,7 +1,7 @@
 use bevy::asset::AssetId;
-use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
+use crate::common::material::AshMaterial;
 use crate::render::{instance_abi::material_is_transparent, MeshPool};
 use crate::scene::{InstanceRow, LodGroups};
 
@@ -9,7 +9,7 @@ use crate::scene::{InstanceRow, LodGroups};
 #[derive(Clone, Copy)]
 pub(crate) struct DrawabilitySources<'a> {
     pub(crate) pool: &'a MeshPool,
-    pub(crate) std_materials: &'a Assets<StandardMaterial>,
+    pub(crate) std_materials: &'a Assets<AshMaterial>,
     pub(crate) lod_groups: &'a LodGroups,
     /// 保底锚开关：开启时 LOD 组行的锚 = 组内最粗变体（level MAX-1），该档缺席退回基准。
     pub(crate) floor_anchor: bool,
@@ -20,7 +20,7 @@ impl<'a> DrawabilitySources<'a> {
     /// 后续对 ledger 的可变借用）。
     pub(crate) fn new(
         pool: &'a MeshPool,
-        std_materials: &'a Assets<StandardMaterial>,
+        std_materials: &'a Assets<AshMaterial>,
         lod_groups: &'a LodGroups,
         floor_anchor: bool,
     ) -> Self {
@@ -36,7 +36,7 @@ impl<'a> DrawabilitySources<'a> {
     /// 可绘 = (槽号, 材质身份, 是否进透明层)。
     pub(crate) fn eval(
         self,
-    ) -> impl FnMut(&InstanceRow) -> Option<(u32, AssetId<StandardMaterial>, bool)> + 'a {
+    ) -> impl FnMut(&InstanceRow) -> Option<(u32, AssetId<AshMaterial>, bool)> + 'a {
         move |row| {
             let slot = row.instance_slot?;
             let anchor_id = self

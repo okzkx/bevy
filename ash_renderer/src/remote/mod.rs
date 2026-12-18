@@ -52,13 +52,10 @@ mod common;
 mod edit;
 mod features;
 
-use bevy::{
-    prelude::*,
-    remote::{
-        http::{HostPort, RemoteHttpPlugin, DEFAULT_PORT},
-        RemotePlugin,
-    },
-    render::RenderApp,
+use bevy::prelude::*;
+use bevy_remote::{
+    http::{RemoteHttpPlugin, DEFAULT_PORT},
+    RemotePlugin,
 };
 
 use self::{
@@ -262,22 +259,13 @@ impl Plugin for AshRemotePlugin {
             build_remote_plugin(),
             RemoteHttpPlugin::default().with_port(port),
         ));
-        // render subapp 的 BRP 端口跟随主端口 +1（build 时机早于 RenderStartup，
-        // 改写 HostPort 来得及）
-        if let Some(mut host) = app
-            .get_sub_app_mut(RenderApp)
-            .and_then(|render| render.world_mut().get_resource_mut::<HostPort>())
-        {
-            host.0 = port + 1;
-        }
         info!(
-            "[startup] BRP（{}）: http://127.0.0.1:{port}（render subapp :{}）",
+            "[startup] BRP（{}）: http://127.0.0.1:{port}",
             if is_dev_instance() {
                 "开发实例"
             } else {
                 "正式版"
             },
-            port + 1
         );
     }
 }
@@ -323,7 +311,7 @@ fn is_dev_instance() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::remote::RemoteMethods;
+    use bevy_remote::RemoteMethods;
 
     #[test]
     fn registers_all_106_custom_brp_methods() {
