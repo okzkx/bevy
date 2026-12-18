@@ -90,18 +90,16 @@ pub use passes::gi::{
     GiSettings, GiUiSnapshot, GI_PARAM_RANGES,
 };
 pub(crate) use passes::gi::{GiFrameDraw, GiPreparedFrame};
-pub(crate) use passes::ibl::IblBakePlan;
 pub use passes::ibl::{
-    port as ibl_port, IblBakeInput, IblGpu, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
+    port as ibl_port, IblSettings, IBL_FEATURE_ID, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
     IBL_PARAM_RANGES,
 };
 pub use passes::reflection::{
     port as reflection_port, ReflectionSettings, REFLECTION_FEATURE_ID, SSR_PARAM_RANGES,
 };
-pub(crate) use passes::shadow as shadow_prep;
 pub use passes::shadow::{
-    port as shadow_port, ShadowBackend, ShadowDebugMode, ShadowFrameDraw, ShadowGpu, ShadowQuality,
-    ShadowSettings, ShadowUiSnapshot, SHADOW_PARAM_RANGES,
+    port as shadow_port, ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings,
+    ShadowUiSnapshot, SHADOW_FEATURE_ID, SHADOW_PARAM_RANGES,
 };
 pub use passes::sky::{port as sky_port, SkySettings, SKY_PARAM_RANGES};
 pub use passes::ssao::{port as ssao_port, SsaoSettings, SSAO_FEATURE_ID, SSAO_PARAM_RANGES};

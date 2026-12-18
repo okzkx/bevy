@@ -5,9 +5,7 @@
 //! 依靠 Rust 确定性字段 Drop 顺序在编译期保证先毁管线、再毁池与集、再毁布局、最后毁图与缓冲，
 //! 零 `Option<ComputePipeline>`、零生产 `panic!`、零手写 `Drop`。
 
-use ash::{vk, Device};
 use bevy::log::info;
-use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
@@ -19,7 +17,7 @@ use crate::render::resident::tables::frame_uniform_table::FrameUniformTable;
 
 use super::config::bake_plan::{BakeState, MIN_CAPTURE_INTERVAL_SECS};
 use super::config::{IblBakeInput, IblBakePlan};
-use super::passes::bake_draw::{record_ibl_bake, IblBakeDraw, IblFrameDraw};
+use super::passes::bake_draw::IblBakeDraw;
 use super::passes::IblPipelines;
 use super::resources::readback::{readback_cube, readback_dfg};
 use super::resources::{
@@ -84,7 +82,6 @@ impl IblStage {
 }
 
 /// 环境光照的自治 GPU 运行时包（进程级，由 [`IblStage::finish`] 构造）。
-#[derive(Resource)]
 pub struct IblGpu {
     // 严格声明序 = 析构序：管线 → 池/集 → set 布局 → 视图/图像/采样器/缓冲 → 纯 CPU 账本。
     pipelines: IblPipelines,
@@ -160,37 +157,15 @@ impl IblGpu {
         self.state.plan(input)
     }
 
-    /// 组装本帧录制束（空计划时 `bake = None`，`set` 恒绑）。
+    /// 组装本帧烘焙轻句柄束（纯 `Copy`，供 [`super::passes::IblBakePass`] 执行）。
     #[must_use]
-    pub fn frame_draw(&self, plan: IblBakePlan) -> IblFrameDraw<'_> {
-        IblFrameDraw {
-            bake: (!plan.is_empty()).then_some(IblBakeDraw { gpu: self, plan }),
-            set: self.frame_set(),
-        }
+    pub(crate) fn bake_draw(&self, slot: usize, plan: IblBakePlan) -> IblBakeDraw {
+        IblBakeDraw::from_parts(slot, plan, &self.pipelines, &self.sets, &self.targets)
     }
 
     /// 仅在 `queue_submit` 成功后调用：发布布局初始化、DFG 完成与捕获 hash/节流账本。
     pub fn on_submitted(&mut self, plan: IblBakePlan) {
         self.state.commit(plan);
-    }
-
-    /// ② 段：录本帧烘焙计划（空计划直接返回）。
-    pub fn record_bake(
-        &self,
-        device: &Device,
-        cb: vk::CommandBuffer,
-        slot: usize,
-        plan: IblBakePlan,
-    ) {
-        record_ibl_bake(
-            device,
-            cb,
-            slot,
-            plan,
-            &self.pipelines,
-            &self.sets,
-            &self.targets,
-        );
     }
 
     /// 读回环境 cubemap 的某一级（6 面单次批量拷贝，原始 RGBA16F → f32）。

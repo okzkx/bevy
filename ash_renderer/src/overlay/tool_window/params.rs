@@ -10,8 +10,8 @@ use crate::render::{
     GiSettings, IblSettings, ImageCache, IndirectStats, LightGizmoSettings, LightGizmoStats,
     LodDiagnostics, LodSettings, MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings,
     OutlineSettings, OutlineStats, PerfLedger, PostGpu, RayTracingSettings, ReflectionSettings,
-    RenderMode, ShaderReloadState, ShadowGpu, ShadowSettings, SkySettings, SmaaSettings,
-    SsaoSettings, TodGradeState,
+    RenderFeatureHost, RenderMode, ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings,
+    SsaoSettings, TodGradeState, shadow_port,
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings,
@@ -91,7 +91,7 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     mesh_pool: Res<'w, MeshPool>,
     workload: Res<'w, WorkloadSettings>,
     shadow_settings: ResMut<'w, ShadowSettings>,
-    shadow_gpu: Option<Res<'w, ShadowGpu>>,
+    feature_host: Option<Res<'w, RenderFeatureHost>>,
     bloom_settings: ResMut<'w, BloomSettings>,
     smaa_settings: ResMut<'w, SmaaSettings>,
     sky_settings: ResMut<'w, SkySettings>,
@@ -373,7 +373,7 @@ impl ToolWindowParams<'_, '_> {
                     shadow: &mut self.shadow_settings,
                     trace: &self.frame_trace,
                     perf: &self.perf,
-                    snapshot: self.shadow_gpu.as_deref().map(ShadowGpu::ui_snapshot),
+                    snapshot: self.feature_host.as_deref().and_then(shadow_port::ui_snapshot),
                 }
                 .show(body);
                 page

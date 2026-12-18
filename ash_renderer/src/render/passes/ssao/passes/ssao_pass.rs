@@ -44,6 +44,8 @@ impl RenderPass for SsaoPass {
     }
 
     fn execute(&self, ctx: &PassExecuteCtx<'_>) {
+        // 若前序 GI 跳过，先推进游标过 SurfaceCache，避免 SSAO 耗时被误计到 GI 段。
+        ctx.ensure_timestamp_reached(TimestampPoint::SurfaceCache);
         if let Some(draw) = &self.draw {
             draw.record(ctx.device, ctx.cb);
         }

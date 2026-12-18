@@ -41,7 +41,6 @@ pub struct ShadowBuildDraw {
     pub groups: u32,
     pub counts: BufferHandle,
     pub counts_readback: BufferHandle,
-    pub compact: bool,
     pub dirty_mask: u8,
 }
 
@@ -95,7 +94,6 @@ impl ShadowBuildPass {
             groups: p.count.div_ceil(64),
             counts: p.counts,
             counts_readback: p.counts_readback,
-            compact: p.compact,
             dirty_mask: p.dirty_mask,
         }
     }

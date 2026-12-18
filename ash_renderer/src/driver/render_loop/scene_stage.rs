@@ -1,4 +1,4 @@
-//! `draw_frame` 阶段 1 实现：DrawList 增量组装、视图/灯光/IBL/AABB/阴影与分簇 UBO，
+//! `draw_frame` 阶段 1 实现：DrawList 增量组装、视图/灯光/AABB 与分簇 UBO，
 //! 以及模型/材质/在场/LOD 四实例环写入。
 
 use ash::vk;
@@ -14,9 +14,9 @@ use crate::{
 };
 
 use super::frame_input::FrameCoreInput;
-use super::stage_state::{resolve_display_mode, ScenePrepared};
+use super::stage_state::ScenePrepared;
 
-/// 执行阶段 1：组装 DrawList、写入阴影与分簇 UBO 以及本槽四实例环。
+/// 执行阶段 1：组装 DrawList、写入分簇 UBO 以及本槽四实例环。
 pub(super) fn run_scene_stage(
     core: &mut FrameCoreInput<'_, '_>,
     slot: usize,
@@ -51,7 +51,6 @@ pub(super) fn run_scene_stage(
     watch.rings_dirty_log_done();
 
     let render_mode = *core.scene.render_mode;
-    let display_mode = resolve_display_mode(render_mode, core.skin.shadow.settings.debug_mode);
     let view = FrameView::from_camera(&core.scene.cameras, &mut core.scratch.logs);
     let light = FrameLight::gather(
         &core.scene.lights,
@@ -62,8 +61,6 @@ pub(super) fn run_scene_stage(
         &mut core.scratch.logs,
     );
     watch.rings_view_light_done();
-
-    let ibl_plan = core.skin.ibl.prepare_plan(&core.scene.sky, &light, &view);
     watch.rings_ibl_done();
 
     let scene_aabb = core.scratch.scene_aabb_cache.get_or_update(
@@ -73,17 +70,6 @@ pub(super) fn run_scene_stage(
         scene_clean,
     );
     watch.rings_aabb_done();
-
-    let shadow_plan = core.skin.shadow.prepare_ubo(super::prepare::ShadowUboArgs {
-        ctx: &core.gpu.ctx,
-        extent,
-        slot,
-        view: &view,
-        light: &light,
-        scene_aabb,
-        scene_clean,
-        count: indirect_count,
-    })?;
     watch.rings_shadow_ubo_done();
     core.skin.cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
@@ -116,9 +102,6 @@ pub(super) fn run_scene_stage(
         view,
         light,
         render_mode,
-        display_mode,
-        ibl_plan,
-        shadow_plan,
         scene_aabb,
         scene_extents: scene_aabb.map_or(Vec3::ZERO, |(mn, mx)| mx - mn),
         scene_clean,

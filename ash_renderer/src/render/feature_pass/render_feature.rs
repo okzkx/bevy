@@ -14,6 +14,7 @@ use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::stats::frame_trace::FrameTrace;
 use crate::render::stats::prepared::SegmentOutcome;
 
 use super::feature_tier::FeatureTier;
@@ -218,6 +219,9 @@ pub trait RenderFeature: Send + Sync + 'static {
 
     /// 整帧命令缓冲 `queue_submit` 成功后由宿主统一回调，供时域历史翻转、槽新鲜度发布或收敛推进。
     fn on_submitted(&mut self, _slot: usize) {}
+
+    /// 可选：皮肤功能包将自身负责的静态 `FrameTrace` 阶段行写入追踪账本（衣物层默认留空）。
+    fn write_segment_trace(&self, _trace: &mut FrameTrace) {}
 }
 
 #[cfg(test)]

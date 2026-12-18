@@ -111,7 +111,6 @@ pub(crate) fn draw_frame(
     apply_frame_trace(
         &mut input.core.timing.frame_trace,
         &outcomes,
-        &input.core.skin.ibl.settings,
         &input.core.scene.sky,
         &input.core.aux.feature_host,
         latest,

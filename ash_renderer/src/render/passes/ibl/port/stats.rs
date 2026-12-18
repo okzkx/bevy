@@ -8,8 +8,9 @@ use crate::render::core::math::octahedral::{
     bucket_to_direction, direction_to_bucket, eval_probe_bucket,
 };
 use crate::render::core::port_error::{port_internal as internal_err, port_res as res, PortError};
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::ibl::config::IblSettings;
-use crate::render::passes::ibl::ibl_gpu::IblGpu;
+use crate::render::passes::ibl::ibl_feature::IblFeature;
 use crate::render::passes::ibl::resources::{
     IBL_PROBE_BUCKETS, IBL_PROBE_BUFFER_SIZE, IBL_PROBE_RESOLUTION, IBL_SH_BUFFER_SIZE,
     IBL_STATS_BUFFER_SIZE, IBL_STATS_FLOATS,
@@ -79,7 +80,10 @@ pub fn read_ibl_stats(world: &mut World) -> Result<IblStatsSnapshot, PortError> 
     let settings = IblSettingsSnapshot::from_settings(res::<IblSettings>(world)?);
     let (Some(ctx), Some(gpu)) = (
         world.get_resource::<Context>(),
-        world.get_resource::<IblGpu>(),
+        world
+            .get_resource::<RenderFeatureHost>()
+            .and_then(|host| host.feature::<IblFeature>())
+            .map(IblFeature::gpu),
     ) else {
         return Ok(IblStatsSnapshot {
             settings,

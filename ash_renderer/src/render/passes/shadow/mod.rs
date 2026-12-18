@@ -10,29 +10,23 @@
 //! |---|---|
 //! | `config/` | 设置唯一真源与范围表、四档画质画像、四级联光空间拟合 |
 //! | `resources/` | 类型化 UBO 打包/解码、`DEVICE_LOCAL` 缓冲与紧凑 MASK 命令环、深度图目标与描述符集 |
-//! | `passes/` | 命令组装 compute、深度光栅化管线、脏级联布局调度与录制束 |
-//! | `port/` | 对外窄控制面（`shadow_set` / `shadow_compact_set` / `shadow_stats`） |
-//! | `shadow_gpu.rs` | `ShadowStage` / `ShadowGpu` 运行时自治包 |
+//! | `passes/` | 命令组装 compute、深度光栅化管线、脏级联布局调度与三枚独立渲染通道 |
+//! | `port/` | 对外窄控制面（`shadow_set` / `shadow_compact_set` / `shadow_stats` / `ui_snapshot`） |
+//! | `shadow_gpu.rs` | `ShadowStage` / `ShadowGpu` 两阶段目标与管线装配 |
+//! | `shadow_feature.rs` | `ShadowFeature`（`FeatureTier::Skin` 三通道独立渲染功能管家） |
 
 pub mod config;
 pub mod passes;
 pub mod port;
 pub mod resources;
+mod shadow_feature;
 pub mod shadow_gpu;
 
 pub use self::config::{
-    cascade_matrices, ShadowBackend, ShadowCascadeInput, ShadowCascades, ShadowDebugMode,
-    ShadowQuality, ShadowSettings, SHADOW_PARAM_RANGES,
+    ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, SHADOW_PARAM_RANGES,
 };
-pub use self::passes::{
-    ScreenShadowDraw, ScreenShadowRtBindings, ShadowBuildParams, ShadowFrameDraw, ShadowPasses,
-    ShadowScheduleInput, ShadowWriteDraw,
-};
-pub use self::resources::{
-    pack_shadow_uniforms, ShadowUniformsData, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
-    SHADOW_FLAG_RT_BACKEND, SHADOW_FLAG_SMOOTH_BLEND, SHADOW_FLAG_TRANSPARENT,
-};
-pub use self::shadow_gpu::{ShadowGpu, ShadowStage, ShadowUiSnapshot};
+pub use self::shadow_feature::{ShadowFeature, SHADOW_FEATURE_ID};
+pub use self::shadow_gpu::{ShadowStage, ShadowUiSnapshot};
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;

@@ -14,8 +14,8 @@ use crate::{
     common::error_syntax::ResultTierExt,
     render::{
         frame_uniform_abi::pack_frame_uniforms, instance_abi::conservative_world_aabb,
-        FrameUniformTable, FrameUniformsData, IblSettings, ImageCache, InstanceTable, MeshPool,
-        RenderMode, SkySettings,
+        FrameUniformTable, FrameUniformsData, ImageCache, InstanceTable, MeshPool, RenderMode,
+        SkySettings,
     },
     scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings},
 };
@@ -151,7 +151,8 @@ pub(in crate::driver) struct FrameUboWriteArgs<'a> {
     pub(in crate::driver) light: &'a FrameLight,
     pub(in crate::driver) render_mode: RenderMode,
     pub(in crate::driver) sky: &'a SkySettings,
-    pub(in crate::driver) ibl: &'a IblSettings,
+    /// `(ibl_enabled, ibl_mode, ibl_intensity)`（由 `IblFeature` 发布至帧资源板）。
+    pub(in crate::driver) ibl_summary: (u32, u32, f32),
     pub(in crate::driver) scgi: [u32; 4],
 }
 
@@ -166,7 +167,7 @@ pub(in crate::driver) fn write_frame_ubo(
         light,
         render_mode,
         sky,
-        ibl,
+        ibl_summary: (ibl_enabled, ibl_mode, ibl_intensity),
         scgi,
     } = args;
     table
@@ -217,9 +218,9 @@ pub(in crate::driver) fn write_frame_ubo(
                 sky_sun: [sky.sun_gain, sky.sun_radius, 0.0, 0.0],
                 // 天空是环境光的上游：天空关掉时环境项回退常量
                 // ambient（不是黑），与 Unity 的 Ambient Mode=Skybox 同语义。
-                ibl_enabled: u32::from(ibl.enabled && sky.enabled),
-                ibl_mode: ibl.mode,
-                ibl_intensity: ibl.intensity,
+                ibl_enabled,
+                ibl_mode,
+                ibl_intensity,
                 // 常量天空：w 是开关。关时 rgb 保留原值也无妨（着色器先看 w）
                 sky_uniform: [
                     sky.uniform_radiance[0],

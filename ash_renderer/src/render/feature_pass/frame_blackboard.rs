@@ -8,6 +8,7 @@ use ash::vk;
 use bevy::math::{Mat4, Quat, Vec3};
 
 use crate::render::core::binding::set_layout::DescSet;
+use crate::render::core::device::buffer::BufferHandle;
 use crate::render::resident::render_mode::RenderMode;
 
 /// 本帧只读相机视图快照（纯数学值，零 ECS 依赖）。
@@ -124,6 +125,9 @@ pub struct FrameCoreTargets {
     /// 上帧就绪 Hi-Z 深度金字塔图像与级数（未就绪为 `vk::Image::null()` / `0`）。
     pub hiz_image: vk::Image,
     pub hiz_levels: u32,
+    /// 常驻几何大池顶点/索引缓冲（空场未建池时为 `None`，供阴影深度等几何通道消费）。
+    pub mesh_vertex_buffer: Option<BufferHandle>,
+    pub mesh_index_buffer: Option<BufferHandle>,
 }
 
 /// 皮肤核心通道向骨架主干及下游通道发布的强类型标准产出槽位。
@@ -136,6 +140,8 @@ pub struct SkinBlackboardOutputs {
     pub ibl_set: Option<DescSet>,
     /// 本帧是否触发天空 IBL 重烘（供 GI 等感知环境变化）。
     pub ibl_baked_this_frame: bool,
+    /// 写入主帧 UBO 的 IBL 摘要 `(ibl_enabled, ibl_mode, ibl_intensity)`。
+    pub ibl_frame_summary: Option<(u32, u32, f32)>,
     /// 阴影级联采样集（供延迟合成、透明前向与体积雾消费）。
     pub shadow_set: Option<DescSet>,
     /// 屏幕空间阴影遮罩集（含关闭态恒亮兜底集，供延迟合成消费）。

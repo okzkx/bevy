@@ -15,6 +15,8 @@ use crate::render::feature_pass::{
     FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, FeatureTier, RenderFeature,
     RenderPass, RenderPassQueue,
 };
+use crate::render::stats::frame_trace::{FrameTrace, SegmentId};
+use crate::render::stats::prepared::SegmentOutcome;
 
 use super::config::ReflectionSettings;
 use super::passes::{ReflectionPass, ReflectionPrepareInput, ReflectionSubmitted};
@@ -30,6 +32,7 @@ pub struct ReflectionFeature {
     settings: ReflectionSettings,
     pass: ReflectionPass,
     pending_submitted: Option<ReflectionSubmitted>,
+    last_outcome: SegmentOutcome,
 }
 
 impl ReflectionFeature {
@@ -48,6 +51,7 @@ impl ReflectionFeature {
             settings: ReflectionSettings::default(),
             pass: ReflectionPass::default(),
             pending_submitted: None,
+            last_outcome: SegmentOutcome::NotReady("尚未备料"),
         })
     }
 
@@ -141,6 +145,7 @@ impl RenderFeature for ReflectionFeature {
         if self.pass.has_draw() {
             queue.enqueue_single(&self.pass);
         }
+        self.last_outcome = prep.prepared.outcome;
         Ok(FeaturePrepareOutcome::from_segment_outcome(
             prep.prepared.outcome,
         ))
@@ -153,5 +158,9 @@ impl RenderFeature for ReflectionFeature {
     fn on_submitted(&mut self, slot: usize) {
         let submitted = self.pending_submitted.take();
         self.gpu.on_submitted(slot, submitted);
+    }
+
+    fn write_segment_trace(&self, trace: &mut FrameTrace) {
+        trace.apply(SegmentId::Ssr, self.last_outcome);
     }
 }

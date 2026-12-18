@@ -6,12 +6,10 @@ use crate::render::core::binding::set_layout::DescSet;
 use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::debug_draw::{DebugLineDraw, OutlineFrameDraw};
 use crate::render::passes::gi::GiFrameDraw;
-use crate::render::passes::ibl::IblFrameDraw;
 use crate::render::passes::lighting::cluster::ClusterFrameDraw;
 use crate::render::passes::overlay::UiDraw;
 use crate::render::passes::post::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
-use crate::render::passes::shadow::passes::ShadowFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
 use crate::render::passes::visibility::{CullDraw, HizFrameDraw, IndirectDraw, LodDraw};
 use crate::render::resident::tables::instance_table::VisibilityRingOps;
@@ -43,14 +41,10 @@ pub struct RenderFeatures<'a> {
     pub lod: Option<LodDraw>,
     /// indirect 绘制命令组装（空场为 `None`）。
     pub indirect: Option<IndirectDraw>,
-    /// 阴影：② 命令组装 + ③ 级联深度 + ⑤ 屏幕阴影遮罩与恒绑采样集。
-    pub shadow: ShadowFrameDraw,
     /// 光源分簇：② build dispatch（空场 `None`）与恒绑采样集（合成/透明前向）。
     pub cluster: ClusterFrameDraw,
     /// 透明层：② 收集/排序/组装 + ⑦ 透明前向绘制（空场或无透明材质为 `None`）。
     pub transparent: Option<TransparentFrame<'a>>,
-    /// 环境光照：② 烘焙（脏帧才录）与 ⑥/⑦ 绑进合成与透明前向的 IBL 集。
-    pub ibl: IblFrameDraw<'a>,
     /// 光线求交：② BLAS 待建命令 + TLAS 构建 + 调试主射线；关/未就绪为 `None`。
     pub ray_tracing: Option<RayTracingFrameDraw<'a>>,
 

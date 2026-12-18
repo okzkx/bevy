@@ -77,6 +77,7 @@ pub struct FeatureSummary {
 struct HostedFeature {
     feature: Box<dyn RenderFeature>,
     registration_seq: usize,
+    prepared_this_frame: bool,
     last_outcome: SegmentOutcome,
     last_pass_count: u8,
     last_first_event: Option<RenderPassEvent>,
@@ -163,6 +164,7 @@ impl RenderFeatureHost {
         self.features.push(HostedFeature {
             feature,
             registration_seq: seq,
+            prepared_this_frame: false,
             last_outcome: SegmentOutcome::Unknown("未备料"),
             last_pass_count: 0,
             last_first_event: None,
@@ -318,6 +320,7 @@ impl RenderFeatureHost {
         self.blackboard.begin_frame(init);
         self.queue.clear();
         for hosted in &mut self.features {
+            hosted.prepared_this_frame = false;
             hosted.last_outcome = SegmentOutcome::Unknown("待备料");
             hosted.last_pass_count = 0;
             hosted.last_first_event = None;
@@ -329,51 +332,71 @@ impl RenderFeatureHost {
         self.blackboard.seed_skin_outputs(skin);
     }
 
+    /// 按需提前备料单个指定 `id` 的功能包（本帧已备料则幂等跳过）。
+    pub fn prepare_feature(&mut self, id: &str, ctx: &Context) -> Result<()> {
+        let Some(idx) = self.features.iter().position(|h| h.feature.id() == id) else {
+            return Err(VulkanError::Init(format!("托管器缺少功能包 `{id}`")));
+        };
+        if self.features[idx].prepared_this_frame {
+            return Ok(());
+        }
+        self.prepare_index(idx, Some(ctx))
+    }
+
+    fn prepare_index(&mut self, idx: usize, ctx: Option<&Context>) -> Result<()> {
+        let tier = self.features[idx].feature.tier();
+        let seq = self.features[idx].registration_seq;
+        self.queue.begin_feature_scope(idx, tier, seq);
+        let outcome = {
+            #[cfg(test)]
+            let mut prep_ctx = match ctx {
+                Some(c) => FeaturePrepareCtx::new(c, &mut self.blackboard),
+                None => FeaturePrepareCtx::for_headless_test(&mut self.blackboard),
+            };
+            #[cfg(not(test))]
+            let mut prep_ctx = {
+                let Some(c) = ctx else {
+                    return Err(VulkanError::Init(
+                        "prepare_tier 缺少 Vulkan Context".to_owned(),
+                    ));
+                };
+                FeaturePrepareCtx::new(c, &mut self.blackboard)
+            };
+            self.features[idx]
+                .feature
+                .prepare(&mut prep_ctx, &mut self.queue)?
+        };
+        let (count, first_event) = self.queue.finish_feature_scope();
+        self.features[idx].prepared_this_frame = true;
+        self.features[idx].last_outcome = outcome.to_segment_outcome(count);
+        self.features[idx].last_pass_count = count.min(u8::MAX as usize) as u8;
+        self.features[idx].last_first_event = first_event;
+        Ok(())
+    }
+
     /// 内部备料分发（允许无显卡测试上下文复用同一套状态机与队列逻辑）。
     fn prepare_tier_inner(&mut self, tier: FeatureTier, ctx: Option<&Context>) -> Result<()> {
         for idx in 0..self.features.len() {
-            if self.features[idx].feature.tier() != tier {
+            if self.features[idx].feature.tier() != tier || self.features[idx].prepared_this_frame {
                 continue;
             }
             if tier == FeatureTier::Clothes {
                 if !self.clothes_enabled {
+                    self.features[idx].prepared_this_frame = true;
                     self.features[idx].last_outcome = SegmentOutcome::Disabled("衣物总开关关");
                     self.features[idx].last_pass_count = 0;
                     self.features[idx].last_first_event = None;
                     continue;
                 }
                 if !self.features[idx].feature.is_enabled() {
+                    self.features[idx].prepared_this_frame = true;
                     self.features[idx].last_outcome = SegmentOutcome::Disabled("单件关闭");
                     self.features[idx].last_pass_count = 0;
                     self.features[idx].last_first_event = None;
                     continue;
                 }
             }
-            let seq = self.features[idx].registration_seq;
-            self.queue.begin_feature_scope(idx, tier, seq);
-            let outcome = {
-                #[cfg(test)]
-                let mut prep_ctx = match ctx {
-                    Some(c) => FeaturePrepareCtx::new(c, &mut self.blackboard),
-                    None => FeaturePrepareCtx::for_headless_test(&mut self.blackboard),
-                };
-                #[cfg(not(test))]
-                let mut prep_ctx = {
-                    let Some(c) = ctx else {
-                        return Err(VulkanError::Init(
-                            "prepare_tier 缺少 Vulkan Context".to_owned(),
-                        ));
-                    };
-                    FeaturePrepareCtx::new(c, &mut self.blackboard)
-                };
-                self.features[idx]
-                    .feature
-                    .prepare(&mut prep_ctx, &mut self.queue)?
-            };
-            let (count, first_event) = self.queue.finish_feature_scope();
-            self.features[idx].last_outcome = outcome.to_segment_outcome(count);
-            self.features[idx].last_pass_count = count.min(u8::MAX as usize) as u8;
-            self.features[idx].last_first_event = first_event;
+            self.prepare_index(idx, ctx)?;
         }
         Ok(())
     }
@@ -563,6 +586,7 @@ impl RenderFeatureHost {
                 if hosted.feature.tier() != tier {
                     continue;
                 }
+                hosted.feature.write_segment_trace(trace);
                 let (state, reason) = outcome_to_trace(hosted.last_outcome);
                 trace.push_feature_pass(FeaturePassTrace {
                     feature_id: hosted.feature.id(),

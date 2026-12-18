@@ -10,21 +10,21 @@
 //! |---|---|
 //! | `config/` | `IblSettings`、`IBL_PARAM_RANGES` 与 `IblBakePlan` / 穷尽 `sky_hash` 烘焙规划 |
 //! | `resources/` | 描述符集布局/池（RAII）、进程级 cubemap/DFG/SH/GlobalProbe 目标与单次 6-layer 回读 |
-//! | `passes/` | 七条内部 compute 管线（非 `Option`）与 ② 段烘焙录制束 |
+//! | `passes/` | 七条内部 compute 管线（非 `Option`）与 `IblBakePass`（`PreCompute`） |
 //! | `ibl_gpu.rs` | 两阶段初始化（`IblStage` → `IblGpu`）、字段 Drop 序保析构与 `on_submitted` |
+//! | `ibl_feature.rs` | `IblFeature`（`FeatureTier::Skin` 独立渲染功能管家） |
 //! | `port/` | 对外强类型窄控制面（原子 `ibl_set` / `ibl_stats` / `ibl_census`） |
 
 mod config;
+mod ibl_feature;
 mod ibl_gpu;
 mod passes;
 pub mod port;
 mod resources;
 
-pub use self::config::{
-    IblBakeInput, IblBakePlan, IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES,
-};
-pub use self::ibl_gpu::{IblGpu, IblStage};
-pub use self::passes::IblFrameDraw;
+pub use self::config::{IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES};
+pub use self::ibl_feature::{IblFeature, IBL_FEATURE_ID};
+pub use self::ibl_gpu::IblStage;
 pub(crate) use self::passes::{
     BRDF_LUT_PIPELINE, GLOBAL_PROBE_PIPELINE, PREFILTER_PIPELINE, SH_CHECK_PIPELINE,
     SH_PROJECT_PIPELINE, SH_REDUCE_PIPELINE, SKY_CAPTURE_PIPELINE,

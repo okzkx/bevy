@@ -7,8 +7,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, IblInput, OverlayInput, PostInput,
-    ShadowInput, TransparentInput, VisibilityInput,
+    ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, OverlayInput, PostInput,
+    TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -49,8 +49,6 @@ pub(super) struct FrameTimingInput<'w> {
 /// 皮肤核心渲染功能取用束（尚未迁入统一托管器的直管皮肤与共享光源/G-buffer/后处理链）。
 #[derive(SystemParam)]
 pub(super) struct SkinFeatureInputs<'w, 's> {
-    pub(super) ibl: IblInput<'w>,
-    pub(super) shadow: ShadowInput<'w>,
     pub(super) gi: GiInput<'w>,
     pub(super) cluster: ClusterInput<'w, 's>,
     pub(super) post: PostInput<'w>,
@@ -130,8 +128,6 @@ impl<'w, 's> FrameInput<'w, 's> {
             gbuffer: &mut self.core.skin.post.gbuffer,
             lighting: &mut self.core.skin.cluster.gpu,
             transparent: &mut self.transparent.gpu,
-            ibl: &mut self.core.skin.ibl.gpu,
-            shadow: &mut self.core.skin.shadow.gpu,
             gi: &mut self.core.skin.gi.gpu,
             post: &mut self.core.skin.post.gpu,
             debug_draw: &mut self.core.aux.debug_draw.gpu,

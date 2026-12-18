@@ -62,13 +62,11 @@ pub(super) fn run_submit_stage(
         },
         lod: pf.lod,
         indirect: pf.indirect,
-        shadow: pf.shadow,
         cluster: ClusterFrameDraw {
             build: pf.cluster_build,
             set: core.skin.cluster.gpu.clusters().frame_set(slot),
         },
         transparent: pf.transparent,
-        ibl: core.skin.ibl.gpu.frame_draw(sc.ibl_plan),
         ray_tracing: pf.ray_tracing,
         gi: GiFeatureDraw {
             draw: pf.gi,
@@ -95,7 +93,6 @@ pub(super) fn run_submit_stage(
     drop(feature);
 
     core.skin.post.gpu.on_submitted(slot, has_exposure);
-    core.skin.ibl.gpu.on_submitted(sc.ibl_plan);
     core.skin.cluster.gpu.on_submitted(slot, has_cluster_build);
     core.scene
         .instance_table

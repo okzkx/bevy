@@ -387,18 +387,20 @@ impl ShadowWriteDraw {
         device: &Device,
         cb: vk::CommandBuffer,
         shadow_set: DescSet,
-        mark: &FrameMark<'_>,
+        mark: Option<&FrameMark<'_>>,
     ) {
         unsafe {
             for (c, map_view) in self.views.iter().enumerate() {
                 if (self.dirty_mask & (1u8 << c)) != 0 {
                     self.record_cascade(device, cb, shadow_set, c, *map_view);
                 }
-                match c {
-                    0 => mark.mark(TimestampPoint::ShadowC0),
-                    1 => mark.mark(TimestampPoint::ShadowC1),
-                    2 => mark.mark(TimestampPoint::ShadowC2),
-                    _ => {}
+                if let Some(mark) = mark {
+                    match c {
+                        0 => mark.mark(TimestampPoint::ShadowC0),
+                        1 => mark.mark(TimestampPoint::ShadowC1),
+                        2 => mark.mark(TimestampPoint::ShadowC2),
+                        _ => {}
+                    }
                 }
             }
         }

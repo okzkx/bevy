@@ -2,10 +2,9 @@
 //! 统一两阶段初始化、拆除顺序与 UI 诊断快照。
 
 use ash::vk;
-use bevy::prelude::Resource;
 
 use crate::common::error::Result;
-use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -76,7 +75,6 @@ impl ShadowStage {
 /// 级联阴影自治 GPU 运行时资源。
 ///
 /// 字段声明顺序即 `Drop` 顺序：先拆三条管线，再拆 `targets`。
-#[derive(Resource)]
 pub struct ShadowGpu {
     pipeline: ShadowPipeline,
     build_pass: ShadowBuildPass,
@@ -116,21 +114,9 @@ impl RenderPackLifecycle for ShadowGpu {
 }
 
 impl ShadowGpu {
-
-    /// 指定帧槽的阴影描述符集。
-    #[must_use]
-    pub fn frame_set(&self, slot: usize) -> DescSet {
-        self.targets.frame_set(slot)
-    }
-
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建屏幕阴影遮罩目标族（幂等）。
     pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.targets.ensure_screen_extent_idle(ctx, extent)
-    }
-
-    /// 窗口 resize 时重建屏幕阴影遮罩目标族（幂等）。
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.targets.ensure_screen_extent(ctx, extent)
     }
 
     /// 确保深度数组分辨率与屏幕遮罩尺寸对齐当前质量档位与窗口尺寸；深度数组重建时自动清空级联缓存。
@@ -166,22 +152,10 @@ impl ShadowGpu {
         self.cache.invalidate();
     }
 
-    /// 缓存命中与跳过统计快照。
-    #[must_use]
-    pub fn cache_stats(&self) -> ShadowCacheStats {
-        self.cache.stats()
-    }
-
     /// 当前设备是否已建成可选 RT 太阳阴影管线。
     #[must_use]
     pub fn rt_supported(&self) -> bool {
         self.screen_pass.rt_eval_rec().is_some()
-    }
-
-    /// 最近一帧是否实际运行了 RT 太阳阴影后端。
-    #[must_use]
-    pub fn rt_active(&self) -> bool {
-        self.last_rt_active
     }
 
     pub(crate) fn set_rt_active(&mut self, active: bool) {

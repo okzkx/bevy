@@ -9,6 +9,7 @@ use crate::render::core::port_error::{
     port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut,
     port_u32_at as u32_at, PortError,
 };
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::resident::tables::instance_table::InstanceTable;
 use crate::render::stats::gpu_timer::ShadowGpuTimings;
 use crate::render::stats::perf_ledger::PerfLedger;
@@ -18,7 +19,8 @@ use super::super::passes::ShadowCacheStats;
 use super::super::resources::{
     decode_shadow_ubo, SHADOW_COUNTS_SIZE, SHADOW_COUNTS_WORDS, SHADOW_UBO_SIZE,
 };
-use super::super::shadow_gpu::ShadowGpu;
+use super::super::shadow_feature::ShadowFeature;
+use super::super::shadow_gpu::ShadowUiSnapshot;
 
 /// 实例世界 AABB（min / max，米）。
 pub type WorldAabb = ([f32; 3], [f32; 3]);
@@ -93,6 +95,12 @@ pub struct ShadowStatsSnapshot {
     pub slots: Vec<ShadowSlotStats>,
 }
 
+/// 供调试界面只读查询当前阴影运行时诊断快照（经 `RenderFeatureHost` 解耦查靶）。
+#[must_use]
+pub fn ui_snapshot(host: &RenderFeatureHost) -> Option<ShadowUiSnapshot> {
+    host.feature::<ShadowFeature>().map(ShadowFeature::ui_snapshot)
+}
+
 /// 读回全部帧槽的阴影 UBO、DEVICE_LOCAL 标记环（按需一次性 staging）与压缩计数。
 pub fn read_shadow_stats(
     world: &mut World,
@@ -101,7 +109,10 @@ pub fn read_shadow_stats(
     let settings = res::<ShadowSettings>(world)?.clone();
     let (enabled, force_update, min_caster_texels) =
         (settings.enabled, settings.force_update, settings.min_caster_texels);
-    let ui_snap = res::<ShadowGpu>(world)?.ui_snapshot();
+    let ui_snap = res::<RenderFeatureHost>(world)?
+        .feature::<ShadowFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 ShadowFeature"))?
+        .ui_snapshot();
     let cache = ui_snap.cache;
     let timings_ms = world
         .get_resource::<PerfLedger>()
@@ -127,7 +138,11 @@ pub fn read_shadow_stats(
 
     for frame_slot in 0..MAX_FRAMES_IN_FLIGHT {
         let (ubo_bytes, mark_handle, count_bytes, compact) = {
-            let mut gpu = res_mut::<ShadowGpu>(world)?;
+            let mut host = res_mut::<RenderFeatureHost>(world)?;
+            let gpu = host
+                .feature_mut::<ShadowFeature>()
+                .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 ShadowFeature"))?
+                .gpu_mut();
             let compact = gpu.targets().compact();
             let mark_handle = gpu.targets().mark_handle(frame_slot);
             let targets = gpu.targets_mut();
