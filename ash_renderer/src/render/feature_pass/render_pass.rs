@@ -55,7 +55,6 @@ impl<'a> PassExecuteCtx<'a> {
     }
 
     /// 供已接入全帧 24 点时间戳表的核心皮肤通道写入精确段界点位（队列不支持时间戳时静默跳过）。
-    #[allow(dead_code)]
     pub(crate) fn mark_timestamp(&self, point: TimestampPoint) {
         if let Some(mark) = self.mark {
             mark.mark(point);

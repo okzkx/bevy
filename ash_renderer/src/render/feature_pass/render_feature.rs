@@ -137,6 +137,19 @@ pub enum FeaturePrepareOutcome {
 }
 
 impl FeaturePrepareOutcome {
+    /// 从既有功能调度自报结果无损转换为独立通道备料结论。
+    #[must_use]
+    pub fn from_segment_outcome(outcome: SegmentOutcome) -> Self {
+        match outcome {
+            SegmentOutcome::Recorded => Self::Active,
+            SegmentOutcome::RecordedNote(note) => Self::ActiveNote(note),
+            SegmentOutcome::Disabled(reason) => Self::Disabled(reason),
+            SegmentOutcome::AutoSkipped(reason) => Self::AutoSkipped(reason),
+            SegmentOutcome::NotReady(reason) => Self::NotReady(reason),
+            SegmentOutcome::Unknown(reason) => Self::AutoSkipped(reason),
+        }
+    }
+
     /// 转换为通用段追踪结论（结合实际入队通道数兜底，杜绝“零通道却报录制”失真）。
     #[must_use]
     pub fn to_segment_outcome(self, enqueued_passes: usize) -> SegmentOutcome {

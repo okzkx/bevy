@@ -11,7 +11,6 @@ use crate::render::passes::lighting::cluster::ClusterFrameDraw;
 use crate::render::passes::overlay::UiDraw;
 use crate::render::passes::post::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
-use crate::render::passes::reflection::ReflectionFrameDraw;
 use crate::render::passes::shadow::passes::ShadowFrameDraw;
 use crate::render::passes::ssao::SsaoFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
@@ -68,10 +67,6 @@ pub struct RenderFeatures<'a> {
     pub gi: GiFeatureDraw,
     /// 环境光遮蔽：⑤ 两段 dispatch 与合成恒绑 AO 集。
     pub ssao: SsaoFeatureDraw,
-
-    // ---- ⑥ 主着色与反射 ----
-    /// 屏幕空间反射：⑥ 紧接合成之后、透明层之前；关档或非 Lambert 调试模式为 `None`。
-    pub reflection: Option<ReflectionFrameDraw>,
 
     // ---- ⑨ 后处理与呈现出口 + ⑩ 调试叠层与界面 ----
     /// ⑨/⑩ 后处理与呈现出口束：Exposure → Bloom → Tonemap → ColorScope → SMAA → neighborhood。

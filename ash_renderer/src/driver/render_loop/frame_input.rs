@@ -8,7 +8,7 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
     ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, IblInput, OverlayInput, PostInput,
-    ReflectionInput, ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
+    ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -53,7 +53,6 @@ pub(super) struct SkinFeatureInputs<'w, 's> {
     pub(super) shadow: ShadowInput<'w>,
     pub(super) gi: GiInput<'w>,
     pub(super) ssao: SsaoInput<'w>,
-    pub(super) reflection: ReflectionInput<'w>,
     pub(super) cluster: ClusterInput<'w, 's>,
     pub(super) post: PostInput<'w>,
 }
@@ -136,7 +135,6 @@ impl<'w, 's> FrameInput<'w, 's> {
             shadow: &mut self.core.skin.shadow.gpu,
             gi: &mut self.core.skin.gi.gpu,
             ssao: &mut self.core.skin.ssao.gpu,
-            reflection: &mut self.core.skin.reflection.gpu,
             post: &mut self.core.skin.post.gpu,
             debug_draw: &mut self.core.aux.debug_draw.gpu,
             overlay: &mut self.core.aux.overlay.gpu,

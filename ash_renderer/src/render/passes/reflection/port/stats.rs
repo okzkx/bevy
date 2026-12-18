@@ -8,8 +8,9 @@ use crate::common::bytes::half_to_f32;
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::one_shot_readback::readback_image_region;
 use crate::render::core::port_error::{port_internal as internal_err, port_res as res, PortError};
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::reflection::config::ReflectionSettings;
-use crate::render::passes::reflection::reflection_gpu::ReflectionGpu;
+use crate::render::passes::reflection::reflection_feature::ReflectionFeature;
 use crate::render::stats::perf_ledger::PerfLedger;
 
 /// 抽样步长（纹素）：2D 网格每 4 行 × 每 4 列取 1 点（1/16 抽样）。
@@ -69,7 +70,10 @@ fn resolve_slot(requested: Option<u32>, written: Option<usize>) -> Result<usize,
 /// `slot` 越界、资源缺席或反射图读回失败。
 pub fn read_ssr_stats(p: SsrStatsParams, world: &World) -> Result<SsrStatsSnapshot, PortError> {
     let settings = *res::<ReflectionSettings>(world)?;
-    let targets = res::<ReflectionGpu>(world)?.targets();
+    let targets = res::<RenderFeatureHost>(world)?
+        .feature::<ReflectionFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 ReflectionFeature"))?
+        .targets();
     let extent = targets.half_extent();
     let full_extent = targets.full_extent();
     let written = targets.ledger().written_slot();

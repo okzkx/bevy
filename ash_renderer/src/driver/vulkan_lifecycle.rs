@@ -89,7 +89,8 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let bindless_texture_table = BindlessTextureTable::new(&ctx, &mut uploader, TABLE_CAPACITY)?;
     let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
 
-    // ---- 全部 13 个核心功能包（骨架 → 皮肤 → 末段调试壳）统一阶段 A/B 装配 ----
+    // ---- 统一核心功能包 + 皮肤层独立通道装配（阶段 A/B） ----
+    let mut feature_host = RenderFeatureHost::default();
     let (packs, set_layouts) = CoreRenderPacks::init_all(
         &ctx,
         &mut uploader,
@@ -98,10 +99,10 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         &bindless_texture_table,
         &instance_table,
         swapchain.extent,
+        &mut feature_host,
     )?;
 
-    // ---- 统一独立渲染通道托管器（挂载衣物层及后续迁入范式的皮肤包） ----
-    let mut feature_host = RenderFeatureHost::default();
+    // ---- 挂载衣物层独立通道（在皮肤之后注册，退出时严格先于皮肤逆序拆除） ----
     let mut create_ctx = FeatureCreateCtx {
         ctx: &ctx,
         set_layouts: &set_layouts,

@@ -96,10 +96,8 @@ pub use passes::ibl::{
     IBL_PARAM_RANGES,
 };
 pub use passes::reflection::{
-    port as reflection_port, ReflectionFrameDraw, ReflectionGpu, ReflectionPrepareInput,
-    ReflectionSettings, SSR_PARAM_RANGES,
+    port as reflection_port, ReflectionSettings, REFLECTION_FEATURE_ID, SSR_PARAM_RANGES,
 };
-pub(crate) use passes::reflection::{ReflectionPrepared, ReflectionSubmitted};
 pub(crate) use passes::shadow as shadow_prep;
 pub use passes::shadow::{
     port as shadow_port, ShadowBackend, ShadowDebugMode, ShadowFrameDraw, ShadowGpu, ShadowQuality,

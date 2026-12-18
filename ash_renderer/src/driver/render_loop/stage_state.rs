@@ -14,10 +14,9 @@ use crate::{
         debug_draw_prep::{DebugLineDraw, OutlineFrameDraw},
         visibility_prep::{CullDraw, IndirectDraw, LodDraw, OcclusionDraw},
         ClusterBuildDraw, DescSet, FrameSample, FrameTrace, GiFrameDraw, GiSettings, IblBakePlan,
-        IblSettings, InstanceTable, PostPrepared, RayTracingFrameDraw, ReflectionFrameDraw,
-        ReflectionSubmitted, RenderFeatureHost, RenderMode, SegmentId, SegmentOutcome,
-        ShadowDebugMode, ShadowFrameDraw, SkySettings, SsaoFrameDraw, TraceState, TransparentFrame,
-        VisibilityRingOps,
+        IblSettings, InstanceTable, PostPrepared, RayTracingFrameDraw, RenderFeatureHost,
+        RenderMode, SegmentId, SegmentOutcome, ShadowDebugMode, ShadowFrameDraw, SkySettings,
+        SsaoFrameDraw, TraceState, TransparentFrame, VisibilityRingOps,
     },
 };
 
@@ -81,8 +80,6 @@ pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) cluster_build: Option<ClusterBuildDraw>,
     pub(super) ssao: Option<SsaoFrameDraw>,
     pub(super) ssao_set: DescSet,
-    pub(super) reflection: Option<ReflectionFrameDraw>,
-    pub(super) reflection_submitted: Option<ReflectionSubmitted>,
     pub(super) gi: Option<GiFrameDraw>,
     pub(super) scgi_set: DescSet,
     pub(super) post: PostPrepared,

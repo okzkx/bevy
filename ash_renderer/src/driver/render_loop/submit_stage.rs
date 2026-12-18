@@ -78,7 +78,6 @@ pub(super) fn run_submit_stage(
             draw: pf.ssao,
             set: pf.ssao_set,
         },
-        reflection: pf.reflection,
         post: pf.post.draw,
         selection_outline: pf.selection_outline,
         debug_lines: pf.debug_lines,
@@ -115,7 +114,6 @@ pub(super) fn run_submit_stage(
         extent,
     );
     core.skin.ssao.gpu.on_submitted(slot, has_ssao);
-    core.skin.reflection.gpu.on_submitted(slot, pf.reflection_submitted);
     core.aux.feature_host.on_submitted_all(slot);
     watch.record_done();
 

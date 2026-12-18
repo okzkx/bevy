@@ -326,11 +326,8 @@ impl FramePool {
         unsafe { composite_pass.record(device, cb) };
         mark.mark(TimestampPoint::Composite);
 
-        if let Some(ssr) = feature.reflection.as_ref() {
-            ssr.record(device, cb);
-        }
         self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterComposite, Some(mark));
-        mark.mark(TimestampPoint::Ssr);
+        mark.ensure_reached(TimestampPoint::Ssr);
     }
 
     /// 透明前向：在同一 HDR 目标上 `LOAD` + 混合，深度重绑只测不写，结束后立即将深度归还 `SHADER_READ_ONLY_OPTIMAL`。

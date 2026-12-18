@@ -17,8 +17,8 @@ use crate::{
     render::{
         DescSet, FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets,
         FrameSceneInfo, FrameSunInfo, FrameTimingInfo, GiEmissiveIncrement, GiPreparedFrame,
-        Prepared, RayTracingPrepared, ReflectionPrepared, SegmentOutcome, SkinBlackboardOutputs,
-        SsaoFrameDraw, TlasDirtyHint, MAX_FRAMES_IN_FLIGHT,
+        Prepared, RayTracingPrepared, SegmentOutcome, SkinBlackboardOutputs, SsaoFrameDraw,
+        TlasDirtyHint, MAX_FRAMES_IN_FLIGHT, REFLECTION_FEATURE_ID,
     },
 };
 
@@ -26,18 +26,17 @@ use super::frame_input::{FrameCoreInput, PassFrame, RayTracingInput};
 use super::prepare::{
     create_overlay_draw, prepare_debug_draw, prepare_ray_tracing, prepare_visibility,
     shadow_frame_draw, transparent_draw, DebugDrawFrameArgs, GiFrameArgs, RayTracingFrameArgs,
-    ReflectionFrameArgs, ShadowDrawArgs, TransparentInput,
+    ShadowDrawArgs, TransparentInput,
 };
 use super::stage_state::{
     build_visibility_ring_ops, compute_scgi_pack, FrameOutcomes, PreparedFeatures, ScenePrepared,
 };
 
-/// 皮肤屏幕前光照/反射录制束产出（同时代表本帧主帧 UBO 已写入）。
+/// 皮肤屏幕前光照录制束产出（同时代表本帧主帧 UBO 已写入）。
 struct SkinLightingPrepared {
     ssao: Prepared<SsaoFrameDraw>,
     ssao_set: DescSet,
     gi: GiPreparedFrame,
-    refl: ReflectionPrepared,
     scgi_pack: [u32; 4],
 }
 
@@ -287,7 +286,11 @@ pub(super) fn run_feature_stage<'rt, 't>(
         transparent: transparent_prepared.outcome,
         gi: skin.gi.prepared.outcome,
         ssao: skin.ssao.outcome,
-        reflection: skin.refl.prepared.outcome,
+        reflection: core
+            .aux
+            .feature_host
+            .feature_outcome(REFLECTION_FEATURE_ID)
+            .unwrap_or(SegmentOutcome::NotReady("托管器缺少 reflection")),
         bloom: post_prepared.outcomes.bloom,
         exposure: post_prepared.outcomes.exposure,
         color_scope: post_prepared.outcomes.color_scope,
@@ -307,8 +310,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
         cluster_build: cluster_prepared.draw,
         ssao: skin.ssao.draw,
         ssao_set: skin.ssao_set,
-        reflection: skin.refl.prepared.draw,
-        reflection_submitted: skin.refl.submitted,
         gi: skin.gi.prepared.draw,
         scgi_set: skin.gi.scgi_set,
         post: post_prepared,
@@ -364,18 +365,6 @@ fn prepare_skin_lighting_and_frame_ubo(
             },
         },
     )?;
-    let refl = core.skin.reflection.prepare(ReflectionFrameArgs {
-        ctx: &core.gpu.ctx,
-        view: &sc.view,
-        display_mode: sc.display_mode,
-        slot,
-        extent,
-        gbuffer: &core.skin.post.gbuffer,
-        frame_set,
-        ibl_set: core.skin.ibl.gpu.frame_set(),
-        scgi_set: gi.scgi_set,
-        ssao_set,
-    })?;
     let scgi_pack = compute_scgi_pack(
         &core.skin.gi.settings,
         gi.scgi_consumer,
@@ -397,7 +386,6 @@ fn prepare_skin_lighting_and_frame_ubo(
         ssao,
         ssao_set,
         gi,
-        refl,
         scgi_pack,
     })
 }

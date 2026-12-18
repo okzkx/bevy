@@ -2,7 +2,6 @@
 //! 按 `scale` 懒重建、帧备料（[`ReflectionGpu::prepare`]）与提交后历史翻转（[`ReflectionGpu::on_submitted`]）。
 
 use ash::vk;
-use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
@@ -55,7 +54,6 @@ impl ReflectionStage {
 /// 屏幕空间反射自治 GPU 运行时资源。
 ///
 /// 字段声明顺序即 `Drop` 顺序：先拆四条管线，再拆 `targets`（含池、布局与图像）。
-#[derive(Resource)]
 pub struct ReflectionGpu {
     pipelines: ReflectionPipelines,
     targets: ReflectionTargets,
@@ -91,15 +89,6 @@ impl ReflectionGpu {
     pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         let scale = self.targets.scale();
         self.targets.ensure_idle(ctx, extent, scale)
-    }
-
-    /// 窗口 resize 时按当前 scale 幂等重建反射目标。
-    ///
-    /// # Errors
-    /// 图像重建或描述符更新失败。
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        let scale = self.targets.scale();
-        self.targets.ensure(ctx, extent, scale)
     }
 
     /// 帧首确保目标尺寸与 `scale` 匹配并组装本帧录制束与待提交历史更新载荷。
