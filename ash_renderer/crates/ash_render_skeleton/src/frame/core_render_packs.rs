@@ -40,12 +40,12 @@ use super::frame_pool::FramePool;
 /// 全部 5 个独立核心皮肤包均托管于 `RenderFeatureHost`，不再登记在此）。
 pub const CORE_PACK_MANIFEST: &[(&str, RenderPackTier)] = &[
     // 层 1 · 骨架核心（6 包：含可选硬件光追底座与零拷贝呈现出口 PostGpu）
-    ("RayTracingGpu", RenderPackTier::Skeleton),
-    ("VisibilityGpu", RenderPackTier::Skeleton),
-    ("GBufferGpu", RenderPackTier::Skeleton),
-    ("LightingGpu", RenderPackTier::Skeleton),
-    ("TransparentGpu", RenderPackTier::Skeleton),
-    ("PostGpu", RenderPackTier::Skeleton),
+    ("RayTracingGpu", RenderPackTier::Base),
+    ("VisibilityGpu", RenderPackTier::Base),
+    ("GBufferGpu", RenderPackTier::Base),
+    ("LightingGpu", RenderPackTier::Base),
+    ("TransparentGpu", RenderPackTier::Base),
+    ("PostGpu", RenderPackTier::Base),
     // 末段 · 开发调试与交互工具壳（2 包）
     ("DebugDrawGpu", RenderPackTier::DebugShell),
     ("OverlayGpu", RenderPackTier::DebugShell),
@@ -329,9 +329,9 @@ mod tests {
 
         // 确认严格按 Skeleton → Skin → DebugShell 分段递增
         let tier_rank = |t: RenderPackTier| match t {
-            RenderPackTier::Skeleton => 0u8,
-            RenderPackTier::Skin => 1,
-            RenderPackTier::Clothes => 2,
+            RenderPackTier::Base => 0u8,
+            RenderPackTier::Feature => 1,
+            RenderPackTier::Extension => 2,
             RenderPackTier::DebugShell => 3,
         };
         for pair in CORE_PACK_MANIFEST.windows(2) {

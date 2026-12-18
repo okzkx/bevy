@@ -13,7 +13,7 @@
 //! | `passes/` | 按帧内顺序拆分的 6 组独立 pass 录制束 + 统一帧调度编排 `scheduler` + 两枚独立渲染通道 |
 //! | `port/` | 对外控制面（`gi_set` / `gi_stats` / `scgi_stats` / `scgi_low_probe` / `gi_census` / `gi_estimate_probe` / `ui_snapshot` / `camera_sky_openness`） |
 //! | `gi_gpu.rs` | `GiStage` / `GiGpu` 两阶段目标与管线装配 |
-//! | `gi_feature.rs` | `GiFeature`（`FeatureTier::Skin` 两通道独立渲染功能管家） |
+//! | `gi_feature.rs` | `GiFeature`（`FeatureTier::Feature` 两通道独立渲染功能管家） |
 
 pub mod config;
 #[cfg(test)]

@@ -13,7 +13,7 @@
 //! | `passes/` | 命令组装 compute、深度光栅化管线、脏级联布局调度与三枚独立渲染通道 |
 //! | `port/` | 对外窄控制面（`shadow_set` / `shadow_compact_set` / `shadow_stats` / `ui_snapshot`） |
 //! | `shadow_gpu.rs` | `ShadowStage` / `ShadowGpu` 两阶段目标与管线装配 |
-//! | `shadow_feature.rs` | `ShadowFeature`（`FeatureTier::Skin` 三通道独立渲染功能管家） |
+//! | `shadow_feature.rs` | `ShadowFeature`（`FeatureTier::Feature` 三通道独立渲染功能管家） |
 
 pub mod config;
 pub mod passes;

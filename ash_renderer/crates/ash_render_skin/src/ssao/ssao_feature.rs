@@ -1,4 +1,4 @@
-//! 屏幕空间环境光遮蔽皮肤功能管家（[`SsaoFeature`]）：按 `FeatureTier::Skin` 接入统一
+//! 屏幕空间环境光遮蔽皮肤功能管家（[`SsaoFeature`]）：按 `FeatureTier::Feature` 接入统一
 //! 独立渲染通道范式，收口设置同步、帧备料、向 `FrameBlackboard` 稳定发布 `ssao_set`
 //!（算法关档时自动交出 1×1 白图兜底集保证延迟合成管线布局恒定）、`PreLighting` 通道投递、
 //! 提交后新鲜度发布、缩窗与热重载；核心常驻不可整包关闭或卸载。
@@ -75,7 +75,7 @@ impl RenderFeature for SsaoFeature {
     }
 
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Skin
+        FeatureTier::Feature
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -128,7 +128,7 @@ impl RenderFeature for SsaoFeature {
             },
         )?;
         // 无论内部算法开关是否启用，必向帧资源板发布合法 AO 采样集（关档为 1×1 白图兜底集）
-        ctx.blackboard.skin.ssao_set = Some(ao_set);
+        ctx.blackboard.feature.ssao_set = Some(ao_set);
 
         self.pass.set_draw(prep.draw);
         if self.pass.has_draw() {

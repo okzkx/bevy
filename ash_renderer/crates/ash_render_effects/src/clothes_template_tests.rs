@@ -19,7 +19,7 @@ use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::{BindingDesc, DescKind, DescSet, SetLayoutDesc};
 use ash_render_core::core::pipeline::render_pack_lifecycle::RenderPackTier;
 use ash_render_core::feature_pass::{
-    ClothesBlackboardValue, FeatureHostError, FeaturePrepareCtx, FeaturePrepareOutcome,
+    ExtensionBlackboardValue, FeatureHostError, FeaturePrepareCtx, FeaturePrepareOutcome,
     FeatureResizeCtx, FeatureTier, FrameBlackboardInit, FrameTimingInfo, PassExecuteCtx,
     RenderFeature, RenderFeatureHost, RenderPass, RenderPassEvent, RenderPassQueue,
 };
@@ -116,7 +116,7 @@ impl RenderFeature for MockWeatherFeature {
         "模拟多通道天气"
     }
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Clothes
+        FeatureTier::Extension
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -147,10 +147,10 @@ impl RenderFeature for MockWeatherFeature {
         if !self.settings.enabled {
             return Ok(FeaturePrepareOutcome::Disabled("天气参数关闭"));
         }
-        // 通过衣物黑板扩展槽发布湿润强度供下游通道只读消费
-        ctx.blackboard.publish_clothes_slot(
+        // 通过扩展黑板槽位发布湿润强度供下游通道只读消费
+        ctx.blackboard.publish_extension_slot(
             "weather_wetness",
-            ClothesBlackboardValue::Scalar(self.settings.wetness),
+            ExtensionBlackboardValue::Scalar(self.settings.wetness),
         );
         queue.enqueue(0, &self.wetness_pass);
         if self.settings.precip_active {
@@ -217,7 +217,7 @@ impl RenderFeature for MockSkinFeature {
         "模拟核心皮肤 SSAO"
     }
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Skin
+        FeatureTier::Feature
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -240,11 +240,11 @@ impl RenderFeature for MockSkinFeature {
         queue: &mut RenderPassQueue,
     ) -> Result<FeaturePrepareOutcome> {
         if !self.algorithm_enabled {
-            // 核心皮肤算法关闭时仍必须向黑板交出兜底绑定集，保证延迟合成管线布局恒定
-            ctx.blackboard.skin.ssao_set = Some(self.fallback_set);
+            // 核心特性算法关闭时仍必须向黑板交出兜底绑定集，保证延迟合成管线布局恒定
+            ctx.blackboard.feature.ssao_set = Some(self.fallback_set);
             return Ok(FeaturePrepareOutcome::Disabled("算法开关关"));
         }
-        ctx.blackboard.skin.ssao_set = Some(self.active_set);
+        ctx.blackboard.feature.ssao_set = Some(self.active_set);
         queue.enqueue_single(&self.pass);
         Ok(FeaturePrepareOutcome::Active)
     }
@@ -309,8 +309,11 @@ fn multi_pass_clothes_template_end_to_end_with_skin_guardrails() {
     });
     host.prepare_all_headless().unwrap();
 
-    assert_eq!(host.blackboard().skin.ssao_set, Some(active_ao));
-    assert_eq!(host.blackboard().clothes_scalar("weather_wetness"), Some(0.65));
+    assert_eq!(host.blackboard().feature.ssao_set, Some(active_ao));
+    assert_eq!(
+        host.blackboard().extension_scalar("weather_wetness"),
+        Some(0.65)
+    );
     assert_eq!(
         host.queued_passes_for(RenderPassEvent::PreLighting),
         vec![
@@ -328,10 +331,10 @@ fn multi_pass_clothes_template_end_to_end_with_skin_guardrails() {
     trace.begin_frame();
     host.write_trace(&mut trace);
     assert_eq!(trace.feature_passes().len(), 2);
-    assert_eq!(trace.feature_passes()[0].tier, RenderPackTier::Skin);
+    assert_eq!(trace.feature_passes()[0].tier, RenderPackTier::Feature);
     assert_eq!(trace.feature_passes()[0].pass_count, 1);
     assert_eq!(trace.feature_passes()[0].state, TraceState::Recorded);
-    assert_eq!(trace.feature_passes()[1].tier, RenderPackTier::Clothes);
+    assert_eq!(trace.feature_passes()[1].tier, RenderPackTier::Extension);
     assert_eq!(trace.feature_passes()[1].pass_count, 2);
     assert_eq!(trace.feature_passes()[1].state, TraceState::Recorded);
 
@@ -361,32 +364,32 @@ fn multi_pass_clothes_template_end_to_end_with_skin_guardrails() {
     host.begin_frame(FrameBlackboardInit::default());
     host.prepare_all_headless().unwrap();
 
-    assert_eq!(host.blackboard().skin.ssao_set, Some(fallback_ao));
+    assert_eq!(host.blackboard().feature.ssao_set, Some(fallback_ao));
     assert_eq!(
         host.queued_passes_for(RenderPassEvent::PreLighting),
         vec![("mock_weather", "weather_surface_wetness")]
     );
     assert!(!host.has_active_passes(RenderPassEvent::PostTransparent));
 
-    // 4. 衣物总开关一键归零：衣物零备料零通道，皮肤仍正常交兜底集
-    host.set_clothes_enabled(false);
+    // 4. 扩展总开关一键归零：扩展零备料零通道，特性仍正常交兜底集
+    host.set_extensions_enabled(false);
     host.begin_frame(FrameBlackboardInit::default());
     host.prepare_all_headless().unwrap();
-    assert_eq!(host.blackboard().skin.ssao_set, Some(fallback_ao));
+    assert_eq!(host.blackboard().feature.ssao_set, Some(fallback_ao));
     assert!(!host.has_active_passes(RenderPassEvent::PreLighting));
     trace.begin_frame();
     host.write_trace(&mut trace);
     assert_eq!(trace.feature_passes()[1].state, TraceState::Disabled);
-    assert_eq!(trace.feature_passes()[1].reason, Some("衣物总开关关"));
+    assert_eq!(trace.feature_passes()[1].reason, Some("扩展总开关关"));
 
-    // 5. 皮肤护栏拒绝卸载与整包关闭；衣物支持同名热替换并立即释放 v1
+    // 5. 特性护栏拒绝卸载与整包关闭；扩展支持同名热替换并立即释放 v1
     assert!(matches!(
         host.unregister("mock_ssao"),
-        Err(FeatureHostError::CoreSkinProtected { .. })
+        Err(FeatureHostError::CoreFeatureProtected { .. })
     ));
     assert!(matches!(
         host.set_enabled("mock_ssao", false),
-        Err(FeatureHostError::CoreSkinProtected { .. })
+        Err(FeatureHostError::CoreFeatureProtected { .. })
     ));
     host.register(Box::new(MockWeatherFeature {
         version: 2,

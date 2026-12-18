@@ -168,19 +168,19 @@ pub(super) fn run_feature_stage<'rt, 't>(
 
     core.aux
         .feature_host
-        .prepare_skin(&core.gpu.ctx)
-        .or_fatal("皮肤独立通道备料失败，渲染链无法继续")?;
+        .prepare_features(&core.gpu.ctx)
+        .or_fatal("特性独立通道备料失败，渲染链无法继续")?;
     watch.rings_prepare_gi_done();
 
     // 3. 消费黑板发布的极简 IBL/SCGI 摘要写入 352B 主帧 UBO（保持跨端布局零改动）。
     let (ibl_summary, scgi_pack, display_mode) = {
         let bb = core.aux.feature_host.blackboard();
         let ibl_summary = bb
-            .skin
+            .feature
             .ibl_frame_summary
             .ok_or_fatal("写主帧 UBO 缺少黑板 IBL 摘要，渲染链无法继续")?;
         let scgi_pack = bb
-            .skin
+            .feature
             .gi_frame_summary
             .ok_or_fatal("写主帧 UBO 缺少黑板 GI 摘要，渲染链无法继续")?;
         (ibl_summary, scgi_pack, bb.scene.display_mode)
@@ -270,16 +270,16 @@ pub(super) fn run_feature_stage<'rt, 't>(
     )?;
     let post_prepared = core.skin.post.prepare(slot, display_mode)?;
     {
-        let skin_out = &mut core.aux.feature_host.blackboard_mut().skin;
-        skin_out.exposure_set = Some(post_prepared.draw.exposure_state_set());
-        skin_out.bloom_set = Some(post_prepared.draw.bloom_params_set());
+        let feature_out = &mut core.aux.feature_host.blackboard_mut().feature;
+        feature_out.exposure_set = Some(post_prepared.draw.exposure_state_set());
+        feature_out.bloom_set = Some(post_prepared.draw.bloom_params_set());
     }
 
-    // 5. 备料全部衣物层通道并锁定本帧有序队列索引（空衣物时零开销）。
+    // 5. 备料全部扩展层通道并锁定本帧有序队列索引（空扩展时零开销）。
     core.aux
         .feature_host
-        .prepare_clothes(&core.gpu.ctx)
-        .or_fatal("衣物独立通道备料失败，渲染链无法继续")?;
+        .prepare_extensions(&core.gpu.ctx)
+        .or_fatal("扩展独立通道备料失败，渲染链无法继续")?;
     core.aux.feature_host.finalize_queue();
 
     let debug_overlay = SegmentOutcome::from_active(

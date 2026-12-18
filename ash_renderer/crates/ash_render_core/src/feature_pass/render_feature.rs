@@ -2,7 +2,7 @@
 //!
 //! 对应 Unity URP 的 `ScriptableRendererFeature`：长期持有管线、私有目标与跨帧状态，
 //! 统一接管创建、设置同步、每帧备料（向 [`RenderPassQueue`] 投递 0~N 个通道）、提交后回执、
-//! 窗口缩放重建与着色器热重载，退出时随宿主严格按“先衣物后皮肤”反序析构。
+//! 窗口缩放重建与着色器热重载，退出时随宿主严格按“先扩展后特性”反序析构。
 
 use std::any::Any;
 
@@ -131,7 +131,7 @@ pub enum FeaturePrepareOutcome {
     Active,
     /// 本帧正常执行且带简短说明（如 `"脏帧烘焙"` / `"缓存命中"`）。
     ActiveNote(&'static str),
-    /// 由功能内部设置开关关闭（如 `SsaoSettings.enabled == false`，皮肤层仍须发布兜底绑定集）。
+    /// 由功能内部设置开关关闭（如 `SsaoSettings.enabled == false`，特性层仍须发布兜底绑定集）。
     Disabled(&'static str),
     /// 本帧按场景/模式/静态冻结条件自动跳过。
     AutoSkipped(&'static str),
@@ -176,7 +176,7 @@ pub trait RenderFeature: Send + Sync + 'static {
     /// 供调试总览与日志展示的中文名称。
     fn label(&self) -> &'static str;
 
-    /// 所属层级：`Skin` 核心常驻不可卸载/整包关闭，`Clothes` 可随时拔插与总开关归零。
+    /// 所属层级：`Feature` 核心常驻不可卸载/整包关闭，`Extension` 可随时拔插与总开关归零。
     fn tier(&self) -> FeatureTier;
 
     /// 支持类型安全只读向下转型（供各功能包 `port` 控制面、诊断回读与 UI 只读快照查询）。
@@ -185,17 +185,17 @@ pub trait RenderFeature: Send + Sync + 'static {
     /// 支持类型安全可变向下转型。
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
-    /// 当前是否处于整包启用态；`FeatureTier::Skin` 恒为 `true`，托管器会拦截对其的整包关闭调用。
+    /// 当前是否处于整包启用态；`FeatureTier::Feature` 恒为 `true`，托管器会拦截对其的整包关闭调用。
     fn is_enabled(&self) -> bool {
         true
     }
 
-    /// 仅对 `FeatureTier::Clothes` 生效的单件启停开关（`Skin` 禁止整包关闭，保持默认空实现即可）。
+    /// 仅对 `FeatureTier::Extension` 生效的单件启停开关（`Feature` 禁止整包关闭，保持默认空实现即可）。
     fn set_enabled(&mut self, _enabled: bool) {}
 
     /// 每帧开始前从 Bevy `World` 同步本功能的纯数据 `*Settings` 资源。
     ///
-    /// 新建衣物只需在此 `world.get_resource::<MySettings>()`，无需修改任何骨架或驱动参数束。
+    /// 新建扩展只需在此 `world.get_resource::<MySettings>()`，无需修改任何基础层或驱动参数束。
     fn extract_settings(&mut self, _world: &mut World) {}
 
     /// 帧结束后可选将内部自适应更新的配置回写到 Bevy `World`（如 GI 自适应体素规格）。
@@ -209,7 +209,7 @@ pub trait RenderFeature: Send + Sync + 'static {
         Ok(())
     }
 
-    /// 是否要求骨架光追 TLAS 为 MASK 材质启用 alpha test（默认 `false`）。
+    /// 是否要求基础层光追 TLAS 为 MASK 材质启用 alpha test（默认 `false`）。
     fn wants_rt_mask_alpha_test(&self) -> bool {
         false
     }
@@ -238,7 +238,7 @@ pub trait RenderFeature: Send + Sync + 'static {
     /// 整帧命令缓冲 `queue_submit` 成功后由宿主统一回调，供时域历史翻转、槽新鲜度发布或收敛推进。
     fn on_submitted(&mut self, _slot: usize) {}
 
-    /// 可选：皮肤功能包将自身负责的静态 `FrameTrace` 阶段行写入追踪账本（衣物层默认留空）。
+    /// 可选：特性功能包将自身负责的静态 `FrameTrace` 阶段行写入追踪账本（扩展层默认留空）。
     fn write_segment_trace(&self, _trace: &mut FrameTrace) {}
 }
 

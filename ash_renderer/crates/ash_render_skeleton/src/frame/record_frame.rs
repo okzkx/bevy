@@ -288,7 +288,7 @@ unsafe fn record_shading_and_reflection(
 ) -> Result<()> {
     let skin = feature
         .feature_host
-        .map(|host| &host.blackboard().skin)
+        .map(|host| &host.blackboard().feature)
         .ok_or_else(|| VulkanError::Init("延迟合成缺少统一通道托管器黑板".to_owned()))?;
     let (
         Some(shadow_set),
@@ -350,7 +350,7 @@ unsafe fn record_transparent_forward(
     };
     let (Some(ibl_set), Some(shadow_set)) = feature
         .feature_host
-        .map(|h| (h.blackboard().skin.ibl_set, h.blackboard().skin.shadow_set))
+        .map(|h| (h.blackboard().feature.ibl_set, h.blackboard().feature.shadow_set))
         .unwrap_or((None, None))
     else {
         return Err(VulkanError::Init(

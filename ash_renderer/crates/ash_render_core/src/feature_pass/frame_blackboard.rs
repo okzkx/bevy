@@ -1,7 +1,7 @@
-//! 标准帧资源板（[`FrameBlackboard`]）：骨架向皮肤/衣物提供只读核心信息，皮肤向骨架与下游
-//! 衣物发布强类型标准绑定集，衣物之间通过跨帧复用的轻量扩展槽做只读联动。
+//! 标准帧资源板（[`FrameBlackboard`]）：基础层向特性/扩展层提供只读核心信息，特性层向基础主干与下游
+//! 扩展层发布强类型标准绑定集，扩展之间通过跨帧复用的轻量扩展槽做只读联动。
 //!
-//! 热路径设计纪律：核心与皮肤槽位全为编译期强类型字段（零哈希、零拼写风险）；衣物扩展槽复用
+//! 热路径设计纪律：基础与特性槽位全为编译期强类型字段（零哈希、零拼写风险）；扩展槽复用
 //! 跨帧 `Vec` 容量，每帧 `begin_frame` 仅清空长度、稳态零堆分配。
 
 use ash::vk;
@@ -101,7 +101,7 @@ impl Default for FrameSceneInfo {
     }
 }
 
-/// 骨架核心提供的只读公共描述符集。
+/// 基础层提供的只读公共描述符集。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameCoreSets {
     pub frame_uniform_set: Option<DescSet>,
@@ -115,7 +115,7 @@ pub struct FrameCoreSets {
     pub ray_scene_set: Option<DescSet>,
 }
 
-/// 骨架核心提供的渲染目标句柄（通道按所在 [`super::RenderPassEvent`] 布局契约读写）。
+/// 基础层提供的渲染目标句柄（通道按所在 [`super::RenderPassEvent`] 布局契约读写）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameCoreTargets {
     pub hdr_image: vk::Image,
@@ -135,12 +135,12 @@ pub struct FrameCoreTargets {
     pub mesh_index_buffer: Option<BufferHandle>,
 }
 
-/// 皮肤核心通道向骨架主干及下游通道发布的强类型标准产出槽位。
+/// 特性核心通道向基础主干及下游通道发布的强类型标准产出槽位。
 ///
-/// 皮肤包即便内部算法开关关闭，也必须在 `prepare` 中写入安全的兜底绑定集
-/// （如 1×1 白图 AO 集、恒亮阴影遮罩集），保证骨架延迟合成的管线布局恒定零报错。
+/// 特性包即便内部算法开关关闭，也必须在 `prepare` 中写入安全的兜底绑定集
+/// （如 1×1 白图 AO 集、恒亮阴影遮罩集），保证基础延迟合成的管线布局恒定零报错。
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SkinBlackboardOutputs {
+pub struct FeatureBlackboardOutputs {
     /// IBL 环境光只读采样集（供延迟合成、透明前向与大气/云层消费）。
     pub ibl_set: Option<DescSet>,
     /// 本帧是否触发天空 IBL 重烘（供 GI 等感知环境变化）。
@@ -159,15 +159,15 @@ pub struct SkinBlackboardOutputs {
     pub outdoor_sky_openness: Option<f32>,
     /// 环境光遮蔽（SSAO）采样集（含关闭态 1×1 白图兜底集，供延迟合成与 SSR 消费）。
     pub ssao_set: Option<DescSet>,
-    /// 自动曝光只读缓冲集（预留给后处理皮肤润色与骨架呈现出口解耦）。
+    /// 自动曝光只读缓冲集（预留给后处理特性润色与基础呈现出口解耦）。
     pub exposure_set: Option<DescSet>,
-    /// Bloom 泛光输出采样集（预留给后处理皮肤润色与骨架呈现出口解耦）。
+    /// Bloom 泛光输出采样集（预留给后处理特性润色与基础呈现出口解耦）。
     pub bloom_set: Option<DescSet>,
 }
 
-/// 衣物层扩展黑板槽位承载的轻量只读值（全部为 `Copy`，零堆分配）。
+/// 扩展层黑板槽位承载的轻量只读值（全部为 `Copy`，零堆分配）。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ClothesBlackboardValue {
+pub enum ExtensionBlackboardValue {
     DescSet(DescSet),
     ImageView {
         image: vk::Image,
@@ -178,9 +178,9 @@ pub enum ClothesBlackboardValue {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ClothesSlotEntry {
+struct ExtensionSlotEntry {
     key: &'static str,
-    value: ClothesBlackboardValue,
+    value: ExtensionBlackboardValue,
 }
 
 /// 单帧核心初始化载荷：由帧循环在 `prepare` 前一次性填入 [`FrameBlackboard`]。
@@ -194,7 +194,7 @@ pub struct FrameBlackboardInit {
     pub core_targets: FrameCoreTargets,
 }
 
-/// 全局标准帧资源板：跨帧复用内部容量，每帧先由骨架写入基础信息，再由各皮肤/衣物通道有序发布产出。
+/// 全局标准帧资源板：跨帧复用内部容量，每帧先由基础层写入核心快照，再由各特性/扩展通道有序发布产出。
 #[derive(Debug, Default)]
 pub struct FrameBlackboard {
     pub timing: FrameTimingInfo,
@@ -203,15 +203,15 @@ pub struct FrameBlackboard {
     pub scene: FrameSceneInfo,
     pub core_sets: FrameCoreSets,
     pub core_targets: FrameCoreTargets,
-    pub skin: SkinBlackboardOutputs,
-    clothes_slots: Vec<ClothesSlotEntry>,
+    pub feature: FeatureBlackboardOutputs,
+    extension_slots: Vec<ExtensionSlotEntry>,
     active_lights: Vec<LightRecord>,
     light_dirty_writes_total: u64,
     dirty_model_slots: Vec<u32>,
 }
 
 impl FrameBlackboard {
-    /// 开始新帧：刷新骨架基础快照、清空皮肤产出槽与衣物扩展槽（保留 `Vec` 容量，零堆分配）。
+    /// 开始新帧：刷新基础层快照、清空特性产出槽与扩展槽（保留 `Vec` 容量，零堆分配）。
     pub fn begin_frame(&mut self, init: FrameBlackboardInit) {
         self.timing = init.timing;
         self.camera = init.camera;
@@ -219,8 +219,8 @@ impl FrameBlackboard {
         self.scene = init.scene;
         self.core_sets = init.core_sets;
         self.core_targets = init.core_targets;
-        self.skin = SkinBlackboardOutputs::default();
-        self.clothes_slots.clear();
+        self.feature = FeatureBlackboardOutputs::default();
+        self.extension_slots.clear();
         self.active_lights.clear();
         self.light_dirty_writes_total = 0;
         self.dirty_model_slots.clear();
@@ -236,7 +236,7 @@ impl FrameBlackboard {
         self.active_lights.extend(lights);
     }
 
-    /// 本帧活跃局部光源列表（供 GI 光源重要性采样及未来体积雾/闪电等衣物通道消费）。
+    /// 本帧活跃局部光源列表（供 GI 光源重要性采样及未来体积雾/闪电等扩展通道消费）。
     #[must_use]
     pub fn active_lights(&self) -> &[LightRecord] {
         &self.active_lights
@@ -260,69 +260,70 @@ impl FrameBlackboard {
         &self.dirty_model_slots
     }
 
-    /// 兼容过渡辅助：在皮肤包尚未全部迁入 `RenderFeatureHost` 时，由主干写入现役皮肤产出集供衣物消费。
-    pub fn seed_skin_outputs(&mut self, skin: SkinBlackboardOutputs) {
-        self.skin = skin;
+    /// 兼容过渡辅助：将特性层产出集一次性写入黑板供下游通道消费。
+    pub fn seed_feature_outputs(&mut self, feature: FeatureBlackboardOutputs) {
+        self.feature = feature;
     }
 
-    /// 发布或覆盖一条衣物层只读扩展槽（同 `key` 原地覆写，稳态零堆分配）。
-    pub fn publish_clothes_slot(&mut self, key: &'static str, value: ClothesBlackboardValue) {
-        if let Some(entry) = self.clothes_slots.iter_mut().find(|e| e.key == key) {
+    /// 发布或覆盖一条扩展层只读槽位（同 `key` 原地覆写，稳态零堆分配）。
+    pub fn publish_extension_slot(&mut self, key: &'static str, value: ExtensionBlackboardValue) {
+        if let Some(entry) = self.extension_slots.iter_mut().find(|e| e.key == key) {
             entry.value = value;
         } else {
-            self.clothes_slots.push(ClothesSlotEntry { key, value });
+            self.extension_slots
+                .push(ExtensionSlotEntry { key, value });
         }
     }
 
-    /// 按键读取任意衣物扩展槽原始值。
+    /// 按键读取任意扩展槽原始值。
     #[must_use]
-    pub fn clothes_slot(&self, key: &str) -> Option<ClothesBlackboardValue> {
-        self.clothes_slots
+    pub fn extension_slot(&self, key: &str) -> Option<ExtensionBlackboardValue> {
+        self.extension_slots
             .iter()
             .find(|e| e.key == key)
             .map(|e| e.value)
     }
 
-    /// 按键读取衣物发布的描述符集。
+    /// 按键读取扩展发布的描述符集。
     #[must_use]
-    pub fn clothes_set(&self, key: &str) -> Option<DescSet> {
-        match self.clothes_slot(key) {
-            Some(ClothesBlackboardValue::DescSet(set)) => Some(set),
+    pub fn extension_set(&self, key: &str) -> Option<DescSet> {
+        match self.extension_slot(key) {
+            Some(ExtensionBlackboardValue::DescSet(set)) => Some(set),
             _ => None,
         }
     }
 
-    /// 按键读取衣物发布的标量值。
+    /// 按键读取扩展发布的标量值。
     #[must_use]
-    pub fn clothes_scalar(&self, key: &str) -> Option<f32> {
-        match self.clothes_slot(key) {
-            Some(ClothesBlackboardValue::Scalar(v)) => Some(v),
+    pub fn extension_scalar(&self, key: &str) -> Option<f32> {
+        match self.extension_slot(key) {
+            Some(ExtensionBlackboardValue::Scalar(v)) => Some(v),
             _ => None,
         }
     }
 
-    /// 按键读取衣物发布的 `vec4` 参数。
+    /// 按键读取扩展发布的 `vec4` 参数。
     #[must_use]
-    pub fn clothes_vec4(&self, key: &str) -> Option<[f32; 4]> {
-        match self.clothes_slot(key) {
-            Some(ClothesBlackboardValue::Vec4(v)) => Some(v),
+    pub fn extension_vec4(&self, key: &str) -> Option<[f32; 4]> {
+        match self.extension_slot(key) {
+            Some(ExtensionBlackboardValue::Vec4(v)) => Some(v),
             _ => None,
         }
     }
 
-    /// 按键读取衣物发布的图像与视图句柄。
+    /// 按键读取扩展发布的图像与视图句柄。
     #[must_use]
-    pub fn clothes_image(&self, key: &str) -> Option<(vk::Image, vk::ImageView)> {
-        match self.clothes_slot(key) {
-            Some(ClothesBlackboardValue::ImageView { image, view }) => Some((image, view)),
+    pub fn extension_image(&self, key: &str) -> Option<(vk::Image, vk::ImageView)> {
+        match self.extension_slot(key) {
+            Some(ExtensionBlackboardValue::ImageView { image, view }) => Some((image, view)),
             _ => None,
         }
     }
 
-    /// 当前帧已发布的衣物扩展槽数量。
+    /// 当前帧已发布的扩展槽数量。
     #[must_use]
-    pub fn clothes_slot_count(&self) -> usize {
-        self.clothes_slots.len()
+    pub fn extension_slot_count(&self) -> usize {
+        self.extension_slots.len()
     }
 }
 
@@ -333,7 +334,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blackboard_resets_skin_and_clothes_slots_while_reusing_capacity() {
+    fn blackboard_resets_feature_and_extension_slots_while_reusing_capacity() {
         let mut bb = FrameBlackboard::default();
         bb.begin_frame(FrameBlackboardInit {
             timing: FrameTimingInfo {
@@ -347,32 +348,35 @@ mod tests {
             },
             ..FrameBlackboardInit::default()
         });
-        bb.skin.outdoor_sky_openness = Some(0.75);
-        bb.publish_clothes_slot("fog_density", ClothesBlackboardValue::Scalar(0.25));
-        bb.publish_clothes_slot("fog_density", ClothesBlackboardValue::Scalar(0.5));
-        bb.publish_clothes_slot("wind_vec", ClothesBlackboardValue::Vec4([1.0, 0.0, 2.0, 4.0]));
-        bb.publish_clothes_slot(
+        bb.feature.outdoor_sky_openness = Some(0.75);
+        bb.publish_extension_slot("fog_density", ExtensionBlackboardValue::Scalar(0.25));
+        bb.publish_extension_slot("fog_density", ExtensionBlackboardValue::Scalar(0.5));
+        bb.publish_extension_slot(
+            "wind_vec",
+            ExtensionBlackboardValue::Vec4([1.0, 0.0, 2.0, 4.0]),
+        );
+        bb.publish_extension_slot(
             "rain_depth",
-            ClothesBlackboardValue::ImageView {
+            ExtensionBlackboardValue::ImageView {
                 image: vk::Image::from_raw(0x10),
                 view: vk::ImageView::from_raw(0x20),
             },
         );
 
-        assert_eq!(bb.clothes_slot_count(), 3);
-        assert_eq!(bb.clothes_scalar("fog_density"), Some(0.5));
-        assert_eq!(bb.clothes_vec4("wind_vec"), Some([1.0, 0.0, 2.0, 4.0]));
+        assert_eq!(bb.extension_slot_count(), 3);
+        assert_eq!(bb.extension_scalar("fog_density"), Some(0.5));
+        assert_eq!(bb.extension_vec4("wind_vec"), Some([1.0, 0.0, 2.0, 4.0]));
         assert_eq!(
-            bb.clothes_image("rain_depth"),
+            bb.extension_image("rain_depth"),
             Some((vk::Image::from_raw(0x10), vk::ImageView::from_raw(0x20)))
         );
-        assert_eq!(bb.skin.outdoor_sky_openness, Some(0.75));
-        let cap_before = bb.clothes_slots.capacity();
+        assert_eq!(bb.feature.outdoor_sky_openness, Some(0.75));
+        let cap_before = bb.extension_slots.capacity();
 
         // 下一帧清空长度但不释放已预留容量
         bb.begin_frame(FrameBlackboardInit::default());
-        assert_eq!(bb.clothes_slot_count(), 0);
-        assert_eq!(bb.skin.outdoor_sky_openness, None);
-        assert_eq!(bb.clothes_slots.capacity(), cap_before);
+        assert_eq!(bb.extension_slot_count(), 0);
+        assert_eq!(bb.feature.outdoor_sky_openness, None);
+        assert_eq!(bb.extension_slots.capacity(), cap_before);
     }
 }

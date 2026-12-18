@@ -1,6 +1,6 @@
 //! 核心皮肤渲染包（`ash_render_skin`）：
 //! 程序化天空、IBL、级联/屏幕阴影、表面缓存 GI、SSAO 与 SSR。
-//! 全部 5 个可编程皮肤通道以 `FeatureTier::Skin` 托管于 `RenderFeatureHost`，
+//! 全部 5 个可编程皮肤通道以 `FeatureTier::Feature` 托管于 `RenderFeatureHost`，
 //! 与 `ash_render_skeleton`、`ash_render_effects` 严格平级并行编译。
 
 pub mod gi;

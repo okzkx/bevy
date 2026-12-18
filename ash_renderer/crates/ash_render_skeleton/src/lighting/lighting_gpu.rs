@@ -72,7 +72,7 @@ impl RenderPackLifecycle for LightingGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Skeleton
+        RenderPackTier::Base
     }
 
     fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {

@@ -1,4 +1,4 @@
-//! 帧阶段单一元数据真源：集中声明整帧着色顺序（①～⑪）、三层归属（骨架/皮肤/调试工具壳）、
+//! 帧阶段单一元数据真源：集中声明整帧着色顺序（①～⑪）、三层归属（基础/特性/调试工具壳）、
 //! 中文展示名、父子折叠分组、开关控制类型、GPU 计时提取与详情页跳转语义。
 //!
 //! `frame_trace.rs`、`driver/render_loop/stage_state.rs` 与 `overlay/tool_window/pipeline_overview.rs`
@@ -47,7 +47,7 @@ pub enum StageToggle {
 pub enum StageControl {
     /// 绑定用户可切换开关。
     Toggle(StageToggle),
-    /// 骨架必录主干（不可关），附常开原因说明。
+    /// 基础层必录主干（不可关），附常开原因说明。
     AlwaysOn(&'static str),
     /// 无独立用户开关，随场景或上级条件自动决定。
     Auto(&'static str),
@@ -90,28 +90,28 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     // ---- ① 帧首进场 ----
     FrameStageSpec {
         id: SegmentId::FrameStart,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "① 帧首进场（屏障 + 计时起点）",
         group: StageGroup::TopLevel,
         expand_group: None,
-        control: StageControl::AlwaysOn("骨架：进场屏障与计时起点，每帧必录"),
+        control: StageControl::AlwaysOn("基础：进场屏障与计时起点，每帧必录"),
         detail_page: None,
         gpu_ms: None,
     },
     // ---- ② 前置计算 ----
     FrameStageSpec {
         id: SegmentId::ComputeTotal,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "② 前置计算（10 项子步骤）",
         group: StageGroup::TopLevel,
         expand_group: Some(StageGroup::ComputeSub),
-        control: StageControl::AlwaysOn("骨架：② 前置计算总段（点左侧 ▶/▼ 展开子步骤）"),
+        control: StageControl::AlwaysOn("基础：② 前置计算总段（点左侧 ▶/▼ 展开子步骤）"),
         detail_page: None,
         gpu_ms: Some(|s| s.gpu_compute_ms),
     },
     FrameStageSpec {
         id: SegmentId::Ibl,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "IBL 烘焙与应用",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -121,7 +121,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::RayTracingTlas,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "光追 TLAS 构建",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -141,7 +141,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::FrustumCull,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "视锥剔除",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -151,7 +151,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::HiZOcclusion,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "Hi-Z 遮挡剔除",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -161,7 +161,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::Lod,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "GPU LOD 选档",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -171,7 +171,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::Indirect,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "indirect 绘制命令组装",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -181,7 +181,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::ShadowCommands,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "阴影命令组装",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -191,7 +191,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::ClusterBuild,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "光源分簇",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -201,7 +201,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::TransparentCollect,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "透明收集与排序",
         group: StageGroup::ComputeSub,
         expand_group: None,
@@ -212,7 +212,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     // ---- ③ 阴影深度 ----
     FrameStageSpec {
         id: SegmentId::ShadowDepth,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "③ 阴影深度（CSM 级联）",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -223,19 +223,19 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     // ---- ④ 几何 G-buffer ----
     FrameStageSpec {
         id: SegmentId::GBuffer,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "④ 几何 G-buffer",
         group: StageGroup::TopLevel,
         expand_group: None,
-        control: StageControl::AlwaysOn("骨架：④ 几何 G-buffer，每帧必录"),
+        control: StageControl::AlwaysOn("基础：④ 几何 G-buffer，每帧必录"),
         detail_page: Some(StageDetailPage::Shading),
         gpu_ms: Some(|s| s.gpu_gbuffer_ms),
     },
-    // ---- [穿衣挂点 PreLighting 位于 ④ 与 ⑤ 之间] ----
+    // ---- [扩展挂点 PreLighting 位于 ④ 与 ⑤ 之间] ----
     // ---- ⑤ 屏幕前光照（SCGI / SSAO / 屏幕阴影） ----
     FrameStageSpec {
         id: SegmentId::Scgi,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "⑤ 屏幕前光照 · 表面缓存 GI（SCGI）",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -245,7 +245,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::Ssao,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "⑤ 屏幕前光照 · 环境光遮蔽（SSAO）",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -255,7 +255,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::ScreenShadow,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "⑤ 屏幕前光照 · 屏幕阴影遮罩",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -266,17 +266,17 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     // ---- ⑥ 主着色与反射（延迟合成 + SSR） ----
     FrameStageSpec {
         id: SegmentId::Composite,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "⑥ 主着色合成（HDR 光照 + 天空）",
         group: StageGroup::TopLevel,
         expand_group: Some(StageGroup::CompositeSub),
-        control: StageControl::AlwaysOn("骨架：⑥ 延迟主着色合成，含程序化天空背景"),
+        control: StageControl::AlwaysOn("基础：⑥ 延迟主着色合成，含程序化天空背景"),
         detail_page: None,
         gpu_ms: Some(|s| s.gpu_composite_ms),
     },
     FrameStageSpec {
         id: SegmentId::SubSky,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "程序化天空背景（Sky）",
         group: StageGroup::CompositeSub,
         expand_group: None,
@@ -286,7 +286,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::Ssr,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "⑥ 屏幕空间反射（SSR）",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -294,11 +294,11 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
         detail_page: Some(StageDetailPage::Ssr),
         gpu_ms: Some(|s| s.gpu_ssr_ms),
     },
-    // ---- [穿衣挂点 PostOpaqueAtmosphere 位于 ⑥ 与 ⑦ 之间] ----
+    // ---- [扩展挂点 PostOpaqueAtmosphere 位于 ⑥ 与 ⑦ 之间] ----
     // ---- ⑦ 透明前向 ----
     FrameStageSpec {
         id: SegmentId::TransparentForward,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "⑦ 透明前向绘制",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -306,22 +306,22 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
         detail_page: None,
         gpu_ms: Some(|s| s.gpu_transparent_ms),
     },
-    // ---- [穿衣挂点 PostTransparent 位于 ⑦ 与 ⑧ 之间] ----
+    // ---- [扩展挂点 PostTransparent 位于 ⑦ 与 ⑧ 之间] ----
     // ---- ⑧ 深度金字塔 Hi-Z 归约 ----
     FrameStageSpec {
         id: SegmentId::HiZReduce,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "⑧ Hi-Z 深度金字塔归约",
         group: StageGroup::TopLevel,
         expand_group: None,
-        control: StageControl::AlwaysOn("骨架：⑧ Hi-Z 深度归约（供下帧遮挡与 SSR）"),
+        control: StageControl::AlwaysOn("基础：⑧ Hi-Z 深度归约（供下帧遮挡与 SSR）"),
         detail_page: None,
         gpu_ms: Some(|s| s.gpu_hiz_ms),
     },
     // ---- ⑨ 后处理与呈现出口 ----
     FrameStageSpec {
         id: SegmentId::Bloom,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "⑨ 后处理 · Bloom 泛光链",
         group: StageGroup::TopLevel,
         expand_group: None,
@@ -331,17 +331,17 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::PostProcess,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "⑨ 后处理与呈现出口（曝光 / Tonemap / SMAA）",
         group: StageGroup::TopLevel,
         expand_group: Some(StageGroup::PostSub),
-        control: StageControl::AlwaysOn("骨架：⑨ HDR→LDR 呈现出口与抗锯齿"),
+        control: StageControl::AlwaysOn("基础：⑨ HDR→LDR 呈现出口与抗锯齿"),
         detail_page: None,
         gpu_ms: Some(|s| s.gpu_present_ms),
     },
     FrameStageSpec {
         id: SegmentId::SubExposure,
-        tier: RenderPackTier::Skin,
+        tier: RenderPackTier::Feature,
         label: "自动曝光（Exposure）",
         group: StageGroup::PostSub,
         expand_group: None,
@@ -361,7 +361,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::SubTonemap,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "色调映射（Tonemap）",
         group: StageGroup::PostSub,
         expand_group: None,
@@ -371,7 +371,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     },
     FrameStageSpec {
         id: SegmentId::SubSmaa,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "抗锯齿（SMAA）",
         group: StageGroup::PostSub,
         expand_group: None,
@@ -379,7 +379,7 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
         detail_page: Some(StageDetailPage::Post),
         gpu_ms: None,
     },
-    // ---- [穿衣挂点 PostTonemap 位于 ⑨ 与 ⑩ 之间] ----
+    // ---- [扩展挂点 PostTonemap 位于 ⑨ 与 ⑩ 之间] ----
     // ---- ⑩ 调试叠层与界面 ----
     FrameStageSpec {
         id: SegmentId::DebugOverlay,
@@ -394,11 +394,11 @@ pub const FRAME_STAGES: [FrameStageSpec; SEGMENT_COUNT] = [
     // ---- ⑪ 出场呈现提交 ----
     FrameStageSpec {
         id: SegmentId::Submit,
-        tier: RenderPackTier::Skeleton,
+        tier: RenderPackTier::Base,
         label: "⑪ 出场屏障与队列提交",
         group: StageGroup::TopLevel,
         expand_group: None,
-        control: StageControl::AlwaysOn("骨架：⑪ 交换链转呈现布局与提交，每帧必录"),
+        control: StageControl::AlwaysOn("基础：⑪ 交换链转呈现布局与提交，每帧必录"),
         detail_page: None,
         gpu_ms: None,
     },

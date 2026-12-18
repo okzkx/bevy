@@ -98,7 +98,7 @@ impl RenderPackLifecycle for IblGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Skin
+        RenderPackTier::Feature
     }
 
     fn reload_pipelines_idle(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {

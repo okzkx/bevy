@@ -1,4 +1,4 @@
-//! 级联方向光阴影皮肤功能管家（[`ShadowFeature`]）：按 `FeatureTier::Skin` 接入统一
+//! 级联方向光阴影皮肤功能管家（[`ShadowFeature`]）：按 `FeatureTier::Feature` 接入统一
 //! 独立渲染通道范式，单模块编排三枚跨阶段通道：
 //! - `pass_index = 0`：[`ShadowCommandPass`]（`AfterVisibility`，间接命令组装）；
 //! - `pass_index = 1`：[`ShadowDepthPass`]（`ShadowDepth`，CSM 深度光栅化与首次布局初始化）；
@@ -100,7 +100,7 @@ impl RenderFeature for ShadowFeature {
     }
 
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Skin
+        FeatureTier::Feature
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -397,8 +397,8 @@ impl RenderFeature for ShadowFeature {
         };
 
         // 3. 稳定向帧资源板发布阴影集与屏幕遮罩集（关档为恒亮兜底集）
-        ctx.blackboard.skin.shadow_set = Some(shadow_set);
-        ctx.blackboard.skin.shadow_mask_set = Some(composite_mask_set);
+        ctx.blackboard.feature.shadow_set = Some(shadow_set);
+        ctx.blackboard.feature.shadow_mask_set = Some(composite_mask_set);
 
         // 4. 按本帧实际工作向三枚跨阶段注入点投递通道
         if let Some(build) = build_draw {

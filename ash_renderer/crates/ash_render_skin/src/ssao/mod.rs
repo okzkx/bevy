@@ -14,7 +14,7 @@
 //! | `resources/` | `SsaoTargets`（复用 `ColorTarget` + `one_shot_image`）与两条 compute 管线 |
 //! | `passes/` | `SsaoFrameDraw`、`SsaoPass`（`PreLighting`）与帧备料调度 |
 //! | `ssao_gpu.rs` | `SsaoStage` / `SsaoGpu` 两阶段目标与管线装配 |
-//! | `ssao_feature.rs` | `SsaoFeature`（`FeatureTier::Skin` 独立渲染功能管家） |
+//! | `ssao_feature.rs` | `SsaoFeature`（`FeatureTier::Feature` 独立渲染功能管家） |
 //! | `port/` | 对外强类型窄控制面（设置写 / 带槽位与新鲜度守卫的统计与导出） |
 
 mod config;

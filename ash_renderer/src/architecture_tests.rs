@@ -878,18 +878,18 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
     let feature_stage = fs::read_to_string(root.join("driver/render_loop/feature_stage.rs"))
         .expect("读取 feature_stage.rs 失败");
     let feature_stage_clean = strip_comments_and_strings(&feature_stage);
-    let pos_skin = feature_stage_clean
-        .find("prepare_skin(")
-        .expect("feature_stage.rs 缺少皮肤层 prepare_skin 调用");
-    let pos_clothes = feature_stage_clean
-        .find("prepare_clothes(")
-        .expect("feature_stage.rs 缺少衣物层 prepare_clothes 调用");
+    let pos_feature = feature_stage_clean
+        .find("prepare_features(")
+        .expect("feature_stage.rs 缺少特性层 prepare_features 调用");
+    let pos_ext = feature_stage_clean
+        .find("prepare_extensions(")
+        .expect("feature_stage.rs 缺少扩展层 prepare_extensions 调用");
     let pos_finalize = feature_stage_clean
         .find("finalize_queue(")
         .expect("feature_stage.rs 缺少队列锁定 finalize_queue 调用");
     assert!(
-        pos_skin < pos_clothes && pos_clothes < pos_finalize,
-        "feature_stage.rs 必须严格满足 prepare_skin < prepare_clothes < finalize_queue"
+        pos_feature < pos_ext && pos_ext < pos_finalize,
+        "feature_stage.rs 必须严格满足 prepare_features < prepare_extensions < finalize_queue"
     );
     let resize =
         fs::read_to_string(root.join("driver/resize.rs")).expect("读取 resize.rs 失败");
@@ -1171,21 +1171,21 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
 
     // 1. 骨架与末段调试壳直管清单必须恰好是 6 骨架 + 2 调试壳，零皮肤残留
     let expected_direct: &[(&str, RenderPackTier)] = &[
-        ("RayTracingGpu", RenderPackTier::Skeleton),
-        ("VisibilityGpu", RenderPackTier::Skeleton),
-        ("GBufferGpu", RenderPackTier::Skeleton),
-        ("LightingGpu", RenderPackTier::Skeleton),
-        ("TransparentGpu", RenderPackTier::Skeleton),
-        ("PostGpu", RenderPackTier::Skeleton),
+        ("RayTracingGpu", RenderPackTier::Base),
+        ("VisibilityGpu", RenderPackTier::Base),
+        ("GBufferGpu", RenderPackTier::Base),
+        ("LightingGpu", RenderPackTier::Base),
+        ("TransparentGpu", RenderPackTier::Base),
+        ("PostGpu", RenderPackTier::Base),
         ("DebugDrawGpu", RenderPackTier::DebugShell),
         ("OverlayGpu", RenderPackTier::DebugShell),
     ];
     assert_eq!(
         CORE_PACK_MANIFEST, expected_direct,
-        "CORE_PACK_MANIFEST 必须严格锁定为 6 骨架直管包 + 2 调试壳，禁止将皮肤包退回直管清单"
+        "CORE_PACK_MANIFEST 必须严格锁定为 6 基础直管包 + 2 调试壳，禁止将特性包退回直管清单"
     );
 
-    // 2. 全部 5 个核心皮肤包必须声明为 FeatureTier::Skin（核心常驻不可卸载/不可整包关闭）
+    // 2. 全部 5 个核心特性包必须声明为 FeatureTier::Feature（核心常驻不可卸载/不可整包关闭）
     let skin_src = crates_root().join("ash_render_skin/src");
     let skin_feature_files = [
         ("IblFeature", "ibl/ibl_feature.rs"),
@@ -1196,11 +1196,11 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
     ];
     for (name, rel) in skin_feature_files {
         let raw = fs::read_to_string(skin_src.join(rel))
-            .unwrap_or_else(|e| panic!("读取皮肤特性文件 {rel} 失败: {e}"));
+            .unwrap_or_else(|e| panic!("读取特性文件 {rel} 失败: {e}"));
         let cleaned = strip_comments_and_strings(&raw);
         assert!(
-            cleaned.contains("FeatureTier::Skin"),
-            "{name} ({rel}) 必须声明 FeatureTier::Skin 核心常驻层级"
+            cleaned.contains("FeatureTier::Feature"),
+            "{name} ({rel}) 必须声明 FeatureTier::Feature 核心常驻层级"
         );
     }
 

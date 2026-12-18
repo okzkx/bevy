@@ -50,14 +50,14 @@ pub(super) fn init_vulkan(
         debug: false,
     });
     names.extend(bundle.packs.insert_all(&mut commands));
-    let clothes_count = bundle.feature_host.clothes_count();
-    let skin_count = bundle.feature_host.skin_count();
+    let extension_count = bundle.feature_host.extension_count();
+    let feature_count = bundle.feature_host.feature_count();
     commands.insert_resource(bundle.feature_host);
     names.push("RenderFeatureHost");
     commands.insert_resource(bundle.shader_reloader);
     names.push("ShaderHotReloader");
     info!(
-        "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}，托管皮肤 {skin_count} + 衣服 {clothes_count}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
+        "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}，托管特性 {feature_count} + 扩展 {extension_count}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
         names.join(" + "),
     );
     Ok(())

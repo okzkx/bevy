@@ -1,4 +1,4 @@
-//! 环境光照皮肤功能管家（[`IblFeature`]）：按 `FeatureTier::Skin` 接入统一独立渲染通道范式，
+//! 环境光照皮肤功能管家（[`IblFeature`]）：按 `FeatureTier::Feature` 接入统一独立渲染通道范式，
 //! 收口 `IblSettings` + `SkySettings` 同步、脏帧烘焙规划、向 `FrameBlackboard` 稳定发布
 //! `ibl_set` / `ibl_baked_this_frame` / `ibl_frame_summary`、`PreCompute` 通道投递、提交后
 //! 捕获账本落账与热重载；核心常驻不可整包关闭或卸载。
@@ -71,7 +71,7 @@ impl RenderFeature for IblFeature {
     }
 
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Skin
+        FeatureTier::Feature
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -120,9 +120,9 @@ impl RenderFeature for IblFeature {
 
         let baked_this_frame = !plan.is_empty();
         // 无论是否触发脏帧重烘或是否开档，必稳定发布 IBL 恒绑集与主帧 UBO 摘要
-        ctx.blackboard.skin.ibl_set = Some(self.gpu.frame_set());
-        ctx.blackboard.skin.ibl_baked_this_frame = baked_this_frame;
-        ctx.blackboard.skin.ibl_frame_summary = Some((
+        ctx.blackboard.feature.ibl_set = Some(self.gpu.frame_set());
+        ctx.blackboard.feature.ibl_baked_this_frame = baked_this_frame;
+        ctx.blackboard.feature.ibl_frame_summary = Some((
             u32::from(ibl_active),
             self.settings.mode,
             self.settings.intensity,

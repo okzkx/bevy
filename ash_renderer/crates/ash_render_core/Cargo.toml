@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# 渲染底座：Vulkan 设备/交换链/缓冲/屏障/管线骨架、常驻池表、统一着色器库与共享布局契约、
-# 运行时性能统计、以及皮肤与衣服共用的独立通道标准范式（RenderFeature / RenderFeatureHost）。
+# 渲染底座：Vulkan 设备/交换链/缓冲/屏障/管线构造、常驻池表、统一着色器库与共享布局契约、
+# 运行时性能统计、以及特性与扩展共用的独立通道标准范式（RenderFeature / RenderFeatureHost）。
 
 [dependencies]
 ash_common = { path = "../ash_common" }

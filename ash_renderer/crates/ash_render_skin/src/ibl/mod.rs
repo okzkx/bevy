@@ -12,7 +12,7 @@
 //! | `resources/` | 描述符集布局/池（RAII）、进程级 cubemap/DFG/SH/GlobalProbe 目标与单次 6-layer 回读 |
 //! | `passes/` | 七条内部 compute 管线（非 `Option`）与 `IblBakePass`（`PreCompute`） |
 //! | `ibl_gpu.rs` | 两阶段初始化（`IblStage` → `IblGpu`）、字段 Drop 序保析构与 `on_submitted` |
-//! | `ibl_feature.rs` | `IblFeature`（`FeatureTier::Skin` 独立渲染功能管家） |
+//! | `ibl_feature.rs` | `IblFeature`（`FeatureTier::Feature` 独立渲染功能管家） |
 //! | `port/` | 对外强类型窄控制面（原子 `ibl_set` / `ibl_stats` / `ibl_census`） |
 
 mod config;

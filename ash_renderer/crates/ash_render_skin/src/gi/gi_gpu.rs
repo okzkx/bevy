@@ -106,7 +106,7 @@ impl RenderPackLifecycle for GiGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Skin
+        RenderPackTier::Feature
     }
 
     fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {

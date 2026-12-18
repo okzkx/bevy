@@ -1,4 +1,4 @@
-//! 表面缓存全局光照皮肤功能管家（[`GiFeature`]）：按 `FeatureTier::Skin` 接入统一
+//! 表面缓存全局光照皮肤功能管家（[`GiFeature`]）：按 `FeatureTier::Feature` 接入统一
 //! 独立渲染通道范式，单模块编排两枚跨阶段通道：
 //! - `pass_index = 0`：[`GiMainPass`]（`PreLighting`，世界体素缓存 + 辐射估计 + 滤波 + 屏幕消费链）；
 //! - `pass_index = 1`：[`GiDebugViewPass`]（`AfterPostLdr`，面片/体素线框调试叠图）。
@@ -150,7 +150,7 @@ impl RenderFeature for GiFeature {
     }
 
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Skin
+        FeatureTier::Feature
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -222,7 +222,7 @@ impl RenderFeature for GiFeature {
         ) = (
             bb.core_sets.frame_uniform_set,
             bb.core_sets.gbuffer_sampled_set,
-            bb.skin.ibl_set,
+            bb.feature.ibl_set,
             bb.core_sets.instance_set,
             bb.core_sets.bindless_set,
         )
@@ -259,7 +259,7 @@ impl RenderFeature for GiFeature {
             camera_pos: bb.camera.valid.then_some(bb.camera.position),
             view_proj: bb.camera.view_proj,
             scene_clean,
-            env_bake: bb.skin.ibl_baked_this_frame,
+            env_bake: bb.feature.ibl_baked_this_frame,
             dir_to_light: bb.sun.dir_to_light,
             light_color: bb.sun.light_color,
             ambient_color: bb.sun.ambient_color,
@@ -313,9 +313,9 @@ impl RenderFeature for GiFeature {
             queue.enqueue(1, &self.debug_view_pass);
         }
 
-        ctx.blackboard.skin.scgi_set = Some(prepared.scgi_set);
-        ctx.blackboard.skin.gi_frame_summary = Some(scgi_pack);
-        ctx.blackboard.skin.outdoor_sky_openness = self.gpu.camera_sky_openness();
+        ctx.blackboard.feature.scgi_set = Some(prepared.scgi_set);
+        ctx.blackboard.feature.gi_frame_summary = Some(scgi_pack);
+        ctx.blackboard.feature.outdoor_sky_openness = self.gpu.camera_sky_openness();
 
         self.pending_submitted = Some(PendingGiSubmitted {
             normal_source: self.settings.normal_source,

@@ -71,7 +71,7 @@ impl RenderPackLifecycle for ReflectionGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Skin
+        RenderPackTier::Feature
     }
 
     fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {

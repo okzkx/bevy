@@ -1,5 +1,5 @@
 //! 渲染管线总览页：直接消费单一真源 [`FRAME_STAGES`] 展示 ①～⑪ 整帧着色链，
-//! 每行显示三层归属（骨架 / 皮肤 / 工具）、本帧录制状态、已打点 GPU 耗时、可写开关与详情入口。
+//! 每行显示三层归属（基础 / 特性 / 工具）、本帧录制状态、已打点 GPU 耗时、可写开关与详情入口。
 
 use bevy::prelude::*;
 
@@ -323,9 +323,9 @@ impl PipelinePage<'_> {
 
 fn tier_badge(tier: RenderPackTier) -> (&'static str, egui::Color32) {
     match tier {
-        RenderPackTier::Skeleton => ("骨架", egui::Color32::from_rgb(130, 185, 245)),
-        RenderPackTier::Skin => ("皮肤", egui::Color32::from_rgb(235, 185, 115)),
-        RenderPackTier::Clothes => ("衣服", egui::Color32::from_rgb(125, 215, 180)),
+        RenderPackTier::Base => ("基础", egui::Color32::from_rgb(130, 185, 245)),
+        RenderPackTier::Feature => ("特性", egui::Color32::from_rgb(235, 185, 115)),
+        RenderPackTier::Extension => ("扩展", egui::Color32::from_rgb(125, 215, 180)),
         RenderPackTier::DebugShell => ("工具", egui::Color32::from_rgb(175, 165, 215)),
     }
 }

@@ -1,4 +1,4 @@
-//! 屏幕空间反射皮肤功能管家（[`ReflectionFeature`]）：按 `FeatureTier::Skin` 接入统一
+//! 屏幕空间反射皮肤功能管家（[`ReflectionFeature`]）：按 `FeatureTier::Feature` 接入统一
 //! 独立渲染通道范式，收口设置同步、帧备料、`AfterComposite` 通道投递、提交后时域历史翻转、
 //! 窗口缩放与着色器热重载；核心常驻不可整包关闭或卸载（算法关档仍由 [`ReflectionSettings`] 控制）。
 
@@ -74,7 +74,7 @@ impl RenderFeature for ReflectionFeature {
     }
 
     fn tier(&self) -> FeatureTier {
-        FeatureTier::Skin
+        FeatureTier::Feature
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -111,9 +111,9 @@ impl RenderFeature for ReflectionFeature {
         let (Some(frame_set), Some(gbuffer_set), Some(ibl_set), Some(scgi_set), Some(ssao_set)) = (
             bb.core_sets.frame_uniform_set,
             bb.core_sets.gbuffer_sampled_set,
-            bb.skin.ibl_set,
-            bb.skin.scgi_set,
-            bb.skin.ssao_set,
+            bb.feature.ibl_set,
+            bb.feature.scgi_set,
+            bb.feature.ssao_set,
         ) else {
             return Err(VulkanError::Init(
                 "ReflectionFeature 备料缺少前置描述符集（frame/gbuffer/ibl/scgi/ssao）".to_owned(),

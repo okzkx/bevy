@@ -69,7 +69,7 @@ impl RenderPackLifecycle for TransparentGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Skeleton
+        RenderPackTier::Base
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
