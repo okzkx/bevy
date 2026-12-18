@@ -1,6 +1,6 @@
-//! 布局契约测试：全部管线配方与 shader ABI 对账、全部 set 声明自检，以及逐类负例
-//!（改错 set 顺序/binding/描述符种类/阶段/数组形状/push/入口/布局旗标都必须被拒）。
-//! 不需要 GPU：对账只读静态声明与 build.rs 生成的 ABI 表。
+//! 布局契约测试：全部管线配方与外部着色器库（[`ShaderLibrary`]）ABI 对账、全部 set 声明自检，
+//! 以及逐类负例（改错 set 顺序/binding/描述符种类/阶段/数组形状/push/入口/缺失着色器/布局旗标都必须被拒）。
+//! 不需要 GPU：对账只读静态配方与本地哈希缓存加速的运行期着色器反射表。
 
 use ash::vk::{self, Handle};
 
@@ -113,6 +113,22 @@ fn every_set_declaration_is_valid_and_uniquely_named() {
             );
         }
     }
+}
+
+#[test]
+fn external_shader_dir_hits_all_host_layout_gates_and_covers_all_pipelines() {
+    let shaders = test_shaders();
+    assert_eq!(ALL_PIPELINES.len(), 70, "管线配方总数应保持 70 条");
+    assert_eq!(ALL_SETS.len(), 38, "描述符集声明总数应保持 38 个");
+    assert_eq!(
+        shaders.load_stats().total,
+        shaders.len(),
+        "加载统计总数应与着色器库条目数一致"
+    );
+    assert!(
+        ash_shader_compiler::HOST_LAYOUT_GATE.len() >= 34,
+        "跨端结构体布局守卫表不应意外缩水"
+    );
 }
 
 #[test]
@@ -320,6 +336,10 @@ fn rejects_bad_push_range() {
 
 #[test]
 fn rejects_unknown_entry_and_bad_entries() {
+    assert_rejected(
+        &variant(&CULL_PIPELINE, |d| d.shader = "definitely_missing_shader"),
+        "着色器库缺少入口 `definitely_missing_shader`",
+    );
     assert_rejected(
         &variant(&CULL_PIPELINE, |d| d.entries = &[c"main"]),
         "cull 里没有入口 main",
