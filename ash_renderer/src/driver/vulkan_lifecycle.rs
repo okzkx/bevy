@@ -2,8 +2,8 @@
 //! 放在同一文件里对照管理。
 //!
 //! - `init_vulkan`（Startup）：一次建好全部资源，全成功才插入 World，任一步失败则一个都不插、程序退出。
-//! - `teardown_vulkan`（退出时）：先 `device_wait_idle`，再严格按反序拆除（`SetLayouts` →
-//!   `CoreRenderPacks` 13 个核心包 → 帧池/交换链 → 常驻表/池/上传器/计时器 → `Context`）。
+//! - `teardown_vulkan`（退出时）：先 `device_wait_idle`，再严格按反序拆除（`RenderFeatureHost`
+//!   先脱衣物后拆托管皮肤 → `SetLayouts` → `CoreRenderPacks` 直管核心包 → 帧池/交换链 → 常驻表/池/上传器/计时器 → `Context`）。
 
 use bevy::{
     ecs::system::NonSendMarker,
@@ -132,7 +132,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
 }
 
 /// 退出时先等 GPU 空闲，再严格按反序拆除全部资源：
-/// 纯借用布局索引 → 13 个核心功能包（调试壳 → 皮肤 → 骨架）→ 帧池/交换链 → 常驻表/池 → `Context`。
+/// 独立通道托管器（先衣物后皮肤）→ 纯借用布局索引 → 直管核心功能包（调试壳 → 皮肤 → 骨架）→ 帧池/交换链 → 常驻表/池 → `Context`。
 ///
 /// 坑：不能等 Bevy 退出时自动清理——那时资源释放顺序不确定，而且窗口已经先销毁了。
 /// 坑：等 GPU 空闲不代表显示端已用完交换链，详见 `Swapchain::rebuild`。

@@ -1,7 +1,7 @@
-//! 骨架核心、皮肤与末段调试工具壳全部 13 个自治 GPU 功能包的唯一权威装配与生命周期清单。
+//! 骨架核心、直管皮肤与末段调试工具壳全部直管自治 GPU 功能包的唯一权威装配与生命周期清单。
 //!
 //! 把原本分散在 `driver/vulkan_lifecycle.rs`（阶段 A/B 创建与反序拆除）、`driver/resize.rs`
-//! （12 项子系统缩放重建）和 `driver/shader_reload/shader_reloader.rs`（13 个包热重载）的
+//! （缩放重建）和 `driver/shader_reload/shader_reloader.rs`（热重载）的
 //! 三份手工点名表收口为单一真源，保证三处顺序、可选光追退化与拆除依赖完全同源：
 //! - 装配与 resize/reload 序：**骨架核心 → 皮肤核心渲染 → 末段调试工具壳**；
 //! - 退出拆除序：严格反序（**末段调试工具壳 → 皮肤核心渲染 → 骨架核心**），且早于帧池/交换链/常驻池。
@@ -196,10 +196,10 @@ impl CoreRenderPacks {
         self.ray_tracing.is_some()
     }
 
-    /// 将全部 13 个自治 GPU 包逐一插入 World（保留各模块与面板的独立只读资源查询能力），
+    /// 将全部直管核心 GPU 包逐一插入 World（保留各模块与面板的独立只读资源查询能力），
     /// 返回已插入的包名清单供启动日志汇报。
     pub fn insert_all(self, commands: &mut Commands) -> Vec<&'static str> {
-        let mut names = Vec::with_capacity(13);
+        let mut names = Vec::with_capacity(CORE_PACK_MANIFEST.len());
         if let Some(rt) = self.ray_tracing {
             names.push(rt.pack_name());
             commands.insert_resource(rt);

@@ -849,3 +849,47 @@ fn production_functions_avoid_order_numbered_stage_or_phase_prefixes() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn migrated_skin_features_have_no_backbone_hardwiring() {
+    let root = src_root();
+    // 已迁入统一独立通道托管器的皮肤包，不得回流到主干核心容器或帧循环硬点名代码中
+    let migrated_tokens = [
+        "SsaoGpu",
+        "SsaoFrameDraw",
+        "SsaoFeatureDraw",
+        "SsaoInput",
+        "ReflectionGpu",
+        "ReflectionFrameDraw",
+        "ReflectionInput",
+    ];
+    let backbone_files = [
+        "render/frame/core_render_packs.rs",
+        "render/frame/render_features.rs",
+        "render/frame/record_frame.rs",
+        "driver/render_loop/frame_input.rs",
+        "driver/render_loop/feature_stage.rs",
+        "driver/render_loop/stage_state.rs",
+        "driver/render_loop/submit_stage.rs",
+    ];
+
+    let mut violations = Vec::new();
+    for rel in backbone_files {
+        let raw = fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("读取主干文件 {rel} 失败: {e}"));
+        let cleaned = strip_comments_and_strings(&raw);
+        for token in migrated_tokens {
+            if let Some(lineno) = contains_token_prefix(&cleaned, token) {
+                violations.push(format!(
+                    "{rel}:{lineno} 出现已迁出皮肤类型 `{token}`（必须经 RenderFeatureHost + FrameBlackboard 交互）"
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "已迁入独立通道范式的皮肤功能包回流到主干硬连线：\n{}",
+        violations.join("\n")
+    );
+}
