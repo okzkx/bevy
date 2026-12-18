@@ -4,8 +4,8 @@ kind: segment
 id: "15.12"
 step: 15
 title: 三层架构与渲染分包规范重命名
-status: planned
-status_label: 待开工
+status: completed
+status_label: 已收官
 summary: 保持现有渲染四层依赖拓扑与三层权限分级完全不变，将「骨架 / 皮肤 / 衣服」及其工作区子包、核心枚举、黑板接口、面板徽章与全仓文档统一重命名为更清晰通用的「基础 / 特性 / 扩展（Base / Feature / Extension）」，实现代码与文档术语零残留一致
 research_docs:
   - title: 代码阅读路线总入口
@@ -16,7 +16,7 @@ research_docs:
 
 # 15.12 三层架构与渲染分包规范重命名
 
-> 状态：**⬜ 待开工**（2026-12-18 已立案）｜ 上级：[步骤 15：代码可阅读性和易拓展性](../README.md)
+> 状态：**✅ 已收官**（2026-12-18 收官）｜ 上级：[步骤 15：代码可阅读性和易拓展性](../README.md)
 
 ## 计划
 
@@ -31,17 +31,29 @@ research_docs:
 
 ## 结果
 
-尚未开工（2026-12-18 已立案）。
+本段已于 **2026-12-18** 全部完成并验收收官。在三层权限分级、九包单向依赖拓扑、700 行双轨红线与 URP 式独立渲染通道范式 100% 保持不变的前提下，全仓代码、调试面板与文档已彻底统一为「**基础 / 特性 / 扩展（Base / Feature / Extension）**」规范术语：
+
+- **底座公共契约与三个渲染子包全部重命名（`15.12.1`～`15.12.2`）**：
+  - 渲染底座（`ash_render_core` 不变）公共枚举与托管接口统一切换为 `RenderPackTier::{Base, Feature, Extension, DebugShell}`、`FeatureTier::{Feature, Extension}`、`FeatureHostError::CoreFeatureProtected`、`FeatureBlackboardOutputs`、`ExtensionBlackboardValue`、`FrameBlackboard.feature` / `extension_*` 与 `RenderFeatureHost` 全套 `feature_*` / `extension_*` 方法；
+  - 三个平级渲染工作区子包已更名为 `ash_render_base`、`ash_render_features`、`ash_render_extensions`，内部模块名（`base_settings.rs`、`feature_packs.rs`、`feature_settings.rs`、`extension_template_tests.rs`）、装配结构（`FeatureStages`、`BaseShadingInputs`）、驱动启动/缩窗/退出日志、管线总览面板徽章（「基础 / 特性 / 扩展 / 工具」）与全部 11 项架构体检守卫全部对齐；代码静态审计确认 `ash_renderer/` 下 0 旧三层术语残留。
+- **全仓阅读路线、技术笔记与开发步骤文档全量统一（`15.12.3`～`15.12.4`）**：
+  - 全面刷新 `.agents/docs/阅读路线/` 10 篇导读与 `.agents/docs/笔记/管线与计算/新增Pass与Feature接入指南.md`，代码路径同步到当前九包结构与外部 `ShaderLibrary`；
+  - 重命名步骤 15 内 6 个历史段目录（`15.2` / `15.3` / `15.5` / `15.6` / `15.7` / `15.8`）与 4 份施工计划文件，统一更新路线图、执行归档及步骤 15～19 全部正文和相对链接；
+  - 全仓 803 份 `.agents/docs/` Markdown 自动审计通过：**`15.12` 目录外 0 旧三层符号/旧路径残留、步骤 15～19/路线图/阅读路线 0 断链、YAML 0 格式错误、0 UTF-8 BOM**，且步骤 18 人体「皮肤 SSSS」、流式加载「glTF 骨架 / 骨架秒出」与多天气调研「衣物打湿」等无关业务词全部完好保留。
+- **全仓编译、单测、真机视觉验图与 Release 构建终验全绿（`15.12.5`）**：
+  - **静态与单测**：全 11 个自研工作区包 `cargo clippy --all-targets -- -D warnings` **0 告警**，**439/439 项单元测试**（含全部 11 项多包架构守卫）全绿，`official_reference` 示例编译检查通过；
+  - **Debug 真机验证层 + 同步验证实跑（Sponza）**：`ASH_VALIDATION=1` + `VK_LAYER_VALIDATE_SYNC=1` 启动就绪（外部着色器库 66/66 热缓存命中 `15.3 ms`、日志输出 `托管特性 5 + 扩展 0`、106/106 自定义 BRP、70 管线、GPU p50 `5.316 ms` / CPU p50 `4.550 ms`）；BRP `frame_dump` 1600×900 实景读图画质正常，`PrintWindow` 实拍「渲染管线」总览面板确认「基础 / 特性 / 工具」徽章与 5 项独立托管通道「特性」徽章清晰显示无错位无旧词；优雅退出码 `0`，退出日志确认 `先扩展后特性 → 核心功能包（调试壳→基础）`，全程 **0 VUID / 0 SYNC-HAZARD / 0 ERROR**；
+  - **Release 构建验证**：`cargo build --release -p ash_renderer` 通过（`44.23 s`，可执行文件 `63.0 MB`，与 `15.11` 持平）。
 
 ## 任务与记录
 
 | 编号 | 打算做什么 | 结果 | 记录 |
 |---|---|---|---|
-| 15.12.1 | 渲染底座公共分层枚举、黑板结构与托管器接口统一切换为 Base / Feature / Extension 并同步全部调用点 | 尚未开工 | 待施工 |
-| 15.12.2 | 重命名三个渲染工作区子包（ash_render_base / ash_render_features / ash_render_extensions），同步主驱动、面板徽章、全仓注释日志与架构守卫 | 尚未开工 | 待施工 |
-| 15.12.3 | 同步刷新全套 10 篇《阅读路线》与相关技术笔记，校验源码路径与相对链接零断链 | 尚未开工 | 待施工 |
-| 15.12.4 | 重命名步骤 15 带旧称呼的历史段文件夹与计划文件，全量更新路线图、归档、步骤 15～19 文档并逐一修复链接（严保人体皮肤 SSSS 与 glTF 骨架等无关业务词） | 尚未开工 | 待施工 |
-| 15.12.5 | 执行全仓 11 包静态检查/单测/架构守卫、Sponza 验证层实跑与面板新徽章视觉验图及 Release 构建核验 | 尚未开工 | 待施工 |
+| 15.12.1 | 渲染底座公共分层枚举、黑板结构与托管器接口统一切换为 Base / Feature / Extension 并同步全部调用点 | ✅ 已完成：切换 `RenderPackTier` / `FeatureTier` / `FeatureHostError` / `FrameBlackboard` / `RenderFeatureHost` / `FRAME_STAGES` 与面板四徽章，11 自研包 0 告警、439/439 单测全绿 | 提交 `83e4bab85` |
+| 15.12.2 | 重命名三个渲染工作区子包（ash_render_base / ash_render_features / ash_render_extensions），同步主驱动、面板徽章、全仓注释日志与架构守卫 | ✅ 已完成：三包更名并同步根工作区与符号配置、内部模块/日志/注释与全部 11 项架构守卫，代码审计 0 旧术语残留，11 包 0 告警、439/439 单测全绿 | 提交 `64b41442d` |
+| 15.12.3 | 同步刷新全套 10 篇《阅读路线》与相关技术笔记，校验源码路径与相对链接零断链 | ✅ 已完成：刷新全套阅读路线与通道接入指南（同步九包与外部着色器库路径），自动审计 0 断链、0 缺失代码路径、0 旧三层术语残留 | 提交 `fa6197ae5` |
+| 15.12.4 | 重命名步骤 15 带旧称呼的历史段文件夹与计划文件，全量更新路线图、归档、步骤 15～19 文档并逐一修复链接（严保人体皮肤 SSSS 与 glTF 骨架等无关业务词） | ✅ 已完成：重命名 6 个历史段目录与 4 份计划并全量更新步骤 15～19/路线图/归档，803 份文档审计 0 残留、0 断链、0 YAML 错误、无关业务词全保留 | 提交 `5923338ca` |
+| 15.12.5 | 执行全仓 11 包静态检查/单测/架构守卫、Sponza 验证层实跑与面板新徽章视觉验图及 Release 构建核验 | ✅ 已完成：11 包 0 告警、439/439 单测、`official_reference` 检查通过；Sponza Debug 0 VUID/0 同步报错、106 BRP、LDR 与面板「基础/特性/工具」徽章实拍验图及 Release（`63.0 MB`）全过 | 纯验证任务（见本段结果） |
 
 ## 详细材料
 
