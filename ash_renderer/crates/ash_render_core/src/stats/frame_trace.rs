@@ -113,7 +113,7 @@ impl SegmentId {
         self.spec().label
     }
 
-    /// 渲染三层归属（骨架 / 皮肤 / 调试工具壳）。
+    /// 渲染三层归属（基础 / 特性 / 扩展 / 调试工具壳）。
     #[must_use]
     pub const fn tier(self) -> RenderPackTier {
         self.spec().tier
@@ -231,7 +231,7 @@ impl FrameTrace {
         self.feature_passes.push(entry);
     }
 
-    /// 读取本帧全部独立托管功能的追踪摘要（按先皮肤后衣服、同层按注册序）。
+    /// 读取本帧全部独立托管功能的追踪摘要（按先特性后扩展、同层按注册序）。
     #[must_use]
     pub fn feature_passes(&self) -> &[FeaturePassTrace] {
         &self.feature_passes

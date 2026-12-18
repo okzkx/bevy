@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use ash_render_core::{LodSettings, MeshPool};
-use ash_render_skeleton::visibility_port::{apply_lod_params, read_lod_census, LodCensusInput};
+use ash_render_base::visibility_port::{apply_lod_params, read_lod_census, LodCensusInput};
 use ash_scene::{collect_resident_instances, InstanceLedger, LodGroups};
 
 use crate::common::{

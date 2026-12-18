@@ -7,9 +7,9 @@
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RenderPassEvent {
-    /// ① 帧首进场屏障之后、骨架光追与可见性计算之前（例：天空 IBL 环境贴图烘焙）。
+    /// ① 帧首进场屏障之后、基础层光追与可见性计算之前（例：天空 IBL 环境贴图烘焙）。
     PreCompute = 0,
-    /// ② 骨架视锥/遮挡/LOD/Indirect 计算之后、分簇与透明收集之前（例：消费阴影视锥标记的阴影命令组装）。
+    /// ② 基础层视锥/遮挡/LOD/Indirect 计算之后、分簇与透明收集之前（例：消费阴影视锥标记的阴影命令组装）。
     AfterVisibility = 1,
     /// ③ 前置计算全部结束之后、④ 几何 G-buffer 之前（例：CSM 多级联深度光栅化）。
     ShadowDepth = 2,
@@ -79,7 +79,7 @@ impl RenderPassEvent {
     pub const fn layout_contract(self) -> &'static str {
         match self {
             Self::PreCompute => "进/出：交换链与 HDR/G-buffer 处于写入布局，深度处于深度附件布局；仅执行离屏计算或环境烘焙",
-            Self::AfterVisibility => "进/出：骨架可见性环（视锥/阴影标记/LOD/Indirect）已写入并有 compute 屏障，核心颜色/深度布局不变",
+            Self::AfterVisibility => "进/出：基础层可见性环（视锥/阴影标记/LOD/Indirect）已写入并有 compute 屏障，核心颜色/深度布局不变",
             Self::ShadowDepth => "进/出：仅读写各模块私有阴影深度目标，离开前须将阴影深度转为 SHADER_READ_ONLY，核心附件布局不变",
             Self::AfterGBuffer => "进/出：G-buffer×4 与主深度为 SHADER_READ_ONLY；HDR 为 COLOR_ATTACHMENT；离开须还原一致",
             Self::PreLighting => "进/出：G-buffer×4 与主深度为 SHADER_READ_ONLY；HDR 为 COLOR_ATTACHMENT；仅产出屏幕前光照供合成采样",

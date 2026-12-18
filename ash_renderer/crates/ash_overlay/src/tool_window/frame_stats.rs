@@ -5,7 +5,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::mib;
 use ash_render_core::{BindlessTextureTable, ImageCache, MeshPool, PerfLedger, Uploader};
-use ash_render_skeleton::OverlayGpu;
+use ash_render_base::OverlayGpu;
 use ash_scene::{SceneChunk, WorkloadSettings};
 
 /// 帧统计页的渲染器读数束（常驻表/上传器/图集）。

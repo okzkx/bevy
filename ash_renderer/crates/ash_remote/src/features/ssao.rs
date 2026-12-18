@@ -13,7 +13,7 @@ use ash_macros::system;
 use crate::common::params::{
     internal_err, parse_params, parse_params_or_default, port_err,
 };
-use ash_render_skin::ssao_port::{
+use ash_render_features::ssao_port::{
     apply_ssao_settings, read_ssao_dump, read_ssao_stats, SsaoSettingsPatch,
 };
 

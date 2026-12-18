@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::common::params::{invalid_params, parse_enabled, parse_params, port_err, res};
 use ash_render_core::MeshPool;
-use ash_render_skin::{shadow_port::{
+use ash_render_features::{shadow_port::{
         apply_shadow_compact, apply_shadow_settings, read_shadow_stats, ShadowSetParams,
     }, ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings};
 use ash_scene::{collect_resident_instances, InstanceLedger};

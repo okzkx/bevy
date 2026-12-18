@@ -71,7 +71,7 @@ pub(super) fn run_scene_stage(
     );
     watch.rings_aabb_done();
     watch.rings_shadow_ubo_done();
-    core.skin.cluster.write_slot(slot, &view, extent)?;
+    core.shading.cluster.write_slot(slot, &view, extent)?;
     watch.rings_cluster_done();
 
     drawlist::write_model_ring(&mut core.scene.instance_table, ledger, &dirty.model, slot)?;

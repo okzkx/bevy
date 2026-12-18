@@ -8,8 +8,8 @@
 //!            ash_render_core（底座 / 常驻池表 / 着色器库 / 统计 / 独立通道范式）
 //!               ▲                    ▲                    ▲                ▲
 //!               │                    │                    │                │
-//!   ash_render_skeleton       ash_render_skin    ash_render_effects    ash_scene（零 Vulkan）
-//!   (主干/帧录制/调试壳)      (5 皮肤+天空)      (衣物特效主战场)      (ECS 场景机制与内容)
+//!   ash_render_base       ash_render_features   ash_render_extensions   ash_scene（零 Vulkan）
+//!   (基础/帧录制/调试壳)   (5 核心特性+天空)     (自然与视觉扩展层)       (ECS 场景机制与内容)
 //!               ▲                    ▲                                    ▲
 //!               └──────────┬─────────┴────────────────────┬───────────────┘
 //!                          │                              │

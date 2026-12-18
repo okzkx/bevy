@@ -1,4 +1,4 @@
-//! 骨架核心、皮肤核心渲染与末段调试工具壳 GPU 功能包的统一生命周期契约。
+//! 基础层、特性层与末段调试工具壳 GPU 功能包的统一生命周期契约。
 //!
 //! 所有核心自治 GPU 包实现 [`RenderPackLifecycle`]，由 `CoreRenderPacks` 按编译期确定顺序
 //! 统一驱动窗口缩放重建（`resize_idle`）与着色器热重载（`reload_pipelines_idle`），消除
@@ -14,12 +14,12 @@ use super::pipeline_reloader::PipelineReloader;
 /// 渲染功能包在三层架构中的静态归属（用于架构自检、文档对账与生命周期日志）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderPackTier {
-    /// 层 1 · 骨架核心：关闭全部可选画质后仍保证 3D 场景正常出图的基础主干与公共求交底座。
-    Skeleton,
-    /// 层 2 · 皮肤：决定写实 PBR 光影根基的核心基础渲染（IBL/阴影/GI/SSAO/SSR/后处理润色）。
-    Skin,
-    /// 层 3 · 衣服：松耦合可拔插的自然氛围、天气与风格化视觉效果。
-    Clothes,
+    /// 层 1 · 基础层：关闭全部可选画质后仍保证 3D 场景正常出图的基础主干与公共求交底座。
+    Base,
+    /// 层 2 · 特性层：决定写实 PBR 光影根基的核心常驻特性（IBL/阴影/GI/SSAO/SSR/后处理润色）。
+    Feature,
+    /// 层 3 · 扩展层：松耦合可拔插的自然氛围、天气与风格化视觉扩展。
+    Extension,
     /// 末段 · 开发调试与交互工具壳：不参与 PBR 光照，仅在显示域末段叠画（Gizmo/描边/UI）。
     DebugShell,
 }
@@ -32,7 +32,7 @@ pub struct ResizeContext<'a> {
     pub depth_views: &'a [vk::ImageView],
 }
 
-/// 骨架核心 / 皮肤 / 末段调试壳 GPU 功能包的统一生命周期契约。
+/// 基础层 / 特性层 / 末段调试壳 GPU 功能包的统一生命周期契约。
 pub trait RenderPackLifecycle {
     /// 稳定包名（用于日志与错误上下文，例如 `"ShadowGpu"`）。
     fn pack_name(&self) -> &'static str;

@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use super::frame_stats::FpsSnapshot;
 use super::{gib, mib};
 use ash_render_core::{ImageCache, MeshPool, MonitorHistory};
-use ash_render_skeleton::FrameSyncSettings;
+use ash_render_base::FrameSyncSettings;
 use ash_scene::{MipStreamingStats, StreamingLoadProgress, UploadBudgetSettings};
 
 /// 统计块（曲线窗口内现算）：min/p50/p95/max + 样本数。

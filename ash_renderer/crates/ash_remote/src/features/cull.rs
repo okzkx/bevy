@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use ash_render_core::MeshPool;
-use ash_render_skeleton::{
+use ash_render_base::{
     visibility_port::{
         aabb_visible, frustum_planes, probe_occlusion_entries, read_cull_and_occlusion_marks,
         read_hiz_census, OcclusionProbeInput, OcclusionProbeOutput,

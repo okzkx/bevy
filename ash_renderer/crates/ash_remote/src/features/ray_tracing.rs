@@ -7,7 +7,7 @@ use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::common::params::{parse_params, parse_params_or_default, port_err};
-use ash_render_skeleton::ray_tracing_port::{
+use ash_render_base::ray_tracing_port::{
     apply_ray_tracing_settings, read_ray_tracing_census, read_ray_tracing_dump,
     read_ray_tracing_stats, RayTracingCensusParams, RayTracingCensusSnapshot, RayTracingDumpParams,
     RayTracingSetParams,

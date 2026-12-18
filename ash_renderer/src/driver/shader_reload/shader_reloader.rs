@@ -319,7 +319,7 @@ fn execute_reload_batch(
         return;
     }
 
-    // 5. 按统一生命周期契约重建全部受影响的核心包与衣服效果管线并在排空态安全替换销毁旧句柄
+    // 5. 按统一生命周期契约重建全部受影响的核心包与扩展通道管线并在排空态安全替换销毁旧句柄
     let mut rebuilt_labels = Vec::new();
     let reload_result = {
         let mut pipe_reloader =

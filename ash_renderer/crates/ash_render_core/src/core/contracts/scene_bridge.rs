@@ -1,7 +1,7 @@
 //! 跨层桥接钩子与只读句柄包：
-//! - [`GpuRayPickHook`] / [`LocalLightLookupHook`]：由驱动层在启动时挂入骨架实现，使 `scene`
-//!   层无需直接依赖 `ray_tracing` 或 `lighting` 骨架通道；
-//! - [`ProbeGBufferTargets`]：供远程/驱动层把 GBuffer 与分辨率传给皮肤层 `gi` 探针，消除皮肤对骨架的直接依赖；
+//! - [`GpuRayPickHook`] / [`LocalLightLookupHook`]：由驱动层在启动时挂入基础层实现，使 `scene`
+//!   层无需直接依赖 `ray_tracing` 或 `lighting` 基础通道；
+//! - [`ProbeGBufferTargets`]：供远程/驱动层把 GBuffer 与分辨率传给特性层 `gi` 探针，消除特性对基础的直接依赖；
 //! - [`LayoutContractRegistry`]：供顶层装配处注册全仓管线/描述符集契约切片，供远程 `layout_contract` 只读查询。
 
 use ash::vk;
@@ -30,17 +30,17 @@ pub enum GpuRayPickOutcome {
     Unavailable,
 }
 
-/// 硬件单射线拾取桥接钩子（由驱动层挂入骨架 `ray_tracing_port::gpu_ray_pick`；缺席时返回 `Unavailable`）。
+/// 硬件单射线拾取桥接钩子（由驱动层挂入基础层 `ray_tracing_port::gpu_ray_pick`；缺席时返回 `Unavailable`）。
 #[derive(Resource, Clone, Copy)]
 pub struct GpuRayPickHook(
     pub fn(&mut World, Vec3, Vec3, f32, f32) -> Result<GpuRayPickOutcome, PortError>,
 );
 
-/// 局部光源槽位位置与半径查询钩子（由驱动层挂入骨架 `LightingGpu` 查表；返回 `(世界位置, 作用半径)`）。
+/// 局部光源槽位位置与半径查询钩子（由驱动层挂入基础层 `LightingGpu` 查表；返回 `(世界位置, 作用半径)`）。
 #[derive(Resource, Clone, Copy)]
 pub struct LocalLightLookupHook(pub fn(&World, u32) -> Option<(Vec3, f32)>);
 
-/// 供皮肤层调试探针（如 `gi_estimate_probe`）读取单像素 G-buffer 目标的只读句柄包。
+/// 供特性层调试探针（如 `gi_estimate_probe`）读取单像素 G-buffer 目标的只读句柄包。
 #[derive(Clone, Copy, Debug)]
 pub struct ProbeGBufferTargets {
     pub extent: vk::Extent2D,

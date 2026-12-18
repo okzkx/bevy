@@ -8,7 +8,7 @@ use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::common::params::{invalid_params, parse_params, port_err};
-use ash_render_skin::ibl_port::{
+use ash_render_features::ibl_port::{
     apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams, IblCensusSnapshot,
     IblSetParams, IblSettingsSnapshot,
 };

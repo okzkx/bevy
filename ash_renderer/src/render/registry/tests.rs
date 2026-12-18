@@ -22,15 +22,15 @@ use ash_render_core::resident::tables::frame_uniform_table::{
     FrameUniformTable, FRAME_UNIFORM_SET_DESC,
 };
 use ash_render_core::resident::tables::instance_table::{InstanceTable, INSTANCE_SET_DESC};
-use ash_render_skeleton::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
-use ash_render_skeleton::lighting::cluster::LightClusterTable;
-use ash_render_skeleton::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
-use ash_render_skeleton::overlay::OVERLAY_PIPELINE;
-use ash_render_skeleton::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELINE};
-use ash_render_skeleton::transparent::TRANSPARENT_SET_DESC;
-use ash_render_skeleton::visibility::CULL_PIPELINE;
-use ash_render_skin::gi::resources::SurfaceCacheTable;
-use ash_render_skin::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
+use ash_render_base::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
+use ash_render_base::lighting::cluster::LightClusterTable;
+use ash_render_base::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
+use ash_render_base::overlay::OVERLAY_PIPELINE;
+use ash_render_base::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELINE};
+use ash_render_base::transparent::TRANSPARENT_SET_DESC;
+use ash_render_base::visibility::CULL_PIPELINE;
+use ash_render_features::gi::resources::SurfaceCacheTable;
+use ash_render_features::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 

@@ -1,7 +1,7 @@
 //! ash 帧循环系统本体：一次 update = 一帧，按场景备料 → 功能备料 → 录制提交 → 追踪入账编排
 //!（直接传递 `&mut FrameCoreInput`，零中间上下文结构体倒手）：
 //! - [`run_scene_stage`]：DrawList 增量组装 → 视图/灯光/IBL/AABB/阴影与分簇 UBO → 四实例环写入；
-//! - [`run_feature_stage`]：骨架光追就绪 → 皮肤前光照/反射与主帧 UBO → 可见性/阴影/透明/调试/后链备料；
+//! - [`run_feature_stage`]：基础光追就绪 → 特性前光照/反射与主帧 UBO → 可见性/阴影/透明/调试/后链备料；
 //! - [`run_submit_stage`]：组装 `RenderFeatures` → 录制提交 → 发布 `on_submitted` → present → 帧样本入账；
 //! - 帧尾调用 [`apply_frame_trace`] 按单一真源 `FRAME_STAGES` 将各段自报状态与 GPU 毫秒写入 [`crate::render::FrameTrace`]。
 //!

@@ -18,7 +18,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use ash_common::error_syntax::{OnceLog, ResultTierExt};
 use ash_render_core::error::{Result, VulkanError};
 use ash_render_core::{BindlessTextureTable, Context, SlotBinding, Uploader, MAX_FRAMES_IN_FLIGHT};
-use ash_render_skeleton::{OverlayGpu, UiDrawCall, UiPaint, UiVertex};
+use ash_render_base::{OverlayGpu, UiDrawCall, UiPaint, UiVertex};
 
 use super::ui::{EguiFrame, EguiLayer, EguiState};
 

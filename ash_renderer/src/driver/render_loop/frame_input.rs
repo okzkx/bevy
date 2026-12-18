@@ -1,7 +1,7 @@
 //! `draw_frame` 的参数束：按三层架构与借用生命周期分层组织，彻底消除中间转发结构体。
 //!
 //! 顶层 [`FrameInput`] 只分三块：
-//! - [`FrameCoreInput`]（骨架底座、观测计时、场景资产、皮肤核心功能、外围与衣服注册表、帧内 scratch）；
+//! - [`FrameCoreInput`]（渲染底座、观测计时、场景资产、基础着色与后处理、外围与托管器、帧内 scratch）；
 //! - [`RayTracingInput`] 与 [`TransparentInput`]（独立同级字段，使两者的录制束可长寿借用其 GPU 包而不阻塞 `&mut FrameCoreInput`）。
 
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
@@ -24,7 +24,7 @@ use crate::{
     scene::GapSnapshot,
 };
 
-/// 骨架底座共享的设备、帧槽、描述符表与上传通道取用束。
+/// 渲染底座共享的设备、帧槽、描述符表与上传通道取用束。
 #[derive(SystemParam)]
 pub(in crate::driver) struct FrameGpuInput<'w, 's> {
     pub(in crate::driver) ctx: Res<'w, Context>,
@@ -46,14 +46,14 @@ pub(super) struct FrameTimingInput<'w> {
     pub(crate) frame_trace: ResMut<'w, FrameTrace>,
 }
 
-/// 骨架延迟着色分簇与零拷贝后处理呈现出口取用束（全部独立皮肤包均由 `RenderFeatureHost` 托管）。
+/// 基础延迟着色分簇与零拷贝后处理呈现出口取用束（全部独立特性包均由 `RenderFeatureHost` 托管）。
 #[derive(SystemParam)]
-pub(super) struct SkinFeatureInputs<'w, 's> {
+pub(super) struct BaseShadingInputs<'w, 's> {
     pub(super) cluster: ClusterInput<'w, 's>,
     pub(super) post: PostInput<'w>,
 }
 
-/// 可见性骨架、末段调试工具壳（Overlay / DebugDraw）、缺口快照与衣服层注册表取用束。
+/// 可见性基础、末段调试工具壳（Overlay / DebugDraw）、缺口快照与独立通道托管器取用束。
 #[derive(SystemParam)]
 pub(super) struct AuxFeatureInputs<'w, 's> {
     pub(super) visibility: VisibilityInput<'w>,
@@ -61,7 +61,7 @@ pub(super) struct AuxFeatureInputs<'w, 's> {
     pub(super) debug_draw: DebugDrawInput<'w, 's>,
     /// GPU 缺口快照：帧起在 fence 保护内读缺口标记环的结果，供驻留管理器与 BRP 消费。
     pub(super) gap_snapshot: ResMut<'w, GapSnapshot>,
-    /// 独立渲染通道托管器（承载皮肤与衣服层 Feature Pass，随唯一 resize 同步重建并在 10 个注入点派发）。
+    /// 独立渲染通道托管器（承载特性与扩展层 Feature Pass，随唯一 resize 同步重建并在 10 个注入点派发）。
     pub(super) feature_host: ResMut<'w, RenderFeatureHost>,
 }
 
@@ -97,7 +97,7 @@ pub(super) struct FrameCoreInput<'w, 's> {
     pub(super) gpu: FrameGpuInput<'w, 's>,
     pub(super) timing: FrameTimingInput<'w>,
     pub(super) scene: SceneInput<'w, 's>,
-    pub(super) skin: SkinFeatureInputs<'w, 's>,
+    pub(super) shading: BaseShadingInputs<'w, 's>,
     pub(super) aux: AuxFeatureInputs<'w, 's>,
     pub(super) scratch: FrameScratch<'s>,
 }
@@ -123,10 +123,10 @@ impl<'w, 's> FrameInput<'w, 's> {
         let packs = CoreRenderPacksBorrow {
             ray_tracing: self.ray_tracing.gpu.as_deref_mut(),
             visibility: &mut self.core.aux.visibility.gpu,
-            gbuffer: &mut self.core.skin.post.gbuffer,
-            lighting: &mut self.core.skin.cluster.gpu,
+            gbuffer: &mut self.core.shading.post.gbuffer,
+            lighting: &mut self.core.shading.cluster.gpu,
             transparent: &mut self.transparent.gpu,
-            post: &mut self.core.skin.post.gpu,
+            post: &mut self.core.shading.post.gpu,
             debug_draw: &mut self.core.aux.debug_draw.gpu,
             overlay: &mut self.core.aux.overlay.gpu,
         };

@@ -3,7 +3,7 @@
 //! 控件与 BRP `shadow_set` 共用 [`SHADOW_PARAM_RANGES`] 唯一范围校验真源。
 
 use ash_render_core::{FrameTrace, PerfLedger, SegmentId};
-use ash_render_skin::{ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, ShadowUiSnapshot, SHADOW_PARAM_RANGES};
+use ash_render_features::{ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, ShadowUiSnapshot, SHADOW_PARAM_RANGES};
 
 /// 阴影页的一次构建输入。
 pub(crate) struct ShadowPage<'a> {

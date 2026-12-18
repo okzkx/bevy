@@ -8,7 +8,7 @@ use bevy_remote::{BrpError, BrpResult};
 use serde_json::{json, Value};
 
 use crate::common::params::{invalid_params, parse_params, port_err};
-use ash_render_skin::sky_port::{
+use ash_render_features::sky_port::{
     apply_sky_settings, apply_sky_uniform, read_sky_stats, SkySetParams, SkySettingsSnapshot,
     SkyUniformParams,
 };

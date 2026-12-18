@@ -1,4 +1,4 @@
-//! `ash_renderer/frame_dump`：委托 [`ash_render_skeleton::post_port::readback_ldr_frame`] 读回
+//! `ash_renderer/frame_dump`：委托 [`ash_render_base::post_port::readback_ldr_frame`] 读回
 //! LDR 后链目标并经 [`ash_common::ppm::encode_rgba8_ppm`] 写 P6 PPM，零 GPU 句柄穿透与 `.expect()`。
 
 use bevy::prelude::*;
@@ -9,7 +9,7 @@ use ash_macros::system;
 
 use ash_common::ppm::encode_rgba8_ppm;
 use crate::common::params::{internal_err, invalid_params, parse_params, port_err};
-use ash_render_skeleton::post_port::readback_ldr_frame;
+use ash_render_base::post_port::readback_ldr_frame;
 use ash_render_core::MAX_FRAMES_IN_FLIGHT;
 
 #[derive(serde::Deserialize)]

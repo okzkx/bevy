@@ -1,7 +1,7 @@
 //! 跨渲染通道共享的描述符集布局声明与附件格式真源（底座契约）。
 //!
-//! 骨架层与皮肤层通道之间互相引用的描述符集布局统一沉淀在此，使各通道包仅向下依赖底座，
-//! 彼此零横向依赖，为 `ash_render_skeleton` / `ash_render_skin` / `ash_render_effects`
+//! 基础层与特性层通道之间互相引用的描述符集布局统一沉淀在此，使各通道包仅向下依赖底座，
+//! 彼此零横向依赖，为 `ash_render_base` / `ash_render_features` / `ash_render_extensions`
 //! 编译期硬隔离与并行编译提供唯一契约源。
 
 use ash::vk;

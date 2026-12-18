@@ -15,7 +15,7 @@ use crate::common::{
     params::{parse_params, port_err, res},
 };
 use ash_render_core::{instance_abi::material_is_transparent, MeshPool};
-use ash_render_skeleton::{lighting_port::{
+use ash_render_base::{lighting_port::{
         read_cluster_census, read_light_stats, remove_light_port, spawn_light_port,
         update_light_port, LightParams, LightUpdateParams,
     }, transparent_port::{read_transparent_row_count, read_transparent_sort_snapshot}};

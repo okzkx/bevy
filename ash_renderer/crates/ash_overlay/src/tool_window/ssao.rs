@@ -6,7 +6,7 @@
 //! AO 只乘环境项（IBL 漫反射 + 常量 ambient），不乘直射、不乘 SCGI 替换项。
 
 use ash_render_core::{FrameTrace, SegmentId};
-use ash_render_skin::{SsaoSettings, SSAO_PARAM_RANGES};
+use ash_render_features::{SsaoSettings, SSAO_PARAM_RANGES};
 
 /// SSAO 页的一次构建输入。
 pub(crate) struct SsaoPage<'a> {

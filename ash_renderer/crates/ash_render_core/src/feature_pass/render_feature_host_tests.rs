@@ -1,5 +1,5 @@
-//! `RenderFeatureHost` 单元测试：校验皮肤核心常驻护栏、跨层同名拦截、清空衣物保留皮肤、
-//! 提交回执顺序以及退出严格「先全衣物逆序 → 后全皮肤逆序」析构契约。
+//! `RenderFeatureHost` 单元测试：校验特性核心常驻护栏、跨层同名拦截、清空扩展保留特性、
+//! 提交回执顺序以及退出严格「先全扩展逆序 → 后全特性逆序」析构契约。
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -110,14 +110,14 @@ fn make_dummy(
 }
 
 #[test]
-fn skin_is_protected_from_unregister_disable_and_clear_clothes() {
+fn core_feature_is_protected_from_unregister_disable_and_clear_extensions() {
     let submitted = Arc::new(Mutex::new(Vec::new()));
     let drops = Arc::new(Mutex::new(Vec::new()));
     let mut host = RenderFeatureHost::default();
 
     host.register(make_dummy(
         "ssao",
-        FeatureTier::Skin,
+        FeatureTier::Feature,
         RenderPassEvent::PreLighting,
         &submitted,
         &drops,
@@ -125,24 +125,24 @@ fn skin_is_protected_from_unregister_disable_and_clear_clothes() {
     .unwrap();
     host.register(make_dummy(
         "fog",
-        FeatureTier::Clothes,
+        FeatureTier::Extension,
         RenderPassEvent::PostOpaqueAtmosphere,
         &submitted,
         &drops,
     ))
     .unwrap();
 
-    // 皮肤拒绝卸载与整包关闭，也拒绝被衣物同名覆盖
+    // 特性拒绝卸载与整包关闭，也拒绝被扩展同名覆盖
     assert_eq!(
         host.unregister("ssao"),
-        Err(FeatureHostError::CoreSkinProtected {
+        Err(FeatureHostError::CoreFeatureProtected {
             id: "ssao",
             action: "unregister",
         })
     );
     assert_eq!(
         host.set_enabled("ssao", false),
-        Err(FeatureHostError::CoreSkinProtected {
+        Err(FeatureHostError::CoreFeatureProtected {
             id: "ssao",
             action: "disable",
         })
@@ -150,19 +150,19 @@ fn skin_is_protected_from_unregister_disable_and_clear_clothes() {
     assert_eq!(
         host.register(make_dummy(
             "ssao",
-            FeatureTier::Clothes,
+            FeatureTier::Extension,
             RenderPassEvent::PostOpaqueAtmosphere,
             &submitted,
             &drops,
         )),
         Err(FeatureHostError::TierConflict {
             id: "ssao",
-            existing: FeatureTier::Skin,
-            incoming: FeatureTier::Clothes,
+            existing: FeatureTier::Feature,
+            incoming: FeatureTier::Extension,
         })
     );
 
-    // 写入 FrameTrace 按先皮肤后衣服顺序汇总
+    // 写入 FrameTrace 按先特性后扩展顺序汇总
     let mut trace = FrameTrace::default();
     trace.begin_frame();
     host.write_trace(&mut trace);
@@ -171,48 +171,48 @@ fn skin_is_protected_from_unregister_disable_and_clear_clothes() {
     assert_eq!(trace.feature_passes()[1].feature_id, "fog");
     assert_eq!(trace.feature_passes()[0].state, TraceState::Unknown);
 
-    // 清空衣物只拆衣物、保留皮肤
-    host.clear_clothes();
-    assert_eq!(host.skin_count(), 1);
-    assert_eq!(host.clothes_count(), 0);
-    // 第一次是上面被拒的同名衣物临时实例 Drop，第二次是 clear_clothes 移除 fog
+    // 清空扩展只拆扩展、保留特性
+    host.clear_extensions();
+    assert_eq!(host.feature_count(), 1);
+    assert_eq!(host.extension_count(), 0);
+    // 第一次是上面被拒的同名扩展临时实例 Drop，第二次是 clear_extensions 移除 fog
     assert_eq!(*drops.lock().unwrap(), vec!["ssao", "fog"]);
 }
 
 #[test]
-fn host_drop_destroys_all_clothes_before_all_skin_in_reverse_order() {
+fn host_drop_destroys_all_extensions_before_all_features_in_reverse_order() {
     let submitted = Arc::new(Mutex::new(Vec::new()));
     let drops = Arc::new(Mutex::new(Vec::new()));
     {
         let mut host = RenderFeatureHost::default();
-        // 故意交错注册 Skin 与 Clothes，验证退出拆除严格先全部 Clothes 逆序，再全部 Skin 逆序
+        // 故意交错注册 Feature 与 Extension，验证退出拆除严格先全部 Extension 逆序，再全部 Feature 逆序
         host.register(make_dummy(
-            "skin_a",
-            FeatureTier::Skin,
+            "feature_a",
+            FeatureTier::Feature,
             RenderPassEvent::PreLighting,
             &submitted,
             &drops,
         ))
         .unwrap();
         host.register(make_dummy(
-            "clothes_1",
-            FeatureTier::Clothes,
+            "ext_1",
+            FeatureTier::Extension,
             RenderPassEvent::PostOpaqueAtmosphere,
             &submitted,
             &drops,
         ))
         .unwrap();
         host.register(make_dummy(
-            "skin_b",
-            FeatureTier::Skin,
+            "feature_b",
+            FeatureTier::Feature,
             RenderPassEvent::AfterComposite,
             &submitted,
             &drops,
         ))
         .unwrap();
         host.register(make_dummy(
-            "clothes_2",
-            FeatureTier::Clothes,
+            "ext_2",
+            FeatureTier::Extension,
             RenderPassEvent::PostTransparent,
             &submitted,
             &drops,
@@ -223,17 +223,17 @@ fn host_drop_destroys_all_clothes_before_all_skin_in_reverse_order() {
         host.on_submitted_all(0);
         assert_eq!(
             *submitted.lock().unwrap(),
-            vec!["skin_a", "skin_b", "clothes_1", "clothes_2"]
+            vec!["feature_a", "feature_b", "ext_1", "ext_2"]
         );
     }
     assert_eq!(
         *drops.lock().unwrap(),
-        vec!["clothes_2", "clothes_1", "skin_b", "skin_a"]
+        vec!["ext_2", "ext_1", "feature_b", "feature_a"]
     );
 }
 
 #[test]
-fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected() {
+fn core_feature_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected() {
     use ash::vk::{self, Handle};
     use crate::core::binding::set_layout::{DescSet, SetLayoutDesc};
     use crate::feature_pass::FrameBlackboardInit;
@@ -245,11 +245,11 @@ fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected
         flags: vk::DescriptorSetLayoutCreateFlags::empty(),
     };
 
-    struct FallbackSkinSsao {
+    struct FallbackFeatureSsao {
         fallback: DescSet,
         algo_enabled: bool,
     }
-    impl RenderFeature for FallbackSkinSsao {
+    impl RenderFeature for FallbackFeatureSsao {
         fn id(&self) -> &'static str {
             "ssao"
         }
@@ -257,7 +257,7 @@ fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected
             "SSAO 测试替身"
         }
         fn tier(&self) -> FeatureTier {
-            FeatureTier::Skin
+            FeatureTier::Feature
         }
         fn as_any(&self) -> &dyn Any {
             self
@@ -271,7 +271,7 @@ fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected
             _queue: &mut RenderPassQueue,
         ) -> Result<FeaturePrepareOutcome> {
             // 模拟算法关闭：不入队任何通道，但仍必须向帧资源板发布兜底集以保主合成布局恒定。
-            ctx.blackboard.skin.ssao_set = Some(self.fallback);
+            ctx.blackboard.feature.ssao_set = Some(self.fallback);
             if !self.algo_enabled {
                 return Ok(FeaturePrepareOutcome::Disabled("SsaoSettings.enabled=false"));
             }
@@ -284,7 +284,7 @@ fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected
 
     let dummy_set = DescSet::new(&TEST_FALLBACK_SET, vk::DescriptorSet::from_raw(0xA0));
     let mut host = RenderFeatureHost::default();
-    host.register(Box::new(FallbackSkinSsao {
+    host.register(Box::new(FallbackFeatureSsao {
         fallback: dummy_set,
         algo_enabled: false,
     }))
@@ -292,7 +292,7 @@ fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected
     host.begin_frame(FrameBlackboardInit::default());
     host.prepare_all_headless().unwrap();
 
-    assert_eq!(host.blackboard().skin.ssao_set, Some(dummy_set));
+    assert_eq!(host.blackboard().feature.ssao_set, Some(dummy_set));
     assert!(!host.has_active_passes(RenderPassEvent::PreLighting));
     assert_eq!(
         host.feature_outcome("ssao"),
@@ -300,7 +300,7 @@ fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected
     );
     assert_eq!(
         host.set_enabled("ssao", false),
-        Err(FeatureHostError::CoreSkinProtected {
+        Err(FeatureHostError::CoreFeatureProtected {
             id: "ssao",
             action: "disable",
         })

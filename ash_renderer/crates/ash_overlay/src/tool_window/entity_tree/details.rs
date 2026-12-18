@@ -30,7 +30,7 @@ use super::thumbnails::{
 };
 use ash_common::material::{AshMaterial, AshMeshMaterial};
 use ash_render_core::{ImageCache, LIGHT_FLAG_SHADOW, LIGHT_TYPE_SPOT};
-use ash_render_skeleton::LightingGpu;
+use ash_render_base::LightingGpu;
 use ash_scene::{InstanceLedger, SelectedEntity};
 
 /// 选中实体属性快照：采集系统在实体树页激活时对选中实体产一份纯数据，属性区只渲染快照。

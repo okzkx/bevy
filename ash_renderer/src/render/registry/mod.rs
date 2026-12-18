@@ -33,19 +33,19 @@ const fn flatten_slices<T: Copy, const N: usize>(groups: &[&[T]], placeholder: T
     out
 }
 
-/// 各渲染子包自声明的管线清单（按 骨架核心与调试壳 → 皮肤 → 衣服 顺序汇总）。
+/// 各渲染子包自声明的管线清单（按 基础层与调试壳 → 特性层 → 扩展层 顺序汇总）。
 const PIPELINE_GROUPS: &[&[&PipelineDesc]] = &[
-    ash_render_skeleton::PIPELINES,
-    ash_render_skin::PIPELINES,
-    ash_render_effects::PIPELINES,
+    ash_render_base::PIPELINES,
+    ash_render_features::PIPELINES,
+    ash_render_extensions::PIPELINES,
 ];
 
-/// 各渲染子包自声明的描述符集布局清单（按 底座常驻表 → 骨架与调试壳 → 皮肤 → 衣服 汇总）。
+/// 各渲染子包自声明的描述符集布局清单（按 底座常驻表 → 基础与调试壳 → 特性层 → 扩展层 汇总）。
 const SET_GROUPS: &[&[&SetLayoutDesc]] = &[
     ash_render_core::SET_LAYOUTS,
-    ash_render_skeleton::SET_LAYOUTS,
-    ash_render_skin::SET_LAYOUTS,
-    ash_render_effects::SET_LAYOUTS,
+    ash_render_base::SET_LAYOUTS,
+    ash_render_features::SET_LAYOUTS,
+    ash_render_extensions::SET_LAYOUTS,
 ];
 
 const PIPELINE_COUNT: usize = count_slices(PIPELINE_GROUPS);

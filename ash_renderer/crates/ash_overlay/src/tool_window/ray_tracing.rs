@@ -6,7 +6,7 @@
 //! 2 = 实例槽 hash。
 
 use ash_render_core::{FrameTrace, SegmentId};
-use ash_render_skeleton::RayTracingSettings;
+use ash_render_base::RayTracingSettings;
 
 /// 调试图子视图（名称与 `ray_tracing_dump` 解码一致）。
 const VIEWS: &[(u32, &str)] = &[(0, "命中距离 t"), (1, "世界法线"), (2, "实例槽 hash")];

@@ -7,7 +7,7 @@ use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::common::params::{parse_params, port_err};
-use ash_render_skeleton::debug_draw_port::{
+use ash_render_base::debug_draw_port::{
     apply_light_gizmo_patch, apply_outline_patch, read_light_gizmo_snapshot, read_outline_snapshot,
     LightGizmoPatch, LightGizmoSnapshot, OutlinePatch, OutlineSnapshot,
 };

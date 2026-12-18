@@ -9,7 +9,7 @@ use std::f32::consts::TAU;
 use bevy::math::{ops, Mat4, Quat, Vec2, Vec3};
 
 use ash_render_core::{LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker};
-use ash_render_skeleton::debug_draw_port::project_world_to_logical;
+use ash_render_base::debug_draw_port::project_world_to_logical;
 
 /// 单帧最多绘制的 2D 光源徽标数（避免极密集场景图标堆成一团）。
 const MAX_DRAWN_BADGES: usize = 48;

@@ -2,7 +2,7 @@
 //! indirect 提交读数。读数都是帧槽直读（陈旧 ≤2 帧），只做展示不驱动绘制。
 
 use ash_render_core::LodSettings;
-use ash_render_skeleton::{CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings};
+use ash_render_base::{CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics, OcclusionDiagnostics, OcclusionFallback, OcclusionSettings};
 
 /// 剔除与 LOD 页的一次构建输入：开关就地写资源（BRP cull/occlusion/lod 方法写同一份）。
 pub(crate) struct CullingPage<'a> {

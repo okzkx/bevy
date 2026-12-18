@@ -1,5 +1,5 @@
 //! 显示域校色协议薄壳：`color_grading_get`/`set`、`tod_grade_get`/`set`、`auto_wb_get`/`set`、
-//! `grading_presets_list`。全部原子校验与 `is_finite` 守卫均委托 [`ash_render_skeleton::post_port`]。
+//! `grading_presets_list`。全部原子校验与 `is_finite` 守卫均委托 [`ash_render_base::post_port`]。
 
 use bevy::prelude::*;
 use bevy_remote::BrpResult;
@@ -8,13 +8,13 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::common::params::{parse_params_or_default, port_err};
-use ash_render_skeleton::post_config::{TodGradeSettings, TodKeyframe};
-use ash_render_skeleton::post_port::{
+use ash_render_base::post_config::{TodGradeSettings, TodKeyframe};
+use ash_render_base::post_port::{
     apply_auto_wb_settings, apply_color_grading_settings, apply_tod_grade_settings,
     list_grading_presets, read_auto_wb_snapshot, read_color_grading_settings,
     read_tod_grade_snapshot, AutoWbPatch, AutoWbSnapshot, ColorGradingSetParams, TodPatch,
 };
-use ash_render_skeleton::ColorGradingSettings;
+use ash_render_base::ColorGradingSettings;
 
 fn settings_json(s: &ColorGradingSettings) -> Value {
     json!({
