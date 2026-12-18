@@ -10,20 +10,20 @@
 
 ```mermaid
 flowchart LR
-    S["层 1 · 骨架核心（6 直管包，刻意不套范式）<br/>Context / Swapchain / FramePool / Uploader / 常驻表池<br/>RayTracing / Visibility / GBuffer / Lighting / Transparent / Post"]
-    K["层 2 · 皮肤（5 托管 FeatureTier::Skin + Sky）<br/>RenderFeatureHost + FrameBlackboard（核心常驻不可卸载）<br/>Ibl / Shadow / Gi / Ssao / Reflection"]
-    C["层 3 · 衣服（src/render/effects/）<br/>URP 式 6 件套 FeatureTier::Clothes<br/>10 个 RenderPassEvent 注入点一行插拔（步骤 17 雾/云/夜空/雨雪）"]
-    D["末段 · 调试工具壳（2 直管包）<br/>DebugDraw（光源 Gizmo / 描边）+ Overlay（egui / 虚拟鼠标）"]
+    S["层 1 · 骨架核心（ash_render_core + ash_render_skeleton）<br/>Context / Swapchain / FramePool / Uploader / 常驻表池<br/>RayTracing / Visibility / GBuffer / Lighting / Transparent / Post"]
+    K["层 2 · 皮肤（ash_render_skin：5 托管 FeatureTier::Skin + Sky）<br/>RenderFeatureHost + FrameBlackboard（核心常驻不可卸载）<br/>Ibl / Shadow / Gi / Ssao / Reflection"]
+    C["层 3 · 衣服（ash_render_effects）<br/>URP 式 6 件套 FeatureTier::Clothes<br/>10 个 RenderPassEvent 注入点一行插拔（步骤 17 雾/云/夜空/雨雪）"]
+    D["末段 · 调试工具壳（ash_render_skeleton 内 2 直管包）<br/>DebugDraw（光源 Gizmo / 描边）+ Overlay（egui / 虚拟鼠标）"]
 
     S --> K
     K --> C
     S --> D
-    S -. "严禁反向依赖衣服层与硬引用皮肤（architecture_tests 硬锁）" .-> C
+    S -. "Cargo 编译期硬隔离 + architecture_tests 零反向依赖" .-> C
 ```
 
 - **层 1 · 骨架核心（`RenderPackTier::Skeleton`，6 个直管包）**：底层 Vulkan 基础设施、常驻数据表、异步流送底座，以及主帧绘制主干（可选 `RayTracingGpu`、`VisibilityGpu`、`GBufferGpu`、`LightingGpu`、`TransparentGpu` 与零拷贝 HDR→LDR→Swapchain 呈现出口 `PostGpu`）。刻意不套独立通道抽象，坚持强类型静态装配、显式直调、零抽象税。
 - **层 2 · 皮肤（`FeatureTier::Skin`，5 个核心光影包 + `sky`）**：写实基础光影与屏幕空间系统（`IblFeature`、`ShadowFeature`、`GiFeature`、`SsaoFeature`、`ReflectionFeature`）。与衣服层共用同一套 URP 式 `RenderFeature` + `RenderPass` + `FrameBlackboard` 范式，统一托管于 `RenderFeatureHost` 按依赖序执行，但**核心常驻不可整包关闭或卸载**（内部算法关闭时必须交出有效兜底绑定集），同时继续严守 700 行零豁免红线与静态 ABI 校验。
-- **层 3 · 衣服（`FeatureTier::Clothes`，`src/render/effects/`）**：专为自然天气与炫技视觉效果打造的松耦合插拔层。基于同一套 `RenderFeature` + `RenderPass` 范式、10 个有序 `RenderPassEvent` 注入点与只读 `FrameBlackboard`，6 件套 + 1 行挂载即可生效且 **0 改动核心文件**——默认空表或总开关关闭时零指令零屏障，骨架与皮肤**禁止反向引用**，且放宽单文件体量束缚（只守单向不污染、零显存泄漏、验证层 0 报错）。
+- **层 3 · 衣服（`FeatureTier::Clothes`，`crates/ash_render_effects/src/`）**：专为自然天气与炫技视觉效果打造的松耦合插拔层。基于同一套 `RenderFeature` + `RenderPass` 范式、10 个有序 `RenderPassEvent` 注入点与只读 `FrameBlackboard`，6 件套 + 1 行挂载即可生效且 **0 改动核心文件**——默认空表或总开关关闭时零指令零屏障，骨架与皮肤**禁止反向引用**，且放宽单文件体量束缚（只守单向不污染、零显存泄漏、验证层 0 报错）。
 - **末段 · 调试工具壳（`RenderPackTier::DebugShell`，2 个直管包）**：`DebugDrawGpu`（光源 Gizmo、选中描边）与 `OverlayGpu`（egui 与虚拟鼠标），只在呈现前最后叠画，关掉即零耗时。
 
 ## 建议的阅读顺序
@@ -56,4 +56,4 @@ flowchart LR
 - **路线和深读不重复讲**：《[路线](路线.md)》只负责定阅读顺序和检查点，具体机制拆开放在六篇深读里，同一件事不在两处重复写。
 - **发现问题记到清单里**：读代码时如果发现潜在的结构改进点或明确缺陷，统一记进《[待修复清单](../开发步骤/待修复清单/待修复清单.md)》；这个目录只负责帮你把现行代码读明白。
 
-> 核对说明：本套导读已对照步骤 14（虚拟鼠标、着色器热重载、流式 glTF 与渐进 Mipmap、光源 Gizmo 与点选描边）及步骤 15 全段收官（`15.1`～`15.8`：骨架→皮肤→衣服三层架构、`CoreRenderPacks` 6 骨架 + 2 调试壳直管清单、`RenderFeatureHost` + `FrameBlackboard` + 10 个 `RenderPassEvent` 独立通道范式、5 大核心光影皮肤全量迁入与 `PostGpu` 零拷贝骨架出口定界、`FRAME_STAGES` 单一真源、全仓热点清零）的现役源码做过全面同步核对。
+> 核对说明：本套导读已对照步骤 14 及步骤 15 全段收官（`15.1`～`15.11`：骨架→皮肤→衣服三层架构与 9 包工作区 Cargo 编译期硬隔离、外部着色器纯热加载与内容哈希磁盘缓存、移除官方渲染依赖与纯数据 `AshMaterial`、`CoreRenderStages` + `SkinStages` 解耦装配、`RenderFeatureHost` + `FrameBlackboard` + 10 个 `RenderPassEvent` 独立通道范式、5 大核心光影皮肤全量迁入、`FRAME_STAGES` 单一真源、全仓 700 行零豁免）的现役源码做过全面同步核对。

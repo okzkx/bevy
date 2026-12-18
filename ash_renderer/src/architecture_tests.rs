@@ -1,29 +1,18 @@
-//! 全仓六层架构与「骨架核心 → 皮肤 → 衣服」三层红线自动体检测试（零运行期开销，随 `cargo test` 执行）。
+//! 全仓 9 包分层架构与「骨架核心 → 皮肤 → 衣服」三层红线自动体检测试（零运行期开销，随 `cargo test` 执行）。
 //!
 //! 守卫项：
-//! 1. 六层单向无环依赖（`common ← render ← scene ← overlay/remote ← driver`）；
-//! 2. 非 Vulkan 层（`main.rs`、`scene`、`overlay`、`remote`、`common` 除 `error.rs` 外）零 `ash::` / `vk::` 符号；
-//! 3. `render/` 内部子模块零回环引用 `crate::render::<重出口>` 门面；
-//! 4. `render/` 内部子层单向依赖，且硬锁定「骨架核心 / 皮肤 / 末段调试壳」禁止反向依赖 `render/effects/` 衣服层；
-//! 5. 各功能包控制面命名口径统一（包内 `pub mod port;`，门面统一 `port as <feature>_port`）；
-//! 6. 双轨文件体量基线：骨架/皮肤/宿主严格执行 700 行上限且零豁免，衣服层 `render/effects/` 显式豁免行数限制；
-//! 7. 三层独立通道硬红线：骨架直管清单仅含 6 骨架 + 2 调试壳（零皮肤残留），全部 5 个核心皮肤包（IBL/Shadow/GI/SSAO/Reflection）声明 `FeatureTier::Skin` 并按依赖序注册入 `RenderFeatureHost`，骨架/主干/视图/工具面板零硬编码引用具体皮肤类型。
+//! 1. 9 包工作区 Cargo 依赖图（DAG）与开发符号档位守卫（编译期硬隔离六层单向依赖、平级并行与 `ash_scene` 零渲染包耦合）；
+//! 2. 非 Vulkan 包（`ash_common`、`ash_scene`、`ash_overlay`、`ash_remote` 与 `main.rs`）零 `ash` 依赖且源码零 `ash::` / `vk::` 符号；
+//! 3. `ash_render_core` 内部子层（`core ← resident/stats ← feature_pass`）单向无环，且骨架/皮肤包源码零 `ash_render_effects` 反向引用；
+//! 4. 各功能包控制面命名口径统一（包内 `pub mod port;`，包根重导出 `port as <feature>_port`，顶层门面同步暴露）；
+//! 5. 双轨文件体量基线：全仓骨架/皮肤/宿主严格执行 700 行上限且零豁免，衣服层 `ash_render_effects` 显式豁免行数限制；
+//! 6. 三层独立通道硬红线：骨架直管清单仅含 6 骨架 + 2 调试壳（零皮肤残留），全部 5 个核心皮肤包声明 `FeatureTier::Skin` 并按依赖序注册入 `RenderFeatureHost`，骨架/主干/视图/工具面板零硬编码引用具体皮肤类型。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const TOP_LAYERS: &[&str] = &["common", "render", "scene", "overlay", "remote", "driver"];
-const RENDER_DIRECT_SUBS: &[&str] = &[
-    "core",
-    "resident",
-    "feature_pass",
-    "passes",
-    "frame",
-    "stats",
-    "registry",
-    "effects",
-];
+const RENDER_CORE_SUBS: &[&str] = &["error", "core", "resident", "stats", "feature_pass"];
 
 /// 双轨体量守卫：骨架/皮肤/宿主常规生产文件单文件行数红线。
 const CORE_FILE_LINE_LIMIT: usize = 700;
@@ -370,105 +359,232 @@ fn contains_token_prefix(cleaned: &str, prefix: &str) -> Option<usize> {
     None
 }
 
+/// 提取 `Cargo.toml` 中 `[dependencies]` 段声明的直接依赖包名集合（忽略注释与 dev/target 以外段）。
+fn parse_cargo_direct_dependencies(toml_src: &str) -> BTreeSet<String> {
+    let mut deps = BTreeSet::new();
+    let mut in_deps = false;
+    for raw_line in toml_src.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_deps = line == "[dependencies]";
+            continue;
+        }
+        if in_deps && let Some((key, _)) = line.split_once('=') {
+            let name = key.trim().trim_matches('"');
+            if !name.is_empty() {
+                deps.insert(name.to_owned());
+            }
+        }
+    }
+    deps
+}
+
 #[test]
 fn six_layer_dependency_dag_is_strictly_acyclic() {
-    let allowed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
-        ("common", BTreeSet::new()),
-        ("render", BTreeSet::from(["common"])),
-        ("scene", BTreeSet::from(["common", "render"])),
-        ("overlay", BTreeSet::from(["common", "render", "scene"])),
-        ("remote", BTreeSet::from(["common", "render", "scene"])),
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .expect("ash_renderer 应位于仓库工作区根目录下");
+    let crates = crates_root();
+
+    // 9 包分层白名单：每包只允许依赖下层与支撑工具包，禁止跨层/同层耦合
+    let allowed_ash_deps: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::from([
+        ("ash_common", BTreeSet::from(["ash_macros"])),
         (
-            "driver",
-            BTreeSet::from(["common", "render", "scene", "overlay"]),
+            "ash_render_core",
+            BTreeSet::from(["ash_common", "ash_shader_compiler"]),
+        ),
+        (
+            "ash_render_skeleton",
+            BTreeSet::from(["ash_common", "ash_render_core"]),
+        ),
+        (
+            "ash_render_skin",
+            BTreeSet::from(["ash_common", "ash_render_core"]),
+        ),
+        (
+            "ash_render_effects",
+            BTreeSet::from(["ash_common", "ash_render_core"]),
+        ),
+        (
+            "ash_scene",
+            BTreeSet::from(["ash_common", "ash_render_core", "ash_macros"]),
+        ),
+        (
+            "ash_overlay",
+            BTreeSet::from([
+                "ash_common",
+                "ash_render_core",
+                "ash_render_skeleton",
+                "ash_render_skin",
+                "ash_scene",
+                "ash_macros",
+            ]),
+        ),
+        (
+            "ash_remote",
+            BTreeSet::from([
+                "ash_common",
+                "ash_render_core",
+                "ash_render_skeleton",
+                "ash_render_skin",
+                "ash_scene",
+                "ash_macros",
+            ]),
+        ),
+        (
+            "ash_renderer",
+            BTreeSet::from([
+                "ash_common",
+                "ash_render_core",
+                "ash_render_skeleton",
+                "ash_render_skin",
+                "ash_render_effects",
+                "ash_scene",
+                "ash_overlay",
+                "ash_remote",
+                "ash_macros",
+                "ash_shader_compiler",
+            ]),
         ),
     ]);
 
-    let root = src_root();
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files);
-
     let mut violations = Vec::new();
-    for file in files {
-        let rel = rel_posix(&file, &root);
-        let Some(layer) = rel.split('/').next() else {
-            continue;
+    for (&crate_name, allowed_targets) in &allowed_ash_deps {
+        let toml_path = if crate_name == "ash_renderer" {
+            manifest_dir.join("Cargo.toml")
+        } else {
+            crates.join(crate_name).join("Cargo.toml")
         };
-        if !TOP_LAYERS.contains(&layer) {
-            continue;
+        let toml_src = fs::read_to_string(&toml_path)
+            .unwrap_or_else(|e| panic!("读取 {crate_name} Cargo.toml 失败: {e}"));
+        let deps = parse_cargo_direct_dependencies(&toml_src);
+        for dep in &deps {
+            if dep.starts_with("ash_") && !allowed_targets.contains(dep.as_str()) {
+                violations.push(format!("{crate_name}/Cargo.toml 禁止依赖 `{dep}`"));
+            }
+            if matches!(dep.as_str(), "bevy_render" | "bevy_pbr" | "wgpu") {
+                violations.push(format!(
+                    "{crate_name}/Cargo.toml 默认依赖禁止引入重型渲染包 `{dep}`"
+                ));
+            }
         }
-        let allowed_targets = &allowed[layer];
-        let raw = fs::read_to_string(&file).expect("读取源文件失败");
+    }
+
+    // 核对根 Cargo.toml 工作区成员与开发符号分级档位覆盖全部 9 个自研业务包
+    let root_toml =
+        fs::read_to_string(workspace_root.join("Cargo.toml")).expect("读取根 Cargo.toml 失败");
+    for &crate_name in allowed_ash_deps.keys() {
+        if crate_name != "ash_renderer" {
+            let member = format!("\"ash_renderer/crates/{crate_name}\"");
+            if !root_toml.contains(&member) {
+                violations.push(format!("根 Cargo.toml workspace.members 缺少 {member}"));
+            }
+        }
+        let dev_prof = format!("[profile.dev.package.{crate_name}]");
+        if !root_toml.contains(&dev_prof) {
+            violations.push(format!("根 Cargo.toml 缺少开发行号表档位 {dev_prof}"));
+        }
+        let full_prof = format!("[profile.dev-full-debug.package.{crate_name}]");
+        if !root_toml.contains(&full_prof) {
+            violations.push(format!("根 Cargo.toml 缺少完整调试档位 {full_prof}"));
+        }
+    }
+
+    // 核对 ash_renderer/src/driver 仍不反向引用 remote
+    let mut driver_files = Vec::new();
+    collect_rs_files(&src_root().join("driver"), &mut driver_files);
+    for file in driver_files {
+        let rel = rel_posix(&file, &src_root());
+        let raw = fs::read_to_string(&file).expect("读取 driver 源文件失败");
         let cleaned = strip_comments_and_strings(&raw);
         for (lineno, target) in extract_prefixed_heads(&cleaned, &[]) {
-            if target != layer
-                && TOP_LAYERS.contains(&target.as_str())
-                && !allowed_targets.contains(target.as_str())
-            {
-                violations.push(format!("{rel}:{lineno} ({layer} 禁止依赖 {target})"));
+            if target == "remote" {
+                violations.push(format!("{rel}:{lineno} (driver 禁止反向依赖 remote)"));
             }
         }
     }
 
     assert!(
         violations.is_empty(),
-        "六层单向依赖被破坏：\n{}",
+        "9 包分层 Cargo 依赖图或开发符号档位校验失败：\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
 fn non_vulkan_layers_contain_no_ash_or_vk_symbols() {
-    let root = src_root();
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files);
-
+    let crates = crates_root();
     let mut violations = Vec::new();
-    for file in files {
-        let rel = rel_posix(&file, &root);
-        let is_checked = rel == "main.rs"
-            || rel.starts_with("overlay/")
-            || rel.starts_with("scene/")
-            || rel.starts_with("remote/")
-            || (rel.starts_with("common/") && rel != "common/error.rs");
-        if !is_checked {
-            continue;
+
+    // 1. 四个非 Vulkan 工作区包的 Cargo.toml 严禁直接依赖 `ash`
+    let non_vulkan_crates = ["ash_common", "ash_scene", "ash_overlay", "ash_remote"];
+    for crate_name in non_vulkan_crates {
+        let toml_path = crates.join(crate_name).join("Cargo.toml");
+        let toml_src = fs::read_to_string(&toml_path)
+            .unwrap_or_else(|e| panic!("读取 {crate_name}/Cargo.toml 失败: {e}"));
+        let deps = parse_cargo_direct_dependencies(&toml_src);
+        if deps.contains("ash") {
+            violations.push(format!(
+                "{crate_name}/Cargo.toml 为非 Vulkan 包，严禁直接依赖 `ash`"
+            ));
         }
-        let raw = fs::read_to_string(&file).expect("读取源文件失败");
-        let cleaned = strip_comments_and_strings(&raw);
-        for forbidden in ["ash::", "vk::"] {
-            if let Some(lineno) = contains_token_prefix(&cleaned, forbidden) {
-                violations.push(format!("{rel}:{lineno} 出现底层 Vulkan 符号 `{forbidden}`"));
+
+        let src_dir = crates.join(crate_name).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        for file in files {
+            let rel = format!("{crate_name}/{}", rel_posix(&file, &src_dir));
+            let raw = fs::read_to_string(&file).expect("读取源文件失败");
+            let cleaned = strip_comments_and_strings(&raw);
+            for forbidden in ["ash::", "vk::"] {
+                if let Some(lineno) = contains_token_prefix(&cleaned, forbidden) {
+                    violations.push(format!("{rel}:{lineno} 出现底层 Vulkan 符号 `{forbidden}`"));
+                }
             }
+        }
+    }
+
+    // 2. 宿主入口 main.rs 同样严禁出现 ash:: / vk::
+    let main_rs = src_root().join("main.rs");
+    let raw = fs::read_to_string(&main_rs).expect("读取 main.rs 失败");
+    let cleaned = strip_comments_and_strings(&raw);
+    for forbidden in ["ash::", "vk::"] {
+        if let Some(lineno) = contains_token_prefix(&cleaned, forbidden) {
+            violations.push(format!(
+                "ash_renderer/main.rs:{lineno} 出现底层 Vulkan 符号 `{forbidden}`"
+            ));
         }
     }
 
     assert!(
         violations.is_empty(),
-        "非 Vulkan 层（main/overlay/scene/remote/common）不得直接引用 ash/vk：\n{}",
+        "非 Vulkan 包（ash_common/ash_scene/ash_overlay/ash_remote/main.rs）不得直接依赖或引用 ash/vk：\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
 fn render_submodules_never_loop_back_through_render_facade() {
-    let root = src_root();
-    let render_dir = root.join("render");
+    let core_src = crates_root().join("ash_render_core/src");
     let mut files = Vec::new();
-    collect_rs_files(&render_dir, &mut files);
+    collect_rs_files(&core_src, &mut files);
 
     let mut violations = Vec::new();
     for file in files {
-        let rel = rel_posix(&file, &root);
-        if rel == "render/mod.rs" {
+        let rel = rel_posix(&file, &core_src);
+        if rel == "lib.rs" {
             continue;
         }
         let raw = fs::read_to_string(&file).expect("读取源文件失败");
         let cleaned = strip_comments_and_strings(&raw);
-        for (lineno, head) in extract_prefixed_heads(&cleaned, &["render"]) {
-            if !RENDER_DIRECT_SUBS.contains(&head.as_str()) {
+        for (lineno, head) in extract_prefixed_heads(&cleaned, &[]) {
+            if !RENDER_CORE_SUBS.contains(&head.as_str()) {
                 violations.push(format!(
-                    "{rel}:{lineno} 通过根门面回环引用 `crate::render::{head}`，应改为直接子路径"
+                    "ash_render_core/{rel}:{lineno} 通过包根门面回环引用 `crate::{head}`，应改为直接子路径"
                 ));
             }
         }
@@ -476,93 +592,75 @@ fn render_submodules_never_loop_back_through_render_facade() {
 
     assert!(
         violations.is_empty(),
-        "render 内部子模块禁止回环走 render/mod.rs 门面：\n{}",
+        "ash_render_core 内部子模块禁止回环走 lib.rs 门面：\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
 fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
-    let root = src_root();
-    let render_dir = root.join("render");
-    let mut files = Vec::new();
-    collect_rs_files(&render_dir, &mut files);
-
+    let crates = crates_root();
     let mut violations = Vec::new();
-    for file in files {
-        let rel = rel_posix(&file, &root);
-        if rel == "render/mod.rs" {
+
+    // 1. ash_render_core 内部子层严格单向：error/core ← resident/stats ← feature_pass
+    let core_src = crates.join("ash_render_core/src");
+    let mut core_files = Vec::new();
+    collect_rs_files(&core_src, &mut core_files);
+    for file in core_files {
+        let rel = rel_posix(&file, &core_src);
+        if rel == "lib.rs" || rel == "error.rs" {
             continue;
         }
-        let sub = rel.split('/').nth(1).unwrap_or("");
-        let raw = fs::read_to_string(&file).expect("读取源文件失败");
+        let sub = rel.split('/').next().unwrap_or("");
+        let raw = fs::read_to_string(&file).expect("读取 ash_render_core 源文件失败");
         let cleaned = strip_comments_and_strings(&raw);
-        let heads = extract_prefixed_heads(&cleaned, &["render"]);
-
-        for (lineno, target) in &heads {
-            if target == sub {
-                continue;
-            }
-            // 硬锁定三层红线：骨架核心 / 皮肤 / 帧编排 / 末段调试壳 / 观测 / 公共通道范式 禁止反向依赖衣服层 effects
-            // （仅允许 render/registry/mod.rs 汇总衣物层的静态 PIPELINES/SET_LAYOUTS 契约切片）。
-            let allow_registry_effects = rel == "render/registry/mod.rs" && target == "effects";
-            if matches!(
-                sub,
-                "core" | "resident" | "feature_pass" | "passes" | "frame" | "stats" | "registry"
-            ) && target == "effects"
-                && !allow_registry_effects
-            {
-                violations.push(format!(
-                    "{rel}:{lineno} 骨架/皮肤/帧编排/调试壳/通道范式禁止反向依赖衣服层 `render::effects`"
-                ));
+        for (lineno, target) in extract_prefixed_heads(&cleaned, &[]) {
+            if target == sub || target == "error" {
                 continue;
             }
             match sub {
                 "core" => {
                     violations.push(format!(
-                        "{rel}:{lineno} `render/core` 禁止向上依赖 `render::{target}`"
+                        "ash_render_core/{rel}:{lineno} `core` 禁止向上依赖 `crate::{target}`"
                     ));
                 }
-                "resident" => {
-                    if target != "core" {
-                        violations.push(format!(
-                            "{rel}:{lineno} `render/resident` 只能依赖 `core`，禁止依赖 `render::{target}`"
-                        ));
-                    }
-                }
-                "stats" => {
-                    if target != "core" {
-                        violations.push(format!(
-                            "{rel}:{lineno} `render/stats` 只能依赖 `core`，禁止依赖 `render::{target}`"
-                        ));
-                    }
-                }
-                "feature_pass" => {
-                    if !matches!(target.as_str(), "core" | "resident" | "stats") {
-                        violations.push(format!(
-                            "{rel}:{lineno} `render/feature_pass` 只能依赖 `core`/`resident`/`stats`，禁止依赖 `render::{target}`"
-                        ));
-                    }
-                }
-                "passes" if target == "registry" => {
+                "resident" | "stats" if target != "core" => {
                     violations.push(format!(
-                        "{rel}:{lineno} `render/passes` 禁止反向依赖 `render::registry`"
+                        "ash_render_core/{rel}:{lineno} `{sub}` 只能依赖 `core`，禁止依赖 `crate::{target}`"
+                    ));
+                }
+                "feature_pass" if !matches!(target.as_str(), "core" | "resident" | "stats") => {
+                    violations.push(format!(
+                        "ash_render_core/{rel}:{lineno} `feature_pass` 只能依赖 `core`/`resident`/`stats`，禁止依赖 `crate::{target}`"
                     ));
                 }
                 _ => {}
             }
         }
+    }
 
-        // 兜底检查：骨架/皮肤/帧编排/调试壳/通道范式内禁止任何形式直接出现 `effects::` 路径引用
-        if matches!(
-            sub,
-            "core" | "resident" | "feature_pass" | "passes" | "frame" | "stats" | "registry"
-        ) && rel != "render/registry/mod.rs"
-            && let Some(lineno) = contains_token_prefix(&cleaned, "effects::")
-        {
-            violations.push(format!(
-                "{rel}:{lineno} 骨架/皮肤/调试壳禁止反向引用 `effects::` 衣服层"
-            ));
+    // 2. 底座、骨架、皮肤、场景、界面、远程包源码内严禁出现任何 `ash_render_effects::` 引用
+    for crate_name in [
+        "ash_common",
+        "ash_render_core",
+        "ash_render_skeleton",
+        "ash_render_skin",
+        "ash_scene",
+        "ash_overlay",
+        "ash_remote",
+    ] {
+        let src_dir = crates.join(crate_name).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        for file in files {
+            let rel = format!("{crate_name}/{}", rel_posix(&file, &src_dir));
+            let raw = fs::read_to_string(&file).expect("读取源文件失败");
+            let cleaned = strip_comments_and_strings(&raw);
+            if let Some(lineno) = contains_token_prefix(&cleaned, "ash_render_effects::") {
+                violations.push(format!(
+                    "{rel}:{lineno} 禁止反向依赖衣服层 `ash_render_effects`"
+                ));
+            }
         }
     }
 
