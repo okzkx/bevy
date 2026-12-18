@@ -1,4 +1,4 @@
-//! 禁用 PbrPlugin 时，注册 StandardMaterial 容器并为 glTF loader 接入材质转换钩子。
+//! 注册自研 [`AshMaterial`] 容器与反射类型，并为 glTF loader 接入材质转换钩子（零 `bevy_pbr` 依赖）。
 //! 钩子写入与读取的材质标签必须完全一致。
 
 use bevy::{
@@ -11,22 +11,43 @@ use bevy::{
         GltfLoaderSettings,
         GltfMaterial,
     },
-    pbr::{gltf::standard_material_from_gltf_material, MeshMaterial3d, StandardMaterial},
     prelude::*,
 };
 
 use ash_macros::system;
 
-/// 注册 StandardMaterial 容器、反射类型与 glTF 材质钩子。
+use crate::common::material::{AshMaterial, AshMeshMaterial};
+
+/// 将 Bevy glTF loader 解析出的纯数据 [`GltfMaterial`] 转换为自研 [`AshMaterial`]。
+#[must_use]
+pub fn ash_material_from_gltf_material(material: &GltfMaterial) -> AshMaterial {
+    AshMaterial {
+        base_color: material.base_color,
+        base_color_texture: material.base_color_texture.clone(),
+        emissive: material.emissive,
+        emissive_texture: material.emissive_texture.clone(),
+        perceptual_roughness: material.perceptual_roughness,
+        metallic: material.metallic,
+        metallic_roughness_texture: material.metallic_roughness_texture.clone(),
+        reflectance: material.reflectance,
+        normal_map_texture: material.normal_map_texture.clone(),
+        occlusion_texture: material.occlusion_texture.clone(),
+        double_sided: material.double_sided,
+        unlit: material.unlit,
+        alpha_mode: material.alpha_mode,
+    }
+}
+
+/// 注册 [`AshMaterial`] 容器、反射类型与 glTF 材质钩子。
 pub struct AshMaterialHookPlugin;
 
 impl Plugin for AshMaterialHookPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GltfExtensionHandlers>()
-            .init_asset::<StandardMaterial>()
-            // WorldAssetRoot 反射写入 MeshMaterial3d 依赖这两项注册；缺失时会 panic。
-            .register_asset_reflect::<StandardMaterial>()
-            .register_type::<MeshMaterial3d<StandardMaterial>>()
+            .init_asset::<AshMaterial>()
+            // WorldAssetRoot 反射写入 AshMeshMaterial 依赖这两项注册；缺失时会 panic。
+            .register_asset_reflect::<AshMaterial>()
+            .register_type::<AshMeshMaterial>()
             .add_systems(Startup, report_material_seam);
         app.world_mut()
             .resource_mut::<GltfExtensionHandlers>()
@@ -36,7 +57,7 @@ impl Plugin for AshMaterialHookPlugin {
     }
 }
 
-// 坑：材质写入与 primitive 取回必须使用同一 `{label}/std` 标签，否则实体拿不到材质。
+// 坑：材质写入与 primitive 取回必须使用同一 `{label}/ash` 标签，否则实体拿不到材质。
 #[derive(Default, Clone)]
 struct AshMaterialHook;
 
@@ -45,21 +66,21 @@ impl GltfExtensionHandler for AshMaterialHook {
         Box::new((*self).clone())
     }
 
-    /// 为没有材质的 primitive 注册 DefaultMaterial/std 回退材质。
+    /// 为没有材质的 primitive 注册 DefaultMaterial/ash 回退材质。
     fn on_root(
         &mut self,
         load_context: &mut LoadContext<'_>,
         _gltf: &gltf::Gltf,
         _settings: &GltfLoaderSettings,
     ) {
-        let std_label = format!("{}/std", GltfAssetLabel::DefaultMaterial);
+        let label = format!("{}/ash", GltfAssetLabel::DefaultMaterial);
         load_context.add_labeled_asset(
-            std_label,
-            standard_material_from_gltf_material(&GltfMaterial::default()),
+            label,
+            ash_material_from_gltf_material(&GltfMaterial::default()),
         );
     }
 
-    /// 将解析后的 glTF 材质转换为 StandardMaterial 并写入对应标签。
+    /// 将解析后的 glTF 材质转换为 [`AshMaterial`] 并写入对应标签。
     fn on_material(
         &mut self,
         load_context: &mut LoadContext<'_>,
@@ -68,14 +89,11 @@ impl GltfExtensionHandler for AshMaterialHook {
         material_asset: &GltfMaterial,
         material_label: &str,
     ) {
-        let std_label = format!("{material_label}/std");
-        load_context.add_labeled_asset(
-            std_label,
-            standard_material_from_gltf_material(material_asset),
-        );
+        let label = format!("{material_label}/ash");
+        load_context.add_labeled_asset(label, ash_material_from_gltf_material(material_asset));
     }
 
-    /// 将对应的 StandardMaterial 句柄写入 primitive 实体。
+    /// 将对应的 [`AshMaterial`] 句柄写入 primitive 实体。
     fn on_spawn_mesh_and_material(
         &mut self,
         load_context: &mut LoadContext<'_>,
@@ -85,9 +103,9 @@ impl GltfExtensionHandler for AshMaterialHook {
         entity: &mut EntityWorldMut,
         material_label: &str,
     ) {
-        let std_label = format!("{material_label}/std");
-        let handle = load_context.get_label_handle::<StandardMaterial>(std_label);
-        entity.insert(MeshMaterial3d(handle));
+        let label = format!("{material_label}/ash");
+        let handle = load_context.get_label_handle::<AshMaterial>(label);
+        entity.insert(AshMeshMaterial(handle));
     }
 }
 
@@ -95,7 +113,7 @@ impl GltfExtensionHandler for AshMaterialHook {
 #[system]
 fn report_material_seam(
     handlers: Option<Res<GltfExtensionHandlers>>,
-    materials: Option<Res<Assets<StandardMaterial>>>,
+    materials: Option<Res<Assets<AshMaterial>>>,
 ) {
     let hook_count = handlers
         .as_ref()
@@ -110,9 +128,9 @@ fn report_material_seam(
     if hook_count != 1 || materials.is_none() {
         warn!(
             "材质缝自检异常：GltfExtensionHandlers 挂载 {hook_count} 个 handler（期望 1 = \
-             AshMaterialHook；0 = 材质缝断裂，>1 = 双注册劣化），Assets<StandardMaterial> {container}"
+             AshMaterialHook；0 = 材质缝断裂，>1 = 双注册劣化），Assets<AshMaterial> {container}"
         );
     } else {
-        info!("材质缝自检：Assets<StandardMaterial> {container}；GltfExtensionHandlers 挂载 {hook_count} 个 handler（期望 1 = AshMaterialHook）");
+        info!("材质缝自检：Assets<AshMaterial> {container}；GltfExtensionHandlers 挂载 {hook_count} 个 handler（期望 1 = AshMaterialHook）");
     }
 }

@@ -3,11 +3,12 @@
 
 use std::collections::HashSet;
 
-use bevy::{ecs::system::SystemParam, mesh::Indices, pbr::StandardMaterial, prelude::*};
+use bevy::{ecs::system::SystemParam, mesh::Indices, prelude::*};
 
 use ash_macros::system;
 
 use super::{fmt_vec3, PendingReport};
+use crate::common::material::AshMaterial;
 use crate::scene::{mechanism::material_texture_slots, InstanceLedger};
 
 /// 核验要读的成组数据：账本 + 层级查询 + 三个资产容器。
@@ -27,7 +28,7 @@ pub(super) struct CollectData<'w, 's> {
     >,
     parents: Query<'w, 's, &'static GlobalTransform>,
     meshes: Res<'w, Assets<Mesh>>,
-    std_materials: Res<'w, Assets<StandardMaterial>>,
+    std_materials: Res<'w, Assets<AshMaterial>>,
     images: Res<'w, Assets<Image>>,
 }
 
@@ -118,7 +119,7 @@ pub(super) fn report_scene_collected(
             }
             None => {
                 resolved = false;
-                "StandardMaterial 待到货".to_string()
+                "AshMaterial 待到货".to_string()
             }
         };
         detail.push(format!(

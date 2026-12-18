@@ -6,15 +6,16 @@ use std::collections::HashSet;
 use bevy::{
     asset::AssetId,
     material::AlphaMode,
-    pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
-    remote::{BrpError, BrpResult},
     window::{PrimaryWindow, Window},
 };
+use bevy_remote::{BrpError, BrpResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use ash_macros::system;
+
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 
 use crate::remote::common::params::{invalid_params, parse_params, res, res_mut};
 use crate::render::{
@@ -26,7 +27,7 @@ use crate::scene::{
     CLICK_DRAG_THRESHOLD_RANGE,
 };
 
-type TextureSlotGetter = fn(&StandardMaterial) -> &Option<Handle<Image>>;
+type TextureSlotGetter = fn(&AshMaterial) -> &Option<Handle<Image>>;
 
 const GPU_TEXTURE_SLOTS: &[(&str, TextureSlotGetter)] = &[
     ("base_color", |m| &m.base_color_texture),
@@ -51,7 +52,7 @@ fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
         .map(|r| r.mesh.id())
         .or_else(|| er.get::<Mesh3d>().map(|m| m.0.id()));
     let material_id = row.map(|r| r.material.id()).or_else(|| {
-        er.get::<MeshMaterial3d<StandardMaterial>>()
+        er.get::<AshMeshMaterial>()
             .map(|m| m.0.id())
     });
     if row.is_none() && mesh_id.is_none() && material_id.is_none() {
@@ -66,7 +67,7 @@ fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
     });
     let mat = material_id.and_then(|id| {
         world
-            .get_resource::<Assets<StandardMaterial>>()
+            .get_resource::<Assets<AshMaterial>>()
             .and_then(|a| a.get(id))
     });
     let render_pass = mat.map_or("unknown", |m| match m.alpha_mode {

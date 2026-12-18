@@ -11,11 +11,12 @@ use bevy::{
     asset::{AssetEvent, AssetLoadFailedEvent},
     ecs::system::SystemParam,
     image::Image,
-    pbr::StandardMaterial,
     prelude::*,
 };
 
 use ash_macros::system;
+
+use crate::common::material::AshMaterial;
 
 use super::{instance_ledger::InstanceLedger, lod_groups::LodGroups};
 
@@ -146,10 +147,10 @@ impl Plugin for AshAssetEventPlugin {
 #[derive(SystemParam)]
 struct AssetEventReaders<'w, 's> {
     mesh_events: MessageReader<'w, 's, AssetEvent<Mesh>>,
-    material_events: MessageReader<'w, 's, AssetEvent<StandardMaterial>>,
+    material_events: MessageReader<'w, 's, AssetEvent<AshMaterial>>,
     image_events: MessageReader<'w, 's, AssetEvent<Image>>,
     mesh_failures: MessageReader<'w, 's, AssetLoadFailedEvent<Mesh>>,
-    material_failures: MessageReader<'w, 's, AssetLoadFailedEvent<StandardMaterial>>,
+    material_failures: MessageReader<'w, 's, AssetLoadFailedEvent<AshMaterial>>,
     image_failures: MessageReader<'w, 's, AssetLoadFailedEvent<Image>>,
 }
 
@@ -164,7 +165,7 @@ fn propagate_asset_changes(
     mut retirements: ResMut<AssetRetirements>,
     mut readiness: ResMut<super::asset_readiness::AssetReadiness>,
     mut ledger: ResMut<InstanceLedger>,
-    std_materials: Res<Assets<StandardMaterial>>,
+    std_materials: Res<Assets<AshMaterial>>,
     lod_groups: Option<Res<LodGroups>>,
 ) {
     let AssetEventReaders {
@@ -210,7 +211,7 @@ fn propagate_asset_changes(
     let mut ignored_count = 0usize;
     // 事件总数按"收到计"取消费前的 reader 剩余量（全部变体进总数）
     let asset_events_frame = mesh_events.len() + material_events.len() + image_events.len();
-    let mut modified_materials: HashSet<AssetId<StandardMaterial>> = HashSet::new();
+    let mut modified_materials: HashSet<AssetId<AshMaterial>> = HashSet::new();
     // 复活联动集（无条件参与）：failed 身份有新内容进场（修复后重载的 Added）或
     // 同身份重插（卸载后 `Assets::insert`）——出 failed 集 + 引用行重挂脏标。不联动
     // 则失败行（flush 已清脏标）永不重试、卸载重插的干净行新内容永不上传。
@@ -355,7 +356,7 @@ fn propagate_asset_changes(
 
 /// 材质五槽的句柄数组（单点真源，顺序与上传链 `SLOT_ROLES` 严格对齐：
 /// baseColor / metallicRoughness / occlusion / normal / emissive）。
-pub(crate) fn material_texture_handles(m: &StandardMaterial) -> [&Option<Handle<Image>>; 5] {
+pub(crate) fn material_texture_handles(m: &AshMaterial) -> [&Option<Handle<Image>>; 5] {
     [
         &m.base_color_texture,
         &m.metallic_roughness_texture,
@@ -367,7 +368,7 @@ pub(crate) fn material_texture_handles(m: &StandardMaterial) -> [&Option<Handle<
 
 /// 材质五槽的资产身份迭代器（基于 [`material_texture_handles`]）。
 pub(crate) fn material_texture_slots(
-    m: &StandardMaterial,
+    m: &AshMaterial,
 ) -> impl Iterator<Item = AssetId<Image>> + '_ {
     material_texture_handles(m)
         .into_iter()

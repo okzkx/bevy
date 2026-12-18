@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 
-use bevy::{pbr::StandardMaterial, prelude::*};
+use bevy::prelude::*;
 
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 use crate::scene::mechanism::{euler_deg_yxz, ObjectOpError};
 
 /// 测试体形状枚举。
@@ -117,7 +118,7 @@ impl<'a> TestShapeParams<'a> {
 #[derive(Resource, Default)]
 struct TestShapeAssets {
     meshes: HashMap<TestShape, Handle<Mesh>>,
-    materials: HashMap<MaterialKey, Handle<StandardMaterial>>,
+    materials: HashMap<MaterialKey, Handle<AshMaterial>>,
 }
 
 /// 创建结果与资产身份。
@@ -126,7 +127,7 @@ pub struct TestShapeReadback {
     pub entity: Entity,
     pub shape: TestShape,
     pub mesh: AssetId<Mesh>,
-    pub material: AssetId<StandardMaterial>,
+    pub material: AssetId<AshMaterial>,
     /// 本次是否新建了 mesh 资产（false = 缓存命中共享柄，零新上传）。
     pub mesh_created: bool,
 }
@@ -157,8 +158,8 @@ pub fn spawn_test_shape(
     if !world.contains_resource::<Assets<Mesh>>() {
         return Err(ObjectOpError::ResourceMissing("Assets<Mesh>"));
     }
-    if !world.contains_resource::<Assets<StandardMaterial>>() {
-        return Err(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"));
+    if !world.contains_resource::<Assets<AshMaterial>>() {
+        return Err(ObjectOpError::ResourceMissing("Assets<AshMaterial>"));
     }
 
     // unique 为每个实体创建独立 mesh 资产；默认复用缓存 mesh。
@@ -199,9 +200,9 @@ pub fn spawn_test_shape(
         Some(handle) => handle,
         None => {
             let handle = world
-                .get_resource_mut::<Assets<StandardMaterial>>()
-                .ok_or(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"))?
-                .add(StandardMaterial {
+                .get_resource_mut::<Assets<AshMaterial>>()
+                .ok_or(ObjectOpError::ResourceMissing("Assets<AshMaterial>"))?
+                .add(AshMaterial {
                     base_color: Color::srgb(params.color[0], params.color[1], params.color[2]),
                     metallic,
                     perceptual_roughness,
@@ -234,7 +235,7 @@ pub fn spawn_test_shape(
     let entity = world
         .spawn((
             Mesh3d(mesh_handle),
-            MeshMaterial3d(material_handle),
+            AshMeshMaterial(material_handle),
             transform,
             Name::new(name),
         ))
@@ -265,6 +266,7 @@ fn build_shape_mesh(shape: TestShape) -> Result<Mesh, ObjectOpError> {
 #[cfg(test)]
 mod tests {
     use super::{spawn_test_shape, TestShape, TestShapeParams};
+    use crate::common::material::AshMaterial;
     use crate::scene::mechanism::{apply_transform_edit, ObjectOpError, TransformEdit};
     use bevy::{
         math::{EulerRot, Quat, Vec3},
@@ -275,7 +277,7 @@ mod tests {
     fn spawn_shape_rotation_tuple_matches_transform_edit_order() {
         let mut world = World::new();
         world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<AshMaterial>>();
         let euler = Vec3::new(23.0, 41.0, -17.0);
         let readback = spawn_test_shape(
             &mut world,
@@ -317,7 +319,7 @@ mod tests {
 
         let mut world = World::new();
         world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<AshMaterial>>();
         let a = spawn_test_shape(
             &mut world,
             TestShapeParams::new(TestShape::Sphere, [0.5, 0.5, 0.5]),
@@ -334,6 +336,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.material, b.material, "显式默认值应复用同一材质缓存");
-        assert_eq!(world.resource::<Assets<StandardMaterial>>().len(), 1);
+        assert_eq!(world.resource::<Assets<AshMaterial>>().len(), 1);
     }
 }

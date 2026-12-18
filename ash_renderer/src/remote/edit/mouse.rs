@@ -27,9 +27,9 @@ use bevy::{
     },
     math::DVec2,
     prelude::*,
-    remote::{BrpError, BrpResult},
     window::{PrimaryWindow, RawCursorMoved, Window, WindowEvent},
 };
+use bevy_remote::{BrpError, BrpResult};
 use serde::Deserialize;
 use serde_json::{json, Value};
 

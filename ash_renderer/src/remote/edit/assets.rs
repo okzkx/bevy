@@ -8,10 +8,8 @@
 //! 到货——路径失败经 `AssetLoadFailedEvent` 读侧收账，到货经上传链与 readiness
 //! 计量对账。
 
-use bevy::{
-    prelude::*,
-    remote::{BrpError, BrpResult},
-};
+use bevy::prelude::*;
+use bevy_remote::{BrpError, BrpResult};
 use serde_json::{json, Value};
 
 use crate::scene::{

@@ -1,7 +1,8 @@
 //! 显示域校色协议薄壳：`color_grading_get`/`set`、`tod_grade_get`/`set`、`auto_wb_get`/`set`、
 //! `grading_presets_list`。全部原子校验与 `is_finite` 守卫均委托 [`crate::render::post_port`]。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

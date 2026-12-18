@@ -29,12 +29,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
     asset::AssetId,
-    pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
     transform::TransformSystems,
 };
 
 use ash_macros::system;
+
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 
 use super::assembly_cache::{AssemblyCache, AssemblyEval, AssemblyView};
 
@@ -45,7 +46,7 @@ use super::assembly_cache::{AssemblyCache, AssemblyEval, AssemblyView};
 #[derive(Clone)]
 pub struct InstanceRow {
     pub mesh: Handle<Mesh>,
-    pub material: Handle<StandardMaterial>,
+    pub material: Handle<AshMaterial>,
     /// [`GlobalTransform`] 终值矩阵（PostUpdate 传播后直读，含父链）。
     pub model: Mat4,
     /// GPU 对象表实例槽（对象表下标）；None = 该行未驻留成表（不参与绘制）。
@@ -54,7 +55,7 @@ pub struct InstanceRow {
     /// 记录内容不变（免重写免换槽）；任一变化 = 换槽重写（swap-on-commit）。
     /// mesh 内容票据取自 MeshSlot.ticket：同身份内容变化（Modified）必然
     /// 换票据，记录随身份比对失效。
-    pub bound: Option<(AssetId<Mesh>, u64, AssetId<StandardMaterial>)>,
+    pub bound: Option<(AssetId<Mesh>, u64, AssetId<AshMaterial>)>,
 }
 
 /// 增量计量：发现侧逐帧刷新，上传侧累计（BRP `increment_stats` 的读数源）。
@@ -267,7 +268,7 @@ impl InstanceLedger {
         &mut self,
         entity: Entity,
         slot: u32,
-        bound: (AssetId<Mesh>, u64, AssetId<StandardMaterial>),
+        bound: (AssetId<Mesh>, u64, AssetId<AshMaterial>),
     ) -> Option<u32> {
         let old = self.rows.get_mut(&entity).and_then(|row| {
             row.bound = Some(bound);
@@ -305,7 +306,7 @@ impl InstanceLedger {
 
     /// 全部引用给定材质身份的行（材质资产离容器时反查引用行重估组装；
     /// O(rows) 走访，触发频率 = 资产移除，稀疏事件）。
-    pub(crate) fn rows_with_material(&self, id: AssetId<StandardMaterial>) -> Vec<Entity> {
+    pub(crate) fn rows_with_material(&self, id: AssetId<AshMaterial>) -> Vec<Entity> {
         self.rows
             .iter()
             .filter(|(_, row)| row.material.id() == id)
@@ -385,10 +386,10 @@ type ChangedAssets<'w, 's> = Query<
     (
         Entity,
         &'static Mesh3d,
-        &'static MeshMaterial3d<StandardMaterial>,
+        &'static AshMeshMaterial,
         &'static GlobalTransform,
     ),
-    Or<(Changed<Mesh3d>, Changed<MeshMaterial3d<StandardMaterial>>)>,
+    Or<(Changed<Mesh3d>, Changed<AshMeshMaterial>)>,
 >;
 
 /// 矩阵入口的查询：`Changed<GlobalTransform>` + 三样俱全过滤（只更新已入账行）。
@@ -399,7 +400,7 @@ type MovedTransforms<'w, 's> = Query<
     (
         Changed<GlobalTransform>,
         With<Mesh3d>,
-        With<MeshMaterial3d<StandardMaterial>>,
+        With<AshMeshMaterial>,
     ),
 >;
 
@@ -409,7 +410,7 @@ type MovedTransforms<'w, 's> = Query<
 pub(crate) fn update_ledger(
     mut ledger: ResMut<InstanceLedger>,
     mut removed_meshes: RemovedComponents<Mesh3d>,
-    mut removed_materials: RemovedComponents<MeshMaterial3d<StandardMaterial>>,
+    mut removed_materials: RemovedComponents<AshMeshMaterial>,
     assets: ChangedAssets,
     // 矩阵入口：只写行的 model（传播后才跑，终值直读）。
     moved: MovedTransforms,

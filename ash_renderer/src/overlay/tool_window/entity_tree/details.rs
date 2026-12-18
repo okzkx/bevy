@@ -14,7 +14,6 @@ use bevy::{
     light::{DirectionalLight, PointLight, SpotLight},
     material::AlphaMode,
     math::{ops, EulerRot},
-    pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
     reflect::{PartialReflect, ReflectRef},
 };
@@ -29,6 +28,7 @@ use super::thumbnails::{
     make_thumbnail, resolve_cached_thumbnail, TexturePreviewHandles, TextureThumb,
     TextureThumbnails,
 };
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 use crate::render::{ImageCache, LightingGpu, LIGHT_FLAG_SHADOW, LIGHT_TYPE_SPOT};
 use crate::scene::{InstanceLedger, SelectedEntity};
 
@@ -105,7 +105,7 @@ pub(super) struct ComponentRow {
     pub(super) fields: Option<Vec<(String, String)>>,
 }
 
-type TextureSlotGet = fn(&StandardMaterial) -> &Option<Handle<Image>>;
+type TextureSlotGet = fn(&AshMaterial) -> &Option<Handle<Image>>;
 
 const TEXTURE_SLOTS: &[(&str, TextureSlotGet)] = &[
     ("base_color", |m| &m.base_color_texture),
@@ -120,7 +120,7 @@ const SKIP_REFLECT: &[TypeId] = &[
     TypeId::of::<GlobalTransform>(),
     TypeId::of::<Name>(),
     TypeId::of::<Mesh3d>(),
-    TypeId::of::<MeshMaterial3d<StandardMaterial>>(),
+    TypeId::of::<AshMeshMaterial>(),
     TypeId::of::<Children>(),
     TypeId::of::<ChildOf>(),
 ];
@@ -181,7 +181,7 @@ pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
     details.children = er.get::<Children>().map(|c| c.len());
     let mesh_id = er.get::<Mesh3d>().map(|m| m.0.id());
     let material_id = er
-        .get::<MeshMaterial3d<StandardMaterial>>()
+        .get::<AshMeshMaterial>()
         .map(|m| m.0.id());
     details.light_card = collect_entity_light_summary(&er, selected.light_slot()).or_else(|| {
         selected
@@ -219,7 +219,7 @@ pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
 
     let mat_copy = effective_mat_id.and_then(|id| {
         world
-            .get_resource::<Assets<StandardMaterial>>()
+            .get_resource::<Assets<AshMaterial>>()
             .and_then(|assets| assets.get(id))
             .cloned()
     });
@@ -300,7 +300,7 @@ pub(in crate::overlay) fn collect_selected_details(world: &mut World) {
     world.insert_resource(details);
 }
 
-fn build_material_summary(mat: &StandardMaterial) -> MaterialSummary {
+fn build_material_summary(mat: &AshMaterial) -> MaterialSummary {
     let srgba = mat.base_color.to_srgba();
     let (alpha_mode_label, alpha_cutoff) = match mat.alpha_mode {
         AlphaMode::Opaque => ("不透明 (Opaque)", None),

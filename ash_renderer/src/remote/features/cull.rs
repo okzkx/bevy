@@ -2,7 +2,8 @@
 //! `hiz_census`、`occlusion_probe`。GPU 标记环与 Hi-Z 金字塔读回全部收在
 //! `render::passes::visibility::visibility_port`，本文件只负责收集场景参照与 JSON 协议壳。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

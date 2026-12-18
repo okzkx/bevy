@@ -1,7 +1,8 @@
 //! 颜色校验协议壳：`color_scope_set` / `color_scope_get`（薄 JSON 序列化器，业务与校验全在 `post_port`）。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{parse_params_or_default, port_err};

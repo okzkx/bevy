@@ -5,7 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy::{image::Image, pbr::StandardMaterial, prelude::*};
+use bevy::{image::Image, prelude::*};
+
+use crate::common::material::AshMaterial;
 
 /// 异步就绪计量（与 [`super::instance_ledger::IncrementStats`] 分列）：
 /// pending/等待/到货/失败/取消分开报，不把"零上传"说成"零账面成本"。
@@ -43,7 +45,7 @@ pub struct AssetReadiness {
     pending_images: HashMap<AssetId<Image>, u64>,
     failed_meshes: HashSet<AssetId<Mesh>>,
     failed_images: HashSet<AssetId<Image>>,
-    failed_materials: HashSet<AssetId<StandardMaterial>>,
+    failed_materials: HashSet<AssetId<AshMaterial>>,
     pub stats: ReadinessStats,
 }
 
@@ -62,7 +64,7 @@ impl AssetReadiness {
 
     /// 该材质身份是否已失败（材质无驻留内容，失败只体现为行级出队）。
     #[must_use]
-    pub fn material_failed(&self, id: AssetId<StandardMaterial>) -> bool {
+    pub fn material_failed(&self, id: AssetId<AshMaterial>) -> bool {
         self.failed_materials.contains(&id)
     }
 
@@ -86,7 +88,7 @@ impl AssetReadiness {
     }
 
     /// 材质加载失败记账（语义同 [`Self::note_failure_mesh`]）。
-    pub fn note_failure_material(&mut self, id: AssetId<StandardMaterial>) {
+    pub fn note_failure_material(&mut self, id: AssetId<AshMaterial>) {
         self.failed_materials.insert(id);
         self.stats.failures_total += 1;
         self.stats.failures_frame += 1;
@@ -104,7 +106,7 @@ impl AssetReadiness {
     }
 
     /// 材质身份复活（语义同 [`Self::revive_mesh`]）。
-    pub fn revive_material(&mut self, id: AssetId<StandardMaterial>) {
+    pub fn revive_material(&mut self, id: AssetId<AshMaterial>) {
         self.failed_materials.remove(&id);
     }
 
@@ -120,7 +122,7 @@ impl AssetReadiness {
     }
 
     /// 材质失败记录出清（语义同 [`Self::clear_failure_mesh`]）。
-    pub fn clear_failure_material(&mut self, id: AssetId<StandardMaterial>) {
+    pub fn clear_failure_material(&mut self, id: AssetId<AshMaterial>) {
         self.failed_materials.remove(&id);
     }
 

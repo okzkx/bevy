@@ -2,12 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use bevy::{asset::AssetId, pbr::StandardMaterial, prelude::*};
+use bevy::{asset::AssetId, prelude::*};
+
+use crate::common::material::AshMaterial;
 
 use super::instance_ledger::InstanceRow;
 
 /// 可绘行的组装产物：(实例槽, 材质身份, alpha<1)。
-type Drawable = (u32, AssetId<StandardMaterial>, bool);
+type Drawable = (u32, AssetId<AshMaterial>, bool);
 
 /// 组装可绘判定闭包：行 → (槽号, 材质身份, alpha<1)；None = 暂缓。
 pub(crate) type AssemblyEval<'a> = &'a mut dyn FnMut(&InstanceRow) -> Option<Drawable>;
@@ -25,12 +27,12 @@ pub(crate) struct AssemblyCache {
     /// 的产物逐行一致。
     drawable: BTreeMap<Entity, Drawable>,
     /// 材质身份 → 可绘引用行数（材质集增量的引用计数；减到 0 出表）。
-    material_refs: HashMap<AssetId<StandardMaterial>, usize>,
+    material_refs: HashMap<AssetId<AshMaterial>, usize>,
     /// 待重估行集（各变更点的输入侧，[`Self::update`] 消费后清空）。
     stale: BTreeSet<Entity>,
     /// 产物缓存（可绘集不变的帧不重建，容量复用）。
     slots: Vec<u32>,
-    materials: Vec<AssetId<StandardMaterial>>,
+    materials: Vec<AssetId<AshMaterial>>,
     /// alpha<1 的可绘行数（不透明覆盖收账日志用，随可绘行增删增量维护）。
     alpha_override: usize,
     /// 全量重建累计（计量）。
@@ -159,7 +161,7 @@ pub(crate) struct AssemblyView<'a> {
     /// 可绘行实例槽号列表（Entity 序，与全量走访产物逐行一致）。
     pub slots: &'a [u32],
     /// 可绘行的去重材质身份（材质环全量重写的输入；迭代序不指定）。
-    pub materials: &'a [AssetId<StandardMaterial>],
+    pub materials: &'a [AssetId<AshMaterial>],
     /// alpha<1 的可绘行数。
     pub alpha_override: usize,
 }

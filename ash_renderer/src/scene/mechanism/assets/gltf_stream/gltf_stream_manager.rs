@@ -295,7 +295,7 @@ mod tests {
         }
         let mut world = World::new();
         world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<crate::common::material::AshMaterial>>();
         world.init_resource::<Assets<Image>>();
         world.init_resource::<GltfStreamConfig>();
         world.init_resource::<StreamingLoadProgress>();

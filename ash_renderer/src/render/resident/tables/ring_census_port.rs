@@ -5,8 +5,9 @@
 use bevy::asset::AssetId;
 use bevy::math::Mat4;
 use bevy::mesh::Mesh;
-use bevy::pbr::StandardMaterial;
 use bevy::prelude::{Entity, Handle, Image, World};
+
+use crate::common::material::AshMaterial;
 
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::one_shot_readback::readback_buffer;
@@ -31,7 +32,7 @@ pub struct RingCensusInputRow {
     pub entity: Entity,
     pub slot: u32,
     pub mesh_id: AssetId<Mesh>,
-    pub material_id: AssetId<StandardMaterial>,
+    pub material_id: AssetId<AshMaterial>,
     pub model: Mat4,
 }
 
@@ -86,7 +87,7 @@ pub fn read_ring_census(
 ) -> Result<RingCensusReport, PortError> {
     let mut materials_missing = 0usize;
     let (expected, used_slots) = {
-        let std_materials = port_res::<bevy::asset::Assets<StandardMaterial>>(world)?;
+        let std_materials = port_res::<bevy::asset::Assets<AshMaterial>>(world)?;
         let image_cache = port_res::<ImageCache>(world)?;
         let tables = port_res::<InstanceTable>(world)?;
         let pool = port_res::<MeshPool>(world)?;

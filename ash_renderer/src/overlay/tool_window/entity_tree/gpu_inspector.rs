@@ -4,7 +4,9 @@
 
 use std::collections::HashSet;
 
-use bevy::{asset::AssetId, material::AlphaMode, pbr::StandardMaterial, prelude::*};
+use bevy::{asset::AssetId, material::AlphaMode, prelude::*};
+
+use crate::common::material::AshMaterial;
 
 use crate::render::{
     instance_abi::conservative_world_aabb, ImageCache, InstanceTable, MeshPool, RayTracingGpu,
@@ -53,7 +55,7 @@ pub(super) struct GpuTextureInfo {
 pub(super) struct LedgerRowSummary {
     pub(super) instance_slot: Option<u32>,
     pub(super) mesh_id: AssetId<Mesh>,
-    pub(super) material_id: AssetId<StandardMaterial>,
+    pub(super) material_id: AssetId<AshMaterial>,
     pub(super) model: Mat4,
 }
 
@@ -91,8 +93,8 @@ pub(super) fn build_gpu_resources(
     world: &World,
     ledger_row: Option<LedgerRowSummary>,
     mesh_id: Option<AssetId<Mesh>>,
-    material_id: Option<AssetId<StandardMaterial>>,
-    mat: Option<&StandardMaterial>,
+    material_id: Option<AssetId<AshMaterial>>,
+    mat: Option<&AshMaterial>,
     unique_texture_bytes: u64,
 ) -> EntityGpuResources {
     let instance_slot = ledger_row.as_ref().and_then(|r| r.instance_slot);

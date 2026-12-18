@@ -13,14 +13,13 @@ use bevy::{
     camera::Camera,
     ecs::system::SystemParam,
     image::{Image, ImageSamplerDescriptor},
-    pbr::StandardMaterial,
     prelude::*,
 };
 
 use ash_macros::system;
 
 use crate::{
-    common::error_syntax::{OnceLog, ResultTierExt},
+    common::{error_syntax::{OnceLog, ResultTierExt}, material::AshMaterial},
     driver::assets::{BakeError, BcnWorkOutcome, BcnWorkerPool, TextureRole},
     render::{
         instance_abi::OBJECT_RECORD_SIZE, BindlessTextureTable, Context, FramePool, ImageCache,
@@ -127,7 +126,7 @@ struct UploadState {
 #[derive(SystemParam)]
 struct UploadData<'w, 's> {
     meshes: Res<'w, Assets<Mesh>>,
-    std_materials: Res<'w, Assets<StandardMaterial>>,
+    std_materials: Res<'w, Assets<AshMaterial>>,
     image_assets: Res<'w, Assets<Image>>,
     /// 主相机位置（按离相机由近到远排序优先上传近处物体与贴图）。
     cameras: Query<'w, 's, &'static GlobalTransform, With<Camera>>,

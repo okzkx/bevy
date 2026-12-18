@@ -1,7 +1,8 @@
 //! 着色器热重载 BRP 方法族：`shader_reload_status`（查询当前监听模式、已覆盖着色器与最近一次结果）
 //! 与 `shader_reload`（手动触发指定着色器/公共片段或全量重载，供自动化验收与脚本调用）。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -42,7 +43,7 @@ pub(crate) fn shader_reload(In(params): In<Option<Value>>, world: &mut World) ->
     }))
 }
 
-fn validate_targets(targets: Option<Vec<String>>) -> Result<Option<Vec<String>>, bevy::remote::BrpError> {
+fn validate_targets(targets: Option<Vec<String>>) -> Result<Option<Vec<String>>, bevy_remote::BrpError> {
     let Some(list) = targets else {
         return Ok(None);
     };

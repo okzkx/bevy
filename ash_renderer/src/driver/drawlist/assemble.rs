@@ -2,9 +2,9 @@
 //! 逐字段比对。只产出"哪些行可绘"的结论，不碰任何 GPU 环。
 
 use bevy::asset::AssetId;
-use bevy::pbr::StandardMaterial;
 use std::collections::BTreeSet;
 
+use crate::common::material::AshMaterial;
 use crate::scene::{DrawListVerify, InstanceLedger};
 
 use super::DrawabilitySources;
@@ -78,7 +78,7 @@ impl DrawListVerify {
 fn assemble_reference(
     ledger: &InstanceLedger,
     sources: DrawabilitySources,
-) -> (Vec<u32>, BTreeSet<AssetId<StandardMaterial>>, usize, usize) {
+) -> (Vec<u32>, BTreeSet<AssetId<AshMaterial>>, usize, usize) {
     let mut eval = sources.eval();
     let mut slots = Vec::with_capacity(ledger.len());
     let mut pending_rows = 0usize;

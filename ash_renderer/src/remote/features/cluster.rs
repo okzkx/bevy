@@ -5,9 +5,11 @@
 //! 本模块仅在 `transparent_sort_check` 中用 `InstanceLedger` 计算 CPU 深度参照。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
+use crate::common::material::AshMaterial;
 use crate::remote::common::{
     cpu_reference::brp_view_proj,
     params::{parse_params, port_err, res},
@@ -108,7 +110,7 @@ pub(crate) fn transparent_sort_check(
     {
         let pool = res::<MeshPool>(world)?;
         let ledger = res::<InstanceLedger>(world)?;
-        let std_materials = res::<Assets<StandardMaterial>>(world)?;
+        let std_materials = res::<Assets<AshMaterial>>(world)?;
         for inst in collect_resident_instances(ledger, pool) {
             let Some(material) = std_materials.get(inst.material_id) else {
                 continue;

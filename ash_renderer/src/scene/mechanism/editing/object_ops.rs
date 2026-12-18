@@ -4,16 +4,17 @@
 
 use bevy::{
     asset::{AssetPath, AssetServer},
-    pbr::StandardMaterial,
     prelude::*,
 };
+
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 
 use super::scene_op_error::ObjectOpError;
 
 #[derive(Debug, Default)]
 pub struct HandleSwapReadback {
     pub mesh: Option<AssetId<Mesh>>,
-    pub material: Option<AssetId<StandardMaterial>>,
+    pub material: Option<AssetId<AshMaterial>>,
 }
 
 /// 加载中句柄的资产 ID；加载完成前后保持不变。
@@ -45,13 +46,13 @@ fn ensure_entity(world: &World, entity: Entity) -> Result<(), ObjectOpError> {
 pub(crate) fn primitive_parts(
     world: &World,
     source: Entity,
-) -> Result<(Mesh3d, MeshMaterial3d<StandardMaterial>, Transform), ObjectOpError> {
+) -> Result<(Mesh3d, AshMeshMaterial, Transform), ObjectOpError> {
     let mesh = world
         .get::<Mesh3d>(source)
         .cloned()
         .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
     let material = world
-        .get::<MeshMaterial3d<StandardMaterial>>(source)
+        .get::<AshMeshMaterial>(source)
         .cloned()
         .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
     let transform = world
@@ -115,11 +116,11 @@ pub fn replace_handles(
         None => None,
         Some(source) => {
             let handle = world
-                .get::<MeshMaterial3d<StandardMaterial>>(source)
+                .get::<AshMeshMaterial>(source)
                 .map(|m| m.0.clone())
                 .ok_or(ObjectOpError::SourceNotPrimitive(source))?;
-            if world.get::<MeshMaterial3d<StandardMaterial>>(target).is_none() {
-                return Err(ObjectOpError::ComponentMissing("MeshMaterial3d", target));
+            if world.get::<AshMeshMaterial>(target).is_none() {
+                return Err(ObjectOpError::ComponentMissing("AshMeshMaterial", target));
             }
             Some(handle)
         }
@@ -134,8 +135,8 @@ pub fn replace_handles(
     }
     if let Some(handle) = next_material {
         let mut slot = world
-            .get_mut::<MeshMaterial3d<StandardMaterial>>(target)
-            .ok_or(ObjectOpError::ComponentMissing("MeshMaterial3d", target))?;
+            .get_mut::<AshMeshMaterial>(target)
+            .ok_or(ObjectOpError::ComponentMissing("AshMeshMaterial", target))?;
         readback.material = Some(handle.id());
         slot.0 = handle;
     }
@@ -211,16 +212,16 @@ pub fn load_image_slot(
 ) -> Result<AssetId<Image>, ObjectOpError> {
     ensure_entity(world, target)?;
     let material = world
-        .get::<MeshMaterial3d<StandardMaterial>>(target)
+        .get::<AshMeshMaterial>(target)
         .map(|m| m.0.clone())
-        .ok_or(ObjectOpError::ComponentMissing("MeshMaterial3d", target))?;
+        .ok_or(ObjectOpError::ComponentMissing("AshMeshMaterial", target))?;
     let path = parse_asset_path(path)?;
     if !world.contains_resource::<AssetServer>() {
         return Err(ObjectOpError::ResourceMissing("AssetServer"));
     }
     let material_exists = world
-        .get_resource::<Assets<StandardMaterial>>()
-        .ok_or(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"))?
+        .get_resource::<Assets<AshMaterial>>()
+        .ok_or(ObjectOpError::ResourceMissing("Assets<AshMaterial>"))?
         .get(&material)
         .is_some();
     if !material_exists {
@@ -231,8 +232,8 @@ pub fn load_image_slot(
         .ok_or(ObjectOpError::ResourceMissing("AssetServer"))?
         .load(path);
     let mut assets = world
-        .get_resource_mut::<Assets<StandardMaterial>>()
-        .ok_or(ObjectOpError::ResourceMissing("Assets<StandardMaterial>"))?;
+        .get_resource_mut::<Assets<AshMaterial>>()
+        .ok_or(ObjectOpError::ResourceMissing("Assets<AshMaterial>"))?;
     let mut asset = assets
         .get_mut(&material)
         .ok_or(ObjectOpError::MaterialAssetMissing(target))?;
@@ -302,7 +303,7 @@ pub fn resolve_primitive_source(
         return Ok(entity);
     }
     world
-        .query_filtered::<Entity, (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>()
+        .query_filtered::<Entity, (With<Mesh3d>, With<AshMeshMaterial>)>()
         .iter(world)
         .next()
         .ok_or_else(|| ObjectOpError::InvalidParams("场景无可渲染 primitive，source 不能缺省".into()))
@@ -316,7 +317,7 @@ mod tests {
     fn replace_handles_is_atomic_on_second_source_failure() {
         let mut world = World::new();
         world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<AshMaterial>>();
         let m1 = world
             .resource_mut::<Assets<Mesh>>()
             .add(Mesh::from(Sphere::new(0.5)));
@@ -324,10 +325,10 @@ mod tests {
             .resource_mut::<Assets<Mesh>>()
             .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
         let mat1 = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial::default());
+            .resource_mut::<Assets<AshMaterial>>()
+            .add(AshMaterial::default());
 
-        let target = world.spawn((Mesh3d(m1.clone()), MeshMaterial3d(mat1))).id();
+        let target = world.spawn((Mesh3d(m1.clone()), AshMeshMaterial(mat1))).id();
         let src_mesh = world.spawn(Mesh3d(m2)).id();
         let bad_mat_src = world.spawn_empty().id();
 
@@ -343,7 +344,7 @@ mod tests {
         let entity = world
             .spawn((
                 Mesh3d(Handle::<Mesh>::default()),
-                MeshMaterial3d(Handle::<StandardMaterial>::default()),
+                AshMeshMaterial(Handle::<AshMaterial>::default()),
                 Transform::IDENTITY,
             ))
             .id();

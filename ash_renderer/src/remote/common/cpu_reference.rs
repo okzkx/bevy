@@ -4,8 +4,8 @@
 use bevy::{
     camera::{Camera, Projection},
     prelude::*,
-    remote::BrpError,
 };
+use bevy_remote::BrpError;
 
 /// 场景无唯一相机的统一错误；`consequence` 写明哪项读数因此算不出。
 pub(crate) fn no_camera(consequence: &str) -> BrpError {

@@ -7,13 +7,13 @@ use bevy::{
     asset::AssetPath,
     ecs::system::SystemParam,
     image::Image,
-    pbr::{MeshMaterial3d, StandardMaterial},
     prelude::*,
 };
 
 use ash_macros::system;
 
 use super::PendingReport;
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 use crate::scene::mechanism::{launch_gltf_scene, GltfStreamConfig, SceneLoaderMode};
 
 /// 默认场景：Sponza 在 assets/ 下的相对路径（1 gltf + 1 bin + 69 贴图；节点
@@ -97,7 +97,7 @@ pub(super) fn load_scene(world: &mut World) {
 #[derive(SystemParam)]
 pub(super) struct ArrivalAssets<'w> {
     meshes: Res<'w, Assets<Mesh>>,
-    std_materials: Res<'w, Assets<StandardMaterial>>,
+    std_materials: Res<'w, Assets<AshMaterial>>,
     images: Res<'w, Assets<Image>>,
 }
 
@@ -111,7 +111,7 @@ pub(super) fn report_scene_arrival(
     loaded: Option<Res<LoadedSceneState>>,
     assets: ArrivalAssets,
     primitives: Query<(), With<Mesh3d>>,
-    with_material: Query<(), (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>,
+    with_material: Query<(), (With<Mesh3d>, With<AshMeshMaterial>)>,
 ) {
     if state.done {
         return;

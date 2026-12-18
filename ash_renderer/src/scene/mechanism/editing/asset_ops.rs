@@ -6,10 +6,11 @@ use bevy::{
     asset::AssetMut,
     image::Image,
     mesh::{Mesh, VertexAttributeValues},
-    pbr::StandardMaterial,
     prelude::*,
 };
 use wgpu_types::TextureFormat;
+
+use crate::common::material::{AshMaterial, AshMeshMaterial};
 
 use crate::scene::mechanism::InstanceLedger;
 
@@ -18,7 +19,7 @@ use super::scene_op_error::AssetOpError;
 /// mutate 读回：动过的资产身份（写后读对账用）。
 #[derive(Debug, Default)]
 pub struct AssetOpReadback {
-    pub material: Option<AssetId<StandardMaterial>>,
+    pub material: Option<AssetId<AshMaterial>>,
     pub mesh: Option<AssetId<Mesh>>,
     pub image: Option<AssetId<Image>>,
 }
@@ -58,7 +59,7 @@ pub fn mutate_asset(
         .map(|m| m.0.clone())
         .ok_or(AssetOpError::TargetNotPrimitive(target))?;
     let material_handle = world
-        .get::<MeshMaterial3d<StandardMaterial>>(target)
+        .get::<AshMeshMaterial>(target)
         .map(|m| m.0.clone())
         .ok_or(AssetOpError::TargetNotPrimitive(target))?;
     if p.base_color.is_none()
@@ -103,7 +104,7 @@ pub fn mutate_asset(
         None => None,
         Some(source) => {
             let source_material = world
-                .get::<MeshMaterial3d<StandardMaterial>>(source)
+                .get::<AshMeshMaterial>(source)
                 .ok_or(AssetOpError::SourceNotPrimitive(source))?
                 .0
                 .clone();
@@ -209,7 +210,7 @@ pub fn mutate_asset(
 
 /// 资产查无时的拒绝消息：(容器缺席, 柄查无)。
 type MissingMsgs = (&'static str, &'static str);
-const MATERIAL: MissingMsgs = ("Assets<StandardMaterial> 容器缺席", "StandardMaterial");
+const MATERIAL: MissingMsgs = ("Assets<AshMaterial> 容器缺席", "AshMaterial");
 const MESH: MissingMsgs = ("Assets<Mesh> 容器缺席", "Mesh");
 const IMAGE: MissingMsgs = ("Assets<Image> 容器缺席", "Image");
 
@@ -279,7 +280,8 @@ fn tint_rgba8(image: &mut Image, tint: [f32; 3]) -> Result<(), AssetOpError> {
 #[cfg(test)]
 mod tests {
     use super::{mutate_asset, tint_format_supported, AssetOpError, MutateAsset};
-    use bevy::{mesh::VertexAttributeValues, pbr::StandardMaterial, prelude::*};
+    use crate::common::material::{AshMaterial, AshMeshMaterial};
+    use bevy::{mesh::VertexAttributeValues, prelude::*};
     use wgpu_types::TextureFormat;
 
     #[test]
@@ -297,15 +299,15 @@ mod tests {
     fn mutate_asset_rejects_non_finite_and_scales_mesh_in_place() {
         let mut world = World::new();
         world.init_resource::<Assets<Mesh>>();
-        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<AshMaterial>>();
         let mesh = world
             .resource_mut::<Assets<Mesh>>()
             .add(Mesh::from(Cuboid::new(2.0, 2.0, 2.0)));
         let mat = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial::default());
+            .resource_mut::<Assets<AshMaterial>>()
+            .add(AshMaterial::default());
         let entity = world
-            .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone())))
+            .spawn((Mesh3d(mesh.clone()), AshMeshMaterial(mat.clone())))
             .id();
 
         assert!(matches!(
@@ -357,7 +359,7 @@ mod tests {
         assert_eq!(readback.material, Some(mat.id()));
         assert_eq!(readback.mesh, Some(mesh.id()));
 
-        let m = world.resource::<Assets<StandardMaterial>>().get(&mat).unwrap();
+        let m = world.resource::<Assets<AshMaterial>>().get(&mat).unwrap();
         assert_eq!(m.metallic, 0.8);
         assert_eq!(m.perceptual_roughness, 0.25);
         let scaled_mesh = world.resource::<Assets<Mesh>>().get(&mesh).unwrap();

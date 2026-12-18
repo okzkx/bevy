@@ -3,7 +3,8 @@
 //! 本模块只负责 JSON 参数解析、调用 `render` 暴露的 SSAO 控制面与拼装返回 JSON，
 //! 不直接接触 `Context`、`SsaoTargets`、`readback_*` 或抽样统计细节。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde::Deserialize;
 use serde_json::{json, Value};
 

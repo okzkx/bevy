@@ -1,8 +1,9 @@
 //! 空间分块（[`SceneChunk`]）批量生成、盘点与整块销毁。
 //! 块根携带 `SceneChunk` 与世界原点 `Transform`，块内实例以 `ChildOf(root)` 挂为直接子实体。
 
-use bevy::{pbr::StandardMaterial, prelude::*};
+use bevy::prelude::*;
 
+use crate::common::material::AshMaterial;
 use crate::scene::mechanism::{primitive_parts, ObjectOpError};
 
 use super::scene_gen::{add_jitter, check_layout, grid_offset};
@@ -44,7 +45,7 @@ pub struct ChunkGenReadback {
     pub first_root: Entity,
     pub last_root: Entity,
     pub mesh: AssetId<Mesh>,
-    pub material: AssetId<StandardMaterial>,
+    pub material: AssetId<AshMaterial>,
 }
 
 /// 按网格位置生成 chunk，每块包含网格实例，并可通过根实体整块增删。
@@ -200,7 +201,7 @@ mod tests {
         let src = world
             .spawn((
                 Mesh3d(Handle::<Mesh>::default()),
-                MeshMaterial3d(Handle::<StandardMaterial>::default()),
+                crate::common::material::AshMeshMaterial(Handle::<AshMaterial>::default()),
                 Transform::IDENTITY,
             ))
             .id();

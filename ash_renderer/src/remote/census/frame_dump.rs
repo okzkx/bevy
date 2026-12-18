@@ -1,7 +1,8 @@
 //! `ash_renderer/frame_dump`：委托 [`crate::render::post_port::readback_ldr_frame`] 读回
 //! LDR 后链目标并经 [`crate::common::ppm::encode_rgba8_ppm`] 写 P6 PPM，零 GPU 句柄穿透与 `.expect()`。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;
@@ -27,7 +28,7 @@ pub(crate) fn frame_dump(In(params): In<Option<Value>>, world: &mut World) -> Br
 }
 
 /// 槽号越界检查（`frame_dump` 与 `gi_dump` 共用）。
-pub(crate) fn check_slot(slot: usize) -> Result<usize, bevy::remote::BrpError> {
+pub(crate) fn check_slot(slot: usize) -> Result<usize, bevy_remote::BrpError> {
     if slot >= MAX_FRAMES_IN_FLIGHT {
         return Err(invalid_params(format!(
             "slot {slot} 越界（帧槽 0..{MAX_FRAMES_IN_FLIGHT}）"

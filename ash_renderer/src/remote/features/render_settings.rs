@@ -1,7 +1,8 @@
 //! 画面设置协议薄壳：`bloom_set`、`smaa_set`、`exposure_set`/`exposure_get`、`set_render_mode`。
 //! 全部原子校验与 GPU 状态同步读回均委托 [`crate::render::post_port`]。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

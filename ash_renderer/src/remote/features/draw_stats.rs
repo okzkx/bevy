@@ -5,7 +5,8 @@
 //! 边界：只读诊断账面，读数不回灌绘制决策。读数是 draw_frame 上一帧的快照（Last
 //! 内刷新，handler 在 RemoteLast 读取，陈旧一帧）。
 
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use ash_macros::system;

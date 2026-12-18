@@ -1,7 +1,7 @@
-//! 宿主壳入口：禁渲染 Bevy 宿主 + ash 帧循环。
+//! 宿主壳入口：零渲染轻量 Bevy 宿主 + ash 帧循环。
 //!
 //! `main.rs` 只做顶层装配，一眼可见五大块，**不执行任何 Vulkan 调用**：
-//! 1. **禁用官方渲染**：关闭 Bevy 渲染族 8 插件及连带的 `UiPlugin` / `PbrPlugin`；
+//! 1. **轻量 Bevy 宿主**：编译期已关闭 `bevy_render` / `bevy_pbr` / `wgpu` / UI / 2D / 音频 / 拾取，仅保留最小窗口与 ECS 资产栈；
 //! 2. **场景机制（3 组）**：宿主补位与进场、相机与日光交互、资产流送与账本（[`ash_renderer::scene`]）；
 //! 3. **远程通道**：BRP HTTP JSON-RPC 调试直控（[`ash_renderer::remote`]）；
 //! 4. **调试界面**：窗口内 egui 调试 UI（[`ash_renderer::overlay`]）；
@@ -17,18 +17,7 @@ use ash_renderer::{
     remote::AshRemotePlugin,
     scene::{SceneAssetStreamingPlugin, SceneHostEntryPlugin, SceneInteractionPlugin},
 };
-use bevy::{
-    anti_alias::AntiAliasPlugin,
-    core_pipeline::CorePipelinePlugin,
-    gizmos_render::GizmoRenderPlugin,
-    pbr::PbrPlugin,
-    post_process::PostProcessPlugin,
-    prelude::*,
-    render::{pipelined_rendering::PipelinedRenderingPlugin, RenderPlugin},
-    sprite_render::SpriteRenderPlugin,
-    ui::UiPlugin,
-    ui_render::UiRenderPlugin,
-};
+use bevy::prelude::*;
 
 /// `main` 返回 `AppExit`：Bevy 已实现 `Termination`（Success=0 / Error=1），
 /// 失败优雅退出时调用方能拿到非零退出码。
@@ -38,7 +27,7 @@ fn main() -> AppExit {
         // 分流；致命错误由 fatal_gate 写 AppExit 退出，挂 First 让它尽早执行。
         .set_error_handler(tier_handler)
         .add_systems(First, fatal_gate)
-        // —— 1. 基础宿主与禁用官方渲染 ——
+        // —— 1. 轻量 Bevy 宿主（编译期零官方渲染/UI/2D/音频/拾取依赖）——
         .add_plugins(
             DefaultPlugins
                 .build()
@@ -48,24 +37,7 @@ fn main() -> AppExit {
                 .set(AssetPlugin {
                     file_path: format!("{}/../assets", env!("CARGO_MANIFEST_DIR")),
                     ..default()
-                })
-                .disable::<RenderPlugin>()
-                .disable::<PipelinedRenderingPlugin>()
-                .disable::<CorePipelinePlugin>()
-                .disable::<PostProcessPlugin>()
-                .disable::<AntiAliasPlugin>()
-                .disable::<SpriteRenderPlugin>()
-                .disable::<UiRenderPlugin>()
-                .disable::<GizmoRenderPlugin>()
-                // bevy_ui 无消费者（交互全走 egui 与 BRP），禁掉省每帧 ui_focus/ui_layout。
-                // 坑：GizmoPlugin 不能禁——per-config 内部插件仍注册 update_gizmo_meshes，
-                // 禁主插件后 LightGizmoConfigGroup 资源缺席报错；DefaultPickingPlugins
-                // 是 PluginGroup，这里无法整族摘除。
-                .disable::<UiPlugin>()
-                // 坑：PbrPlugin::build 无条件 load_shader_library!，需要 RenderPlugin 注册的
-                // Assets<Shader>，禁 RenderPlugin 后必须连带禁它。StandardMaterial 容器与
-                // glTF 材质接入由 SceneHostEntryPlugin 内的材质钩子手动接线。
-                .disable::<PbrPlugin>(),
+                }),
         )
         // —— 2. 场景机制（ECS 侧，零 Vulkan 调用）——
         // 宿主补位（材质缝/宽高比/相机卫兵/可见性豁免）、默认场景进场（含流式 glTF）与压测负载

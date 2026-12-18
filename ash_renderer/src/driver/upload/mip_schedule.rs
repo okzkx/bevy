@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use bevy::{asset::AssetId, image::Image, pbr::StandardMaterial, prelude::*};
+use bevy::{asset::AssetId, image::Image, prelude::*};
+
+use crate::common::material::AshMaterial;
 
 use crate::driver::assets::{tail_base_mip, BakedBcn, BcnWorkOutcome, BcnWorkerPool, TextureRole};
 use crate::render::{ImageMipInfo, ImageSpec};
@@ -230,10 +232,10 @@ pub(super) fn schedule_mip_transitions(
 /// 统计当前在场引用中每张贴图离相机的最近距离（仅在有待换挡贴图时调用）。
 fn collect_resident_image_distances(
     ledger: &InstanceLedger,
-    std_materials: &Assets<StandardMaterial>,
+    std_materials: &Assets<AshMaterial>,
     cam_pos: Vec3,
 ) -> HashMap<AssetId<Image>, f32> {
-    let mut mat_dist: HashMap<AssetId<StandardMaterial>, f32> = HashMap::new();
+    let mut mat_dist: HashMap<AssetId<AshMaterial>, f32> = HashMap::new();
     for (_entity, row) in ledger.rows() {
         let dist = (row.model.w_axis.truncate() - cam_pos).length();
         mat_dist

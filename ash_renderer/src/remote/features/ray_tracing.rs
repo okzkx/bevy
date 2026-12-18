@@ -2,7 +2,8 @@
 //! 只做 JSON 参数解码与结构化快照序列化，业务逻辑与回读全部由 `render::passes::ray_tracing::port` 承担。
 
 use ash_macros::system;
-use bevy::{prelude::*, remote::BrpResult};
+use bevy::prelude::*;
+use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::remote::common::params::{parse_params, parse_params_or_default, port_err};
