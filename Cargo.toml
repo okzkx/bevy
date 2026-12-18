@@ -5919,14 +5919,21 @@ opt-level = 2
 [profile.dev.package.ash_shader_compiler]
 opt-level = 2
 
-# dev 构建调试符号分级瘦身：Bevy 与默认目标仅保留行号表（panic 栈回溯与性能剖析
-# 仍精确到文件与行号），外部第三方依赖关闭调试符号，大幅缩小 target/debug 与
-# Windows PDB 体积并缩短链接耗时；ash_renderer 自身保留完整调试符号方便按需断点排查
+# dev 构建调试符号分级瘦身：
+# - 工作区默认（含全部 crates/bevy_* 成员）与外部第三方依赖均关闭调试符号，避免链接时反复合并数百兆 Bevy 符号；
+# - 自研渲染器默认仅保留行号表（line-tables-only），panic 栈回溯与性能剖析精确到文件/行号，大幅压降 .rlib/.pdb 体积与链接耗时；
+# - 确需 IDE 单步断点查看局部变量时，切到按需档位：`cargo build --profile dev-full-debug -p ash_renderer`。
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 
 [profile.dev.package."*"]
 debug = false
 
 [profile.dev.package.ash_renderer]
+debug = "line-tables-only"
+
+[profile.dev-full-debug]
+inherits = "dev"
+
+[profile.dev-full-debug.package.ash_renderer]
 debug = 2
