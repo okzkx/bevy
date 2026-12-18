@@ -6,6 +6,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
@@ -70,12 +71,17 @@ impl PostStage {
     }
 
     /// 阶段 B：接入 `SetLayouts` 建全部后链管线，产出单资源 [`PostGpu`]。
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<PostGpu> {
-        let tonemap = PresentTonemapPipeline::new(ctx, set_layouts)?;
-        let bloom_pipelines = BloomPipelines::new(ctx, set_layouts)?;
-        let exposure_pipelines = ExposurePipelines::new(ctx, set_layouts)?;
-        let color_scope_pipelines = ColorScopePipelines::new(ctx, set_layouts)?;
-        let smaa_pipelines = SmaaPipelines::new(ctx, set_layouts)?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<PostGpu> {
+        let tonemap = PresentTonemapPipeline::new(ctx, set_layouts, shaders)?;
+        let bloom_pipelines = BloomPipelines::new(ctx, set_layouts, shaders)?;
+        let exposure_pipelines = ExposurePipelines::new(ctx, set_layouts, shaders)?;
+        let color_scope_pipelines = ColorScopePipelines::new(ctx, set_layouts, shaders)?;
+        let smaa_pipelines = SmaaPipelines::new(ctx, set_layouts, shaders)?;
         Ok(PostGpu {
             tonemap,
             bloom_pipelines,

@@ -7,7 +7,7 @@ use crate::common::bytes::{put_f32, put_u32};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::barrier::MemoryBarrierDesc;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
@@ -24,7 +24,7 @@ use super::super::resources::{
 
 pub(crate) static SHADOW_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "shadow_build",
-    &shader_abi::SHADOW_BUILD,
+    "shadow_build",
     &[&INSTANCE_SET_DESC, &SHADOW_SET_DESC],
     SHADOW_BUILD_PUSH_SIZE,
 );
@@ -75,8 +75,8 @@ fn pack_shadow_build_push(p: &ShadowBuildParams) -> [u8; SHADOW_BUILD_PUSH_SIZE 
 }
 
 impl ShadowBuildPass {
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        let pipeline = ComputePipeline::new(ctx, &SHADOW_BUILD_PIPELINE, layouts)?;
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        let pipeline = ComputePipeline::new(ctx, &SHADOW_BUILD_PIPELINE, layouts, shaders)?;
         info!("shadow 命令组装管线就绪: shadow_build compute（[instance_set, shadow set] + 24B push）");
         Ok(Self { pipeline })
     }

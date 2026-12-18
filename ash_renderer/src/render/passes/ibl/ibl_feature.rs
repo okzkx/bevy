@@ -8,6 +8,7 @@ use std::any::Any;
 use bevy::prelude::World;
 
 use crate::common::error::Result;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
@@ -41,8 +42,8 @@ impl IblFeature {
     ///
     /// # Errors
     /// 任一 IBL compute 管线创建失败。
-    pub fn from_stage(stage: IblStage, ctx: &Context) -> Result<Self> {
-        let gpu = stage.finish(ctx)?;
+    pub fn from_stage(stage: IblStage, ctx: &Context, shaders: &ShaderLibrary) -> Result<Self> {
+        let gpu = stage.finish(ctx, shaders)?;
         Ok(Self {
             gpu,
             settings: IblSettings::default(),

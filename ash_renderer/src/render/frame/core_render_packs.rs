@@ -12,6 +12,7 @@ use bevy::prelude::*;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::transfer::Uploader;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
@@ -87,6 +88,7 @@ impl CoreRenderPacks {
         bindless_texture_table: &BindlessTextureTable,
         instance_table: &InstanceTable,
         extent: vk::Extent2D,
+        shaders: &ShaderLibrary,
         feature_host: &mut RenderFeatureHost,
     ) -> Result<(Self, SetLayouts)> {
         let depth_views: Vec<vk::ImageView> = (0..MAX_FRAMES_IN_FLIGHT)
@@ -140,38 +142,40 @@ impl CoreRenderPacks {
         // —— 阶段 B：接入全局 SetLayouts 装配全部自治 GPU 包 ——
         let rt_available = ray_tracing_stage.is_some();
         let ray_tracing = ray_tracing_stage
-            .map(|stage| stage.finish(ctx, &set_layouts))
+            .map(|stage| stage.finish(ctx, &set_layouts, shaders))
             .transpose()?;
-        let visibility = visibility_stage.finish(ctx, &set_layouts)?;
-        let gbuffer = gbuffer_stage.finish(ctx, &set_layouts)?;
-        let lighting = lighting_stage.finish(ctx, &set_layouts)?;
-        let transparent = transparent_stage.finish(ctx, &set_layouts)?;
+        let visibility = visibility_stage.finish(ctx, &set_layouts, shaders)?;
+        let gbuffer = gbuffer_stage.finish(ctx, &set_layouts, shaders)?;
+        let lighting = lighting_stage.finish(ctx, &set_layouts, shaders)?;
+        let transparent = transparent_stage.finish(ctx, &set_layouts, shaders)?;
 
         // 皮肤托管严格按帧内数据依赖序注册：IBL → Shadow → GI → SSAO → Reflection（共 5 皮肤）。
-        let ibl_feature = IblFeature::from_stage(ibl_stage, ctx)?;
+        let ibl_feature = IblFeature::from_stage(ibl_stage, ctx, shaders)?;
         feature_host
             .register(Box::new(ibl_feature))
             .map_err(|e| VulkanError::Init(format!("注册皮肤 IblFeature 失败: {e}")))?;
-        let shadow_feature = ShadowFeature::from_stage(shadow_stage, ctx, &set_layouts, rt_available)?;
+        let shadow_feature =
+            ShadowFeature::from_stage(shadow_stage, ctx, &set_layouts, shaders, rt_available)?;
         feature_host
             .register(Box::new(shadow_feature))
             .map_err(|e| VulkanError::Init(format!("注册皮肤 ShadowFeature 失败: {e}")))?;
-        let gi_feature = GiFeature::from_stage(gi_stage, ctx, &set_layouts, rt_available)?;
+        let gi_feature = GiFeature::from_stage(gi_stage, ctx, &set_layouts, shaders, rt_available)?;
         feature_host
             .register(Box::new(gi_feature))
             .map_err(|e| VulkanError::Init(format!("注册皮肤 GiFeature 失败: {e}")))?;
-        let ssao_feature = SsaoFeature::from_stage(ssao_stage, ctx, &set_layouts)?;
+        let ssao_feature = SsaoFeature::from_stage(ssao_stage, ctx, &set_layouts, shaders)?;
         feature_host
             .register(Box::new(ssao_feature))
             .map_err(|e| VulkanError::Init(format!("注册皮肤 SsaoFeature 失败: {e}")))?;
-        let reflection_feature = ReflectionFeature::from_stage(reflection_stage, ctx, &set_layouts)?;
+        let reflection_feature =
+            ReflectionFeature::from_stage(reflection_stage, ctx, &set_layouts, shaders)?;
         feature_host
             .register(Box::new(reflection_feature))
             .map_err(|e| VulkanError::Init(format!("注册皮肤 ReflectionFeature 失败: {e}")))?;
-        let post = post_stage.finish(ctx, &set_layouts)?;
+        let post = post_stage.finish(ctx, &set_layouts, shaders)?;
 
-        let debug_draw = debug_draw_stage.finish(ctx, &set_layouts)?;
-        let overlay = OverlayGpu::new(ctx, &set_layouts)?;
+        let debug_draw = debug_draw_stage.finish(ctx, &set_layouts, shaders)?;
+        let overlay = OverlayGpu::new(ctx, &set_layouts, shaders)?;
 
         Ok((
             Self {

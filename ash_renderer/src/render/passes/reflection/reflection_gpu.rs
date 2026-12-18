@@ -5,6 +5,7 @@ use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -42,8 +43,13 @@ impl ReflectionStage {
     ///
     /// # Errors
     /// 任一管线创建失败。
-    pub fn finish(self, ctx: &Context, set_layouts: &SetLayouts) -> Result<ReflectionGpu> {
-        let pipelines = ReflectionPipelines::new(ctx, set_layouts)?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<ReflectionGpu> {
+        let pipelines = ReflectionPipelines::new(ctx, set_layouts, shaders)?;
         Ok(ReflectionGpu {
             pipelines,
             targets: self.targets,
@@ -74,9 +80,9 @@ impl RenderPackLifecycle for ReflectionGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
         self.pipelines
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
     }
 }
 

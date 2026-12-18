@@ -9,6 +9,7 @@ use bevy::log::info;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
@@ -60,9 +61,9 @@ impl IblStage {
     ///
     /// # Errors
     /// 任一 compute 管线编译/创建失败。
-    pub fn finish(self, ctx: &Context) -> Result<IblGpu> {
+    pub fn finish(self, ctx: &Context, shaders: &ShaderLibrary) -> Result<IblGpu> {
         let internal = self.layouts.internal_set_layouts()?;
-        let pipelines = IblPipelines::new(ctx, &internal)?;
+        let pipelines = IblPipelines::new(ctx, &internal, shaders)?;
         info!(
             "环境光照资源就绪: cube {IBL_CUBE_SIZE}²×{CUBE_LAYERS} 面 ×{IBL_CUBE_MIPS} 级（mip0 锐利源，\
              1..8 预滤波）、DFG LUT {DFG_LUT_SIZE}²、SH {IBL_SH_BUFFER_SIZE}B、GlobalProbe \

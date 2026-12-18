@@ -3,7 +3,7 @@
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
 use crate::render::core::pipeline::compute::ComputePipeline;
@@ -26,21 +26,21 @@ use super::smaa_targets::{LDR_FORMAT, SMAA_A_SET_DESC, SMAA_B_SET_DESC, SMAA_DAT
 
 pub(crate) static BLOOM_PREFILTER_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "bloom_prefilter",
-    &shader_abi::BLOOM_PREFILTER,
+    "bloom_prefilter",
     &[&GBUFFER_SAMPLED_SET_DESC],
     &[HDR_FORMAT],
 );
 
 pub(crate) static BLOOM_DOWN_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "bloom_down",
-    &shader_abi::BLOOM_DOWN,
+    "bloom_down",
     &[&BLOOM_TEX_SET_DESC],
     &[HDR_FORMAT],
 );
 
 pub(crate) static BLOOM_UP_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "bloom_up",
-    &shader_abi::BLOOM_UP,
+    "bloom_up",
     &[&BLOOM_UP_SET_DESC],
     &[HDR_FORMAT],
 );
@@ -49,7 +49,7 @@ pub(crate) static BLOOM_UP_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
 
 pub(crate) static EXPOSURE_MEASURE_PIPELINE: PipelineDesc = PipelineDesc::compute_entries(
     "exposure_measure",
-    &shader_abi::EXPOSURE,
+    "exposure",
     &[c"cs_measure"],
     &[&EXPOSURE_SET_DESC],
     0,
@@ -57,7 +57,7 @@ pub(crate) static EXPOSURE_MEASURE_PIPELINE: PipelineDesc = PipelineDesc::comput
 
 pub(crate) static EXPOSURE_ADAPT_PIPELINE: PipelineDesc = PipelineDesc::compute_entries(
     "exposure_adapt",
-    &shader_abi::EXPOSURE,
+    "exposure",
     &[c"cs_adapt"],
     &[&EXPOSURE_SET_DESC],
     0,
@@ -67,7 +67,7 @@ pub(crate) static EXPOSURE_ADAPT_PIPELINE: PipelineDesc = PipelineDesc::compute_
 
 pub(crate) static COLOR_SCOPE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "color_scope",
-    &shader_abi::COLOR_SCOPE,
+    "color_scope",
     &[&COLOR_SCOPE_SET_DESC],
     COLOR_SCOPE_PUSH_BYTES,
 );
@@ -76,7 +76,7 @@ pub(crate) static COLOR_SCOPE_PIPELINE: PipelineDesc = PipelineDesc::compute(
 
 pub(crate) static PRESENT_TONEMAP_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "present_tonemap",
-    &shader_abi::PRESENT_TONEMAP,
+    "present_tonemap",
     &[
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
@@ -91,21 +91,21 @@ pub(crate) static PRESENT_TONEMAP_PIPELINE: PipelineDesc = PipelineDesc::fullscr
 
 pub(crate) static SMAA_EDGE_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "smaa_edge",
-    &shader_abi::SMAA_EDGE,
+    "smaa_edge",
     &[&SMAA_A_SET_DESC],
     &[SMAA_DATA_FORMAT],
 );
 
 pub(crate) static SMAA_BLEND_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "smaa_blend",
-    &shader_abi::SMAA_BLEND,
+    "smaa_blend",
     &[&SMAA_A_SET_DESC],
     &[SMAA_DATA_FORMAT],
 );
 
 pub(crate) static SMAA_NEIGHBORHOOD_PIPELINE: PipelineDesc = PipelineDesc::fullscreen(
     "smaa_neighborhood",
-    &shader_abi::SMAA_NEIGHBORHOOD,
+    "smaa_neighborhood",
     &[&SMAA_B_SET_DESC],
     &[SWAPCHAIN_COLOR_FORMAT],
 );
@@ -119,11 +119,11 @@ pub(crate) struct BloomPipelines {
 }
 
 impl BloomPipelines {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            prefilter: FullscreenPipeline::new(ctx, &BLOOM_PREFILTER_PIPELINE, layouts)?,
-            down: FullscreenPipeline::new(ctx, &BLOOM_DOWN_PIPELINE, layouts)?,
-            up: FullscreenPipeline::new(ctx, &BLOOM_UP_PIPELINE, layouts)?,
+            prefilter: FullscreenPipeline::new(ctx, &BLOOM_PREFILTER_PIPELINE, layouts, shaders)?,
+            down: FullscreenPipeline::new(ctx, &BLOOM_DOWN_PIPELINE, layouts, shaders)?,
+            up: FullscreenPipeline::new(ctx, &BLOOM_UP_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -156,10 +156,10 @@ pub(crate) struct ExposurePipelines {
 }
 
 impl ExposurePipelines {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            measure: ComputePipeline::new(ctx, &EXPOSURE_MEASURE_PIPELINE, layouts)?,
-            adapt: ComputePipeline::new(ctx, &EXPOSURE_ADAPT_PIPELINE, layouts)?,
+            measure: ComputePipeline::new(ctx, &EXPOSURE_MEASURE_PIPELINE, layouts, shaders)?,
+            adapt: ComputePipeline::new(ctx, &EXPOSURE_ADAPT_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -185,9 +185,9 @@ pub(crate) struct ColorScopePipelines {
 }
 
 impl ColorScopePipelines {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            scope: ComputePipeline::new(ctx, &COLOR_SCOPE_PIPELINE, layouts)?,
+            scope: ComputePipeline::new(ctx, &COLOR_SCOPE_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -207,9 +207,9 @@ pub(crate) struct PresentTonemapPipeline {
 }
 
 impl PresentTonemapPipeline {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            inner: FullscreenPipeline::new(ctx, &PRESENT_TONEMAP_PIPELINE, layouts)?,
+            inner: FullscreenPipeline::new(ctx, &PRESENT_TONEMAP_PIPELINE, layouts, shaders)?,
         })
     }
 
@@ -231,11 +231,16 @@ pub(crate) struct SmaaPipelines {
 }
 
 impl SmaaPipelines {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            edge: FullscreenPipeline::new(ctx, &SMAA_EDGE_PIPELINE, layouts)?,
-            blend: FullscreenPipeline::new(ctx, &SMAA_BLEND_PIPELINE, layouts)?,
-            neighborhood: FullscreenPipeline::new(ctx, &SMAA_NEIGHBORHOOD_PIPELINE, layouts)?,
+            edge: FullscreenPipeline::new(ctx, &SMAA_EDGE_PIPELINE, layouts, shaders)?,
+            blend: FullscreenPipeline::new(ctx, &SMAA_BLEND_PIPELINE, layouts, shaders)?,
+            neighborhood: FullscreenPipeline::new(
+                ctx,
+                &SMAA_NEIGHBORHOOD_PIPELINE,
+                layouts,
+                shaders,
+            )?,
         })
     }
 

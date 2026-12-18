@@ -5,6 +5,7 @@ use ash::vk;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -52,12 +53,13 @@ impl ShadowStage {
         self,
         ctx: &Context,
         set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
         ray_tracing_available: bool,
     ) -> Result<ShadowGpu> {
         let depth_format = self.targets.depth_format();
-        let pipeline = ShadowPipeline::new(ctx, set_layouts, depth_format)?;
-        let build_pass = ShadowBuildPass::new(ctx, set_layouts)?;
-        let screen_pass = ScreenShadowPass::new(ctx, set_layouts, ray_tracing_available)?;
+        let pipeline = ShadowPipeline::new(ctx, set_layouts, shaders, depth_format)?;
+        let build_pass = ShadowBuildPass::new(ctx, set_layouts, shaders)?;
+        let screen_pass = ScreenShadowPass::new(ctx, set_layouts, shaders, ray_tracing_available)?;
         Ok(ShadowGpu {
             pipeline,
             build_pass,

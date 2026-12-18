@@ -30,7 +30,7 @@ pub use self::core::asset::image_spec::{image_spec, ImageSpec};
 pub use self::core::asset::mesh_convert::{convert_mesh, ConvertedMesh};
 pub use self::core::binding::set_layout::{DescSet, SetLayouts};
 pub use self::core::binding::shader_dependency_graph::ShaderDependencyGraph;
-pub use self::core::binding::shader_overrides::{RuntimeShader, ShaderOverrides};
+pub use self::core::binding::shader_library::{RuntimeShader, ShaderLibrary};
 pub use self::core::device::buffer::{BufferHandle, GpuBuffer};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub(crate) use self::core::device::sampler as sampler_abi;

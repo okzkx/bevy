@@ -15,6 +15,7 @@ use bevy::prelude::World;
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::SetLayouts;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
@@ -63,9 +64,10 @@ impl ShadowFeature {
         stage: ShadowStage,
         ctx: &Context,
         set_layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
         ray_tracing_available: bool,
     ) -> Result<Self> {
-        let gpu = stage.finish(ctx, set_layouts, ray_tracing_available)?;
+        let gpu = stage.finish(ctx, set_layouts, shaders, ray_tracing_available)?;
         Ok(Self {
             gpu,
             settings: ShadowSettings::default(),

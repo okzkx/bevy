@@ -3,8 +3,7 @@
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{stages, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
@@ -35,15 +34,15 @@ const VERT_FRAG: vk::ShaderStageFlags =
     stages(&[vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT]);
 
 pub(crate) static SCROLLING_PIPELINE: PipelineDesc =
-    PipelineDesc::compute("gi_scrolling", &shader_abi::SCROLLING, &[&GI_SET_DESC], 0);
+    PipelineDesc::compute("gi_scrolling", "scrolling", &[&GI_SET_DESC], 0);
 pub(crate) static EVICTION_PIPELINE: PipelineDesc =
-    PipelineDesc::compute("gi_eviction", &shader_abi::EVICTION, &[&GI_SET_DESC], 0);
+    PipelineDesc::compute("gi_eviction", "eviction", &[&GI_SET_DESC], 0);
 pub(crate) static DEFRAG_PIPELINE: PipelineDesc =
-    PipelineDesc::compute("gi_defrag", &shader_abi::DEFRAG, &[&GI_SET_DESC], 0);
+    PipelineDesc::compute("gi_defrag", "defrag", &[&GI_SET_DESC], 0);
 
 pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_patch_alloc",
-    &shader_abi::PATCH_ALLOC,
+    "patch_alloc",
     &[
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
@@ -56,14 +55,14 @@ pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc::compute(
 
 pub(crate) static EMISSIVE_PLAN_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_emissive_plan",
-    &shader_abi::EMISSIVE_PLAN,
+    "emissive_plan",
     &[&GI_SET_DESC, &INSTANCE_SET_DESC],
     GI_EMISSIVE_PLAN_PUSH_SIZE,
 );
 
 pub(crate) static EMISSIVE_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_emissive_build",
-    &shader_abi::EMISSIVE_BUILD,
+    "emissive_build",
     &[
         &GI_SET_DESC,
         &INSTANCE_SET_DESC,
@@ -75,7 +74,7 @@ pub(crate) static EMISSIVE_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
 
 pub(crate) static EMISSIVE_CDF_BLOCK_SCAN_PIPELINE: PipelineDesc = PipelineDesc::compute_entries(
     "gi_emissive_cdf_block_scan",
-    &shader_abi::EMISSIVE_CDF,
+    "emissive_cdf",
     &[c"cs_block_scan"],
     &[&GI_SET_DESC],
     0,
@@ -83,7 +82,7 @@ pub(crate) static EMISSIVE_CDF_BLOCK_SCAN_PIPELINE: PipelineDesc = PipelineDesc:
 
 pub(crate) static EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE: PipelineDesc = PipelineDesc::compute_entries(
     "gi_emissive_cdf_scan_blocks",
-    &shader_abi::EMISSIVE_CDF,
+    "emissive_cdf",
     &[c"cs_scan_blocks"],
     &[&GI_SET_DESC],
     0,
@@ -91,7 +90,7 @@ pub(crate) static EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE: PipelineDesc = PipelineDesc
 
 pub(crate) static EMISSIVE_CDF_ADD_BLOCKS_PIPELINE: PipelineDesc = PipelineDesc::compute_entries(
     "gi_emissive_cdf_add_blocks",
-    &shader_abi::EMISSIVE_CDF,
+    "emissive_cdf",
     &[c"cs_add_blocks"],
     &[&GI_SET_DESC],
     0,
@@ -99,7 +98,7 @@ pub(crate) static EMISSIVE_CDF_ADD_BLOCKS_PIPELINE: PipelineDesc = PipelineDesc:
 
 pub(crate) static LIGHT_SAMPLING_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_light_sampling",
-    &shader_abi::LIGHT_SAMPLING,
+    "light_sampling",
     &[
         &GI_SET_DESC,
         &INSTANCE_SET_DESC,
@@ -111,7 +110,7 @@ pub(crate) static LIGHT_SAMPLING_PIPELINE: PipelineDesc = PipelineDesc::compute(
 
 pub(crate) static ESTIMATION_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_estimation",
-    &shader_abi::ESTIMATION,
+    "estimation",
     &[
         &FRAME_UNIFORM_SET_DESC,
         &GI_SET_DESC,
@@ -124,25 +123,25 @@ pub(crate) static ESTIMATION_PIPELINE: PipelineDesc = PipelineDesc::compute(
 );
 
 pub(crate) static BOUNCE_ALLOC_PIPELINE: PipelineDesc =
-    PipelineDesc::compute("gi_bounce_alloc", &shader_abi::BOUNCE_ALLOC, &[&GI_SET_DESC], 0);
+    PipelineDesc::compute("gi_bounce_alloc", "bounce_alloc", &[&GI_SET_DESC], 0);
 
 pub(crate) static SPATIAL_FILTER_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_spatial_filter",
-    &shader_abi::SPATIAL_FILTER,
+    "spatial_filter",
     &[&FRAME_UNIFORM_SET_DESC, &GI_SET_DESC],
     GI_SPATIAL_FILTER_PUSH_SIZE,
 );
 
 pub(crate) static TEMPORAL_FILTER_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_temporal_filter",
-    &shader_abi::TEMPORAL_FILTER,
+    "temporal_filter",
     &[&FRAME_UNIFORM_SET_DESC, &GI_SET_DESC],
     GI_TEMPORAL_FILTER_PUSH_SIZE,
 );
 
 pub(crate) static SCREEN_GUIDE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_screen_guide",
-    &shader_abi::SCREEN_GUIDE,
+    "screen_guide",
     &[
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
@@ -153,28 +152,28 @@ pub(crate) static SCREEN_GUIDE_PIPELINE: PipelineDesc = PipelineDesc::compute(
 
 pub(crate) static SCREEN_GATHER_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_screen_gather",
-    &shader_abi::SCREEN_GATHER,
+    "screen_gather",
     &[&FRAME_UNIFORM_SET_DESC, &GI_SET_DESC, &SCGI_TARGET_SET_DESC],
     GI_SCREEN_GATHER_PUSH_SIZE,
 );
 
 pub(crate) static SCREEN_TEMPORAL_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_screen_temporal",
-    &shader_abi::SCREEN_TEMPORAL,
+    "screen_temporal",
     &[&FRAME_UNIFORM_SET_DESC, &GI_SET_DESC, &SCGI_TARGET_SET_DESC],
     GI_SCREEN_TEMPORAL_PUSH_SIZE,
 );
 
 pub(crate) static DENOISE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_denoise",
-    &shader_abi::DENOISE,
+    "denoise",
     &[&FRAME_UNIFORM_SET_DESC, &SCGI_TARGET_SET_DESC],
     GI_DENOISE_PUSH_SIZE,
 );
 
 pub(crate) static UPSAMPLE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_upsample",
-    &shader_abi::UPSAMPLE,
+    "upsample",
     &[
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
@@ -185,7 +184,7 @@ pub(crate) static UPSAMPLE_PIPELINE: PipelineDesc = PipelineDesc::compute(
 
 pub(crate) static PATCH_VIEW_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_patch_view",
-    shader: &shader_abi::PATCH_VIEW,
+    shader: "patch_view",
     entries: &[c"vs_main", c"fs_cover"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -203,7 +202,7 @@ pub(crate) static PATCH_VIEW_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static PATCH_MARKER_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_patch_marker",
-    shader: &shader_abi::PATCH_VIEW,
+    shader: "patch_view",
     entries: &[c"vs_marker", c"fs_marker"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -220,7 +219,7 @@ pub(crate) static PATCH_MARKER_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static VOXEL_WIRE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "gi_voxel_wire",
-    shader: &shader_abi::VOXEL_WIRE,
+    shader: "voxel_wire",
     entries: &[c"vs_wire", c"fs_wire"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -241,21 +240,10 @@ pub struct VoxelWirePipeline {
 }
 
 impl VoxelWirePipeline {
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-    ) -> Result<Self> {
-        VOXEL_WIRE_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(VOXEL_WIRE_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(ctx, layout, stages) },
-        )
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        VOXEL_WIRE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(ctx, layout, stages)
+        })
     }
 
     /// 创建体素线框图形管线。
@@ -350,17 +338,22 @@ pub struct GiPipelines {
 }
 
 impl GiPipelines {
-    pub fn new(ctx: &Context, layouts: &SetLayouts, ray_tracing: bool) -> Result<Self> {
+    pub fn new(
+        ctx: &Context,
+        layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+        ray_tracing: bool,
+    ) -> Result<Self> {
         let rt = |desc: &PipelineDesc| {
             ray_tracing
-                .then(|| ComputePipeline::new(ctx, desc, layouts))
+                .then(|| ComputePipeline::new(ctx, desc, layouts, shaders))
                 .transpose()
         };
         Ok(Self {
-            scrolling: ComputePipeline::new(ctx, &SCROLLING_PIPELINE, layouts)?,
-            eviction: ComputePipeline::new(ctx, &EVICTION_PIPELINE, layouts)?,
-            defrag: ComputePipeline::new(ctx, &DEFRAG_PIPELINE, layouts)?,
-            alloc: ComputePipeline::new(ctx, &PATCH_ALLOC_PIPELINE, layouts)?,
+            scrolling: ComputePipeline::new(ctx, &SCROLLING_PIPELINE, layouts, shaders)?,
+            eviction: ComputePipeline::new(ctx, &EVICTION_PIPELINE, layouts, shaders)?,
+            defrag: ComputePipeline::new(ctx, &DEFRAG_PIPELINE, layouts, shaders)?,
+            alloc: ComputePipeline::new(ctx, &PATCH_ALLOC_PIPELINE, layouts, shaders)?,
             estimation: rt(&ESTIMATION_PIPELINE)?,
             light_sampling: rt(&LIGHT_SAMPLING_PIPELINE)?,
             emissive_plan: rt(&EMISSIVE_PLAN_PIPELINE)?,
@@ -369,16 +362,26 @@ impl GiPipelines {
             emissive_cdf_scan_blocks: rt(&EMISSIVE_CDF_SCAN_BLOCKS_PIPELINE)?,
             emissive_cdf_add_blocks: rt(&EMISSIVE_CDF_ADD_BLOCKS_PIPELINE)?,
             bounce_alloc: rt(&BOUNCE_ALLOC_PIPELINE)?,
-            spatial_filter: ComputePipeline::new(ctx, &SPATIAL_FILTER_PIPELINE, layouts)?,
-            temporal_filter: ComputePipeline::new(ctx, &TEMPORAL_FILTER_PIPELINE, layouts)?,
-            screen_guide: ComputePipeline::new(ctx, &SCREEN_GUIDE_PIPELINE, layouts)?,
-            screen_gather: ComputePipeline::new(ctx, &SCREEN_GATHER_PIPELINE, layouts)?,
-            screen_temporal: ComputePipeline::new(ctx, &SCREEN_TEMPORAL_PIPELINE, layouts)?,
-            denoise: ComputePipeline::new(ctx, &DENOISE_PIPELINE, layouts)?,
-            upsample: ComputePipeline::new(ctx, &UPSAMPLE_PIPELINE, layouts)?,
-            cover: FullscreenPipeline::new(ctx, &PATCH_VIEW_PIPELINE, layouts)?,
-            marker: FullscreenPipeline::new(ctx, &PATCH_MARKER_PIPELINE, layouts)?,
-            wire: VoxelWirePipeline::new(ctx, layouts)?,
+            spatial_filter: ComputePipeline::new(ctx, &SPATIAL_FILTER_PIPELINE, layouts, shaders)?,
+            temporal_filter: ComputePipeline::new(
+                ctx,
+                &TEMPORAL_FILTER_PIPELINE,
+                layouts,
+                shaders,
+            )?,
+            screen_guide: ComputePipeline::new(ctx, &SCREEN_GUIDE_PIPELINE, layouts, shaders)?,
+            screen_gather: ComputePipeline::new(ctx, &SCREEN_GATHER_PIPELINE, layouts, shaders)?,
+            screen_temporal: ComputePipeline::new(
+                ctx,
+                &SCREEN_TEMPORAL_PIPELINE,
+                layouts,
+                shaders,
+            )?,
+            denoise: ComputePipeline::new(ctx, &DENOISE_PIPELINE, layouts, shaders)?,
+            upsample: ComputePipeline::new(ctx, &UPSAMPLE_PIPELINE, layouts, shaders)?,
+            cover: FullscreenPipeline::new(ctx, &PATCH_VIEW_PIPELINE, layouts, shaders)?,
+            marker: FullscreenPipeline::new(ctx, &PATCH_MARKER_PIPELINE, layouts, shaders)?,
+            wire: VoxelWirePipeline::new(ctx, layouts, shaders)?,
         })
     }
 
@@ -414,7 +417,7 @@ impl GiPipelines {
         r.compute(&mut self.upsample, &UPSAMPLE_PIPELINE)?;
         r.fullscreen(&mut self.cover, &PATCH_VIEW_PIPELINE)?;
         r.fullscreen(&mut self.marker, &PATCH_MARKER_PIPELINE)?;
-        r.custom(&mut self.wire, &VOXEL_WIRE_PIPELINE, VoxelWirePipeline::new_with)?;
+        r.custom(&mut self.wire, &VOXEL_WIRE_PIPELINE, VoxelWirePipeline::new)?;
         Ok(())
     }
 

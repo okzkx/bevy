@@ -12,8 +12,7 @@ use crate::common::bytes::{put_f32, put_u32s};
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::buffer::BufferHandle;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
@@ -49,7 +48,7 @@ const _: () = {
 /// 3D 调试线框管线配方（登记于 `ALL_PIPELINES`，与 `debug_lines.wgsl` ABI 自动对账）。
 pub(crate) static DEBUG_LINE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "debug_lines",
-    shader: &shader_abi::DEBUG_LINES,
+    shader: "debug_lines",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[&FRAME_UNIFORM_SET_DESC, &GBUFFER_SAMPLED_SET_DESC],
     push: Some(PushRange {
@@ -117,21 +116,14 @@ pub(crate) struct DebugLinePipeline {
 }
 
 impl DebugLinePipeline {
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
+    pub(crate) fn new(
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
     ) -> Result<Self> {
-        DEBUG_LINE_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(DEBUG_LINE_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(&ctx.device, layout, stages) },
-        )
+        DEBUG_LINE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(&ctx.device, layout, stages)
+        })
     }
 
     /// # Safety

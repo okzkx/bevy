@@ -4,12 +4,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use ash_shader_compiler::{discover_shader_entries, expand_imports, ShaderCompileError};
+use ash_shader_compiler::{
+    discover_shader_entries, expand_imports, LoadedShaderDir, ShaderCompileError,
+};
 
 use crate::render::registry::ALL_PIPELINES;
 
 use super::pipeline_layout::PipelineDesc;
-use super::shader_overrides::{RuntimeShader, ShaderSource};
+use super::shader_library::RuntimeShader;
 
 /// 外部 `shaders/` 目录的入口索引与公共片段反向依赖图。
 #[derive(Clone, Debug, Default)]
@@ -47,6 +49,29 @@ impl ShaderDependencyGraph {
         }
         graph.rebuild_reverse_index();
         Ok(graph)
+    }
+
+    /// 直接由已完成的目录加载结果构建反向依赖图，免去启动期二次磁盘扫描与展开。
+    #[must_use]
+    pub fn from_loaded(shaders_dir: &Path, loaded: &LoadedShaderDir) -> Self {
+        let common_dir = shaders_dir.join("common");
+        let mut graph = Self {
+            shaders_dir: shaders_dir.to_path_buf(),
+            common_dir,
+            entry_paths: HashMap::with_capacity(loaded.shaders.len()),
+            entry_imports: HashMap::with_capacity(loaded.shaders.len()),
+            common_dependents: HashMap::new(),
+        };
+        for item in &loaded.shaders {
+            graph
+                .entry_paths
+                .insert(item.stem.clone(), item.path.clone());
+            graph
+                .entry_imports
+                .insert(item.stem.clone(), item.imports.clone());
+        }
+        graph.rebuild_reverse_index();
+        graph
     }
 
     #[must_use]
@@ -149,7 +174,7 @@ impl ShaderDependencyGraph {
         ALL_PIPELINES
             .iter()
             .copied()
-            .filter(|desc| stems.contains(desc.shader.name))
+            .filter(|desc| stems.contains(desc.shader))
             .collect()
     }
 
@@ -166,8 +191,8 @@ impl ShaderDependencyGraph {
         let mut labels = Vec::with_capacity(affected.len());
         for desc in affected {
             labels.push(desc.label);
-            if let Some(runtime) = compiled.get(desc.shader.name)
-                && let Err(err) = desc.check_with(ShaderSource::Override(runtime))
+            if let Some(runtime) = compiled.get(desc.shader)
+                && let Err(err) = desc.check_with(runtime)
             {
                 errors.push(format!("{err}（第一版热重载不支持修改绑定/入口/push 接口，请重启程序生效）"));
             }

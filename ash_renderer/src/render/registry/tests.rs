@@ -9,7 +9,7 @@ use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayout, SetLayoutDesc, SetLayouts,
 };
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::binding::table::Table;
 use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
 use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
@@ -42,11 +42,16 @@ macro_rules! sets {
     }};
 }
 
+fn test_shaders() -> ShaderLibrary {
+    ShaderLibrary::from_builtin()
+}
+
 /// 拿一条真实配方改一处，返回对账问题。
 fn variant(desc: &PipelineDesc, change: impl FnOnce(&mut PipelineDesc)) -> Vec<String> {
+    let shaders = test_shaders();
     let mut changed = PipelineDesc { ..*desc };
     change(&mut changed);
-    changed.problems()
+    changed.problems(&shaders)
 }
 
 fn assert_rejected(problems: &[String], needle: &str) {
@@ -58,6 +63,7 @@ fn assert_rejected(problems: &[String], needle: &str) {
 
 #[test]
 fn every_pipeline_matches_shader_abi() {
+    let shaders = test_shaders();
     for (i, desc) in ALL_PIPELINES.iter().enumerate() {
         assert!(
             ALL_PIPELINES[..i].iter().all(|prev| prev.label != desc.label),
@@ -71,7 +77,7 @@ fn every_pipeline_matches_shader_abi() {
             "ALL_PIPELINES 重复登记同一静态配方：{}",
             desc.label
         );
-        if let Err(e) = desc.check() {
+        if let Err(e) = desc.check(&shaders) {
             panic!("{e}");
         }
     }
@@ -111,16 +117,18 @@ fn every_set_declaration_is_valid_and_uniquely_named() {
 
 #[test]
 fn every_shader_entry_has_a_pipeline() {
-    for shader in shader_abi::ALL {
-        for entry in shader.entries {
+    let shaders = test_shaders();
+    for shader in shaders.iter() {
+        for entry in shader.entries() {
             let used = ALL_PIPELINES.iter().any(|d| {
-                std::ptr::eq(d.shader, *shader)
-                    && d.entries.iter().any(|e| e.to_str() == Ok(entry.name))
+                d.shader == shader.name()
+                    && d.entries.iter().any(|e| e.to_str() == Ok(entry.name.as_str()))
             });
             assert!(
                 used,
                 "{} 的入口 {} 没有任何管线配方使用",
-                shader.name, entry.name
+                shader.name(),
+                entry.name
             );
         }
     }

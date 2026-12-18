@@ -13,7 +13,7 @@ use ash_macros::system;
 
 use crate::render::{
     Context, CoreRenderPacksMut, PipelineReloader, RenderFeatureHost, RuntimeShader, SetLayouts,
-    ShaderDependencyGraph, ShaderOverrides, ShaderReloadState, ShaderReloadTrigger,
+    ShaderDependencyGraph, ShaderLibrary, ShaderReloadState, ShaderReloadTrigger,
 };
 
 use super::shader_dir::{resolve_shaders_dir, ShaderDirResolution};
@@ -23,7 +23,8 @@ use super::shader_watcher::ShaderWatcher;
 #[derive(Resource)]
 pub(crate) struct ShaderHotReloader {
     graph: ShaderDependencyGraph,
-    overrides: ShaderOverrides,
+    library: ShaderLibrary,
+    overridden: BTreeSet<String>,
     watcher: Option<ShaderWatcher>,
     val_exe: Option<PathBuf>,
 }
@@ -68,7 +69,8 @@ pub(crate) fn init_shader_reloader(
             state.set_watching(dir_str.clone(), entry_count, common_count, has_val);
             commands.insert_resource(ShaderHotReloader {
                 graph,
-                overrides: ShaderOverrides::default(),
+                library: ShaderLibrary::from_builtin(),
+                overridden: BTreeSet::new(),
                 watcher,
                 val_exe,
             });
@@ -255,8 +257,8 @@ fn execute_reload_batch(
         reloader.graph.refresh_entry_imports(&stem, imports);
     }
     let dirty_set: HashSet<String> = compiled_map.keys().cloned().collect();
-    let mut candidate_overrides = reloader.overrides.clone();
-    candidate_overrides.extend_from(compiled_map.into_values());
+    let mut candidate_library = reloader.library.clone();
+    candidate_library.extend_from(compiled_map.into_values());
 
     // 4. 帧边界唯一一次全设备排空：确保在飞帧已退出，旧管线句柄随后可安全销毁
     // # Safety: `ctx.device` 在主线程存活期内有效。
@@ -278,7 +280,7 @@ fn execute_reload_batch(
     let mut rebuilt_labels = Vec::new();
     let reload_result = {
         let mut pipe_reloader =
-            PipelineReloader::new(ctx, layouts, &candidate_overrides, &dirty_set, &mut rebuilt_labels);
+            PipelineReloader::new(ctx, layouts, &candidate_library, &dirty_set, &mut rebuilt_labels);
         gpu_packs
             .as_borrow_mut()
             .reload_all_pipelines_idle(&mut pipe_reloader)
@@ -286,10 +288,11 @@ fn execute_reload_batch(
     };
     match reload_result {
         Ok(()) => {
-            reloader.overrides = candidate_overrides;
+            reloader.library = candidate_library;
+            reloader.overridden.extend(dirty_set);
             let rebuilt: Vec<String> = rebuilt_labels.into_iter().map(str::to_owned).collect();
             let ms = elapsed_ms(started);
-            let overridden = reloader.overrides.overridden_stems();
+            let overridden: Vec<String> = reloader.overridden.iter().cloned().collect();
             info!(
                 "[shader-reload] 热重载成功（{}，{ms:.1} ms）：重编 {} 个着色器 [{}]，重建 {} 条管线 [{}]",
                 trigger.label_zh(),

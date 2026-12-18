@@ -3,7 +3,7 @@
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
@@ -21,49 +21,49 @@ pub(crate) const PREFILTER_PUSH_SIZE: u32 = 8;
 
 pub(crate) static SKY_CAPTURE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_sky_capture",
-    &shader_abi::SKY_CAPTURE,
+    "sky_capture",
     &[&IBL_CAPTURE_SET_DESC],
     0,
 );
 
 pub(crate) static SH_PROJECT_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_sh_project",
-    &shader_abi::SH_PROJECT,
+    "sh_project",
     &[&IBL_SH_PROJECT_SET_DESC],
     0,
 );
 
 pub(crate) static SH_REDUCE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_sh_reduce",
-    &shader_abi::SH_REDUCE,
+    "sh_reduce",
     &[&IBL_SH_REDUCE_SET_DESC],
     0,
 );
 
 pub(crate) static SH_CHECK_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_sh_check",
-    &shader_abi::SH_CHECK,
+    "sh_check",
     &[&IBL_SH_CHECK_SET_DESC],
     0,
 );
 
 pub(crate) static GLOBAL_PROBE_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_global_probe",
-    &shader_abi::GLOBAL_PROBE,
+    "global_probe",
     &[&IBL_GLOBAL_PROBE_SET_DESC],
     0,
 );
 
 pub(crate) static PREFILTER_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_prefilter",
-    &shader_abi::PREFILTER,
+    "prefilter",
     &[&IBL_PREFILTER_SET_DESC],
     PREFILTER_PUSH_SIZE,
 );
 
 pub(crate) static BRDF_LUT_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "ibl_brdf_lut",
-    &shader_abi::BRDF_LUT,
+    "brdf_lut",
     &[&IBL_DFG_SET_DESC],
     0,
 );
@@ -80,15 +80,19 @@ pub(crate) struct IblPipelines {
 }
 
 impl IblPipelines {
-    pub(crate) fn new(ctx: &Context, internal: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(
+        ctx: &Context,
+        internal: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<Self> {
         Ok(Self {
-            capture: ComputePipeline::new(ctx, &SKY_CAPTURE_PIPELINE, internal)?,
-            sh_project: ComputePipeline::new(ctx, &SH_PROJECT_PIPELINE, internal)?,
-            sh_reduce: ComputePipeline::new(ctx, &SH_REDUCE_PIPELINE, internal)?,
-            sh_check: ComputePipeline::new(ctx, &SH_CHECK_PIPELINE, internal)?,
-            global_probe: ComputePipeline::new(ctx, &GLOBAL_PROBE_PIPELINE, internal)?,
-            prefilter: ComputePipeline::new(ctx, &PREFILTER_PIPELINE, internal)?,
-            brdf_lut: ComputePipeline::new(ctx, &BRDF_LUT_PIPELINE, internal)?,
+            capture: ComputePipeline::new(ctx, &SKY_CAPTURE_PIPELINE, internal, shaders)?,
+            sh_project: ComputePipeline::new(ctx, &SH_PROJECT_PIPELINE, internal, shaders)?,
+            sh_reduce: ComputePipeline::new(ctx, &SH_REDUCE_PIPELINE, internal, shaders)?,
+            sh_check: ComputePipeline::new(ctx, &SH_CHECK_PIPELINE, internal, shaders)?,
+            global_probe: ComputePipeline::new(ctx, &GLOBAL_PROBE_PIPELINE, internal, shaders)?,
+            prefilter: ComputePipeline::new(ctx, &PREFILTER_PIPELINE, internal, shaders)?,
+            brdf_lut: ComputePipeline::new(ctx, &BRDF_LUT_PIPELINE, internal, shaders)?,
         })
     }
 

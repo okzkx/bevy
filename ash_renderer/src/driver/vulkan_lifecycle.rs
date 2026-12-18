@@ -19,7 +19,7 @@ use crate::{
     render::{
         mount_clothes_features, BindlessTextureTable, Context, CoreRenderPacks, FeatureCreateCtx,
         FramePool, FrameUniformTable, GpuTimer, ImageCache, InstanceTable, MeshPool,
-        RayTracingSettings, RenderFeatureHost, SetLayouts, Swapchain, Uploader,
+        RayTracingSettings, RenderFeatureHost, SetLayouts, ShaderLibrary, Swapchain, Uploader,
         MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
@@ -90,6 +90,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
 
     // ---- 统一核心功能包 + 皮肤层独立通道装配（阶段 A/B） ----
+    let shaders = ShaderLibrary::from_builtin();
     let mut feature_host = RenderFeatureHost::default();
     let (packs, set_layouts) = CoreRenderPacks::init_all(
         &ctx,
@@ -99,6 +100,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         &bindless_texture_table,
         &instance_table,
         swapchain.extent,
+        &shaders,
         &mut feature_host,
     )?;
 
@@ -106,6 +108,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
     let mut create_ctx = FeatureCreateCtx {
         ctx: &ctx,
         set_layouts: &set_layouts,
+        shaders: &shaders,
         uploader: &mut uploader,
         extent: swapchain.extent,
         ray_tracing_available: packs.ray_tracing_available(),

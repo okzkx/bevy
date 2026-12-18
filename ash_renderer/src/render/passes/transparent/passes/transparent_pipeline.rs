@@ -6,8 +6,7 @@ use bevy::log::info;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::graphics::{
     create_graphics_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
@@ -24,7 +23,7 @@ use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 /// set 依次为 set0/set1/set2、光源分簇集、IBL 集与阴影集。
 pub(crate) static TRANSPARENT_FORWARD_PIPELINE: PipelineDesc = PipelineDesc {
     label: "transparent_forward",
-    shader: &shader_abi::TRANSPARENT_FORWARD,
+    shader: "transparent_forward",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &BINDLESS_TEXTURE_SET_DESC,
@@ -49,21 +48,10 @@ impl TransparentPipeline {
     ///
     /// # Errors
     /// 配方对账不过，或 layout / shader module / pipeline 任一创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        Self::new_with(ctx, layouts, &ShaderOverrides::default())
-    }
-
-    pub(crate) fn new_with(
-        ctx: &Context,
-        layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
-    ) -> Result<Self> {
-        TRANSPARENT_FORWARD_PIPELINE.build_with(
-            ctx,
-            layouts,
-            overrides.resolve(TRANSPARENT_FORWARD_PIPELINE.shader),
-            |layout, stages| unsafe { Self::create_pipeline(ctx, layout, stages) },
-        )
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        TRANSPARENT_FORWARD_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
+            Self::create_pipeline(ctx, layout, stages)
+        })
     }
 
     /// # Safety

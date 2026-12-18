@@ -12,8 +12,7 @@ use crate::common::bytes::put_u32;
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -29,7 +28,7 @@ const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
 pub(crate) static TRANSPARENT_COLLECT_PIPELINE: PipelineDesc = PipelineDesc {
     label: "transparent_collect",
-    shader: &shader_abi::TRANSPARENT_COLLECT,
+    shader: "transparent_collect",
     entries: &[c"cs_main"],
     sets: &[
         &INSTANCE_SET_DESC,
@@ -46,7 +45,7 @@ pub(crate) static TRANSPARENT_COLLECT_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static TRANSPARENT_SORT_PIPELINE: PipelineDesc = PipelineDesc {
     label: "transparent_sort",
-    shader: &shader_abi::TRANSPARENT_SORT,
+    shader: "transparent_sort",
     entries: &[c"cs_main"],
     sets: &[&TRANSPARENT_SET_DESC],
     push: Some(PushRange {
@@ -59,7 +58,7 @@ pub(crate) static TRANSPARENT_SORT_PIPELINE: PipelineDesc = PipelineDesc {
 
 pub(crate) static TRANSPARENT_GATHER_PIPELINE: PipelineDesc = PipelineDesc {
     label: "transparent_gather",
-    shader: &shader_abi::TRANSPARENT_GATHER,
+    shader: "transparent_gather",
     entries: &[c"cs_main"],
     sets: &[&INSTANCE_SET_DESC, &TRANSPARENT_SET_DESC],
     push: Some(PushRange {
@@ -109,11 +108,11 @@ impl TransparentPasses {
     ///
     /// # Errors
     /// 配方对账不过，或 shader module / layout / pipeline 任一创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         let sort_passes = bitonic_sequence(TRANSPARENT_CAPACITY)?;
-        let sort = ComputePipeline::new(ctx, &TRANSPARENT_SORT_PIPELINE, layouts)?;
-        let collect = ComputePipeline::new(ctx, &TRANSPARENT_COLLECT_PIPELINE, layouts)?;
-        let gather = ComputePipeline::new(ctx, &TRANSPARENT_GATHER_PIPELINE, layouts)?;
+        let sort = ComputePipeline::new(ctx, &TRANSPARENT_SORT_PIPELINE, layouts, shaders)?;
+        let collect = ComputePipeline::new(ctx, &TRANSPARENT_COLLECT_PIPELINE, layouts, shaders)?;
+        let gather = ComputePipeline::new(ctx, &TRANSPARENT_GATHER_PIPELINE, layouts, shaders)?;
         info!(
             "透明层 compute 三件就绪: collect（[instance_set, cluster, transparent]）/ sort（[transparent]）/ gather（[instance_set, transparent]）"
         );
@@ -129,7 +128,7 @@ impl TransparentPasses {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -137,7 +136,7 @@ impl TransparentPasses {
             ctx,
             &TRANSPARENT_SORT_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )?;
@@ -145,7 +144,7 @@ impl TransparentPasses {
             ctx,
             &TRANSPARENT_COLLECT_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )?;
@@ -153,7 +152,7 @@ impl TransparentPasses {
             ctx,
             &TRANSPARENT_GATHER_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )

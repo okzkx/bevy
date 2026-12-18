@@ -7,6 +7,6 @@ pub(in crate::render) mod pipeline_layout;
 pub(in crate::render) mod set_layout;
 pub(in crate::render) mod shader_abi;
 pub(in crate::render) mod shader_dependency_graph;
-pub(in crate::render) mod shader_overrides;
+pub(in crate::render) mod shader_library;
 pub(in crate::render) mod storage_sets;
 pub(in crate::render) mod table;

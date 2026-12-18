@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 
 use super::compute::ComputePipeline;
@@ -18,7 +18,7 @@ use super::fullscreen::FullscreenPipeline;
 pub struct PipelineReloader<'a> {
     ctx: &'a Context,
     layouts: &'a SetLayouts,
-    overrides: &'a ShaderOverrides,
+    shaders: &'a ShaderLibrary,
     dirty: &'a HashSet<String>,
     rebuilt: &'a mut Vec<&'static str>,
 }
@@ -28,14 +28,14 @@ impl<'a> PipelineReloader<'a> {
     pub fn new(
         ctx: &'a Context,
         layouts: &'a SetLayouts,
-        overrides: &'a ShaderOverrides,
+        shaders: &'a ShaderLibrary,
         dirty: &'a HashSet<String>,
         rebuilt: &'a mut Vec<&'static str>,
     ) -> Self {
         Self {
             ctx,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         }
@@ -46,7 +46,7 @@ impl<'a> PipelineReloader<'a> {
         PipelineReloader {
             ctx: self.ctx,
             layouts,
-            overrides: self.overrides,
+            shaders: self.shaders,
             dirty: self.dirty,
             rebuilt: self.rebuilt,
         }
@@ -63,14 +63,14 @@ impl<'a> PipelineReloader<'a> {
     }
 
     #[must_use]
-    pub(crate) fn overrides(&self) -> &'a ShaderOverrides {
-        self.overrides
+    pub(crate) fn shaders(&self) -> &'a ShaderLibrary {
+        self.shaders
     }
 
     /// 配方对应的着色器是否在本次脏集中。
     #[must_use]
     pub(crate) fn is_dirty(&self, desc: &PipelineDesc) -> bool {
-        self.dirty.contains(desc.shader.name)
+        self.dirty.contains(desc.shader)
     }
 
     /// 指定入口着色器名是否在本次脏集中。
@@ -110,7 +110,7 @@ impl<'a> PipelineReloader<'a> {
         if !self.is_dirty(desc) {
             return Ok(false);
         }
-        *slot = ComputePipeline::new_with(self.ctx, desc, self.layouts, self.overrides)?;
+        *slot = ComputePipeline::new(self.ctx, desc, self.layouts, self.shaders)?;
         self.rebuilt.push(desc.label);
         Ok(true)
     }
@@ -137,7 +137,7 @@ impl<'a> PipelineReloader<'a> {
         if !self.is_dirty(desc) {
             return Ok(false);
         }
-        *slot = FullscreenPipeline::new_with(self.ctx, desc, self.layouts, self.overrides)?;
+        *slot = FullscreenPipeline::new(self.ctx, desc, self.layouts, self.shaders)?;
         self.rebuilt.push(desc.label);
         Ok(true)
     }
@@ -160,12 +160,12 @@ impl<'a> PipelineReloader<'a> {
         &mut self,
         slot: &mut T,
         desc: &PipelineDesc,
-        build: impl FnOnce(&Context, &SetLayouts, &ShaderOverrides) -> Result<T>,
+        build: impl FnOnce(&Context, &SetLayouts, &ShaderLibrary) -> Result<T>,
     ) -> Result<bool> {
         if !self.is_dirty(desc) {
             return Ok(false);
         }
-        *slot = build(self.ctx, self.layouts, self.overrides)?;
+        *slot = build(self.ctx, self.layouts, self.shaders)?;
         self.rebuilt.push(desc.label);
         Ok(true)
     }
@@ -180,7 +180,7 @@ fn reload_slot_if_dirty<T>(
     rebuilt: &mut Vec<&'static str>,
     build: impl FnOnce() -> Result<T>,
 ) -> Result<bool> {
-    if !dirty.contains(desc.shader.name) {
+    if !dirty.contains(desc.shader) {
         return Ok(false);
     }
     *slot = build()?;
@@ -194,7 +194,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::render::core::binding::shader_abi;
 
     struct DropCounter(Arc<AtomicUsize>, u32);
     impl Drop for DropCounter {
@@ -205,7 +204,7 @@ mod tests {
 
     #[test]
     fn reload_slot_replaces_and_drops_old_only_when_shader_dirty() {
-        let desc = PipelineDesc::compute("test_pipe", &shader_abi::CULL, &[], 0);
+        let desc = PipelineDesc::compute("test_pipe", "cull", &[], 0);
         let drops = Arc::new(AtomicUsize::new(0));
         let mut slot = DropCounter(Arc::clone(&drops), 1);
         let mut rebuilt = Vec::new();
@@ -222,7 +221,7 @@ mod tests {
         assert!(rebuilt.is_empty());
 
         // 命中脏集：原位替换、旧句柄被立即 Drop、登记标签
-        let matching_dirty = HashSet::from([desc.shader.name.to_owned()]);
+        let matching_dirty = HashSet::from([desc.shader.to_owned()]);
         let hit = reload_slot_if_dirty(&mut slot, &desc, &matching_dirty, &mut rebuilt, || {
             Ok(DropCounter(Arc::clone(&drops), 2))
         })
@@ -237,7 +236,7 @@ mod tests {
     fn const_pipeline_desc_builders_produce_expected_shapes() {
         use ash::vk;
 
-        let comp = PipelineDesc::compute("c", &shader_abi::CULL, &[], 16);
+        let comp = PipelineDesc::compute("c", "cull", &[], 16);
         assert_eq!(comp.entries, &[c"cs_main"]);
         assert_eq!(
             comp.push.map(|p| (p.stages, p.size)),
@@ -246,12 +245,12 @@ mod tests {
         assert!(comp.color_formats.is_empty());
         assert!(comp.depth_format.is_none());
 
-        let comp_no_push = PipelineDesc::compute("c0", &shader_abi::CULL, &[], 0);
+        let comp_no_push = PipelineDesc::compute("c0", "cull", &[], 0);
         assert!(comp_no_push.push.is_none());
 
         let fs = PipelineDesc::fullscreen(
             "fs",
-            &shader_abi::BLOOM_DOWN,
+            "bloom_down",
             &[],
             &[vk::Format::R16G16B16A16_SFLOAT],
         );

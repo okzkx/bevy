@@ -15,8 +15,7 @@ use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{
     stages, BindingDesc, DescKind, SetLayoutDesc, SetLayouts,
 };
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
@@ -59,7 +58,7 @@ pub(crate) static RAY_PICK_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 /// TLAS 实例数组组装（set0 实例表 + 8B push）。
 pub(crate) static TLAS_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
     label: "tlas_build",
-    shader: &shader_abi::TLAS_BUILD,
+    shader: "tlas_build",
     entries: &[c"cs_main"],
     sets: &[&INSTANCE_SET_DESC],
     push: Some(PushRange {
@@ -73,7 +72,7 @@ pub(crate) static TLAS_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
 /// 调试图（set0 实例表 / set1 帧 UBO / set2 场景求交集 / set3 调试目标集 + 16B push）。
 pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ray_debug",
-    shader: &shader_abi::RAY_DEBUG,
+    shader: "ray_debug",
     entries: &[c"cs_main"],
     sets: &[
         &INSTANCE_SET_DESC,
@@ -92,7 +91,7 @@ pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc {
 /// 单射线精确拾取（set0 实例表 / set1 bindless 贴图 / set2 场景求交集 / set3 拾取输出 + 32B push）。
 pub(crate) static RAY_PICK_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ray_pick",
-    shader: &shader_abi::RAY_PICK,
+    shader: "ray_pick",
     entries: &[c"cs_main"],
     sets: &[
         &INSTANCE_SET_DESC,
@@ -125,10 +124,10 @@ pub struct RayTracingPipelines {
 impl RayTracingPipelines {
     /// # Errors
     /// 配方对账不过或管线创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        let tlas_build = ComputePipeline::new(ctx, &TLAS_BUILD_PIPELINE, layouts)?;
-        let ray_debug = ComputePipeline::new(ctx, &RAY_DEBUG_PIPELINE, layouts)?;
-        let ray_pick = ComputePipeline::new(ctx, &RAY_PICK_PIPELINE, layouts)?;
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        let tlas_build = ComputePipeline::new(ctx, &TLAS_BUILD_PIPELINE, layouts, shaders)?;
+        let ray_debug = ComputePipeline::new(ctx, &RAY_DEBUG_PIPELINE, layouts, shaders)?;
+        let ray_pick = ComputePipeline::new(ctx, &RAY_PICK_PIPELINE, layouts, shaders)?;
         info!(
             "光线求交管线就绪: tlas_build（set0 + 8B push）+ ray_debug（set0..set3 + 16B push）+ ray_pick（单射线拾取）"
         );
@@ -143,7 +142,7 @@ impl RayTracingPipelines {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -151,7 +150,7 @@ impl RayTracingPipelines {
             ctx,
             &TLAS_BUILD_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )?;
@@ -159,7 +158,7 @@ impl RayTracingPipelines {
             ctx,
             &RAY_DEBUG_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )?;
@@ -167,7 +166,7 @@ impl RayTracingPipelines {
             ctx,
             &RAY_PICK_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )

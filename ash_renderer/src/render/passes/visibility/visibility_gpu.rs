@@ -6,6 +6,7 @@ use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
@@ -46,12 +47,17 @@ impl VisibilityStage {
     ///
     /// # Errors
     /// 任一管线创建失败。
-    pub fn finish(self, ctx: &Context, layouts: &SetLayouts) -> Result<VisibilityGpu> {
-        let cull = CullPass::new(ctx, layouts)?;
-        let occlusion = OcclusionPass::new(ctx, layouts)?;
-        let lod = LodPass::new(ctx, layouts)?;
-        let indirect = IndirectPass::new(ctx, layouts)?;
-        let hiz_reduce = HizReducePass::new(ctx, self.hiz.reduce_layout())?;
+    pub fn finish(
+        self,
+        ctx: &Context,
+        layouts: &SetLayouts,
+        shaders: &ShaderLibrary,
+    ) -> Result<VisibilityGpu> {
+        let cull = CullPass::new(ctx, layouts, shaders)?;
+        let occlusion = OcclusionPass::new(ctx, layouts, shaders)?;
+        let lod = LodPass::new(ctx, layouts, shaders)?;
+        let indirect = IndirectPass::new(ctx, layouts, shaders)?;
+        let hiz_reduce = HizReducePass::new(ctx, self.hiz.reduce_layout(), shaders)?;
         Ok(VisibilityGpu {
             cull,
             occlusion,
@@ -94,15 +100,15 @@ impl RenderPackLifecycle for VisibilityGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, overrides, dirty) = (r.ctx(), r.layouts(), r.overrides(), r.dirty());
+        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
         self.cull
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
         self.occlusion
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
         self.lod
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
         self.indirect
-            .reload_if_affected(ctx, layouts, overrides, dirty, r.rebuilt_mut())?;
+            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
         self.hiz_reduce
             .reload_if_affected(r, self.hiz.reduce_layout())
     }

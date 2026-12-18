@@ -7,8 +7,7 @@ use ash::vk;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::SetLayouts;
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
@@ -38,7 +37,7 @@ pub(crate) const SSR_PUSH_BYTES: usize = 128;
 /// HDR 拷贝管线配方：G-buffer 采样集（b2 = HDR 中间目标、b4 = 采样器）。
 pub(crate) static REFLECTION_COPY_PIPELINE: PipelineDesc = PipelineDesc {
     label: "reflection_copy",
-    shader: &shader_abi::REFLECTION_COPY,
+    shader: "reflection_copy",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[&GBUFFER_SAMPLED_SET_DESC],
     push: None,
@@ -49,7 +48,7 @@ pub(crate) static REFLECTION_COPY_PIPELINE: PipelineDesc = PipelineDesc {
 /// 半分辨率世界空间步进：读 G-buffer 与 HDR，写「原始反射图 + 命中面键」。
 pub(crate) static SSR_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ssr",
-    shader: &shader_abi::SSR,
+    shader: "ssr",
     entries: &[c"cs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -67,7 +66,7 @@ pub(crate) static SSR_PIPELINE: PipelineDesc = PipelineDesc {
 /// 半分辨率解析：邻域夹取 + 时域累积，写最终反射图与历史视距。
 pub(crate) static SSR_RESOLVE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "ssr_resolve",
-    shader: &shader_abi::SSR_RESOLVE,
+    shader: "ssr_resolve",
     entries: &[c"cs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -85,7 +84,7 @@ pub(crate) static SSR_RESOLVE_PIPELINE: PipelineDesc = PipelineDesc {
 /// 反射合成全屏管线：帧 UBO、G-buffer 采样集、IBL 集、反射采样集、SCGI 辐照度、SSAO 全分辨率 AO。
 pub(crate) static REFLECTION_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
     label: "reflection_composite",
-    shader: &shader_abi::REFLECTION_COMPOSITE,
+    shader: "reflection_composite",
     entries: &[c"vs_main", c"fs_main"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
@@ -111,12 +110,17 @@ pub(crate) struct ReflectionPipelines {
 impl ReflectionPipelines {
     /// # Errors
     /// 任一管线配方对账失败或创建失败。
-    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
+    pub(crate) fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
         Ok(Self {
-            copy: FullscreenPipeline::new(ctx, &REFLECTION_COPY_PIPELINE, layouts)?,
-            march: ComputePipeline::new(ctx, &SSR_PIPELINE, layouts)?,
-            resolve: ComputePipeline::new(ctx, &SSR_RESOLVE_PIPELINE, layouts)?,
-            composite: FullscreenPipeline::new(ctx, &REFLECTION_COMPOSITE_PIPELINE, layouts)?,
+            copy: FullscreenPipeline::new(ctx, &REFLECTION_COPY_PIPELINE, layouts, shaders)?,
+            march: ComputePipeline::new(ctx, &SSR_PIPELINE, layouts, shaders)?,
+            resolve: ComputePipeline::new(ctx, &SSR_RESOLVE_PIPELINE, layouts, shaders)?,
+            composite: FullscreenPipeline::new(
+                ctx,
+                &REFLECTION_COMPOSITE_PIPELINE,
+                layouts,
+                shaders,
+            )?,
         })
     }
 
@@ -124,7 +128,7 @@ impl ReflectionPipelines {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -132,17 +136,17 @@ impl ReflectionPipelines {
             ctx,
             &REFLECTION_COPY_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )?;
         self.march
-            .reload_if_affected(ctx, &SSR_PIPELINE, layouts, overrides, dirty, rebuilt)?;
+            .reload_if_affected(ctx, &SSR_PIPELINE, layouts, shaders, dirty, rebuilt)?;
         self.resolve.reload_if_affected(
             ctx,
             &SSR_RESOLVE_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )?;
@@ -150,7 +154,7 @@ impl ReflectionPipelines {
             ctx,
             &REFLECTION_COMPOSITE_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )
@@ -192,6 +196,7 @@ mod tests {
             REFLECTION_COMPOSITE_PIPELINE.sets[5],
             &SSAO_SAMPLE_SET_DESC
         ));
-        assert!(REFLECTION_COMPOSITE_PIPELINE.check().is_ok());
+        let shaders = ShaderLibrary::from_builtin();
+        assert!(REFLECTION_COMPOSITE_PIPELINE.check(&shaders).is_ok());
     }
 }

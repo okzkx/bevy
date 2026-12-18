@@ -8,8 +8,7 @@ use bevy::log::info;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::{DescSet, SetLayouts};
-use crate::render::core::binding::shader_abi;
-use crate::render::core::binding::shader_overrides::ShaderOverrides;
+use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
@@ -19,7 +18,7 @@ use super::super::resources::LIGHT_CLUSTER_SET_DESC;
 
 pub(crate) static CLUSTER_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
     label: "cluster_build",
-    shader: &shader_abi::CLUSTER_BUILD,
+    shader: "cluster_build",
     entries: &[c"cs_main"],
     sets: &[&LIGHT_CLUSTER_SET_DESC],
     push: None,
@@ -42,8 +41,8 @@ pub struct ClusterBuildPass {
 impl ClusterBuildPass {
     /// # Errors
     /// 配方对账不过，或 shader module / layout / pipeline 任一创建失败。
-    pub fn new(ctx: &Context, layouts: &SetLayouts) -> Result<Self> {
-        let pipeline = ComputePipeline::new(ctx, &CLUSTER_BUILD_PIPELINE, layouts)?;
+    pub fn new(ctx: &Context, layouts: &SetLayouts, shaders: &ShaderLibrary) -> Result<Self> {
+        let pipeline = ComputePipeline::new(ctx, &CLUSTER_BUILD_PIPELINE, layouts, shaders)?;
         info!("cluster_build compute 就绪（光源分簇单集）");
         Ok(Self { pipeline })
     }
@@ -52,7 +51,7 @@ impl ClusterBuildPass {
         &mut self,
         ctx: &Context,
         layouts: &SetLayouts,
-        overrides: &ShaderOverrides,
+        shaders: &ShaderLibrary,
         dirty: &HashSet<String>,
         rebuilt: &mut Vec<&'static str>,
     ) -> Result<()> {
@@ -60,7 +59,7 @@ impl ClusterBuildPass {
             ctx,
             &CLUSTER_BUILD_PIPELINE,
             layouts,
-            overrides,
+            shaders,
             dirty,
             rebuilt,
         )
