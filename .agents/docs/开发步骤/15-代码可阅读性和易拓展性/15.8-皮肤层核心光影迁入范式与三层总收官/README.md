@@ -4,8 +4,8 @@ kind: segment
 id: "15.8"
 step: 15
 title: 皮肤层核心光影迁入范式与三层总收官
-status: planned
-status_label: 待开工
+status: completed
+status_label: 收官
 summary: 将剩余核心光影皮肤包 IBL、Shadow（三通道）与 GI（SCGI v2 多通道）全部迁入 FeatureTier::Skin 独立通道范式，敲定 Post 在皮肤润色与骨架呈现出口之间的清晰分工，升级架构守卫锁死三层边界并刷新全套阅读路线与接入指南，在三大正式场景完成全量零回退总收官
 research_docs:
   - title: 新增渲染功能接入指南（双轨手册）
@@ -18,7 +18,7 @@ research_docs:
 
 # 15.8 皮肤层核心光影（IBL、Shadow、GI）迁入范式与三层总收官
 
-> 状态：**⬜ 待开工**（2026-12-18 已立案）｜ 上级：[步骤 15：代码可阅读性和易拓展性](../README.md)
+> 状态：**✅ 已收官**（2026-12-18）｜ 上级：[步骤 15：代码可阅读性和易拓展性](../README.md)
 
 ## 计划
 
@@ -31,15 +31,23 @@ research_docs:
 
 ## 结果
 
-尚未开工（2026-12-18 已立案）。
+本段已按计划全部收官，剩余全部三大核心光影皮肤（`Ibl`、三通道 `Shadow`、两通道 `Gi`）全部迁入 `FeatureTier::Skin` 独立渲染通道范式，`PostGpu` 明确留在骨架零拷贝呈现出口，全仓 11 项自动架构守卫与全套导读全面升级对齐，三大正式场景 Release 基准与 Debug 验证层总终验实现零回退：
+
+- **IBL 与三通道级联阴影迁入皮肤范式（`15.8.1`，`a59138eff`）**：补齐 `PassExecuteCtx::ensure_timestamp_reached` 与 `RenderFeature::write_segment_trace`；落地 `IblFeature` + `IblBakePass`（`PreCompute` 100，发布 `ibl_set` 与 `ibl_frame_summary`）与三通道 `ShadowFeature`（`ShadowCommandPass` @ `AfterVisibility` 100、`ShadowDepthPass` @ `ShadowDepth` 100、`ShadowScreenRenderPass` @ `PreLighting` 300，发布 `shadow_set` / `shadow_mask_set` 含关影恒亮兜底集）；迁移 `ibl/port/*`、`shadow/port/*` 与 `overlay/tool_window/params.rs` 至 `RenderFeatureHost` 只读查询，删除 `driver/render_loop/prepare/{ibl,shadow}.rs`，清空两包全部主干硬连线。
+- **两通道 GI 迁入皮肤范式并定界零拷贝 `PostGpu` 骨架呈现出口（`15.8.2`，`f04110d39`）**：补齐 `on_frame_begin` / `on_slot_ready` / `flush_world_updates` / `wants_rt_mask_alpha_test` / `extract_settings(&mut World)` 与复用容量活跃光源黑板；落地两通道 `GiFeature`（`GiMainPass` @ `PreLighting` 100、`GiDebugViewPass` @ `AfterPostLdr` 100，自管 `GiFrameState` / `auto_volume` 回写 / 天空开放度探针 / 时域收敛与 `scgi_set`、`gi_frame_summary` 发布），删除 `driver/render_loop/prepare/gi.rs` 并清空 GI 全部主干硬连线（`record_pre_lighting` 收敛为 2 行）；实查确认 `Tonemap`/`ColorScope` 直接零拷贝复用 `AutoExposure`/`Bloom` 原始缓冲与目标视图，按 `D4` 原则拍板将 `PostGpu` 归口 `RenderPackTier::Skeleton`（保留零拷贝 HDR→LDR→Swapchain 主链并锚定 `17.6` TAA），同时向 `FrameBlackboard::skin` 只读公布 `exposure_set`/`bloom_set`；至此 `CORE_PACK_MANIFEST` 零皮肤残留（6 骨架 + 2 调试壳），全部 5 核心皮肤按依赖序（`Ibl → Shadow → Gi → Ssao → Reflection`）统一托管于 `RenderFeatureHost`。
+- **三层架构守卫升级、全套导读刷新与三大场景总收官（`15.8.3`，`f0ddb3544`）**：升级 `architecture_tests.rs` 至 11 项自动体检（硬锁 6 骨架 + 2 调试壳直管清单、5 核心皮肤声明 `FeatureTier::Skin` 按依赖序注册、主干/骨架通道/视图/面板零硬连线、700 行零豁免与衣服层豁免），刷新 `.agents/docs/阅读路线/` 7 篇受影响文档（10 篇全查 0 断链、0 过期符号）；**429/429 单测全绿、Clippy 0 告警、106/106 BRP、`layout_contract` 70 管线 / 38 描述符集、70/70 着色器热重载与双次缩放重建（8 核心包 + 5 托管皮肤 + 0 衣服）全过**：
+  - **Sponza（103 实例）**：Release GPU p50 `5.198 ms`（15.5 基线 `5.246 ms`）、CPU p50 `2.232 ms`、VRAM `634.2 MiB`（与基线完全一致）；Debug 验证层 GPU p50 `5.057 ms`、VRAM `628.2 MiB`，IBL/Shadow/SSAO/GI 开关与 `view=1` 叠层实测无异常；
+  - **Emerald Square（2,476 实例）**：Release GPU p50 `5.336 ms`（基线 `6.025 ms`）、CPU p50 `2.736 ms`、VRAM `2,226.5 MiB`（基线 `2,225.5 MiB`）；Debug 验证层 GPU p50 `7.016 ms`、VRAM `2,311.5 MiB`；
+  - **500 MB `zero_day`（7,159 实例）**：Release GPU p50 `4.360 ms`（基线 `5.063 ms`）、CPU p50 `2.071 ms`、VRAM `2,228.5 MiB`（基线 `2,225.8 MiB`）；Debug 验证层全量 7,159 实例与 358 贴图流送通过；
+  - 三场景全部默认 LDR 成图视觉核验通过，**Vulkan 核心验证层 + 同步验证 0 VUID / 0 警告**，优雅退出码 0。
 
 ## 任务与记录
 
 | 编号 | 打算做什么 | 结果 | 记录 |
 |---|---|---|---|
-| 15.8.1 | 将 `ibl`（单通道）与 `shadow`（三通道：`PreCompute` + `ShadowDepth` + `PreLighting`）迁入皮肤 `RenderFeature`，经黑板发布绑定集并清主干硬连线 | 尚未开工 | 待施工 |
-| 15.8.2 | 将 `gi`（SCGI v2 多通道：`PreLighting` + `AfterPostLdr` 调试视图）迁入皮肤 `RenderFeature`，敲定 `post` 皮肤润色与骨架呈现出口边界 | 尚未开工 | 待施工 |
-| 15.8.3 | 升级三层架构守卫、刷新全套《阅读路线》与新版《接入指南》，完成 Sponza / Emerald Square / `zero_day` 三场景 Release 与 0 VUID 总终验 | 尚未开工 | 待施工 |
+| 15.8.1 | 将 `ibl`（单通道）与 `shadow`（三通道：`AfterVisibility` + `ShadowDepth` + `PreLighting`）迁入皮肤 `RenderFeature`，经黑板发布绑定集并清主干硬连线 | ✅ 收官：`IblFeature` 与三通道 `ShadowFeature` 落地，删除 `prepare/{ibl,shadow}.rs`，426 单测/0 告警与 Sponza 联合开关/缩窗/70 管线热重载/0 VUID 全绿 | 提交 `a59138eff` |
+| 15.8.2 | 将 `gi`（SCGI v2 两通道：`PreLighting` + `AfterPostLdr` 调试视图）迁入皮肤 `RenderFeature`，敲定 `post` 零拷贝骨架呈现出口边界 | ✅ 收官：两通道 `GiFeature` 落地、删除 `prepare/gi.rs`，`PostGpu` 按 `D4` 归口零拷贝骨架呈现出口并公布曝光/泛光集，428 单测/0 告警与 Sponza 开关/叠层/缩窗/热重载/0 VUID 全绿 | 提交 `f04110d39` |
+| 15.8.3 | 升级三层架构守卫、刷新全套《阅读路线》与新版《接入指南》，完成 Sponza / Emerald Square / `zero_day` 三场景 Release 与 0 VUID 总终验 | ✅ 收官：11 项架构守卫全绿（429 单测/0 告警），10 篇导读 0 断链 0 过期符号，Sponza/Emerald/`zero_day` 三场景 Release 基准、Debug 验证层 0 VUID、106 BRP、70 管线热重载与 LDR 读图全过 | 提交 `f0ddb3544` |
 
 ## 详细材料
 
