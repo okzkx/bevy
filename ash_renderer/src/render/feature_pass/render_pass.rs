@@ -61,8 +61,14 @@ impl<'a> PassExecuteCtx<'a> {
         }
     }
 
+    /// 幂等补齐前置点位：若上一同点位通道跳过未执行，先在当前录制位置推进游标，防止耗时错归到前置段。
+    pub(crate) fn ensure_timestamp_reached(&self, point: TimestampPoint) {
+        if let Some(mark) = self.mark {
+            mark.ensure_reached(point);
+        }
+    }
+
     /// 获取底层 `FrameMark` 只读引用（供需要多子点打点的皮肤录制束直接复用，如 GI/Shadow 级联）。
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn frame_mark(&self) -> Option<&'a FrameMark<'a>> {
         self.mark

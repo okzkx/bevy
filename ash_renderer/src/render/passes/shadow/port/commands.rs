@@ -3,11 +3,12 @@
 use bevy::prelude::World;
 
 use crate::render::core::port_error::{port_res_mut as res_mut, PortError};
+use crate::render::feature_pass::RenderFeatureHost;
 
 use super::super::config::{
     ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, SHADOW_PARAM_RANGES,
 };
-use super::super::shadow_gpu::ShadowGpu;
+use super::super::shadow_feature::ShadowFeature;
 
 /// `shadow_set` 请求参数（全量增量更新，所有范围校验与 egui 共用 [`SHADOW_PARAM_RANGES`]）。
 #[derive(Default, Clone, Debug)]
@@ -162,7 +163,11 @@ pub fn apply_shadow_settings(
 
 /// 切换阴影命令环压缩路径，返回修改前的值。
 pub fn apply_shadow_compact(world: &mut World, enabled: bool) -> Result<bool, PortError> {
-    let mut gpu = res_mut::<ShadowGpu>(world)?;
+    let mut host = res_mut::<RenderFeatureHost>(world)?;
+    let gpu = host
+        .feature_mut::<ShadowFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 ShadowFeature"))?
+        .gpu_mut();
     let previous = gpu.targets().compact();
     gpu.targets_mut().set_compact(enabled);
     gpu.invalidate_cache();

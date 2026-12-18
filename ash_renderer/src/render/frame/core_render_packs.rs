@@ -1,10 +1,10 @@
-//! 骨架核心、直管皮肤与末段调试工具壳全部直管自治 GPU 功能包的唯一权威装配与生命周期清单。
+//! 骨架核心与末段调试工具壳全部直管自治 GPU 功能包的唯一权威装配与生命周期清单。
 //!
 //! 把原本分散在 `driver/vulkan_lifecycle.rs`（阶段 A/B 创建与反序拆除）、`driver/resize.rs`
 //! （缩放重建）和 `driver/shader_reload/shader_reloader.rs`（热重载）的
 //! 三份手工点名表收口为单一真源，保证三处顺序、可选光追退化与拆除依赖完全同源：
-//! - 装配与 resize/reload 序：**骨架核心 → 皮肤核心渲染 → 末段调试工具壳**；
-//! - 退出拆除序：严格反序（**末段调试工具壳 → 皮肤核心渲染 → 骨架核心**），且早于帧池/交换链/常驻池。
+//! - 装配与 resize/reload 序：**骨架核心（6 包）→ 末段调试工具壳（2 包）**（全部 5 个独立核心皮肤包由 `RenderFeatureHost` 统一托管）；
+//! - 退出拆除序：严格反序（**末段调试工具壳 → 骨架核心**），且晚于 `RenderFeatureHost`（先脱衣服再拆皮肤）与 `SetLayouts`、早于帧池/交换链/常驻池。
 
 use ash::vk;
 use bevy::ecs::system::SystemParam;
@@ -22,14 +22,14 @@ use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::{
     debug_draw::{DebugDrawGpu, DebugDrawStage},
     gbuffer::{GBufferGpu, GBufferStage},
-    gi::{GiGpu, GiStage},
-    ibl::{IblGpu, IblStage},
+    gi::{GiFeature, GiStage},
+    ibl::{IblFeature, IblStage},
     lighting::{LightingGpu, LightingStage},
     overlay::OverlayGpu,
     post::{PostGpu, PostStage},
     ray_tracing::{RayTracingGpu, RayTracingStage},
     reflection::{ReflectionFeature, ReflectionStage},
-    shadow::{ShadowGpu, ShadowStage},
+    shadow::{ShadowFeature, ShadowStage},
     ssao::{SsaoFeature, SsaoStage},
     transparent::{TransparentGpu, TransparentStage},
     visibility::{VisibilityGpu, VisibilityStage},
@@ -41,26 +41,22 @@ use crate::render::resident::tables::{
 
 use super::frame_pool::FramePool;
 
-/// 全部直管核心 GPU 功能包的静态层级清单（按 骨架核心 → 皮肤 → 末段调试工具壳 排列；
-/// 已迁入统一 `RenderFeatureHost` 的皮肤包不再重复登记在此）。
+/// 全部直管核心 GPU 功能包的静态层级清单（按 骨架核心 → 末段调试工具壳 排列；
+/// 全部 5 个独立核心皮肤包均托管于 `RenderFeatureHost`，不再登记在此）。
 pub const CORE_PACK_MANIFEST: &[(&str, RenderPackTier)] = &[
-    // 层 1 · 骨架核心（5 包，含可选硬件光追公共底座）
+    // 层 1 · 骨架核心（6 包：含可选硬件光追底座与零拷贝呈现出口 PostGpu）
     ("RayTracingGpu", RenderPackTier::Skeleton),
     ("VisibilityGpu", RenderPackTier::Skeleton),
     ("GBufferGpu", RenderPackTier::Skeleton),
     ("LightingGpu", RenderPackTier::Skeleton),
     ("TransparentGpu", RenderPackTier::Skeleton),
-    // 层 2 · 皮肤：尚未迁入独立通道范式的核心基础渲染（4 包）
-    ("IblGpu", RenderPackTier::Skin),
-    ("ShadowGpu", RenderPackTier::Skin),
-    ("GiGpu", RenderPackTier::Skin),
-    ("PostGpu", RenderPackTier::Skin),
+    ("PostGpu", RenderPackTier::Skeleton),
     // 末段 · 开发调试与交互工具壳（2 包）
     ("DebugDrawGpu", RenderPackTier::DebugShell),
     ("OverlayGpu", RenderPackTier::DebugShell),
 ];
 
-/// 初始化阶段 A/B 产出的直管核心 GPU 功能包（显式按三层分组，供一次性插入 World）。
+/// 初始化阶段 A/B 产出的直管核心 GPU 功能包（显式按 骨架核心 → 调试壳 分组，供一次性插入 World）。
 pub struct CoreRenderPacks {
     // ---- 层 1 · 骨架核心 ----
     ray_tracing: Option<RayTracingGpu>,
@@ -68,10 +64,6 @@ pub struct CoreRenderPacks {
     gbuffer: GBufferGpu,
     lighting: LightingGpu,
     transparent: TransparentGpu,
-    // ---- 层 2 · 皮肤（剩余待迁） ----
-    ibl: IblGpu,
-    shadow: ShadowGpu,
-    gi: GiGpu,
     post: PostGpu,
     // ---- 末段 · 调试工具壳 ----
     debug_draw: DebugDrawGpu,
@@ -155,10 +147,19 @@ impl CoreRenderPacks {
         let lighting = lighting_stage.finish(ctx, &set_layouts)?;
         let transparent = transparent_stage.finish(ctx, &set_layouts)?;
 
-        let ibl = ibl_stage.finish(ctx)?;
-        let shadow = shadow_stage.finish(ctx, &set_layouts, rt_available)?;
-        let gi = gi_stage.finish(ctx, &set_layouts, rt_available)?;
-        // 皮肤托管按帧内依赖序注册：SSAO 早于 Reflection，保证黑板 `ssao_set` 先于下游消费就绪。
+        // 皮肤托管严格按帧内数据依赖序注册：IBL → Shadow → GI → SSAO → Reflection（共 5 皮肤）。
+        let ibl_feature = IblFeature::from_stage(ibl_stage, ctx)?;
+        feature_host
+            .register(Box::new(ibl_feature))
+            .map_err(|e| VulkanError::Init(format!("注册皮肤 IblFeature 失败: {e}")))?;
+        let shadow_feature = ShadowFeature::from_stage(shadow_stage, ctx, &set_layouts, rt_available)?;
+        feature_host
+            .register(Box::new(shadow_feature))
+            .map_err(|e| VulkanError::Init(format!("注册皮肤 ShadowFeature 失败: {e}")))?;
+        let gi_feature = GiFeature::from_stage(gi_stage, ctx, &set_layouts, rt_available)?;
+        feature_host
+            .register(Box::new(gi_feature))
+            .map_err(|e| VulkanError::Init(format!("注册皮肤 GiFeature 失败: {e}")))?;
         let ssao_feature = SsaoFeature::from_stage(ssao_stage, ctx, &set_layouts)?;
         feature_host
             .register(Box::new(ssao_feature))
@@ -179,9 +180,6 @@ impl CoreRenderPacks {
                 gbuffer,
                 lighting,
                 transparent,
-                ibl,
-                shadow,
-                gi,
                 post,
                 debug_draw,
                 overlay,
@@ -215,27 +213,20 @@ impl CoreRenderPacks {
         push_pack!(self.gbuffer);
         push_pack!(self.lighting);
         push_pack!(self.transparent);
-        push_pack!(self.ibl);
-        push_pack!(self.shadow);
-        push_pack!(self.gi);
         push_pack!(self.post);
         push_pack!(self.debug_draw);
         push_pack!(self.overlay);
         names
     }
 
-    /// 按严格反序（末段调试壳 → 皮肤 → 骨架）从 World 移除全部直管核心 GPU 包。
-    /// 调用方须先完成 `device_wait_idle` 并在之后拆除 `FramePool` / `Swapchain` / 常驻池 / `Context`。
+    /// 按严格反序（末段调试壳 → 骨架核心）从 World 移除全部直管核心 GPU 包。
+    /// 调用方须先完成 `device_wait_idle`，并已移除 `RenderFeatureHost` 与 `SetLayouts`，在之后拆除 `FramePool` / `Swapchain` / 常驻池 / `Context`。
     pub fn remove_all(world: &mut World) {
         // 末段 · 调试工具壳
         world.remove_resource::<OverlayGpu>();
         world.remove_resource::<DebugDrawGpu>();
-        // 层 2 · 皮肤
-        world.remove_resource::<PostGpu>();
-        world.remove_resource::<GiGpu>();
-        world.remove_resource::<ShadowGpu>();
-        world.remove_resource::<IblGpu>();
         // 层 1 · 骨架核心
+        world.remove_resource::<PostGpu>();
         world.remove_resource::<TransparentGpu>();
         world.remove_resource::<LightingGpu>();
         world.remove_resource::<GBufferGpu>();
@@ -251,16 +242,13 @@ pub struct CoreRenderPacksBorrow<'a> {
     pub gbuffer: &'a mut GBufferGpu,
     pub lighting: &'a mut LightingGpu,
     pub transparent: &'a mut TransparentGpu,
-    pub ibl: &'a mut IblGpu,
-    pub shadow: &'a mut ShadowGpu,
-    pub gi: &'a mut GiGpu,
     pub post: &'a mut PostGpu,
     pub debug_draw: &'a mut DebugDrawGpu,
     pub overlay: &'a mut OverlayGpu,
 }
 
 impl CoreRenderPacksBorrow<'_> {
-    /// 按确定顺序（骨架 → 皮肤 → 调试工具壳）逐一访问全部在场核心 GPU 包。
+    /// 按确定顺序（骨架核心 → 末段调试工具壳）逐一访问全部在场直管核心 GPU 包。
     fn for_each_mut(
         &mut self,
         mut visit: impl FnMut(&mut dyn RenderPackLifecycle) -> Result<()>,
@@ -272,9 +260,6 @@ impl CoreRenderPacksBorrow<'_> {
         visit(self.gbuffer)?;
         visit(self.lighting)?;
         visit(self.transparent)?;
-        visit(self.ibl)?;
-        visit(self.shadow)?;
-        visit(self.gi)?;
         visit(self.post)?;
         visit(self.debug_draw)?;
         visit(self.overlay)?;
@@ -308,9 +293,6 @@ pub struct CoreRenderPacksMut<'w> {
     pub gbuffer: ResMut<'w, GBufferGpu>,
     pub lighting: ResMut<'w, LightingGpu>,
     pub transparent: ResMut<'w, TransparentGpu>,
-    pub ibl: ResMut<'w, IblGpu>,
-    pub shadow: ResMut<'w, ShadowGpu>,
-    pub gi: ResMut<'w, GiGpu>,
     pub post: ResMut<'w, PostGpu>,
     pub debug_draw: ResMut<'w, DebugDrawGpu>,
     pub overlay: ResMut<'w, OverlayGpu>,
@@ -325,9 +307,6 @@ impl CoreRenderPacksMut<'_> {
             gbuffer: &mut self.gbuffer,
             lighting: &mut self.lighting,
             transparent: &mut self.transparent,
-            ibl: &mut self.ibl,
-            shadow: &mut self.shadow,
-            gi: &mut self.gi,
             post: &mut self.post,
             debug_draw: &mut self.debug_draw,
             overlay: &mut self.overlay,
@@ -343,9 +322,9 @@ mod tests {
 
     #[test]
     fn core_pack_manifest_covers_all_direct_packs_in_tier_order() {
-        assert_eq!(CORE_PACK_MANIFEST.len(), 11);
+        assert_eq!(CORE_PACK_MANIFEST.len(), 8);
         let unique: HashSet<&str> = CORE_PACK_MANIFEST.iter().map(|(n, _)| *n).collect();
-        assert_eq!(unique.len(), 11, "核心包名不得重复");
+        assert_eq!(unique.len(), 8, "核心包名不得重复");
 
         // 确认严格按 Skeleton → Skin → DebugShell 分段递增
         let tier_rank = |t: RenderPackTier| match t {

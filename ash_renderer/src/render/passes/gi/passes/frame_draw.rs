@@ -57,7 +57,12 @@ pub struct GiFrameDraw {
 
 impl GiFrameDraw {
     /// 录制完整 ④.5 段：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
-    pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, mark: &FrameMark<'_>) {
+    pub(crate) fn record(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        mark: Option<&FrameMark<'_>>,
+    ) {
         self.record_clear_counters(device, cb);
         self.record_meta_passes(device, cb);
         if let Some(alloc) = &self.alloc {
@@ -151,7 +156,7 @@ impl GiFrameDraw {
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
-        mark: &FrameMark<'_>,
+        mark: Option<&FrameMark<'_>>,
     ) {
         if let Some(emissive_plan) = &self.emissive_plan {
             emissive_plan.record(device, cb);
@@ -165,21 +170,27 @@ impl GiFrameDraw {
         if let Some(light_sampling) = &self.light_sampling {
             light_sampling.record(device, cb);
         }
-        mark.mark(TimestampPoint::GiWorldPrep);
+        if let Some(mark) = mark {
+            mark.mark(TimestampPoint::GiWorldPrep);
+        }
         if let Some(estimation) = &self.estimation {
             estimation.record(device, cb);
         }
         if let Some(bounce_alloc) = &self.bounce_alloc {
             bounce_alloc.record(device, cb);
         }
-        mark.mark(TimestampPoint::GiEstimate);
+        if let Some(mark) = mark {
+            mark.mark(TimestampPoint::GiEstimate);
+        }
         if let Some(spatial_filter) = &self.spatial_filter {
             spatial_filter.record(device, cb);
         }
         if let Some(temporal_filter) = &self.temporal_filter {
             temporal_filter.record(device, cb);
         }
-        mark.mark(TimestampPoint::GiWorldFilter);
+        if let Some(mark) = mark {
+            mark.mark(TimestampPoint::GiWorldFilter);
+        }
         if let Some(screen_guide) = &self.screen_guide {
             screen_guide.record(device, cb);
         }

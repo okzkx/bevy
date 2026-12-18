@@ -6,7 +6,8 @@ use crate::render::core::device::context::Context;
 use crate::render::core::device::one_shot_readback::readback_buffer;
 use crate::render::core::math::octahedral::bucket_to_direction;
 use crate::render::core::port_error::{port_internal as internal_err, PortError};
-use crate::render::passes::ibl::ibl_gpu::IblGpu;
+use crate::render::feature_pass::RenderFeatureHost;
+use crate::render::passes::ibl::ibl_feature::IblFeature;
 use crate::render::passes::ibl::resources::{
     IBL_CUBE_MIPS, IBL_PROBE_BUCKETS, IBL_PROBE_BUFFER_SIZE, IBL_PROBE_RESOLUTION,
 };
@@ -106,7 +107,10 @@ pub fn read_ibl_census(
     }
     let (Some(ctx), Some(gpu)) = (
         world.get_resource::<Context>(),
-        world.get_resource::<IblGpu>(),
+        world
+            .get_resource::<RenderFeatureHost>()
+            .and_then(|host| host.feature::<IblFeature>())
+            .map(IblFeature::gpu),
     ) else {
         return Err(PortError::invalid_params("Vulkan 资源缺席——IBL 未初始化"));
     };

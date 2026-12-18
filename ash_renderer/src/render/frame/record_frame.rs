@@ -73,10 +73,9 @@ impl FramePool {
         // ---- 前置计算（骨架+皮肤）：IBL / 光追 / 剔除遮挡 LOD indirect / 阴影命令 / 分簇 / 透明 ----
         unsafe { self.record_pre_compute(cb, slot, feature, res, &mark) };
 
-        // ---- 阴影深度（皮肤）：CSM 级联光栅化 + [ShadowDepth] ----
-        feature.shadow.record_depth(device, cb, &mark);
+        // ---- 阴影深度（皮肤经 [ShadowDepth] 派发）：CSM 级联光栅化 ----
         self.dispatch_feature_event(cb, feature, RenderPassEvent::ShadowDepth, Some(&mark));
-        mark.mark(TimestampPoint::Shadow);
+        mark.ensure_reached(TimestampPoint::Shadow);
 
         // ---- 几何 G-buffer（骨架）：不透明几何写入并转只读 ----
         unsafe { self.record_gbuffer(cb, slot, extent, res, &mark)? };
@@ -115,15 +114,12 @@ impl FramePool {
         // ---- [注入点 · BeforePostLdr] ----
         self.dispatch_feature_event(cb, feature, RenderPassEvent::BeforePostLdr, Some(&mark));
 
-        // ---- 后处理前半（皮肤+骨架）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
+        // ---- 后处理前半（骨架呈现出口 + 零拷贝润色）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
         feature
             .post
             .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
-        if let Some(view) = feature.gi.draw.as_ref().and_then(|gi| gi.view.as_ref()) {
-            view.record(device, cb);
-        }
 
-        // ---- [注入点 · AfterPostLdr / PostTonemap] ----
+        // ---- [注入点 · AfterPostLdr / PostTonemap]（含 GI 调试视图与后处理后衣物） ----
         self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterPostLdr, Some(&mark));
 
         // ---- 呈现出口与调试叠层（骨架+调试工具壳）：neighborhood + 描边 + 调试线 + UI ----
@@ -183,9 +179,8 @@ impl FramePool {
         mark: &FrameMark<'_>,
     ) {
         let device = &self.device;
-        feature.ibl.record_bake(device, cb, slot);
         self.dispatch_feature_event(cb, feature, RenderPassEvent::PreCompute, Some(mark));
-        mark.mark(TimestampPoint::IblCapture);
+        mark.ensure_reached(TimestampPoint::IblCapture);
 
         if let Some(ray_tracing) = feature.ray_tracing.as_mut() {
             ray_tracing.record_tlas(device, cb, res.instance_set, slot);
@@ -222,9 +217,8 @@ impl FramePool {
         }
 
         mark.mark(TimestampPoint::ShadowBuildStart);
-        feature.shadow.record_build(device, cb, res.instance_set);
         self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterVisibility, Some(mark));
-        mark.mark(TimestampPoint::ShadowBuildEnd);
+        mark.ensure_reached(TimestampPoint::ShadowBuildEnd);
 
         feature.cluster.record_build(device, cb);
 
@@ -269,24 +263,15 @@ impl FramePool {
         unsafe { gbuffer_draw.record(&self.device, cb, mark) }
     }
 
-    /// 屏幕前光照：表面缓存 GI（SCGI）→ 环境光遮蔽（SSAO，经 `PreLighting` 注入点派发）→ 独立屏幕阴影遮罩。
+    /// 屏幕前光照：经 `PreLighting` 注入点按序派发 SCGI(100) → SSAO(200) → 屏幕阴影遮罩(300) 与衣服。
     fn record_pre_lighting(
         &self,
         cb: vk::CommandBuffer,
         feature: &RenderFeatures<'_>,
         mark: &FrameMark<'_>,
     ) {
-        let device = &self.device;
-        if let Some(gi) = feature.gi.draw.as_ref() {
-            gi.record(device, cb, mark);
-        }
-        mark.mark(TimestampPoint::SurfaceCache);
-
         self.dispatch_feature_event(cb, feature, RenderPassEvent::PreLighting, Some(mark));
-        mark.ensure_reached(TimestampPoint::Ssao);
-
-        feature.shadow.record_screen_shadow(device, cb);
-        mark.mark(TimestampPoint::ShadowEval);
+        mark.ensure_reached(TimestampPoint::ShadowEval);
     }
 
     /// 主着色与反射：全屏延迟光照合成（含程序化天空）→ SSR 屏幕空间反射，HDR 保持 `COLOR_ATTACHMENT_OPTIMAL`。
@@ -303,12 +288,28 @@ impl FramePool {
         mark: &FrameMark<'_>,
     ) -> Result<()> {
         let device = &self.device;
-        let ssao_set = feature
+        let skin = feature
             .feature_host
-            .and_then(|host| host.blackboard().skin.ssao_set)
-            .ok_or_else(|| {
-                VulkanError::Init("延迟合成缺少皮肤 SSAO 描述符集（blackboard.skin.ssao_set 为空）".to_owned())
-            })?;
+            .map(|host| &host.blackboard().skin)
+            .ok_or_else(|| VulkanError::Init("延迟合成缺少统一通道托管器黑板".to_owned()))?;
+        let (
+            Some(shadow_set),
+            Some(ibl_set),
+            Some(scgi_set),
+            Some(ssao_set),
+            Some(shadow_mask_set),
+        ) = (
+            skin.shadow_set,
+            skin.ibl_set,
+            skin.scgi_set,
+            skin.ssao_set,
+            skin.shadow_mask_set,
+        )
+        else {
+            return Err(VulkanError::Init(
+                "延迟合成缺少皮肤标准描述符集（shadow/ibl/scgi/ssao/shadow_mask）".to_owned(),
+            ));
+        };
         let composite_pass = FullscreenPass {
             view: res.gbuffer.hdr_view(slot),
             extent,
@@ -319,11 +320,11 @@ impl FramePool {
                 res.frame_set,
                 res.gbuffer.sampled_set(slot),
                 feature.cluster.set,
-                feature.shadow.set,
-                feature.ibl.set,
-                feature.gi.scgi_set,
+                shadow_set,
+                ibl_set,
+                scgi_set,
                 ssao_set,
-                feature.shadow.composite_mask_set,
+                shadow_mask_set,
             ],
         };
         unsafe { composite_pass.record(device, cb) };
@@ -349,6 +350,15 @@ impl FramePool {
         let Some(t) = feature.transparent.as_ref() else {
             return Ok(());
         };
+        let (Some(ibl_set), Some(shadow_set)) = feature
+            .feature_host
+            .map(|h| (h.blackboard().skin.ibl_set, h.blackboard().skin.shadow_set))
+            .unwrap_or((None, None))
+        else {
+            return Err(VulkanError::Init(
+                "透明前向缺少皮肤标准描述符集（ibl/shadow）".to_owned(),
+            ));
+        };
         let (vertex_buffer, index_buffer) = res.pool_buffers()?;
         let depth = &self.frames[slot].depth;
         unsafe {
@@ -367,8 +377,8 @@ impl FramePool {
                         res.frame_set,
                         res.instance_set,
                         feature.cluster.set,
-                        feature.ibl.set,
-                        feature.shadow.set,
+                        ibl_set,
+                        shadow_set,
                     ],
                 },
             );

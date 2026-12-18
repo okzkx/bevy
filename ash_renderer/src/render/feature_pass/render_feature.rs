@@ -14,6 +14,7 @@ use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
+use crate::render::stats::frame_trace::FrameTrace;
 use crate::render::stats::prepared::SegmentOutcome;
 
 use super::feature_tier::FeatureTier;
@@ -190,10 +191,26 @@ pub trait RenderFeature: Send + Sync + 'static {
     /// 仅对 `FeatureTier::Clothes` 生效的单件启停开关（`Skin` 禁止整包关闭，保持默认空实现即可）。
     fn set_enabled(&mut self, _enabled: bool) {}
 
-    /// 每帧开始前从 Bevy `World` 只读同步本功能的纯数据 `*Settings` 资源。
+    /// 每帧开始前从 Bevy `World` 同步本功能的纯数据 `*Settings` 资源。
     ///
     /// 新建衣物只需在此 `world.get_resource::<MySettings>()`，无需修改任何骨架或驱动参数束。
-    fn extract_settings(&mut self, _world: &World) {}
+    fn extract_settings(&mut self, _world: &mut World) {}
+
+    /// 帧结束后可选将内部自适应更新的配置回写到 Bevy `World`（如 GI 自适应体素规格）。
+    fn flush_world_updates(&mut self, _world: &mut World) {}
+
+    /// 每帧入口回调（早于 `fatal_pending` 判定，用于清除未提交帧的跨帧资格）。
+    fn on_frame_begin(&mut self) {}
+
+    /// 当前帧槽 fence 等待完成后的回调（供安全收割该槽上一轮异步 GPU 回读统计）。
+    fn on_slot_ready(&mut self, _slot: usize) -> Result<()> {
+        Ok(())
+    }
+
+    /// 是否要求骨架光追 TLAS 为 MASK 材质启用 alpha test（默认 `false`）。
+    fn wants_rt_mask_alpha_test(&self) -> bool {
+        false
+    }
 
     /// 窗口缩放重建回调（调用方已完成唯一一次 `device_wait_idle`）。
     fn resize_idle(&mut self, _rc: &FeatureResizeCtx<'_>) -> Result<()> {
@@ -218,6 +235,9 @@ pub trait RenderFeature: Send + Sync + 'static {
 
     /// 整帧命令缓冲 `queue_submit` 成功后由宿主统一回调，供时域历史翻转、槽新鲜度发布或收敛推进。
     fn on_submitted(&mut self, _slot: usize) {}
+
+    /// 可选：皮肤功能包将自身负责的静态 `FrameTrace` 阶段行写入追踪账本（衣物层默认留空）。
+    fn write_segment_trace(&self, _trace: &mut FrameTrace) {}
 }
 
 #[cfg(test)]

@@ -12,13 +12,14 @@ use crate::render::core::port_error::{
     port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut, port_words as words,
     PortError,
 };
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::{
     cell_index, direction_bucket, flat_normal, resolve_cascade, volume_position, volume_to_storage,
     voxel_size, voxel_warp_position, world_from_depth, GI_INV_PRE_EXPOSURE, INVALID_PATCH,
 };
 use crate::render::passes::gi::config::GiSettings;
-use crate::render::passes::gi::gi_gpu::GiGpu;
+use crate::render::passes::gi::gi_feature::GiFeature;
 use crate::render::passes::gi::resources::{
     unpack_surface_cache_uniforms, PatchGeometryRecord, PatchIrradianceRecord,
     PatchStatisticsRecord, GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE,
@@ -59,7 +60,11 @@ fn pixel_input(
     let frame = unpack_frame_uniforms(&frame_bytes).map_err(internal_err("帧 UBO 解包失败"))?;
     let ctx = res::<Context>(world)?;
     let gbuffer = res::<GBufferGpu>(world)?.targets();
-    let scgi = res::<GiGpu>(world)?.scgi();
+    let scgi = res::<RenderFeatureHost>(world)?
+        .feature::<GiFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+        .gpu()
+        .scgi();
     let extent = res::<PostGpu>(world)?.smaa().ldr_extent();
     if pixel[0] >= extent.width || pixel[1] >= extent.height {
         return Err(invalid_params("pixel 越出全分辨率目标"));
@@ -258,7 +263,13 @@ pub fn read_gi_estimate_probe(
         let ctx = res::<Context>(world)?;
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("估计对账前排空失败"))?;
     }
-    let Some(submitted) = res::<GiGpu>(world)?.tables().submitted_gi_frame() else {
+    let Some(submitted) = res::<RenderFeatureHost>(world)?
+        .feature::<GiFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+        .gpu()
+        .tables()
+        .submitted_gi_frame()
+    else {
         return Ok(json!({ "enabled": true, "alive": false, "reason": "not_ready" }));
     };
     let slot = submitted.slot;
@@ -314,7 +325,11 @@ pub fn read_gi_estimate_probe(
         flt0_h,
         flt1_h,
     ) = {
-        let mut gi_gpu = res_mut::<GiGpu>(world)?;
+        let mut host = res_mut::<RenderFeatureHost>(world)?;
+        let gi_gpu = host
+            .feature_mut::<GiFeature>()
+            .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+            .gpu_mut();
         let tables = gi_gpu.tables_mut();
         let ubo_bytes = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let ubo_data = unpack_surface_cache_uniforms(&ubo_bytes)

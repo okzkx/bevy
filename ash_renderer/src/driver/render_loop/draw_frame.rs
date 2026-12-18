@@ -27,7 +27,7 @@ pub(crate) fn draw_frame(
     mut input: FrameInput,
     _main_thread: NonSendMarker,
 ) -> Result<(), BevyError> {
-    input.core.skin.gi.gpu.invalidate_frame_submission();
+    input.core.aux.feature_host.on_frame_begin_all();
     if crate::common::error::fatal_pending() {
         return Ok(());
     }
@@ -54,11 +54,10 @@ pub(crate) fn draw_frame(
     watch.wait_slot_done(&mut input.core.timing.timer, slot)?;
     input
         .core
-        .skin
-        .gi
-        .gpu
-        .on_slot_ready(slot)
-        .or_fatal("GI 帧槽统计收割失败，渲染链无法继续")?;
+        .aux
+        .feature_host
+        .on_slot_ready_all(slot)
+        .or_fatal("独立通道帧槽就绪回调失败，渲染链无法继续")?;
 
     let index = input
         .core
@@ -87,7 +86,6 @@ pub(crate) fn draw_frame(
             prepared_features,
             slot,
             index,
-            extent,
             watch,
             &mut input.core,
         )?;
@@ -111,7 +109,6 @@ pub(crate) fn draw_frame(
     apply_frame_trace(
         &mut input.core.timing.frame_trace,
         &outcomes,
-        &input.core.skin.ibl.settings,
         &input.core.scene.sky,
         &input.core.aux.feature_host,
         latest,

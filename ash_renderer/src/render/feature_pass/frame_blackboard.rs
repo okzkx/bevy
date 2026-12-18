@@ -8,7 +8,9 @@ use ash::vk;
 use bevy::math::{Mat4, Quat, Vec3};
 
 use crate::render::core::binding::set_layout::DescSet;
+use crate::render::core::device::buffer::BufferHandle;
 use crate::render::resident::render_mode::RenderMode;
+use crate::render::resident::tables::light_record::LightRecord;
 
 /// 本帧只读相机视图快照（纯数学值，零 ECS 依赖）。
 #[derive(Clone, Copy, Debug)]
@@ -79,6 +81,8 @@ pub struct FrameSceneInfo {
     pub model_only: bool,
     /// 是否仍有流式 LOD 网格排队就绪。
     pub lod_pending: bool,
+    /// 当前昼夜校色计算的室外融合权重（`0.0` = 封闭室内，`1.0` = 室外，供 SCGI 打包主帧 UBO 消费）。
+    pub outdoor_factor: f32,
 }
 
 impl Default for FrameSceneInfo {
@@ -92,6 +96,7 @@ impl Default for FrameSceneInfo {
             scene_clean: false,
             model_only: false,
             lod_pending: false,
+            outdoor_factor: 1.0,
         }
     }
 }
@@ -117,6 +122,7 @@ pub struct FrameCoreTargets {
     pub hdr_view: vk::ImageView,
     pub ldr_image: vk::Image,
     pub ldr_view: vk::ImageView,
+    pub ldr_extent: vk::Extent2D,
     pub swapchain_image: vk::Image,
     pub swapchain_view: vk::ImageView,
     pub depth_image: vk::Image,
@@ -124,6 +130,9 @@ pub struct FrameCoreTargets {
     /// 上帧就绪 Hi-Z 深度金字塔图像与级数（未就绪为 `vk::Image::null()` / `0`）。
     pub hiz_image: vk::Image,
     pub hiz_levels: u32,
+    /// 常驻几何大池顶点/索引缓冲（空场未建池时为 `None`，供阴影深度等几何通道消费）。
+    pub mesh_vertex_buffer: Option<BufferHandle>,
+    pub mesh_index_buffer: Option<BufferHandle>,
 }
 
 /// 皮肤核心通道向骨架主干及下游通道发布的强类型标准产出槽位。
@@ -136,6 +145,8 @@ pub struct SkinBlackboardOutputs {
     pub ibl_set: Option<DescSet>,
     /// 本帧是否触发天空 IBL 重烘（供 GI 等感知环境变化）。
     pub ibl_baked_this_frame: bool,
+    /// 写入主帧 UBO 的 IBL 摘要 `(ibl_enabled, ibl_mode, ibl_intensity)`。
+    pub ibl_frame_summary: Option<(u32, u32, f32)>,
     /// 阴影级联采样集（供延迟合成、透明前向与体积雾消费）。
     pub shadow_set: Option<DescSet>,
     /// 屏幕空间阴影遮罩集（含关闭态恒亮兜底集，供延迟合成消费）。
@@ -194,6 +205,9 @@ pub struct FrameBlackboard {
     pub core_targets: FrameCoreTargets,
     pub skin: SkinBlackboardOutputs,
     clothes_slots: Vec<ClothesSlotEntry>,
+    active_lights: Vec<LightRecord>,
+    light_dirty_writes_total: u64,
+    dirty_model_slots: Vec<u32>,
 }
 
 impl FrameBlackboard {
@@ -207,6 +221,43 @@ impl FrameBlackboard {
         self.core_targets = init.core_targets;
         self.skin = SkinBlackboardOutputs::default();
         self.clothes_slots.clear();
+        self.active_lights.clear();
+        self.light_dirty_writes_total = 0;
+        self.dirty_model_slots.clear();
+    }
+
+    /// 写入本帧活跃局部光源切片与累计变更写次数（复用内部 `Vec` 容量，稳态零堆分配）。
+    pub fn set_active_lights<I>(&mut self, dirty_writes_total: u64, lights: I)
+    where
+        I: IntoIterator<Item = LightRecord>,
+    {
+        self.light_dirty_writes_total = dirty_writes_total;
+        self.active_lights.clear();
+        self.active_lights.extend(lights);
+    }
+
+    /// 本帧活跃局部光源列表（供 GI 光源重要性采样及未来体积雾/闪电等衣物通道消费）。
+    #[must_use]
+    pub fn active_lights(&self) -> &[LightRecord] {
+        &self.active_lights
+    }
+
+    /// 局部光源表自启动以来的累计脏写次数（供 GI 门控感知动态光源变化）。
+    #[must_use]
+    pub fn light_dirty_writes_total(&self) -> u64 {
+        self.light_dirty_writes_total
+    }
+
+    /// 写入本帧仅模型矩阵发生变动的实例槽号（供 GI 自发光表增量更新）。
+    pub fn set_dirty_model_slots(&mut self, slots: &[u32]) {
+        self.dirty_model_slots.clear();
+        self.dirty_model_slots.extend_from_slice(slots);
+    }
+
+    /// 本帧仅模型矩阵发生变动的实例槽号切片。
+    #[must_use]
+    pub fn dirty_model_slots(&self) -> &[u32] {
+        &self.dirty_model_slots
     }
 
     /// 兼容过渡辅助：在皮肤包尚未全部迁入 `RenderFeatureHost` 时，由主干写入现役皮肤产出集供衣物消费。

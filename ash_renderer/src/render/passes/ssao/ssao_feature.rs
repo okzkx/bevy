@@ -16,6 +16,8 @@ use crate::render::feature_pass::{
     FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, FeatureTier, RenderFeature,
     RenderPass, RenderPassQueue,
 };
+use crate::render::stats::frame_trace::{FrameTrace, SegmentId};
+use crate::render::stats::prepared::SegmentOutcome;
 
 use super::config::SsaoSettings;
 use super::passes::{SsaoPass, SsaoPrepareInput};
@@ -31,6 +33,7 @@ pub struct SsaoFeature {
     settings: SsaoSettings,
     pass: SsaoPass,
     recorded_this_frame: bool,
+    last_outcome: SegmentOutcome,
 }
 
 impl SsaoFeature {
@@ -45,6 +48,7 @@ impl SsaoFeature {
             settings: SsaoSettings::default(),
             pass: SsaoPass::default(),
             recorded_this_frame: false,
+            last_outcome: SegmentOutcome::NotReady("尚未备料"),
         })
     }
 
@@ -76,7 +80,7 @@ impl RenderFeature for SsaoFeature {
         self
     }
 
-    fn extract_settings(&mut self, world: &World) {
+    fn extract_settings(&mut self, world: &mut World) {
         if let Some(&s) = world.get_resource::<SsaoSettings>() {
             self.settings = s;
         }
@@ -125,6 +129,7 @@ impl RenderFeature for SsaoFeature {
             self.recorded_this_frame = true;
             queue.enqueue_single(&self.pass);
         }
+        self.last_outcome = prep.outcome;
         Ok(FeaturePrepareOutcome::from_segment_outcome(prep.outcome))
     }
 
@@ -136,5 +141,9 @@ impl RenderFeature for SsaoFeature {
         let recorded = self.recorded_this_frame;
         self.recorded_this_frame = false;
         self.gpu.on_submitted(slot, recorded);
+    }
+
+    fn write_segment_trace(&self, trace: &mut FrameTrace) {
+        trace.apply(SegmentId::Ssao, self.last_outcome);
     }
 }

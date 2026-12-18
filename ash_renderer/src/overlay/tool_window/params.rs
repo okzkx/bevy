@@ -6,12 +6,12 @@ use crate::overlay::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::overlay::widgets::selection_pill::SelectionPill;
 use crate::render::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings,
-    Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace, GiGpu,
+    Context, CullDiagnostics, CullSettings, ExposureSettings, FrameSyncSettings, FrameTrace,
     GiSettings, IblSettings, ImageCache, IndirectStats, LightGizmoSettings, LightGizmoStats,
     LodDiagnostics, LodSettings, MeshPool, MonitorHistory, OcclusionDiagnostics, OcclusionSettings,
     OutlineSettings, OutlineStats, PerfLedger, PostGpu, RayTracingSettings, ReflectionSettings,
-    RenderMode, ShaderReloadState, ShadowGpu, ShadowSettings, SkySettings, SmaaSettings,
-    SsaoSettings, TodGradeState,
+    RenderFeatureHost, RenderMode, ShaderReloadState, ShadowSettings, SkySettings, SmaaSettings,
+    SsaoSettings, TodGradeState, gi_port, shadow_port,
 };
 use crate::scene::{
     apply_sun_rotation, sun_rotation, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings,
@@ -91,7 +91,7 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     mesh_pool: Res<'w, MeshPool>,
     workload: Res<'w, WorkloadSettings>,
     shadow_settings: ResMut<'w, ShadowSettings>,
-    shadow_gpu: Option<Res<'w, ShadowGpu>>,
+    feature_host: Option<Res<'w, RenderFeatureHost>>,
     bloom_settings: ResMut<'w, BloomSettings>,
     smaa_settings: ResMut<'w, SmaaSettings>,
     sky_settings: ResMut<'w, SkySettings>,
@@ -100,7 +100,6 @@ pub(in crate::overlay) struct ToolWindowParams<'w, 's> {
     ray_tracing_settings: Option<ResMut<'w, RayTracingSettings>>,
     /// 表面缓存：开关/视图/形态/播种/整理（draw_frame 读，BRP gi_set 同源）
     gi_settings: ResMut<'w, GiSettings>,
-    gi_gpu: Option<Res<'w, GiGpu>>,
     /// 环境光遮蔽：独立页，与 BRP ssao_set 同源
     ssao_settings: ResMut<'w, SsaoSettings>,
     /// 屏幕空间反射：独立页，与 BRP ssr_set 同源
@@ -373,7 +372,7 @@ impl ToolWindowParams<'_, '_> {
                     shadow: &mut self.shadow_settings,
                     trace: &self.frame_trace,
                     perf: &self.perf,
-                    snapshot: self.shadow_gpu.as_deref().map(ShadowGpu::ui_snapshot),
+                    snapshot: self.feature_host.as_deref().and_then(shadow_port::ui_snapshot),
                 }
                 .show(body);
                 page
@@ -407,7 +406,7 @@ impl ToolWindowParams<'_, '_> {
                     gi: &mut self.gi_settings,
                     trace: &self.frame_trace,
                     perf: &self.perf,
-                    gi_snapshot: self.gi_gpu.as_deref().map(GiGpu::ui_snapshot),
+                    gi_snapshot: self.feature_host.as_deref().and_then(gi_port::ui_snapshot),
                 }
                 .show(body);
                 page

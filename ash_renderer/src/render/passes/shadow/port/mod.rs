@@ -8,5 +8,5 @@ pub use self::commands::{
     ShadowSetResult,
 };
 pub use self::stats::{
-    read_shadow_stats, ShadowCascadeStats, ShadowSlotStats, ShadowStatsSnapshot,
+    read_shadow_stats, ui_snapshot, ShadowCascadeStats, ShadowSlotStats, ShadowStatsSnapshot,
 };

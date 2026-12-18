@@ -11,8 +11,8 @@ use bevy::prelude::*;
 
 use crate::common::error_syntax::OnceLog;
 use crate::render::{
-    AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context, GiGpu,
-    GiSettings, PostGpu, TodGradeState,
+    gi_port, AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context,
+    GiSettings, PostGpu, RenderFeatureHost, TodGradeState,
 };
 use crate::scene::SunOrbit;
 use ash_macros::system;
@@ -25,7 +25,7 @@ pub(in crate::driver) fn update_tod_grade(
     settings: Res<ColorGradingSettings>,
     sun: Query<&SunOrbit>,
     gi_settings: Res<GiSettings>,
-    gi_gpu: Option<Res<GiGpu>>,
+    feature_host: Option<Res<RenderFeatureHost>>,
     time: Res<Time>,
 ) {
     let elevation_deg = sun
@@ -35,7 +35,9 @@ pub(in crate::driver) fn update_tod_grade(
     let sky_openness = if !gi_settings.enabled {
         Some(1.0)
     } else {
-        gi_gpu.as_deref().and_then(GiGpu::camera_sky_openness)
+        feature_host
+            .as_deref()
+            .and_then(gi_port::camera_sky_openness)
     };
     tod.refresh_with_outdoor(&settings.tod, elevation_deg, sky_openness, time.delta_secs());
 }

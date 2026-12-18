@@ -98,6 +98,7 @@ impl Plugin for AshDriverPlugin {
                     reload_shaders.run_if(resource_exists::<Context>),
                     extract_feature_settings.run_if(resource_exists::<RenderFeatureHost>),
                     draw_frame.run_if(resource_exists::<Context>),
+                    flush_feature_world_updates.run_if(resource_exists::<RenderFeatureHost>),
                     // 颜色校验与自动白平衡测光回读：节流由 ColorScopeReader 自己掌握（默认 125 ms）。
                     refresh_color_scope_snapshot
                         .after(draw_frame)
@@ -131,6 +132,16 @@ fn extract_feature_settings(world: &mut World) {
     }
     world.resource_scope(|world, mut host: Mut<RenderFeatureHost>| {
         host.extract_all_settings(world);
+    });
+}
+
+#[system]
+fn flush_feature_world_updates(world: &mut World) {
+    if crate::common::error::fatal_pending() {
+        return;
+    }
+    world.resource_scope(|world, mut host: Mut<RenderFeatureHost>| {
+        host.flush_all_world_updates(world);
     });
 }
 
