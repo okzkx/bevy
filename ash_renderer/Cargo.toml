@@ -74,6 +74,12 @@ thiserror = "2"
 # 不再出口；图像映射按格式名核对 sRGB/线性角色），版本对齐 lock
 wgpu-types = { version = "30.0.1", default-features = false }
 egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
+# 分层工作区子包（15.11.2：工具层与渲染四层）
+ash_common = { path = "crates/ash_common" }
+ash_render_core = { path = "crates/ash_render_core" }
+ash_render_skeleton = { path = "crates/ash_render_skeleton" }
+ash_render_skin = { path = "crates/ash_render_skin" }
+ash_render_effects = { path = "crates/ash_render_effects" }
 # #[system] 透明标注：具名系统函数的阅读路标 + 编译期校验（不能带 self），零运行时成本
 ash_macros = { path = "../ash_macros" }
 # 运行期按内容哈希缓存编译、#import 展开、布局守卫与 ABI 反射模块（内部锁版 naga 30.0.1）

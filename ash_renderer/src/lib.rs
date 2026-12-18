@@ -49,7 +49,14 @@
 // 文档按 `cargo doc --document-private-items` 阅读，模块文档链到私有项是有意的
 #![allow(rustdoc::private_intra_doc_links)]
 
-pub mod common;
+/// 公共工具层门面（本体已迁入 `ash_common`；Vulkan 错误类型已迁入 `ash_render_core::error`）。
+pub mod common {
+    pub use ash_common::{bytes, error_syntax, material, once_log, ppm, priority_worker_pool};
+    pub mod error {
+        pub use ash_common::error::{fatal_gate, fatal_pending, tier_handler};
+        pub use ash_render_core::error::{Result, VulkanError};
+    }
+}
 pub mod driver;
 pub mod overlay;
 pub mod remote;

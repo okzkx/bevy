@@ -1,0 +1,74 @@
+//! 核心皮肤渲染包（`ash_render_skin`）：
+//! 程序化天空、IBL、级联/屏幕阴影、表面缓存 GI、SSAO 与 SSR。
+//! 全部 5 个可编程皮肤通道以 `FeatureTier::Skin` 托管于 `RenderFeatureHost`，
+//! 与 `ash_render_skeleton`、`ash_render_effects` 严格平级并行编译。
+
+pub mod gi;
+pub mod ibl;
+pub mod reflection;
+pub mod shadow;
+pub mod skin_packs;
+pub mod skin_settings;
+pub mod sky;
+pub mod ssao;
+
+pub use self::skin_packs::SkinStages;
+pub use self::skin_settings::register_skin_settings;
+
+use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
+use ash_render_core::core::binding::set_layout::SetLayoutDesc;
+
+const fn count_slices<T>(groups: &[&[T]]) -> usize {
+    let mut total = 0usize;
+    let mut g = 0usize;
+    while g < groups.len() {
+        total += groups[g].len();
+        g += 1;
+    }
+    total
+}
+
+const fn flatten_slices<T: Copy, const N: usize>(groups: &[&[T]], placeholder: T) -> [T; N] {
+    let mut out = [placeholder; N];
+    let mut dst = 0usize;
+    let mut g = 0usize;
+    while g < groups.len() {
+        let mut i = 0usize;
+        while i < groups[g].len() {
+            out[dst] = groups[g][i];
+            dst += 1;
+            i += 1;
+        }
+        g += 1;
+    }
+    out
+}
+
+const PIPELINE_GROUPS: &[&[&PipelineDesc]] = &[
+    ibl::PIPELINES,
+    shadow::PIPELINES,
+    gi::PIPELINES,
+    ssao::PIPELINES,
+    reflection::PIPELINES,
+];
+
+const SET_GROUPS: &[&[&SetLayoutDesc]] = &[
+    ibl::SET_LAYOUTS,
+    shadow::SET_LAYOUTS,
+    gi::SET_LAYOUTS,
+    ssao::SET_LAYOUTS,
+    reflection::SET_LAYOUTS,
+];
+
+const PIPELINE_COUNT: usize = count_slices(PIPELINE_GROUPS);
+const SET_COUNT: usize = count_slices(SET_GROUPS);
+
+const PIPELINES_FLAT: [&PipelineDesc; PIPELINE_COUNT] =
+    flatten_slices(PIPELINE_GROUPS, PIPELINE_GROUPS[0][0]);
+const SETS_FLAT: [&SetLayoutDesc; SET_COUNT] = flatten_slices(SET_GROUPS, SET_GROUPS[0][0]);
+
+/// 本包全部皮肤层管线配方清单。
+pub const PIPELINES: &[&PipelineDesc] = &PIPELINES_FLAT;
+
+/// 本包全部皮肤层描述符集布局清单。
+pub const SET_LAYOUTS: &[&SetLayoutDesc] = &SETS_FLAT;

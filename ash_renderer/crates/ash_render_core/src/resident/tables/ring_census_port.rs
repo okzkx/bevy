@@ -1,0 +1,351 @@
+//! 环与常驻表内容对账强类型控制面（零 `serde_json`）：
+//! 统一封装对象表、模型环、材质环、在场环、标记环与 indirect 命令环的 GPU 读回及
+//! `instance_records::decode_*` 解码，彻底消除上层对底层 GPU 缓冲与私有字节偏移的穿透。
+
+use bevy::asset::AssetId;
+use bevy::math::Mat4;
+use bevy::mesh::Mesh;
+use bevy::prelude::{Entity, Handle, Image, World};
+
+use ash_common::material::AshMaterial;
+
+use crate::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use crate::core::device::one_shot_readback::readback_buffer;
+use crate::core::port_error::{
+    port_internal, port_read_buffer, port_res, port_res_mut, port_words, PortError,
+};
+use crate::resident::assets::image_cache::ImageCache;
+use crate::resident::assets::mesh_pool::MeshPool;
+
+use super::bindless_texture_table::BindlessTextureTable;
+use super::instance_records::{
+    decode_indirect_command, decode_material_record, decode_object_record, material_alpha_fields,
+    pack_material_record, pack_model, pack_object_record, IndirectCommandData, MaterialRecordData,
+    ObjectRecordData, INDIRECT_COMMAND_SIZE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX,
+    OBJECT_RECORD_SIZE,
+};
+use super::instance_table::InstanceTable;
+
+/// 单行宿主侧期望输入（由调用方从 `InstanceLedger` 过滤提取）。
+#[derive(Clone, Debug)]
+pub struct RingCensusInputRow {
+    pub entity: Entity,
+    pub slot: u32,
+    pub mesh_id: AssetId<Mesh>,
+    pub material_id: AssetId<AshMaterial>,
+    pub model: Mat4,
+}
+
+/// 单行对账结果（全部已类型化解码，无裸字节偏移）。
+#[derive(Clone, Debug)]
+pub struct RingCensusRowReport {
+    pub entity: Entity,
+    pub slot: u32,
+    pub material_slot: u32,
+    pub object_record_match: bool,
+    pub object_record_actual: ObjectRecordData,
+    pub model_ring_match: [bool; MAX_FRAMES_IN_FLIGHT],
+    pub material_ring_match: [bool; MAX_FRAMES_IN_FLIGHT],
+    pub material_ring_actual: MaterialRecordData,
+    pub mark_combined: [u32; MAX_FRAMES_IN_FLIGHT],
+    pub occ_mark: [u32; MAX_FRAMES_IN_FLIGHT],
+    pub indirect_cmd_match: [bool; MAX_FRAMES_IN_FLIGHT],
+    pub indirect_cmd_actual: [IndirectCommandData; MAX_FRAMES_IN_FLIGHT],
+    pub in_presence: [bool; MAX_FRAMES_IN_FLIGHT],
+}
+
+/// `ring_census` 全量对账强类型报告。
+#[derive(Clone, Debug)]
+pub struct RingCensusReport {
+    pub rows: Vec<RingCensusRowReport>,
+    pub object_record_mismatch_rows: usize,
+    pub model_mismatch_rows: usize,
+    pub material_mismatch_rows: usize,
+    pub indirect_cmd_mismatch_rows: usize,
+    pub rows_without_slot: usize,
+    pub rows_mesh_not_resident: usize,
+    pub materials_missing: usize,
+}
+
+struct PreparedExpect {
+    entity: Entity,
+    slot: u32,
+    mat_slot: u32,
+    model_bytes: [u8; MODEL_STRIDE as usize],
+    material_bytes: [u8; MATERIAL_RECORD_SIZE as usize],
+    expected_object: Option<([u8; OBJECT_RECORD_SIZE as usize], ObjectRecordData)>,
+}
+
+/// 执行对象表与双帧槽各环 GPU 内容读回并对账。
+///
+/// # Errors
+/// 资源缺席、行材质无 GPU 槽、GPU 读回或字节解码越界。
+pub fn read_ring_census(
+    world: &mut World,
+    input_rows: &[RingCensusInputRow],
+    rows_without_slot: usize,
+) -> Result<RingCensusReport, PortError> {
+    let mut materials_missing = 0usize;
+    let (expected, used_slots) = {
+        let std_materials = port_res::<bevy::asset::Assets<AshMaterial>>(world)?;
+        let image_cache = port_res::<ImageCache>(world)?;
+        let tables = port_res::<InstanceTable>(world)?;
+        let pool = port_res::<MeshPool>(world)?;
+
+        let mut list = Vec::with_capacity(input_rows.len());
+        for row in input_rows {
+            let Some(material) = std_materials.get(row.material_id) else {
+                materials_missing += 1;
+                continue;
+            };
+            let mat_slot = tables.material_slot(row.material_id).ok_or_else(|| {
+                PortError::internal(format!(
+                    "行 {:?} 材质 {:?} 无 GPU 槽——实例槽不变式破缺",
+                    row.entity, row.material_id
+                ))
+            })?;
+            let color = material.base_color.to_linear();
+            let slots = material
+                .base_color_texture
+                .as_ref()
+                .and_then(|handle| image_cache.slots(handle.id()))
+                .unwrap_or_else(BindlessTextureTable::fallback_slots);
+            let optional_slot = |texture: Option<&Handle<Image>>| {
+                texture
+                    .and_then(|handle| image_cache.slots(handle.id()))
+                    .map(|s| s.texture)
+                    .unwrap_or(NO_TEXTURE_INDEX)
+            };
+            let alpha = material_alpha_fields(material);
+            let emissive = material.emissive;
+            let expected_object = pool.resident(row.mesh_id).map(|mesh_slot| {
+                let (min, max) = mesh_slot.local_aabb;
+                let bytes = pack_object_record(
+                    mesh_slot.first_index(),
+                    mesh_slot.index_count,
+                    mesh_slot.vertex_base(),
+                    mat_slot,
+                    min,
+                    max,
+                );
+                let data = ObjectRecordData {
+                    first_index: mesh_slot.first_index(),
+                    index_count: mesh_slot.index_count,
+                    vertex_base: mesh_slot.vertex_base(),
+                    material_index: mat_slot,
+                    aabb_min: min,
+                    aabb_max: max,
+                };
+                (bytes, data)
+            });
+            list.push(PreparedExpect {
+                entity: row.entity,
+                slot: row.slot,
+                mat_slot,
+                model_bytes: pack_model(&row.model),
+                material_bytes: pack_material_record(
+                    [color.red, color.green, color.blue, color.alpha],
+                    material.metallic,
+                    material.perceptual_roughness,
+                    material.reflectance,
+                    [
+                        slots.texture,
+                        optional_slot(material.normal_map_texture.as_ref()),
+                        optional_slot(material.metallic_roughness_texture.as_ref()),
+                        optional_slot(material.occlusion_texture.as_ref()),
+                    ],
+                    optional_slot(material.emissive_texture.as_ref()),
+                    slots.sampler,
+                    alpha,
+                    [emissive.red, emissive.green, emissive.blue, 0.0],
+                ),
+                expected_object,
+            });
+        }
+        (list, tables.used_object_slots())
+    };
+
+    let mut object_bytes = vec![0u8; used_slots as usize * OBJECT_RECORD_SIZE as usize];
+    {
+        let ctx = port_res::<Context>(world)?;
+        let obj_buf = port_res::<InstanceTable>(world)?.object_buffer();
+        readback_buffer(ctx, obj_buf, &mut object_bytes)
+            .map_err(port_internal("对象表读回失败"))?;
+    }
+
+    let mut presence_lists: [Vec<u32>; MAX_FRAMES_IN_FLIGHT] = Default::default();
+    {
+        let mut tables = port_res_mut::<InstanceTable>(world)?;
+        for (frame, list) in presence_lists.iter_mut().enumerate() {
+            let bytes = port_read_buffer(
+                tables.presence_ring(frame),
+                used_slots as usize * 4,
+                "在场环读失败",
+            )?;
+            *list = port_words(&bytes)
+                .into_iter()
+                .filter(|s| u64::from(*s) < u64::from(used_slots))
+                .collect();
+        }
+    }
+
+    let mut combined_marks: [Vec<u32>; MAX_FRAMES_IN_FLIGHT] = Default::default();
+    let mut occ_only_marks: [Vec<u32>; MAX_FRAMES_IN_FLIGHT] = Default::default();
+    let mut commands: [Vec<IndirectCommandData>; MAX_FRAMES_IN_FLIGHT] = Default::default();
+    let indirect_buffers = {
+        let tables = port_res::<InstanceTable>(world)?;
+        std::array::from_fn::<_, MAX_FRAMES_IN_FLIGHT, _>(|f| tables.indirect_buffer(f))
+    };
+    for frame in 0..MAX_FRAMES_IN_FLIGHT {
+        {
+            let ctx = port_res::<Context>(world)?;
+            let tables = port_res::<InstanceTable>(world)?;
+            combined_marks[frame] = tables
+                .readback_marks(ctx, frame, used_slots as usize)
+                .map_err(port_internal("标记环回读失败"))?;
+            occ_only_marks[frame] = tables
+                .readback_occ_marks(ctx, frame, used_slots as usize)
+                .map_err(port_internal("遮挡标记环回读失败"))?;
+        }
+        let count = presence_lists[frame].len();
+        let mut bytes = vec![0u8; count * INDIRECT_COMMAND_SIZE as usize];
+        readback_buffer(port_res::<Context>(world)?, indirect_buffers[frame], &mut bytes)
+            .map_err(port_internal("indirect 命令环读回失败"))?;
+        let mut decoded = Vec::with_capacity(count);
+        const INDIRECT_CMD_BYTES: usize = INDIRECT_COMMAND_SIZE as usize;
+        for chunk in bytes.as_chunks::<INDIRECT_CMD_BYTES>().0 {
+            let cmd = decode_indirect_command(chunk)
+                .ok_or_else(|| PortError::internal("indirect 命令字节解码失败"))?;
+            decoded.push(cmd);
+        }
+        commands[frame] = decoded;
+    }
+
+    let mut rows = Vec::with_capacity(expected.len());
+    let mut record_mismatches = 0usize;
+    let mut model_mismatches = 0usize;
+    let mut material_mismatches = 0usize;
+    let mut command_mismatches = 0usize;
+    let mut rows_mesh_not_resident = 0usize;
+
+    let mut tables = port_res_mut::<InstanceTable>(world)?;
+    for row in &expected {
+        let mut model_match = [false; MAX_FRAMES_IN_FLIGHT];
+        let mut material_match = [false; MAX_FRAMES_IN_FLIGHT];
+        let mut material_actual = [[0u8; MATERIAL_RECORD_SIZE as usize]; MAX_FRAMES_IN_FLIGHT];
+        for frame in 0..MAX_FRAMES_IN_FLIGHT {
+            let mut model_buf = [0u8; MODEL_STRIDE as usize];
+            tables
+                .model_ring(frame)
+                .read(u64::from(row.slot) * MODEL_STRIDE, &mut model_buf)
+                .map_err(port_internal("模型环读失败"))?;
+            model_match[frame] = model_buf == row.model_bytes;
+            tables
+                .material_ring(frame)
+                .read(
+                    u64::from(row.mat_slot) * MATERIAL_RECORD_SIZE,
+                    &mut material_actual[frame],
+                )
+                .map_err(port_internal("材质环读失败"))?;
+            material_match[frame] = material_actual[frame] == row.material_bytes;
+        }
+        if !model_match.iter().all(|m| *m) {
+            model_mismatches += 1;
+        }
+        if !material_match.iter().all(|m| *m) {
+            material_mismatches += 1;
+        }
+
+        let rec_off = row.slot as usize * OBJECT_RECORD_SIZE as usize;
+        let rec_slice = object_bytes
+            .get(rec_off..rec_off + OBJECT_RECORD_SIZE as usize)
+            .ok_or_else(|| {
+                PortError::internal(format!(
+                    "对象表读回越界：槽 {} 超出 {} 字节",
+                    row.slot,
+                    object_bytes.len()
+                ))
+            })?;
+        let object_record_actual = decode_object_record(rec_slice)
+            .ok_or_else(|| PortError::internal("对象记录解码失败"))?;
+        let record_match = row
+            .expected_object
+            .as_ref()
+            .is_some_and(|(exp_bytes, _)| exp_bytes.as_slice() == rec_slice);
+        if !record_match {
+            record_mismatches += 1;
+        }
+        let exp_obj = row.expected_object.as_ref().map(|(_, data)| data);
+        if exp_obj.is_none() {
+            rows_mesh_not_resident += 1;
+        }
+
+        let mut cmd_match = [false; MAX_FRAMES_IN_FLIGHT];
+        let mut cmd_actual = [IndirectCommandData {
+            index_count: 0,
+            instance_count: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            first_instance: 0,
+        }; MAX_FRAMES_IN_FLIGHT];
+        for frame in 0..MAX_FRAMES_IN_FLIGHT {
+            let mark = combined_marks[frame]
+                .get(row.slot as usize)
+                .copied()
+                .unwrap_or(0);
+            let found = commands[frame]
+                .iter()
+                .find(|c| c.first_instance == row.slot)
+                .copied()
+                .unwrap_or(cmd_actual[frame]);
+            cmd_match[frame] = exp_obj.is_some_and(|exp| {
+                found.index_count == exp.index_count
+                    && found.instance_count == mark
+                    && found.first_index == exp.first_index
+                    && found.vertex_offset.cast_unsigned() == exp.vertex_base
+                    && found.first_instance == row.slot
+            });
+            cmd_actual[frame] = found;
+        }
+        if !cmd_match.iter().all(|m| *m) {
+            command_mismatches += 1;
+        }
+
+        let material_ring_actual = decode_material_record(&material_actual[0])
+            .ok_or_else(|| PortError::internal("材质记录解码失败"))?;
+        let mark_combined = std::array::from_fn(|f| {
+            combined_marks[f].get(row.slot as usize).copied().unwrap_or(0)
+        });
+        let occ_mark = std::array::from_fn(|f| {
+            occ_only_marks[f].get(row.slot as usize).copied().unwrap_or(0)
+        });
+        let in_presence = std::array::from_fn(|f| presence_lists[f].contains(&row.slot));
+
+        rows.push(RingCensusRowReport {
+            entity: row.entity,
+            slot: row.slot,
+            material_slot: row.mat_slot,
+            object_record_match: record_match,
+            object_record_actual,
+            model_ring_match: model_match,
+            material_ring_match: material_match,
+            material_ring_actual,
+            mark_combined,
+            occ_mark,
+            indirect_cmd_match: cmd_match,
+            indirect_cmd_actual: cmd_actual,
+            in_presence,
+        });
+    }
+
+    Ok(RingCensusReport {
+        rows,
+        object_record_mismatch_rows: record_mismatches,
+        model_mismatch_rows: model_mismatches,
+        material_mismatch_rows: material_mismatches,
+        indirect_cmd_mismatch_rows: command_mismatches,
+        rows_without_slot,
+        rows_mesh_not_resident,
+        materials_missing,
+    })
+}

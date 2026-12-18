@@ -1,0 +1,36 @@
+[package]
+name = "ash_render_core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# 渲染底座：Vulkan 设备/交换链/缓冲/屏障/管线骨架、常驻池表、统一着色器库与共享布局契约、
+# 运行时性能统计、以及皮肤与衣服共用的独立通道标准范式（RenderFeature / RenderFeatureHost）。
+
+[dependencies]
+ash_common = { path = "../ash_common" }
+ash = "0.38.0"
+ash_shader_compiler = { path = "../../../ash_shader_compiler" }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+wgpu-types = { version = "30.0.1", default-features = false }
+bevy = { path = "../../..", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "bevy_window",
+    "bevy_color",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_material",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

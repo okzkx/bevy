@@ -1,0 +1,25 @@
+[package]
+name = "ash_render_skin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# 渲染层 2 · 核心皮肤渲染包：程序化天空、IBL 环境光烘焙、级联与屏幕阴影、表面缓存 GI、
+# SSAO 环境光遮蔽、SSR 屏幕空间反射。全部经 RenderFeatureHost 以 FeatureTier::Skin 托管，
+# 与骨架层、衣服层严格平级零耦合。
+
+[dependencies]
+ash_common = { path = "../ash_common" }
+ash_render_core = { path = "../ash_render_core" }
+ash = "0.38.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.140"
+bevy = { path = "../../..", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_light",
+] }

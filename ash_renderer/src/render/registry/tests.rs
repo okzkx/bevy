@@ -5,32 +5,32 @@
 use ash::vk::{self, Handle};
 
 use super::{ALL_PIPELINES, ALL_SETS};
-use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
-use crate::render::core::binding::set_layout::{
+use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use ash_render_core::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayout, SetLayoutDesc, SetLayouts,
 };
-use crate::render::core::binding::shader_library::ShaderLibrary;
-use crate::render::core::binding::table::Table;
-use crate::render::passes::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::gi::resources::SurfaceCacheTable;
-use crate::render::passes::lighting::cluster::LightClusterTable;
-use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
-use crate::render::passes::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
-use crate::render::passes::overlay::OVERLAY_PIPELINE;
-use crate::render::passes::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELINE};
-use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
-use crate::render::passes::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
-use crate::render::passes::shadow::resources::{SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC};
-use crate::render::passes::transparent::TRANSPARENT_SET_DESC;
-use crate::render::passes::visibility::CULL_PIPELINE;
-use crate::render::resident::tables::bindless_texture_table::{
+use ash_render_core::core::binding::shader_library::ShaderLibrary;
+use ash_render_core::core::binding::shared_layouts::{
+    GBUFFER_SAMPLED_SET_DESC, LIGHT_CLUSTER_SET_DESC, RAY_SCENE_SET_DESC, SHADOW_BINDING_UNIFORM,
+    SHADOW_SET_DESC,
+};
+use ash_render_core::core::binding::table::Table;
+use ash_render_core::resident::tables::bindless_texture_table::{
     BindlessTextureTable, BINDLESS_TEXTURE_SET_DESC, TABLE_CAPACITY,
 };
-use crate::render::resident::tables::frame_uniform_table::{
+use ash_render_core::resident::tables::frame_uniform_table::{
     FrameUniformTable, FRAME_UNIFORM_SET_DESC,
 };
-use crate::render::resident::tables::instance_table::{InstanceTable, INSTANCE_SET_DESC};
+use ash_render_core::resident::tables::instance_table::{InstanceTable, INSTANCE_SET_DESC};
+use ash_render_skeleton::gbuffer::gbuffer_pipeline::GBUFFER_WRITE_PIPELINE;
+use ash_render_skeleton::lighting::cluster::LightClusterTable;
+use ash_render_skeleton::lighting::composite_pipeline::GBUFFER_COMPOSITE_PIPELINE;
+use ash_render_skeleton::overlay::OVERLAY_PIPELINE;
+use ash_render_skeleton::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELINE};
+use ash_render_skeleton::transparent::TRANSPARENT_SET_DESC;
+use ash_render_skeleton::visibility::CULL_PIPELINE;
+use ash_render_skin::gi::resources::SurfaceCacheTable;
+use ash_render_skin::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 
@@ -43,7 +43,10 @@ macro_rules! sets {
 }
 
 fn test_shaders() -> &'static ShaderLibrary {
-    ShaderLibrary::repo_test_library()
+    static LIB: std::sync::OnceLock<ShaderLibrary> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        ShaderLibrary::load_repo_shaders().expect("加载仓库 shaders/ 目录构建测试着色器库失败")
+    })
 }
 
 /// 拿一条真实配方改一处，返回对账问题。
@@ -446,7 +449,7 @@ fn rejects_bad_set_declarations() {
 
 #[test]
 fn pool_sizes_and_flags_derive_from_declarations() {
-    use crate::render::core::binding::set_layout::merged_pool_sizes;
+    use ash_render_core::core::binding::set_layout::merged_pool_sizes;
 
     // storage_sets 的形状判定：dense storage 集 vs bindless（runtime 数组）
     assert_eq!(LIGHT_CLUSTER_SET_DESC.dense_storage(), Some(4));
@@ -488,9 +491,9 @@ fn pool_sizes_and_flags_derive_from_declarations() {
 
 #[test]
 fn writer_validates_writes_against_declaration() {
-    use crate::common::error::VulkanError;
-    use crate::render::core::binding::descriptor_writer::DescriptorWriter;
-    use crate::render::core::device::buffer::BufferHandle;
+    use ash_render_core::core::binding::descriptor_writer::DescriptorWriter;
+    use ash_render_core::core::device::buffer::BufferHandle;
+    use ash_render_core::error::VulkanError;
 
     let buf = |raw: u64| BufferHandle::new(vk::Buffer::from_raw(raw));
 
@@ -654,7 +657,7 @@ fn every_table_owns_one_registered_set() {
 #[test]
 fn shader_dependency_graph_validates_all_pipelines_reload_abi() {
     use std::collections::HashMap;
-    use crate::render::core::binding::shader_dependency_graph::ShaderDependencyGraph;
+    use ash_render_core::core::binding::shader_dependency_graph::ShaderDependencyGraph;
 
     let shaders = test_shaders();
     let runtime = shaders

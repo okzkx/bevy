@@ -35,6 +35,29 @@ fn src_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
+fn crates_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("crates")
+}
+
+fn all_workspace_crate_src_roots() -> Vec<(String, PathBuf)> {
+    let mut out = vec![("ash_renderer".to_owned(), src_root())];
+    let crates_dir = crates_root();
+    if let Ok(entries) = fs::read_dir(&crates_dir) {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.join("src").is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                out.push((name.to_owned(), dir.join("src")));
+            }
+        }
+    }
+    out
+}
+
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -553,40 +576,49 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
 #[test]
 fn all_render_pass_ports_follow_uniform_module_naming() {
     let root = src_root();
+    let crates = crates_root();
     let render_mod = fs::read_to_string(root.join("render/mod.rs")).expect("读取 render/mod.rs 失败");
-    let passes_dir = root.join("render/passes");
+    let pass_roots = [
+        ("ash_render_skeleton", crates.join("ash_render_skeleton/src")),
+        ("ash_render_skin", crates.join("ash_render_skin/src")),
+    ];
 
     let mut violations = Vec::new();
-    let mut dirs: Vec<PathBuf> = fs::read_dir(&passes_dir)
-        .expect("读取 render/passes 失败")
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs.sort();
+    for (crate_name, passes_dir) in pass_roots {
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&passes_dir)
+            .unwrap_or_else(|e| panic!("读取 {crate_name}/src 失败: {e}"))
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
 
-    for dir in dirs {
-        let name = dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let mod_rs = dir.join("mod.rs");
-        if !mod_rs.exists() {
-            continue;
-        }
-        let content = fs::read_to_string(&mod_rs).expect("读取 pass mod.rs 失败");
-        let cleaned = strip_comments_and_strings(&content);
-        if cleaned.contains("use self::port as") {
-            violations.push(format!(
-                "render/passes/{name}/mod.rs 不得在包内重导出 `port as *_port`，应统一由 render/mod.rs 重导出"
-            ));
-        }
-        if cleaned.contains("pub mod port;") {
-            let expected_alias = format!("port as {name}_port");
-            if !render_mod.contains(&expected_alias) {
+        for dir in dirs {
+            let name = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if name == "frame" {
+                continue;
+            }
+            let mod_rs = dir.join("mod.rs");
+            if !mod_rs.exists() {
+                continue;
+            }
+            let content = fs::read_to_string(&mod_rs).expect("读取 pass mod.rs 失败");
+            let cleaned = strip_comments_and_strings(&content);
+            if cleaned.contains("use self::port as") {
                 violations.push(format!(
-                    "render/passes/{name} 定义了 `pub mod port;`，但 render/mod.rs 缺少 `{expected_alias}`"
+                    "{crate_name}/src/{name}/mod.rs 不得在包内重导出 `port as *_port`，应统一由 render/mod.rs 重导出"
                 ));
+            }
+            if cleaned.contains("pub mod port;") {
+                let expected_alias = format!("port as {name}_port");
+                if !render_mod.contains(&expected_alias) {
+                    violations.push(format!(
+                        "{crate_name}/src/{name} 定义了 `pub mod port;`，但 render/mod.rs 缺少 `{expected_alias}`"
+                    ));
+                }
             }
         }
     }
@@ -600,44 +632,44 @@ fn all_render_pass_ports_follow_uniform_module_naming() {
 
 #[test]
 fn skeleton_and_skin_file_size_guardrails_relax_for_effects() {
-    let root = src_root();
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files);
-
     let hotspot_map: BTreeMap<&str, usize> = GRANDFATHERED_HOTSPOT_LIMITS.iter().copied().collect();
     let mut seen_hotspots = BTreeSet::new();
     let mut violations = Vec::new();
 
-    for file in files {
-        let rel = rel_posix(&file, &root);
-        // 双轨设计：衣服层（render/effects/）显式放宽单文件体量限制，只守单向不污染、零泄漏、0 VUID
-        if rel.starts_with("render/effects/") {
+    for (crate_name, crate_src) in all_workspace_crate_src_roots() {
+        // 双轨设计：衣服层（ash_render_effects）显式放宽单文件体量限制，只守单向不污染、零泄漏、0 VUID
+        if crate_name == "ash_render_effects" {
             continue;
         }
-        // 纯测试文件不计入生产文件体量上限
-        let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
-            continue;
-        }
-        let line_count = fs::read_to_string(&file)
-            .expect("读取源文件失败")
-            .lines()
-            .count();
-        if let Some(&cap) = hotspot_map.get(rel.as_str()) {
-            seen_hotspots.insert(rel.clone());
-            if line_count > cap {
+        let mut files = Vec::new();
+        collect_rs_files(&crate_src, &mut files);
+        for file in files {
+            let rel = format!("{crate_name}/{}", rel_posix(&file, &crate_src));
+            // 纯测试文件不计入生产文件体量上限
+            let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
+                continue;
+            }
+            let line_count = fs::read_to_string(&file)
+                .expect("读取源文件失败")
+                .lines()
+                .count();
+            if let Some(&cap) = hotspot_map.get(rel.as_str()) {
+                seen_hotspots.insert(rel.clone());
+                if line_count > cap {
+                    violations.push(format!(
+                        "{rel} 已涨至 {line_count} 行，突破既有热点棘轮上限 {cap} 行（只许拆分，不许再涨）"
+                    ));
+                } else if line_count <= CORE_FILE_LINE_LIMIT {
+                    violations.push(format!(
+                        "{rel} 已降至 {line_count} 行（≤ {CORE_FILE_LINE_LIMIT}），请将其从 GRANDFATHERED_HOTSPOT_LIMITS 移除以收紧棘轮"
+                    ));
+                }
+            } else if line_count > CORE_FILE_LINE_LIMIT {
                 violations.push(format!(
-                    "{rel} 已涨至 {line_count} 行，突破既有热点棘轮上限 {cap} 行（只许拆分，不许再涨）"
-                ));
-            } else if line_count <= CORE_FILE_LINE_LIMIT {
-                violations.push(format!(
-                    "{rel} 已降至 {line_count} 行（≤ {CORE_FILE_LINE_LIMIT}），请将其从 GRANDFATHERED_HOTSPOT_LIMITS 移除以收紧棘轮"
+                    "{rel} 达到 {line_count} 行，超出核心/皮肤/宿主单文件 {CORE_FILE_LINE_LIMIT} 行基线，请按职责拆分"
                 ));
             }
-        } else if line_count > CORE_FILE_LINE_LIMIT {
-            violations.push(format!(
-                "{rel} 达到 {line_count} 行，超出核心/皮肤/宿主单文件 {CORE_FILE_LINE_LIMIT} 行基线，请按职责拆分"
-            ));
         }
     }
 
@@ -781,8 +813,9 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
     );
 
     // 3. 整帧录制按规范执行序接通全部 10 个 RenderPassEvent 注入点
-    let record_frame = fs::read_to_string(root.join("render/frame/record_frame.rs"))
-        .expect("读取 record_frame.rs 失败");
+    let record_frame =
+        fs::read_to_string(crates_root().join("ash_render_skeleton/src/frame/record_frame.rs"))
+            .expect("读取 record_frame.rs 失败");
     let record_clean = strip_comments_and_strings(&record_frame);
     let events = [
         "RenderPassEvent::PreCompute",
@@ -832,46 +865,46 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
 
 #[test]
 fn production_functions_avoid_order_numbered_stage_or_phase_prefixes() {
-    let root = src_root();
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files);
-
     let mut violations = Vec::new();
-    for file in files {
-        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "tests.rs" || name.ends_with("_tests.rs") {
-            continue;
-        }
-        let rel = rel_posix(&file, &root);
-        let content = fs::read_to_string(&file).expect("读取源文件失败");
-        let cleaned = strip_comments_and_strings(&content);
-        for (line_no, line) in cleaned.lines().enumerate() {
-            let trimmed = line.trim();
-            let Some(rest) = trimmed
-                .strip_prefix("fn ")
-                .or_else(|| trimmed.split(" fn ").nth(1))
-            else {
+    for (crate_name, crate_src) in all_workspace_crate_src_roots() {
+        let mut files = Vec::new();
+        collect_rs_files(&crate_src, &mut files);
+        for file in files {
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == "tests.rs" || name.ends_with("_tests.rs") {
                 continue;
-            };
-            let fn_name: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            let has_order_prefix = ["stage_", "step_", "pass_", "phase_"]
-                .iter()
-                .any(|p| {
-                    fn_name.strip_prefix(p).is_some_and(|tail| {
-                        tail.chars().next().is_some_and(|c| c.is_ascii_digit())
+            }
+            let rel = format!("{crate_name}/{}", rel_posix(&file, &crate_src));
+            let content = fs::read_to_string(&file).expect("读取源文件失败");
+            let cleaned = strip_comments_and_strings(&content);
+            for (line_no, line) in cleaned.lines().enumerate() {
+                let trimmed = line.trim();
+                let Some(rest) = trimmed
+                    .strip_prefix("fn ")
+                    .or_else(|| trimmed.split(" fn ").nth(1))
+                else {
+                    continue;
+                };
+                let fn_name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                let has_order_prefix = ["stage_", "step_", "pass_", "phase_"]
+                    .iter()
+                    .any(|p| {
+                        fn_name.strip_prefix(p).is_some_and(|tail| {
+                            tail.chars().next().is_some_and(|c| c.is_ascii_digit())
+                        })
                     })
-                })
-                || fn_name.contains("phase_a_")
-                || fn_name.contains("phase_b_")
-                || fn_name.contains("phase_c_");
-            if has_order_prefix {
-                violations.push(format!(
-                    "{rel}:{} `fn {fn_name}` 带顺序编号前缀（调整顺序即失真），请按方法本身职责命名",
-                    line_no + 1
-                ));
+                    || fn_name.contains("phase_a_")
+                    || fn_name.contains("phase_b_")
+                    || fn_name.contains("phase_c_");
+                if has_order_prefix {
+                    violations.push(format!(
+                        "{rel}:{} `fn {fn_name}` 带顺序编号前缀（调整顺序即失真），请按方法本身职责命名",
+                        line_no + 1
+                    ));
+                }
             }
         }
     }
@@ -886,6 +919,7 @@ fn production_functions_avoid_order_numbered_stage_or_phase_prefixes() {
 #[test]
 fn migrated_skin_features_have_no_backbone_hardwiring() {
     let root = src_root();
+    let crates = crates_root();
     // 全部 5 个核心皮肤包已迁入统一独立通道托管器，不得回流到主干核心容器、帧循环、视图逻辑、工具面板或骨架通道实现中
     let migrated_gpu_tokens = [
         "IblGpu",
@@ -921,24 +955,54 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
         "SsaoFeature",
         "ReflectionFeature",
     ];
-    let backbone_files = [
-        "render/frame/core_render_packs.rs",
-        "render/frame/render_features.rs",
-        "render/frame/record_frame.rs",
-        "driver/render_loop/draw_frame.rs",
-        "driver/render_loop/frame_input.rs",
-        "driver/render_loop/scene_stage.rs",
-        "driver/render_loop/feature_stage.rs",
-        "driver/render_loop/stage_state.rs",
-        "driver/render_loop/submit_stage.rs",
-        "driver/view/scene.rs",
-        "driver/view/grade.rs",
-        "overlay/tool_window/params.rs",
+    let backbone_files: Vec<(&str, PathBuf)> = vec![
+        (
+            "ash_render_skeleton/frame/core_render_packs.rs",
+            crates.join("ash_render_skeleton/src/frame/core_render_packs.rs"),
+        ),
+        (
+            "ash_render_skeleton/frame/render_features.rs",
+            crates.join("ash_render_skeleton/src/frame/render_features.rs"),
+        ),
+        (
+            "ash_render_skeleton/frame/record_frame.rs",
+            crates.join("ash_render_skeleton/src/frame/record_frame.rs"),
+        ),
+        (
+            "driver/render_loop/draw_frame.rs",
+            root.join("driver/render_loop/draw_frame.rs"),
+        ),
+        (
+            "driver/render_loop/frame_input.rs",
+            root.join("driver/render_loop/frame_input.rs"),
+        ),
+        (
+            "driver/render_loop/scene_stage.rs",
+            root.join("driver/render_loop/scene_stage.rs"),
+        ),
+        (
+            "driver/render_loop/feature_stage.rs",
+            root.join("driver/render_loop/feature_stage.rs"),
+        ),
+        (
+            "driver/render_loop/stage_state.rs",
+            root.join("driver/render_loop/stage_state.rs"),
+        ),
+        (
+            "driver/render_loop/submit_stage.rs",
+            root.join("driver/render_loop/submit_stage.rs"),
+        ),
+        ("driver/view/scene.rs", root.join("driver/view/scene.rs")),
+        ("driver/view/grade.rs", root.join("driver/view/grade.rs")),
+        (
+            "overlay/tool_window/params.rs",
+            root.join("overlay/tool_window/params.rs"),
+        ),
     ];
 
     let mut violations = Vec::new();
-    for rel in backbone_files {
-        let raw = fs::read_to_string(root.join(rel))
+    for (rel, full_path) in backbone_files {
+        let raw = fs::read_to_string(&full_path)
             .unwrap_or_else(|e| panic!("读取主干文件 {rel} 失败: {e}"));
         let cleaned = strip_comments_and_strings(&raw);
         for token in migrated_gpu_tokens {
@@ -948,32 +1012,31 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
                 ));
             }
         }
-        // 除 core_render_packs.rs 的 init_all 注册入口外，其余主干/循环/面板文件亦不得直接点名具体 *Feature 类型
-        if rel != "render/frame/core_render_packs.rs" {
-            for token in migrated_feature_tokens {
-                if let Some(lineno) = contains_token_prefix(&cleaned, token) {
-                    violations.push(format!(
-                        "{rel}:{lineno} 出现具体皮肤特性类型 `{token}`（主干只认 RenderFeatureHost 统一入口）"
-                    ));
-                }
+        // 所有主干/骨架装配/循环/面板文件均不得直接点名具体 *Feature 类型（由 ash_render_skin::SkinStages 自治装配）
+        for token in migrated_feature_tokens {
+            if let Some(lineno) = contains_token_prefix(&cleaned, token) {
+                violations.push(format!(
+                    "{rel}:{lineno} 出现具体皮肤特性类型 `{token}`（主干只认 RenderFeatureHost 统一入口）"
+                ));
             }
         }
     }
 
     // 骨架 6 大核心通道源码目录自身严禁直接引用任何具体皮肤类型（只允许引用静态 *_SET_DESC 布局描述符常量）
+    let skel_src = crates.join("ash_render_skeleton/src");
     let skeleton_pass_dirs = [
-        "render/passes/ray_tracing",
-        "render/passes/visibility",
-        "render/passes/gbuffer",
-        "render/passes/lighting",
-        "render/passes/transparent",
-        "render/passes/post",
+        "ray_tracing",
+        "visibility",
+        "gbuffer",
+        "lighting",
+        "transparent",
+        "post",
     ];
     for dir_rel in skeleton_pass_dirs {
         let mut files = Vec::new();
-        collect_rs_files(&root.join(dir_rel), &mut files);
+        collect_rs_files(&skel_src.join(dir_rel), &mut files);
         for file in files {
-            let rel = rel_posix(&file, &root);
+            let rel = format!("ash_render_skeleton/{}", rel_posix(&file, &skel_src));
             let raw = fs::read_to_string(&file).expect("读取骨架通道源文件失败");
             let cleaned = strip_comments_and_strings(&raw);
             for token in migrated_gpu_tokens
@@ -998,7 +1061,7 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
 
 #[test]
 fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
-    use crate::render::{CORE_PACK_MANIFEST, RenderPackTier};
+    use crate::render::{RenderPackTier, CORE_PACK_MANIFEST};
 
     // 1. 骨架与末段调试壳直管清单必须恰好是 6 骨架 + 2 调试壳，零皮肤残留
     let expected_direct: &[(&str, RenderPackTier)] = &[
@@ -1017,19 +1080,16 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
     );
 
     // 2. 全部 5 个核心皮肤包必须声明为 FeatureTier::Skin（核心常驻不可卸载/不可整包关闭）
-    let root = src_root();
+    let skin_src = crates_root().join("ash_render_skin/src");
     let skin_feature_files = [
-        ("IblFeature", "render/passes/ibl/ibl_feature.rs"),
-        ("ShadowFeature", "render/passes/shadow/shadow_feature.rs"),
-        ("GiFeature", "render/passes/gi/gi_feature.rs"),
-        ("SsaoFeature", "render/passes/ssao/ssao_feature.rs"),
-        (
-            "ReflectionFeature",
-            "render/passes/reflection/reflection_feature.rs",
-        ),
+        ("IblFeature", "ibl/ibl_feature.rs"),
+        ("ShadowFeature", "shadow/shadow_feature.rs"),
+        ("GiFeature", "gi/gi_feature.rs"),
+        ("SsaoFeature", "ssao/ssao_feature.rs"),
+        ("ReflectionFeature", "reflection/reflection_feature.rs"),
     ];
     for (name, rel) in skin_feature_files {
-        let raw = fs::read_to_string(root.join(rel))
+        let raw = fs::read_to_string(skin_src.join(rel))
             .unwrap_or_else(|e| panic!("读取皮肤特性文件 {rel} 失败: {e}"));
         let cleaned = strip_comments_and_strings(&raw);
         assert!(
@@ -1038,15 +1098,14 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
         );
     }
 
-    // 3. CoreRenderPacks::init_all 必须按帧内数据依赖序注册全部 5 皮肤：IBL → Shadow → GI → SSAO → Reflection
-    let core_packs_raw = fs::read_to_string(root.join("render/frame/core_render_packs.rs"))
-        .expect("读取 core_render_packs.rs 失败");
-    let core_packs_clean = strip_comments_and_strings(&core_packs_raw);
-    let init_body = core_packs_clean
-        .split("pub fn init_all")
+    // 3. SkinStages::mount_all 必须按帧内数据依赖序注册全部 5 皮肤：IBL → Shadow → GI → SSAO → Reflection
+    let skin_packs_raw =
+        fs::read_to_string(skin_src.join("skin_packs.rs")).expect("读取 skin_packs.rs 失败");
+    let skin_packs_clean = strip_comments_and_strings(&skin_packs_raw);
+    let mount_body = skin_packs_clean
+        .split("pub fn mount_all")
         .nth(1)
-        .and_then(|s| s.split("pub fn ray_tracing_available").next())
-        .expect("未找到 CoreRenderPacks::init_all 函数体");
+        .expect("未找到 SkinStages::mount_all 函数体");
     let expected_order = [
         "IblFeature::from_stage",
         "ShadowFeature::from_stage",
@@ -1057,9 +1116,9 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
     let positions: Vec<usize> = expected_order
         .iter()
         .map(|call| {
-            init_body
+            mount_body
                 .find(call)
-                .unwrap_or_else(|| panic!("CoreRenderPacks::init_all 缺少皮肤注册调用 {call}"))
+                .unwrap_or_else(|| panic!("SkinStages::mount_all 缺少皮肤注册调用 {call}"))
         })
         .collect();
     assert!(
