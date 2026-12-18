@@ -294,6 +294,7 @@ fn tier_badge(tier: RenderPackTier) -> (&'static str, egui::Color32) {
     match tier {
         RenderPackTier::Skeleton => ("骨架", egui::Color32::from_rgb(130, 185, 245)),
         RenderPackTier::Skin => ("皮肤", egui::Color32::from_rgb(235, 185, 115)),
+        RenderPackTier::Clothes => ("衣服", egui::Color32::from_rgb(125, 215, 180)),
         RenderPackTier::DebugShell => ("工具", egui::Color32::from_rgb(175, 165, 215)),
     }
 }

@@ -12,7 +12,7 @@ use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
     RenderPackLifecycle, RenderPackTier, ResizeContext,
 };
-use crate::render::frame::render_mode::RenderMode;
+use crate::render::resident::render_mode::RenderMode;
 use crate::render::stats::prepared::SegmentOutcome;
 
 use super::config::{

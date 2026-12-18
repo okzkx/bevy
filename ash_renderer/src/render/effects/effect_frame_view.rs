@@ -5,7 +5,7 @@
 use ash::{vk, Device};
 
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::frame::render_mode::RenderMode;
+use crate::render::resident::render_mode::RenderMode;
 
 /// 单帧录制期间传给 [`super::VisualEffect::record`] 的只读上下文视图。
 pub struct EffectFrameView<'a> {

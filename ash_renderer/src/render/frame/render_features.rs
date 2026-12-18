@@ -2,9 +2,9 @@
 //! 消费时序排列。场景资源与规格不在这里，见 [`SceneResources`](super::scene_resources::SceneResources)。
 
 use super::frame_pool::UploadWait;
-use super::render_mode::RenderMode;
 use crate::render::core::binding::set_layout::DescSet;
 use crate::render::effects::EffectRegistry;
+use crate::render::resident::render_mode::RenderMode;
 use crate::render::passes::debug_draw::{DebugLineDraw, OutlineFrameDraw};
 use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::ibl::IblFrameDraw;

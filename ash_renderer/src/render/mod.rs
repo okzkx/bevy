@@ -17,6 +17,7 @@
 
 mod core;
 mod effects;
+mod feature_pass;
 mod frame;
 mod passes;
 mod registry;
@@ -64,7 +65,7 @@ pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
 pub use frame::render_features::{FrameEffects, GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
-pub use frame::render_mode::RenderMode;
+pub use resident::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
@@ -113,6 +114,15 @@ pub use passes::post::{
     config as post_config, port as post_port, AutoWbState, BloomSettings, ColorGradingSettings,
     ColorScopeReader, ColorScopeSettings, ExposureSettings, PostGpu, PostPrepareInput,
     PostPrepared, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
+};
+
+// ==== 公共范式 · 皮肤与衣物共用独立通道契约 ====
+pub use feature_pass::{
+    ClothesBlackboardValue, FeatureCreateCtx, FeaturePrepareCtx, FeaturePrepareOutcome,
+    FeatureResizeCtx, FeatureTier, FrameBlackboard, FrameBlackboardInit, FrameCameraInfo,
+    FrameCoreSets, FrameCoreTargets, FrameSceneInfo, FrameSunInfo, FrameTimingInfo,
+    PassExecuteCtx, QueuedPass, RenderFeature, RenderPass, RenderPassEvent, RenderPassQueue,
+    SkinBlackboardOutputs,
 };
 
 // ==== 层 3 · 衣服：松耦合可拔插视觉效果层 ====

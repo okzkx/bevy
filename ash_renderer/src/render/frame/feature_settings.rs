@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::frame_sync_settings::FrameSyncSettings;
-use super::render_mode::RenderMode;
+use crate::render::resident::render_mode::RenderMode;
 use crate::render::passes::{
     debug_draw::{
         LightGizmoMarkerList, LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats,

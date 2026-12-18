@@ -10,6 +10,23 @@ pub struct DescSet {
     raw: vk::DescriptorSet,
 }
 
+impl std::fmt::Debug for DescSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DescSet")
+            .field("desc", &self.desc.name)
+            .field("raw", &self.raw)
+            .finish()
+    }
+}
+
+impl PartialEq for DescSet {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.desc, other.desc) && self.raw == other.raw
+    }
+}
+
+impl Eq for DescSet {}
+
 impl DescSet {
     /// `raw` 必须按 `desc` 的布局分配。
     pub(crate) fn new(desc: &'static SetLayoutDesc, raw: vk::DescriptorSet) -> Self {

@@ -4,4 +4,5 @@
 //! - [`assets`]：bevy 资产转换并驻留进显存（mesh 大池、贴图缓存），由上传链路写入。
 
 pub(crate) mod assets;
+pub(crate) mod render_mode;
 pub(crate) mod tables;

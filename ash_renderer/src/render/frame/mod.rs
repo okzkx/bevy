@@ -9,5 +9,4 @@ pub(super) mod frame_sync_settings;
 pub(super) mod frame_targets;
 pub(super) mod record_frame;
 pub(super) mod render_features;
-pub(super) mod render_mode;
 pub(super) mod scene_resources;

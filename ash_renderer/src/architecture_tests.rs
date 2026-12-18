@@ -14,7 +14,14 @@ use std::path::{Path, PathBuf};
 
 const TOP_LAYERS: &[&str] = &["common", "render", "scene", "overlay", "remote", "driver"];
 const RENDER_DIRECT_SUBS: &[&str] = &[
-    "core", "resident", "passes", "frame", "stats", "registry", "effects",
+    "core",
+    "resident",
+    "feature_pass",
+    "passes",
+    "frame",
+    "stats",
+    "registry",
+    "effects",
 ];
 
 /// 双轨体量守卫：骨架/皮肤/宿主常规生产文件单文件行数红线。
@@ -472,12 +479,14 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
             if target == sub {
                 continue;
             }
-            // 硬锁定三层红线：骨架核心 / 皮肤 / 末段调试壳 / 契约 / 观测 禁止反向依赖衣服层 effects
-            if matches!(sub, "core" | "resident" | "passes" | "stats" | "registry")
-                && target == "effects"
+            // 硬锁定三层红线：骨架核心 / 皮肤 / 末段调试壳 / 契约 / 观测 / 公共通道范式 禁止反向依赖衣服层 effects
+            if matches!(
+                sub,
+                "core" | "resident" | "feature_pass" | "passes" | "stats" | "registry"
+            ) && target == "effects"
             {
                 violations.push(format!(
-                    "{rel}:{lineno} 骨架/皮肤/调试壳禁止反向依赖衣服层 `render::effects`"
+                    "{rel}:{lineno} 骨架/皮肤/调试壳/通道范式禁止反向依赖衣服层 `render::effects`"
                 ));
                 continue;
             }
@@ -505,6 +514,13 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
                         ));
                     }
                 }
+                "feature_pass" => {
+                    if !matches!(target.as_str(), "core" | "resident" | "stats") {
+                        violations.push(format!(
+                            "{rel}:{lineno} `render/feature_pass` 只能依赖 `core`/`resident`/`stats`，禁止依赖 `render::{target}`"
+                        ));
+                    }
+                }
                 "passes" if target == "registry" => {
                     violations.push(format!(
                         "{rel}:{lineno} `render/passes` 禁止反向依赖 `render::registry`"
@@ -514,9 +530,11 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
             }
         }
 
-        // 兜底检查：骨架/皮肤/调试壳内禁止任何形式直接出现 `effects::` 路径引用
-        if matches!(sub, "core" | "resident" | "passes" | "stats" | "registry")
-            && let Some(lineno) = contains_token_prefix(&cleaned, "effects::")
+        // 兜底检查：骨架/皮肤/调试壳/通道范式内禁止任何形式直接出现 `effects::` 路径引用
+        if matches!(
+            sub,
+            "core" | "resident" | "feature_pass" | "passes" | "stats" | "registry"
+        ) && let Some(lineno) = contains_token_prefix(&cleaned, "effects::")
         {
             violations.push(format!(
                 "{rel}:{lineno} 骨架/皮肤/调试壳禁止反向引用 `effects::` 衣服层"
