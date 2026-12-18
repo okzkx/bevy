@@ -5,7 +5,7 @@ use ash::{vk, Device};
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
 use crate::render::core::binding::set_layout::{
-    merged_pool_sizes, stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
+    merged_pool_sizes, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::device::context::MAX_FRAMES_IN_FLIGHT;
 use crate::render::resident::tables::frame_uniform_table::{FrameUniformTable, FRAME_UBO_SIZE};
@@ -16,7 +16,6 @@ use super::targets::{
 };
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
-const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 
 // ===== 描述符集布局声明 =====
 
@@ -85,22 +84,8 @@ pub(crate) static IBL_DFG_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     &[BindingDesc::new(0, DescKind::StorageImage, CS)],
 );
 
-/// 合成/透明前向读的 IBL 集（两条管线的 group 4）：b0 = 预滤波 cube（全 mip）、
-/// b1 = 采样器（cube 与 LUT 共用）、b2 = DFG LUT、b3 = SH 系数（9×vec4）、
-/// b4 = GlobalProbe 16 桶（16×4 vec4 = 1KB）。
-///
-/// b0/b1 与 b3/b4 的可见阶段含 COMPUTE：estimation 天空未命中直接采环境 cubemap，
-/// 播种（patch_alloc）读 SH/桶系数当种子基线；b2 仍仅片元可见。
-pub(crate) static IBL_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "ibl",
-    &[
-        BindingDesc::new(0, DescKind::SampledImage, stages(&[FS, CS])),
-        BindingDesc::new(1, DescKind::Sampler, stages(&[FS, CS])),
-        BindingDesc::new(2, DescKind::SampledImage, FS),
-        BindingDesc::new(3, DescKind::StorageBuffer, stages(&[FS, CS])),
-        BindingDesc::new(4, DescKind::StorageBuffer, stages(&[FS, CS])),
-    ],
-);
+/// 合成/透明前向/GI 共用的 IBL 采样集真源收在底座 `shared_layouts`。
+pub(crate) use crate::render::core::binding::shared_layouts::IBL_SET_DESC;
 
 // ===== RAII 句柄封装 =====
 

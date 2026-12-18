@@ -23,9 +23,7 @@ use bevy::log::{debug, info};
 
 use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
-use crate::render::core::binding::set_layout::{
-    BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
-};
+use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::device::context::Context;
 use crate::render::core::device::sampler::anisotropy_settings;
 use crate::render::core::target::color::{ColorTarget, HDR_FORMAT};
@@ -51,23 +49,8 @@ const SAMPLED_BINDING_SAMPLER: u32 = 4;
 const SAMPLED_BINDING_MATPARAM: u32 = 5;
 const SAMPLED_BINDING_EMISSIVE: u32 = 6;
 
-const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
-const FS_CS: vk::ShaderStageFlags =
-    crate::render::core::binding::set_layout::stages(&[FS, vk::ShaderStageFlags::COMPUTE]);
-
-/// G-buffer 采样集：六张附件视图 + 一个共享采样器，片元与 compute 阶段读。
-pub(crate) static GBUFFER_SAMPLED_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "gbuffer_sampled",
-    &[
-        BindingDesc::new(SAMPLED_BINDING_ALBEDO, DescKind::SampledImage, FS_CS),
-        BindingDesc::new(SAMPLED_BINDING_NORMAL, DescKind::SampledImage, FS_CS),
-        BindingDesc::new(SAMPLED_BINDING_HDR, DescKind::SampledImage, FS_CS),
-        BindingDesc::new(SAMPLED_BINDING_DEPTH, DescKind::SampledImage, FS_CS),
-        BindingDesc::new(SAMPLED_BINDING_MATPARAM, DescKind::SampledImage, FS_CS),
-        BindingDesc::new(SAMPLED_BINDING_EMISSIVE, DescKind::SampledImage, FS_CS),
-        BindingDesc::new(SAMPLED_BINDING_SAMPLER, DescKind::Sampler, FS_CS),
-    ],
-);
+/// G-buffer 采样集真源收在底座 `shared_layouts`（跨骨架/皮肤共享）。
+pub(crate) use crate::render::core::binding::shared_layouts::GBUFFER_SAMPLED_SET_DESC;
 
 /// 每帧槽一份的 G-buffer 附件（在飞两帧并发写各自槽位）。
 struct GBufferSlot {
@@ -453,6 +436,7 @@ fn create_static_sampler(ctx: &Context) -> Result<vk::Sampler> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::core::binding::set_layout::DescKind;
 
     /// 锁定 GBUFFER_SAMPLED_SET_DESC 槽位契约，避免冲击下游全部着色器（lighting/ssao/reflection/gi/shadow/post）。
     #[test]

@@ -33,11 +33,8 @@ const SMAA_BINDING_TEX2: u32 = 4;
 const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 const VS_FS: vk::ShaderStageFlags = stages(&[vk::ShaderStageFlags::VERTEX, FS]);
 
-/// LDR 后链颜色目标格式（tonemap 写、SMAA 采、ColorScope 采、patch/wire 调试视图写）：
-/// 使用 `R8G8B8A8_SRGB` 由硬件在写出时做 sRGB 编码、采样时解码回线性，
-/// 消除 8-bit 线性 UNORM 暗部 `0→13→22` 量化断层，同时 `frame_dump` 直接读回真 sRGB 字节。
-/// 稳定重导出于 `passes::post::smaa::LDR_FORMAT`。
-pub const LDR_FORMAT: vk::Format = vk::Format::R8G8B8A8_SRGB;
+/// LDR 后链颜色目标格式真源收在底座 `shared_layouts`。
+pub use crate::render::core::binding::shared_layouts::LDR_FORMAT;
 
 /// SMAA 非颜色数据格式（area/search LUT、edges、blend 权重附件须保持线性 UNORM）。
 pub(crate) const SMAA_DATA_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;

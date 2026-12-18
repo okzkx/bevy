@@ -17,7 +17,7 @@ use crate::render::gi_port::{
     read_scgi_stats, GiCensusParams, GiEstimateProbeParams, GiSetParams, ScgiLowProbeParams,
     ScgiStatsParams,
 };
-use crate::render::GiSettings;
+use crate::render::{GBufferGpu, GiSettings, PortError, PostGpu, ProbeGBufferTargets};
 
 /// `gi_dump` 参数：`path` 必填；`slot` 可选（帧槽 0/1）。
 #[derive(serde::Deserialize)]
@@ -81,5 +81,23 @@ pub(crate) fn gi_census(In(params): In<Option<Value>>, world: &mut World) -> Brp
 #[system]
 pub(crate) fn gi_estimate_probe(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: GiEstimateProbeParams = parse_params_or_default(params)?;
-    read_gi_estimate_probe(p, world).map_err(port_err)
+    read_gi_estimate_probe(p, world, |w, slot| {
+        let gbuffer = w
+            .get_resource::<GBufferGpu>()
+            .ok_or_else(|| PortError::internal("资源缺席：GBufferGpu"))?
+            .targets();
+        let extent = w
+            .get_resource::<PostGpu>()
+            .ok_or_else(|| PortError::internal("资源缺席：PostGpu"))?
+            .smaa()
+            .ldr_extent();
+        Ok(ProbeGBufferTargets {
+            extent,
+            normal: gbuffer.normal_image(slot),
+            albedo: gbuffer.albedo_image(slot),
+            matparam: gbuffer.matparam_image(slot),
+            hdr: gbuffer.hdr_image(slot),
+        })
+    })
+    .map_err(port_err)
 }

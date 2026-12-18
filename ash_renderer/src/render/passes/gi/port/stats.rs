@@ -11,7 +11,7 @@ use crate::render::core::port_error::{
     port_res as res, port_res_mut as res_mut, port_u32_at as u32_at, PortError,
 };
 use crate::render::feature_pass::RenderFeatureHost;
-use crate::render::frame::frame_pool::FramePool;
+use crate::render::core::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::GI_INV_PRE_EXPOSURE;
 use crate::render::passes::gi::config::{GiGateTier, GiSettings, STATIC_FRAMES_TO_FREEZE};
 use crate::render::passes::gi::gi_feature::GiFeature;

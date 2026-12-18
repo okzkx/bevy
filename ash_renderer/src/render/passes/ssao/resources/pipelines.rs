@@ -11,7 +11,7 @@ use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::ComputeHandles;
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::core::binding::shared_layouts::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 
 use super::targets::SSAO_STORAGE_SET_DESC;

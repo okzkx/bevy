@@ -24,7 +24,7 @@ use crate::render::core::pipeline::graphics::{
     PipelineHandle,
 };
 use crate::render::core::record::graphics::{bind_graphics, set_viewport_scissor, PipelineRef};
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::core::binding::shared_layouts::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;

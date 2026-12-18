@@ -3,7 +3,7 @@
 
 use bevy::math::{Mat4, Vec3, Vec4};
 
-use crate::render::passes::visibility::cull::frustum_planes;
+use crate::render::core::math::frustum::frustum_planes;
 
 /// 级联数量。
 pub const SHADOW_CASCADES: usize = 4;
@@ -264,7 +264,7 @@ pub fn cascade_matrices(input: &ShadowCascadeInput) -> ShadowCascades {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::passes::visibility::cull::aabb_visible;
+    use crate::render::core::math::frustum::aabb_visible;
     use bevy::camera::{CameraProjection, PerspectiveProjection};
     use bevy::math::Quat;
 

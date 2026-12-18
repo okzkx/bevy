@@ -8,8 +8,8 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::diagnostics::FrameStopwatch,
     render::{
-        visibility_prep::HizFrameDraw, ClusterFrameDraw, RenderFeatures, SceneResources, UiDraw,
-        UploadWait,
+        record_frame, visibility_prep::HizFrameDraw, ClusterFrameDraw, RenderFeatures,
+        SceneResources, UiDraw, UploadWait,
     },
 };
 
@@ -74,9 +74,7 @@ pub(super) fn run_submit_stage(
         feature_host: (!core.aux.feature_host.is_empty()).then_some(&core.aux.feature_host),
         upload_wait: UploadWait::snapshot(&core.gpu.uploader),
     };
-    core.gpu
-        .frames
-        .record_frame(&target, &mut feature, &res)
+    record_frame(&core.gpu.frames, &target, &mut feature, &res)
         .or_fatal("录制/提交失败，渲染链无法继续")?;
     let has_exposure = feature.post.has_exposure();
     let has_cluster_build = feature.cluster.build.is_some();

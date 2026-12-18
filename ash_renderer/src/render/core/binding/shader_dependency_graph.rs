@@ -8,8 +8,6 @@ use ash_shader_compiler::{
     discover_shader_entries, expand_imports, LoadedShaderDir, ShaderCompileError,
 };
 
-use crate::render::registry::ALL_PIPELINES;
-
 use super::pipeline_layout::PipelineDesc;
 use super::shader_library::RuntimeShader;
 
@@ -170,8 +168,11 @@ impl ShaderDependencyGraph {
 
     /// 查出一组入口 `stem` 对应的所有已登记管线配方（供重载前全量 ABI 对账与日志展示）。
     #[must_use]
-    pub(crate) fn affected_pipelines(stems: &HashSet<String>) -> Vec<&'static PipelineDesc> {
-        ALL_PIPELINES
+    pub fn affected_pipelines(
+        pipelines: &[&'static PipelineDesc],
+        stems: &HashSet<String>,
+    ) -> Vec<&'static PipelineDesc> {
+        pipelines
             .iter()
             .copied()
             .filter(|desc| stems.contains(desc.shader))
@@ -183,10 +184,11 @@ impl ShaderDependencyGraph {
     /// 任一入口缺失、binding 类型/槽位/阶段变化、push 范围超界或颜色输出数变化都会被拦下，
     /// 返回清晰中文错误并附带重启提示，不碰任何已有 Vulkan 管线。
     pub fn validate_reloaded_abi(
+        pipelines: &[&'static PipelineDesc],
         compiled: &HashMap<String, RuntimeShader>,
     ) -> Result<Vec<&'static str>, Vec<String>> {
         let stems: HashSet<String> = compiled.keys().cloned().collect();
-        let affected = Self::affected_pipelines(&stems);
+        let affected = Self::affected_pipelines(pipelines, &stems);
         let mut errors = Vec::new();
         let mut labels = Vec::with_capacity(affected.len());
         for desc in affected {
@@ -255,7 +257,7 @@ fn common_fragment_key(path: &Path, common_dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ash_shader_compiler::{compile_entry_file, compile_wgsl, locate_spirv_val};
+    use ash_shader_compiler::compile_wgsl;
 
     #[test]
     fn scans_repo_shaders_and_resolves_common_reverse_dependencies() {
@@ -289,35 +291,52 @@ mod tests {
 
         // 对应管线表应覆盖 present_tonemap 管线
         let stem_set: HashSet<String> = affected.into_iter().collect();
-        let pipelines = ShaderDependencyGraph::affected_pipelines(&stem_set);
+        let pipelines = ShaderDependencyGraph::affected_pipelines(&[&TEST_TONEMAP_DESC], &stem_set);
         assert!(pipelines.iter().any(|p| p.label == "present_tonemap"));
     }
 
+    static TEST_TONEMAP_DESC: PipelineDesc = PipelineDesc {
+        label: "present_tonemap",
+        shader: "present_tonemap",
+        entries: &[c"vs_main", c"fs_main"],
+        sets: &[],
+        push: None,
+        color_formats: &[ash::vk::Format::R8G8B8A8_SRGB],
+        depth_format: None,
+    };
+
     #[test]
     fn validate_reloaded_abi_accepts_valid_and_rejects_interface_breaks() {
-        let shaders_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
-        let common_dir = shaders_dir.join("common");
-        let val_exe = locate_spirv_val();
+        let valid_wgsl = r#"
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
 
-        // 1. 合法重编 present_tonemap：必须通过全部管线对账
-        let entry_path = shaders_dir.join("post").join("present_tonemap.wgsl");
-        let (_, compiled) = compile_entry_file(
-            &entry_path,
-            &common_dir,
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0);
+}
+"#;
+        let compiled = compile_wgsl(
+            valid_wgsl,
+            "present_tonemap.wgsl",
             "present_tonemap",
-            val_exe.as_deref(),
+            None,
+            None,
         )
-        .expect("编译 present_tonemap");
+        .expect("编译测试着色器");
         let mut valid_map = HashMap::new();
         valid_map.insert(
             "present_tonemap".to_owned(),
             RuntimeShader::from_compiled(compiled),
         );
-        let ok_labels = ShaderDependencyGraph::validate_reloaded_abi(&valid_map)
-            .expect("同接口重编必须通过 ABI 对账");
+        let ok_labels =
+            ShaderDependencyGraph::validate_reloaded_abi(&[&TEST_TONEMAP_DESC], &valid_map)
+                .expect("同接口重编必须通过 ABI 对账");
         assert_eq!(ok_labels, vec!["present_tonemap"]);
 
-        // 2. 破坏接口：给 present_tonemap 塞入不存在的 @group(9) @binding(0)
+        // 2. 破坏接口：塞入不存在的 @group(9) @binding(0)
         let broken_binding_wgsl = r#"
 @group(9) @binding(0) var<uniform> extra_bad: vec4<f32>;
 
@@ -344,7 +363,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             "present_tonemap".to_owned(),
             RuntimeShader::from_compiled(broken),
         );
-        let errs = ShaderDependencyGraph::validate_reloaded_abi(&broken_map)
+        let errs = ShaderDependencyGraph::validate_reloaded_abi(&[&TEST_TONEMAP_DESC], &broken_map)
             .expect_err("破坏 binding ABI 必须被拒");
         assert!(
             errs.iter().any(|e| e.contains("@group(9)") && e.contains("重启")),
@@ -376,7 +395,7 @@ fn fs_wrong() -> @location(0) vec4<f32> {
             "present_tonemap".to_owned(),
             RuntimeShader::from_compiled(broken_entry),
         );
-        let errs = ShaderDependencyGraph::validate_reloaded_abi(&entry_map)
+        let errs = ShaderDependencyGraph::validate_reloaded_abi(&[&TEST_TONEMAP_DESC], &entry_map)
             .expect_err("缺失入口必须被拒");
         assert!(
             errs.iter().any(|e| e.contains("没有入口 fs_main")),

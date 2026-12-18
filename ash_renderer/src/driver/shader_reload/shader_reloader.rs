@@ -18,7 +18,7 @@ use ash_macros::system;
 use crate::common::error::{Result, VulkanError};
 use crate::render::{
     Context, CoreRenderPacksMut, PipelineReloader, RenderFeatureHost, RuntimeShader, SetLayouts,
-    ShaderDependencyGraph, ShaderLibrary, ShaderReloadState, ShaderReloadTrigger,
+    ShaderDependencyGraph, ShaderLibrary, ShaderReloadState, ShaderReloadTrigger, ALL_PIPELINES,
 };
 
 use super::shader_dir::{resolve_shader_cache_dir, resolve_shaders_dir};
@@ -279,7 +279,9 @@ fn execute_reload_batch(
     }
 
     // 2. 用新反射 ABI 对所有受影响管线跑完整 PipelineDesc::check_with() 对账
-    if let Err(abi_errors) = ShaderDependencyGraph::validate_reloaded_abi(&compiled_map) {
+    if let Err(abi_errors) =
+        ShaderDependencyGraph::validate_reloaded_abi(ALL_PIPELINES, &compiled_map)
+    {
         let msg = abi_errors.join("\n");
         error!("[shader-reload] 接口对账未通过，已保留旧管线：\n{msg}");
         state.record_failure(

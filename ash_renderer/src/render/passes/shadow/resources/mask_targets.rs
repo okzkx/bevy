@@ -7,24 +7,15 @@ use ash::{vk, Device};
 
 use crate::common::error::Result;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
-use crate::render::core::binding::set_layout::{
-    BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
-};
+use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::device::buffer::create_bound_image_memory;
 use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 /// 屏幕阴影遮罩附件格式：8-bit 单通道归一化可见度（1600×900 仅 1.37 MiB/张）。
 pub const SHADOW_MASK_FORMAT: vk::Format = vk::Format::R8_UNORM;
 
-/// 屏幕阴影遮罩采样集（供 `shadow_denoise` set2 与 `gbuffer_composite` set7 共用）。
-pub(crate) static SHADOW_MASK_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "shadow_mask",
-    &[BindingDesc::new(
-        0,
-        DescKind::SampledImage,
-        vk::ShaderStageFlags::FRAGMENT,
-    )],
-);
+/// 屏幕阴影遮罩采样集真源收在底座 `shared_layouts`。
+pub(crate) use crate::render::core::binding::shared_layouts::SHADOW_MASK_SET_DESC;
 
 /// 全分辨率屏幕阴影遮罩目标族（resize 级）。
 pub struct ShadowMaskTargets {

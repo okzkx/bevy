@@ -24,9 +24,6 @@ pub mod port;
 pub mod resources;
 pub mod visibility_gpu;
 
-// 兼容 `passes/shadow/config/cascades.rs` 的稳定契约路径 `visibility::cull::{frustum_planes, aabb_visible}`。
-pub(crate) use self::config::cull;
-
 pub use self::config::{
     CullDiagnostics, CullSettings, IndirectStats, LodDiagnostics, LodSettings,
     OcclusionDiagnostics, OcclusionFallback, OcclusionSettings,

@@ -9,13 +9,16 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use crate::render::{ALL_PIPELINES, ALL_SETS};
+use crate::remote::common::params::res;
+use crate::render::LayoutContractRegistry;
 
 /// `ash_renderer/layout_contract`：布局契约报表（只读）。`sets` = 各 set 声明的
 /// binding 表；`pipelines` = 各管线配方（shader/入口/set 序列/push/附件格式）。
 #[system]
-pub(crate) fn layout_contract(In(_params): In<Option<Value>>) -> BrpResult {
-    let sets: Vec<Value> = ALL_SETS
+pub(crate) fn layout_contract(In(_params): In<Option<Value>>, world: &World) -> BrpResult {
+    let registry = res::<LayoutContractRegistry>(world)?;
+    let sets: Vec<Value> = registry
+        .sets
         .iter()
         .map(|desc| {
             json!({
@@ -31,7 +34,8 @@ pub(crate) fn layout_contract(In(_params): In<Option<Value>>) -> BrpResult {
             })
         })
         .collect();
-    let pipelines: Vec<Value> = ALL_PIPELINES
+    let pipelines: Vec<Value> = registry
+        .pipelines
         .iter()
         .map(|desc| {
             json!({

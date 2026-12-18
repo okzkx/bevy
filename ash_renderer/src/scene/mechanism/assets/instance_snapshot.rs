@@ -9,9 +9,7 @@ use bevy::prelude::*;
 
 use crate::common::material::AshMaterial;
 
-use crate::render::{
-    instance_abi::conservative_world_aabb, visibility_port::decode_lod_gap_bits, MeshPool,
-};
+use crate::render::{decode_lod_gap_bits, instance_abi::conservative_world_aabb, MeshPool};
 
 use super::{AssetInvalidations, GapMode, GapSnapshot, InstanceLedger, ResidencySettings};
 

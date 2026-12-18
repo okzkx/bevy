@@ -11,7 +11,7 @@ use crate::common::ppm::encode_rgb8_ppm;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::one_shot_readback::readback_image_region;
 use crate::render::core::port_error::{port_internal as internal_err, port_res as res, PortError};
-use crate::render::frame::frame_pool::FramePool;
+use crate::render::core::frame_pool::FramePool;
 
 use super::super::config::RayTracingSettings;
 use super::super::ray_tracing_gpu::RayTracingGpu;

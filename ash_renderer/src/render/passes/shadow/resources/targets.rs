@@ -5,9 +5,7 @@ use bevy::log::info;
 
 use crate::common::error::Result;
 use crate::render::core::binding::descriptor_writer::DescriptorWriter;
-use crate::render::core::binding::set_layout::{
-    stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
-};
+use crate::render::core::binding::set_layout::{DescSet, SetLayout};
 use crate::render::core::device::buffer::{BufferHandle, GpuBuffer};
 use crate::render::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
@@ -17,77 +15,15 @@ use super::depth_array::{ShadowDepthArray, SHADOW_ARRAY_LAYERS};
 use super::mask_targets::ShadowMaskTargets;
 use super::uniforms::SHADOW_UBO_SIZE;
 
-pub const SHADOW_BINDING_UNIFORM: u32 = 0;
-/// 5 层深度数组采样视图（`texture_depth_2d_array`）。
-pub const SHADOW_BINDING_MAP_ARRAY: u32 = 1;
-/// 硬件深度比较采样器（`sampler_comparison`，`CompareOp::GREATER_OR_EQUAL`）。
-pub const SHADOW_BINDING_CMP_SAMPLER: u32 = 2;
-pub const SHADOW_BINDING_MARK0: u32 = 5;
-pub const SHADOW_BINDING_CMD0: u32 = 6;
-/// MASK 行命令环（b10..b12，仅覆盖 c0..c2）。
-pub const SHADOW_BINDING_MASK_CMD0: u32 = 10;
-/// 压缩计数（b13）：12×u32，单面不透明 c0..3 + 双面不透明 c0..3 + MASK c0..2 + 预留。
-pub const SHADOW_BINDING_COUNTS: u32 = 13;
-/// 双面不透明命令环（b14..b17，覆盖全 4 级 c0..c3，绑定无背面剔除深度管线）。
-pub const SHADOW_BINDING_DOUBLE_SIDED_CMD0: u32 = 14;
+pub use crate::render::core::binding::shared_layouts::{
+    SHADOW_BINDING_CMP_SAMPLER, SHADOW_BINDING_CMD0, SHADOW_BINDING_COUNTS,
+    SHADOW_BINDING_DOUBLE_SIDED_CMD0, SHADOW_BINDING_MAP_ARRAY, SHADOW_BINDING_MARK0,
+    SHADOW_BINDING_MASK_CMD0, SHADOW_BINDING_UNIFORM, SHADOW_SET_DESC,
+};
 
 const _: () = assert!(
     SHADOW_CASCADES == 4 && MAX_MASK_CASCADES == 3 && SHADOW_ARRAY_LAYERS == 5,
     "SHADOW_SET_DESC 固定 5 层深度数组 + 4 级单面不透明 + 4 级双面不透明 + 3 级 MASK"
-);
-const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
-const FS: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
-
-/// shadow 集：b0 UBO / b1 5 层深度数组 / b2 硬件比较采样器 / b5 DEVICE_LOCAL 标记 /
-/// b6..b9 单面不透明命令环 / b10..b12 MASK 命令环 / b13 压缩计数 / b14..b17 双面不透明命令环。
-pub(crate) static SHADOW_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "shadow",
-    &[
-        BindingDesc::new(
-            SHADOW_BINDING_UNIFORM,
-            DescKind::UniformBuffer,
-            stages(&[vk::ShaderStageFlags::VERTEX, FS, CS]),
-        ),
-        BindingDesc::new(
-            SHADOW_BINDING_MAP_ARRAY,
-            DescKind::SampledImage,
-            stages(&[FS, CS]),
-        ),
-        BindingDesc::new(
-            SHADOW_BINDING_CMP_SAMPLER,
-            DescKind::Sampler,
-            stages(&[FS, CS]),
-        ),
-        BindingDesc::new(SHADOW_BINDING_MARK0, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_CMD0, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_CMD0 + 1, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_CMD0 + 2, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_CMD0 + 3, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_MASK_CMD0, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 1, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_MASK_CMD0 + 2, DescKind::StorageBuffer, CS),
-        BindingDesc::new(SHADOW_BINDING_COUNTS, DescKind::StorageBuffer, CS),
-        BindingDesc::new(
-            SHADOW_BINDING_DOUBLE_SIDED_CMD0,
-            DescKind::StorageBuffer,
-            CS,
-        ),
-        BindingDesc::new(
-            SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 1,
-            DescKind::StorageBuffer,
-            CS,
-        ),
-        BindingDesc::new(
-            SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 2,
-            DescKind::StorageBuffer,
-            CS,
-        ),
-        BindingDesc::new(
-            SHADOW_BINDING_DOUBLE_SIDED_CMD0 + 3,
-            DescKind::StorageBuffer,
-            CS,
-        ),
-    ],
 );
 
 /// shadow 资源族（5 层深度数组 + 缓冲族 + 屏幕遮罩目标族 + 描述符集）。

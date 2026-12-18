@@ -406,7 +406,7 @@ fn compute_mesh_local_aabb(mesh: &Mesh) -> Option<([f32; 3], [f32; 3])> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{debug_draw_port::project_world_to_logical, LightGizmoKind};
+    use crate::render::{project_world_to_logical, LightGizmoKind};
     use bevy::camera::CameraProjection;
 
     #[test]

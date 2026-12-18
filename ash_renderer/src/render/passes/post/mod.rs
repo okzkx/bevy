@@ -21,11 +21,6 @@ pub mod port;
 pub mod post_gpu;
 pub(crate) mod resources;
 
-/// 稳定重出口 `LDR_FORMAT`，供 GI 调试管线复用同一后链 LDR 像素格式。
-pub mod smaa {
-    pub use super::resources::smaa_targets::LDR_FORMAT;
-}
-
 pub use self::config::{
     AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeSettings, ExposureSettings,
     SmaaSettings, TodGradeState, POST_PARAM_RANGES,

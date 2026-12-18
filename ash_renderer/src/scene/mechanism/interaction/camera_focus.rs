@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
 };
 
-use crate::render::{instance_abi::conservative_world_aabb, LightingGpu, MeshPool};
+use crate::render::{instance_abi::conservative_world_aabb, LocalLightLookupHook, MeshPool};
 use crate::scene::mechanism::assets::InstanceLedger;
 
 use super::camera_orbit::{CameraOrbit, MAX_ORBIT_RADIUS, MIN_ORBIT_RADIUS};
@@ -90,17 +90,12 @@ pub fn selected_world_aabb(world: &World, selected: &SelectedEntity) -> Option<(
             return Some((pos - Vec3::splat(half), pos + Vec3::splat(half)));
         }
     }
-    // 3. 纯 BRP 注入局部灯槽：从常驻灯表读位置与作用半径
+    // 3. 纯 BRP 注入局部灯槽：经驱动层挂入的查询钩子读位置与作用半径
     if let Some(slot) = selected.light_slot()
-        && let Some(lighting) = world.get_resource::<LightingGpu>()
-        && let Some(record) = lighting.clusters().light_record(slot)
+        && let Some(hook) = world.get_resource::<LocalLightLookupHook>()
+        && let Some((pos, radius)) = (hook.0)(world, slot)
     {
-        let pos = Vec3::new(
-            record.pos_radius[0],
-            record.pos_radius[1],
-            record.pos_radius[2],
-        );
-        let half = (record.pos_radius[3] * 0.45).clamp(0.6, 8.0);
+        let half = (radius * 0.45).clamp(0.6, 8.0);
         return Some((pos - Vec3::splat(half), pos + Vec3::splat(half)));
     }
     None

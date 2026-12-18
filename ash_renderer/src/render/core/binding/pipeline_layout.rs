@@ -20,14 +20,14 @@ use super::shader_library::{RuntimeShader, ShaderLibrary};
 
 /// push 范围（偏移恒 0）。
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PushRange {
+pub struct PushRange {
     pub stages: vk::ShaderStageFlags,
     pub size: u32,
 }
 
 /// 一条管线的布局配方。`sets[i]` 就是 set i；`shader` 为外部着色器逻辑名（如 `"gbuffer_write"`）。
 #[derive(Debug)]
-pub(crate) struct PipelineDesc {
+pub struct PipelineDesc {
     pub label: &'static str,
     pub shader: &'static str,
     pub entries: &'static [&'static CStr],

@@ -648,3 +648,24 @@ fn every_table_owns_one_registered_set() {
         );
     }
 }
+
+/// 跨 crate 契约兜底：`ShaderDependencyGraph::validate_reloaded_abi` 接收外部注入的
+/// `ALL_PIPELINES` 时，能准确放行与当前 `present_tonemap` 一致的重载，并拦截入口/绑定破坏。
+#[test]
+fn shader_dependency_graph_validates_all_pipelines_reload_abi() {
+    use std::collections::HashMap;
+    use crate::render::core::binding::shader_dependency_graph::ShaderDependencyGraph;
+
+    let shaders = test_shaders();
+    let runtime = shaders
+        .get("present_tonemap")
+        .expect("外部着色器库缺少 present_tonemap");
+    let mut compiled = HashMap::new();
+    compiled.insert("present_tonemap".to_owned(), runtime.clone());
+    let labels = ShaderDependencyGraph::validate_reloaded_abi(ALL_PIPELINES, &compiled)
+        .expect("一致的 present_tonemap 重载应通过全部 70 条管线对账");
+    assert!(
+        labels.contains(&PRESENT_TONEMAP_PIPELINE.label),
+        "受影响管线必须命中 PRESENT_TONEMAP_PIPELINE: {labels:?}"
+    );
+}

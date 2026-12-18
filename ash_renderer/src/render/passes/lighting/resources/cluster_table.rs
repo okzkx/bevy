@@ -6,9 +6,7 @@ use ash::{vk, Device};
 use bevy::log::{debug, info};
 
 use crate::common::error::Result;
-use crate::render::core::binding::set_layout::{
-    stages, BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
-};
+use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayoutDesc};
 use crate::render::core::binding::storage_sets;
 use crate::render::core::binding::table::Table;
 use crate::render::core::device::buffer::{BufferRole, FrameRings, GpuBuffer};
@@ -22,21 +20,8 @@ use super::super::config::{
 };
 use super::light_store::LightStore;
 
-const CS_FS: vk::ShaderStageFlags = stages(&[
-    vk::ShaderStageFlags::COMPUTE,
-    vk::ShaderStageFlags::FRAGMENT,
-]);
-
-/// 光源分簇集：b0 均匀数据 / b1 光源常驻表 / b2 每格列表 / b3 每格计数。
-pub(crate) static LIGHT_CLUSTER_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "light_clusters",
-    &[
-        BindingDesc::new(0, DescKind::StorageBuffer, CS_FS),
-        BindingDesc::new(1, DescKind::StorageBuffer, CS_FS),
-        BindingDesc::new(2, DescKind::StorageBuffer, CS_FS),
-        BindingDesc::new(3, DescKind::StorageBuffer, CS_FS),
-    ],
-);
+/// 光源分簇集真源收在底座 `shared_layouts`。
+pub(crate) use crate::render::core::binding::shared_layouts::LIGHT_CLUSTER_SET_DESC;
 
 /// 光源分簇表，每帧槽一份。set 布局：b0 均匀数据 / b1 光源常驻存储 / b2 每格列表 / b3 每格计数。
 /// `cluster_build` 写，合成与透明前向读，透明收集只读 b0；`GI` 只读 `lights` 转发方法。

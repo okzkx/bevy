@@ -148,10 +148,5 @@ pub fn apply_lod_params(
     Ok(*settings)
 }
 
-/// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表。
-#[must_use]
-pub fn decode_lod_gap_bits(bits: u32) -> Vec<u32> {
-    (0..MAX_LOD_LEVELS)
-        .filter(|level| (bits >> level) & 1 == 1)
-        .collect()
-}
+/// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表（真源收在底座 `render::core::math::frustum`）。
+pub use crate::render::core::math::frustum::decode_lod_gap_bits;

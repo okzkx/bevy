@@ -44,8 +44,8 @@ pub(crate) const OCC_MARK_SIZE: u64 = 4;
 pub const INDIRECT_COMMAND_SIZE: u64 = 20;
 /// 在场环条目字节数（u32 实例槽号）。
 pub(crate) const PRESENCE_ENTRY_SIZE: u64 = 4;
-/// 每实例槽的 LOD 档数：0 = 基准 mesh（与对象记录相同），1..3 = 渐粗变体或缺席。
-pub const MAX_LOD_LEVELS: u32 = 4;
+/// 每实例槽的 LOD 档数：0 = 基准 mesh（与对象记录相同），1..3 = 渐粗变体或缺席（真源收在底座契约）。
+pub use crate::render::core::contracts::lod::MAX_LOD_LEVELS;
 /// LOD 变体条目字节数：first_index/index_count/vertex_base 三个 u32；`index_count = 0` 表示该档未驻留。
 pub const LOD_ENTRY_SIZE: u64 = 12;
 /// LOD 变体表步长（每实例槽 [`MAX_LOD_LEVELS`] 条，按槽号直接寻址）。

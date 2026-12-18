@@ -13,7 +13,7 @@ use bevy::log::info;
 use crate::common::error::Result;
 use crate::render::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use crate::render::core::binding::set_layout::{
-    stages, BindingDesc, DescKind, SetLayoutDesc, SetLayouts,
+    BindingDesc, DescKind, SetLayoutDesc, SetLayouts,
 };
 use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
@@ -24,21 +24,9 @@ use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
-const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 
-/// 场景求交描述符集（分辨率无关）：b0 TLAS / b1 顶点池 / b2 索引池（compute + fragment 共享）。
-pub(crate) static RAY_SCENE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "ray_scene",
-    &[
-        BindingDesc::new(
-            0,
-            DescKind::AccelerationStructure,
-            stages(&[COMPUTE, FRAGMENT]),
-        ),
-        BindingDesc::new(1, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
-        BindingDesc::new(2, DescKind::StorageBuffer, stages(&[COMPUTE, FRAGMENT])),
-    ],
-);
+/// 场景求交描述符集真源收在底座 `shared_layouts`。
+pub(crate) use crate::render::core::binding::shared_layouts::RAY_SCENE_SET_DESC;
 
 /// 光追调试视图描述符集（按需懒分配）：b0 RGBA16F 调试图 / b1 8B 原子统计缓冲。
 pub(crate) static RAY_DEBUG_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(

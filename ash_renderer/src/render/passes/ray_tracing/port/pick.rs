@@ -3,32 +3,15 @@
 use bevy::math::Vec3;
 use bevy::prelude::World;
 
+pub use crate::render::core::contracts::scene_bridge::{GpuRayPickHit, GpuRayPickOutcome};
 use crate::render::core::device::context::Context;
+use crate::render::core::frame_pool::FramePool;
 use crate::render::core::port_error::{port_internal as internal_err, PortError};
-use crate::render::frame::frame_pool::FramePool;
 use crate::render::resident::tables::bindless_texture_table::BindlessTextureTable;
 use crate::render::resident::tables::instance_table::InstanceTable;
 
 use super::super::config::RayTracingSettings;
 use super::super::ray_tracing_gpu::{RayPickQuery, RayTracingGpu};
-
-/// 硬件 TLAS 单射线命中结果（不透明与镂空裁切实例）。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuRayPickHit {
-    pub instance_slot: u32,
-    pub primitive: u32,
-    pub distance: f32,
-    pub world_pos: Vec3,
-    pub front_face: bool,
-}
-
-/// 硬件单射线拾取三态结论：明确区分「正常执行但未命中」与「硬件光追不可用（须走 CPU 兜底）」。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum GpuRayPickOutcome {
-    Hit(GpuRayPickHit),
-    Miss,
-    Unavailable,
-}
 
 /// 按需派发 1 条计算线程对现役 TLAS 执行单射线拾取（平时零显存、零耗时）。
 ///

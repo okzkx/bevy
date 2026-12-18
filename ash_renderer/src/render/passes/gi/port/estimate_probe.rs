@@ -13,7 +13,8 @@ use crate::render::core::port_error::{
     PortError,
 };
 use crate::render::feature_pass::RenderFeatureHost;
-use crate::render::frame::frame_pool::FramePool;
+use crate::render::core::contracts::scene_bridge::ProbeGBufferTargets;
+use crate::render::core::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::{
     cell_index, direction_bucket, flat_normal, resolve_cascade, volume_position, volume_to_storage,
     voxel_size, voxel_warp_position, world_from_depth, GI_INV_PRE_EXPOSURE, INVALID_PATCH,
@@ -42,9 +43,8 @@ fn pixel_input(
     slot: usize,
     pixel: [u32; 2],
     normal_source: u32,
+    targets: ProbeGBufferTargets,
 ) -> Result<PixelInput, PortError> {
-    use crate::render::passes::gbuffer::GBufferGpu;
-    use crate::render::passes::post::PostGpu;
     use crate::render::resident::tables::frame_uniform_table::{
         unpack_frame_uniforms, FrameUniformTable, FRAME_UBO_SIZE,
     };
@@ -59,13 +59,12 @@ fn pixel_input(
     };
     let frame = unpack_frame_uniforms(&frame_bytes).map_err(internal_err("帧 UBO 解包失败"))?;
     let ctx = res::<Context>(world)?;
-    let gbuffer = res::<GBufferGpu>(world)?.targets();
     let scgi = res::<RenderFeatureHost>(world)?
         .feature::<GiFeature>()
         .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
         .gpu()
         .scgi();
-    let extent = res::<PostGpu>(world)?.smaa().ldr_extent();
+    let extent = targets.extent;
     if pixel[0] >= extent.width || pixel[1] >= extent.height {
         return Err(invalid_params("pixel 越出全分辨率目标"));
     }
@@ -117,10 +116,10 @@ fn pixel_input(
         .map_err(internal_err("像素颜色目标回读失败"))
     };
     let sampled = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-    let normal_bytes = read_color(gbuffer.normal_image(slot), sampled, 8)?;
-    let albedo = read_color(gbuffer.albedo_image(slot), sampled, 4)?;
-    let material = read_color(gbuffer.matparam_image(slot), sampled, 4)?;
-    let hdr = read_color(gbuffer.hdr_image(slot), sampled, 8)?;
+    let normal_bytes = read_color(targets.normal, sampled, 8)?;
+    let albedo = read_color(targets.albedo, sampled, 4)?;
+    let material = read_color(targets.matparam, sampled, 4)?;
+    let hdr = read_color(targets.hdr, sampled, 8)?;
     let irradiance = if screen_current {
         Some(read_color(
             scgi.irradiance_image_for(slot),
@@ -247,6 +246,7 @@ pub struct GiEstimateProbeParams {
 pub fn read_gi_estimate_probe(
     mut p: GiEstimateProbeParams,
     world: &mut World,
+    probe_targets: impl FnOnce(&World, usize) -> Result<ProbeGBufferTargets, PortError>,
 ) -> Result<Value, PortError> {
     if p.pixel.is_some()
         && (p.patch.is_some() || p.ring.is_some() || p.position.is_some() || p.normal.is_some())
@@ -290,9 +290,8 @@ pub fn read_gi_estimate_probe(
                 "submission": submission
             }));
         }
-        let extent = res::<crate::render::passes::post::PostGpu>(world)?
-            .smaa()
-            .ldr_extent();
+        let targets = probe_targets(world, slot)?;
+        let extent = targets.extent;
         if submitted.extent != [extent.width, extent.height] {
             return Ok(json!({
                 "enabled": true, "alive": false, "reason": "frame_extent_changed",
@@ -300,7 +299,7 @@ pub fn read_gi_estimate_probe(
             }));
         }
         let PixelInput { surface, value } =
-            pixel_input(world, slot, pixel, submitted.normal_source)?;
+            pixel_input(world, slot, pixel, submitted.normal_source, targets)?;
         input = value;
         input["submission"] = submission.clone();
         let Some((position, normal)) = surface else {

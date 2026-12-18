@@ -28,6 +28,7 @@ pub(crate) mod post;
 pub(crate) mod ray_tracing;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
+pub(crate) mod skin_settings;
 pub(crate) mod sky;
 pub(crate) mod ssao;
 pub(crate) mod transparent;

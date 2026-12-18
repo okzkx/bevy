@@ -4,7 +4,7 @@ use bevy::prelude::World;
 use serde::Deserialize;
 
 use crate::render::core::port_error::{port_internal, port_res, port_res_mut, PortError};
-use crate::render::frame::frame_pool::FramePool;
+use crate::render::core::frame_pool::FramePool;
 
 use super::super::config::{ExposureMode, ExposureSettings};
 use super::super::post_gpu::PostGpu;

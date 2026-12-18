@@ -12,7 +12,7 @@ use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::record::compute::ComputeHandles;
 use crate::render::core::record::graphics::PipelineRef;
 use crate::render::core::target::color::HDR_FORMAT;
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::core::binding::shared_layouts::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 
 use super::super::config::COLOR_SCOPE_PUSH_BYTES;

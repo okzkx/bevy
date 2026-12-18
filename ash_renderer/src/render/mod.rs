@@ -31,12 +31,19 @@ pub use self::core::asset::mesh_convert::{convert_mesh, ConvertedMesh};
 pub use self::core::binding::set_layout::{DescSet, SetLayouts};
 pub use self::core::binding::shader_dependency_graph::ShaderDependencyGraph;
 pub use self::core::binding::shader_library::{RuntimeShader, ShaderLibrary};
+pub use self::core::contracts::light_gizmo_markers::project_world_to_logical;
+pub use self::core::contracts::scene_bridge::{
+    GpuRayPickHit, GpuRayPickHook, GpuRayPickOutcome, LayoutContractRegistry, LocalLightLookupHook,
+    ProbeGBufferTargets,
+};
 pub use self::core::device::buffer::{BufferHandle, GpuBuffer};
 pub use self::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 pub(crate) use self::core::device::sampler as sampler_abi;
 pub use self::core::device::swapchain::Swapchain;
 pub(crate) use self::core::device::transfer as transfer_abi;
 pub use self::core::device::transfer::Uploader;
+pub use self::core::frame_pool::{FramePool, UploadWait};
+pub use self::core::math::frustum::{aabb_visible, decode_lod_gap_bits, frustum_planes};
 pub(crate) use self::core::pipeline::pipeline_reloader::PipelineReloader;
 pub use self::core::pipeline::render_pack_lifecycle::{
     RenderPackLifecycle, RenderPackTier, ResizeContext,
@@ -61,9 +68,10 @@ pub use resident::tables::ring_census_port;
 pub use frame::core_render_packs::{
     CoreRenderPacks, CoreRenderPacksBorrow, CoreRenderPacksMut, CORE_PACK_MANIFEST,
 };
-pub use frame::feature_settings::register_feature_settings;
-pub use frame::frame_pool::{FramePool, UploadWait};
+pub use frame::feature_settings::register_skeleton_settings;
 pub use frame::frame_sync_settings::FrameSyncSettings;
+pub use passes::skin_settings::register_skin_settings;
+pub use frame::record_frame::record_frame;
 pub use frame::render_features::RenderFeatures;
 pub use resident::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;

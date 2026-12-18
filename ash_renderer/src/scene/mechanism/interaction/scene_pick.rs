@@ -9,8 +9,7 @@ use bevy::{
 use crate::common::material::AshMaterial;
 
 use crate::render::{
-    ray_tracing_port::{gpu_ray_pick, GpuRayPickOutcome},
-    LightGizmoScreenHits, MeshPool,
+    GpuRayPickHook, GpuRayPickOutcome, LightGizmoScreenHits, MeshPool,
 };
 use crate::scene::mechanism::assets::InstanceLedger;
 
@@ -48,11 +47,13 @@ pub fn execute_scene_pick(
     )
     .ok_or_else(|| "无法从屏幕坐标与相机矩阵构造有效拾取射线".to_owned())?;
 
-    // 1. 硬件 TLAS 单射线（仅在不强制 CPU 且光追可用时生效）
+    // 1. 硬件 TLAS 单射线（仅在不强制 CPU 且驱动层已挂入光追拾取钩子时生效）
     let gpu_outcome = if req.force_cpu {
         GpuRayPickOutcome::Unavailable
+    } else if let Some(hook) = world.get_resource::<GpuRayPickHook>().copied() {
+        (hook.0)(world, origin, dir, tmin, PICK_TMAX).map_err(|e| e.to_string())?
     } else {
-        gpu_ray_pick(world, origin, dir, tmin, PICK_TMAX).map_err(|e| e.to_string())?
+        GpuRayPickOutcome::Unavailable
     };
 
     let mut best_geom: Option<(f32, Entity, Option<u32>, Vec3, PickMethod)> = None;
@@ -223,9 +224,7 @@ fn read_primary_camera(world: &mut World) -> Result<(Vec3, Mat4, f32), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{
-        debug_draw_port::project_world_to_logical, LightBadgeHitTarget, LightGizmoKind,
-    };
+    use crate::render::{project_world_to_logical, LightBadgeHitTarget, LightGizmoKind};
     use crate::scene::mechanism::assets::update_ledger;
     use crate::scene::mechanism::interaction::selection::SelectionSource;
 

@@ -16,7 +16,7 @@ use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::compute::ComputePipeline;
 use crate::render::core::record::compute::{ComputeHandles, Handoff};
-use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
+use crate::render::core::binding::shared_layouts::LIGHT_CLUSTER_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;
 
 use super::super::config::{

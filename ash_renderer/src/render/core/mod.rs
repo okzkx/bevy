@@ -17,7 +17,9 @@
 
 pub(super) mod asset;
 pub(super) mod binding;
+pub(super) mod contracts;
 pub(super) mod device;
+pub(super) mod frame_pool;
 pub(super) mod math;
 pub(super) mod pipeline;
 pub(super) mod port_error;

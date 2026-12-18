@@ -496,13 +496,9 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
             }
             match sub {
                 "core" => {
-                    let allow_registry =
-                        rel == "render/core/binding/shader_dependency_graph.rs" && target == "registry";
-                    if !allow_registry {
-                        violations.push(format!(
-                            "{rel}:{lineno} `render/core` 禁止向上依赖 `render::{target}`"
-                        ));
-                    }
+                    violations.push(format!(
+                        "{rel}:{lineno} `render/core` 禁止向上依赖 `render::{target}`"
+                    ));
                 }
                 "resident" => {
                     if target != "core" {

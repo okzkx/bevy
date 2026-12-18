@@ -82,15 +82,8 @@ pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     ],
 );
 
-/// 合成 pass 侧采样集：b0 = 对应帧槽全分辨率辐照度（片元读）。
-pub(crate) static SCGI_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "scgi_sample",
-    &[BindingDesc::new(
-        0,
-        DescKind::SampledImage,
-        vk::ShaderStageFlags::FRAGMENT,
-    )],
-);
+/// 合成 pass 侧采样集真源收在底座 `shared_layouts`。
+pub(crate) use crate::render::core::binding::shared_layouts::SCGI_SAMPLE_SET_DESC;
 
 struct LowBundle {
     l0: ScgiImage,

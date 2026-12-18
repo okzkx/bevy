@@ -11,16 +11,15 @@ use crate::render::core::pipeline::graphics::{create_graphics_pipeline, Pipeline
 use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::record::compute::ComputeHandles;
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::core::binding::shared_layouts::{
+    GBUFFER_SAMPLED_SET_DESC, IBL_SET_DESC, LDR_FORMAT, RAY_SCENE_SET_DESC,
+};
 use crate::render::passes::gi::passes::{
     GI_ALLOC_PUSH_SIZE, GI_DENOISE_PUSH_SIZE, GI_EMISSIVE_PLAN_PUSH_SIZE,
     GI_LIGHT_SAMPLING_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SCREEN_GUIDE_PUSH_SIZE,
     GI_SCREEN_TEMPORAL_PUSH_SIZE, GI_SPATIAL_FILTER_PUSH_SIZE, GI_TEMPORAL_FILTER_PUSH_SIZE,
     GI_UPSAMPLE_PUSH_SIZE, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
 };
-use crate::render::passes::ibl::IBL_SET_DESC;
-use crate::render::passes::post::smaa::LDR_FORMAT;
-use crate::render::passes::ray_tracing::RAY_SCENE_SET_DESC;
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;

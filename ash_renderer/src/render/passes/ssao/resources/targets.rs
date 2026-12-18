@@ -15,7 +15,6 @@ use crate::render::core::device::one_shot_image::{init_images_from_undefined, Im
 use crate::render::core::target::color::ColorTarget;
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
-const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
 
 /// AO 图格式：单通道 32 位浮点，可 storage 写、sampled 读与回读。
 const SSAO_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
@@ -29,11 +28,8 @@ pub(crate) static SSAO_STORAGE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     ],
 );
 
-/// 合成 pass 采样集：b0 = 全分辨率 AO（关档绑 1×1 白 dummy）。
-pub(crate) static SSAO_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "ssao_sample",
-    &[BindingDesc::new(0, DescKind::SampledImage, FRAGMENT)],
-);
+/// 合成 pass 采样集真源收在底座 `shared_layouts`。
+pub(crate) use crate::render::core::binding::shared_layouts::SSAO_SAMPLE_SET_DESC;
 
 /// 半分辨率尺寸 = 全分辨率向上取整除以 2（下限 1）。
 pub(crate) fn half_extent(extent: vk::Extent2D) -> vk::Extent2D {

@@ -10,11 +10,10 @@ use crate::render::core::binding::shader_library::ShaderLibrary;
 use crate::render::core::device::context::Context;
 use crate::render::core::pipeline::fullscreen::FullscreenPipeline;
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
-use crate::render::passes::gi::resources::SCGI_SAMPLE_SET_DESC;
-use crate::render::passes::ibl::IBL_SET_DESC;
-use crate::render::passes::shadow::resources::{SHADOW_MASK_SET_DESC, SHADOW_SET_DESC};
-use crate::render::passes::ssao::SSAO_SAMPLE_SET_DESC;
+use crate::render::core::binding::shared_layouts::{
+    GBUFFER_SAMPLED_SET_DESC, IBL_SET_DESC, SCGI_SAMPLE_SET_DESC, SHADOW_MASK_SET_DESC,
+    SHADOW_SET_DESC, SSAO_SAMPLE_SET_DESC,
+};
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 
 use super::super::resources::LIGHT_CLUSTER_SET_DESC;

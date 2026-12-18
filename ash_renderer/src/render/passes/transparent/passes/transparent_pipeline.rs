@@ -13,9 +13,9 @@ use crate::render::core::pipeline::graphics::{
     PipelineHandle,
 };
 use crate::render::core::record::graphics::PipelineRef;
-use crate::render::passes::ibl::IBL_SET_DESC;
-use crate::render::passes::lighting::cluster::LIGHT_CLUSTER_SET_DESC;
-use crate::render::passes::shadow::resources::SHADOW_SET_DESC;
+use crate::render::core::binding::shared_layouts::{
+    IBL_SET_DESC, LIGHT_CLUSTER_SET_DESC, SHADOW_SET_DESC,
+};
 use crate::render::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use crate::render::resident::tables::instance_table::INSTANCE_SET_DESC;

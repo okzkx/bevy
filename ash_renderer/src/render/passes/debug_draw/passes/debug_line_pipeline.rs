@@ -18,7 +18,7 @@ use crate::render::core::device::context::Context;
 use crate::render::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
 use crate::render::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
 use crate::render::core::record::graphics::{bind_graphics, set_viewport_scissor, PipelineRef};
-use crate::render::passes::gbuffer::gbuffer_targets::GBUFFER_SAMPLED_SET_DESC;
+use crate::render::core::binding::shared_layouts::GBUFFER_SAMPLED_SET_DESC;
 use crate::render::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 
 use super::super::config::DEBUG_LINE_VERTEX_STRIDE;

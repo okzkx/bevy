@@ -10,7 +10,7 @@ use crate::render::core::port_error::{
     port_internal as internal_err, port_read_buffer as read_buffer, port_res as res,
     port_res_mut as res_mut, PortError,
 };
-use crate::render::frame::frame_pool::FramePool;
+use crate::render::core::frame_pool::FramePool;
 use crate::render::resident::tables::instance_table::{
     InstanceTable, BLAS_ADDRESS_SIZE, TLAS_INSTANCE_SIZE,
 };
