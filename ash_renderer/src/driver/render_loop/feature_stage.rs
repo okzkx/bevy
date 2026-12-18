@@ -1,8 +1,8 @@
 //! `draw_frame` 功能备料阶段：按数据依赖顺序备齐各功能录制束（直接借用 [`FrameCoreInput`]，
 //! 零中间上下文结构体倒手）：
 //! - 先执行 [`prepare_ray_tracing`] 产出 [`RayTracingPrepared`]，确保 `ready_set` 在首帧与缩窗后即刻就绪；
-//! - 再由 [`prepare_skin_lighting_and_frame_ubo`] 消费 `&RayTracingPrepared`，完成 SSAO → GI → SSR 备料并写入主帧 UBO；
-//! - 最后备齐可见性、缺口采样、透明、阴影、分簇、调试绘、UI 与后处理录制束。
+//! - 再由 [`prepare_skin_lighting_and_frame_ubo`] 消费 `&RayTracingPrepared`，完成 GI 备料并写入主帧 UBO；
+//! - 最后备齐可见性、缺口采样、透明、阴影、分簇、调试绘、UI、后处理与独立托管通道（SSAO / SSR / 衣服）。
 
 use ash::vk;
 use bevy::prelude::*;
@@ -15,10 +15,10 @@ use crate::{
         view::{write_frame_ubo, FrameUboWriteArgs},
     },
     render::{
-        DescSet, FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets,
-        FrameSceneInfo, FrameSunInfo, FrameTimingInfo, GiEmissiveIncrement, GiPreparedFrame,
-        Prepared, RayTracingPrepared, SegmentOutcome, SkinBlackboardOutputs, SsaoFrameDraw,
-        TlasDirtyHint, MAX_FRAMES_IN_FLIGHT, REFLECTION_FEATURE_ID,
+        FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets, FrameSceneInfo,
+        FrameSunInfo, FrameTimingInfo, GiEmissiveIncrement, GiPreparedFrame, RayTracingPrepared,
+        SegmentOutcome, SkinBlackboardOutputs, TlasDirtyHint, MAX_FRAMES_IN_FLIGHT,
+        REFLECTION_FEATURE_ID, SSAO_FEATURE_ID,
     },
 };
 
@@ -34,8 +34,6 @@ use super::stage_state::{
 
 /// 皮肤屏幕前光照录制束产出（同时代表本帧主帧 UBO 已写入）。
 struct SkinLightingPrepared {
-    ssao: Prepared<SsaoFrameDraw>,
-    ssao_set: DescSet,
     gi: GiPreparedFrame,
     scgi_pack: [u32; 4],
 }
@@ -78,7 +76,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
         },
     )?;
 
-    // 皮肤 SSAO / GI / SSR 备料并写入含 SCGI 打包参数的主帧 UBO。
+    // 皮肤 GI 备料并写入含 SCGI 打包参数的主帧 UBO（SSAO / SSR 由托管器在后段统一备料）。
     let skin = prepare_skin_lighting_and_frame_ubo(sc, slot, extent, core, &rt)?;
     watch.rings_prepare_gi_done();
 
@@ -258,7 +256,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             scgi_set: Some(skin.gi.scgi_set),
             gi_frame_summary: Some(skin.scgi_pack),
             outdoor_sky_openness: core.skin.gi.gpu.camera_sky_openness(),
-            ssao_set: Some(skin.ssao_set),
+            ssao_set: None,
             exposure_set: None,
             bloom_set: None,
         });
@@ -285,7 +283,11 @@ pub(super) fn run_feature_stage<'rt, 't>(
         cluster: cluster_prepared.outcome,
         transparent: transparent_prepared.outcome,
         gi: skin.gi.prepared.outcome,
-        ssao: skin.ssao.outcome,
+        ssao: core
+            .aux
+            .feature_host
+            .feature_outcome(SSAO_FEATURE_ID)
+            .unwrap_or(SegmentOutcome::NotReady("托管器缺少 ssao")),
         reflection: core
             .aux
             .feature_host
@@ -308,8 +310,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
         indirect: vis.indirect.draw,
         shadow: shadow_prepared.draw,
         cluster_build: cluster_prepared.draw,
-        ssao: skin.ssao.draw,
-        ssao_set: skin.ssao_set,
         gi: skin.gi.prepared.draw,
         scgi_set: skin.gi.scgi_set,
         post: post_prepared,
@@ -324,7 +324,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
     })
 }
 
-/// 消费已就绪的光追场景集，备料皮肤 SSAO / GI / SSR 并写入主帧 UBO。
+/// 消费已就绪的光追场景集，备料皮肤 GI 并写入主帧 UBO。
 fn prepare_skin_lighting_and_frame_ubo(
     sc: &ScenePrepared,
     slot: usize,
@@ -334,10 +334,6 @@ fn prepare_skin_lighting_and_frame_ubo(
 ) -> Result<SkinLightingPrepared, BevyError> {
     let frame_set = core.gpu.frame_uniform_table.frame_set(slot);
     let gbuffer_set = core.skin.post.gbuffer.sampled_set(slot);
-    let (ssao, ssao_set) =
-        core.skin
-            .ssao
-            .prepare(&core.gpu.ctx, extent, slot, frame_set, gbuffer_set)?;
     let gi = core.skin.gi.prepare(
         &mut core.scratch.gi_local,
         GiFrameArgs {
@@ -382,10 +378,5 @@ fn prepare_skin_lighting_and_frame_ubo(
             scgi: scgi_pack,
         },
     )?;
-    Ok(SkinLightingPrepared {
-        ssao,
-        ssao_set,
-        gi,
-        scgi_pack,
-    })
+    Ok(SkinLightingPrepared { gi, scgi_pack })
 }

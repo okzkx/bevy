@@ -64,7 +64,7 @@ pub use frame::core_render_packs::{
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
-pub use frame::render_features::{GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
+pub use frame::render_features::{GiFeatureDraw, RenderFeatures};
 pub use resident::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
@@ -104,9 +104,7 @@ pub use passes::shadow::{
     ShadowSettings, ShadowUiSnapshot, SHADOW_PARAM_RANGES,
 };
 pub use passes::sky::{port as sky_port, SkySettings, SKY_PARAM_RANGES};
-pub use passes::ssao::{
-    port as ssao_port, SsaoFrameDraw, SsaoGpu, SsaoPrepareInput, SsaoSettings, SSAO_PARAM_RANGES,
-};
+pub use passes::ssao::{port as ssao_port, SsaoSettings, SSAO_FEATURE_ID, SSAO_PARAM_RANGES};
 // post 逻辑跨骨架出口（Tonemap/SMAA）与皮肤润色（Bloom/曝光/校色），保留单一物理包出口
 pub use passes::post::{
     config as post_config, port as post_port, AutoWbState, BloomSettings, ColorGradingSettings,

@@ -16,7 +16,7 @@ use crate::{
         ClusterBuildDraw, DescSet, FrameSample, FrameTrace, GiFrameDraw, GiSettings, IblBakePlan,
         IblSettings, InstanceTable, PostPrepared, RayTracingFrameDraw, RenderFeatureHost,
         RenderMode, SegmentId, SegmentOutcome, ShadowDebugMode, ShadowFrameDraw, SkySettings,
-        SsaoFrameDraw, TraceState, TransparentFrame, VisibilityRingOps,
+        TraceState, TransparentFrame, VisibilityRingOps,
     },
 };
 
@@ -78,8 +78,6 @@ pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) indirect: Option<IndirectDraw>,
     pub(super) shadow: ShadowFrameDraw,
     pub(super) cluster_build: Option<ClusterBuildDraw>,
-    pub(super) ssao: Option<SsaoFrameDraw>,
-    pub(super) ssao_set: DescSet,
     pub(super) gi: Option<GiFrameDraw>,
     pub(super) scgi_set: DescSet,
     pub(super) post: PostPrepared,

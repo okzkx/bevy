@@ -8,7 +8,7 @@ use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
     ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, IblInput, OverlayInput, PostInput,
-    ShadowInput, SsaoInput, TransparentInput, VisibilityInput,
+    ShadowInput, TransparentInput, VisibilityInput,
 };
 use crate::{
     driver::{
@@ -46,13 +46,12 @@ pub(super) struct FrameTimingInput<'w> {
     pub(crate) frame_trace: ResMut<'w, FrameTrace>,
 }
 
-/// 皮肤核心渲染功能取用束（IBL / CSM / GI / SSAO / SSR / 光源分簇 / G-buffer 与后处理链）。
+/// 皮肤核心渲染功能取用束（尚未迁入统一托管器的直管皮肤与共享光源/G-buffer/后处理链）。
 #[derive(SystemParam)]
 pub(super) struct SkinFeatureInputs<'w, 's> {
     pub(super) ibl: IblInput<'w>,
     pub(super) shadow: ShadowInput<'w>,
     pub(super) gi: GiInput<'w>,
-    pub(super) ssao: SsaoInput<'w>,
     pub(super) cluster: ClusterInput<'w, 's>,
     pub(super) post: PostInput<'w>,
 }
@@ -134,7 +133,6 @@ impl<'w, 's> FrameInput<'w, 's> {
             ibl: &mut self.core.skin.ibl.gpu,
             shadow: &mut self.core.skin.shadow.gpu,
             gi: &mut self.core.skin.gi.gpu,
-            ssao: &mut self.core.skin.ssao.gpu,
             post: &mut self.core.skin.post.gpu,
             debug_draw: &mut self.core.aux.debug_draw.gpu,
             overlay: &mut self.core.aux.overlay.gpu,

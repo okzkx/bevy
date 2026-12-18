@@ -10,7 +10,7 @@ use crate::{
     driver::diagnostics::FrameStopwatch,
     render::{
         visibility_prep::HizFrameDraw, ClusterFrameDraw, GiFeatureDraw, RenderFeatures,
-        SceneResources, SsaoFeatureDraw, UiDraw, UploadWait,
+        SceneResources, UiDraw, UploadWait,
     },
 };
 
@@ -74,10 +74,6 @@ pub(super) fn run_submit_stage(
             draw: pf.gi,
             scgi_set: pf.scgi_set,
         },
-        ssao: SsaoFeatureDraw {
-            draw: pf.ssao,
-            set: pf.ssao_set,
-        },
         post: pf.post.draw,
         selection_outline: pf.selection_outline,
         debug_lines: pf.debug_lines,
@@ -93,7 +89,6 @@ pub(super) fn run_submit_stage(
         .frames
         .record_frame(&target, &mut feature, &res)
         .or_fatal("录制/提交失败，渲染链无法继续")?;
-    let has_ssao = feature.ssao.draw.is_some();
     let has_exposure = feature.post.has_exposure();
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();
@@ -113,7 +108,6 @@ pub(super) fn run_submit_stage(
         has_scgi,
         extent,
     );
-    core.skin.ssao.gpu.on_submitted(slot, has_ssao);
     core.aux.feature_host.on_submitted_all(slot);
     watch.record_done();
 

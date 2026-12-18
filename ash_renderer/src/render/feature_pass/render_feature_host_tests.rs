@@ -231,3 +231,78 @@ fn host_drop_destroys_all_clothes_before_all_skin_in_reverse_order() {
         vec!["clothes_2", "clothes_1", "skin_b", "skin_a"]
     );
 }
+
+#[test]
+fn skin_disabled_algorithm_still_publishes_fallback_ssao_set_and_stays_protected() {
+    use ash::vk::{self, Handle};
+    use crate::render::core::binding::set_layout::{DescSet, SetLayoutDesc};
+    use crate::render::feature_pass::FrameBlackboardInit;
+    use crate::render::stats::prepared::SegmentOutcome;
+
+    static TEST_FALLBACK_SET: SetLayoutDesc = SetLayoutDesc {
+        name: "test_fallback_ssao_set",
+        bindings: &[],
+        flags: vk::DescriptorSetLayoutCreateFlags::empty(),
+    };
+
+    struct FallbackSkinSsao {
+        fallback: DescSet,
+        algo_enabled: bool,
+    }
+    impl RenderFeature for FallbackSkinSsao {
+        fn id(&self) -> &'static str {
+            "ssao"
+        }
+        fn label(&self) -> &'static str {
+            "SSAO 测试替身"
+        }
+        fn tier(&self) -> FeatureTier {
+            FeatureTier::Skin
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+        fn prepare(
+            &mut self,
+            ctx: &mut FeaturePrepareCtx<'_>,
+            _queue: &mut RenderPassQueue,
+        ) -> Result<FeaturePrepareOutcome> {
+            // 模拟算法关闭：不入队任何通道，但仍必须向帧资源板发布兜底集以保主合成布局恒定。
+            ctx.blackboard.skin.ssao_set = Some(self.fallback);
+            if !self.algo_enabled {
+                return Ok(FeaturePrepareOutcome::Disabled("SsaoSettings.enabled=false"));
+            }
+            Ok(FeaturePrepareOutcome::Active)
+        }
+        fn render_pass(&self, _pass_index: usize) -> Option<&dyn RenderPass> {
+            None
+        }
+    }
+
+    let dummy_set = DescSet::new(&TEST_FALLBACK_SET, vk::DescriptorSet::from_raw(0xA0));
+    let mut host = RenderFeatureHost::default();
+    host.register(Box::new(FallbackSkinSsao {
+        fallback: dummy_set,
+        algo_enabled: false,
+    }))
+    .unwrap();
+    host.begin_frame(FrameBlackboardInit::default());
+    host.prepare_all_headless().unwrap();
+
+    assert_eq!(host.blackboard().skin.ssao_set, Some(dummy_set));
+    assert!(!host.has_active_passes(RenderPassEvent::PreLighting));
+    assert_eq!(
+        host.feature_outcome("ssao"),
+        Some(SegmentOutcome::Disabled("SsaoSettings.enabled=false"))
+    );
+    assert_eq!(
+        host.set_enabled("ssao", false),
+        Err(FeatureHostError::CoreSkinProtected {
+            id: "ssao",
+            action: "disable",
+        })
+    );
+}
