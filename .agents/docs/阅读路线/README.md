@@ -12,7 +12,7 @@
 flowchart LR
     S["层 1 · 骨架核心<br/>Context / Swapchain / FramePool / Uploader<br/>常驻表与资产池 / Visibility / GBuffer / Lighting / Transparent / RayTracing"]
     K["层 2 · 皮肤（核心基础渲染）<br/>Sky + IBL / Shadow v2 / SCGI v2 / SSAO / SSR / Post"]
-    C["层 3 · 衣服（render/effects/）<br/>VisualEffect + 只读 EffectFrameView<br/>四挂点一行插拔（步骤 16 雾/云/夜空/雨雪等）"]
+    C["层 3 · 衣服（render/effects/）<br/>VisualEffect + 只读 EffectFrameView<br/>四挂点一行插拔（步骤 17 雾/云/夜空/雨雪等）"]
     D["末段 · 调试工具壳<br/>DebugDraw（光源 Gizmo / 描边）+ Overlay（egui / 虚拟鼠标）"]
 
     S --> K
