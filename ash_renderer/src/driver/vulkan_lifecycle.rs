@@ -17,9 +17,10 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        BindlessTextureTable, Context, CoreRenderPacks, EffectRegistry, FramePool,
-        FrameUniformTable, GpuTimer, ImageCache, InstanceTable, MeshPool, RayTracingSettings,
-        SetLayouts, Swapchain, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        mount_clothes_features, BindlessTextureTable, Context, CoreRenderPacks, FeatureCreateCtx,
+        FramePool, FrameUniformTable, GpuTimer, ImageCache, InstanceTable, MeshPool,
+        RayTracingSettings, RenderFeatureHost, SetLayouts, Swapchain, Uploader,
+        MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -45,20 +46,22 @@ pub(super) fn init_vulkan(
         debug: false,
     });
     names.extend(bundle.packs.insert_all(&mut commands));
-    // 衣服层动态注册表（默认空列表，零显存零开销，供步骤 16 起按需一行挂入炫技/自然效果）
-    commands.insert_resource(EffectRegistry::default());
-    names.push("EffectRegistry");
+    let clothes_count = bundle.feature_host.clothes_count();
+    let skin_count = bundle.feature_host.skin_count();
+    commands.insert_resource(bundle.feature_host);
+    names.push("RenderFeatureHost");
     info!(
-        "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
+        "[startup] Vulkan 全链就绪（{MAX_FRAMES_IN_FLIGHT} 帧在飞，常驻表容量 {TABLE_CAPACITY}，托管皮肤 {skin_count} + 衣服 {clothes_count}）：{}；清屏+剔除+遮挡+选档+组装+绘制自下一帧（Last）起",
         names.join(" + "),
     );
     Ok(())
 }
 
-/// 初始化链总产物：底层底座/常驻资源（[`BaseVulkanChain`]）+ 统一装配的 13 个核心功能包（[`CoreRenderPacks`]）。
+/// 初始化链总产物：底层底座/常驻资源（[`BaseVulkanChain`]）+ 统一核心包（[`CoreRenderPacks`]）+ 独立通道托管器（[`RenderFeatureHost`]）。
 struct VulkanBundle {
     base: BaseVulkanChain,
     packs: CoreRenderPacks,
+    feature_host: RenderFeatureHost,
 }
 
 /// 创建链按构造依赖分段：设备根 → 帧级执行件 → 常驻数据 → 统一核心功能包装配（阶段 A/B）。
@@ -97,6 +100,17 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
         swapchain.extent,
     )?;
 
+    // ---- 统一独立渲染通道托管器（挂载衣物层及后续迁入范式的皮肤包） ----
+    let mut feature_host = RenderFeatureHost::default();
+    let mut create_ctx = FeatureCreateCtx {
+        ctx: &ctx,
+        set_layouts: &set_layouts,
+        uploader: &mut uploader,
+        extent: swapchain.extent,
+        ray_tracing_available: packs.ray_tracing_available(),
+    };
+    let _ = mount_clothes_features(&mut feature_host, &mut create_ctx)?;
+
     Ok(VulkanBundle {
         base: BaseVulkanChain {
             set_layouts,
@@ -112,6 +126,7 @@ fn try_init_vulkan(wrapper: &RawHandleWrapper) -> Result<VulkanBundle> {
             instance_table,
         },
         packs,
+        feature_host,
     })
 }
 
@@ -129,14 +144,14 @@ pub(super) fn teardown_vulkan(world: &mut World) {
             Err(e) => warn!("退出排空失败（设备丢失？），继续按反序拆除: {e}"),
         }
     }
-    // 1. 严格按「先脱衣服 → 移出布局索引 → 拆调试壳/皮肤/骨架 → 拆帧池/常驻池/Context」反序拆除
-    world.remove_resource::<EffectRegistry>();
+    // 1. 严格按「先脱衣服再拆托管皮肤（RenderFeatureHost）→ 移出布局索引 → 拆调试壳/剩余包/骨架 → 拆帧池/常驻池/Context」反序拆除
+    world.remove_resource::<RenderFeatureHost>();
     world.remove_resource::<SetLayouts>();
     CoreRenderPacks::remove_all(world);
     // 2. 最后拆除帧池、交换链、常驻表/池与设备根（初始化失败时全为空操作）
     BaseVulkanChain::remove_all(world);
     if had_vulkan {
-        info!("[exit] 退出拆除完成：排空 → 衣服效果层 → 核心功能包（调试壳→皮肤→骨架）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
+        info!("[exit] 退出拆除完成：排空 → 独立通道托管器（先衣服后皮肤）→ 核心功能包（调试壳→皮肤→骨架）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
     }
 }
 

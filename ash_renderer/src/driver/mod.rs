@@ -32,7 +32,9 @@ use bevy::{
     winit::{UpdateMode, WinitSettings},
 };
 
-use crate::render::{register_feature_settings, Context};
+use crate::render::{
+    register_clothes_settings, register_feature_settings, Context, RenderFeatureHost,
+};
 use crate::scene::{execute_scene_pick, DrawListVerify, PendingScenePick};
 use ash_macros::system;
 
@@ -75,6 +77,7 @@ impl Plugin for AshDriverPlugin {
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE));
         // 全部渲染功能的纯数据设置与只读诊断账面统一归口注册（overlay 缺席时 BRP 仍可用）
         register_feature_settings(app);
+        register_clothes_settings(app);
         app
             // DrawList 组装对照账面（BRP 开关对照模式）
             .init_resource::<DrawListVerify>()
@@ -93,6 +96,7 @@ impl Plugin for AshDriverPlugin {
                 Last,
                 (
                     reload_shaders.run_if(resource_exists::<Context>),
+                    extract_feature_settings.run_if(resource_exists::<RenderFeatureHost>),
                     draw_frame.run_if(resource_exists::<Context>),
                     // 颜色校验与自动白平衡测光回读：节流由 ColorScopeReader 自己掌握（默认 125 ms）。
                     refresh_color_scope_snapshot
@@ -118,6 +122,16 @@ impl Plugin for AshDriverPlugin {
 #[system]
 fn announce() {
     info!("[startup] 宿主壳启动：渲染族 8 插件已禁用，无 RenderApp / 无 wgpu 初始化");
+}
+
+#[system]
+fn extract_feature_settings(world: &mut World) {
+    if crate::common::error::fatal_pending() {
+        return;
+    }
+    world.resource_scope(|world, mut host: Mut<RenderFeatureHost>| {
+        host.extract_all_settings(world);
+    });
 }
 
 #[system]

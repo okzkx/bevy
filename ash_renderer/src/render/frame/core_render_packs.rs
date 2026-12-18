@@ -355,7 +355,8 @@ mod tests {
         let tier_rank = |t: RenderPackTier| match t {
             RenderPackTier::Skeleton => 0u8,
             RenderPackTier::Skin => 1,
-            RenderPackTier::DebugShell => 2,
+            RenderPackTier::Clothes => 2,
+            RenderPackTier::DebugShell => 3,
         };
         for pair in CORE_PACK_MANIFEST.windows(2) {
             assert!(

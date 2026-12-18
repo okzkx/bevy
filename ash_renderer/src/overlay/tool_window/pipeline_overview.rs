@@ -155,6 +155,42 @@ impl PipelinePage<'_> {
                 }
             });
 
+        let feature_passes = self.trace.feature_passes();
+        if !feature_passes.is_empty() {
+            ui.separator();
+            ui.strong(format!("独立托管通道（{} 项）", feature_passes.len()));
+            egui::Grid::new("独立托管通道列表")
+                .num_columns(4)
+                .striped(true)
+                .spacing([10.0, 2.0])
+                .show(ui, |ui| {
+                    ui.strong("功能（Feature）");
+                    ui.strong("分层");
+                    ui.strong("本帧通道");
+                    ui.strong("主注入点 / 状态");
+                    ui.end_row();
+                    for item in feature_passes {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(status_color(item.state), item.state.glyph())
+                                .on_hover_text(item.reason.unwrap_or(item.state.label()));
+                            ui.label(item.feature_label)
+                                .on_hover_text(format!("id: {}", item.feature_id));
+                        });
+                        let (tier_text, tier_color) = tier_badge(item.tier);
+                        ui.colored_label(tier_color, tier_text);
+                        ui.monospace(format!("{}", item.pass_count));
+                        let detail = match (item.first_event, item.reason) {
+                            (Some(ev), Some(note)) => format!("{ev}（{note}）"),
+                            (Some(ev), None) => ev.to_owned(),
+                            (None, Some(reason)) => reason.to_owned(),
+                            (None, None) => item.state.label().to_owned(),
+                        };
+                        ui.weak(detail);
+                        ui.end_row();
+                    }
+                });
+        }
+
         ui.separator();
         ui.small("顺序与分组直接取自 FRAME_STAGES 单一真源（①～⑪）；点击 ② / ⑥ / ⑨ 左侧 ▼/▶ 可收起或展开子步骤。");
         jump.unwrap_or(ToolPage::Pipeline)
@@ -294,6 +330,7 @@ fn tier_badge(tier: RenderPackTier) -> (&'static str, egui::Color32) {
     match tier {
         RenderPackTier::Skeleton => ("骨架", egui::Color32::from_rgb(130, 185, 245)),
         RenderPackTier::Skin => ("皮肤", egui::Color32::from_rgb(235, 185, 115)),
+        RenderPackTier::Clothes => ("衣服", egui::Color32::from_rgb(125, 215, 180)),
         RenderPackTier::DebugShell => ("工具", egui::Color32::from_rgb(175, 165, 215)),
     }
 }

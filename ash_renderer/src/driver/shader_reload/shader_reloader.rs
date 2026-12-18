@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use ash_macros::system;
 
 use crate::render::{
-    Context, CoreRenderPacksMut, EffectRegistry, PipelineReloader, RuntimeShader, SetLayouts,
+    Context, CoreRenderPacksMut, PipelineReloader, RenderFeatureHost, RuntimeShader, SetLayouts,
     ShaderDependencyGraph, ShaderOverrides, ShaderReloadState, ShaderReloadTrigger,
 };
 
@@ -91,7 +91,7 @@ pub(crate) fn reload_shaders(
     mut state: ResMut<ShaderReloadState>,
     mut reloader: Option<ResMut<ShaderHotReloader>>,
     mut gpu_packs: CoreRenderPacksMut,
-    mut effects: ResMut<EffectRegistry>,
+    mut feature_host: ResMut<RenderFeatureHost>,
 ) {
     if crate::common::error::fatal_pending() {
         return;
@@ -129,7 +129,7 @@ pub(crate) fn reload_shaders(
                 &layouts,
                 reloader,
                 &mut gpu_packs,
-                &mut effects,
+                &mut feature_host,
                 &mut state,
                 ShaderReloadTrigger::FileWatch,
                 stems,
@@ -159,7 +159,7 @@ pub(crate) fn reload_shaders(
             &layouts,
             reloader,
             &mut gpu_packs,
-            &mut effects,
+            &mut feature_host,
             &mut state,
             req.trigger,
             stems,
@@ -178,7 +178,7 @@ fn execute_reload_batch(
     layouts: &SetLayouts,
     reloader: &mut ShaderHotReloader,
     gpu_packs: &mut CoreRenderPacksMut<'_>,
-    effects: &mut EffectRegistry,
+    feature_host: &mut RenderFeatureHost,
     state: &mut ShaderReloadState,
     trigger: ShaderReloadTrigger,
     stems: Vec<String>,
@@ -282,7 +282,7 @@ fn execute_reload_batch(
         gpu_packs
             .as_borrow_mut()
             .reload_all_pipelines_idle(&mut pipe_reloader)
-            .and_then(|()| effects.reload_all_pipelines_idle(&mut pipe_reloader))
+            .and_then(|()| feature_host.reload_all_pipelines_idle(&mut pipe_reloader))
     };
     match reload_result {
         Ok(()) => {

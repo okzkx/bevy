@@ -9,8 +9,8 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::diagnostics::FrameStopwatch,
     render::{
-        visibility_prep::HizFrameDraw, ClusterFrameDraw, FrameEffects, GiFeatureDraw,
-        RenderFeatures, SceneResources, SsaoFeatureDraw, UiDraw, UploadWait,
+        visibility_prep::HizFrameDraw, ClusterFrameDraw, GiFeatureDraw, RenderFeatures,
+        SceneResources, SsaoFeatureDraw, UiDraw, UploadWait,
     },
 };
 
@@ -87,15 +87,7 @@ pub(super) fn run_submit_stage(
             paint,
             buffers: *buffers,
         }),
-        effects: (!core.aux.effects.is_empty() && core.aux.effects.master_enabled()).then(|| {
-            FrameEffects {
-                registry: &core.aux.effects,
-                ray_scene_set: pf.ray_scene_set,
-                render_mode: sc.display_mode,
-                time_secs: core.skin.post.time.elapsed_secs(),
-                dt_secs: core.skin.post.time.delta_secs(),
-            }
-        }),
+        feature_host: (!core.aux.feature_host.is_empty()).then_some(&core.aux.feature_host),
         upload_wait: UploadWait::snapshot(&core.gpu.uploader),
     };
     core.gpu
@@ -124,6 +116,7 @@ pub(super) fn run_submit_stage(
     );
     core.skin.ssao.gpu.on_submitted(slot, has_ssao);
     core.skin.reflection.gpu.on_submitted(slot, pf.reflection_submitted);
+    core.aux.feature_host.on_submitted_all(slot);
     watch.record_done();
 
     let present_failure =

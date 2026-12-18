@@ -18,8 +18,8 @@ use crate::{
     },
     render::{
         debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, CoreRenderPacksBorrow,
-        EffectRegistry, FramePool, FrameTrace, FrameUniformTable, GiFrameState, GpuTimer,
-        PerfLedger, RayTracingGpu, RayTracingSettings, Swapchain, Uploader,
+        FramePool, FrameTrace, FrameUniformTable, GiFrameState, GpuTimer, PerfLedger,
+        RayTracingGpu, RayTracingSettings, RenderFeatureHost, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
@@ -66,8 +66,8 @@ pub(super) struct AuxFeatureInputs<'w, 's> {
     pub(super) debug_draw: DebugDrawInput<'w, 's>,
     /// GPU 缺口快照：帧起在 fence 保护内读缺口标记环的结果，供驻留管理器与 BRP 消费。
     pub(super) gap_snapshot: ResMut<'w, GapSnapshot>,
-    /// 衣服层动态效果注册表（默认空列表零成本，随唯一 resize 同步重建并在四挂点按需派发）。
-    pub(super) effects: ResMut<'w, EffectRegistry>,
+    /// 独立渲染通道托管器（承载皮肤与衣服层 Feature Pass，随唯一 resize 同步重建并在 10 个注入点派发）。
+    pub(super) feature_host: ResMut<'w, RenderFeatureHost>,
 }
 
 /// 帧循环复用的系统级 Local 状态与零堆分配 scratch 缓冲。
@@ -117,10 +117,14 @@ pub(crate) struct FrameInput<'w, 's> {
 }
 
 impl<'w, 's> FrameInput<'w, 's> {
-    /// 以统一视图借出全部 13 个核心 GPU 包与衣服注册表，供窗口缩放重建统一驱动。
+    /// 以统一视图借出全部核心 GPU 包与独立通道托管器，供窗口缩放重建统一驱动。
     pub(super) fn split_for_resize(
         &mut self,
-    ) -> (&mut FrameGpuInput<'w, 's>, CoreRenderPacksBorrow<'_>, &mut EffectRegistry) {
+    ) -> (
+        &mut FrameGpuInput<'w, 's>,
+        CoreRenderPacksBorrow<'_>,
+        &mut RenderFeatureHost,
+    ) {
         let gpu = &mut self.core.gpu;
         let packs = CoreRenderPacksBorrow {
             ray_tracing: self.ray_tracing.gpu.as_deref_mut(),
@@ -137,7 +141,7 @@ impl<'w, 's> FrameInput<'w, 's> {
             debug_draw: &mut self.core.aux.debug_draw.gpu,
             overlay: &mut self.core.aux.overlay.gpu,
         };
-        (gpu, packs, &mut self.core.aux.effects)
+        (gpu, packs, &mut self.core.aux.feature_host)
     }
 }
 

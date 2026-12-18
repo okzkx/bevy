@@ -5,7 +5,7 @@ use ash::vk;
 use bevy::math::{Mat4, Quat, Vec3};
 
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::frame::render_mode::RenderMode;
+use crate::render::resident::render_mode::RenderMode;
 use crate::render::stats::prepared::Prepared;
 
 use super::super::config::ReflectionSettings;

@@ -17,6 +17,7 @@
 
 mod core;
 mod effects;
+mod feature_pass;
 mod frame;
 mod passes;
 mod registry;
@@ -63,8 +64,8 @@ pub use frame::core_render_packs::{
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
-pub use frame::render_features::{FrameEffects, GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
-pub use frame::render_mode::RenderMode;
+pub use frame::render_features::{GiFeatureDraw, RenderFeatures, SsaoFeatureDraw};
+pub use resident::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
 
@@ -115,8 +116,17 @@ pub use passes::post::{
     PostPrepared, SmaaSettings, TodGradeState, POST_PARAM_RANGES,
 };
 
-// ==== 层 3 · 衣服：松耦合可拔插视觉效果层 ====
-pub use effects::{EffectFrameView, EffectRegistry, EffectSlot, EffectSummary, VisualEffect};
+// ==== 公共范式 · 皮肤与衣物共用独立通道契约与统一托管器 ====
+pub use feature_pass::{
+    ClothesBlackboardValue, FeatureCreateCtx, FeatureHostError, FeaturePrepareCtx,
+    FeaturePrepareOutcome, FeatureResizeCtx, FeatureSummary, FeatureTier, FrameBlackboard,
+    FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets, FrameSceneInfo,
+    FrameSunInfo, FrameTimingInfo, PassExecuteCtx, QueuedPass, RenderFeature, RenderFeatureHost,
+    RenderPass, RenderPassEvent, RenderPassQueue, SkinBlackboardOutputs,
+};
+
+// ==== 层 3 · 衣服：松耦合可拔插视觉效果层装配入口 ====
+pub use effects::{mount_clothes_features, register_clothes_settings};
 
 // ==== 末段 · 开发调试与交互工具壳 ====
 pub(crate) use passes::debug_draw as debug_draw_prep;
@@ -134,7 +144,7 @@ pub use stats::egui_pass_timing::EguiPassTiming;
 pub use stats::frame_stages::{
     FrameStageSpec, StageControl, StageDetailPage, StageGroup, StageToggle, FRAME_STAGES,
 };
-pub use stats::frame_trace::{FrameTrace, SegmentId, TraceState};
+pub use stats::frame_trace::{FeaturePassTrace, FrameTrace, SegmentId, TraceState};
 pub use stats::gpu_timer::{GpuFrameTimings, GpuTimer};
 pub(crate) use stats::monitor_history::MonitorHistory;
 pub use stats::perf_ledger::{FrameSample, PerfLedger};

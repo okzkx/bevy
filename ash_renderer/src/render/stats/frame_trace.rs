@@ -188,11 +188,24 @@ impl Default for SegmentStatus {
     }
 }
 
+/// 独立托管通道（`RenderFeature` + `RenderPass`）的本帧追踪摘要行（零 Vulkan 句柄）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeaturePassTrace {
+    pub feature_id: &'static str,
+    pub feature_label: &'static str,
+    pub tier: RenderPackTier,
+    pub state: TraceState,
+    pub reason: Option<&'static str>,
+    pub pass_count: u8,
+    pub first_event: Option<&'static str>,
+}
+
 /// 本帧管线追踪：`draw_frame` 覆盖写，overlay 只读。
 #[derive(Resource, Debug)]
 pub struct FrameTrace {
     frame: u64,
     statuses: [SegmentStatus; SEGMENT_COUNT],
+    feature_passes: Vec<FeaturePassTrace>,
 }
 
 impl Default for FrameTrace {
@@ -200,15 +213,28 @@ impl Default for FrameTrace {
         Self {
             frame: 0,
             statuses: [SegmentStatus::default(); SEGMENT_COUNT],
+            feature_passes: Vec::new(),
         }
     }
 }
 
 impl FrameTrace {
-    /// 新帧开始：帧号 +1，全部段回到未知，等宿主逐段落状态。
+    /// 新帧开始：帧号 +1，全部静态段回到未知、清空动态通道表（保留容量，零堆分配）。
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         self.statuses = [SegmentStatus::default(); SEGMENT_COUNT];
+        self.feature_passes.clear();
+    }
+
+    /// 追加一条由统一托管器自报的独立功能追踪摘要。
+    pub fn push_feature_pass(&mut self, entry: FeaturePassTrace) {
+        self.feature_passes.push(entry);
+    }
+
+    /// 读取本帧全部独立托管功能的追踪摘要（按先皮肤后衣服、同层按注册序）。
+    #[must_use]
+    pub fn feature_passes(&self) -> &[FeaturePassTrace] {
+        &self.feature_passes
     }
 
     /// 落状态（无原因）。

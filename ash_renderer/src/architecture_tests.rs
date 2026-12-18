@@ -14,7 +14,14 @@ use std::path::{Path, PathBuf};
 
 const TOP_LAYERS: &[&str] = &["common", "render", "scene", "overlay", "remote", "driver"];
 const RENDER_DIRECT_SUBS: &[&str] = &[
-    "core", "resident", "passes", "frame", "stats", "registry", "effects",
+    "core",
+    "resident",
+    "feature_pass",
+    "passes",
+    "frame",
+    "stats",
+    "registry",
+    "effects",
 ];
 
 /// 双轨体量守卫：骨架/皮肤/宿主常规生产文件单文件行数红线。
@@ -472,12 +479,17 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
             if target == sub {
                 continue;
             }
-            // 硬锁定三层红线：骨架核心 / 皮肤 / 末段调试壳 / 契约 / 观测 禁止反向依赖衣服层 effects
-            if matches!(sub, "core" | "resident" | "passes" | "stats" | "registry")
-                && target == "effects"
+            // 硬锁定三层红线：骨架核心 / 皮肤 / 帧编排 / 末段调试壳 / 观测 / 公共通道范式 禁止反向依赖衣服层 effects
+            // （仅允许 render/registry/mod.rs 汇总衣物层的静态 PIPELINES/SET_LAYOUTS 契约切片）。
+            let allow_registry_effects = rel == "render/registry/mod.rs" && target == "effects";
+            if matches!(
+                sub,
+                "core" | "resident" | "feature_pass" | "passes" | "frame" | "stats" | "registry"
+            ) && target == "effects"
+                && !allow_registry_effects
             {
                 violations.push(format!(
-                    "{rel}:{lineno} 骨架/皮肤/调试壳禁止反向依赖衣服层 `render::effects`"
+                    "{rel}:{lineno} 骨架/皮肤/帧编排/调试壳/通道范式禁止反向依赖衣服层 `render::effects`"
                 ));
                 continue;
             }
@@ -505,6 +517,13 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
                         ));
                     }
                 }
+                "feature_pass" => {
+                    if !matches!(target.as_str(), "core" | "resident" | "stats") {
+                        violations.push(format!(
+                            "{rel}:{lineno} `render/feature_pass` 只能依赖 `core`/`resident`/`stats`，禁止依赖 `render::{target}`"
+                        ));
+                    }
+                }
                 "passes" if target == "registry" => {
                     violations.push(format!(
                         "{rel}:{lineno} `render/passes` 禁止反向依赖 `render::registry`"
@@ -514,8 +533,11 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
             }
         }
 
-        // 兜底检查：骨架/皮肤/调试壳内禁止任何形式直接出现 `effects::` 路径引用
-        if matches!(sub, "core" | "resident" | "passes" | "stats" | "registry")
+        // 兜底检查：骨架/皮肤/帧编排/调试壳/通道范式内禁止任何形式直接出现 `effects::` 路径引用
+        if matches!(
+            sub,
+            "core" | "resident" | "feature_pass" | "passes" | "frame" | "stats" | "registry"
+        ) && rel != "render/registry/mod.rs"
             && let Some(lineno) = contains_token_prefix(&cleaned, "effects::")
         {
             violations.push(format!(
@@ -666,7 +688,7 @@ fn scanner_catches_multiline_imports_and_ignores_comments_and_strings() {
 fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
     let root = src_root();
 
-    // 1. 退出拆除顺序：EffectRegistry 必须严格早于 SetLayouts、CoreRenderPacks 与 BaseVulkanChain 移除
+    // 1. 退出拆除顺序：RenderFeatureHost（内含先脱全部衣服再拆皮肤）必须严格早于 SetLayouts、CoreRenderPacks 与 BaseVulkanChain 移除
     let lifecycle = fs::read_to_string(root.join("driver/vulkan_lifecycle.rs"))
         .expect("读取 vulkan_lifecycle.rs 失败");
     let lifecycle_clean = strip_comments_and_strings(&lifecycle);
@@ -674,9 +696,9 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
         .split("fn teardown_vulkan")
         .nth(1)
         .expect("未找到 teardown_vulkan");
-    let pos_effects = teardown_body
-        .find("remove_resource::<EffectRegistry>()")
-        .expect("teardown_vulkan 缺少 EffectRegistry 移除");
+    let pos_host = teardown_body
+        .find("remove_resource::<RenderFeatureHost>()")
+        .expect("teardown_vulkan 缺少 RenderFeatureHost 移除");
     let pos_layouts = teardown_body
         .find("remove_resource::<SetLayouts>()")
         .expect("teardown_vulkan 缺少 SetLayouts 移除");
@@ -687,45 +709,91 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
         .find("BaseVulkanChain::remove_all")
         .expect("teardown_vulkan 缺少 BaseVulkanChain::remove_all");
     assert!(
-        pos_effects < pos_layouts && pos_layouts < pos_packs && pos_packs < pos_base,
-        "退出拆除顺序错误：必须满足 EffectRegistry < SetLayouts < CoreRenderPacks < BaseVulkanChain"
+        pos_host < pos_layouts && pos_layouts < pos_packs && pos_packs < pos_base,
+        "退出拆除顺序错误：必须满足 RenderFeatureHost < SetLayouts < CoreRenderPacks < BaseVulkanChain"
     );
 
-    // 2. 窗口缩放与着色器热重载自动跟随 EffectRegistry，新衣服无需修改中心调度代码
+    // 2. 设置同步、窗口缩放、着色器热重载与提交回执全部自动跟随 RenderFeatureHost
+    let driver_mod =
+        fs::read_to_string(root.join("driver/mod.rs")).expect("读取 driver/mod.rs 失败");
+    assert!(
+        strip_comments_and_strings(&driver_mod).contains("extract_feature_settings"),
+        "driver/mod.rs 未注册每帧设置同步系统 extract_feature_settings"
+    );
     let resize =
         fs::read_to_string(root.join("driver/resize.rs")).expect("读取 resize.rs 失败");
+    let resize_compact: String = strip_comments_and_strings(&resize)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     assert!(
-        strip_comments_and_strings(&resize).contains("resize_all_idle"),
-        "driver/resize.rs 未接入 EffectRegistry::resize_all_idle"
+        resize_compact.contains("feature_host.resize_all_idle"),
+        "driver/resize.rs 未接入 RenderFeatureHost::resize_all_idle"
     );
     let reloader = fs::read_to_string(root.join("driver/shader_reload/shader_reloader.rs"))
         .expect("读取 shader_reloader.rs 失败");
+    let reloader_compact: String = strip_comments_and_strings(&reloader)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     assert!(
-        strip_comments_and_strings(&reloader).contains("reload_all_pipelines_idle"),
-        "shader_reloader.rs 未接入 EffectRegistry::reload_all_pipelines_idle"
+        reloader_compact.contains("feature_host.reload_all_pipelines_idle"),
+        "shader_reloader.rs 未接入 RenderFeatureHost::reload_all_pipelines_idle"
+    );
+    let submit = fs::read_to_string(root.join("driver/render_loop/submit_stage.rs"))
+        .expect("读取 submit_stage.rs 失败");
+    assert!(
+        strip_comments_and_strings(&submit).contains("on_submitted_all"),
+        "submit_stage.rs 未接入 RenderFeatureHost::on_submitted_all"
     );
 
-    // 3. 整帧录制按规范顺序接通全部四类穿衣挂点
+    // 3. 整帧录制按规范执行序接通全部 10 个 RenderPassEvent 注入点
     let record_frame = fs::read_to_string(root.join("render/frame/record_frame.rs"))
         .expect("读取 record_frame.rs 失败");
     let record_clean = strip_comments_and_strings(&record_frame);
-    let slots = [
-        "EffectSlot::PreLighting",
-        "EffectSlot::PostOpaqueAtmosphere",
-        "EffectSlot::PostTransparent",
-        "EffectSlot::PostTonemap",
+    let events = [
+        "RenderPassEvent::PreCompute",
+        "RenderPassEvent::AfterVisibility",
+        "RenderPassEvent::ShadowDepth",
+        "RenderPassEvent::AfterGBuffer",
+        "RenderPassEvent::PreLighting",
+        "RenderPassEvent::AfterComposite",
+        "RenderPassEvent::PostOpaqueAtmosphere",
+        "RenderPassEvent::PostTransparent",
+        "RenderPassEvent::BeforePostLdr",
+        "RenderPassEvent::AfterPostLdr",
     ];
-    let positions: Vec<usize> = slots
+    for ev in events {
+        assert!(
+            record_clean.contains(ev),
+            "record_frame.rs 缺少独立通道注入点 {ev}"
+        );
+    }
+    // 校验 record_frame 主流程顶层注入点严格递增（PreCompute/AfterVisibility/PreLighting/AfterComposite 位于对应子阶段内）
+    let main_body = record_clean
+        .split("pub fn record_frame")
+        .nth(1)
+        .and_then(|s| s.split("unsafe fn begin_frame_recording").next())
+        .expect("未找到 record_frame 主函数体");
+    let main_events = [
+        "RenderPassEvent::ShadowDepth",
+        "RenderPassEvent::AfterGBuffer",
+        "RenderPassEvent::PostOpaqueAtmosphere",
+        "RenderPassEvent::PostTransparent",
+        "RenderPassEvent::BeforePostLdr",
+        "RenderPassEvent::AfterPostLdr",
+    ];
+    let positions: Vec<usize> = main_events
         .iter()
         .map(|s| {
-            record_clean
+            main_body
                 .find(s)
-                .unwrap_or_else(|| panic!("record_frame.rs 缺少穿衣挂点 {s}"))
+                .unwrap_or_else(|| panic!("record_frame 主体缺少注入点 {s}"))
         })
         .collect();
     assert!(
         positions.windows(2).all(|w| w[0] < w[1]),
-        "record_frame.rs 中四个 EffectSlot 挂点顺序异常: {positions:?}"
+        "record_frame 主体注入点顺序异常: {positions:?}"
     );
 }
 

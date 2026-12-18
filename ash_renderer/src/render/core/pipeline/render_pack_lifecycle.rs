@@ -18,6 +18,8 @@ pub enum RenderPackTier {
     Skeleton,
     /// 层 2 · 皮肤：决定写实 PBR 光影根基的核心基础渲染（IBL/阴影/GI/SSAO/SSR/后处理润色）。
     Skin,
+    /// 层 3 · 衣服：松耦合可拔插的自然氛围、天气与风格化视觉效果。
+    Clothes,
     /// 末段 · 开发调试与交互工具壳：不参与 PBR 光照，仅在显示域末段叠画（Gizmo/描边/UI）。
     DebugShell,
 }
