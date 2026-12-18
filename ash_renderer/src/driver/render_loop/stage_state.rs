@@ -13,9 +13,9 @@ use crate::{
     render::{
         debug_draw_prep::{DebugLineDraw, OutlineFrameDraw},
         visibility_prep::{CullDraw, IndirectDraw, LodDraw, OcclusionDraw},
-        ClusterBuildDraw, DescSet, FrameSample, FrameTrace, GiFrameDraw, GiSettings, InstanceTable,
-        PostPrepared, RayTracingFrameDraw, RenderFeatureHost, RenderMode, SegmentId,
-        SegmentOutcome, SkySettings, TraceState, TransparentFrame, VisibilityRingOps,
+        ClusterBuildDraw, FrameSample, FrameTrace, InstanceTable, PostPrepared,
+        RayTracingFrameDraw, RenderFeatureHost, RenderMode, SegmentId, SegmentOutcome, SkySettings,
+        TraceState, TransparentFrame, VisibilityRingOps,
     },
 };
 
@@ -49,7 +49,6 @@ pub(super) struct FrameOutcomes {
     pub(super) indirect: SegmentOutcome,
     pub(super) cluster: SegmentOutcome,
     pub(super) transparent: SegmentOutcome,
-    pub(super) gi: SegmentOutcome,
     pub(super) bloom: SegmentOutcome,
     pub(super) exposure: SegmentOutcome,
     pub(super) color_scope: SegmentOutcome,
@@ -68,8 +67,6 @@ pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) lod: Option<LodDraw>,
     pub(super) indirect: Option<IndirectDraw>,
     pub(super) cluster_build: Option<ClusterBuildDraw>,
-    pub(super) gi: Option<GiFrameDraw>,
-    pub(super) scgi_set: DescSet,
     pub(super) post: PostPrepared,
     pub(super) selection_outline: Option<OutlineFrameDraw>,
     pub(super) debug_lines: Option<DebugLineDraw>,
@@ -78,32 +75,6 @@ pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) visible_among_live: u32,
     pub(super) want_diag_copy: bool,
     pub(super) bound: u32,
-    pub(super) submitted_normal_source: u32,
-}
-
-/// 打包写入主帧 UBO 的 SCGI 合成参数 `[enable, gi_intensity_bits, so_strength_bits, outdoor_factor_bits]`。
-#[must_use]
-pub(super) fn compute_scgi_pack(
-    settings: &GiSettings,
-    scgi_this_frame: bool,
-    outdoor_factor: f32,
-) -> [u32; 4] {
-    let so_strength = if settings.specular_occlusion {
-        settings.specular_occlusion_strength.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let outdoor_gate = if outdoor_factor.is_finite() {
-        outdoor_factor.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    [
-        u32::from(scgi_this_frame),
-        settings.gi_intensity.clamp(0.0, 4.0).to_bits(),
-        so_strength.to_bits(),
-        outdoor_gate.to_bits(),
-    ]
 }
 
 /// 组装 ② 段 `DeviceStorage` 可见性环清零/默认填充与按需诊断回读拷贝指令。
@@ -160,7 +131,7 @@ pub(super) fn apply_frame_trace(
     frame_trace.apply(SegmentId::TransparentCollect, outcomes.transparent);
     frame_trace.apply(SegmentId::ShadowDepth, host_missing);
     frame_trace.mark(SegmentId::GBuffer, TraceState::Recorded);
-    frame_trace.apply(SegmentId::Scgi, outcomes.gi);
+    frame_trace.apply(SegmentId::Scgi, host_missing);
     frame_trace.apply(SegmentId::Ssao, host_missing);
     frame_trace.apply(SegmentId::ScreenShadow, host_missing);
     frame_trace.mark(SegmentId::Composite, TraceState::Recorded);
@@ -190,7 +161,7 @@ pub(super) fn apply_frame_trace(
 mod tests {
     use super::*;
 
-    fn sample_outcomes(gi: SegmentOutcome) -> FrameOutcomes {
+    fn sample_outcomes() -> FrameOutcomes {
         FrameOutcomes {
             render_mode: RenderMode::Lambert,
             rt_tlas: SegmentOutcome::Recorded,
@@ -201,7 +172,6 @@ mod tests {
             indirect: SegmentOutcome::Recorded,
             cluster: SegmentOutcome::Recorded,
             transparent: SegmentOutcome::AutoSkipped("no transparent"),
-            gi,
             bloom: SegmentOutcome::Recorded,
             exposure: SegmentOutcome::Recorded,
             color_scope: SegmentOutcome::Disabled("off"),
@@ -212,37 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn scgi_pack_clamps_intensity_and_gates_specular_occlusion() {
-        let settings = GiSettings {
-            gi_intensity: 9.5,
-            specular_occlusion: true,
-            specular_occlusion_strength: 1.5,
-            ..GiSettings::default()
-        };
-        let pack = compute_scgi_pack(&settings, true, 0.0);
-        assert_eq!(pack[0], 1);
-        assert_eq!(f32::from_bits(pack[1]), 4.0);
-        assert_eq!(f32::from_bits(pack[2]), 1.0);
-        assert_eq!(f32::from_bits(pack[3]), 0.0);
-
-        let pack_outdoor = compute_scgi_pack(&settings, true, 1.5);
-        assert_eq!(f32::from_bits(pack_outdoor[3]), 1.0);
-        let pack_nan = compute_scgi_pack(&settings, true, f32::NAN);
-        assert_eq!(f32::from_bits(pack_nan[3]), 1.0);
-
-        let off = GiSettings {
-            specular_occlusion: false,
-            specular_occlusion_strength: 0.8,
-            ..settings
-        };
-        let pack_off = compute_scgi_pack(&off, false, 0.5);
-        assert_eq!(pack_off[0], 0);
-        assert_eq!(f32::from_bits(pack_off[2]), 0.0);
-        assert_eq!(f32::from_bits(pack_off[3]), 0.5);
-    }
-
-    #[test]
-    fn frame_trace_covers_all_segments_and_records_frozen_gi_as_auto_skipped() {
+    fn frame_trace_covers_all_segments_and_applies_gpu_timings() {
         let mut trace = FrameTrace::default();
         trace.begin_frame();
         let sample = FrameSample {
@@ -258,7 +198,7 @@ mod tests {
         let host = RenderFeatureHost::default();
         apply_frame_trace(
             &mut trace,
-            &sample_outcomes(SegmentOutcome::AutoSkipped("静态收敛冻结")),
+            &sample_outcomes(),
             &SkySettings::default(),
             &host,
             Some(&sample),
@@ -271,10 +211,7 @@ mod tests {
                 id.label()
             );
         }
-        let scgi = trace.status(SegmentId::Scgi);
-        assert_eq!(scgi.state, TraceState::AutoSkipped);
-        assert_eq!(scgi.reason, Some("静态收敛冻结"));
-        assert_eq!(scgi.ms, Some(1.25));
+        assert_eq!(trace.status(SegmentId::Scgi).ms, Some(1.25));
         assert_eq!(trace.status(SegmentId::Ssao).ms, Some(0.35));
         assert_eq!(trace.status(SegmentId::ScreenShadow).ms, Some(0.27));
         assert_eq!(trace.status(SegmentId::Composite).ms, Some(0.42));

@@ -2,10 +2,8 @@
 //! 消费时序排列。场景资源与规格不在这里，见 [`SceneResources`](super::scene_resources::SceneResources)。
 
 use super::frame_pool::UploadWait;
-use crate::render::core::binding::set_layout::DescSet;
 use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::debug_draw::{DebugLineDraw, OutlineFrameDraw};
-use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::lighting::cluster::ClusterFrameDraw;
 use crate::render::passes::overlay::UiDraw;
 use crate::render::passes::post::PostChainDraw;
@@ -15,16 +13,9 @@ use crate::render::passes::visibility::{CullDraw, HizFrameDraw, IndirectDraw, Lo
 use crate::render::resident::tables::instance_table::VisibilityRingOps;
 use crate::render::stats::gpu_timer::GpuTimer;
 
-/// ⑤ 表面缓存 GI 录制输入：可选绘制束（关档/冻结为 `None`）与合成第 6 集恒绑辐照度集
-/// （`frame.scgi.x == 0` 时着色器不读它，集恒绑保 pipeline layout 恒定）。
-pub struct GiFeatureDraw {
-    pub draw: Option<GiFrameDraw>,
-    pub scgi_set: DescSet,
-}
-
-/// 一帧渲染功能的录制输入集合（`draw_frame` 组装，`record_frame` 消费）：一个字段一个功能束；
+/// 一帧渲染功能的录制输入集合（`draw_frame` 组装，`record_frame` 消费）：骨架核心与调试壳直调字段，
+/// 全部 5 个核心皮肤包与衣服层通道均经 [`RenderFeatureHost`] 按 10 个有序注入点统一派发。
 /// 场景资源与规格走 [`SceneResources`](super::scene_resources::SceneResources) 参数，不混进功能清单。
-/// `None` 的可选段整段跳过。字段按 `record_frame` 的 ①～⑪ 阶段消费时序排列。
 pub struct RenderFeatures<'a> {
     // ---- ① 帧首进场 ----
     /// GPU 帧计时：帧首 reset + 原点，段界打点见 [`TimestampPoint`](crate::render::stats::gpu_timer::TimestampPoint)；`None` = 队列族不支持 timestamp。
@@ -47,10 +38,6 @@ pub struct RenderFeatures<'a> {
     pub transparent: Option<TransparentFrame<'a>>,
     /// 光线求交：② BLAS 待建命令 + TLAS 构建 + 调试主射线；关/未就绪为 `None`。
     pub ray_tracing: Option<RayTracingFrameDraw<'a>>,
-
-    // ---- ⑤ 屏幕前光照 ----
-    /// 表面缓存 GI：⑤ 世界侧三件 + 屏幕链 + ⑨ 后调试视图，以及合成恒绑 SCGI 集。
-    pub gi: GiFeatureDraw,
 
     // ---- ⑨ 后处理与呈现出口 + ⑩ 调试叠层与界面 ----
     /// ⑨/⑩ 后处理与呈现出口束：Exposure → Bloom → Tonemap → ColorScope → SMAA → neighborhood。

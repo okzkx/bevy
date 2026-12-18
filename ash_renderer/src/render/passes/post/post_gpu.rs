@@ -146,7 +146,10 @@ impl RenderPackLifecycle for PostGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Skin
+        // D4 架构定界：PostGpu 承担零拷贝 HDR→LDR→Swapchain 骨架呈现出口（Tonemap / ColorScope /
+        // SMAA 及未来 17.6 TAA 接管点），ColorScope 与 Tonemap 直接共享 Bloom/Exposure 原始句柄；
+        // 保留为紧耦合骨架呈现壳并向 FrameBlackboard 公布 exposure_set / bloom_set，不强拆引入全屏拷贝。
+        RenderPackTier::Skeleton
     }
 
     fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
@@ -172,6 +175,7 @@ impl PostGpu {
     }
 
     /// 窗口 resize 时幂等重建 Bloom 与 SMAA 尺寸相关目标。
+    #[allow(dead_code)]
     pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.bloom.rebuild(ctx, extent)?;
         self.smaa.rebuild(ctx, extent)

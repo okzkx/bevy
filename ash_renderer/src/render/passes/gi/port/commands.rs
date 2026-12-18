@@ -8,10 +8,11 @@ use crate::render::core::device::context::Context;
 use crate::render::core::port_error::{
     port_internal as internal_err, port_res as res, port_res_mut as res_mut, PortError,
 };
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::gi::config::{
     GiQuality, GiSettings, SurfaceCacheConfig, GI_PARAM_RANGES,
 };
-use crate::render::passes::gi::gi_gpu::GiGpu;
+use crate::render::passes::gi::gi_feature::GiFeature;
 
 fn invalid_params(msg: impl Into<String>) -> PortError {
     PortError::invalid_params(msg)
@@ -286,11 +287,16 @@ pub fn apply_gi_settings(p: GiSetParams, world: &mut World) -> Result<Value, Por
                 unsafe { ctx.device.device_wait_idle() }
                     .map_err(internal_err("GI 表重建前排空失败"))?;
             }
-            world.resource_scope(|world, mut gi: Mut<GiGpu>| -> Result<(), PortError> {
-                let ctx = res::<Context>(world)?;
-                gi.rebuild_table(ctx, config)
-                    .map_err(internal_err("GI 表重建失败"))
-            })?;
+            world.resource_scope(
+                |world, mut host: Mut<RenderFeatureHost>| -> Result<(), PortError> {
+                    let ctx = res::<Context>(world)?;
+                    let gi = host
+                        .feature_mut::<GiFeature>()
+                        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?;
+                    gi.rebuild_table(ctx, config)
+                        .map_err(internal_err("GI 表重建失败"))
+                },
+            )?;
             let mut settings = res_mut::<GiSettings>(world)?;
             settings.config = config;
             if p.size.is_some() || p.cascades.is_some() {

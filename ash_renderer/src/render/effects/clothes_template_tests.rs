@@ -130,7 +130,7 @@ impl RenderFeature for MockWeatherFeature {
     fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
-    fn extract_settings(&mut self, world: &World) {
+    fn extract_settings(&mut self, world: &mut World) {
         if let Some(&s) = world.get_resource::<MockWeatherSettings>() {
             self.settings = s;
         }
@@ -225,7 +225,7 @@ impl RenderFeature for MockSkinFeature {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
-    fn extract_settings(&mut self, world: &World) {
+    fn extract_settings(&mut self, world: &mut World) {
         if let Some(&s) = world.get_resource::<MockSkinSettings>() {
             self.algorithm_enabled = s.algorithm_enabled;
         }
@@ -294,7 +294,7 @@ fn multi_pass_clothes_template_end_to_end_with_skin_guardrails() {
     .unwrap();
 
     // 1. 首帧全开：同步 World Settings → prepare → 多注入点严格先皮后衣 → on_submitted → FrameTrace
-    host.extract_all_settings(app.world());
+    host.extract_all_settings(app.world_mut());
     host.begin_frame(FrameBlackboardInit {
         timing: FrameTimingInfo {
             slot: 0,
@@ -357,7 +357,7 @@ fn multi_pass_clothes_template_end_to_end_with_skin_guardrails() {
     app.world_mut()
         .resource_mut::<MockWeatherSettings>()
         .precip_active = false;
-    host.extract_all_settings(app.world());
+    host.extract_all_settings(app.world_mut());
     host.begin_frame(FrameBlackboardInit::default());
     host.prepare_all_headless().unwrap();
 

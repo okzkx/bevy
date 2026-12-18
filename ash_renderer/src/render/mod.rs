@@ -64,7 +64,7 @@ pub use frame::core_render_packs::{
 pub use frame::feature_settings::register_feature_settings;
 pub use frame::frame_pool::{FramePool, UploadWait};
 pub use frame::frame_sync_settings::FrameSyncSettings;
-pub use frame::render_features::{GiFeatureDraw, RenderFeatures};
+pub use frame::render_features::RenderFeatures;
 pub use resident::render_mode::RenderMode;
 pub use frame::scene_resources::SceneResources;
 pub(crate) use registry::{ALL_PIPELINES, ALL_SETS};
@@ -84,12 +84,10 @@ pub use passes::visibility::{
     VisibilityGpu,
 };
 
-// ==== 层 2 · 皮肤：核心基础渲染通道 ====
+// ==== 层 2 · 皮肤：核心基础渲染通道（全部托管于 RenderFeatureHost） ====
 pub use passes::gi::{
-    port as gi_port, GiEmissiveIncrement, GiFrameState, GiGpu, GiPrepareContext, GiQuality,
-    GiSettings, GiUiSnapshot, GI_PARAM_RANGES,
+    port as gi_port, GiQuality, GiSettings, GiUiSnapshot, GI_FEATURE_ID, GI_PARAM_RANGES,
 };
-pub(crate) use passes::gi::{GiFrameDraw, GiPreparedFrame};
 pub use passes::ibl::{
     port as ibl_port, IblSettings, IBL_FEATURE_ID, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
     IBL_PARAM_RANGES,

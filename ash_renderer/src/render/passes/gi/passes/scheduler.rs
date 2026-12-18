@@ -18,7 +18,6 @@ use crate::render::passes::gi::resources::{
     COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_BOUNCE_REQUEST_CAPACITY,
     GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
-use crate::render::passes::lighting::cluster::LightClusterTable;
 use crate::render::resident::tables::light_record::LightRecord;
 use crate::render::stats::prepared::Prepared;
 
@@ -122,7 +121,8 @@ pub struct GiPrepareContext<'a> {
     pub texture_set: DescSet,
     pub ray_set: Option<DescSet>,
     pub instance_count: u32,
-    pub lights: &'a LightClusterTable,
+    pub active_lights: &'a [LightRecord],
+    pub light_dirty_writes_total: u64,
     pub emissive_increment: GiEmissiveIncrement<'a>,
 }
 
@@ -189,7 +189,7 @@ pub(crate) fn prepare_gi_frame(
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
     let signals = GiStaticSignals {
         scene_clean: req.scene_clean,
-        light_writes_total: req.lights.light_dirty_writes_total(),
+        light_writes_total: req.light_dirty_writes_total,
         env_key: GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color),
         env_bake: req.env_bake,
         settings_key: GiSettingsKey::new(settings),
@@ -237,14 +237,8 @@ pub(crate) fn prepare_gi_frame(
         !state.was_enabled || offsets[..cascades] != state.prev_offsets[..cascades];
     let history_contiguous = state.was_enabled;
 
-    let light_records: Vec<LightRecord> = req
-        .lights
-        .active_light_slots()
-        .into_iter()
-        .filter_map(|s| req.lights.light_record(s))
-        .collect();
-    let light_count = light_records.len() as u32;
-    tables.write_gi_lights(slot, &light_records)?;
+    let light_count = req.active_lights.len() as u32;
+    tables.write_gi_lights(slot, req.active_lights)?;
     let light_sample_count = if light_count == 0 {
         0
     } else {

@@ -7,8 +7,8 @@
 use bevy::{ecs::system::SystemParam, prelude::*, window::WindowResized};
 
 use super::prepare::{
-    ClusterInput, DebugDrawInput, EmissiveGizmoCache, GiInput, OverlayInput, PostInput,
-    TransparentInput, VisibilityInput,
+    ClusterInput, DebugDrawInput, EmissiveGizmoCache, OverlayInput, PostInput, TransparentInput,
+    VisibilityInput,
 };
 use crate::{
     driver::{
@@ -18,8 +18,8 @@ use crate::{
     },
     render::{
         debug_draw_prep::DebugLineVertex, BindlessTextureTable, Context, CoreRenderPacksBorrow,
-        FramePool, FrameTrace, FrameUniformTable, GiFrameState, GpuTimer, PerfLedger,
-        RayTracingGpu, RayTracingSettings, RenderFeatureHost, Swapchain, Uploader,
+        FramePool, FrameTrace, FrameUniformTable, GpuTimer, PerfLedger, RayTracingGpu,
+        RayTracingSettings, RenderFeatureHost, Swapchain, Uploader,
     },
     scene::GapSnapshot,
 };
@@ -46,10 +46,9 @@ pub(super) struct FrameTimingInput<'w> {
     pub(crate) frame_trace: ResMut<'w, FrameTrace>,
 }
 
-/// 皮肤核心渲染功能取用束（尚未迁入统一托管器的直管皮肤与共享光源/G-buffer/后处理链）。
+/// 骨架延迟着色分簇与零拷贝后处理呈现出口取用束（全部独立皮肤包均由 `RenderFeatureHost` 托管）。
 #[derive(SystemParam)]
 pub(super) struct SkinFeatureInputs<'w, 's> {
-    pub(super) gi: GiInput<'w>,
     pub(super) cluster: ClusterInput<'w, 's>,
     pub(super) post: PostInput<'w>,
 }
@@ -73,7 +72,6 @@ pub(super) struct FrameScratch<'s> {
     pub(super) logs: Local<'s, FrameLogs>,
     /// 场景世界 AABB 缓存（静态帧零遍历，实例表脏时重算）。
     pub(super) scene_aabb_cache: Local<'s, SceneAabbCache>,
-    pub(super) gi_local: Local<'s, GiFrameState>,
     /// 在场环写入复用的字节 scratch 缓冲（稳态每帧零堆分配）。
     pub(super) presence_scratch: Local<'s, Vec<u8>>,
     /// 缺口标记环读回与零填充复用的字节 scratch 缓冲（稳态每帧零堆分配）。
@@ -128,7 +126,6 @@ impl<'w, 's> FrameInput<'w, 's> {
             gbuffer: &mut self.core.skin.post.gbuffer,
             lighting: &mut self.core.skin.cluster.gpu,
             transparent: &mut self.transparent.gpu,
-            gi: &mut self.core.skin.gi.gpu,
             post: &mut self.core.skin.post.gpu,
             debug_draw: &mut self.core.aux.debug_draw.gpu,
             overlay: &mut self.core.aux.overlay.gpu,

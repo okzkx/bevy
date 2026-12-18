@@ -1,8 +1,10 @@
-//! `draw_frame` 功能备料阶段：按数据依赖顺序备齐各功能录制束（直接借用 [`FrameCoreInput`]，
-//! 零中间上下文结构体倒手）：
-//! - 先执行 [`prepare_ray_tracing`] 产出 [`RayTracingPrepared`]，确保 `ready_set` 在首帧与缩窗后即刻就绪；
-//! - 再填充标准帧资源板 `FrameBlackboard`，依次驱动托管皮肤（IBL）→ GI 与主帧 UBO → 托管皮肤
-//!   （Shadow / SSAO / SSR）与衣物通道，最后备齐后处理与调试叠层录制束。
+//! `draw_frame` 功能备料阶段：按数据依赖顺序备齐骨架核心录制束与统一通道托管器（直接借用
+//! [`FrameCoreInput`]，零中间上下文结构体倒手，且零引用任何具体皮肤/衣物类型）：
+//! 1. 先执行骨架光追 [`prepare_ray_tracing`]，确保 `ready_set` 在首帧与缩窗后即刻就绪；
+//! 2. 填充标准帧资源板 `FrameBlackboard`，驱动托管器按依赖序完成全部 5 个核心皮肤通道
+//!    （`Ibl → Shadow → Gi → Ssao → Reflection`）备料，并回填主帧 352B UBO；
+//! 3. 备齐可见性/缺口/透明/分簇/调试叠层/UI 与骨架后处理呈现出口，向黑板公布曝光与泛光集，
+//!    最后完成全部衣物通道备料与队列排序锁定。
 
 use ash::vk;
 use bevy::prelude::*;
@@ -16,21 +18,20 @@ use crate::{
     },
     render::{
         FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets, FrameSceneInfo,
-        FrameSunInfo, FrameTimingInfo, GiEmissiveIncrement, GiPreparedFrame, RayTracingPrepared,
-        SegmentOutcome, TlasDirtyHint, IBL_FEATURE_ID, MAX_FRAMES_IN_FLIGHT,
+        FrameSunInfo, FrameTimingInfo, SegmentOutcome, TlasDirtyHint, MAX_FRAMES_IN_FLIGHT,
     },
 };
 
 use super::frame_input::{FrameCoreInput, PassFrame, RayTracingInput};
 use super::prepare::{
     create_overlay_draw, prepare_debug_draw, prepare_ray_tracing, prepare_visibility,
-    transparent_draw, DebugDrawFrameArgs, GiFrameArgs, RayTracingFrameArgs, TransparentInput,
+    transparent_draw, DebugDrawFrameArgs, RayTracingFrameArgs, TransparentInput,
 };
 use super::stage_state::{
-    build_visibility_ring_ops, compute_scgi_pack, FrameOutcomes, PreparedFeatures, ScenePrepared,
+    build_visibility_ring_ops, FrameOutcomes, PreparedFeatures, ScenePrepared,
 };
 
-/// 备齐本帧全部功能录制束（光追 → 可见性/透明/分簇/调试 → 黑板与托管皮肤/GI/主帧 UBO/衣服 → 后链）。
+/// 备齐本帧全部功能录制束（骨架光追 → 帧资源板与全部皮肤 → 主帧 UBO → 骨架可见性/透明/后链 → 衣物）。
 #[expect(
     clippy::too_many_arguments,
     reason = "帧循环功能备料集中承接场景快照、帧槽/交换链序号与三块长寿系统参数"
@@ -46,6 +47,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
     transparent: &'t TransparentInput<'_>,
 ) -> Result<PreparedFeatures<'rt, 't>, BevyError> {
     // 1. 骨架光追 TLAS 与 `RAY_SCENE_SET_DESC` 先就绪（早于 GI 与 RT 阴影消费 `ready_set`）。
+    let mask_alpha_test = core.aux.feature_host.wants_rt_mask_alpha_test();
     let rt = prepare_ray_tracing(
         ray_tracing,
         &core.gpu.ctx,
@@ -60,7 +62,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
                 scene_clean: sc.scene_clean,
                 model_only: sc.model_only,
                 lod_pending: sc.lod_pending,
-                mask_alpha_test: core.skin.gi.settings.mask_alpha_test,
+                mask_alpha_test,
             },
             slot,
             instance_count: sc.indirect_count,
@@ -68,11 +70,11 @@ pub(super) fn run_feature_stage<'rt, 't>(
         },
     )?;
 
-    // 2. 填充标准帧资源板并提前备料 IBL（供 GI 消费 `ibl_set` 与 `ibl_baked_this_frame`）。
+    // 2. 填充标准帧资源板（零每帧堆分配），一次驱动全部 5 个核心皮肤通道备料（IBL→Shadow→GI→SSAO→SSR）。
     let frame_set = core.gpu.frame_uniform_table.frame_set(slot);
     let gbuffer_set = core.skin.post.gbuffer.sampled_set(slot);
     let target = core.gpu.swapchain.target(swapchain_index);
-    let (ldr_view, ldr_image, _) = core.skin.post.gpu.ldr_target(slot);
+    let (ldr_view, ldr_image, ldr_extent) = core.skin.post.gpu.ldr_target(slot);
     let prev_slot = (slot + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT;
     let hiz = core.aux.visibility.gpu.hiz();
     let (hiz_set, hiz_image, hiz_levels) = if hiz.ready() {
@@ -102,6 +104,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             ..FrameCameraInfo::default()
         },
     };
+    let clusters = core.skin.cluster.gpu.clusters();
     core.aux.feature_host.begin_frame(FrameBlackboardInit {
         timing: FrameTimingInfo {
             slot,
@@ -124,13 +127,14 @@ pub(super) fn run_feature_stage<'rt, 't>(
             scene_clean: sc.scene_clean,
             model_only: sc.model_only,
             lod_pending: sc.lod_pending,
+            outdoor_factor: core.skin.post.tod.outdoor_factor,
         },
         core_sets: FrameCoreSets {
             frame_uniform_set: Some(frame_set),
             bindless_set: Some(core.gpu.tables.descriptor_set()),
             instance_set: Some(core.scene.instance_table.frame_set(slot)),
             gbuffer_sampled_set: Some(gbuffer_set),
-            cluster_set: Some(core.skin.cluster.gpu.clusters().frame_set(slot)),
+            cluster_set: Some(clusters.frame_set(slot)),
             hiz_set,
             ray_scene_set: rt.ready_set,
         },
@@ -139,6 +143,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             hdr_view: core.skin.post.gbuffer.targets().hdr_view(slot),
             ldr_image,
             ldr_view,
+            ldr_extent,
             swapchain_image: target.image,
             swapchain_view: target.view,
             depth_image: core.gpu.frames.depth_image(slot),
@@ -149,24 +154,51 @@ pub(super) fn run_feature_stage<'rt, 't>(
             mesh_index_buffer: core.scene.pool.index_buffer(),
         },
     });
+    core.aux.feature_host.blackboard_mut().set_active_lights(
+        clusters.light_dirty_writes_total(),
+        clusters
+            .active_light_slots()
+            .into_iter()
+            .filter_map(|s| clusters.light_record(s)),
+    );
     core.aux
         .feature_host
-        .prepare_feature(IBL_FEATURE_ID, &core.gpu.ctx)
-        .or_fatal("IBL 皮肤通道备料失败，渲染链无法继续")?;
+        .blackboard_mut()
+        .set_dirty_model_slots(&sc.emissive_changed_slots);
 
-    // 3. 备料皮肤 GI，将产出写入黑板，并写入含 IBL/SCGI 摘要的主帧 UBO。
-    let gi = prepare_gi_and_frame_ubo(sc, slot, extent, core, &rt)?;
+    core.aux
+        .feature_host
+        .prepare_skin(&core.gpu.ctx)
+        .or_fatal("皮肤独立通道备料失败，渲染链无法继续")?;
     watch.rings_prepare_gi_done();
 
-    // 4. 驱动统一托管器完成其余皮肤（Shadow / SSAO / SSR）与全部衣物通道备料。
-    // Shadow 调试模式可能在此将 `blackboard.scene.display_mode` 覆写为 `Unlit`，须早于后处理链备料。
-    core.aux
-        .feature_host
-        .prepare_all(&core.gpu.ctx)
-        .or_fatal("独立通道托管器备料失败，渲染链无法继续")?;
-    let display_mode = core.aux.feature_host.blackboard().scene.display_mode;
+    // 3. 消费黑板发布的极简 IBL/SCGI 摘要写入 352B 主帧 UBO（保持跨端布局零改动）。
+    let (ibl_summary, scgi_pack, display_mode) = {
+        let bb = core.aux.feature_host.blackboard();
+        let ibl_summary = bb
+            .skin
+            .ibl_frame_summary
+            .ok_or_fatal("写主帧 UBO 缺少黑板 IBL 摘要，渲染链无法继续")?;
+        let scgi_pack = bb
+            .skin
+            .gi_frame_summary
+            .ok_or_fatal("写主帧 UBO 缺少黑板 GI 摘要，渲染链无法继续")?;
+        (ibl_summary, scgi_pack, bb.scene.display_mode)
+    };
+    write_frame_ubo(
+        &mut core.gpu.frame_uniform_table,
+        slot,
+        FrameUboWriteArgs {
+            view: &sc.view,
+            light: &sc.light,
+            render_mode: sc.render_mode,
+            sky: &core.scene.sky,
+            ibl_summary,
+            scgi: scgi_pack,
+        },
+    )?;
 
-    // 5. 骨架可见性/缺口/透明/分簇 + 调试叠层/UI + 后处理链。
+    // 4. 骨架可见性/缺口/透明/分簇 + 调试叠层/UI + 骨架零拷贝后处理呈现出口。
     let pass_frame = PassFrame {
         slot,
         bound: core.scene.instance_table.used_object_slots(),
@@ -237,6 +269,18 @@ pub(super) fn run_feature_stage<'rt, 't>(
         &mut core.scratch.debug_line_scratch,
     )?;
     let post_prepared = core.skin.post.prepare(slot, display_mode)?;
+    {
+        let skin_out = &mut core.aux.feature_host.blackboard_mut().skin;
+        skin_out.exposure_set = Some(post_prepared.draw.exposure_state_set());
+        skin_out.bloom_set = Some(post_prepared.draw.bloom_params_set());
+    }
+
+    // 5. 备料全部衣物层通道并锁定本帧有序队列索引（空衣物时零开销）。
+    core.aux
+        .feature_host
+        .prepare_clothes(&core.gpu.ctx)
+        .or_fatal("衣物独立通道备料失败，渲染链无法继续")?;
+    core.aux.feature_host.finalize_queue();
 
     let debug_overlay = SegmentOutcome::from_active(
         debug_prepared.outline.is_some() || debug_prepared.lines.is_some() || ui.is_some(),
@@ -252,7 +296,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
         indirect: vis.indirect.outcome,
         cluster: cluster_prepared.outcome,
         transparent: transparent_prepared.outcome,
-        gi: gi.prepared.outcome,
         bloom: post_prepared.outcomes.bloom,
         exposure: post_prepared.outcomes.exposure,
         color_scope: post_prepared.outcomes.color_scope,
@@ -269,8 +312,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
         lod: vis.lod.draw,
         indirect: vis.indirect.draw,
         cluster_build: cluster_prepared.draw,
-        gi: gi.prepared.draw,
-        scgi_set: gi.scgi_set,
         post: post_prepared,
         selection_outline: debug_prepared.outline,
         debug_lines: debug_prepared.lines,
@@ -279,77 +320,5 @@ pub(super) fn run_feature_stage<'rt, 't>(
         visible_among_live: vis.visible_among_live,
         want_diag_copy: vis.want_diag_copy,
         bound: pass_frame.bound,
-        submitted_normal_source: core.skin.gi.settings.normal_source,
     })
-}
-
-/// 消费黑板已就绪的 IBL 与光追场景集，备料皮肤 GI、回填黑板产出并写入主帧 UBO。
-fn prepare_gi_and_frame_ubo(
-    sc: &ScenePrepared,
-    slot: usize,
-    extent: vk::Extent2D,
-    core: &mut FrameCoreInput<'_, '_>,
-    rt: &RayTracingPrepared<'_>,
-) -> Result<GiPreparedFrame, BevyError> {
-    let frame_set = core.gpu.frame_uniform_table.frame_set(slot);
-    let gbuffer_set = core.skin.post.gbuffer.sampled_set(slot);
-    let skin_bb = core.aux.feature_host.blackboard().skin;
-    let ibl_set = skin_bb
-        .ibl_set
-        .ok_or_fatal("GI 备料缺少黑板 IBL 描述符集，渲染链无法继续")?;
-    let ibl_summary = skin_bb
-        .ibl_frame_summary
-        .ok_or_fatal("写主帧 UBO 缺少黑板 IBL 摘要，渲染链无法继续")?;
-    let env_bake = skin_bb.ibl_baked_this_frame;
-
-    let gi = core.skin.gi.prepare(
-        &mut core.scratch.gi_local,
-        GiFrameArgs {
-            ctx: &core.gpu.ctx,
-            slot,
-            extent,
-            view: &sc.view,
-            light: &sc.light,
-            scene_extents: sc.scene_extents,
-            scene_clean: sc.scene_clean,
-            env_bake,
-            frame_set,
-            gbuffer_set,
-            ibl_set,
-            ldr: core.skin.post.gpu.ldr_target(slot),
-            instance_set: core.scene.instance_table.frame_set(slot),
-            texture_set: core.gpu.tables.descriptor_set(),
-            ray_set: rt.ready_set,
-            instance_count: sc.indirect_count,
-            lights: core.skin.cluster.gpu.clusters(),
-            emissive_increment: GiEmissiveIncrement {
-                slots: &sc.emissive_changed_slots,
-                model_only: sc.model_only,
-                lod_pending: sc.lod_pending,
-            },
-        },
-    )?;
-    let scgi_pack = compute_scgi_pack(
-        &core.skin.gi.settings,
-        gi.scgi_consumer,
-        core.skin.post.tod.outdoor_factor,
-    );
-    let skin_out = &mut core.aux.feature_host.blackboard_mut().skin;
-    skin_out.scgi_set = Some(gi.scgi_set);
-    skin_out.gi_frame_summary = Some(scgi_pack);
-    skin_out.outdoor_sky_openness = core.skin.gi.gpu.camera_sky_openness();
-
-    write_frame_ubo(
-        &mut core.gpu.frame_uniform_table,
-        slot,
-        FrameUboWriteArgs {
-            view: &sc.view,
-            light: &sc.light,
-            render_mode: sc.render_mode,
-            sky: &core.scene.sky,
-            ibl_summary,
-            scgi: scgi_pack,
-        },
-    )?;
-    Ok(gi)
 }

@@ -4,7 +4,6 @@
 use ash::vk;
 use bevy::log::info;
 use bevy::math::Vec3;
-use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{SetLayout, SetLayouts};
@@ -92,7 +91,6 @@ impl GiStage {
 /// 表面缓存 GI 自治 GPU 运行时资源。
 ///
 /// 字段声明顺序即 `Drop` 顺序：先拆管线，再拆表与 SCGI 目标，最后拆 `GiSetLayout`。
-#[derive(Resource)]
 pub struct GiGpu {
     pipelines: GiPipelines,
     tables: SurfaceCacheTable,

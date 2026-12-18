@@ -14,8 +14,9 @@ use crate::render::passes::gi::config::volume::{
     cell_bucket, cell_cascade, cell_storage, direction_bucket, storage_to_volume,
     volume_world_center, voxel_size, voxel_warp_position, INVALID_PATCH, MAX_CASCADES,
 };
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::gi::config::GiSettings;
-use crate::render::passes::gi::gi_gpu::GiGpu;
+use crate::render::passes::gi::gi_feature::GiFeature;
 use crate::render::passes::gi::resources::{
     unpack_surface_cache_uniforms, PatchGeometryRecord, PatchStatisticsRecord, GI_UBO_SIZE,
     PATCH_GEOMETRY_SIZE, PATCH_STATISTICS_SIZE, RING_CONFIGS, RING_CONFIG_SIZE, RING_FLIP,
@@ -94,11 +95,21 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
         let ctx = res::<Context>(world)?;
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("GI 对账前排空失败"))?;
     }
-    let Some(slot) = res::<GiGpu>(world)?.tables().submitted_gi_slot() else {
+    let Some(slot) = res::<RenderFeatureHost>(world)?
+        .feature::<GiFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+        .gpu()
+        .tables()
+        .submitted_gi_slot()
+    else {
         return Ok(json!({ "enabled": true, "reason": "not_ready" }));
     };
     let (config, ring_h, patch_cell_h, patch_geo_h, patch_stat_h, cell_patch_h, ubo_data) = {
-        let mut gi_gpu = res_mut::<GiGpu>(world)?;
+        let mut host = res_mut::<RenderFeatureHost>(world)?;
+        let gi_gpu = host
+            .feature_mut::<GiFeature>()
+            .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+            .gpu_mut();
         let tables = gi_gpu.tables_mut();
         let ubo_bytes = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let ubo_data = unpack_surface_cache_uniforms(&ubo_bytes)

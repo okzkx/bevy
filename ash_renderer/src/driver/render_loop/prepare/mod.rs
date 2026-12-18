@@ -3,7 +3,6 @@
 
 mod cluster;
 mod debug_draw;
-mod gi;
 mod overlay;
 mod post;
 mod ray_tracing;
@@ -14,7 +13,6 @@ pub(in crate::driver) use self::cluster::ClusterInput;
 pub(in crate::driver) use self::debug_draw::{
     prepare_debug_draw, DebugDrawFrameArgs, DebugDrawInput, EmissiveGizmoCache,
 };
-pub(in crate::driver) use self::gi::{GiFrameArgs, GiInput};
 pub(in crate::driver) use self::overlay::{create_overlay_draw, OverlayInput, UiDrawOutput};
 pub(in crate::driver) use self::post::PostInput;
 pub(in crate::driver) use self::ray_tracing::{prepare_ray_tracing, RayTracingFrameArgs};

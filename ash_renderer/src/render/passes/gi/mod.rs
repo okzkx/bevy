@@ -10,23 +10,23 @@
 //! |---|---|
 //! | `config/` | 设置真源与唯一范围表、四档画质画像、门控状态机、级联体积几何 |
 //! | `resources/` | 类型化 UBO/表解码、DEVICE_LOCAL 常驻表、双缓冲 SCGI 屏幕目标、管线配方 |
-//! | `passes/` | 按帧内顺序拆分的 6 组独立 pass 录制束 + 统一帧调度编排 `scheduler` |
-//! | `port/` | 对外控制面（`gi_set` / `gi_stats` / `scgi_stats` / `scgi_low_probe` / `gi_census` / `gi_estimate_probe`） |
-//! | `gi_gpu.rs` | `GiStage` / `GiGpu` 自治 GPU 运行时包 |
+//! | `passes/` | 按帧内顺序拆分的 6 组独立 pass 录制束 + 统一帧调度编排 `scheduler` + 两枚独立渲染通道 |
+//! | `port/` | 对外控制面（`gi_set` / `gi_stats` / `scgi_stats` / `scgi_low_probe` / `gi_census` / `gi_estimate_probe` / `ui_snapshot` / `camera_sky_openness`） |
+//! | `gi_gpu.rs` | `GiStage` / `GiGpu` 两阶段目标与管线装配 |
+//! | `gi_feature.rs` | `GiFeature`（`FeatureTier::Skin` 两通道独立渲染功能管家） |
 
 pub mod config;
 #[cfg(test)]
 mod contract_tests;
+mod gi_feature;
 pub mod gi_gpu;
 pub mod passes;
 pub mod port;
 pub mod resources;
 
 pub use self::config::{GiQuality, GiSettings, GI_PARAM_RANGES};
-pub use self::gi_gpu::{GiGpu, GiStage, GiUiSnapshot};
-pub use self::passes::{
-    GiEmissiveIncrement, GiFrameDraw, GiFrameState, GiPrepareContext, GiPreparedFrame,
-};
+pub use self::gi_feature::{GiFeature, GI_FEATURE_ID};
+pub use self::gi_gpu::{GiStage, GiUiSnapshot};
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;

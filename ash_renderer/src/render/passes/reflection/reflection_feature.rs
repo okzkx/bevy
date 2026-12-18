@@ -83,7 +83,7 @@ impl RenderFeature for ReflectionFeature {
         self
     }
 
-    fn extract_settings(&mut self, world: &World) {
+    fn extract_settings(&mut self, world: &mut World) {
         if let Some(&s) = world.get_resource::<ReflectionSettings>() {
             self.settings = s;
         }

@@ -81,7 +81,7 @@ impl RenderFeature for IblFeature {
         self
     }
 
-    fn extract_settings(&mut self, world: &World) {
+    fn extract_settings(&mut self, world: &mut World) {
         if let Some(&s) = world.get_resource::<IblSettings>() {
             self.settings = s;
         }

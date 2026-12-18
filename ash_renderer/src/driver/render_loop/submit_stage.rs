@@ -1,7 +1,6 @@
 //! `draw_frame` 阶段 3 实现：组装 `SceneResources` 与 `RenderFeatures` → 录制提交 →
 //! 发布 `on_submitted` → present → 帧样本入账（直接借用 [`FrameCoreInput`]，零中间上下文倒手）。
 
-use ash::vk;
 use bevy::prelude::*;
 
 use crate::{
@@ -9,8 +8,8 @@ use crate::{
     common::error_syntax::ResultTierExt,
     driver::diagnostics::FrameStopwatch,
     render::{
-        visibility_prep::HizFrameDraw, ClusterFrameDraw, GiFeatureDraw, RenderFeatures,
-        SceneResources, UiDraw, UploadWait,
+        visibility_prep::HizFrameDraw, ClusterFrameDraw, RenderFeatures, SceneResources, UiDraw,
+        UploadWait,
     },
 };
 
@@ -30,7 +29,6 @@ pub(super) fn run_submit_stage(
     pf: PreparedFeatures<'_, '_>,
     slot: usize,
     index: u32,
-    extent: vk::Extent2D,
     mut watch: FrameStopwatch,
     core: &mut FrameCoreInput<'_, '_>,
 ) -> Result<SubmitReceipt, BevyError> {
@@ -48,9 +46,6 @@ pub(super) fn run_submit_stage(
         composite: core.skin.cluster.gpu.composite_rec(),
     };
     let has_rt_debug = pf.ray_tracing.as_ref().is_some_and(|d| d.debug.is_some());
-    let has_gi = pf.gi.is_some();
-    let has_estimation = pf.gi.as_ref().is_some_and(|d| d.estimation.is_some());
-    let has_scgi = pf.gi.as_ref().is_some_and(|d| d.upsample.is_some());
     let mut feature = RenderFeatures {
         timer: core.timing.timer.enabled.then_some(&*core.timing.timer),
         visibility_ring_ops: pf.visibility_ring_ops,
@@ -68,10 +63,6 @@ pub(super) fn run_submit_stage(
         },
         transparent: pf.transparent,
         ray_tracing: pf.ray_tracing,
-        gi: GiFeatureDraw {
-            draw: pf.gi,
-            scgi_set: pf.scgi_set,
-        },
         post: pf.post.draw,
         selection_outline: pf.selection_outline,
         debug_lines: pf.debug_lines,
@@ -97,14 +88,6 @@ pub(super) fn run_submit_stage(
     core.scene
         .instance_table
         .on_diag_submitted(slot, if pf.want_diag_copy { pf.bound } else { 0 });
-    core.skin.gi.gpu.on_submitted(
-        slot,
-        has_gi,
-        pf.submitted_normal_source,
-        has_estimation,
-        has_scgi,
-        extent,
-    );
     core.aux.feature_host.on_submitted_all(slot);
     watch.record_done();
 

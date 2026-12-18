@@ -10,10 +10,12 @@ use crate::render::core::port_error::{
     port_f16_at as f16_at, port_internal as internal_err, port_read_buffer as read_buffer,
     port_res as res, port_res_mut as res_mut, port_u32_at as u32_at, PortError,
 };
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::frame::frame_pool::FramePool;
 use crate::render::passes::gi::config::volume::GI_INV_PRE_EXPOSURE;
 use crate::render::passes::gi::config::{GiGateTier, GiSettings, STATIC_FRAMES_TO_FREEZE};
-use crate::render::passes::gi::gi_gpu::GiGpu;
+use crate::render::passes::gi::gi_feature::GiFeature;
+use crate::render::passes::gi::gi_gpu::GiUiSnapshot;
 use crate::render::passes::gi::resources::{
     unpack_surface_cache_uniforms, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EST_BOUNCE_HITS,
     COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES,
@@ -36,6 +38,19 @@ fn invalid_params(msg: impl Into<String>) -> PortError {
 ///
 /// # Errors
 /// 读回失败或 GPU 计时取回失败。
+/// 供 egui 面板只读查询 GI 异步统计快照（经 `RenderFeatureHost` 解耦查靶）。
+#[must_use]
+pub fn ui_snapshot(host: &RenderFeatureHost) -> Option<GiUiSnapshot> {
+    host.feature::<GiFeature>().map(GiFeature::ui_snapshot)
+}
+
+/// 供昼夜校色读取相机上半球纯几何天空开放度（经 `RenderFeatureHost` 解耦查靶）。
+#[must_use]
+pub fn camera_sky_openness(host: &RenderFeatureHost) -> Option<f32> {
+    host.feature::<GiFeature>()
+        .and_then(GiFeature::camera_sky_openness)
+}
+
 pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
     let settings = world
         .get_resource::<GiSettings>()
@@ -52,7 +67,11 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         ubo_data,
         light_samples_handle,
     ) = {
-        let mut gi_gpu = res_mut::<GiGpu>(world)?;
+        let mut host = res_mut::<RenderFeatureHost>(world)?;
+        let gi_gpu = host
+            .feature_mut::<GiFeature>()
+            .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+            .gpu_mut();
         let tables = gi_gpu.tables_mut();
         let ubo_bytes = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
         let ubo_data = unpack_surface_cache_uniforms(&ubo_bytes)
@@ -260,7 +279,11 @@ pub fn read_scgi_stats(p: ScgiStatsParams, world: &mut World) -> Result<Value, P
             "scgi_stats 需要 Context",
         ));
     };
-    let Some(gi_gpu) = world.get_resource::<GiGpu>() else {
+    let Some(gi_gpu) = world
+        .get_resource::<RenderFeatureHost>()
+        .and_then(|host| host.feature::<GiFeature>())
+        .map(GiFeature::gpu)
+    else {
         return Err(invalid_params("SCGI 目标资源缺席——初始化链未插入"));
     };
     let scgi = gi_gpu.scgi();
@@ -379,7 +402,11 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
             "scgi_low_probe 需要 Context",
         ));
     };
-    let Some(gi_gpu) = world.get_resource::<GiGpu>() else {
+    let Some(gi_gpu) = world
+        .get_resource::<RenderFeatureHost>()
+        .and_then(|host| host.feature::<GiFeature>())
+        .map(GiFeature::gpu)
+    else {
         return Err(invalid_params("SCGI 目标资源缺席——初始化链未插入"));
     };
     let scgi = gi_gpu.scgi();
@@ -439,7 +466,10 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
         "pixel": pixel,
         "block": [block.x, block.y],
         "low_extent": { "width": low.width, "height": low.height },
-        "parity": res::<GiGpu>(world)?
+        "parity": res::<RenderFeatureHost>(world)?
+            .feature::<GiFeature>()
+            .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+            .gpu()
             .tables()
             .submitted_gi_frame()
             .map(|f| f.frame_index & 1),

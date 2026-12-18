@@ -31,10 +31,22 @@ impl PostChainDraw {
         self.exposure.is_some()
     }
 
-    /// 返回本帧槽 LDR 目标句柄（供衣服层 `EffectFrameView` 在 `PostTonemap` 边界消费）。
+    /// 返回本帧槽 LDR 目标句柄（供衣服层在 `AfterPostLdr` 边界消费）。
     #[must_use]
     pub fn ldr_handles(&self) -> (vk::Image, vk::ImageView) {
         (self.smaa_nb.ldr_image, self.smaa_nb.ldr_view)
+    }
+
+    /// 本帧曝光只读状态集（发布到 `FrameBlackboard.skin.exposure_set` 供下游通道消费）。
+    #[must_use]
+    pub fn exposure_state_set(&self) -> DescSet {
+        self.exposure_state_set
+    }
+
+    /// 本帧 Bloom 泛光参数与输出采样集（发布到 `FrameBlackboard.skin.bloom_set` 供下游通道消费）。
+    #[must_use]
+    pub fn bloom_params_set(&self) -> DescSet {
+        self.bloom_params_set
     }
 
     /// 录制 ⑦⑧ 后链前半：Exposure → Bloom → Tonemap → ColorScope → SMAA edge/blend，

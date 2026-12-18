@@ -114,15 +114,12 @@ impl FramePool {
         // ---- [注入点 · BeforePostLdr] ----
         self.dispatch_feature_event(cb, feature, RenderPassEvent::BeforePostLdr, Some(&mark));
 
-        // ---- 后处理前半（皮肤+骨架）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
+        // ---- 后处理前半（骨架呈现出口 + 零拷贝润色）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
         feature
             .post
             .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
-        if let Some(view) = feature.gi.draw.as_ref().and_then(|gi| gi.view.as_ref()) {
-            view.record(device, cb);
-        }
 
-        // ---- [注入点 · AfterPostLdr / PostTonemap] ----
+        // ---- [注入点 · AfterPostLdr / PostTonemap]（含 GI 调试视图与后处理后衣物） ----
         self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterPostLdr, Some(&mark));
 
         // ---- 呈现出口与调试叠层（骨架+调试工具壳）：neighborhood + 描边 + 调试线 + UI ----
@@ -266,19 +263,13 @@ impl FramePool {
         unsafe { gbuffer_draw.record(&self.device, cb, mark) }
     }
 
-    /// 屏幕前光照：表面缓存 GI（SCGI）→ 环境光遮蔽（SSAO）与独立屏幕阴影遮罩（经 `PreLighting` 注入点派发）。
+    /// 屏幕前光照：经 `PreLighting` 注入点按序派发 SCGI(100) → SSAO(200) → 屏幕阴影遮罩(300) 与衣服。
     fn record_pre_lighting(
         &self,
         cb: vk::CommandBuffer,
         feature: &RenderFeatures<'_>,
         mark: &FrameMark<'_>,
     ) {
-        let device = &self.device;
-        if let Some(gi) = feature.gi.draw.as_ref() {
-            gi.record(device, cb, mark);
-        }
-        mark.mark(TimestampPoint::SurfaceCache);
-
         self.dispatch_feature_event(cb, feature, RenderPassEvent::PreLighting, Some(mark));
         mark.ensure_reached(TimestampPoint::ShadowEval);
     }
@@ -301,14 +292,22 @@ impl FramePool {
             .feature_host
             .map(|host| &host.blackboard().skin)
             .ok_or_else(|| VulkanError::Init("延迟合成缺少统一通道托管器黑板".to_owned()))?;
-        let (Some(shadow_set), Some(ibl_set), Some(ssao_set), Some(shadow_mask_set)) = (
+        let (
+            Some(shadow_set),
+            Some(ibl_set),
+            Some(scgi_set),
+            Some(ssao_set),
+            Some(shadow_mask_set),
+        ) = (
             skin.shadow_set,
             skin.ibl_set,
+            skin.scgi_set,
             skin.ssao_set,
             skin.shadow_mask_set,
-        ) else {
+        )
+        else {
             return Err(VulkanError::Init(
-                "延迟合成缺少皮肤标准描述符集（shadow/ibl/ssao/shadow_mask）".to_owned(),
+                "延迟合成缺少皮肤标准描述符集（shadow/ibl/scgi/ssao/shadow_mask）".to_owned(),
             ));
         };
         let composite_pass = FullscreenPass {
@@ -323,7 +322,7 @@ impl FramePool {
                 feature.cluster.set,
                 shadow_set,
                 ibl_set,
-                feature.gi.scgi_set,
+                scgi_set,
                 ssao_set,
                 shadow_mask_set,
             ],
