@@ -16,7 +16,7 @@ pub(crate) use tree_state::{
 
 use bevy::prelude::*;
 
-use ash_render_skeleton::OutlineSettings;
+use ash_render_base::OutlineSettings;
 use ash_scene::{
     CameraFocusRequest, PickClickSettings, SelectedEntity, SelectionSource, TransformEdit,
 };

@@ -1,12 +1,12 @@
-//! 全仓 9 包分层架构与「骨架核心 → 皮肤 → 衣服」三层红线自动体检测试（零运行期开销，随 `cargo test` 执行）。
+//! 全仓 9 包分层架构与「基础 → 特性 → 扩展」三层红线自动体检测试（零运行期开销，随 `cargo test` 执行）。
 //!
 //! 守卫项：
 //! 1. 9 包工作区 Cargo 依赖图（DAG）与开发符号档位守卫（编译期硬隔离六层单向依赖、平级并行与 `ash_scene` 零渲染包耦合）；
 //! 2. 非 Vulkan 包（`ash_common`、`ash_scene`、`ash_overlay`、`ash_remote` 与 `main.rs`）零 `ash` 依赖且源码零 `ash::` / `vk::` 符号；
-//! 3. `ash_render_core` 内部子层（`core ← resident/stats ← feature_pass`）单向无环，且骨架/皮肤包源码零 `ash_render_effects` 反向引用；
+//! 3. `ash_render_core` 内部子层（`core ← resident/stats ← feature_pass`）单向无环，且基础/特性包源码零 `ash_render_extensions` 反向引用；
 //! 4. 各功能包控制面命名口径统一（包内 `pub mod port;`，包根重导出 `port as <feature>_port`，顶层门面同步暴露）；
-//! 5. 双轨文件体量基线：全仓骨架/皮肤/宿主严格执行 700 行上限且零豁免，衣服层 `ash_render_effects` 显式豁免行数限制；
-//! 6. 三层独立通道硬红线：骨架直管清单仅含 6 骨架 + 2 调试壳（零皮肤残留），全部 5 个核心皮肤包声明 `FeatureTier::Skin` 并按依赖序注册入 `RenderFeatureHost`，骨架/主干/视图/工具面板零硬编码引用具体皮肤类型。
+//! 5. 双轨文件体量基线：全仓基础/特性/宿主严格执行 700 行上限且零豁免，扩展层 `ash_render_extensions` 显式豁免行数限制；
+//! 6. 三层独立通道硬红线：基础直管清单仅含 6 基础 + 2 调试壳（零特性残留），全部 5 个核心特性包声明 `FeatureTier::Feature` 并按依赖序注册入 `RenderFeatureHost`，基础/主干/视图/工具面板零硬编码引用具体特性类型。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 const RENDER_CORE_SUBS: &[&str] = &["error", "core", "resident", "stats", "feature_pass"];
 
-/// 双轨体量守卫：骨架/皮肤/宿主常规生产文件单文件行数红线。
+/// 双轨体量守卫：基础/特性/宿主常规生产文件单文件行数红线。
 const CORE_FILE_LINE_LIMIT: usize = 700;
 
 /// 既有超 700 行历史热点文件的棘轮上限（已全部拆分清零，不再豁免任何核心生产文件）。
@@ -398,15 +398,15 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
             BTreeSet::from(["ash_common", "ash_shader_compiler"]),
         ),
         (
-            "ash_render_skeleton",
+            "ash_render_base",
             BTreeSet::from(["ash_common", "ash_render_core"]),
         ),
         (
-            "ash_render_skin",
+            "ash_render_features",
             BTreeSet::from(["ash_common", "ash_render_core"]),
         ),
         (
-            "ash_render_effects",
+            "ash_render_extensions",
             BTreeSet::from(["ash_common", "ash_render_core"]),
         ),
         (
@@ -418,8 +418,8 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
             BTreeSet::from([
                 "ash_common",
                 "ash_render_core",
-                "ash_render_skeleton",
-                "ash_render_skin",
+                "ash_render_base",
+                "ash_render_features",
                 "ash_scene",
                 "ash_macros",
             ]),
@@ -429,8 +429,8 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
             BTreeSet::from([
                 "ash_common",
                 "ash_render_core",
-                "ash_render_skeleton",
-                "ash_render_skin",
+                "ash_render_base",
+                "ash_render_features",
                 "ash_scene",
                 "ash_macros",
             ]),
@@ -440,9 +440,9 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
             BTreeSet::from([
                 "ash_common",
                 "ash_render_core",
-                "ash_render_skeleton",
-                "ash_render_skin",
-                "ash_render_effects",
+                "ash_render_base",
+                "ash_render_features",
+                "ash_render_extensions",
                 "ash_scene",
                 "ash_overlay",
                 "ash_remote",
@@ -598,7 +598,7 @@ fn render_submodules_never_loop_back_through_render_facade() {
 }
 
 #[test]
-fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
+fn render_internal_sublayers_and_base_features_never_depend_on_extensions() {
     let crates = crates_root();
     let mut violations = Vec::new();
 
@@ -639,12 +639,12 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
         }
     }
 
-    // 2. 底座、骨架、皮肤、场景、界面、远程包源码内严禁出现任何 `ash_render_effects::` 引用
+    // 2. 底座、基础、特性、场景、界面、远程包源码内严禁出现任何 `ash_render_extensions::` 引用
     for crate_name in [
         "ash_common",
         "ash_render_core",
-        "ash_render_skeleton",
-        "ash_render_skin",
+        "ash_render_base",
+        "ash_render_features",
         "ash_scene",
         "ash_overlay",
         "ash_remote",
@@ -656,9 +656,9 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
             let rel = format!("{crate_name}/{}", rel_posix(&file, &src_dir));
             let raw = fs::read_to_string(&file).expect("读取源文件失败");
             let cleaned = strip_comments_and_strings(&raw);
-            if let Some(lineno) = contains_token_prefix(&cleaned, "ash_render_effects::") {
+            if let Some(lineno) = contains_token_prefix(&cleaned, "ash_render_extensions::") {
                 violations.push(format!(
-                    "{rel}:{lineno} 禁止反向依赖衣服层 `ash_render_effects`"
+                    "{rel}:{lineno} 禁止反向依赖扩展层 `ash_render_extensions`"
                 ));
             }
         }
@@ -666,7 +666,7 @@ fn render_internal_sublayers_and_skeleton_skin_never_depend_on_effects() {
 
     assert!(
         violations.is_empty(),
-        "render 内部子层依赖或「骨架/皮肤禁止反向依赖衣服层」红线违规：\n{}",
+        "render 内部子层依赖或「基础/特性禁止反向依赖扩展层」红线违规：\n{}",
         violations.join("\n")
     );
 }
@@ -677,8 +677,8 @@ fn all_render_pass_ports_follow_uniform_module_naming() {
     let crates = crates_root();
     let render_mod = fs::read_to_string(root.join("render/mod.rs")).expect("读取 render/mod.rs 失败");
     let pass_roots = [
-        ("ash_render_skeleton", crates.join("ash_render_skeleton/src")),
-        ("ash_render_skin", crates.join("ash_render_skin/src")),
+        ("ash_render_base", crates.join("ash_render_base/src")),
+        ("ash_render_features", crates.join("ash_render_features/src")),
     ];
 
     let mut violations = Vec::new();
@@ -737,14 +737,14 @@ fn all_render_pass_ports_follow_uniform_module_naming() {
 }
 
 #[test]
-fn skeleton_and_skin_file_size_guardrails_relax_for_effects() {
+fn base_and_features_file_size_guardrails_relax_for_extensions() {
     let hotspot_map: BTreeMap<&str, usize> = GRANDFATHERED_HOTSPOT_LIMITS.iter().copied().collect();
     let mut seen_hotspots = BTreeSet::new();
     let mut violations = Vec::new();
 
     for (crate_name, crate_src) in all_workspace_crate_src_roots() {
-        // 双轨设计：衣服层（ash_render_effects）显式放宽单文件体量限制，只守单向不污染、零泄漏、0 VUID
-        if crate_name == "ash_render_effects" {
+        // 双轨设计：扩展层（ash_render_extensions）显式放宽单文件体量限制，只守单向不污染、零泄漏、0 VUID
+        if crate_name == "ash_render_extensions" {
             continue;
         }
         let mut files = Vec::new();
@@ -773,7 +773,7 @@ fn skeleton_and_skin_file_size_guardrails_relax_for_effects() {
                 }
             } else if line_count > CORE_FILE_LINE_LIMIT {
                 violations.push(format!(
-                    "{rel} 达到 {line_count} 行，超出核心/皮肤/宿主单文件 {CORE_FILE_LINE_LIMIT} 行基线，请按职责拆分"
+                    "{rel} 达到 {line_count} 行，超出基础/特性/宿主单文件 {CORE_FILE_LINE_LIMIT} 行基线，请按职责拆分"
                 ));
             }
         }
@@ -789,7 +789,7 @@ fn skeleton_and_skin_file_size_guardrails_relax_for_effects() {
 
     assert!(
         GRANDFATHERED_HOTSPOT_LIMITS.is_empty(),
-        "核心/皮肤/宿主 700 行红线已清零豁免，不得新增 GRANDFATHERED_HOTSPOT_LIMITS"
+        "基础/特性/宿主 700 行红线已清零豁免，不得新增 GRANDFATHERED_HOTSPOT_LIMITS"
     );
     assert!(
         violations.is_empty(),
@@ -824,10 +824,10 @@ fn scanner_catches_multiline_imports_and_ignores_comments_and_strings() {
 }
 
 #[test]
-fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
+fn extensions_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
     let root = src_root();
 
-    // 1. 退出拆除顺序：RenderFeatureHost（内含先脱全部衣服再拆皮肤）必须严格早于 SetLayouts、CoreRenderPacks 与 BaseVulkanChain 移除
+    // 1. 退出拆除顺序：RenderFeatureHost（内含先拆全部扩展再拆特性）必须严格早于 SetLayouts、CoreRenderPacks 与 BaseVulkanChain 移除
     let lifecycle = fs::read_to_string(root.join("driver/vulkan_lifecycle.rs"))
         .expect("读取 vulkan_lifecycle.rs 失败");
     let lifecycle_clean = strip_comments_and_strings(&lifecycle);
@@ -852,7 +852,7 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
         "退出拆除顺序错误：必须满足 RenderFeatureHost < SetLayouts < CoreRenderPacks < BaseVulkanChain"
     );
 
-    // 2. 设置同步、帧末回写、帧初/槽位回调、皮肤→衣服分阶段准备、窗口缩放、着色器热重载与提交回执全部自动跟随 RenderFeatureHost
+    // 2. 设置同步、帧末回写、帧初/槽位回调、特性→扩展分阶段准备、窗口缩放、着色器热重载与提交回执全部自动跟随 RenderFeatureHost
     let driver_mod =
         fs::read_to_string(root.join("driver/mod.rs")).expect("读取 driver/mod.rs 失败");
     let driver_mod_clean = strip_comments_and_strings(&driver_mod);
@@ -920,7 +920,7 @@ fn effects_layer_wired_for_one_line_plug_unplug_and_first_teardown() {
 
     // 3. 整帧录制按规范执行序接通全部 10 个 RenderPassEvent 注入点
     let record_frame =
-        fs::read_to_string(crates_root().join("ash_render_skeleton/src/frame/record_frame.rs"))
+        fs::read_to_string(crates_root().join("ash_render_base/src/frame/record_frame.rs"))
             .expect("读取 record_frame.rs 失败");
     let record_clean = strip_comments_and_strings(&record_frame);
     let events = [
@@ -1023,10 +1023,10 @@ fn production_functions_avoid_order_numbered_stage_or_phase_prefixes() {
 }
 
 #[test]
-fn migrated_skin_features_have_no_backbone_hardwiring() {
+fn migrated_core_features_have_no_backbone_hardwiring() {
     let root = src_root();
     let crates = crates_root();
-    // 全部 5 个核心皮肤包已迁入统一独立通道托管器，不得回流到主干核心容器、帧循环、视图逻辑、工具面板或骨架通道实现中
+    // 全部 5 个核心特性包已迁入统一独立通道托管器，不得回流到主干核心容器、帧循环、视图逻辑、工具面板或基础通道实现中
     let migrated_gpu_tokens = [
         "IblGpu",
         "IblFrameDraw",
@@ -1063,16 +1063,16 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
     ];
     let backbone_files: Vec<(&str, PathBuf)> = vec![
         (
-            "ash_render_skeleton/frame/core_render_packs.rs",
-            crates.join("ash_render_skeleton/src/frame/core_render_packs.rs"),
+            "ash_render_base/frame/core_render_packs.rs",
+            crates.join("ash_render_base/src/frame/core_render_packs.rs"),
         ),
         (
-            "ash_render_skeleton/frame/render_features.rs",
-            crates.join("ash_render_skeleton/src/frame/render_features.rs"),
+            "ash_render_base/frame/render_features.rs",
+            crates.join("ash_render_base/src/frame/render_features.rs"),
         ),
         (
-            "ash_render_skeleton/frame/record_frame.rs",
-            crates.join("ash_render_skeleton/src/frame/record_frame.rs"),
+            "ash_render_base/frame/record_frame.rs",
+            crates.join("ash_render_base/src/frame/record_frame.rs"),
         ),
         (
             "driver/render_loop/draw_frame.rs",
@@ -1114,23 +1114,23 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
         for token in migrated_gpu_tokens {
             if let Some(lineno) = contains_token_prefix(&cleaned, token) {
                 violations.push(format!(
-                    "{rel}:{lineno} 出现已迁出皮肤类型 `{token}`（必须经 RenderFeatureHost + FrameBlackboard 交互）"
+                    "{rel}:{lineno} 出现已迁出特性类型 `{token}`（必须经 RenderFeatureHost + FrameBlackboard 交互）"
                 ));
             }
         }
-        // 所有主干/骨架装配/循环/面板文件均不得直接点名具体 *Feature 类型（由 ash_render_skin::SkinStages 自治装配）
+        // 所有主干/基础装配/循环/面板文件均不得直接点名具体 *Feature 类型（由 ash_render_features::FeatureStages 自治装配）
         for token in migrated_feature_tokens {
             if let Some(lineno) = contains_token_prefix(&cleaned, token) {
                 violations.push(format!(
-                    "{rel}:{lineno} 出现具体皮肤特性类型 `{token}`（主干只认 RenderFeatureHost 统一入口）"
+                    "{rel}:{lineno} 出现具体特性类型 `{token}`（主干只认 RenderFeatureHost 统一入口）"
                 ));
             }
         }
     }
 
-    // 骨架 6 大核心通道源码目录自身严禁直接引用任何具体皮肤类型（只允许引用静态 *_SET_DESC 布局描述符常量）
-    let skel_src = crates.join("ash_render_skeleton/src");
-    let skeleton_pass_dirs = [
+    // 基础 6 大核心通道源码目录自身严禁直接引用任何具体特性类型（只允许引用静态 *_SET_DESC 布局描述符常量）
+    let base_src = crates.join("ash_render_base/src");
+    let base_pass_dirs = [
         "ray_tracing",
         "visibility",
         "gbuffer",
@@ -1138,12 +1138,12 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
         "transparent",
         "post",
     ];
-    for dir_rel in skeleton_pass_dirs {
+    for dir_rel in base_pass_dirs {
         let mut files = Vec::new();
-        collect_rs_files(&skel_src.join(dir_rel), &mut files);
+        collect_rs_files(&base_src.join(dir_rel), &mut files);
         for file in files {
-            let rel = format!("ash_render_skeleton/{}", rel_posix(&file, &skel_src));
-            let raw = fs::read_to_string(&file).expect("读取骨架通道源文件失败");
+            let rel = format!("ash_render_base/{}", rel_posix(&file, &base_src));
+            let raw = fs::read_to_string(&file).expect("读取基础通道源文件失败");
             let cleaned = strip_comments_and_strings(&raw);
             for token in migrated_gpu_tokens
                 .iter()
@@ -1151,7 +1151,7 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
             {
                 if let Some(lineno) = contains_token_prefix(&cleaned, token) {
                     violations.push(format!(
-                        "{rel}:{lineno} 骨架通道禁止直接引用具体皮肤类型 `{token}`（必须经 FrameBlackboard 解耦）"
+                        "{rel}:{lineno} 基础通道禁止直接引用具体特性类型 `{token}`（必须经 FrameBlackboard 解耦）"
                     ));
                 }
             }
@@ -1160,16 +1160,16 @@ fn migrated_skin_features_have_no_backbone_hardwiring() {
 
     assert!(
         violations.is_empty(),
-        "已迁入独立通道范式的皮肤功能包回流到骨架/主干硬连线：\n{}",
+        "已迁入独立通道范式的特性功能包回流到基础/主干硬连线：\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
-fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
+fn three_tier_boundaries_lock_base_direct_and_all_five_features_hosted() {
     use crate::render::{RenderPackTier, CORE_PACK_MANIFEST};
 
-    // 1. 骨架与末段调试壳直管清单必须恰好是 6 骨架 + 2 调试壳，零皮肤残留
+    // 1. 基础与末段调试壳直管清单必须恰好是 6 基础 + 2 调试壳，零特性残留
     let expected_direct: &[(&str, RenderPackTier)] = &[
         ("RayTracingGpu", RenderPackTier::Base),
         ("VisibilityGpu", RenderPackTier::Base),
@@ -1186,16 +1186,16 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
     );
 
     // 2. 全部 5 个核心特性包必须声明为 FeatureTier::Feature（核心常驻不可卸载/不可整包关闭）
-    let skin_src = crates_root().join("ash_render_skin/src");
-    let skin_feature_files = [
+    let features_src = crates_root().join("ash_render_features/src");
+    let core_feature_files = [
         ("IblFeature", "ibl/ibl_feature.rs"),
         ("ShadowFeature", "shadow/shadow_feature.rs"),
         ("GiFeature", "gi/gi_feature.rs"),
         ("SsaoFeature", "ssao/ssao_feature.rs"),
         ("ReflectionFeature", "reflection/reflection_feature.rs"),
     ];
-    for (name, rel) in skin_feature_files {
-        let raw = fs::read_to_string(skin_src.join(rel))
+    for (name, rel) in core_feature_files {
+        let raw = fs::read_to_string(features_src.join(rel))
             .unwrap_or_else(|e| panic!("读取特性文件 {rel} 失败: {e}"));
         let cleaned = strip_comments_and_strings(&raw);
         assert!(
@@ -1204,14 +1204,14 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
         );
     }
 
-    // 3. SkinStages::mount_all 必须按帧内数据依赖序注册全部 5 皮肤：IBL → Shadow → GI → SSAO → Reflection
-    let skin_packs_raw =
-        fs::read_to_string(skin_src.join("skin_packs.rs")).expect("读取 skin_packs.rs 失败");
-    let skin_packs_clean = strip_comments_and_strings(&skin_packs_raw);
-    let mount_body = skin_packs_clean
+    // 3. FeatureStages::mount_all 必须按帧内数据依赖序注册全部 5 特性：IBL → Shadow → GI → SSAO → Reflection
+    let feature_packs_raw =
+        fs::read_to_string(features_src.join("feature_packs.rs")).expect("读取 feature_packs.rs 失败");
+    let feature_packs_clean = strip_comments_and_strings(&feature_packs_raw);
+    let mount_body = feature_packs_clean
         .split("pub fn mount_all")
         .nth(1)
-        .expect("未找到 SkinStages::mount_all 函数体");
+        .expect("未找到 FeatureStages::mount_all 函数体");
     let expected_order = [
         "IblFeature::from_stage",
         "ShadowFeature::from_stage",
@@ -1224,11 +1224,11 @@ fn three_tier_boundaries_lock_skeleton_direct_and_all_five_skins_hosted() {
         .map(|call| {
             mount_body
                 .find(call)
-                .unwrap_or_else(|| panic!("SkinStages::mount_all 缺少皮肤注册调用 {call}"))
+                .unwrap_or_else(|| panic!("FeatureStages::mount_all 缺少特性注册调用 {call}"))
         })
         .collect();
     assert!(
         positions.windows(2).all(|w| w[0] < w[1]),
-        "皮肤注册顺序偏离帧内依赖序（要求 IBL < Shadow < GI < SSAO < Reflection）：{positions:?}"
+        "特性注册顺序偏离帧内依赖序（要求 IBL < Shadow < GI < SSAO < Reflection）：{positions:?}"
     );
 }

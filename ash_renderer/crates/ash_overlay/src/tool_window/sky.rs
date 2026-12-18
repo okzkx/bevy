@@ -6,7 +6,7 @@
 
 use std::ops::RangeInclusive;
 
-use ash_render_skin::{SkySettings, SKY_PARAM_RANGES};
+use ash_render_features::{SkySettings, SKY_PARAM_RANGES};
 
 /// 天空页的一次构建输入（控件就地写资源）。
 pub(crate) struct SkyPage<'a> {

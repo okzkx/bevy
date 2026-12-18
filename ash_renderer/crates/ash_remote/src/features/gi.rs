@@ -12,14 +12,14 @@ use serde_json::Value;
 use crate::common::params::{
     invalid_params, parse_params, parse_params_or_default, port_err,
 };
-use ash_render_skin::gi_port::{
+use ash_render_features::gi_port::{
     apply_gi_settings, read_gi_census, read_gi_estimate_probe, read_gi_stats, read_scgi_low_probe,
     read_scgi_stats, GiCensusParams, GiEstimateProbeParams, GiSetParams, ScgiLowProbeParams,
     ScgiStatsParams,
 };
 use ash_render_core::{PortError, ProbeGBufferTargets};
-use ash_render_skeleton::{GBufferGpu, PostGpu};
-use ash_render_skin::GiSettings;
+use ash_render_base::{GBufferGpu, PostGpu};
+use ash_render_features::GiSettings;
 
 /// `gi_dump` 参数：`path` 必填；`slot` 可选（帧槽 0/1）。
 #[derive(serde::Deserialize)]

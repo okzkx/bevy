@@ -1,0 +1,25 @@
+[package]
+name = "ash_render_base"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# 渲染层 1 · 基础层 + 末段调试工具壳：
+# 可见性裁剪/Hi-Z、G-buffer、聚类光照合成、透明前向、光追 TLAS、后处理/呈现出口、
+# 整帧录制编排，以及 3D 调试线/描边与 egui Vulkan 绘制壳。与特性层/扩展层严格平级零耦合。
+
+[dependencies]
+ash_common = { path = "../ash_common" }
+ash_render_core = { path = "../ash_render_core" }
+ash = "0.38.0"
+serde = { version = "1", features = ["derive"] }
+egui = { version = "0.36.2", default-features = false }
+bevy = { path = "../../..", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "bevy_image",
+    "bevy_mesh",
+    "png",
+] }

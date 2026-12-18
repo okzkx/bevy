@@ -3,7 +3,7 @@
 //!
 //! - `init_vulkan`（Startup）：一次建好全部资源，全成功才插入 World，任一步失败则一个都不插、程序退出。
 //! - `teardown_vulkan`（退出时）：先 `device_wait_idle`，再严格按反序拆除（`RenderFeatureHost`
-//!   先脱衣物后拆托管皮肤 → `SetLayouts` → `CoreRenderPacks` 直管核心包 → 帧池/交换链 → 常驻表/池/上传器/计时器 → `Context`）。
+//!   先拆扩展后拆托管特性 → `SetLayouts` → `CoreRenderPacks` 直管核心包 → 帧池/交换链 → 常驻表/池/上传器/计时器 → `Context`）。
 
 use bevy::{
     ecs::system::NonSendMarker,
@@ -17,10 +17,10 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        mount_clothes_features, BindlessTextureTable, Context, CoreRenderPacks, CoreRenderStages,
-        FeatureCreateCtx, FramePool, FrameUniformTable, GpuTimer, ImageCache, InstanceTable,
-        MeshPool, RayTracingSettings, RenderFeatureHost, SetLayouts, ShaderReloadState, SkinStages,
-        Swapchain, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        mount_extension_features, BindlessTextureTable, Context, CoreRenderPacks, CoreRenderStages,
+        FeatureCreateCtx, FeatureStages, FramePool, FrameUniformTable, GpuTimer, ImageCache,
+        InstanceTable, MeshPool, RayTracingSettings, RenderFeatureHost, SetLayouts,
+        ShaderReloadState, Swapchain, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -102,25 +102,25 @@ fn try_init_vulkan(
     let bindless_texture_table = BindlessTextureTable::new(&ctx, &mut uploader, TABLE_CAPACITY)?;
     let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
 
-    // ---- 统一骨架核心功能包 + 皮肤层独立通道装配（阶段 A/B，互不跨包依赖） ----
+    // ---- 统一基础核心功能包 + 特性层独立通道装配（阶段 A/B，互不跨包依赖） ----
     let shaders = shader_reloader.library();
     let mut feature_host = RenderFeatureHost::default();
     let core_stages =
         CoreRenderStages::new(&ctx, &mut uploader, &frame_pool, swapchain.extent)?;
-    let skin_stages = SkinStages::new(&ctx, &frame_uniform_table, swapchain.extent)?;
-    let skin_layouts = skin_stages.layouts();
+    let feature_stages = FeatureStages::new(&ctx, &frame_uniform_table, swapchain.extent)?;
+    let feature_layouts = feature_stages.layouts();
     let set_layouts = core_stages.build_set_layouts(
         &ctx,
         &bindless_texture_table,
         &frame_uniform_table,
         &instance_table,
-        &skin_layouts,
+        &feature_layouts,
     )?;
     let rt_available = core_stages.ray_tracing_available();
     let packs = core_stages.finish(&ctx, &set_layouts, shaders)?;
-    skin_stages.mount_all(&ctx, &set_layouts, shaders, rt_available, &mut feature_host)?;
+    feature_stages.mount_all(&ctx, &set_layouts, shaders, rt_available, &mut feature_host)?;
 
-    // ---- 挂载衣物层独立通道（在皮肤之后注册，退出时严格先于皮肤逆序拆除） ----
+    // ---- 挂载扩展层独立通道（在特性之后注册，退出时严格先于特性逆序拆除） ----
     let mut create_ctx = FeatureCreateCtx {
         ctx: &ctx,
         set_layouts: &set_layouts,
@@ -129,7 +129,7 @@ fn try_init_vulkan(
         extent: swapchain.extent,
         ray_tracing_available: packs.ray_tracing_available(),
     };
-    let _ = mount_clothes_features(&mut feature_host, &mut create_ctx)?;
+    let _ = mount_extension_features(&mut feature_host, &mut create_ctx)?;
 
     Ok(VulkanBundle {
         base: BaseVulkanChain {
@@ -152,7 +152,7 @@ fn try_init_vulkan(
 }
 
 /// 退出时先等 GPU 空闲，再严格按反序拆除全部资源：
-/// 独立通道托管器（先衣物后皮肤）→ 纯借用布局索引 → 直管核心功能包（调试壳 → 皮肤 → 骨架）→ 帧池/交换链 → 常驻表/池 → `Context`。
+/// 独立通道托管器（先扩展后特性）→ 纯借用布局索引 → 直管核心功能包（调试壳 → 基础）→ 帧池/交换链 → 常驻表/池 → `Context`。
 ///
 /// 坑：不能等 Bevy 退出时自动清理——那时资源释放顺序不确定，而且窗口已经先销毁了。
 /// 坑：等 GPU 空闲不代表显示端已用完交换链，详见 `Swapchain::rebuild`。
@@ -165,14 +165,14 @@ pub(super) fn teardown_vulkan(world: &mut World) {
             Err(e) => warn!("退出排空失败（设备丢失？），继续按反序拆除: {e}"),
         }
     }
-    // 1. 严格按「先脱衣服再拆托管皮肤（RenderFeatureHost）→ 移出布局索引 → 拆调试壳/剩余包/骨架 → 拆帧池/常驻池/Context」反序拆除
+    // 1. 严格按「先拆扩展再拆托管特性（RenderFeatureHost）→ 移出布局索引 → 拆调试壳与基础包 → 拆帧池/常驻池/Context」反序拆除
     world.remove_resource::<RenderFeatureHost>();
     world.remove_resource::<SetLayouts>();
     CoreRenderPacks::remove_all(world);
     // 2. 最后拆除帧池、交换链、常驻表/池与设备根（初始化失败时全为空操作）
     BaseVulkanChain::remove_all(world);
     if had_vulkan {
-        info!("[exit] 退出拆除完成：排空 → 独立通道托管器（先衣服后皮肤）→ 核心功能包（调试壳→皮肤→骨架）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
+        info!("[exit] 退出拆除完成：排空 → 独立通道托管器（先扩展后特性）→ 核心功能包（调试壳→基础）→ 帧池/交换链 → 常驻表/资产池/上传器/计时器 → Context");
     }
 }
 

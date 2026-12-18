@@ -6,14 +6,14 @@ publish = false
 license = "MIT OR Apache-2.0"
 
 # BRP 远程直控通道包（106 个 ash_renderer/* JSON-RPC 方法）：
-# 严格零底层 Vulkan 依赖（不依赖 ash、ash_render_effects、ash_overlay 或 bevy_render）。
+# 严格零底层 Vulkan 依赖（不依赖 ash、ash_render_extensions、ash_overlay 或 bevy_render）。
 # 叶节点包，改远程接口 1 行只重编本包 + 链接主程序。
 
 [dependencies]
 ash_common = { path = "../ash_common" }
 ash_render_core = { path = "../ash_render_core" }
-ash_render_skeleton = { path = "../ash_render_skeleton" }
-ash_render_skin = { path = "../ash_render_skin" }
+ash_render_base = { path = "../ash_render_base" }
+ash_render_features = { path = "../ash_render_features" }
 ash_scene = { path = "../ash_scene" }
 ash_macros = { path = "../../../ash_macros" }
 bevy_remote = { path = "../../../crates/bevy_remote", default-features = false, features = ["http", "bevy_asset"] }

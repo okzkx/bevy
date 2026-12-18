@@ -5,8 +5,8 @@ use bevy::prelude::*;
 
 use super::ToolPage;
 use ash_render_core::{FrameTrace, LodSettings, PerfLedger, RenderMode, RenderPackTier, ShaderReloadMode, ShaderReloadState, StageControl, StageDetailPage, StageGroup, StageToggle, TraceState, FRAME_STAGES};
-use ash_render_skeleton::{debug_draw_port::{OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE}, BloomSettings, ColorScopeSettings, CullSettings, LightGizmoSettings, OcclusionSettings, OutlineSettings, OutlineStats, RayTracingSettings, SmaaSettings};
-use ash_render_skin::{GiSettings, IblSettings, ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings};
+use ash_render_base::{debug_draw_port::{OUTLINE_OCCLUDED_ALPHA_RANGE, OUTLINE_WIDTH_RANGE}, BloomSettings, ColorScopeSettings, CullSettings, LightGizmoSettings, OcclusionSettings, OutlineSettings, OutlineStats, RayTracingSettings, SmaaSettings};
+use ash_render_features::{GiSettings, IblSettings, ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings};
 
 /// 管线总览的跨帧 UI 状态（子行折叠）。
 #[derive(Resource)]

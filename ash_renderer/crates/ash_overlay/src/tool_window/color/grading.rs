@@ -2,8 +2,8 @@
 //!
 //! 参数只改资源，全部滑杆边界均取自 [`POST_PARAM_RANGES`] 唯一真源。
 
-use ash_render_skeleton::post_config::GRADING_PRESETS;
-use ash_render_skeleton::{AutoWbState, ColorGradingSettings, TodGradeState, POST_PARAM_RANGES};
+use ash_render_base::post_config::GRADING_PRESETS;
+use ash_render_base::{AutoWbState, ColorGradingSettings, TodGradeState, POST_PARAM_RANGES};
 
 /// 「手动调色」页签：预设 + 四项轴 + LGG。
 pub(super) fn show_manual(ui: &mut egui::Ui, settings: &mut ColorGradingSettings) {

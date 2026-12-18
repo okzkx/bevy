@@ -1,5 +1,5 @@
 //! 画面设置协议薄壳：`bloom_set`、`smaa_set`、`exposure_set`/`exposure_get`、`set_render_mode`。
-//! 全部原子校验与 GPU 状态同步读回均委托 [`ash_render_skeleton::post_port`]。
+//! 全部原子校验与 GPU 状态同步读回均委托 [`ash_render_base::post_port`]。
 
 use bevy::prelude::*;
 use bevy_remote::BrpResult;
@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use crate::common::params::{invalid_params, parse_enabled, parse_params, port_err};
-use ash_render_skeleton::post_config::{ExposureMode, TonemapCurve};
-use ash_render_skeleton::post_port::{
+use ash_render_base::post_config::{ExposureMode, TonemapCurve};
+use ash_render_base::post_port::{
     apply_bloom_settings, apply_exposure_settings, apply_smaa_settings, read_exposure_snapshot,
     BloomSetParams, ExposureSetParams, ExposureStateReading,
 };

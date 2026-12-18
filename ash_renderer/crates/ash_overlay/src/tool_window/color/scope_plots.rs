@@ -2,7 +2,7 @@
 
 use bevy::math::ops::{ln, powf};
 
-use ash_render_skeleton::post_config::{ColorScopeDomain, ColorScopeSnapshot, COLOR_SCOPE_CBCR_EDGE};
+use ash_render_base::post_config::{ColorScopeDomain, ColorScopeSnapshot, COLOR_SCOPE_CBCR_EDGE};
 
 const PLOT_HEIGHT: f32 = 84.0;
 const AXIS_STRIP: f32 = 14.0;

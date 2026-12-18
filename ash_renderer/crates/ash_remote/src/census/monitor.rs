@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use ash_render_core::{Context, EguiPassTiming, ImageCache, MeshPool, MonitorHistory, PerfLedger};
-use ash_render_skeleton::FrameSyncSettings;
+use ash_render_base::FrameSyncSettings;
 
 use crate::common::params::parse_params_or_default;
 

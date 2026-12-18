@@ -40,9 +40,9 @@ members = [
   # 学习项目：工程分层工作区子包（15.11 拆 crate：公共工具 / 渲染四层 / 场景 / 界面 / 远程）
   "ash_renderer/crates/ash_common",
   "ash_renderer/crates/ash_render_core",
-  "ash_renderer/crates/ash_render_skeleton",
-  "ash_renderer/crates/ash_render_skin",
-  "ash_renderer/crates/ash_render_effects",
+  "ash_renderer/crates/ash_render_base",
+  "ash_renderer/crates/ash_render_features",
+  "ash_renderer/crates/ash_render_extensions",
   "ash_renderer/crates/ash_scene",
   "ash_renderer/crates/ash_overlay",
   "ash_renderer/crates/ash_remote",
@@ -5947,13 +5947,13 @@ debug = "line-tables-only"
 [profile.dev.package.ash_render_core]
 debug = "line-tables-only"
 
-[profile.dev.package.ash_render_skeleton]
+[profile.dev.package.ash_render_base]
 debug = "line-tables-only"
 
-[profile.dev.package.ash_render_skin]
+[profile.dev.package.ash_render_features]
 debug = "line-tables-only"
 
-[profile.dev.package.ash_render_effects]
+[profile.dev.package.ash_render_extensions]
 debug = "line-tables-only"
 
 [profile.dev.package.ash_scene]
@@ -5977,13 +5977,13 @@ debug = 2
 [profile.dev-full-debug.package.ash_render_core]
 debug = 2
 
-[profile.dev-full-debug.package.ash_render_skeleton]
+[profile.dev-full-debug.package.ash_render_base]
 debug = 2
 
-[profile.dev-full-debug.package.ash_render_skin]
+[profile.dev-full-debug.package.ash_render_features]
 debug = 2
 
-[profile.dev-full-debug.package.ash_render_effects]
+[profile.dev-full-debug.package.ash_render_extensions]
 debug = 2
 
 [profile.dev-full-debug.package.ash_scene]

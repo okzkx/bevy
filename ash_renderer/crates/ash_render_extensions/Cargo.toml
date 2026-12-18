@@ -1,0 +1,20 @@
+[package]
+name = "ash_render_extensions"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# 渲染层 3 · 自然氛围与视觉扩展包（扩展层）：
+# 体积雾、动态天气、次世代表面、水面等后续全部独立扩展的主战场。
+# 只依赖 ash_common 与 ash_render_core，编译期彻底与基础/特性/宿主隔离，秒级增量重编。
+
+[dependencies]
+ash_common = { path = "../ash_common" }
+ash_render_core = { path = "../ash_render_core" }
+ash = "0.38.0"
+bevy = { path = "../../..", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+] }

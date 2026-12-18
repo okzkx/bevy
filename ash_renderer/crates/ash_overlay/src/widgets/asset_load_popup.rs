@@ -9,7 +9,7 @@ use ash_macros::system;
 use bevy::prelude::*;
 
 use ash_render_core::{take_buffer_alloc_summary, Uploader};
-use ash_render_skeleton::OverlayGpu;
+use ash_render_base::OverlayGpu;
 use ash_scene::{AssetReadiness, MipStreamingStats, StreamingLoadProgress};
 
 /// 完成判据的稳态确认窗（帧）：全部队列清零后持续满足的帧数——加载末期逐行到货不闪窗。

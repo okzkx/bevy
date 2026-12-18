@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# ECS 场景机制与默认场景内容包（严格零 Vulkan 依赖，不依赖 ash、骨架/皮肤/衣服渲染包、egui 或 BRP）：
+# ECS 场景机制与默认场景内容包（严格零 Vulkan 依赖，不依赖 ash、基础/特性/扩展渲染包、egui 或 BRP）：
 # 承接宿主补位、稳定槽账本、流式 glTF 进场、显存驻留、双模式相机/日光/点选交互、对象/资产编辑与三大场景插件。
 
 [dependencies]

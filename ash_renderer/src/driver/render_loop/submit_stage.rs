@@ -34,7 +34,7 @@ pub(super) fn run_submit_stage(
 ) -> Result<SubmitReceipt, BevyError> {
     let target = core.gpu.swapchain.target(index);
     let res = SceneResources {
-        pipeline: core.skin.post.gbuffer.pipeline_rec(),
+        pipeline: core.shading.post.gbuffer.pipeline_rec(),
         bindless_set: core.gpu.tables.descriptor_set(),
         frame_set: core.gpu.frame_uniform_table.frame_set(slot),
         instance_set: core.scene.instance_table.frame_set(slot),
@@ -42,8 +42,8 @@ pub(super) fn run_submit_stage(
         index_buffer: core.scene.pool.index_buffer(),
         indirect_count: sc.indirect_count,
         indirect_buffer: core.scene.instance_table.indirect_buffer(slot),
-        gbuffer: core.skin.post.gbuffer.targets(),
-        composite: core.skin.cluster.gpu.composite_rec(),
+        gbuffer: core.shading.post.gbuffer.targets(),
+        composite: core.shading.cluster.gpu.composite_rec(),
     };
     let has_rt_debug = pf.ray_tracing.as_ref().is_some_and(|d| d.debug.is_some());
     let mut feature = RenderFeatures {
@@ -59,7 +59,7 @@ pub(super) fn run_submit_stage(
         indirect: pf.indirect,
         cluster: ClusterFrameDraw {
             build: pf.cluster_build,
-            set: core.skin.cluster.gpu.clusters().frame_set(slot),
+            set: core.shading.cluster.gpu.clusters().frame_set(slot),
         },
         transparent: pf.transparent,
         ray_tracing: pf.ray_tracing,
@@ -81,8 +81,8 @@ pub(super) fn run_submit_stage(
     let has_transparent = feature.transparent.is_some();
     drop(feature);
 
-    core.skin.post.gpu.on_submitted(slot, has_exposure);
-    core.skin.cluster.gpu.on_submitted(slot, has_cluster_build);
+    core.shading.post.gpu.on_submitted(slot, has_exposure);
+    core.shading.cluster.gpu.on_submitted(slot, has_cluster_build);
     core.scene
         .instance_table
         .on_diag_submitted(slot, if pf.want_diag_copy { pf.bound } else { 0 });

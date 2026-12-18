@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 # 自研 ash Vulkan 渲染器顶层装配包（driver + registry + main 宿主壳）。
 # 业务逻辑已按分层拆入 `crates/` 下的 8 个工作区子包：
 # - 工具层：ash_common（零 Vulkan）
-# - 渲染四层：ash_render_core / ash_render_skeleton / ash_render_skin / ash_render_effects
+# - 渲染四层：ash_render_core / ash_render_base / ash_render_features / ash_render_extensions
 # - 宿主上层：ash_scene（零 Vulkan）/ ash_overlay（零 Vulkan）/ ash_remote（零 Vulkan）
 # 显式关闭 bevy 默认全开（彻底剔除 bevy_pbr / bevy_render / wgpu / bevy_ui / 2D / 音频 / 拾取 / 后处理等）。
 
@@ -62,9 +62,9 @@ thiserror = "2"
 # 分层工作区子包（15.11：公共工具 / 渲染四层 / 场景 / 界面 / 远程）
 ash_common = { path = "crates/ash_common" }
 ash_render_core = { path = "crates/ash_render_core" }
-ash_render_skeleton = { path = "crates/ash_render_skeleton" }
-ash_render_skin = { path = "crates/ash_render_skin" }
-ash_render_effects = { path = "crates/ash_render_effects" }
+ash_render_base = { path = "crates/ash_render_base" }
+ash_render_features = { path = "crates/ash_render_features" }
+ash_render_extensions = { path = "crates/ash_render_extensions" }
 ash_scene = { path = "crates/ash_scene" }
 ash_overlay = { path = "crates/ash_overlay" }
 ash_remote = { path = "crates/ash_remote" }

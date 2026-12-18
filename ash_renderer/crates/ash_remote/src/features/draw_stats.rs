@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use ash_render_core::{Context, InstanceTable};
-use ash_render_skeleton::{visibility_port::sample_cull_visible_count, CullDiagnostics, IndirectStats};
+use ash_render_base::{visibility_port::sample_cull_visible_count, CullDiagnostics, IndirectStats};
 use ash_scene::{DrawListVerify, InstanceLedger};
 
 use crate::common::params::{parse_enabled, port_err};

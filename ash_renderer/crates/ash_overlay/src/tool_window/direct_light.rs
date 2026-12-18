@@ -10,8 +10,8 @@
 use bevy::prelude::*;
 
 use crate::widgets::axis_gizmo::AxisGizmoSettings;
-use ash_render_skeleton::post_config::TodKeyframe;
-use ash_render_skeleton::{LightGizmoSettings, LightGizmoStats};
+use ash_render_base::post_config::TodKeyframe;
+use ash_render_base::{LightGizmoSettings, LightGizmoStats};
 use ash_scene::{clamp_elevation, default_light_rotation, SunOrbit, OUTDOOR_SUN};
 
 /// 面板角（度）→ 写回目标：方位归一 `[0,360)`、仰角同一 [`clamp_elevation`] 夹取。

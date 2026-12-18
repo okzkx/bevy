@@ -37,7 +37,7 @@ pub(super) struct ScenePrepared {
     pub(super) clear_lod_slots: Vec<u32>,
 }
 
-/// 各直管功能段自报追踪结论的集中快照（供帧尾 `apply_frame_trace` 落账；托管皮肤由 `RenderFeatureHost` 自报）。
+/// 各直管功能段自报追踪结论的集中快照（供帧尾 `apply_frame_trace` 落账；托管特性由 `RenderFeatureHost` 自报）。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FrameOutcomes {
     pub(super) render_mode: RenderMode,
@@ -117,7 +117,7 @@ pub(super) fn apply_frame_trace(
 ) {
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
     frame_trace.mark(SegmentId::ComputeTotal, TraceState::Recorded);
-    // 已迁入统一托管器的皮肤阶段先置兜底态，随后由 `feature_host.write_trace` 写入实时自报状态。
+    // 已迁入统一托管器的特性阶段先置兜底态，随后由 `feature_host.write_trace` 写入实时自报状态。
     let host_missing = SegmentOutcome::NotReady("托管器未注册");
     frame_trace.apply(SegmentId::Ibl, host_missing);
     frame_trace.apply(SegmentId::RayTracingTlas, outcomes.rt_tlas);

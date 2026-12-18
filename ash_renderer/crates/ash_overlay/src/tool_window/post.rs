@@ -1,7 +1,7 @@
 //! 后处理页：Bloom / tonemap / SMAA 的开关与参数（全部滑杆边界取自 [`POST_PARAM_RANGES`]，
 //! tonemap 曲线控件与颜色校验页共用 [`super::color::show_tonemap_controls`]）。
 
-use ash_render_skeleton::{BloomSettings, SmaaSettings, POST_PARAM_RANGES};
+use ash_render_base::{BloomSettings, SmaaSettings, POST_PARAM_RANGES};
 
 use super::color::show_tonemap_controls;
 

@@ -12,7 +12,7 @@
 //! 控件就地写 [`IblSettings`] 与 [`GiSettings`]；BRP `ibl_set` / `gi_set` 写同一份资源。
 
 use ash_render_core::{FrameTrace, PerfLedger, SegmentId, TraceState};
-use ash_render_skin::{GiQuality, GiSettings, GiUiSnapshot, IblSettings, GI_PARAM_RANGES, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES};
+use ash_render_features::{GiQuality, GiSettings, GiUiSnapshot, IblSettings, GI_PARAM_RANGES, IBL_MODE_PROBE16, IBL_MODE_SH_L2, IBL_PARAM_RANGES};
 
 /// 视图号 → 名称（与 `gi_cell.wgsl` 的 `view_color` 编号一致）。
 const VIEWS: &[(u32, &str)] = &[

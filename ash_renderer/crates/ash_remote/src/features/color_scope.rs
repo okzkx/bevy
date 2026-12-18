@@ -6,11 +6,11 @@ use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
 use crate::common::params::{parse_params_or_default, port_err};
-use ash_render_skeleton::post_config::{
+use ash_render_base::post_config::{
     COLOR_SCOPE_AXIS_MIN_EV, COLOR_SCOPE_AXIS_SPAN_EV, COLOR_SCOPE_BINS_U32, COLOR_SCOPE_CBCR_EDGE,
     COLOR_SCOPE_STRIDE,
 };
-use ash_render_skeleton::post_port::{
+use ash_render_base::post_port::{
     apply_color_scope_settings, read_color_scope_snapshot, ColorScopeDomainSnapshot,
     ColorScopeGetParams, ColorScopeReadSnapshot, ColorScopeSetParams,
 };

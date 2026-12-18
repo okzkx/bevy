@@ -5,8 +5,8 @@ use bevy::{ecs::system::SystemParam, light::DirectionalLight, prelude::*};
 use crate::widgets::axis_gizmo::AxisGizmoSettings;
 use crate::widgets::selection_pill::SelectionPill;
 use ash_render_core::{Context, ExposureSettings, FrameTrace, ImageCache, LodSettings, MeshPool, MonitorHistory, PerfLedger, RenderFeatureHost, RenderMode, ShaderReloadState};
-use ash_render_skeleton::{AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, CullDiagnostics, CullSettings, FrameSyncSettings, IndirectStats, LightGizmoSettings, LightGizmoStats, LodDiagnostics, OcclusionDiagnostics, OcclusionSettings, OutlineSettings, OutlineStats, PostGpu, RayTracingSettings, SmaaSettings, TodGradeState};
-use ash_render_skin::{GiSettings, IblSettings, ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings, gi_port, shadow_port};
+use ash_render_base::{AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, CullDiagnostics, CullSettings, FrameSyncSettings, IndirectStats, LightGizmoSettings, LightGizmoStats, LodDiagnostics, OcclusionDiagnostics, OcclusionSettings, OutlineSettings, OutlineStats, PostGpu, RayTracingSettings, SmaaSettings, TodGradeState};
+use ash_render_features::{GiSettings, IblSettings, ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings, gi_port, shadow_port};
 use ash_scene::{
     apply_sun_rotation, sun_rotation, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings,
     CameraOrbit, MipStreamingStats, PickClickSettings, SelectedEntity, SelectionSource,
@@ -516,7 +516,7 @@ fn show_direct_light(
         ),
     >,
     tod_elevation_deg: f32,
-    keyframes: &[ash_render_skeleton::post_config::TodKeyframe; 5],
+    keyframes: &[ash_render_base::post_config::TodKeyframe; 5],
     all_lights: &mut bool,
     gizmo: &mut AxisGizmoSettings,
     light_gizmo_3d: &mut LightGizmoSettings,

@@ -19,7 +19,7 @@ use ash_common::material::{AshMaterial, AshMeshMaterial};
 
 use crate::common::params::{invalid_params, parse_params, res, res_mut};
 use ash_render_core::{ImageCache, InstanceTable, MeshPool};
-use ash_render_skeleton::{RayTracingGpu, RayTracingSettings, VisibilityGpu};
+use ash_render_base::{RayTracingGpu, RayTracingSettings, VisibilityGpu};
 use ash_scene::{
     execute_scene_pick, focus_camera_on_selection, InstanceLedger, LastScenePick, LodGroups,
     PickClickSettings, ScenePickOutcome, ScenePickRequest, SelectedEntity, SelectionSource,

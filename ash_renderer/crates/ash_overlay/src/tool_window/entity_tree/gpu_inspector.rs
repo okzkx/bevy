@@ -9,7 +9,7 @@ use bevy::{asset::AssetId, material::AlphaMode, prelude::*};
 use ash_common::material::AshMaterial;
 
 use ash_render_core::{instance_abi::conservative_world_aabb, ImageCache, InstanceTable, MeshPool};
-use ash_render_skeleton::{RayTracingGpu, RayTracingSettings, SlotVisibilityDiag, VisibilityGpu};
+use ash_render_base::{RayTracingGpu, RayTracingSettings, SlotVisibilityDiag, VisibilityGpu};
 use ash_scene::{InstanceLedger, LodGroups};
 
 /// 单实体的 GPU 渲染资源只读快照（三段：实例与通道 / 网格资产 / 贴图与去重小计）。

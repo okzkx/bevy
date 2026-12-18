@@ -28,9 +28,9 @@ pub use ash_render_core::{
     LIGHT_TYPE_SPOT, MAX_FRAMES_IN_FLIGHT, MAX_LOD_LEVELS, TABLE_CAPACITY,
 };
 
-pub use ash_render_skeleton::{
+pub use ash_render_base::{
     debug_draw_port, debug_draw_prep, lighting_port, post_config, post_port, ray_tracing_port,
-    record_frame, register_skeleton_settings, transparent_port, visibility_port, visibility_prep,
+    record_frame, register_base_settings, transparent_port, visibility_port, visibility_prep,
     AutoWbState, BloomSettings, ClusterBuildDraw, ClusterFrameDraw, ColorGradingSettings,
     ColorScopeReader, ColorScopeSettings, CoreRenderPacks, CoreRenderPacksBorrow,
     CoreRenderPacksMut, CoreRenderStages, CullDiagnostics, CullSettings, DebugDrawGpu,
@@ -43,13 +43,13 @@ pub use ash_render_skeleton::{
     UiDrawCall, UiPaint, UiVertex, VisibilityGpu, CORE_PACK_MANIFEST, POST_PARAM_RANGES,
 };
 
-pub use ash_render_skin::{
-    gi_port, ibl_port, reflection_port, register_skin_settings, shadow_port, sky_port, ssao_port,
-    GiQuality, GiSettings, GiUiSnapshot, IblSettings, ReflectionSettings, ShadowBackend,
-    ShadowDebugMode, ShadowQuality, ShadowSettings, ShadowUiSnapshot, SkinStages, SkySettings,
+pub use ash_render_features::{
+    gi_port, ibl_port, reflection_port, register_feature_settings, shadow_port, sky_port,
+    ssao_port, FeatureStages, GiQuality, GiSettings, GiUiSnapshot, IblSettings, ReflectionSettings,
+    ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, ShadowUiSnapshot, SkySettings,
     SsaoSettings, GI_FEATURE_ID, GI_PARAM_RANGES, IBL_FEATURE_ID, IBL_MODE_PROBE16, IBL_MODE_SH_L2,
     IBL_PARAM_RANGES, REFLECTION_FEATURE_ID, SHADOW_FEATURE_ID, SHADOW_PARAM_RANGES,
     SKY_PARAM_RANGES, SSAO_FEATURE_ID, SSAO_PARAM_RANGES, SSR_PARAM_RANGES,
 };
 
-pub use ash_render_effects::{mount_clothes_features, register_clothes_settings};
+pub use ash_render_extensions::{mount_extension_features, register_extension_settings};

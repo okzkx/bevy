@@ -1,7 +1,7 @@
 //! 屏幕空间反射页：开关、步进与命中判据、时域重投影、反射分辨率，
 //! 控件就地写 [`ReflectionSettings`]，滑杆边界全取自 [`SSR_PARAM_RANGES`] 唯一真源。
 
-use ash_render_skin::{ReflectionSettings, SSR_PARAM_RANGES};
+use ash_render_features::{ReflectionSettings, SSR_PARAM_RANGES};
 
 /// SSR 页的一次构建输入（控件就地写资源）。
 pub(crate) struct SsrPage<'a> {

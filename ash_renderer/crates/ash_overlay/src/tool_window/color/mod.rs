@@ -5,9 +5,9 @@
 mod grading;
 mod scope_plots;
 
-use ash_render_skeleton::post_config::{ColorScopeDomain, ExposureMode, TonemapCurve};
+use ash_render_base::post_config::{ColorScopeDomain, ExposureMode, TonemapCurve};
 use ash_render_core::{ExposureSettings, RenderMode};
-use ash_render_skeleton::{AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, PostGpu, TodGradeState, POST_PARAM_RANGES};
+use ash_render_base::{AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, PostGpu, TodGradeState, POST_PARAM_RANGES};
 
 use scope_plots::{
     domain_block, CBCR_EDGE, ERROR_COLOR, G_COLOR, WARN_COLOR,
@@ -345,7 +345,7 @@ fn show_readings(
 
 fn show_snapshot_header(
     ui: &mut egui::Ui,
-    snapshot: &ash_render_skeleton::post_config::ColorScopeSnapshot,
+    snapshot: &ash_render_base::post_config::ColorScopeSnapshot,
     post_gpu: Option<&PostGpu>,
 ) {
     let (width, height) = snapshot.extent();

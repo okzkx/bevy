@@ -33,8 +33,8 @@ use bevy::{
 };
 
 use crate::render::{
-    ray_tracing_port, register_clothes_settings, register_skeleton_settings,
-    register_skin_settings, Context, GpuRayPickHook, LayoutContractRegistry, LightingGpu,
+    ray_tracing_port, register_base_settings, register_extension_settings,
+    register_feature_settings, Context, GpuRayPickHook, LayoutContractRegistry, LightingGpu,
     LocalLightLookupHook, RenderFeatureHost, ALL_PIPELINES, ALL_SETS,
 };
 use crate::scene::{execute_scene_pick, DrawListVerify, PendingScenePick};
@@ -78,10 +78,10 @@ impl Plugin for AshDriverPlugin {
         app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE));
         // 全部渲染功能的纯数据设置与只读诊断账面按三层独立归口注册（overlay 缺席时 BRP 仍可用）
-        register_skeleton_settings(app);
-        register_skin_settings(app);
-        register_clothes_settings(app);
-        // 跨层轻量桥接钩子与契约表：让 scene / remote 仅依赖底座，彻底解耦具体骨架/衣物包
+        register_base_settings(app);
+        register_feature_settings(app);
+        register_extension_settings(app);
+        // 跨层轻量桥接钩子与契约表：让 scene / remote 仅依赖底座，彻底解耦具体基础/扩展包
         app.insert_resource(GpuRayPickHook(ray_tracing_port::gpu_ray_pick))
             .insert_resource(LocalLightLookupHook(|world, slot| {
                 let record = world

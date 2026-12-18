@@ -98,13 +98,13 @@ pub(super) fn rebuild_size_dependent(
         .resize_all_idle(&rc)
         .or_fatal("核心功能包 resize 重建失败，渲染链无法继续")?;
     let feature_rc = FeatureResizeCtx::new(ctx, extent, &depth_images, &depth_views);
-    let (skin_count, clothes_count) = feature_host
+    let (feature_count, extension_count) = feature_host
         .resize_all_idle(&feature_rc)
         .or_fatal("独立通道托管器 resize 重建失败，渲染链无法继续")?;
 
     info!(
-        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，{} 核心包 + {} 托管皮肤 + {} 衣服已同步重建）",
-        extent.width, extent.height, pack_count, skin_count, clothes_count,
+        "[resize] 统一重建完成 {}x{}（device_wait_idle=1，{} 核心包 + {} 托管特性 + {} 扩展已同步重建）",
+        extent.width, extent.height, pack_count, feature_count, extension_count,
     );
     Ok(())
 }
