@@ -3,8 +3,7 @@
 
 use super::frame_pool::UploadWait;
 use crate::render::core::binding::set_layout::DescSet;
-use crate::render::effects::EffectRegistry;
-use crate::render::resident::render_mode::RenderMode;
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::debug_draw::{DebugLineDraw, OutlineFrameDraw};
 use crate::render::passes::gi::GiFrameDraw;
 use crate::render::passes::ibl::IblFrameDraw;
@@ -32,16 +31,6 @@ pub struct GiFeatureDraw {
 pub struct SsaoFeatureDraw {
     pub draw: Option<SsaoFrameDraw>,
     pub set: DescSet,
-}
-
-/// 衣服层四挂点派发上下文（供 `record_frame` 在对应挂点有活跃效果时按需组装只读 `EffectFrameView`；
-/// 空注册表或总开关关闭时整条路径零指令、零屏障）。
-pub struct FrameEffects<'a> {
-    pub registry: &'a EffectRegistry,
-    pub ray_scene_set: Option<DescSet>,
-    pub render_mode: RenderMode,
-    pub time_secs: f32,
-    pub dt_secs: f32,
 }
 
 /// 一帧渲染功能的录制输入集合（`draw_frame` 组装，`record_frame` 消费）：一个字段一个功能束；
@@ -94,9 +83,9 @@ pub struct RenderFeatures<'a> {
     /// ⑩ Egui 界面绘制束（无 UI 为 `None`）。
     pub ui: Option<UiDraw<'a>>,
 
-    // ---- 衣服层四挂点（PreLighting / PostOpaqueAtmosphere / PostTransparent / PostTonemap） ----
-    /// 可选衣服注册表与只读上下文元数据（`None` 或空注册表时零指令、零屏障）。
-    pub effects: Option<FrameEffects<'a>>,
+    // ---- 统一独立渲染通道托管器（按 10 个有序 RenderPassEvent 零分配派发皮肤与衣服通道） ----
+    /// 可选托管器只读借用（`None` 或空队列时整帧各注入点 `O(1)` 零指令跳过）。
+    pub feature_host: Option<&'a RenderFeatureHost>,
 
     // ---- ⑪ 出场提交 ----
     /// 图形提交对上传队列的跨队列等待（备料时刻快照，见 [`UploadWait`]）。

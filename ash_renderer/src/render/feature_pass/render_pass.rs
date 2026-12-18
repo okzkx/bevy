@@ -28,7 +28,6 @@ pub struct PassExecuteCtx<'a> {
 
 impl<'a> PassExecuteCtx<'a> {
     /// 由托管器在派发注入点时构造只读录制上下文。
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn new(
         device: &'a Device,
@@ -98,7 +97,6 @@ pub trait RenderPass: Send + Sync {
 }
 
 /// 入队后的轻量纯 `Copy` 通道句柄（零堆分配、零 Trait Object 装箱）。
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueuedPass {
     pub(crate) feature_index: usize,
@@ -158,7 +156,6 @@ impl RenderPassQueue {
     }
 
     /// 托管器在调用某个 `RenderFeature::prepare` 之前绑定当前 Feature 作用域。
-    #[allow(dead_code)]
     pub(crate) fn begin_feature_scope(
         &mut self,
         feature_index: usize,
@@ -174,7 +171,6 @@ impl RenderPassQueue {
     }
 
     /// 托管器在 `RenderFeature::prepare` 返回后取走该 Feature 本帧入队的通道数与首个注入点。
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn finish_feature_scope(&self) -> (usize, Option<RenderPassEvent>) {
         (self.active_pushed_count, self.active_first_event)

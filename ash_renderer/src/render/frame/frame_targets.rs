@@ -2,15 +2,16 @@
 //!
 //! 集中管理 5 类核心附件在 ①～⑪ 阶段之间的布局归属，让 [`super::record_frame`] 的主干不再散落手写屏障：
 //!
-//! | 核心附件 | ① 进场 | ④ G-buffer 后 | `[PreLighting]` | ⑥ 合成/SSR 后 & `[PostOpaqueAtmosphere]` | ⑦ 透明后 & `[PostTransparent]` | ⑦→⑧ 边界 | ⑨ 后处理前半后 & `[PostTonemap]` | ⑪ 出场 |
-//! |---|---|---|---|---|---|---|---|---|
-//! | 交换链颜色 | `COLOR_ATTACHMENT` | 同左 | 同左 | 同左 | 同左 | 同左 | `COLOR_ATTACHMENT` | `PRESENT_SRC` |
-//! | 主深度 | `DEPTH_STENCIL_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY`（透明已归还） | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
-//! | G-buffer×4 | `COLOR_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
-//! | HDR 目标 | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
-//! | LDR 目标 | 随 Tonemap 进场 | — | — | — | — | — | `SHADER_READ_ONLY` | 跨帧丢弃 |
+//! | 核心附件 | ① 进场 / `PreCompute` / `AfterVisibility` / `ShadowDepth` | ④ 后 & `AfterGBuffer` / `PreLighting` | ⑥ 后 & `AfterComposite` / `PostOpaqueAtmosphere` | ⑦ 后 & `PostTransparent` | ⑦→⑧ 边界 / `BeforePostLdr` | ⑨ 后 & `AfterPostLdr` | ⑪ 出场 |
+//! |---|---|---|---|---|---|---|---|
+//! | 交换链颜色 | `COLOR_ATTACHMENT` | 同左 | 同左 | 同左 | 同左 | `COLOR_ATTACHMENT` | `PRESENT_SRC` |
+//! | 主深度 | `DEPTH_STENCIL_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY`（透明已归还） | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
+//! | G-buffer×4 | `COLOR_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
+//! | HDR 目标 | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
+//! | LDR 目标 | 随 Tonemap 进场 | — | — | — | — | `SHADER_READ_ONLY` | 跨帧丢弃 |
 //!
-//! 四类穿衣挂点（`EffectSlot`）约定：进入时必满足上表对应列布局，离开时须维持相同布局且不得留有未闭合动态渲染。
+//! 全部 10 个有序 [`RenderPassEvent`](crate::render::feature_pass::RenderPassEvent) 注入点约定：
+//! 进入时必满足上表对应列布局，离开时须维持相同布局且不得留有未闭合动态渲染。
 
 use ash::{vk, Device};
 

@@ -1,5 +1,5 @@
 //! 整帧录制编排：[`FramePool::record_frame`] 按规范 ①～⑪ 阶段自顶向下录完「骨架核心 → 皮肤」
-//! 全部着色步骤，并在四个固定边界按需派发衣服层（[`EffectSlot`]）视觉效果。
+//! 全部着色步骤，并在 10 个有序 [`RenderPassEvent`] 注入点按需派发独立托管的皮肤与衣服通道。
 //!
 //! 全程使用 Vulkan 1.3 动态渲染（无 RenderPass / Framebuffer）。核心附件的进场、转只读与出场
 //! 布局契约统一收拢在 [`super::frame_targets`]，本模块主入口只保留清晰的顶层阶段目录与各段录制函数。
@@ -16,7 +16,7 @@ use crate::common::error::Result;
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::swapchain::PresentTarget;
 use crate::render::core::record::fullscreen::FullscreenPass;
-use crate::render::effects::{EffectFrameView, EffectSlot};
+use crate::render::feature_pass::RenderPassEvent;
 use crate::render::passes::gbuffer::GBufferFrameDraw;
 use crate::render::passes::transparent::{TransparentForwardTargets, TransparentFrame};
 use crate::render::stats::gpu_timer::{FrameMark, TimestampPoint};
@@ -73,46 +73,36 @@ impl FramePool {
         // ---- 前置计算（骨架+皮肤）：IBL / 光追 / 剔除遮挡 LOD indirect / 阴影命令 / 分簇 / 透明 ----
         unsafe { self.record_pre_compute(cb, slot, feature, res, &mark) };
 
-        // ---- 阴影深度（皮肤）：CSM 级联光栅化 ----
+        // ---- 阴影深度（皮肤）：CSM 级联光栅化 + [ShadowDepth] ----
         feature.shadow.record_depth(device, cb, &mark);
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::ShadowDepth, Some(&mark));
         mark.mark(TimestampPoint::Shadow);
 
         // ---- 几何 G-buffer（骨架）：不透明几何写入并转只读 ----
         unsafe { self.record_gbuffer(cb, slot, extent, res, &mark)? };
 
-        // ---- [穿衣挂点 · PreLighting] ----
-        self.dispatch_effect_slot(cb, slot, extent, target, feature, res, EffectSlot::PreLighting);
+        // ---- [注入点 · AfterGBuffer] ----
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterGBuffer, Some(&mark));
 
-        // ---- 屏幕前光照（皮肤）：SCGI / SSAO / 屏幕阴影遮罩 ----
+        // ---- 屏幕前光照（皮肤 + [PreLighting]）：SCGI / SSAO / 屏幕阴影遮罩 ----
         self.record_pre_lighting(cb, feature, &mark);
 
-        // ---- 主着色与反射（骨架合成 + 皮肤 SSR） ----
+        // ---- 主着色与反射（骨架合成 + 皮肤 SSR + [AfterComposite]） ----
         unsafe { self.record_shading_and_reflection(cb, slot, extent, feature, res, &mark) };
 
-        // ---- [穿衣挂点 · PostOpaqueAtmosphere] ----
-        self.dispatch_effect_slot(
+        // ---- [注入点 · PostOpaqueAtmosphere] ----
+        self.dispatch_feature_event(
             cb,
-            slot,
-            extent,
-            target,
             feature,
-            res,
-            EffectSlot::PostOpaqueAtmosphere,
+            RenderPassEvent::PostOpaqueAtmosphere,
+            Some(&mark),
         );
 
         // ---- 透明前向（骨架）：HDR LOAD 混合，用完立即归还只读深度 ----
         unsafe { self.record_transparent_forward(cb, slot, extent, feature, res)? };
 
-        // ---- [穿衣挂点 · PostTransparent] ----
-        self.dispatch_effect_slot(
-            cb,
-            slot,
-            extent,
-            target,
-            feature,
-            res,
-            EffectSlot::PostTransparent,
-        );
+        // ---- [注入点 · PostTransparent] ----
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::PostTransparent, Some(&mark));
 
         // HDR 转只读供后处理采样
         unsafe { ImageBarrier::color_to_sampled(res.gbuffer.hdr_image(slot)).record(device, cb) };
@@ -122,6 +112,9 @@ impl FramePool {
         feature.hiz.record_reduction(device, cb, slot);
         mark.mark(TimestampPoint::HiZ);
 
+        // ---- [注入点 · BeforePostLdr] ----
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::BeforePostLdr, Some(&mark));
+
         // ---- 后处理前半（皮肤+骨架）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
         feature
             .post
@@ -130,8 +123,8 @@ impl FramePool {
             view.record(device, cb);
         }
 
-        // ---- [穿衣挂点 · PostTonemap] ----
-        self.dispatch_effect_slot(cb, slot, extent, target, feature, res, EffectSlot::PostTonemap);
+        // ---- [注入点 · AfterPostLdr / PostTonemap] ----
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterPostLdr, Some(&mark));
 
         // ---- 呈现出口与调试叠层（骨架+调试工具壳）：neighborhood + 描边 + 调试线 + UI ----
         self.record_present_and_overlay(cb, slot, extent, target, feature, res, &mark);
@@ -191,6 +184,7 @@ impl FramePool {
     ) {
         let device = &self.device;
         feature.ibl.record_bake(device, cb, slot);
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::PreCompute, Some(mark));
         mark.mark(TimestampPoint::IblCapture);
 
         if let Some(ray_tracing) = feature.ray_tracing.as_mut() {
@@ -229,6 +223,7 @@ impl FramePool {
 
         mark.mark(TimestampPoint::ShadowBuildStart);
         feature.shadow.record_build(device, cb, res.instance_set);
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterVisibility, Some(mark));
         mark.mark(TimestampPoint::ShadowBuildEnd);
 
         feature.cluster.record_build(device, cb);
@@ -293,6 +288,7 @@ impl FramePool {
         mark.mark(TimestampPoint::Ssao);
 
         feature.shadow.record_screen_shadow(device, cb);
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::PreLighting, Some(mark));
         mark.mark(TimestampPoint::ShadowEval);
     }
 
@@ -333,6 +329,7 @@ impl FramePool {
         if let Some(ssr) = feature.reflection.as_ref() {
             ssr.record(device, cb);
         }
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterComposite, Some(mark));
         mark.mark(TimestampPoint::Ssr);
     }
 
@@ -468,53 +465,21 @@ impl FramePool {
         Ok(())
     }
 
-    /// 衣服层挂点派发：仅当指定 [`EffectSlot`] 存在活跃效果时组装只读 [`EffectFrameView`] 并录制，
-    /// 空挂点时零指令、零屏障、零额外拷贝。
-    #[allow(clippy::too_many_arguments)]
-    fn dispatch_effect_slot(
+    /// 独立通道注入点派发：空宿主或该点位无入队通道时 `O(1)` 早退，零指令、零屏障、零堆分配。
+    fn dispatch_feature_event(
         &self,
         cb: vk::CommandBuffer,
-        slot: usize,
-        extent: vk::Extent2D,
-        target: &PresentTarget,
         feature: &RenderFeatures<'_>,
-        res: &SceneResources<'_>,
-        effect_slot: EffectSlot,
+        event: RenderPassEvent,
+        mark: Option<&FrameMark<'_>>,
     ) {
-        let Some(effects) = feature.effects.as_ref() else {
+        let Some(host) = feature.feature_host else {
             return;
         };
-        if !effects.registry.has_active_in_slot(effect_slot) {
+        if !host.has_active_passes(event) {
             return;
         }
-        let (ldr_image, ldr_view) = feature.post.ldr_handles();
-        let depth = &self.frames[slot].depth;
-        let view = EffectFrameView {
-            device: &self.device,
-            cb,
-            slot,
-            extent,
-            frame_uniform_set: res.frame_set,
-            bindless_set: res.bindless_set,
-            instance_set: res.instance_set,
-            gbuffer_sampled_set: res.gbuffer.sampled_set(slot),
-            shadow_set: feature.shadow.set,
-            cluster_set: feature.cluster.set,
-            ibl_set: feature.ibl.set,
-            ray_scene_set: effects.ray_scene_set,
-            hdr_image: res.gbuffer.hdr_image(slot),
-            hdr_view: res.gbuffer.hdr_view(slot),
-            ldr_image,
-            ldr_view,
-            swapchain_image: target.image,
-            swapchain_view: target.view,
-            depth_image: depth.image,
-            depth_view: depth.view,
-            render_mode: effects.render_mode,
-            time_secs: effects.time_secs,
-            dt_secs: effects.dt_secs,
-        };
-        effects.registry.record_slot(effect_slot, &view);
+        host.execute_event(event, &self.device, cb, mark);
     }
 }
 

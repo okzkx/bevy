@@ -15,8 +15,8 @@ use crate::{
         visibility_prep::{CullDraw, IndirectDraw, LodDraw, OcclusionDraw},
         ClusterBuildDraw, DescSet, FrameSample, FrameTrace, GiFrameDraw, GiSettings, IblBakePlan,
         IblSettings, InstanceTable, PostPrepared, RayTracingFrameDraw, ReflectionFrameDraw,
-        ReflectionSubmitted, RenderMode, SegmentId, SegmentOutcome, ShadowDebugMode,
-        ShadowFrameDraw, SkySettings, SsaoFrameDraw, TraceState, TransparentFrame,
+        ReflectionSubmitted, RenderFeatureHost, RenderMode, SegmentId, SegmentOutcome,
+        ShadowDebugMode, ShadowFrameDraw, SkySettings, SsaoFrameDraw, TraceState, TransparentFrame,
         VisibilityRingOps,
     },
 };
@@ -71,7 +71,6 @@ pub(super) struct FrameOutcomes {
 /// `run_feature_stage` 产出的全套录制束与提交后回填元数据。
 pub(super) struct PreparedFeatures<'rt, 't> {
     pub(super) ray_tracing: Option<RayTracingFrameDraw<'rt>>,
-    pub(super) ray_scene_set: Option<DescSet>,
     pub(super) transparent: Option<TransparentFrame<'t>>,
     pub(super) visibility_ring_ops: VisibilityRingOps,
     pub(super) frustum_cull: Option<CullDraw>,
@@ -164,12 +163,14 @@ pub(super) fn build_visibility_ring_ops(
     })
 }
 
-/// 将本帧全部阶段的自报状态与已打点 GPU 毫秒写入 [`FrameTrace`]（GPU 毫秒按 `FRAME_STAGES` 单一真源自动填充）。
+/// 将本帧全部阶段的自报状态、独立托管通道摘要与已打点 GPU 毫秒写入 [`FrameTrace`]
+/// （GPU 毫秒按 `FRAME_STAGES` 单一真源自动填充）。
 pub(super) fn apply_frame_trace(
     frame_trace: &mut FrameTrace,
     outcomes: &FrameOutcomes,
     ibl: &IblSettings,
     sky: &SkySettings,
+    feature_host: &RenderFeatureHost,
     latest_sample: Option<&FrameSample>,
 ) {
     frame_trace.mark(SegmentId::FrameStart, TraceState::Recorded);
@@ -208,6 +209,7 @@ pub(super) fn apply_frame_trace(
     frame_trace.apply(SegmentId::SubSmaa, outcomes.smaa);
     frame_trace.apply(SegmentId::DebugOverlay, outcomes.debug_overlay);
     frame_trace.mark(SegmentId::Submit, TraceState::Recorded);
+    feature_host.write_trace(frame_trace);
 
     if let Some(sample) = latest_sample {
         frame_trace.apply_gpu_sample(sample);
@@ -300,11 +302,13 @@ mod tests {
             gpu_lighting_ms: 0.60,
             ..FrameSample::default()
         };
+        let host = RenderFeatureHost::default();
         apply_frame_trace(
             &mut trace,
             &sample_outcomes(SegmentOutcome::AutoSkipped("静态收敛冻结")),
             &IblSettings::default(),
             &SkySettings::default(),
+            &host,
             Some(&sample),
         );
         for id in SegmentId::ALL {

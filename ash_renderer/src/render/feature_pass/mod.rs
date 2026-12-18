@@ -11,6 +11,9 @@
 mod feature_tier;
 mod frame_blackboard;
 mod render_feature;
+mod render_feature_host;
+#[cfg(test)]
+mod render_feature_host_tests;
 mod render_pass;
 mod render_pass_event;
 
@@ -22,5 +25,6 @@ pub use self::frame_blackboard::{
 pub use self::render_feature::{
     FeatureCreateCtx, FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, RenderFeature,
 };
+pub use self::render_feature_host::{FeatureHostError, FeatureSummary, RenderFeatureHost};
 pub use self::render_pass::{PassExecuteCtx, QueuedPass, RenderPass, RenderPassQueue};
 pub use self::render_pass_event::RenderPassEvent;

@@ -37,8 +37,8 @@ pub(crate) fn draw_frame(
     let swapchain_pending = input.core.gpu.swapchain.pending_rebuild();
     let mut gate = std::mem::take(&mut *input.core.scratch.gate);
     let resize_res = gate.rebuild_if_pending(swapchain_pending, || {
-        let (gpu, packs, effects) = input.split_for_resize();
-        rebuild_size_dependent(gpu, packs, effects)
+        let (gpu, packs, feature_host) = input.split_for_resize();
+        rebuild_size_dependent(gpu, packs, feature_host)
     });
     *input.core.scratch.gate = gate;
     resize_res?;
@@ -74,6 +74,7 @@ pub(crate) fn draw_frame(
         let prepared_features = run_feature_stage(
             &prepared_scene,
             slot,
+            index,
             extent,
             &mut watch,
             &mut input.core,
@@ -112,6 +113,7 @@ pub(crate) fn draw_frame(
         &outcomes,
         &input.core.skin.ibl.settings,
         &input.core.scene.sky,
+        &input.core.aux.feature_host,
         latest,
     );
     input.core.aux.visibility.gpu.on_submitted(slot);

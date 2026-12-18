@@ -6,6 +6,7 @@
 
 use crate::render::core::binding::pipeline_layout::PipelineDesc;
 use crate::render::core::binding::set_layout::SetLayoutDesc;
+use crate::render::effects;
 use crate::render::passes::{
     debug_draw, gbuffer, gi, ibl, lighting, overlay, post, ray_tracing, reflection, shadow, ssao,
     transparent, visibility,
@@ -56,6 +57,8 @@ const PIPELINE_GROUPS: &[&[&PipelineDesc]] = &[
     // 末段 · 调试工具壳
     debug_draw::PIPELINES,
     overlay::PIPELINES,
+    // 层 3 · 衣服（自声明切片自动接入 ABI 校验与热重载）
+    effects::PIPELINES,
 ];
 
 /// 各常驻表与功能包自声明的描述符集布局清单（按 骨架常驻表 → 骨架通道 → 皮肤 → 调试工具壳 汇总）。
@@ -76,6 +79,8 @@ const SET_GROUPS: &[&[&SetLayoutDesc]] = &[
     post::SET_LAYOUTS,
     // 末段 · 调试工具壳
     debug_draw::SET_LAYOUTS,
+    // 层 3 · 衣服
+    effects::SET_LAYOUTS,
 ];
 
 const PIPELINE_COUNT: usize = count_slices(PIPELINE_GROUPS);
