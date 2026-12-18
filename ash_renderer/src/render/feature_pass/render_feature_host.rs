@@ -547,6 +547,15 @@ impl RenderFeatureHost {
         Ok(())
     }
 
+    /// 查询指定 `id` 托管功能包本帧最近一次备料的自报追踪结论（供主干 `FrameTrace` 同步静态阶段行）。
+    #[must_use]
+    pub fn feature_outcome(&self, id: &str) -> Option<SegmentOutcome> {
+        self.features
+            .iter()
+            .find(|h| h.feature.id() == id)
+            .map(|h| h.last_outcome)
+    }
+
     /// 将全部已托管功能包的本帧运行/跳过状态汇报到 [`FrameTrace`]（空表零迭代）。
     pub fn write_trace(&self, trace: &mut FrameTrace) {
         for tier in [FeatureTier::Skin, FeatureTier::Clothes] {

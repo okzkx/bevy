@@ -19,14 +19,13 @@
 mod config;
 mod passes;
 pub mod port;
+mod reflection_feature;
 mod reflection_gpu;
 mod resources;
 
 pub use self::config::{ReflectionSettings, SSR_PARAM_RANGES};
-pub use self::passes::{
-    ReflectionFrameDraw, ReflectionPrepareInput, ReflectionPrepared, ReflectionSubmitted,
-};
-pub use self::reflection_gpu::{ReflectionGpu, ReflectionStage};
+pub use self::reflection_feature::{ReflectionFeature, REFLECTION_FEATURE_ID};
+pub use self::reflection_gpu::ReflectionStage;
 pub(crate) use self::resources::{
     MARCH_SET_DESC, REFLECTION_COMPOSITE_PIPELINE, REFLECTION_COPY_PIPELINE,
     REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC, SSR_PIPELINE, SSR_RESOLVE_PIPELINE,

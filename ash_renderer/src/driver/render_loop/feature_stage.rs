@@ -1,8 +1,8 @@
 //! `draw_frame` 功能备料阶段：按数据依赖顺序备齐各功能录制束（直接借用 [`FrameCoreInput`]，
 //! 零中间上下文结构体倒手）：
 //! - 先执行 [`prepare_ray_tracing`] 产出 [`RayTracingPrepared`]，确保 `ready_set` 在首帧与缩窗后即刻就绪；
-//! - 再由 [`prepare_skin_lighting_and_frame_ubo`] 消费 `&RayTracingPrepared`，完成 SSAO → GI → SSR 备料并写入主帧 UBO；
-//! - 最后备齐可见性、缺口采样、透明、阴影、分簇、调试绘、UI 与后处理录制束。
+//! - 再由 [`prepare_skin_lighting_and_frame_ubo`] 消费 `&RayTracingPrepared`，完成 GI 备料并写入主帧 UBO；
+//! - 最后备齐可见性、缺口采样、透明、阴影、分簇、调试绘、UI、后处理与独立托管通道（SSAO / SSR / 衣服）。
 
 use ash::vk;
 use bevy::prelude::*;
@@ -15,10 +15,10 @@ use crate::{
         view::{write_frame_ubo, FrameUboWriteArgs},
     },
     render::{
-        DescSet, FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets,
-        FrameSceneInfo, FrameSunInfo, FrameTimingInfo, GiEmissiveIncrement, GiPreparedFrame,
-        Prepared, RayTracingPrepared, ReflectionPrepared, SegmentOutcome, SkinBlackboardOutputs,
-        SsaoFrameDraw, TlasDirtyHint, MAX_FRAMES_IN_FLIGHT,
+        FrameBlackboardInit, FrameCameraInfo, FrameCoreSets, FrameCoreTargets, FrameSceneInfo,
+        FrameSunInfo, FrameTimingInfo, GiEmissiveIncrement, GiPreparedFrame, RayTracingPrepared,
+        SegmentOutcome, SkinBlackboardOutputs, TlasDirtyHint, MAX_FRAMES_IN_FLIGHT,
+        REFLECTION_FEATURE_ID, SSAO_FEATURE_ID,
     },
 };
 
@@ -26,18 +26,15 @@ use super::frame_input::{FrameCoreInput, PassFrame, RayTracingInput};
 use super::prepare::{
     create_overlay_draw, prepare_debug_draw, prepare_ray_tracing, prepare_visibility,
     shadow_frame_draw, transparent_draw, DebugDrawFrameArgs, GiFrameArgs, RayTracingFrameArgs,
-    ReflectionFrameArgs, ShadowDrawArgs, TransparentInput,
+    ShadowDrawArgs, TransparentInput,
 };
 use super::stage_state::{
     build_visibility_ring_ops, compute_scgi_pack, FrameOutcomes, PreparedFeatures, ScenePrepared,
 };
 
-/// 皮肤屏幕前光照/反射录制束产出（同时代表本帧主帧 UBO 已写入）。
+/// 皮肤屏幕前光照录制束产出（同时代表本帧主帧 UBO 已写入）。
 struct SkinLightingPrepared {
-    ssao: Prepared<SsaoFrameDraw>,
-    ssao_set: DescSet,
     gi: GiPreparedFrame,
-    refl: ReflectionPrepared,
     scgi_pack: [u32; 4],
 }
 
@@ -79,7 +76,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
         },
     )?;
 
-    // 皮肤 SSAO / GI / SSR 备料并写入含 SCGI 打包参数的主帧 UBO。
+    // 皮肤 GI 备料并写入含 SCGI 打包参数的主帧 UBO（SSAO / SSR 由托管器在后段统一备料）。
     let skin = prepare_skin_lighting_and_frame_ubo(sc, slot, extent, core, &rt)?;
     watch.rings_prepare_gi_done();
 
@@ -259,7 +256,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             scgi_set: Some(skin.gi.scgi_set),
             gi_frame_summary: Some(skin.scgi_pack),
             outdoor_sky_openness: core.skin.gi.gpu.camera_sky_openness(),
-            ssao_set: Some(skin.ssao_set),
+            ssao_set: None,
             exposure_set: None,
             bloom_set: None,
         });
@@ -286,8 +283,16 @@ pub(super) fn run_feature_stage<'rt, 't>(
         cluster: cluster_prepared.outcome,
         transparent: transparent_prepared.outcome,
         gi: skin.gi.prepared.outcome,
-        ssao: skin.ssao.outcome,
-        reflection: skin.refl.prepared.outcome,
+        ssao: core
+            .aux
+            .feature_host
+            .feature_outcome(SSAO_FEATURE_ID)
+            .unwrap_or(SegmentOutcome::NotReady("托管器缺少 ssao")),
+        reflection: core
+            .aux
+            .feature_host
+            .feature_outcome(REFLECTION_FEATURE_ID)
+            .unwrap_or(SegmentOutcome::NotReady("托管器缺少 reflection")),
         bloom: post_prepared.outcomes.bloom,
         exposure: post_prepared.outcomes.exposure,
         color_scope: post_prepared.outcomes.color_scope,
@@ -305,10 +310,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
         indirect: vis.indirect.draw,
         shadow: shadow_prepared.draw,
         cluster_build: cluster_prepared.draw,
-        ssao: skin.ssao.draw,
-        ssao_set: skin.ssao_set,
-        reflection: skin.refl.prepared.draw,
-        reflection_submitted: skin.refl.submitted,
         gi: skin.gi.prepared.draw,
         scgi_set: skin.gi.scgi_set,
         post: post_prepared,
@@ -323,7 +324,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
     })
 }
 
-/// 消费已就绪的光追场景集，备料皮肤 SSAO / GI / SSR 并写入主帧 UBO。
+/// 消费已就绪的光追场景集，备料皮肤 GI 并写入主帧 UBO。
 fn prepare_skin_lighting_and_frame_ubo(
     sc: &ScenePrepared,
     slot: usize,
@@ -333,10 +334,6 @@ fn prepare_skin_lighting_and_frame_ubo(
 ) -> Result<SkinLightingPrepared, BevyError> {
     let frame_set = core.gpu.frame_uniform_table.frame_set(slot);
     let gbuffer_set = core.skin.post.gbuffer.sampled_set(slot);
-    let (ssao, ssao_set) =
-        core.skin
-            .ssao
-            .prepare(&core.gpu.ctx, extent, slot, frame_set, gbuffer_set)?;
     let gi = core.skin.gi.prepare(
         &mut core.scratch.gi_local,
         GiFrameArgs {
@@ -364,18 +361,6 @@ fn prepare_skin_lighting_and_frame_ubo(
             },
         },
     )?;
-    let refl = core.skin.reflection.prepare(ReflectionFrameArgs {
-        ctx: &core.gpu.ctx,
-        view: &sc.view,
-        display_mode: sc.display_mode,
-        slot,
-        extent,
-        gbuffer: &core.skin.post.gbuffer,
-        frame_set,
-        ibl_set: core.skin.ibl.gpu.frame_set(),
-        scgi_set: gi.scgi_set,
-        ssao_set,
-    })?;
     let scgi_pack = compute_scgi_pack(
         &core.skin.gi.settings,
         gi.scgi_consumer,
@@ -393,11 +378,5 @@ fn prepare_skin_lighting_and_frame_ubo(
             scgi: scgi_pack,
         },
     )?;
-    Ok(SkinLightingPrepared {
-        ssao,
-        ssao_set,
-        gi,
-        refl,
-        scgi_pack,
-    })
+    Ok(SkinLightingPrepared { gi, scgi_pack })
 }

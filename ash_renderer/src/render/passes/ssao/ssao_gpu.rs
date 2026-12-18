@@ -1,7 +1,6 @@
 //! SSAO 运行时自治包：两阶段初始化（[`SsaoStage`] → [`SsaoGpu`]）、resize、每帧备料与提交后新鲜度发布。
 
 use ash::vk;
-use bevy::prelude::Resource;
 
 use crate::common::error::Result;
 use crate::render::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
@@ -53,7 +52,6 @@ impl SsaoStage {
 }
 
 /// SSAO 自治 GPU 运行时资源（字段声明序即 `Drop` 序：先拆管线，再拆 `targets`）。
-#[derive(Resource)]
 pub struct SsaoGpu {
     pipelines: SsaoPipelines,
     targets: SsaoTargets,
@@ -89,14 +87,6 @@ impl SsaoGpu {
     /// 图像重建或描述符更新失败。
     pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.targets.ensure_idle(ctx, extent)
-    }
-
-    /// 幂等重建尺寸相关 AO 目标（resize 回调使用）。
-    ///
-    /// # Errors
-    /// 图像重建或描述符更新失败。
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.targets.ensure(ctx, extent)
     }
 
     /// 备料本帧 SSAO：确保目标尺寸匹配，返回 `(自报追踪的录制束, 合成第 7 集采样句柄)`。

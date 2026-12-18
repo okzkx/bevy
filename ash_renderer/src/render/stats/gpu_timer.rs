@@ -457,6 +457,14 @@ impl<'a> FrameMark<'a> {
         }
     }
 
+    /// 幂等兜底推进：若游标尚未跨过 `point`（例如对应独立通道本帧跳过未执行），则补齐占位时间戳；
+    /// 若通道内部已精准落点则静默跳过，避免重复打点。
+    pub(crate) fn ensure_reached(&self, point: TimestampPoint) {
+        if self.next_point.get() <= point as u32 {
+            self.mark(point);
+        }
+    }
+
     /// 帧尾收官：落 `FrameEnd`（T23）并确保全部 24 槽均已写入。
     pub(crate) fn finish(&self) {
         self.mark(TimestampPoint::FrameEnd);

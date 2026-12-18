@@ -12,7 +12,7 @@ use super::frame_pool::{FramePool, UploadWait};
 use super::frame_targets;
 use super::render_features::RenderFeatures;
 use super::scene_resources::SceneResources;
-use crate::common::error::Result;
+use crate::common::error::{Result, VulkanError};
 use crate::render::core::device::barrier::ImageBarrier;
 use crate::render::core::device::swapchain::PresentTarget;
 use crate::render::core::record::fullscreen::FullscreenPass;
@@ -88,7 +88,7 @@ impl FramePool {
         self.record_pre_lighting(cb, feature, &mark);
 
         // ---- 主着色与反射（骨架合成 + 皮肤 SSR + [AfterComposite]） ----
-        unsafe { self.record_shading_and_reflection(cb, slot, extent, feature, res, &mark) };
+        unsafe { self.record_shading_and_reflection(cb, slot, extent, feature, res, &mark)? };
 
         // ---- [注入点 · PostOpaqueAtmosphere] ----
         self.dispatch_feature_event(
@@ -269,7 +269,7 @@ impl FramePool {
         unsafe { gbuffer_draw.record(&self.device, cb, mark) }
     }
 
-    /// 屏幕前光照：表面缓存 GI（SCGI）→ 环境光遮蔽（SSAO）→ 独立屏幕阴影遮罩。
+    /// 屏幕前光照：表面缓存 GI（SCGI）→ 环境光遮蔽（SSAO，经 `PreLighting` 注入点派发）→ 独立屏幕阴影遮罩。
     fn record_pre_lighting(
         &self,
         cb: vk::CommandBuffer,
@@ -282,13 +282,10 @@ impl FramePool {
         }
         mark.mark(TimestampPoint::SurfaceCache);
 
-        if let Some(ssao) = feature.ssao.draw.as_ref() {
-            ssao.record(device, cb);
-        }
-        mark.mark(TimestampPoint::Ssao);
+        self.dispatch_feature_event(cb, feature, RenderPassEvent::PreLighting, Some(mark));
+        mark.ensure_reached(TimestampPoint::Ssao);
 
         feature.shadow.record_screen_shadow(device, cb);
-        self.dispatch_feature_event(cb, feature, RenderPassEvent::PreLighting, Some(mark));
         mark.mark(TimestampPoint::ShadowEval);
     }
 
@@ -304,8 +301,14 @@ impl FramePool {
         feature: &RenderFeatures<'_>,
         res: &SceneResources<'_>,
         mark: &FrameMark<'_>,
-    ) {
+    ) -> Result<()> {
         let device = &self.device;
+        let ssao_set = feature
+            .feature_host
+            .and_then(|host| host.blackboard().skin.ssao_set)
+            .ok_or_else(|| {
+                VulkanError::Init("延迟合成缺少皮肤 SSAO 描述符集（blackboard.skin.ssao_set 为空）".to_owned())
+            })?;
         let composite_pass = FullscreenPass {
             view: res.gbuffer.hdr_view(slot),
             extent,
@@ -319,18 +322,16 @@ impl FramePool {
                 feature.shadow.set,
                 feature.ibl.set,
                 feature.gi.scgi_set,
-                feature.ssao.set,
+                ssao_set,
                 feature.shadow.composite_mask_set,
             ],
         };
         unsafe { composite_pass.record(device, cb) };
         mark.mark(TimestampPoint::Composite);
 
-        if let Some(ssr) = feature.reflection.as_ref() {
-            ssr.record(device, cb);
-        }
         self.dispatch_feature_event(cb, feature, RenderPassEvent::AfterComposite, Some(mark));
-        mark.mark(TimestampPoint::Ssr);
+        mark.ensure_reached(TimestampPoint::Ssr);
+        Ok(())
     }
 
     /// 透明前向：在同一 HDR 目标上 `LOAD` + 混合，深度重绑只测不写，结束后立即将深度归还 `SHADER_READ_ONLY_OPTIMAL`。

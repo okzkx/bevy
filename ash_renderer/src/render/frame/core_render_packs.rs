@@ -1,7 +1,7 @@
-//! 骨架核心、皮肤与末段调试工具壳全部 13 个自治 GPU 功能包的唯一权威装配与生命周期清单。
+//! 骨架核心、直管皮肤与末段调试工具壳全部直管自治 GPU 功能包的唯一权威装配与生命周期清单。
 //!
 //! 把原本分散在 `driver/vulkan_lifecycle.rs`（阶段 A/B 创建与反序拆除）、`driver/resize.rs`
-//! （12 项子系统缩放重建）和 `driver/shader_reload/shader_reloader.rs`（13 个包热重载）的
+//! （缩放重建）和 `driver/shader_reload/shader_reloader.rs`（热重载）的
 //! 三份手工点名表收口为单一真源，保证三处顺序、可选光追退化与拆除依赖完全同源：
 //! - 装配与 resize/reload 序：**骨架核心 → 皮肤核心渲染 → 末段调试工具壳**；
 //! - 退出拆除序：严格反序（**末段调试工具壳 → 皮肤核心渲染 → 骨架核心**），且早于帧池/交换链/常驻池。
@@ -18,6 +18,7 @@ use crate::render::core::pipeline::pipeline_reloader::PipelineReloader;
 use crate::render::core::pipeline::render_pack_lifecycle::{
     RenderPackLifecycle, RenderPackTier, ResizeContext,
 };
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::{
     debug_draw::{DebugDrawGpu, DebugDrawStage},
     gbuffer::{GBufferGpu, GBufferStage},
@@ -27,9 +28,9 @@ use crate::render::passes::{
     overlay::OverlayGpu,
     post::{PostGpu, PostStage},
     ray_tracing::{RayTracingGpu, RayTracingStage},
-    reflection::{ReflectionGpu, ReflectionStage},
+    reflection::{ReflectionFeature, ReflectionStage},
     shadow::{ShadowGpu, ShadowStage},
-    ssao::{SsaoGpu, SsaoStage},
+    ssao::{SsaoFeature, SsaoStage},
     transparent::{TransparentGpu, TransparentStage},
     visibility::{VisibilityGpu, VisibilityStage},
 };
@@ -40,7 +41,8 @@ use crate::render::resident::tables::{
 
 use super::frame_pool::FramePool;
 
-/// 全部 13 个核心 GPU 功能包的静态层级清单（按 骨架核心 → 皮肤 → 末段调试工具壳 排列）。
+/// 全部直管核心 GPU 功能包的静态层级清单（按 骨架核心 → 皮肤 → 末段调试工具壳 排列；
+/// 已迁入统一 `RenderFeatureHost` 的皮肤包不再重复登记在此）。
 pub const CORE_PACK_MANIFEST: &[(&str, RenderPackTier)] = &[
     // 层 1 · 骨架核心（5 包，含可选硬件光追公共底座）
     ("RayTracingGpu", RenderPackTier::Skeleton),
@@ -48,19 +50,17 @@ pub const CORE_PACK_MANIFEST: &[(&str, RenderPackTier)] = &[
     ("GBufferGpu", RenderPackTier::Skeleton),
     ("LightingGpu", RenderPackTier::Skeleton),
     ("TransparentGpu", RenderPackTier::Skeleton),
-    // 层 2 · 皮肤：核心基础渲染（6 包）
+    // 层 2 · 皮肤：尚未迁入独立通道范式的核心基础渲染（4 包）
     ("IblGpu", RenderPackTier::Skin),
     ("ShadowGpu", RenderPackTier::Skin),
     ("GiGpu", RenderPackTier::Skin),
-    ("SsaoGpu", RenderPackTier::Skin),
-    ("ReflectionGpu", RenderPackTier::Skin),
     ("PostGpu", RenderPackTier::Skin),
     // 末段 · 开发调试与交互工具壳（2 包）
     ("DebugDrawGpu", RenderPackTier::DebugShell),
     ("OverlayGpu", RenderPackTier::DebugShell),
 ];
 
-/// 初始化阶段 A/B 产出的全部 13 个核心 GPU 功能包（显式按三层分组，供一次性插入 World）。
+/// 初始化阶段 A/B 产出的直管核心 GPU 功能包（显式按三层分组，供一次性插入 World）。
 pub struct CoreRenderPacks {
     // ---- 层 1 · 骨架核心 ----
     ray_tracing: Option<RayTracingGpu>,
@@ -68,12 +68,10 @@ pub struct CoreRenderPacks {
     gbuffer: GBufferGpu,
     lighting: LightingGpu,
     transparent: TransparentGpu,
-    // ---- 层 2 · 皮肤 ----
+    // ---- 层 2 · 皮肤（剩余待迁） ----
     ibl: IblGpu,
     shadow: ShadowGpu,
     gi: GiGpu,
-    ssao: SsaoGpu,
-    reflection: ReflectionGpu,
     post: PostGpu,
     // ---- 末段 · 调试工具壳 ----
     debug_draw: DebugDrawGpu,
@@ -85,6 +83,10 @@ impl CoreRenderPacks {
     ///
     /// # Errors
     /// 任一阶段 A 目标/布局或阶段 B 管线创建失败（已建部分由 Rust 栈反序自动析构，零泄漏）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "统一阶段 A/B 装配一次性接入全部常驻底座表与统一托管器，拆参数束徒增样板"
+    )]
     pub fn init_all(
         ctx: &Context,
         uploader: &mut Uploader,
@@ -93,6 +95,7 @@ impl CoreRenderPacks {
         bindless_texture_table: &BindlessTextureTable,
         instance_table: &InstanceTable,
         extent: vk::Extent2D,
+        feature_host: &mut RenderFeatureHost,
     ) -> Result<(Self, SetLayouts)> {
         let depth_views: Vec<vk::ImageView> = (0..MAX_FRAMES_IN_FLIGHT)
             .map(|s| frame_pool.depth_view(s))
@@ -155,8 +158,15 @@ impl CoreRenderPacks {
         let ibl = ibl_stage.finish(ctx)?;
         let shadow = shadow_stage.finish(ctx, &set_layouts, rt_available)?;
         let gi = gi_stage.finish(ctx, &set_layouts, rt_available)?;
-        let ssao = ssao_stage.finish(ctx, &set_layouts)?;
-        let reflection = reflection_stage.finish(ctx, &set_layouts)?;
+        // 皮肤托管按帧内依赖序注册：SSAO 早于 Reflection，保证黑板 `ssao_set` 先于下游消费就绪。
+        let ssao_feature = SsaoFeature::from_stage(ssao_stage, ctx, &set_layouts)?;
+        feature_host
+            .register(Box::new(ssao_feature))
+            .map_err(|e| VulkanError::Init(format!("注册皮肤 SsaoFeature 失败: {e}")))?;
+        let reflection_feature = ReflectionFeature::from_stage(reflection_stage, ctx, &set_layouts)?;
+        feature_host
+            .register(Box::new(reflection_feature))
+            .map_err(|e| VulkanError::Init(format!("注册皮肤 ReflectionFeature 失败: {e}")))?;
         let post = post_stage.finish(ctx, &set_layouts)?;
 
         let debug_draw = debug_draw_stage.finish(ctx, &set_layouts)?;
@@ -172,8 +182,6 @@ impl CoreRenderPacks {
                 ibl,
                 shadow,
                 gi,
-                ssao,
-                reflection,
                 post,
                 debug_draw,
                 overlay,
@@ -188,10 +196,10 @@ impl CoreRenderPacks {
         self.ray_tracing.is_some()
     }
 
-    /// 将全部 13 个自治 GPU 包逐一插入 World（保留各模块与面板的独立只读资源查询能力），
+    /// 将全部直管核心 GPU 包逐一插入 World（保留各模块与面板的独立只读资源查询能力），
     /// 返回已插入的包名清单供启动日志汇报。
     pub fn insert_all(self, commands: &mut Commands) -> Vec<&'static str> {
-        let mut names = Vec::with_capacity(13);
+        let mut names = Vec::with_capacity(CORE_PACK_MANIFEST.len());
         if let Some(rt) = self.ray_tracing {
             names.push(rt.pack_name());
             commands.insert_resource(rt);
@@ -210,15 +218,13 @@ impl CoreRenderPacks {
         push_pack!(self.ibl);
         push_pack!(self.shadow);
         push_pack!(self.gi);
-        push_pack!(self.ssao);
-        push_pack!(self.reflection);
         push_pack!(self.post);
         push_pack!(self.debug_draw);
         push_pack!(self.overlay);
         names
     }
 
-    /// 按严格反序（末段调试壳 → 皮肤 → 骨架）从 World 移除全部 13 个核心 GPU 包。
+    /// 按严格反序（末段调试壳 → 皮肤 → 骨架）从 World 移除全部直管核心 GPU 包。
     /// 调用方须先完成 `device_wait_idle` 并在之后拆除 `FramePool` / `Swapchain` / 常驻池 / `Context`。
     pub fn remove_all(world: &mut World) {
         // 末段 · 调试工具壳
@@ -226,8 +232,6 @@ impl CoreRenderPacks {
         world.remove_resource::<DebugDrawGpu>();
         // 层 2 · 皮肤
         world.remove_resource::<PostGpu>();
-        world.remove_resource::<ReflectionGpu>();
-        world.remove_resource::<SsaoGpu>();
         world.remove_resource::<GiGpu>();
         world.remove_resource::<ShadowGpu>();
         world.remove_resource::<IblGpu>();
@@ -240,7 +244,7 @@ impl CoreRenderPacks {
     }
 }
 
-/// 全部 13 个核心 GPU 包的可变借用视图（统一驱动 resize / shader hot-reload，消除多处手工点名）。
+/// 直管核心 GPU 包的可变借用视图（统一驱动 resize / shader hot-reload，消除多处手工点名）。
 pub struct CoreRenderPacksBorrow<'a> {
     pub ray_tracing: Option<&'a mut RayTracingGpu>,
     pub visibility: &'a mut VisibilityGpu,
@@ -250,8 +254,6 @@ pub struct CoreRenderPacksBorrow<'a> {
     pub ibl: &'a mut IblGpu,
     pub shadow: &'a mut ShadowGpu,
     pub gi: &'a mut GiGpu,
-    pub ssao: &'a mut SsaoGpu,
-    pub reflection: &'a mut ReflectionGpu,
     pub post: &'a mut PostGpu,
     pub debug_draw: &'a mut DebugDrawGpu,
     pub overlay: &'a mut OverlayGpu,
@@ -273,8 +275,6 @@ impl CoreRenderPacksBorrow<'_> {
         visit(self.ibl)?;
         visit(self.shadow)?;
         visit(self.gi)?;
-        visit(self.ssao)?;
-        visit(self.reflection)?;
         visit(self.post)?;
         visit(self.debug_draw)?;
         visit(self.overlay)?;
@@ -300,7 +300,7 @@ impl CoreRenderPacksBorrow<'_> {
     }
 }
 
-/// Bevy 系统侧一键借用全部 13 个核心 GPU 包的 `SystemParam`（供热重载驱动与生命周期系统直接消费）。
+/// Bevy 系统侧一键借用全部直管核心 GPU 包的 `SystemParam`（供热重载驱动与生命周期系统直接消费）。
 #[derive(SystemParam)]
 pub struct CoreRenderPacksMut<'w> {
     pub ray_tracing: Option<ResMut<'w, RayTracingGpu>>,
@@ -311,8 +311,6 @@ pub struct CoreRenderPacksMut<'w> {
     pub ibl: ResMut<'w, IblGpu>,
     pub shadow: ResMut<'w, ShadowGpu>,
     pub gi: ResMut<'w, GiGpu>,
-    pub ssao: ResMut<'w, SsaoGpu>,
-    pub reflection: ResMut<'w, ReflectionGpu>,
     pub post: ResMut<'w, PostGpu>,
     pub debug_draw: ResMut<'w, DebugDrawGpu>,
     pub overlay: ResMut<'w, OverlayGpu>,
@@ -330,8 +328,6 @@ impl CoreRenderPacksMut<'_> {
             ibl: &mut self.ibl,
             shadow: &mut self.shadow,
             gi: &mut self.gi,
-            ssao: &mut self.ssao,
-            reflection: &mut self.reflection,
             post: &mut self.post,
             debug_draw: &mut self.debug_draw,
             overlay: &mut self.overlay,
@@ -346,10 +342,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn core_pack_manifest_covers_all_13_packs_in_tier_order() {
-        assert_eq!(CORE_PACK_MANIFEST.len(), 13);
+    fn core_pack_manifest_covers_all_direct_packs_in_tier_order() {
+        assert_eq!(CORE_PACK_MANIFEST.len(), 11);
         let unique: HashSet<&str> = CORE_PACK_MANIFEST.iter().map(|(n, _)| *n).collect();
-        assert_eq!(unique.len(), 13, "核心包名不得重复");
+        assert_eq!(unique.len(), 11, "核心包名不得重复");
 
         // 确认严格按 Skeleton → Skin → DebugShell 分段递增
         let tier_rank = |t: RenderPackTier| match t {

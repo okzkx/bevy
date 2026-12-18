@@ -6,8 +6,9 @@ use bevy::prelude::World;
 use crate::render::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::render::core::device::one_shot_readback::readback_image_region;
 use crate::render::core::port_error::{port_internal, port_res, PortError};
+use crate::render::feature_pass::RenderFeatureHost;
 use crate::render::passes::ssao::config::SsaoSettings;
-use crate::render::passes::ssao::ssao_gpu::SsaoGpu;
+use crate::render::passes::ssao::ssao_feature::SsaoFeature;
 use crate::render::stats::perf_ledger::PerfLedger;
 
 /// 抽样步长（纹素）：2D 4×4 均匀抽样（1/16）。
@@ -78,8 +79,10 @@ pub fn read_ssao_stats(
     rect: Option<[u32; 4]>,
 ) -> Result<SsaoStatsSnapshot, PortError> {
     let settings = *port_res::<SsaoSettings>(world)?;
-    let gpu = port_res::<SsaoGpu>(world)?;
-    let targets = gpu.targets();
+    let targets = port_res::<RenderFeatureHost>(world)?
+        .feature::<SsaoFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 SsaoFeature"))?
+        .targets();
     let extent = targets.full_extent();
     let written = targets.written_slot();
     let slot = resolve_slot(slot, written)?;
@@ -164,8 +167,10 @@ pub fn read_ssao_stats(
 /// # Errors
 /// `slot` 越界、目标未建、尚无有效写入（`written == None`）或回读失败。
 pub fn read_ssao_dump(world: &World, slot: Option<u32>) -> Result<SsaoDumpData, PortError> {
-    let gpu = port_res::<SsaoGpu>(world)?;
-    let targets = gpu.targets();
+    let targets = port_res::<RenderFeatureHost>(world)?
+        .feature::<SsaoFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 SsaoFeature"))?
+        .targets();
     let extent = targets.full_extent();
     if extent.width == 0 || extent.height == 0 {
         return Err(port_internal("SSAO 目标尚未建立")("extent 为 0"));

@@ -12,19 +12,21 @@
 //! |---|---|
 //! | `config/` | `SsaoSettings`、`SSAO_PARAM_RANGES` 与原子补丁校验 |
 //! | `resources/` | `SsaoTargets`（复用 `ColorTarget` + `one_shot_image`）与两条 compute 管线 |
-//! | `passes/` | `SsaoFrameDraw` 与帧备料调度 |
-//! | `ssao_gpu.rs` | `SsaoStage` / `SsaoGpu` 两阶段自治包与 `on_submitted` |
+//! | `passes/` | `SsaoFrameDraw`、`SsaoPass`（`PreLighting`）与帧备料调度 |
+//! | `ssao_gpu.rs` | `SsaoStage` / `SsaoGpu` 两阶段目标与管线装配 |
+//! | `ssao_feature.rs` | `SsaoFeature`（`FeatureTier::Skin` 独立渲染功能管家） |
 //! | `port/` | 对外强类型窄控制面（设置写 / 带槽位与新鲜度守卫的统计与导出） |
 
 mod config;
 mod passes;
 pub mod port;
 mod resources;
+mod ssao_feature;
 mod ssao_gpu;
 
 pub use self::config::{SsaoSettings, SSAO_PARAM_RANGES};
-pub use self::passes::{SsaoFrameDraw, SsaoPrepareInput};
-pub use self::ssao_gpu::{SsaoGpu, SsaoStage};
+pub use self::ssao_feature::{SsaoFeature, SSAO_FEATURE_ID};
+pub use self::ssao_gpu::SsaoStage;
 pub(crate) use self::resources::{
     SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,
 };

@@ -11,9 +11,7 @@ use crate::render::passes::lighting::cluster::ClusterFrameDraw;
 use crate::render::passes::overlay::UiDraw;
 use crate::render::passes::post::PostChainDraw;
 use crate::render::passes::ray_tracing::RayTracingFrameDraw;
-use crate::render::passes::reflection::ReflectionFrameDraw;
 use crate::render::passes::shadow::passes::ShadowFrameDraw;
-use crate::render::passes::ssao::SsaoFrameDraw;
 use crate::render::passes::transparent::TransparentFrame;
 use crate::render::passes::visibility::{CullDraw, HizFrameDraw, IndirectDraw, LodDraw};
 use crate::render::resident::tables::instance_table::VisibilityRingOps;
@@ -24,13 +22,6 @@ use crate::render::stats::gpu_timer::GpuTimer;
 pub struct GiFeatureDraw {
     pub draw: Option<GiFrameDraw>,
     pub scgi_set: DescSet,
-}
-
-/// ⑤ 环境光遮蔽录制输入：可选绘制束（关档为 `None`）与合成第 7 集恒绑 AO 集
-/// （关档绑 1×1 白图乘 1.0 恒等，集恒绑保 pipeline layout 恒定）。
-pub struct SsaoFeatureDraw {
-    pub draw: Option<SsaoFrameDraw>,
-    pub set: DescSet,
 }
 
 /// 一帧渲染功能的录制输入集合（`draw_frame` 组装，`record_frame` 消费）：一个字段一个功能束；
@@ -66,12 +57,6 @@ pub struct RenderFeatures<'a> {
     // ---- ⑤ 屏幕前光照 ----
     /// 表面缓存 GI：⑤ 世界侧三件 + 屏幕链 + ⑨ 后调试视图，以及合成恒绑 SCGI 集。
     pub gi: GiFeatureDraw,
-    /// 环境光遮蔽：⑤ 两段 dispatch 与合成恒绑 AO 集。
-    pub ssao: SsaoFeatureDraw,
-
-    // ---- ⑥ 主着色与反射 ----
-    /// 屏幕空间反射：⑥ 紧接合成之后、透明层之前；关档或非 Lambert 调试模式为 `None`。
-    pub reflection: Option<ReflectionFrameDraw>,
 
     // ---- ⑨ 后处理与呈现出口 + ⑩ 调试叠层与界面 ----
     /// ⑨/⑩ 后处理与呈现出口束：Exposure → Bloom → Tonemap → ColorScope → SMAA → neighborhood。
