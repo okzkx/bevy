@@ -329,11 +329,8 @@ impl RenderFeatureHost {
         self.blackboard.seed_skin_outputs(skin);
     }
 
-    /// 执行指定层级全部功能包的每帧 `prepare` 并收集入队通道。
-    ///
-    /// # Errors
-    /// 任一功能包 `prepare` 失败（如按新分辨率懒重建目标失败）。
-    pub fn prepare_tier(&mut self, tier: FeatureTier, ctx: &Context) -> Result<()> {
+    /// 内部备料分发（允许无显卡测试上下文复用同一套状态机与队列逻辑）。
+    fn prepare_tier_inner(&mut self, tier: FeatureTier, ctx: Option<&Context>) -> Result<()> {
         for idx in 0..self.features.len() {
             if self.features[idx].feature.tier() != tier {
                 continue;
@@ -355,9 +352,19 @@ impl RenderFeatureHost {
             let seq = self.features[idx].registration_seq;
             self.queue.begin_feature_scope(idx, tier, seq);
             let outcome = {
-                let mut prep_ctx = FeaturePrepareCtx {
-                    ctx,
-                    blackboard: &mut self.blackboard,
+                #[cfg(test)]
+                let mut prep_ctx = match ctx {
+                    Some(c) => FeaturePrepareCtx::new(c, &mut self.blackboard),
+                    None => FeaturePrepareCtx::for_headless_test(&mut self.blackboard),
+                };
+                #[cfg(not(test))]
+                let mut prep_ctx = {
+                    let Some(c) = ctx else {
+                        return Err(VulkanError::Init(
+                            "prepare_tier 缺少 Vulkan Context".to_owned(),
+                        ));
+                    };
+                    FeaturePrepareCtx::new(c, &mut self.blackboard)
                 };
                 self.features[idx]
                     .feature
@@ -369,6 +376,46 @@ impl RenderFeatureHost {
             self.features[idx].last_first_event = first_event;
         }
         Ok(())
+    }
+
+    /// 执行指定层级全部功能包的每帧 `prepare` 并收集入队通道。
+    ///
+    /// # Errors
+    /// 任一功能包 `prepare` 失败（如按新分辨率懒重建目标失败）。
+    pub fn prepare_tier(&mut self, tier: FeatureTier, ctx: &Context) -> Result<()> {
+        self.prepare_tier_inner(tier, Some(ctx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepare_all_headless(&mut self) -> Result<()> {
+        if self.features.is_empty() {
+            self.queue.finalize();
+            return Ok(());
+        }
+        self.prepare_tier_inner(FeatureTier::Skin, None)?;
+        self.prepare_tier_inner(FeatureTier::Clothes, None)?;
+        self.finalize_queue();
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resize_all_headless(&mut self, extent: vk::Extent2D) -> Result<(usize, usize)> {
+        let rc = FeatureResizeCtx::for_headless_test(extent);
+        self.resize_all_idle(&rc)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn queued_passes_for(&self, event: RenderPassEvent) -> Vec<(&'static str, &'static str)> {
+        self.queue
+            .passes_for(event)
+            .iter()
+            .filter_map(|entry| {
+                let hosted = self.features.get(entry.feature_index)?;
+                let pass = hosted.feature.render_pass(entry.pass_index)?;
+                Some((hosted.feature.id(), pass.id()))
+            })
+            .collect()
     }
 
     /// 执行全部皮肤层功能包的每帧备料。

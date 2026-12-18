@@ -97,12 +97,7 @@ pub(super) fn rebuild_size_dependent(
     let pack_count = packs
         .resize_all_idle(&rc)
         .or_fatal("核心功能包 resize 重建失败，渲染链无法继续")?;
-    let feature_rc = FeatureResizeCtx {
-        ctx,
-        extent,
-        depth_images: &depth_images,
-        depth_views: &depth_views,
-    };
+    let feature_rc = FeatureResizeCtx::new(ctx, extent, &depth_images, &depth_views);
     let (skin_count, clothes_count) = feature_host
         .resize_all_idle(&feature_rc)
         .or_fatal("独立通道托管器 resize 重建失败，渲染链无法继续")?;

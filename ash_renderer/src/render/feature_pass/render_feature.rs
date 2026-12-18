@@ -9,7 +9,7 @@ use std::any::Any;
 use ash::vk;
 use bevy::prelude::World;
 
-use crate::common::error::Result;
+use crate::common::error::{Result, VulkanError};
 use crate::render::core::binding::set_layout::SetLayouts;
 use crate::render::core::device::context::Context;
 use crate::render::core::device::transfer::Uploader;
@@ -31,19 +31,84 @@ pub struct FeatureCreateCtx<'a> {
 
 /// 窗口缩放重建上下文（调用方已完成唯一一次 `device_wait_idle`）。
 pub struct FeatureResizeCtx<'a> {
-    pub ctx: &'a Context,
+    ctx: Option<&'a Context>,
     pub extent: vk::Extent2D,
     pub depth_images: &'a [vk::Image],
     pub depth_views: &'a [vk::ImageView],
 }
 
+impl<'a> FeatureResizeCtx<'a> {
+    /// 生产构造：提供已排空的 Vulkan 设备上下文与新分辨率深度附件。
+    #[must_use]
+    pub fn new(
+        ctx: &'a Context,
+        extent: vk::Extent2D,
+        depth_images: &'a [vk::Image],
+        depth_views: &'a [vk::ImageView],
+    ) -> Self {
+        Self {
+            ctx: Some(ctx),
+            extent,
+            depth_images,
+            depth_views,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn for_headless_test(extent: vk::Extent2D) -> Self {
+        Self {
+            ctx: None,
+            extent,
+            depth_images: &[],
+            depth_views: &[],
+        }
+    }
+
+    /// 获取 Vulkan 设备上下文（生产环境恒为 `Ok`）。
+    ///
+    /// # Errors
+    /// 无显卡纯测试上下文下返回初始化错误。
+    pub fn device_ctx(&self) -> Result<&'a Context> {
+        self.ctx
+            .ok_or_else(|| VulkanError::Init("FeatureResizeCtx 缺少 Vulkan Context".to_owned()))
+    }
+}
+
 /// 每帧 `prepare` 阶段传给 [`RenderFeature::prepare`] 的上下文。
 pub struct FeaturePrepareCtx<'a> {
-    pub ctx: &'a Context,
+    ctx: Option<&'a Context>,
     pub blackboard: &'a mut FrameBlackboard,
 }
 
-impl FeaturePrepareCtx<'_> {
+impl<'a> FeaturePrepareCtx<'a> {
+    /// 生产构造：绑定当前设备上下文与可变帧资源板。
+    #[must_use]
+    pub(crate) fn new(ctx: &'a Context, blackboard: &'a mut FrameBlackboard) -> Self {
+        Self {
+            ctx: Some(ctx),
+            blackboard,
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn for_headless_test(blackboard: &'a mut FrameBlackboard) -> Self {
+        Self {
+            ctx: None,
+            blackboard,
+        }
+    }
+
+    /// 获取 Vulkan 设备上下文（仅需懒重建 GPU 目标的通道调用，生产环境恒为 `Ok`）。
+    ///
+    /// # Errors
+    /// 无显卡纯测试上下文下返回初始化错误。
+    pub fn device_ctx(&self) -> Result<&'a Context> {
+        self.ctx
+            .ok_or_else(|| VulkanError::Init("FeaturePrepareCtx 缺少 Vulkan Context".to_owned()))
+    }
+
     /// 当前在飞帧槽下标。
     #[must_use]
     pub fn slot(&self) -> usize {

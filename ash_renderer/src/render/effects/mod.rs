@@ -46,3 +46,6 @@ pub fn mount_clothes_features(
 ) -> Result<usize> {
     Ok(0)
 }
+
+#[cfg(test)]
+mod clothes_template_tests;
