@@ -1,5 +1,7 @@
 # src 顶层目录依赖分层
 
+> **架构演进说明**：本文记录的是步骤 13 单包时期 `ash_renderer/src/` 的六大顶层模块依赖分层，核心单向依赖原则至今未变；在步骤 `15.11`～`15.12` 中，这套逻辑分层已正式升级为 **9 个业务包 + 2 个工具包**的 Cargo 编译期物理硬隔离。查阅现役多包依赖图、粗粒度拆分依据以及为什么 `driver` / `registry` / `main.rs` 留在最外层主包，请直接看 [工作区分包策略](../工程方法/工作区分包策略.md)。
+
 打开 `ash_renderer/src/`，顶层只有六个子目录和一个入口文件 `main.rs`。如果这些模块彼此乱引用，很快就会变成一团改一处崩十处的循环依赖。这篇索引交代清楚六个顶层模块各自管什么、谁能依赖谁、模块内部怎么分层，以及以后新增代码时该把依赖指向哪里。
 
 **`ash_renderer/src/` 的六个顶层目录保持严格的单向无环依赖：所有箭头一律向下，底层永远不知道上层的存在；`overlay`、`remote`、`scene` 全部做到零 `ash::vk` 依赖，底层 Vulkan 细节完全收在 `render` 层内。**
@@ -85,9 +87,11 @@ main.rs（纯插件装配入口，零业务逻辑，零 Vulkan 调用）
 - `scene/mechanism/assets/residency/mod.rs` 的 `residency_tick` 依然通过 `run_if` 直接检查 `render` 层的 `MeshPool`、`ImageCache`、`Swapchain`、`LodSettings` 是否存在；同时“主循环写 `GapSnapshot` → `residency_tick` 消费 → `flush_uploads` 排在其后”的三方顺序约定分落在 `driver` 与 `scene` 两边。
 - `MAX_LOD_LEVELS` 常量目前住在 `render/resident/tables/instance_table.rs` 并被 `scene` 的 4 个文件引用；如果以后想进一步减少 `scene → render` 的引用面，可以把它下沉到 `common`。
 
-## 5. `render` 要不要再拆成独立 crate？目前不需要
+## 5. `render` 要不要再拆成独立 crate？（历史评估，已于 `15.11` 落地升级）
 
-有人会问：`render/core/` 已经是纯 Vulkan 设备与管线抽象，要不要把它拆成独立的 `src/gfx/` 目录，甚至独立成一个 crate（像 `wgpu-hal` 和 `wgpu` 那样）？评估结论是**暂不拆**：
+> **更新**：在步骤 13 体量约 7 万行时，下方评估认为暂不急于拆包；随着步骤 14～15 代码涨至 9.3 万行、单包增量编译拖至 22.7 秒，项目已于 `15.11` 顺着既有六层与三层架构正式拆为 9 个粗粒度工作区包（并于 `15.12` 规范更名为 `ash_render_base` / `ash_render_features` / `ash_render_extensions`）。当前现役分包方案、实测提速数据与顶层装配边界见 [工作区分包策略](../工程方法/工作区分包策略.md)。
+
+有人会问：`render/core/` 已经是纯 Vulkan 设备与管线抽象，要不要把它拆成独立的 `src/gfx/` 目录，甚至独立成一个 crate（像 `wgpu-hal` 和 `wgpu` 那样）？当时（步骤 13）的评估结论是暂不拆：
 
 - **内部边界已经很清楚**：`render/core/` 零上层引用，`core ← resident ← passes ← frame` 已经把底层设备抽象和上层渲染逻辑隔开了。
 - **只在同 crate 里改目录名字收益太小**：把 `render/core/` 挪成同级目录 `src/gfx/` 并不会增加任何编译器强制约束，反而要把几十处跨层路径重排一遍，得不偿失。
