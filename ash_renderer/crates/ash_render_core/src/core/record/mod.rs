@@ -1,0 +1,6 @@
+//! 命令录制助手：绑定与 viewport、compute dispatch 与交接屏障、全屏 pass。
+//! 只往命令缓冲里写命令，不创建也不持有任何 Vulkan 对象。
+
+pub mod compute;
+pub mod fullscreen;
+pub mod graphics;

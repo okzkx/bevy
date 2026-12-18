@@ -33,7 +33,9 @@ use bevy::{
 };
 
 use crate::render::{
-    register_clothes_settings, register_feature_settings, Context, RenderFeatureHost,
+    ray_tracing_port, register_clothes_settings, register_skeleton_settings,
+    register_skin_settings, Context, GpuRayPickHook, LayoutContractRegistry, LightingGpu,
+    LocalLightLookupHook, RenderFeatureHost, ALL_PIPELINES, ALL_SETS,
 };
 use crate::scene::{execute_scene_pick, DrawListVerify, PendingScenePick};
 use ash_macros::system;
@@ -75,9 +77,30 @@ impl Plugin for AshDriverPlugin {
         // NONE 只表示不解压缩纹理格式（basis/ktx2），png/jpeg 照常；贴图解码不依赖 GPU。
         app.insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE));
-        // 全部渲染功能的纯数据设置与只读诊断账面统一归口注册（overlay 缺席时 BRP 仍可用）
-        register_feature_settings(app);
+        // 全部渲染功能的纯数据设置与只读诊断账面按三层独立归口注册（overlay 缺席时 BRP 仍可用）
+        register_skeleton_settings(app);
+        register_skin_settings(app);
         register_clothes_settings(app);
+        // 跨层轻量桥接钩子与契约表：让 scene / remote 仅依赖底座，彻底解耦具体骨架/衣物包
+        app.insert_resource(GpuRayPickHook(ray_tracing_port::gpu_ray_pick))
+            .insert_resource(LocalLightLookupHook(|world, slot| {
+                let record = world
+                    .get_resource::<LightingGpu>()?
+                    .clusters()
+                    .light_record(slot)?;
+                Some((
+                    Vec3::new(
+                        record.pos_radius[0],
+                        record.pos_radius[1],
+                        record.pos_radius[2],
+                    ),
+                    record.pos_radius[3],
+                ))
+            }))
+            .insert_resource(LayoutContractRegistry {
+                pipelines: ALL_PIPELINES,
+                sets: ALL_SETS,
+            });
         app
             // DrawList 组装对照账面（BRP 开关对照模式）
             .init_resource::<DrawListVerify>()

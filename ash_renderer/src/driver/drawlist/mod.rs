@@ -31,7 +31,7 @@ mod drawability_sources;
 mod instance_rings;
 mod parity_dirty;
 
-pub(crate) use self::assemble::assemble_update;
+pub(crate) use self::assemble::{assemble_update, verify_assembly};
 pub(crate) use self::blas_addresses::{
     blas_asset_id, write_blas_address_rows, write_blas_addresses_slot,
 };

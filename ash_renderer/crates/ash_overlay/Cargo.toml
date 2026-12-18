@@ -1,0 +1,34 @@
+[package]
+name = "ash_overlay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# 窗口内 egui 调试界面包（严格零底层 Vulkan 依赖，不依赖 ash、ash_render_effects 或 ash_remote）：
+# 叶节点包，改 UI 面板 1 行只重编本包 + 链接主程序。
+
+[dependencies]
+ash_common = { path = "../ash_common" }
+ash_render_core = { path = "../ash_render_core" }
+ash_render_skeleton = { path = "../ash_render_skeleton" }
+ash_render_skin = { path = "../ash_render_skin" }
+ash_scene = { path = "../ash_scene" }
+ash_macros = { path = "../../../ash_macros" }
+egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
+serde_json = "1.0.140"
+wgpu-types = { version = "30.0.1", default-features = false }
+bevy = { path = "../../..", default-features = false, features = [
+    "default_app",
+    "std",
+    "multi_threaded",
+    "bevy_window",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_light",
+    "bevy_material",
+    "debug",
+    "serialize",
+] }

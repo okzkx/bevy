@@ -17,10 +17,10 @@ use crate::{
     common::error::Result,
     common::error_syntax::ResultTierExt,
     render::{
-        mount_clothes_features, BindlessTextureTable, Context, CoreRenderPacks, FeatureCreateCtx,
-        FramePool, FrameUniformTable, GpuTimer, ImageCache, InstanceTable, MeshPool,
-        RayTracingSettings, RenderFeatureHost, SetLayouts, ShaderReloadState, Swapchain, Uploader,
-        MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
+        mount_clothes_features, BindlessTextureTable, Context, CoreRenderPacks, CoreRenderStages,
+        FeatureCreateCtx, FramePool, FrameUniformTable, GpuTimer, ImageCache, InstanceTable,
+        MeshPool, RayTracingSettings, RenderFeatureHost, SetLayouts, ShaderReloadState, SkinStages,
+        Swapchain, Uploader, MAX_FRAMES_IN_FLIGHT, TABLE_CAPACITY,
     },
 };
 
@@ -102,20 +102,23 @@ fn try_init_vulkan(
     let bindless_texture_table = BindlessTextureTable::new(&ctx, &mut uploader, TABLE_CAPACITY)?;
     let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
 
-    // ---- 统一核心功能包 + 皮肤层独立通道装配（阶段 A/B） ----
+    // ---- 统一骨架核心功能包 + 皮肤层独立通道装配（阶段 A/B，互不跨包依赖） ----
     let shaders = shader_reloader.library();
     let mut feature_host = RenderFeatureHost::default();
-    let (packs, set_layouts) = CoreRenderPacks::init_all(
+    let core_stages =
+        CoreRenderStages::new(&ctx, &mut uploader, &frame_pool, swapchain.extent)?;
+    let skin_stages = SkinStages::new(&ctx, &frame_uniform_table, swapchain.extent)?;
+    let skin_layouts = skin_stages.layouts();
+    let set_layouts = core_stages.build_set_layouts(
         &ctx,
-        &mut uploader,
-        &frame_pool,
-        &frame_uniform_table,
         &bindless_texture_table,
+        &frame_uniform_table,
         &instance_table,
-        swapchain.extent,
-        shaders,
-        &mut feature_host,
+        &skin_layouts,
     )?;
+    let rt_available = core_stages.ray_tracing_available();
+    let packs = core_stages.finish(&ctx, &set_layouts, shaders)?;
+    skin_stages.mount_all(&ctx, &set_layouts, shaders, rt_available, &mut feature_host)?;
 
     // ---- 挂载衣物层独立通道（在皮肤之后注册，退出时严格先于皮肤逆序拆除） ----
     let mut create_ctx = FeatureCreateCtx {
