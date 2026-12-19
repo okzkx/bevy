@@ -12,7 +12,7 @@
 flowchart LR
     S["层 1 · 基础层（ash_render_core + ash_render_base）<br/>Context / Swapchain / FramePool / Uploader / 常驻表池<br/>RayTracing / Visibility / GBuffer / Lighting / Transparent / Post"]
     K["层 2 · 特性层（ash_render_features：5 托管 FeatureTier::Feature + Sky）<br/>RenderFeatureHost + FrameBlackboard（核心常驻不可卸载）<br/>Ibl / Shadow / Gi / Ssao / Reflection"]
-    C["层 3 · 扩展层（ash_render_extensions）<br/>URP 式 6 件套 FeatureTier::Extension<br/>10 个 RenderPassEvent 注入点一行插拔（步骤 17 雾/云/夜空/雨雪）"]
+    C["层 3 · 扩展层（ash_render_extensions）<br/>URP 式 6 件套 FeatureTier::Extension<br/>10 个 RenderPassEvent 注入点一行插拔（步骤 18 雾/云/夜空/雨雪）"]
     D["末段 · 调试工具壳（ash_render_base 内 2 直管包）<br/>DebugDraw（光源 Gizmo / 描边）+ Overlay（egui / 虚拟鼠标）"]
 
     S --> K
