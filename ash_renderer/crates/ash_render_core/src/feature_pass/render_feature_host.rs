@@ -584,6 +584,13 @@ impl RenderFeatureHost {
         Ok(())
     }
 
+    /// 通知全部已托管功能响应整场景卸载，清空旧场缓存与时域历史。
+    pub fn on_scene_unloaded_all(&mut self) {
+        for hosted in &mut self.features {
+            hosted.feature.on_scene_unloaded();
+        }
+    }
+
     /// 查询指定 `id` 托管功能包本帧最近一次备料的自报追踪结论（供主干 `FrameTrace` 同步静态阶段行）。
     #[must_use]
     pub fn feature_outcome(&self, id: &str) -> Option<SegmentOutcome> {

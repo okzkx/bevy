@@ -15,21 +15,25 @@ use super::gltf_image_reader::{decode_stream_image, ImageTask};
 use super::gltf_mesh_reader::{read_primitive_mesh, PrimitiveTask};
 
 pub(super) struct MeshWorkItem {
+    pub(super) generation: u64,
     pub(super) id: AssetId<Mesh>,
     pub(super) task: PrimitiveTask,
 }
 
 pub(super) struct ImageWorkItem {
+    pub(super) generation: u64,
     pub(super) id: AssetId<Image>,
     pub(super) task: ImageTask,
 }
 
 pub(super) struct MeshResult {
+    pub(super) generation: u64,
     pub(super) id: AssetId<Mesh>,
     pub(super) result: Result<Mesh, String>,
 }
 
 pub(super) struct ImageResult {
+    pub(super) generation: u64,
     pub(super) id: AssetId<Image>,
     pub(super) result: Result<Image, String>,
 }
@@ -48,6 +52,7 @@ impl StreamWorkerPools {
             2,
             |_| HashMap::<PathBuf, File>::new(),
             |files, item: MeshWorkItem| MeshResult {
+                generation: item.generation,
                 id: item.id,
                 result: read_primitive_mesh(&item.task, files),
             },
@@ -61,6 +66,7 @@ impl StreamWorkerPools {
             img_threads,
             |_| HashMap::<PathBuf, File>::new(),
             |files, item: ImageWorkItem| ImageResult {
+                generation: item.generation,
                 id: item.id,
                 result: decode_stream_image(&item.task, files),
             },
@@ -85,5 +91,13 @@ impl StreamWorkerPools {
 
     pub(super) fn try_recv_image(&self) -> Option<ImageResult> {
         self.image_pool.try_recv()
+    }
+
+    /// 清空双池排队中与输出通道里尚未收割的旧任务，返回实际丢弃的条目总数。
+    pub(super) fn clear_pending_and_ready(&self) -> usize {
+        self.mesh_pool.clear_pending()
+            + self.mesh_pool.clear_ready()
+            + self.image_pool.clear_pending()
+            + self.image_pool.clear_ready()
     }
 }

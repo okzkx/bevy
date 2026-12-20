@@ -31,6 +31,14 @@ pub(in crate::driver) struct EmissiveGizmoCache {
 }
 
 impl EmissiveGizmoCache {
+    /// 整场景卸载后清空旧场自发光面光源缓存。
+    pub(in crate::driver) fn invalidate(&mut self) {
+        self.items.clear();
+        self.last_ledger_len = 0;
+        self.last_live_count = 0;
+        self.valid = false;
+    }
+
     fn get_or_update(
         &mut self,
         ledger: &InstanceLedger,

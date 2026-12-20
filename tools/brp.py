@@ -557,6 +557,10 @@ def cmd_load_world(args):
     out(rpc(args.host, args.port, "ash_renderer/load_world", params))
 
 
+def cmd_unload_world(args):
+    out(rpc(args.host, args.port, "ash_renderer/unload_world"))
+
+
 def cmd_reload(args):
     out(rpc(args.host, args.port, "ash_renderer/reload_asset", {"path": args.path}))
 
@@ -990,6 +994,8 @@ def main():
     p.add_argument("--path", required=True, help='场景资产路径（相对资产根，如 "scenes/indoor/zero_day/zero_day_measure_one.glb"）')
     p.add_argument("--mode", choices=["stream", "legacy"], help="加载模式覆写（stream=流式分批 / legacy=原整包）")
     p.set_defaults(func=cmd_load_world)
+
+    sub.add_parser("unload-world", help="卸载当前全部受管场景根实体并复位流式与渲染缓存（ash_renderer/unload_world）").set_defaults(func=cmd_unload_world)
 
     p = sub.add_parser("reload", help="手动触发资产重载（ash_renderer/reload_asset，4.4 热重载链的确定性驱动；文件监听是自动通道）")
     p.add_argument("--path", required=True, help="资产路径（相对资产根，含 glTF 子资产标签）")

@@ -229,6 +229,12 @@ impl Default for TodGradeState {
 }
 
 impl TodGradeState {
+    /// 场景卸载后复位室内外天空开放度平滑状态，令新场景首帧直接吸附目标权重。
+    pub fn reset_outdoor(&mut self) {
+        self.outdoor_factor = 1.0;
+        self.outdoor_primed = false;
+    }
+
     /// 由设置 + 仰角重算（沿用当前 `outdoor_factor`，`enabled=false` → D65 中性）。
     pub fn refresh(&mut self, settings: &TodGradeSettings, elevation_deg: f32) {
         self.elevation_deg = elevation_deg;

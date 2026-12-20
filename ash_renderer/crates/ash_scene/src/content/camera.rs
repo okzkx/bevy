@@ -17,7 +17,7 @@ use super::fmt_vec3;
 use ash_render_core::ExposureSettings;
 use crate::mechanism::{
     apply_orbit_command, apply_sun_rotation, clamp_elevation, CameraOrbit, CameraOrbitCommand,
-    SunOrbit,
+    SceneResetEpoch, SunOrbit,
 };
 
 /// 相机取景参数：Sponza 中庭机位（彩旗拱廊狮头喷泉全景）。Sponza 世界 AABB ≈
@@ -154,6 +154,7 @@ impl SceneAutoFrame {
 #[system]
 pub(super) fn auto_frame_scene(
     mut state: ResMut<SceneAutoFrame>,
+    reset_epoch: Option<Res<SceneResetEpoch>>,
     meshes: Res<Assets<Mesh>>,
     stream_progress: Option<Res<crate::mechanism::StreamingLoadProgress>>,
     primitives: Query<(&GlobalTransform, &Mesh3d)>,
@@ -162,6 +163,11 @@ pub(super) fn auto_frame_scene(
     mut exposure: ResMut<ExposureSettings>,
 ) {
     if !state.pending {
+        return;
+    }
+    // 卸载场景后立刻撤销启动期自动框景请求，避免抢占外部 Remote 编排设好的机位与日光。
+    if reset_epoch.as_deref().is_some_and(|e| e.epoch() > 0) {
+        state.pending = false;
         return;
     }
     // 流式模式首帧即由 JSON POSITION min/max 算出精确世界包围盒，无需等全部网格到齐就能立刻摆正相机与日光

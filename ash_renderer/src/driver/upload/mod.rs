@@ -27,7 +27,8 @@ use crate::{
     },
     scene::{
         AssetInvalidations, AssetReadiness, AssetRetirements, ImageMipDemand, InstanceLedger,
-        LodDemand, LodGroups, MipStreamingStats, ResidencySet, UploadBudgetSettings,
+        LodDemand, LodGroups, MipStreamingStats, ResidencySet, SceneResetEpoch,
+        UploadBudgetSettings,
     },
 };
 
@@ -80,10 +81,9 @@ pub(super) struct BcnReadyEntry {
     pub(super) outcome: Result<BcnWorkOutcome, BakeError>,
 }
 
-/// 已纳入 Mipmap 流送追踪的贴图元信息（用于后台 `FromCache` 升降级，不碰源像素）。
+/// 已纳入 Mipmap 流送追踪的贴图元信息（用于后台 `FromCache` 升降级，不持有强柄以免阻塞资产卸载回收）。
 #[derive(Clone)]
 pub(super) struct BcnImageMeta {
-    pub(super) handle: Handle<Image>,
     pub(super) cache_key: u64,
     pub(super) role: TextureRole,
     pub(super) sampler: ImageSamplerDescriptor,
@@ -110,6 +110,8 @@ struct UploadState {
     blas_dirty: bool,
     /// 上次重扫 BLAS 时的 LOD 组代数（档位到货/退场会改变"最粗已驻留变体"）。
     last_lod_generation: u64,
+    /// 上次消费的场景卸载复位代数（推进时取消后台 BCn 积压并清掉旧场过渡状态）。
+    last_scene_reset_epoch: u64,
     /// BCn 路由计数（首次清账汇总日志读取：缓存命中 / 现烤 / RGBA8 直通）。
     bcn_cache_hits: usize,
     bcn_baked: usize,
@@ -161,6 +163,8 @@ struct UploadData<'w, 's> {
     uploader: ResMut<'w, Uploader>,
     /// 求交器（光线求交支持时存在）：BLAS 排建/排销毁/停尸房排空。
     ray: Option<ResMut<'w, RayTracingGpu>>,
+    /// 场景卸载复位代数（存在且推进时立即取消后台 BCn 队列与清空旧过渡状态）。
+    scene_reset: Option<Res<'w, SceneResetEpoch>>,
 }
 
 /// 账本脏行 → 按视距优先排序 → 按每帧预算转换/建图与 Mip 升降级 → 合批提交 → 驻留登记。
@@ -170,6 +174,27 @@ struct UploadData<'w, 's> {
 fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<(), BevyError> {
     if crate::common::error::fatal_pending() {
         return Ok(());
+    }
+    let reset_epoch = data
+        .scene_reset
+        .as_deref()
+        .map_or(0, SceneResetEpoch::epoch);
+    if reset_epoch != state.last_scene_reset_epoch {
+        state.last_scene_reset_epoch = reset_epoch;
+        if let Some(workers) = state.bcn_workers.as_mut() {
+            let canceled = workers.cancel_all();
+            if canceled > 0 {
+                debug!(
+                    "[upload] 场景复位代数 → {reset_epoch}：取消后台 BCn 积压任务 {canceled} 条"
+                );
+            }
+        }
+        state.ready_bcn.clear();
+        state.bcn_meta.clear();
+        state.warned.clear();
+        state.warned_images.clear();
+        state.settled_logged.reset();
+        state.blas_dirty = true;
     }
     let lod_generation = data.lod_groups.generation();
     if lod_generation != state.last_lod_generation {

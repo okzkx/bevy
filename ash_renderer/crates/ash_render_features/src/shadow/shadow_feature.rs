@@ -117,6 +117,10 @@ impl RenderFeature for ShadowFeature {
         }
     }
 
+    fn on_scene_unloaded(&mut self) {
+        self.gpu.invalidate_cache();
+    }
+
     fn resize_idle(&mut self, rc: &FeatureResizeCtx<'_>) -> Result<()> {
         self.gpu.resize_idle(rc.device_ctx()?, rc.extent)
     }
