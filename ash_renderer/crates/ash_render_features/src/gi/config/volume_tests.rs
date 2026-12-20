@@ -325,3 +325,27 @@ fn gather_samples_stay_inside_block() {
         }
     }
 }
+
+#[test]
+fn ray_origin_offset_and_tmin_are_monotonic_and_thin_wall_safe() {
+    // 0.25 m 紧凑室内（Zero Day）：起跳抬升 ≥ 6.25 mm 且硬顶 ≤ 20 mm，不穿透薄墙
+    let zd_near = gi_ray_origin_offset(0.25, 2.0);
+    let zd_mid = gi_ray_origin_offset(0.25, 5.0);
+    let zd_far = gi_ray_origin_offset(0.25, 100.0);
+    assert!(zd_near >= 0.006 && zd_mid >= zd_near && zd_far <= 0.02 + 1e-6);
+
+    // 0.5 m 与 2.0 m 户外级联：随体素边长与距离单调递增，总上限 ≤ 60 mm
+    let em_c0 = gi_ray_origin_offset(0.5, 15.0);
+    let em_c2 = gi_ray_origin_offset(2.0, 40.0);
+    assert!((0.0125..=0.04 + 1e-6).contains(&em_c0));
+    assert!(em_c2 >= em_c0 && em_c2 <= 0.06 + 1e-6);
+
+    // 半球主射线最小前进距离严格落在 [2 mm, 15 mm] 且单调
+    let t0 = gi_ray_tmin(0.25);
+    let t1 = gi_ray_tmin(0.5);
+    let t2 = gi_ray_tmin(2.0);
+    assert!((t0 - 0.0025).abs() < 1e-6);
+    assert!((t1 - 0.005).abs() < 1e-6);
+    assert!((t2 - 0.015).abs() < 1e-6);
+    assert!(t0 <= t1 && t1 <= t2);
+}

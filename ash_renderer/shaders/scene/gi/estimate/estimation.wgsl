@@ -56,13 +56,25 @@ enable wgpu_binding_array;
 @group(5) @binding(0) var textures: binding_array<texture_2d<f32>>;
 @group(5) @binding(1) var samplers: binding_array<sampler>;
 
-const RAY_ORIGIN_OFFSET_RELATIVE: f32 = 0.001;
-const RAY_ORIGIN_OFFSET_ABSOLUTE: f32 = 1e-4;
 const RAY_TMAX: f32 = 3.4e38;
 const HIT_RADIANCE_MAX: f32 = 60000.0;
 const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
+const SHADOW_RAY_TMIN: f32 = 0.002;
+
+// 按当前级联体素边长与距相机距离自适应计算射线起点法线抬升（CPU 镜像见 gi/config/volume.rs）：
+// - 兼顾 reverse-Z 深度反投影误差（0.0015·dist）与粗 LOD 几何偏差（0.025·voxel），下限 4 mm；
+// - 硬上限 min(0.08·voxel, 0.06 m)，在 0.25 m 细体素室内 ≤ 2 cm，杜绝穿透薄墙漏光。
+fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
+    let raw = max(0.004, max(patch_voxel * 0.025, cam_dist * 0.0015));
+    return min(raw, min(patch_voxel * 0.08, 0.06));
+}
+
+// 半球主射线最小前进距离（2 mm ～ 15 mm），杜绝刚出射即撞回自家背面产生孤立死黑格。
+fn gi_ray_tmin(patch_voxel: f32) -> f32 {
+    return clamp(patch_voxel * 0.01, 0.002, 0.015);
+}
 // 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
 // 稳态收敛槽按 1/stride 跨帧均匀轮转。
 const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
@@ -213,7 +225,7 @@ fn hit_radiance(
     if (no_l > 0.0 && any(frame.light_color.rgb > vec3f(0.0))) {
         let shadow_origin = world_pos + face_normal * max(hit.t * 1e-3, 0.005);
         atomicAdd(&wg_rays, 1u);
-        if (!trace_occluded_masked(shadow_origin, light_dir, 0.0, RAY_TMAX, RAY_MASK)) {
+        if (!trace_occluded_masked(shadow_origin, light_dir, SHADOW_RAY_TMIN, RAY_TMAX, RAY_MASK)) {
             sun_radiance = diffuse_albedo * (1.0 / GI_PI) * frame.light_color.rgb * no_l;
             radiance = sun_radiance;
         }
@@ -293,7 +305,7 @@ fn punctual_bounce_sample(
         return empty;
     }
     atomicAdd(&wg_rays, 1u);
-    if (trace_occluded_masked(origin, direction, 0.0, reconnection_distance - 0.02, RAY_MASK)) {
+    if (trace_occluded_masked(origin, direction, SHADOW_RAY_TMIN, reconnection_distance - 0.02, RAY_MASK)) {
         return empty;
     }
     let light = gi_lights[record.info.x];
@@ -373,7 +385,7 @@ fn emissive_area_sample(
         return empty;
     }
     atomicAdd(&wg_rays, 1u);
-    if (trace_occluded_masked(origin, direction, 0.0, distance - 0.02, RAY_MASK)) {
+    if (trace_occluded_masked(origin, direction, SHADOW_RAY_TMIN, distance - 0.02, RAY_MASK)) {
         return empty;
     }
     let denom = max(distance_squared, EMISSIVE_MIN_DIST_SQ);
@@ -494,8 +506,12 @@ fn estimate_patch(gid_x: u32) {
 
     var rng = gi_r2_init(cell_seed, sample_offset);
     let normal_basis = gi_tangent_basis(normal);
-    let origin = position + normal * (gi.volume.x * RAY_ORIGIN_OFFSET_RELATIVE
-        + RAY_ORIGIN_OFFSET_ABSOLUTE);
+    let patch_cascade = cell_cascade(cell, u32(gi.volume.y));
+    let patch_voxel = voxel_size(gi.volume.x, patch_cascade);
+    let cam_dist = length(frame.camera_pos.xyz - position);
+    let ray_offset = gi_ray_origin_offset(patch_voxel, cam_dist);
+    let ray_tmin = gi_ray_tmin(patch_voxel);
+    let origin = position + normal * ray_offset;
     let light_dir = safe_light_dir(frame.dir_to_light.xyz);
     let can_allocate = gi.frame.z != 0u && gi.ring.w != 0u && rank <= 1u;
     let next_rank = min(rank + 1u, 2u);
@@ -516,7 +532,7 @@ fn estimate_patch(gid_x: u32) {
         let u = gi_r2_sample2(rng, 0u);
         let dir = cosine_hemisphere_sample_basis(u, normal_basis);
         gi_r2_next(&rng);
-        let hit = trace_scene_masked(origin, dir, 0.0, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
+        let hit = trace_scene_masked(origin, dir, ray_tmin, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
         if (hit.hit) {
             let hr = hit_radiance(
                 hit,

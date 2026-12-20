@@ -242,11 +242,30 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         existing = INVALID_PATCH;
     }
     if (existing != INVALID_PATCH) {
-        // 锁定已分配槽的几何锚点（仅在法线退化时修复），避免共体素双面/窗框多线程互覆导致体素闪烁。
+        // 已分配槽：法线退化立即修复；初期未稳定前（update_count < 8）若同平面新像素明显更接近体素中心，
+        // 经单写者纪元锁温和拉向中心，消除初扫落在路沿倒角/接缝处的坏锚点永久锁死。
         let old_norm = patch_geometry[existing].normal.xyz;
         if (dot(old_norm, old_norm) < 1e-4) {
             patch_geometry[existing].position = vec4f(p, 1.0);
             patch_geometry[existing].normal = vec4f(n, 0.0);
+        } else if (patch_statistics[existing].update_count < 8u) {
+            let old_pos = patch_geometry[existing].position.xyz;
+            let old_n = normalize(old_norm);
+            let voxel = voxel_size(voxel_min, cascade);
+            if (dot(old_n, n) >= 0.92 && abs(dot(p - old_pos, old_n)) <= voxel * 0.15) {
+                let offset = gi.cascade_offsets[cascade].xyz;
+                let pv = volume_position(voxel_warp_position(p, n, voxel), voxel, offset, i32(res));
+                let v_center = volume_world_center(pv, offset, voxel, i32(res));
+                let new_d2 = dot(p - v_center, p - v_center);
+                let old_d2 = dot(old_pos - v_center, old_pos - v_center);
+                if (new_d2 + voxel * voxel * 0.04 < old_d2) {
+                    let epoch = push.frame_index * 2u + 1u;
+                    if (atomicExchange(&cell_marks[cell], epoch) != epoch) {
+                        patch_geometry[existing].position = vec4f(mix(old_pos, p, 0.5), 1.0);
+                        patch_geometry[existing].normal = vec4f(normalize(mix(old_n, n, 0.25)), 0.0);
+                    }
+                }
+            }
         }
         patch_statistics[existing].heartbeat = push.frame_index & 0xFFFFu;
         patch_statistics[existing].state = patch_statistics[existing].state & ~0xFFu;

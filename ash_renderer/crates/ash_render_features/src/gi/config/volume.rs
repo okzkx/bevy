@@ -109,6 +109,21 @@ pub fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     voxel_min * (1u64 << cascade.min(63)) as f32
 }
 
+/// 辐射估计射线起点的自适应法线抬升（与 `estimation.wgsl::gi_ray_origin_offset` 逐式一致）：
+/// - 贴合当前级联体素尺度（`0.025·voxel`）与相机距离（`0.0015·dist`），下限 `4 mm`；
+/// - 硬上限 `min(0.08·voxel, 0.06 m)`，在 `0.25 m` 细体素室内 ≤ 2 cm，杜绝穿透薄墙。
+#[must_use]
+pub fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
+    let raw = 0.004_f32.max((patch_voxel * 0.025).max(cam_dist * 0.0015));
+    raw.min((patch_voxel * 0.08).min(0.06))
+}
+
+/// 辐射估计半球主射线最小前进距离（与 `estimation.wgsl::gi_ray_tmin` 逐式一致）。
+#[must_use]
+pub fn gi_ray_tmin(patch_voxel: f32) -> f32 {
+    (patch_voxel * 0.01).clamp(0.002, 0.015)
+}
+
 /// 紧凑低矮室内自动收缩最细体素的判定边界（单位：米）：
 /// - `extents.y` 落在 `(0.5, 6.0)`（如 `zero_day` 3.43 m，排除极小测试体与 12.45 m 的 Sponza 大厅）；
 /// - `diag <= 160.0`（排除平坦超大型户外地形误触发）。
