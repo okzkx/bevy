@@ -30,8 +30,8 @@ from gi_acceptance import BASELINE_GI, Brp, DEFAULT_EXE, Host, ROOT, SPEC_KEYS
 
 DEFAULT_OUT = ROOT / ".temp" / "gi98" / "stress"
 BUDGET_MS = 16.7
-SCENE_SPONZA = "sponza/glTF/Sponza.gltf"
-SCENE_ZERO_DAY = "zero_day/zero_day_measure_one.glb"
+SCENE_SPONZA = "scenes/indoor/sponza/glTF/Sponza.gltf"
+SCENE_ZERO_DAY = "scenes/indoor/zero_day/zero_day_measure_one.glb"
 
 MODE_GI = {
     "off": {"enabled": False},

@@ -187,7 +187,7 @@ def main():
     loaded_root = None
     for name, prims, mats, imgs in ASSETS:
         prev_root = loaded_root
-        r = rpc("ash_renderer/load_world", {"path": f"polyhaven/{name}/{name}_2k.gltf"})
+        r = rpc("ash_renderer/load_world", {"path": f"scenes/material/polyhaven/{name}/{name}_2k.gltf"})
         loaded_root = r["entity"]
         st2 = wait_settled(base_rows, prims)
         if st2 is None:
@@ -211,7 +211,7 @@ def main():
     print("\n== ② 贴图字节预算列（6.4 第二列，fine_grained 开档）==")
     # 四件全进场再压预算列（单件贴图太少压不出淘汰）
     for name, prims, mats, imgs in ASSETS:
-        rpc("ash_renderer/load_world", {"path": f"polyhaven/{name}/{name}_2k.gltf"})
+        rpc("ash_renderer/load_world", {"path": f"scenes/material/polyhaven/{name}/{name}_2k.gltf"})
     st_all = wait_settled(base_rows, sum(p for _, p, _, _ in ASSETS))
     if st_all is None:
         check("② 四件全进场", False, "120s 未排空")

@@ -46,7 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=15706)
     parser.add_argument("--exe", default=str(DEFAULT_EXE))
-    parser.add_argument("--scene", default="sponza/glTF/Sponza.gltf")
+    parser.add_argument("--scene", default="scenes/indoor/sponza/glTF/Sponza.gltf")
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     args = parser.parse_args()
     session = Session(args, "limits")

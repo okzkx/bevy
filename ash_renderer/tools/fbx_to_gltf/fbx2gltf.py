@@ -7,9 +7,9 @@
 示例（仓库根目录）:
   python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py convert \\
       assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Dusk.fbx \\
-      assets/emerald/emerald_square_dusk/EmeraldSquare_Dusk.gltf
+      assets/scenes/outdoor/emerald_square_dusk/EmeraldSquare_Dusk.gltf
   python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py fix-orm --dry-run \\
-      assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf
+      assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf
 """
 
 import argparse

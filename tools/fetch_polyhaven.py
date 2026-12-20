@@ -7,8 +7,8 @@
   - gltf 包形状：.gltf + 同目录 .bin + `textures/` 相对 URI——非自含，
     贴图按 URI 基名映射到 dl.polyhaven.org/.../Models/jpg/<res>/<Asset>/ 下
 
-落位：assets/polyhaven/<Asset>/{<Asset>_<res>.gltf, *.bin, textures/}——
-AssetServer 相对路径 polyhaven/<Asset>/<Asset>_<res>.gltf。
+落位：assets/scenes/material/polyhaven/<Asset>/{<Asset>_<res>.gltf, *.bin, textures/}——
+AssetServer 相对路径 scenes/material/polyhaven/<Asset>/<Asset>_<res>.gltf。
 
 选件终表（材质互补，为 8.2 Filament BRDF 供料）：
   ArmChair_01（布+木）/ antique_ceramic_vase_01（陶瓷）/
@@ -74,7 +74,7 @@ def main():
 
     failed = []
     for name in ASSETS:
-        out_dir = os.path.join(REPO, "assets", "polyhaven", name)
+        out_dir = os.path.join(REPO, "assets", "scenes", "material", "polyhaven", name)
         marker = os.path.join(out_dir, ".fetched")
         if os.path.isfile(marker):
             print(f"[SKIP] {name} 已获取")
