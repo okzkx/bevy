@@ -38,6 +38,10 @@ pub struct SurfaceCacheUniformsData {
     pub light_samples: u32,
     pub short_hysteresis: f32,
     pub emissive_intensity: f32,
+    /// 室外太阳变化平滑响应强度（`[0.0, 1.0]`，打包入 `estimation_f.z`）。
+    pub sun_response: f32,
+    /// 场景/局部光源变化响应强度（`[0.0, 1.0]`，打包入 `estimation_f.w`）。
+    pub scene_response: f32,
     pub light_count: u32,
     pub light_sample_count: u32,
     pub estimation_stride: u32,
@@ -125,12 +129,14 @@ pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_
     put_u32(&mut out, OFF_ESTIMATION + 12, d.light_samples);
     put_f32(&mut out, OFF_ESTIMATION_F, d.short_hysteresis);
     put_f32(&mut out, OFF_ESTIMATION_F + 4, d.emissive_intensity);
+    put_f32(&mut out, OFF_ESTIMATION_F + 8, d.sun_response);
+    put_f32(&mut out, OFF_ESTIMATION_F + 12, d.scene_response);
     put_u32(&mut out, OFF_ESTIMATION_L, d.light_count);
     put_u32(&mut out, OFF_ESTIMATION_L + 4, d.light_sample_count);
     put_u32(&mut out, OFF_ESTIMATION_L + 8, d.estimation_stride);
     put_u32(&mut out, OFF_ESTIMATION_L + 12, d.estimation_active);
-    for i in 0..4 {
-        put_u32(&mut out, OFF_SCENE_GATE + i * 4, d.scene_gate[i]);
+    for (i, &val) in d.scene_gate.iter().enumerate() {
+        put_u32(&mut out, OFF_SCENE_GATE + i * 4, val);
     }
     out
 }
@@ -184,6 +190,8 @@ pub fn unpack_surface_cache_uniforms(bytes: &[u8]) -> Option<SurfaceCacheUniform
         light_samples: u32_at(OFF_ESTIMATION + 12),
         short_hysteresis: f32_at(OFF_ESTIMATION_F),
         emissive_intensity: f32_at(OFF_ESTIMATION_F + 4),
+        sun_response: f32_at(OFF_ESTIMATION_F + 8),
+        scene_response: f32_at(OFF_ESTIMATION_F + 12),
         light_count: u32_at(OFF_ESTIMATION_L),
         light_sample_count: u32_at(OFF_ESTIMATION_L + 4),
         estimation_stride: u32_at(OFF_ESTIMATION_L + 8),
@@ -222,6 +230,8 @@ pub fn identity_uniforms() -> SurfaceCacheUniformsData {
         light_samples: 128,
         short_hysteresis: 0.85,
         emissive_intensity: 1.0,
+        sun_response: 0.0,
+        scene_response: 0.0,
         light_count: 0,
         light_sample_count: 0,
         estimation_stride: 1,
@@ -332,6 +342,8 @@ mod tests {
         data.evict_age = 240;
         data.bounce_enabled = 1;
         data.update_max = 32;
+        data.sun_response = 0.25;
+        data.scene_response = 0.15;
         data.scene_gate = [1, 32, 5, 0];
         let bytes = pack_surface_cache_uniforms(&data);
         let decoded = unpack_surface_cache_uniforms(&bytes).expect("320B 应能完整解码");

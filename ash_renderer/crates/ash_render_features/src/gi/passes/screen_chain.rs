@@ -263,6 +263,7 @@ pub(crate) struct ScreenChainCtx<'a> {
     pub(crate) frame_index: u32,
     pub(crate) irradiance_source: u32,
     pub(crate) history_valid: bool,
+    pub(crate) screen_temporal_alpha: f32,
     pub(crate) frame_set: DescSet,
     pub(crate) gi_set: DescSet,
     pub(crate) gbuffer_set: DescSet,
@@ -280,6 +281,7 @@ pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
         frame_index,
         irradiance_source,
         history_valid,
+        screen_temporal_alpha,
         frame_set,
         gi_set,
         gbuffer_set,
@@ -317,7 +319,7 @@ pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
     };
     let temporal = GiScreenTemporalDraw {
         pass: pipelines.screen_temporal(),
-        push: pack_screen_temporal_push(low, history_valid, frame_index, SCREEN_TEMPORAL_ALPHA),
+        push: pack_screen_temporal_push(low, history_valid, frame_index, screen_temporal_alpha),
         groups: low_grid,
         frame_set,
         gi_set,

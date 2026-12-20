@@ -10,8 +10,8 @@ use ash_render_core::core::device::context::Context;
 use crate::gi::config::volume::{cascade_offsets, MAX_CASCADES};
 use crate::gi::config::{
     emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
-    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiSettings, GiSettingsKey,
-    GiStaticSignals, EVICT_AGE, UPDATE_MAX,
+    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiResponseInput, GiResponseState,
+    GiSettings, GiSettingsKey, GiStaticSignals, EVICT_AGE, UPDATE_MAX,
 };
 use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
@@ -56,7 +56,7 @@ pub struct GiFrameState {
     pub(crate) emissive_built: bool,
     pub(crate) last_emissive_instances: u32,
     pub(crate) last_irradiance_source: u32,
-    pub(crate) lighting_boost_frames: u32,
+    pub(crate) response: GiResponseState,
 }
 
 impl GiFrameState {
@@ -65,7 +65,7 @@ impl GiFrameState {
         self.was_enabled = false;
         self.emissive_built = false;
         self.last_irradiance_source = 0;
-        self.lighting_boost_frames = 16;
+        self.response.on_reset();
         self.gate.world_settled = false;
         self.gate.static_frames = 0;
         self.gate.frozen = false;
@@ -215,14 +215,20 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
-    // 场景/灯光/环境变化时开启 16 帧衰减式光照响应窗口（纯贴图流送不触发剧变重置）。
-    if !gate.env_static || !gate.light_static || !req.geometry_clean || gate.env_bake {
-        state.lighting_boost_frames = 16;
-    } else if state.lighting_boost_frames > 0 {
-        state.lighting_boost_frames -= 1;
-    }
-    let _ = (req.streaming_active, req.outdoor_factor);
-    let lighting_boost = state.lighting_boost_frames;
+    // 按太阳变化幅度、场景流式态与密闭室内保护计算连续响应，替代一刀切 16 帧全屏重置。
+    let response_out = state.response.step(GiResponseInput {
+        dir_to_light: req.dir_to_light,
+        light_color: req.light_color,
+        ambient_color: req.ambient_color,
+        outdoor_factor: req.outdoor_factor,
+        geometry_clean: req.geometry_clean,
+        streaming_active: req.streaming_active,
+        light_static: gate.light_static,
+        env_bake: gate.env_bake,
+        env_bake_sun_only: false,
+        env_bake_delta: 0.0,
+        settings_static: gate.settings_static,
+    });
 
     if gate.frozen {
         let scgi_consumer =
@@ -325,6 +331,8 @@ pub(crate) fn prepare_gi_frame(
         light_samples: settings.light_samples,
         short_hysteresis: settings.short_hysteresis,
         emissive_intensity: settings.emissive_intensity,
+        sun_response: response_out.sun_response,
+        scene_response: response_out.scene_response,
         light_count,
         light_sample_count,
         estimation_stride: budget_plan.stride,
@@ -337,7 +345,7 @@ pub(crate) fn prepare_gi_frame(
             } else {
                 0
             },
-            lighting_boost,
+            response_out.strong_boost_frames,
         ],
     };
     tables.write_uniforms(slot, &data)?;
@@ -513,6 +521,7 @@ pub(crate) fn prepare_gi_frame(
             frame_index,
             irradiance_source,
             history_valid,
+            screen_temporal_alpha: response_out.screen_temporal_alpha,
             frame_set: req.frame_set,
             gi_set,
             gbuffer_set: req.gbuffer_set,
@@ -578,6 +587,7 @@ fn reset_inactive_state(
     state.was_enabled = false;
     state.emissive_built = false;
     state.last_irradiance_source = 0;
+    state.response.on_reset();
     state.gate.world_settled = false;
     state.gate.static_frames = 0;
     state.gate.frozen = false;
