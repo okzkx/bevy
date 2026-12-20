@@ -30,6 +30,7 @@ pub(super) fn run_scene_stage(
         .map_or(0, SceneResetEpoch::epoch);
     if reset_epoch != *core.scratch.last_scene_reset_epoch {
         *core.scratch.last_scene_reset_epoch = reset_epoch;
+        *core.scratch.exposure_reset_until_geometry = true;
         core.scratch.scene_aabb_cache.invalidate();
         core.scratch.emissive_gizmo_cache.invalidate();
         core.shading.post.gpu.on_scene_unloaded();
@@ -62,6 +63,13 @@ pub(super) fn run_scene_stage(
     let ledger: &InstanceLedger = &core.scene.ledger;
     let assembly = ledger.assembly_view();
     let indirect_count = assembly.slots.len() as u32;
+    if *core.scratch.exposure_reset_until_geometry {
+        if indirect_count == 0 || !scene_clean {
+            core.shading.post.gpu.on_scene_unloaded();
+        } else {
+            *core.scratch.exposure_reset_until_geometry = false;
+        }
+    }
     let pending_rows = ledger.len() - assembly.slots.len();
     core.scratch
         .logs
