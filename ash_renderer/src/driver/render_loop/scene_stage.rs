@@ -64,7 +64,7 @@ pub(super) fn run_scene_stage(
     let assembly = ledger.assembly_view();
     let indirect_count = assembly.slots.len() as u32;
     if *core.scratch.exposure_reset_until_geometry {
-        if indirect_count == 0 {
+        if indirect_count == 0 || !scene_clean {
             core.shading.post.gpu.on_scene_unloaded();
         } else {
             *core.scratch.exposure_reset_until_geometry = false;

@@ -82,7 +82,7 @@ pub(super) struct FrameScratch<'s> {
     pub(super) emissive_gizmo_cache: Local<'s, EmissiveGizmoCache>,
     /// 上次消费的场景卸载复位代数（推进时统一清空驱动缓存与后链/特性历史）。
     pub(super) last_scene_reset_epoch: Local<'s, u64>,
-    /// 卸载后在首个带几何的新场景帧到达前持续保持曝光复位，避免空场亮天空锁死新场景首帧曝光。
+    /// 卸载后在新场景几何流式到齐前持续保持曝光复位，避免空场或半成品天空锁死室内场景首帧曝光。
     pub(super) exposure_reset_until_geometry: Local<'s, bool>,
 }
 
