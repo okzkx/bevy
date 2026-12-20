@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn streams_sponza_skeleton_and_all_primitives_cleanly() {
-        let rel = "sponza/glTF/Sponza.gltf";
+        let rel = "scenes/indoor/sponza/glTF/Sponza.gltf";
         if !resolve_asset_file_path(rel).exists() {
             return;
         }

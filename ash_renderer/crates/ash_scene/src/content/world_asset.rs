@@ -19,7 +19,7 @@ use crate::mechanism::{launch_gltf_scene, GltfStreamConfig, SceneLoaderMode};
 /// 默认场景：Sponza 在 assets/ 下的相对路径（1 gltf + 1 bin + 69 贴图；节点
 /// scale 0.008 把 ~3700 单位的源模型缩到 ~30×12×18 米世界尺寸；1 mesh 拆
 /// 103 primitive，25 材质全带 baseColor+metallicRoughness，69 张贴图全部被引用）。
-const SPONZA: &str = "sponza/glTF/Sponza.gltf";
+const SPONZA: &str = "scenes/indoor/sponza/glTF/Sponza.gltf";
 
 /// 启动参数 `--scene <路径>`：指定进场场景（相对 assets/，.gltf/.glb 均可），
 /// 不给或缺值时回退默认 Sponza。只改 Startup 进场请求；BRP
@@ -156,8 +156,8 @@ mod tests {
         assert!(err.is_some());
 
         let (valid_path, valid_parsed, valid_overridden, valid_err) =
-            resolve_scene_path(Some("emerald_square/EmeraldSquare.gltf".into()));
-        assert_eq!(valid_path, "emerald_square/EmeraldSquare.gltf");
+            resolve_scene_path(Some("scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf".into()));
+        assert_eq!(valid_path, "scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf");
         assert!(valid_parsed.is_some());
         assert!(valid_overridden);
         assert!(valid_err.is_none());

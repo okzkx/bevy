@@ -125,7 +125,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-launch", action="store_true")
     parser.add_argument("--no-close", action="store_true")
-    parser.add_argument("--scene", default="sponza/glTF/Sponza.gltf")
+    parser.add_argument("--scene", default="scenes/indoor/sponza/glTF/Sponza.gltf")
     args = parser.parse_args()
 
     TMP.mkdir(parents=True, exist_ok=True)

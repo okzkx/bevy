@@ -987,7 +987,7 @@ def main():
     p.set_defaults(func=cmd_load_image)
 
     p = sub.add_parser("load-world", help="整场景动态进场（支持流式分批与原整包双轨；.gltf/.glb 均可）")
-    p.add_argument("--path", required=True, help='场景资产路径（相对资产根，如 "zero_day/zero_day_measure_one.glb"）')
+    p.add_argument("--path", required=True, help='场景资产路径（相对资产根，如 "scenes/indoor/zero_day/zero_day_measure_one.glb"）')
     p.add_argument("--mode", choices=["stream", "legacy"], help="加载模式覆写（stream=流式分批 / legacy=原整包）")
     p.set_defaults(func=cmd_load_world)
 

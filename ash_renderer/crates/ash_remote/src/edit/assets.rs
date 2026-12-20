@@ -190,7 +190,7 @@ fn asset_op_error(err: AssetOpError) -> BrpError {
 /// `ash_renderer/load_world` 的请求参数。
 #[derive(serde::Deserialize)]
 struct LoadWorldParams {
-    /// 场景资产路径（相对资产根，.gltf 或 .glb，如 `zero_day/zero_day_measure_one.glb`）。
+    /// 场景资产路径（相对资产根，.gltf 或 .glb，如 `scenes/indoor/zero_day/zero_day_measure_one.glb`）。
     path: String,
     /// 可选加载模式覆写（`"stream"` 或 `"legacy"`；缺省沿用当前默认模式）。
     #[serde(default)]

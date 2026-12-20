@@ -10,9 +10,9 @@ tier: large
 status: active
 status_label: 现役主力 · 默认进场
 default_loader: stream
-asset_path: sponza/glTF/Sponza.gltf
-asset_dir: sponza/glTF
-exclude_pattern: assets/sponza/
+asset_path: scenes/indoor/sponza/glTF/Sponza.gltf
+asset_dir: scenes/indoor/sponza/glTF
+exclude_pattern: assets/scenes/
 cover: _assets/cover.png
 tags: ["默认场景", "古建中庭", "半室外光照", "回归基线", "秒开快测", "Khronos"]
 related_steps: ["3", "4", "7.1", "8", "9", "10", "12", "13.15", "14.2", "14.4", "14.5", "15.12", "16", "17", "18.1", "18.4", "19.4"]
@@ -141,16 +141,16 @@ bookmarks:
     pitch_deg: 4.0
     radius: 3.8
 acquisition:
-  summary: 从 KhronosGroup/glTF-Sample-Assets 稀疏检出 Models/Sponza/glTF 到 assets/sponza/glTF，零离线后处理，开箱即用。
+  summary: 从 KhronosGroup/glTF-Sample-Assets 稀疏检出 Models/Sponza/glTF 到 assets/scenes/indoor/sponza/glTF，零离线后处理，开箱即用。
   commands:
     - label: 稀疏检出 Sponza 资产（PowerShell）
-      cmd: "git clone --filter=blob:none --no-checkout --depth 1 https://github.com/KhronosGroup/glTF-Sample-Assets.git .temp/_sponza_fetch; git -C .temp/_sponza_fetch sparse-checkout set Models/Sponza/glTF; git -C .temp/_sponza_fetch checkout; New-Item -ItemType Directory -Force -Path assets/sponza | Out-Null; Copy-Item -Recurse -Force .temp/_sponza_fetch/Models/Sponza/glTF assets/sponza/glTF; Remove-Item -Recurse -Force .temp/_sponza_fetch"
+      cmd: "git clone --filter=blob:none --no-checkout --depth 1 https://github.com/KhronosGroup/glTF-Sample-Assets.git .temp/_sponza_fetch; git -C .temp/_sponza_fetch sparse-checkout set Models/Sponza/glTF; git -C .temp/_sponza_fetch checkout; New-Item -ItemType Directory -Force -Path assets/scenes/indoor/sponza | Out-Null; Copy-Item -Recurse -Force .temp/_sponza_fetch/Models/Sponza/glTF assets/scenes/indoor/sponza/glTF; Remove-Item -Recurse -Force .temp/_sponza_fetch"
     - label: 启动渲染器（默认即加载 Sponza）
-      cmd: "cargo run -p ash_renderer --bin ash_renderer --release -- --scene sponza/glTF/Sponza.gltf"
+      cmd: "cargo run -p ash_renderer --bin ash_renderer --release -- --scene scenes/indoor/sponza/glTF/Sponza.gltf"
     - label: 运行 Sponza 一键基线压测脚本
       cmd: "python tools/scene_sponza.py"
 summary: ash_renderer 默认进场与秒级全流程回归基线：50 MiB / 103 图元秒开加载，半室外中庭兼顾直射光柱、深拱廊间接光反弹、红蓝帷幔与镂空绿植，最新 15.12 验收全绿（GPU 5.20 ms / 0 VUID）。
-updated_at: "2026-12-19"
+updated_at: "2026-12-20"
 ---
 
 # Sponza · 古建筑中庭（默认基准回归场景）
@@ -197,8 +197,8 @@ Sponza 来自 Khronos 官方 glTF 样例库，是 `ash_renderer` 的**默认进�
 
 ## 资产核对与注意事项
 
-- **落位路径**：`assets/sponza/glTF/Sponza.gltf`（共 71 个文件：1 `.gltf` + 1 `.bin` + 65 `.jpg` + 4 `.png`）
+- **落位路径**：`assets/scenes/indoor/sponza/glTF/Sponza.gltf`（共 71 个文件：1 `.gltf` + 1 `.bin` + 65 `.jpg` + 4 `.png`）
 - **文件指纹**：`Sponza.gltf` 为 `167,176` B（SHA-256 `646c10cbc8fab990ca29f363e90e2d65155f3a3569506852eb1434a9465b9501`），`Sponza.bin` 为 `9,528,220` B
 - **材质与贴图明细**：25 份材质（22 `OPAQUE`、3 `MASK`），引用 69 张文件贴图（容器含 2 张内置兜底图共 71 槽）
-- **Git 排除**：已写入 `.git/info/exclude`（`assets/sponza/`）
+- **Git 排除**：已写入 `.git/info/exclude`（`assets/scenes/`）
 - **延伸参考**：[测试场景资产获取与处理](../../笔记/宿主与场景/测试场景资产获取与处理.md) ｜ [步骤 14.5 验收记录](../../开发步骤/14-工具和加载优化/14.5-场景物体点选描边与层级面板联动/README.md) ｜ [步骤 15.12 收官记录](../../开发步骤/15-代码可阅读性和易拓展性/15.12-三层架构与渲染分包规范重命名/README.md)

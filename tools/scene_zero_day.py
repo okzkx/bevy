@@ -42,7 +42,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 环境变量旁路：worktree 双实例并行时指向错开的 exe 与端口（缺省主仓同名）
 HOST_NAME = os.environ.get("ASH_HOST_EXE_NAME", "ash_renderer.exe")
 EXE = os.environ.get("ASH_HOST_EXE", os.path.join(REPO, "target", "debug", HOST_NAME))
-GLB = os.path.join(REPO, "assets", "zero_day", "zero_day_measure_one.glb")
+GLB = os.path.join(REPO, "assets", "scenes", "indoor", "zero_day", "zero_day_measure_one.glb")
 HOST_LOG = os.path.join(REPO, ".temp", "scene_zero_day_host.log")
 BRP_PORT = int(os.environ.get("ASH_BRP_PORT", "15702"))
 
@@ -326,7 +326,7 @@ def main():
           f"cameras={cameras}（多相机即清外）")
     keep_camera = cameras[0] if cameras else None
     t0 = time.time()
-    r = rpc("ash_renderer/load_world", {"path": "zero_day/zero_day_measure_one.glb"})
+    r = rpc("ash_renderer/load_world", {"path": "scenes/indoor/zero_day/zero_day_measure_one.glb"})
     print(f"  load_world 受理：{r}")
     st = wait_loaded(base_rows, scene["primitives"], keep_camera)
     if st is None:

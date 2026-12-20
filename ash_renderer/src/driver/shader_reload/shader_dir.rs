@@ -122,18 +122,34 @@ fn canonical_or_original(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
-/// 与 `remote/mod.rs` 同口径：判断当前 exe 是否直接从 cargo `target/<profile>/` 启动。
+/// 与 `ash_remote` 同口径：判断当前 exe 是否直接从 cargo `target/` 构建产物目录启动。
+/// 兼容不同 Cargo 版本的 `OUT_DIR` 层级（`build/<crate>-<hash>/out` 与 `build/<crate>/<hash>/out`）。
 fn is_dev_instance() -> bool {
-    let Some(profile_dir) = Path::new(env!("OUT_DIR")).ancestors().nth(3) else {
+    let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return false;
     };
-    let (Ok(exe), Ok(profile_dir)) = (
-        std::env::current_exe().and_then(std::fs::canonicalize),
-        std::fs::canonicalize(profile_dir),
-    ) else {
-        return false;
-    };
-    exe.starts_with(profile_dir)
+    let target_dir = option_env!("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"));
+    if let Ok(canonical_target) = std::fs::canonicalize(&target_dir)
+        && exe.starts_with(&canonical_target)
+    {
+        return true;
+    }
+    if let Some(profile_dir) = profile_dir_from_out_dir(Path::new(env!("OUT_DIR")))
+        && let Ok(canonical_profile) = std::fs::canonicalize(profile_dir)
+    {
+        return exe.starts_with(&canonical_profile);
+    }
+    false
+}
+
+/// 从编译期 `OUT_DIR` 向上定位 `build/` 的父目录（即 `target/<profile>/`）。
+fn profile_dir_from_out_dir(out_dir: &Path) -> Option<&Path> {
+    out_dir
+        .ancestors()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))
+        .and_then(Path::parent)
 }
 
 #[cfg(test)]
@@ -199,6 +215,20 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&empty);
         let _ = std::fs::remove_dir_all(&empty_dev);
+    }
+
+    #[test]
+    fn profile_dir_from_out_dir_handles_classic_and_nested_cargo_layouts() {
+        let classic = Path::new("D:/repo/target/debug/build/ash_renderer-abcd1234/out");
+        let nested = Path::new("D:/repo/target/debug/build/ash_renderer/abcd1234/out");
+        assert_eq!(
+            profile_dir_from_out_dir(classic),
+            Some(Path::new("D:/repo/target/debug"))
+        );
+        assert_eq!(
+            profile_dir_from_out_dir(nested),
+            Some(Path::new("D:/repo/target/debug"))
+        );
     }
 
     #[test]

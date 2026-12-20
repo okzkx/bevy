@@ -5,7 +5,7 @@ desktop input and never depends on window focus: every picture is the renderer's
 own `frame_dump` readback (see the 9.7.7 lesson).
 
 Examples:
-  python tools/gi_acceptance.py baseline --scene sponza/glTF/Sponza.gltf
+  python tools/gi_acceptance.py baseline --scene scenes/indoor/sponza/glTF/Sponza.gltf
   python tools/gi_acceptance.py tour
   python tools/gi_acceptance.py dynamic
   python tools/gi_acceptance.py boundary
@@ -37,7 +37,7 @@ from brp import rpc
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / ".temp" / "gi98"
 DEFAULT_EXE = ROOT / "target" / "release" / "ash_renderer.exe"
-DEFAULT_SCENE = "sponza/glTF/Sponza.gltf"
+DEFAULT_SCENE = "scenes/indoor/sponza/glTF/Sponza.gltf"
 BASELINE_GI = {
     "size": 128,
     "res": 32,

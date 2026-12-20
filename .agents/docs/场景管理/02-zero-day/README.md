@@ -10,9 +10,9 @@ tier: large
 status: active
 status_label: 现役主力 · 规模与室内压测
 default_loader: stream
-asset_path: zero_day/zero_day_measure_one.glb
-asset_dir: zero_day
-exclude_pattern: assets/zero_day/
+asset_path: scenes/indoor/zero_day/zero_day_measure_one.glb
+asset_dir: scenes/indoor/zero_day
+exclude_pattern: assets/scenes/
 cover: _assets/cover.png
 tags: ["密闭室内", "500MB单GLB", "7159图元", "自发光GI", "流送压测", "细金属反射"]
 related_steps: ["7.2", "13.12", "13.13", "13.14", "13.15", "14.3", "14.4", "14.5", "15.8", "15.11", "16", "17.1", "17.2", "18.2", "18.4", "18.6"]
@@ -157,16 +157,16 @@ bookmarks:
     pitch_deg: 30.0
     radius: 116.0
 acquisition:
-  summary: 从 bevyengine/bevy_asset_files Release 直链下载单个 476.90 MiB 的 .glb 文件到 assets/zero_day/，零离线转换；首次运行后自动在 assets/bcn_cache/ 生成 BCn 磁盘缓存。
+  summary: 从 bevyengine/bevy_asset_files Release 直链下载单个 476.90 MiB 的 .glb 文件到 assets/scenes/indoor/zero_day/，零离线转换；首次运行后自动在 assets/bcn_cache/ 生成 BCn 磁盘缓存。
   commands:
     - label: 下载 zero_day_measure_one.glb（PowerShell）
-      cmd: "New-Item -ItemType Directory -Force -Path assets/zero_day | Out-Null; curl.exe -L --fail --retry 3 -C - -o assets/zero_day/zero_day_measure_one.glb https://github.com/bevyengine/bevy_asset_files/releases/download/zero-day-1.0/zero_day_measure_one.glb"
+      cmd: "New-Item -ItemType Directory -Force -Path assets/scenes/indoor/zero_day | Out-Null; curl.exe -L --fail --retry 3 -C - -o assets/scenes/indoor/zero_day/zero_day_measure_one.glb https://github.com/bevyengine/bevy_asset_files/releases/download/zero-day-1.0/zero_day_measure_one.glb"
     - label: 以流式加载启动 Zero Day
-      cmd: "cargo run -p ash_renderer --bin ash_renderer --release -- --scene zero_day/zero_day_measure_one.glb --scene-loader stream"
+      cmd: "cargo run -p ash_renderer --bin ash_renderer --release -- --scene scenes/indoor/zero_day/zero_day_measure_one.glb --scene-loader stream"
     - label: 运行 Zero Day 规模与预算压测脚本
       cmd: "python tools/scene_zero_day.py"
 summary: 476.90 MiB 单文件 GLB 全密闭科幻机房（7,159 图元 / 16,260 实体 / 358 内嵌贴图 / 230 自发光面），是流式进场、紧预算淘汰与密闭室内光影的头号压测场，最新 15.8/15.11 实测 GPU 4.36 ms / 0 VUID。
-updated_at: "2026-12-19"
+updated_at: "2026-12-20"
 ---
 
 # Zero Day · 500 MB 科幻密闭机房
@@ -218,8 +218,8 @@ updated_at: "2026-12-19"
 
 ## 资产核对与注意事项
 
-- **落位路径**：`assets/zero_day/zero_day_measure_one.glb`（单文件，`500,069,208` B / `476.90 MiB`）
+- **落位路径**：`assets/scenes/indoor/zero_day/zero_day_measure_one.glb`（单文件，`500,069,208` B / `476.90 MiB`）
 - **内嵌相机保护**：文件含 1 个内嵌相机 `DynamicCamera2`（节点 #3020），由 `ash_scene` 的相机卫兵自动隔离，确保渲染器唯一宿主相机不冲突。
 - **BCn 缓存说明**：首次加载会自动在 `assets/bcn_cache/`（已由 `.gitignore` 忽略）异步压缩并落盘 358 张贴图缓存，二次启动将直接命中磁盘缓存大幅加速。
-- **Git 排除**：已写入 `.git/info/exclude`（`assets/zero_day/`）
+- **Git 排除**：已写入 `.git/info/exclude`（`assets/scenes/`）
 - **延伸参考**：[测试场景资产获取与处理](../../笔记/宿主与场景/测试场景资产获取与处理.md) ｜ [步骤 13.15 室内光照终验](../../开发步骤/13-全项目分模块重构/13.15-室内曝光标定、TOD协同与三场景光照终验/README.md) ｜ [步骤 14.3 流式进场验收](../../开发步骤/14-工具和加载优化/14.3-大场景分批流式进场与Mipmap流送/README.md)

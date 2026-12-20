@@ -403,7 +403,8 @@ mod tests {
 
     #[test]
     fn reads_single_sponza_primitive_by_seek() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/sponza/glTF/Sponza.gltf");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../assets/scenes/indoor/sponza/glTF/Sponza.gltf");
         if !path.exists() {
             return;
         }
