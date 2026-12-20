@@ -193,11 +193,20 @@ pub(crate) fn prepare_gi_frame(
     };
 
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
+    // 全密闭室内（outdoor_factor <= 0.005）屏蔽室外太阳与天空重烘对静态冻结门控的误唤醒，
+    // 保留环境光、局部光源、几何/材质、相机与设置变动对门控的即时唤醒。
+    let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;
+    let gate_env_key = if enclosed_indoor {
+        GiEnvKey::new([0.0; 4], [0.0; 4], req.ambient_color)
+    } else {
+        GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color)
+    };
+    let gate_env_bake = !enclosed_indoor && req.env_bake;
     let signals = GiStaticSignals {
         scene_clean: req.scene_clean,
         light_writes_total: req.light_dirty_writes_total,
-        env_key: GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color),
-        env_bake: req.env_bake,
+        env_key: gate_env_key,
+        env_bake: gate_env_bake,
         settings_key: GiSettingsKey::new(settings),
         force_update: settings.force_update,
         active_patches,
@@ -620,5 +629,12 @@ mod tests {
         assert!(ensure_pos < gate_pos, "scgi.ensure 必须早于 step_gi_gate");
         assert!(src.contains("scgi.reset_history();"));
         assert!(src.contains("state.gate.world_settled = false;"));
+    }
+
+    #[test]
+    fn enclosed_indoor_masks_outdoor_sun_and_sky_bake_from_freeze_gate() {
+        let src = include_str!("scheduler.rs");
+        assert!(src.contains("let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;"));
+        assert!(src.contains("let gate_env_bake = !enclosed_indoor && req.env_bake;"));
     }
 }
