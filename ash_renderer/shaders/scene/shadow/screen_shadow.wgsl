@@ -40,7 +40,7 @@ fn screen_space_contact_shadow(
     // 随视距温和放大步进总长，保证中距依然能跨过屏幕像素，同时上限严控防薄片背后黑边
     let ray_len = min(base_len * (1.0 + view_depth * 0.035), 0.55);
     let start_pos = world_pos + n * (0.008 + view_depth * 0.001) + l * 0.002;
-    let jitter = shadow_ign(pixel + vec2f(5.0, 11.0));
+    let jitter = blue_noise_8x8(vec2<i32>(i32(pixel.x), i32(pixel.y)), vec2<i32>(5, 2));
     // 循环外把射线起终点投到裁剪空间，步进内做线性插值省掉每步 mat4×vec4 与纹理尺寸查询。
     let clip_start = frame.view_proj * vec4f(start_pos, 1.0);
     let clip_span = frame.view_proj * vec4f(l * ray_len, 0.0);

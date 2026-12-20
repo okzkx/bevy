@@ -76,7 +76,8 @@ fn shadow_eval_cascade(
     world_pos: vec3f,
     n: vec3f,
     no_l: f32,
-    rot: f32,
+    rot_blocker: f32,
+    rot_pcf: f32,
 ) -> f32 {
     let map_size = max(shadow.map_size.x, 1.0);
     let inv_map = 1.0 / map_size;
@@ -105,8 +106,10 @@ fn shadow_eval_cascade(
     let base_bias = max(0.00002, 0.08 * texel_world * inv_span);
     let own_z = ndc.z + base_bias;
 
-    let rot_c = cos(rot);
-    let rot_s = sin(rot);
+    let blk_c = cos(rot_blocker);
+    let blk_s = sin(rot_blocker);
+    let pcf_c = cos(rot_pcf);
+    let pcf_s = sin(rot_pcf);
     let inv_texel = 1.0 / max(texel_world, 1e-4);
 
     // 提前计算解析接收面斜率梯度（RPDB），同时服务 Blocker 搜索与 PCF 滤波，消除平地自遮蔽条纹。
@@ -131,8 +134,8 @@ fn shadow_eval_cascade(
 
         var blocker_sum = 0.0;
         var blocker_count = 0u;
-        var rc = rot_c;
-        var rs = rot_s;
+        var rc = blk_c;
+        var rs = blk_s;
         for (var i = 0u; i < blocker_taps; i = i + 1u) {
             let r = sqrt((f32(i) + 0.5) * inv_blocker_taps) * search_texels;
             let off_px = vec2f(rc, rs) * r;
@@ -169,10 +172,10 @@ fn shadow_eval_cascade(
     let inv_pcf_taps = 1.0 / f32(pcf_taps);
     let radius_uv = radius_texels * inv_map;
 
-    // 硬件 2×2 双线性深度比较采样（每 tap = 4 texel 硬件比较）
+    // 硬件 2×2 双线性深度比较采样（独立去相关蓝噪声旋转角，每 tap = 4 texel 硬件比较）
     var lit = 0.0;
-    var rc = rot_c;
-    var rs = rot_s;
+    var rc = pcf_c;
+    var rs = pcf_s;
     for (var i = 0u; i < pcf_taps; i = i + 1u) {
         let r_uv = sqrt((f32(i) + 0.5) * inv_pcf_taps) * radius_uv;
         let off_uv = vec2f(rc, rs) * r_uv;
@@ -211,8 +214,9 @@ fn shadow_eval_screen(
         return 1.0;
     }
 
-    let noise = shadow_ign(pixel);
-    let rot = noise * 6.2831853;
+    let pixel_i = vec2<i32>(i32(pixel.x), i32(pixel.y));
+    let rot_blocker = blue_noise_8x8(pixel_i, vec2<i32>(0, 0)) * TWO_PI;
+    let rot_pcf = blue_noise_8x8(pixel_i, vec2<i32>(3, 5)) * TWO_PI;
     let flags = u32(shadow.pcss_params.w + 0.5);
     let smooth_blend = (flags & SHADOW_FLAG_SMOOTH_BLEND) != 0u;
 
@@ -225,9 +229,9 @@ fn shadow_eval_screen(
         let far_d = shadow.splits[ci];
         let band = max((far_d - near_d) * SHADOW_FADE_FRACTION, 1e-3);
         blend_fade = smoothstep(far_d - band, far_d, pick.view_depth);
-        // Low/Medium 走 IGN 抖动单采样级联过渡：过渡带零翻倍采样且消灭硬切线
+        // Low 档走去相关蓝噪声抖动单采样级联过渡；Medium 及以上走双级平滑线性混合
         if (!smooth_blend && blend_fade > 0.0) {
-            let dither = shadow_ign(pixel + vec2f(17.0, 31.0));
+            let dither = blue_noise_8x8(pixel_i, vec2<i32>(2, 6));
             if (blend_fade > dither) {
                 ci = ci + 1u;
             }
@@ -238,7 +242,7 @@ fn shadow_eval_screen(
     var used = 4u;
     var vis = 1.0;
     for (var c = ci; c < 4u; c = c + 1u) {
-        let v = shadow_eval_cascade(c, world_pos, n, no_l, rot);
+        let v = shadow_eval_cascade(c, world_pos, n, no_l, rot_blocker, rot_pcf);
         if (v >= 0.0) {
             vis = v;
             used = c;
@@ -249,7 +253,7 @@ fn shadow_eval_screen(
         return 1.0;
     }
     if (smooth_blend && blend_fade > 0.0 && used == pick.start && used + 1u < 4u) {
-        let next_v = shadow_eval_cascade(used + 1u, world_pos, n, no_l, rot);
+        let next_v = shadow_eval_cascade(used + 1u, world_pos, n, no_l, rot_blocker, rot_pcf);
         if (next_v >= 0.0) {
             vis = mix(vis, next_v, blend_fade);
         }
@@ -277,7 +281,8 @@ fn shadow_visibility_fast(world_pos: vec3f, n: vec3f, light_dir: vec3f, pixel: v
     let no_l = clamp(dot(n, normalize(light_dir)), 0.0, 1.0);
     let map_size = max(shadow.map_size.x, 1.0);
     let inv_map = 1.0 / map_size;
-    let rot = shadow_ign(pixel) * 6.2831853;
+    let pixel_i = vec2<i32>(i32(pixel.x), i32(pixel.y));
+    let rot = blue_noise_8x8(pixel_i, vec2<i32>(1, 3)) * TWO_PI;
     let rc = cos(rot);
     let rs = sin(rot);
     let offs = array<vec2f, 4>(
