@@ -22,17 +22,16 @@ pub use assets::{
     collect_resident_instances, launch_gltf_scene, AshAssetEventPlugin, AshGltfStreamPlugin,
     AshLedgerPlugin, AshReadinessPlugin, AshResidencyPlugin, AssetInvalidations, AssetReadiness,
     AssetRetirements, DrawListVerify, GapSnapshot, GltfStreamConfig, GltfStreamManager,
-    ImageMipDemand,
-    InstanceLedger, InstanceRow, LodDemand, LodGroups, MipStreamingStats, ResidencySet,
-    ResidencySettings, ResidencySettingsUpdate, ResidencyStats, SceneLoaderMode,
-    StreamingLoadProgress, UploadBudgetSettings,
+    ImageMipDemand, InstanceLedger, InstanceRow, LodDemand, LodGroups, ManagedSceneRoot,
+    MipStreamingStats, ResidencySet, ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
+    SceneLoaderMode, SceneResetEpoch, StreamingLoadProgress, UploadBudgetSettings,
 };
 pub use assets::{material_texture_handles, material_texture_slots, update_ledger};
 pub use editing::{
     apply_transform_edit, load_image_slot, load_mesh_rebind, load_world_scene_with_mode,
     mutate_asset, reload_asset_path, replace_handles, resolve_primitive_source,
-    spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError, MutateAsset, TransformEdit,
-    TransformEditError, TransformEditQueue,
+    spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes, AssetOpError, MutateAsset,
+    TransformEdit, TransformEditError, TransformEditQueue, UnloadWorldSummary,
 };
 pub use editing::SceneLightKind;
 pub use editing::{

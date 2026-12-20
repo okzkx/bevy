@@ -25,10 +25,9 @@ pub use mechanism::{
     apply_gap_mode, apply_residency_settings, collect_gap_census, collect_mesh_residency_rows,
     collect_resident_instances, material_texture_handles, AssetInvalidations, AssetReadiness,
     AssetRetirements, DrawListVerify, GapSnapshot, GltfStreamConfig, GltfStreamManager,
-    ImageMipDemand,
-    InstanceLedger, InstanceRow, LodDemand, LodGroups, MipStreamingStats, ResidencySet,
-    ResidencySettings, ResidencySettingsUpdate, ResidencyStats, SceneLoaderMode,
-    StreamingLoadProgress, UploadBudgetSettings,
+    ImageMipDemand, InstanceLedger, InstanceRow, LodDemand, LodGroups, ManagedSceneRoot,
+    MipStreamingStats, ResidencySet, ResidencySettings, ResidencySettingsUpdate, ResidencyStats,
+    SceneLoaderMode, SceneResetEpoch, StreamingLoadProgress, UploadBudgetSettings,
 };
 
 // mechanism/editing
@@ -36,9 +35,10 @@ pub use mechanism::SceneLightKind;
 pub use mechanism::{
     apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind,
     load_world_scene_with_mode, mutate_asset, reload_asset_path, replace_handles,
-    resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, AssetOpError,
-    EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeIndex, SceneTreeNode,
-    TransformEdit, TransformEditError, TransformEditQueue, TREE_MAX_DEPTH,
+    resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes,
+    AssetOpError, EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeIndex,
+    SceneTreeNode, TransformEdit, TransformEditError, TransformEditQueue, UnloadWorldSummary,
+    TREE_MAX_DEPTH,
 };
 
 // mechanism/generation

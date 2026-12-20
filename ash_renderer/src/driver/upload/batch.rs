@@ -135,7 +135,7 @@ pub(super) fn upload_batch(
             continue;
         }
         // RGBA8 未压缩直通：上一阶段已验 Some，取不到是状态矛盾
-        let image = image_assets.get(&item.handle).ok_or_fatal(format!(
+        let image = image_assets.get(item.id).ok_or_fatal(format!(
             "贴图 {:?} 在规格映射与排批之间消失,状态矛盾",
             item.id
         ))?;

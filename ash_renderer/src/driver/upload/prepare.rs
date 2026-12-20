@@ -24,7 +24,6 @@ pub(super) enum MipTransitionKind {
 /// 待上传的单个贴图条目：包含像素/压缩产物、流送元信息与换挡标记。
 pub(super) struct ReadyImage {
     pub(super) id: AssetId<Image>,
-    pub(super) handle: Handle<Image>,
     pub(super) spec: ImageSpec,
     pub(super) replace: bool,
     pub(super) bcn: Option<BakedBcn>,
@@ -251,7 +250,7 @@ fn prepare_fresh_images(
             if track_bytes {
                 tracker.note_image(u64::from(spec.width) * u64::from(spec.height) * 4);
             }
-            ready.image_specs.push(passthrough_ready_image(id, handle, spec, replace));
+            ready.image_specs.push(passthrough_ready_image(id, spec, replace));
             continue;
         };
 
@@ -281,7 +280,6 @@ fn prepare_fresh_images(
                         state.bcn_cache_hits += 1;
                         ready.image_specs.push(build_bcn_ready_image(
                             id,
-                            handle,
                             spec,
                             replace,
                             entry.cache_key,
@@ -298,7 +296,6 @@ fn prepare_fresh_images(
                         state.bcn_baked += 1;
                         ready.image_specs.push(build_bcn_ready_image(
                             id,
-                            handle,
                             spec,
                             replace,
                             entry.cache_key,
@@ -352,7 +349,6 @@ fn prepare_fresh_images(
 
 fn passthrough_ready_image(
     id: AssetId<Image>,
-    handle: Handle<Image>,
     spec: ImageSpec,
     replace: bool,
 ) -> ReadyImage {
@@ -365,7 +361,6 @@ fn passthrough_ready_image(
     };
     ReadyImage {
         id,
-        handle,
         spec,
         replace,
         bcn: None,

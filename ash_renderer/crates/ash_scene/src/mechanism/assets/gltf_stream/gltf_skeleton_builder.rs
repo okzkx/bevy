@@ -18,6 +18,7 @@ use super::{
     gltf_header::{percent_decode_uri, BufferSource, ParsedGltfHeader},
     gltf_image_reader::{ImageDataSource, ImageTask},
     gltf_mesh_reader::{extract_primitive_task, PrimitiveTask},
+    managed_scene_root::ManagedSceneRoot,
 };
 
 /// 贴图去重键：`(glTF 图像索引, 是否 sRGB, 采样器索引)`。
@@ -141,7 +142,11 @@ pub(super) fn build_scene_skeleton(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| format!("Scene{}", scene.index()));
     let root_entity = world
-        .spawn((Transform::IDENTITY, Name::new(scene_name)))
+        .spawn((
+            Transform::IDENTITY,
+            Name::new(scene_name),
+            ManagedSceneRoot::new(rel_path),
+        ))
         .id();
 
     let mut total_nodes = 0usize;

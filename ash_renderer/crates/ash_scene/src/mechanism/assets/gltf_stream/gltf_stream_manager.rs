@@ -24,6 +24,8 @@ use super::{
     gltf_skeleton_builder::{build_scene_skeleton, estimate_auto_frame_camera_pos},
     gltf_stream_config::{GltfStreamConfig, SceneLoaderMode},
     gltf_stream_workers::{ImageWorkItem, MeshWorkItem, StreamWorkerPools},
+    managed_scene_root::ManagedSceneRoot,
+    scene_reset_epoch::SceneResetEpoch,
     streaming_load_progress::StreamingLoadProgress,
 };
 
@@ -315,7 +317,9 @@ fn spawn_legacy_world_asset(world: &mut World, rel_path: &str) -> Result<Entity,
         .get_resource::<AssetServer>()
         .ok_or_else(|| "AssetServer 资源缺席".to_string())?
         .load(GltfAssetLabel::Scene(0).from_asset(parsed));
-    Ok(world.spawn(WorldAssetRoot(handle)).id())
+    Ok(world
+        .spawn((WorldAssetRoot(handle), ManagedSceneRoot::new(rel_path)))
+        .id())
 }
 
 /// 轻量 glTF 流式进场插件：初始化配置、进度与管理器资源，并在 `Update` 注册分帧合流系统。
@@ -326,6 +330,7 @@ impl Plugin for AshGltfStreamPlugin {
         app.init_resource::<GltfStreamConfig>()
             .init_resource::<StreamingLoadProgress>()
             .init_resource::<GltfStreamManager>()
+            .init_resource::<SceneResetEpoch>()
             .add_systems(Update, tick_gltf_streams);
     }
 }

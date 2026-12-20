@@ -23,7 +23,6 @@ const MAX_MIP_RANGE_SUBMITS_PER_FRAME: usize = 16;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_bcn_ready_image(
     id: AssetId<Image>,
-    handle: Handle<Image>,
     mut spec: ImageSpec,
     replace: bool,
     cache_key: u64,
@@ -36,7 +35,6 @@ pub(super) fn build_bcn_ready_image(
 ) -> ReadyImage {
     tracker.note_image(baked.total_bytes());
     let (mip_info, meta) = build_bcn_tracking(
-        &handle,
         cache_key,
         role,
         &spec.sampler,
@@ -47,7 +45,6 @@ pub(super) fn build_bcn_ready_image(
     apply_baked_spec(&mut spec, &baked);
     ReadyImage {
         id,
-        handle,
         spec,
         replace,
         bcn: Some(baked),
@@ -162,7 +159,6 @@ pub(super) fn schedule_mip_transitions(
                         };
                         ready.image_specs.push(build_bcn_ready_image(
                             id,
-                            meta.handle,
                             spec,
                             true,
                             entry.cache_key,
@@ -177,7 +173,7 @@ pub(super) fn schedule_mip_transitions(
                     }
                     Ok(BcnWorkOutcome::CacheMiss) => {
                         // 磁盘缓存被外部删掉时回退从源像素重烤
-                        if let Some(image) = data.image_assets.get(&meta.handle)
+                        if let Some(image) = data.image_assets.get(id)
                             && let Some(pixels) = image.data.as_ref()
                         {
                             let workers = state
@@ -263,7 +259,6 @@ fn collect_resident_image_distances(
 }
 
 fn build_bcn_tracking(
-    handle: &Handle<Image>,
     cache_key: u64,
     role: TextureRole,
     sampler: &bevy::image::ImageSamplerDescriptor,
@@ -285,7 +280,6 @@ fn build_bcn_tracking(
         tail_base_mip: tail_mip,
     };
     let meta = BcnImageMeta {
-        handle: handle.clone(),
         cache_key,
         role,
         sampler: sampler.clone(),
