@@ -125,7 +125,7 @@ impl ShadowPage<'_> {
                         }
                     }
                 });
-                ui.small("Low=1024²/PCF4 · Medium=1536²/PCSS8+接触 · High=2048²/PCSS12+去噪 · Ultra=2048²/PCSS16+3级MASK。");
+                ui.small("Low=1536²/PCF4 · Medium=3072²/PCSS12+3级MASK+去噪 · High=3072²/PCSS16+260m · Ultra=4096²/PCSS16+320m。");
 
                 let rt_supported = snapshot.is_some_and(|s| s.rt_supported);
                 ui.horizontal_wrapped(|ui| {

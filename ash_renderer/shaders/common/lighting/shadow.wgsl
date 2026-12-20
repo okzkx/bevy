@@ -14,7 +14,7 @@ const SHADOW_GOLDEN_ANGLE: f32 = GOLDEN_ANGLE;
 // 预计算黄金角旋转矩阵分量（cos/sin(GOLDEN_ANGLE)），省去每像素每级联的三角函数开销。
 const SHADOW_STEP_C: f32 = -0.73736888;
 const SHADOW_STEP_S: f32 = 0.67549029;
-const SHADOW_FADE_FRACTION: f32 = 0.12;
+const SHADOW_FADE_FRACTION: f32 = 0.22;
 const SHADOW_FAR_FADE_FRACTION: f32 = 0.12;
 const SHADOW_FLAG_PCSS: u32 = 1u;
 const SHADOW_FLAG_SMOOTH_BLEND: u32 = 2u;
@@ -97,9 +97,10 @@ fn shadow_eval_cascade(
     let use_pcss = (flags & SHADOW_FLAG_PCSS) != 0u;
     let blocker_taps = min(u32(shadow.pcss_params.y + 0.5), 16u);
     let pcf_taps = clamp(u32(shadow.pcss_params.z + 0.5), 4u, 16u);
-    let tan_sun = max(shadow.pcss_params.x, 0.001);
+    let tan_sun = max(shadow.pcss_params.x, 0.0);
+    let hard_mode = tan_sun <= 0.001;
 
-    // 微小常数偏置（适配 D16_UNORM 量化精度 ≈ 5 ULP）
+    // 微小常数偏置（适配 D32_SFLOAT 浮点精度）
     let base_bias = max(0.00008, 0.15 * texel_world * inv_span);
     let own_z = ndc.z + base_bias;
 
@@ -107,8 +108,15 @@ fn shadow_eval_cascade(
     let rot_s = sin(rot);
     let inv_texel = 1.0 / max(texel_world, 1e-4);
 
-    var radius_texels = clamp((0.025 + 1.5 * tan_sun) * inv_texel, 0.75, 2.5);
-    if (use_pcss && blocker_taps > 0u) {
+    // 世界尺度锚定默认滤波与 PCSS 半影上下界，消除跨 c0→c1 级联时半影软硬度瞬间跳变。
+    let min_penumbra_m = 0.008;
+    let max_penumbra_m = 0.35;
+    var radius_texels = select(
+        clamp(clamp(0.015 + 1.5 * tan_sun, min_penumbra_m, max_penumbra_m) * inv_texel, 0.35, 2.5),
+        0.35,
+        hard_mode,
+    );
+    if (!hard_mode && use_pcss && blocker_taps > 0u) {
         // 世界尺度 blocker 搜索半径：消除近硬远糊的物理尺度倒挂
         let search_m = clamp(0.16 + 10.0 * tan_sun, 0.06, 0.55);
         let search_texels = clamp(search_m * inv_texel, 1.0, 5.5);
@@ -140,7 +148,8 @@ fn shadow_eval_cascade(
         let avg_blocker_z = blocker_sum / f32(blocker_count);
         let blocker_dist_m = max((avg_blocker_z - ndc.z) / max(inv_span, 1e-6), 0.0);
         let penumbra_m = blocker_dist_m * tan_sun * 2.0;
-        radius_texels = clamp(penumbra_m * inv_texel, 0.75, 7.0);
+        let world_r_texels = clamp(penumbra_m, min_penumbra_m, max_penumbra_m) * inv_texel;
+        radius_texels = clamp(world_r_texels, 0.35, 8.0);
         // 早退 ②：搜索盘全遮挡且半影半径落于搜索盘内 → 实心影区直接返回 0.0，省去全部 PCF 与 RPDB
         if (blocker_count == blocker_taps && radius_texels <= search_texels * 0.95) {
             return 0.0;

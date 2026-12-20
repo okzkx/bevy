@@ -41,7 +41,7 @@ struct PushShadowBuild {
 fn cascade_visible(c: u32, wmin: vec3f, wmax: vec3f, diag: f32) -> u32 {
     // 远级联先做廉价标量尺寸剔除，再做 6 平面视锥测试
     if c >= 1u && push.min_caster_texels > 0.0 {
-        let tier_scale = select(select(1.0, 2.5, c == 2u), 5.0, c == 3u);
+        let tier_scale = select(select(0.5, 2.0, c == 2u), 4.5, c == 3u);
         if diag < push.min_caster_texels * tier_scale * shadow.texel_world[c] {
             return 0u;
         }
@@ -93,11 +93,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mask_cap = arrayLength(&mask_commands_c0);
     let ds_cap = arrayLength(&double_sided_commands_c0);
 
-    // ---- Cascade 0 ----
+    // ---- Cascade 0（与主画面保持同级几何 LOD，消除 c0→c1 轮廓跳档）----
     if (push.dirty_mask & 1u) != 0u {
         let vis = cascade_visible(0u, wmin, wmax, diag);
         shadow_marks[slot * 4u + 0u] = vis;
-        var cmd = build_cmd(rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u));
+        var cmd = build_cmd(rec, slot, main_lod);
         let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
         let use_mask = is_mask && push.mask_cascades > 0u;
         let use_ds = !use_mask && split_double_sided;
@@ -139,7 +139,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (push.dirty_mask & 2u) != 0u {
         let vis = cascade_visible(1u, wmin, wmax, diag);
         shadow_marks[slot * 4u + 1u] = vis;
-        var cmd = build_cmd(rec, slot, max(main_lod + 1u, 1u));
+        var cmd = build_cmd(rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u));
         let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
         let use_mask = is_mask && push.mask_cascades > 1u;
         let use_ds = !use_mask && split_double_sided;
@@ -181,7 +181,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (push.dirty_mask & 4u) != 0u {
         let vis = cascade_visible(2u, wmin, wmax, diag);
         shadow_marks[slot * 4u + 2u] = vis;
-        var cmd = build_cmd(rec, slot, max(main_lod + 1u, 2u));
+        var cmd = build_cmd(rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u));
         let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
         let use_mask = is_mask && push.mask_cascades > 2u;
         let use_ds = !use_mask && split_double_sided;

@@ -1,7 +1,7 @@
 //! 单张 5 层阴影深度数组与硬件比较采样器：
 //! - layer 0 / 1：双缓冲 c0（消除近级联跨帧 WAR 停顿）；
 //! - layer 2 / 3 / 4：持久缓存 c1 / c2 / c3（支持跨帧静态跳过与错帧刷新）；
-//! - 优先选用 `D16_UNORM`（设备支持且可线性比较采样时），否则回退 `D32_SFLOAT`；
+//! - 全档统一采用 `D32_SFLOAT`（消除 200～320 m 大世界级联斜照平地深度量化阶梯，并避免切档变更附件格式）；
 //! - 硬件 `sampler_comparison`（`CompareOp::GREATER_OR_EQUAL` + `LINEAR`），单 tap 完成 2×2 硬件 PCF。
 
 use ash::{vk, Device};
@@ -13,14 +13,10 @@ use ash_render_core::core::device::context::Context;
 /// 深度数组总层数：2 层双缓冲 c0 + 3 层持久缓存 c1..c3。
 pub const SHADOW_ARRAY_LAYERS: usize = 5;
 
-/// 按设备能力选定阴影深度图格式：优先 `D16_UNORM` 减半带宽与显存，缺支持时回退 `D32_SFLOAT`。
+/// 选定阴影深度图格式：大世界高精度级联统一使用 `D32_SFLOAT`，消除 16 位量化阶梯与切档格式失配。
 #[must_use]
-pub fn preferred_shadow_depth_format(ctx: &Context) -> vk::Format {
-    if ctx.depth_d16_supported() && ctx.depth_linear_filter_supported(vk::Format::D16_UNORM) {
-        vk::Format::D16_UNORM
-    } else {
-        vk::Format::D32_SFLOAT
-    }
+pub fn preferred_shadow_depth_format(_ctx: &Context) -> vk::Format {
+    vk::Format::D32_SFLOAT
 }
 
 /// 5 层阴影深度数组 + 1 个 `2D_ARRAY` 采样视图 + 5 个单层 `2D` 渲染附件视图 + 硬件比较采样器。
