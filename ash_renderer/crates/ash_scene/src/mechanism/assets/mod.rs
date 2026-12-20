@@ -13,7 +13,7 @@ pub use asset_events::{AshAssetEventPlugin, AssetInvalidations, AssetRetirements
 pub use asset_readiness::{AshReadinessPlugin, AssetReadiness};
 pub use drawlist_verify::DrawListVerify;
 pub use gltf_stream::{
-    launch_gltf_scene, AshGltfStreamPlugin, GltfStreamConfig, SceneLoaderMode,
+    launch_gltf_scene, AshGltfStreamPlugin, GltfStreamConfig, GltfStreamManager, SceneLoaderMode,
     StreamingLoadProgress,
 };
 pub use instance_ledger::update_ledger;

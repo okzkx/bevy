@@ -11,5 +11,5 @@ mod gltf_stream_workers;
 mod streaming_load_progress;
 
 pub use gltf_stream_config::{GltfStreamConfig, SceneLoaderMode};
-pub use gltf_stream_manager::{launch_gltf_scene, AshGltfStreamPlugin};
+pub use gltf_stream_manager::{launch_gltf_scene, AshGltfStreamPlugin, GltfStreamManager};
 pub use streaming_load_progress::StreamingLoadProgress;
