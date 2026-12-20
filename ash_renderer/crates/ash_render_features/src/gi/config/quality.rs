@@ -50,7 +50,7 @@ impl GiQuality {
         };
         let medium = QualityPreset {
             samples: 2,
-            warmup: 2,
+            warmup: 4,
             budget: 262_144,
             short_hysteresis: 0.85,
             lookup_samples: 4,

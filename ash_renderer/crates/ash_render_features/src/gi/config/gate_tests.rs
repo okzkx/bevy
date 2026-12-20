@@ -21,6 +21,7 @@ fn still_signals() -> GiStaticSignals {
         force_update: false,
         active_patches: 1000,
         converged_ratio: 0.99,
+        variance_mean: 0.2,
     }
 }
 
@@ -438,4 +439,40 @@ fn relative_variance_formula_is_scale_invariant_across_indoor_and_outdoor() {
     let outdoor = rel_var(100_000.0, 125_000.0);
     assert!((indoor - outdoor).abs() < 1e-6);
     assert!(outdoor < 1.0, "户外 10 万 lx 相对方差不应饱和: {outdoor}");
+}
+
+#[test]
+fn high_relative_variance_blocks_premature_freeze_until_settled_or_capped() {
+    let mut s = GiGateState::default();
+    let mut sig = still_signals();
+    sig.variance_mean = 2.5;
+    prime(&mut s);
+    for i in 1..=(STATIC_FRAMES_TO_FREEZE + 10) {
+        let snap = step_gi_gate(&mut s, GiGateConfig::default(), sig, true, true, false, i);
+        assert!(!snap.frozen, "高方差（2.5 > {FREEZE_MAX_VARIANCE}）在帧 {i} 不应过早冻结");
+    }
+
+    // 方差回落到门限以下后立刻允许冻结
+    sig.variance_mean = FREEZE_MAX_VARIANCE;
+    let settled = step_gi_gate(&mut s, GiGateConfig::default(), sig, true, true, false, 100);
+    assert!(settled.frozen && settled.converged);
+
+    // 即使方差一直偏高，达到 MAX_STATIC_FRAMES_FORCE_FREEZE 后也必须兜底放行冻结
+    let mut capped = GiGateState::default();
+    sig.variance_mean = 4.0;
+    prime(&mut capped);
+    for i in 1..MAX_STATIC_FRAMES_FORCE_FREEZE {
+        let snap = step_gi_gate(&mut capped, GiGateConfig::default(), sig, true, true, false, i);
+        assert!(!snap.frozen, "帧 {i} 尚未达强制冻结上限");
+    }
+    let forced = step_gi_gate(
+        &mut capped,
+        GiGateConfig::default(),
+        sig,
+        true,
+        true,
+        false,
+        MAX_STATIC_FRAMES_FORCE_FREEZE,
+    );
+    assert!(forced.frozen, "达到 MAX_STATIC_FRAMES_FORCE_FREEZE 应兜底进入冻结");
 }

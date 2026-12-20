@@ -146,7 +146,7 @@ impl Default for GiSettings {
             defrag_waves: 2,
             estimation: true,
             samples: 2,
-            warmup: 2,
+            warmup: 4,
             short_hysteresis: 0.85,
             multi_bounce: true,
             budget: 262_144,

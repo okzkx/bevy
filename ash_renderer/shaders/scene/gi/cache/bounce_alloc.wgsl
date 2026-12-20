@@ -27,6 +27,7 @@
 @group(0) @binding(8) var<storage, read_write> counters: array<atomic<u32>, 24>;
 @group(0) @binding(9) var<uniform> gi: GiUniforms;
 @group(0) @binding(13) var<storage, read> bounce_requests: array<BounceRequest>;
+@group(0) @binding(14) var<storage, read_write> filtered_irradiance0: array<PatchIrradiance>;
 @group(0) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
 @group(0) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
 
@@ -80,7 +81,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     patch_geometry[slot].normal = vec4f(request.normal.xyz / normal_length, 0.0);
     patch_irradiance0[slot] = empty_irradiance;
     patch_irradiance1[slot] = empty_irradiance;
-    // 新身份清空 b15 和有效帧戳，避免回收槽的旧历史污染屏幕链。
+    // 新身份清空 b14/b15 和有效帧戳，避免回收槽的旧历史污染多跳查询与屏幕链。
+    filtered_irradiance0[slot] = empty_irradiance;
     filtered_irradiance1[slot] = empty_irradiance;
     patch_statistics[slot].mean = vec4f(0.0);
     patch_statistics[slot].variance = vec4f(0.0);

@@ -15,7 +15,8 @@ use crate::gi::config::{
 };
 use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
-    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_BOUNCE_REQUEST_CAPACITY,
+    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
+    COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY,
     GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use ash_render_core::resident::tables::light_record::LightRecord;
@@ -37,8 +38,8 @@ use super::world_filter::{
 };
 use super::world_prep::{alloc_grid, pack_alloc_push, scrolling_groups, GiAllocDraw};
 
-/// 空间滤波的切平面样本数。
-const SPATIAL_FILTER_TAPS: u32 = 4;
+/// 空间滤波的切平面样本数（对称 8 邻环：4 正交 + 4 对角）。
+const SPATIAL_FILTER_TAPS: u32 = 8;
 /// 整理触发空洞比例门限（百分比）。
 const DEFRAG_HOLE_PERCENT: u32 = 12;
 
@@ -191,6 +192,12 @@ pub(crate) fn prepare_gi_frame(
     } else {
         counter_words[COUNTER_STAT_CONVERGED] as f32 / active_checked as f32
     };
+    let estimated_patches = counter_words[COUNTER_STAT_ESTIMATED];
+    let variance_mean = if estimated_patches == 0 {
+        0.0
+    } else {
+        counter_words[COUNTER_STAT_VARIANCE_Q10] as f32 / (1024.0 * estimated_patches as f32)
+    };
 
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
     // 全密闭室内（outdoor_factor <= 0.005）屏蔽室外太阳与天空重烘对静态冻结门控的误唤醒，
@@ -211,6 +218,7 @@ pub(crate) fn prepare_gi_frame(
         force_update: settings.force_update,
         active_patches,
         converged_ratio,
+        variance_mean,
     };
     let camera_static = req.view_proj == state.prev_view_proj && state.was_enabled;
     let history_ready = state.was_enabled && scgi.initialized();
@@ -320,6 +328,16 @@ pub(crate) fn prepare_gi_frame(
         && !emissive_changed.is_empty()
         && emissive_changed.len() <= GI_PATCH_DIRTY_CAPACITY as usize;
 
+    let estimation_ready = settings.estimation
+        && req.instance_count > 0
+        && req.ray_set.is_some()
+        && pipelines.estimation().is_some();
+    let screen_chain = settings.scgi && estimation_ready;
+    let run_spatial = screen_chain && settings.spatial_filter;
+    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
+    let bounce_enabled = u32::from(settings.estimation && settings.multi_bounce)
+        | (u32::from(run_spatial && history_contiguous) << 1);
+
     let data = SurfaceCacheUniformsData {
         prev_view_proj: state.prev_view_proj,
         target_pos: center,
@@ -334,7 +352,7 @@ pub(crate) fn prepare_gi_frame(
         bounce_alloc: u32::from(settings.estimation && settings.bounce_alloc),
         frame_index,
         evict_age: EVICT_AGE,
-        bounce_enabled: u32::from(settings.estimation && settings.multi_bounce),
+        bounce_enabled,
         update_max: UPDATE_MAX,
         samples: budget_plan.samples,
         warmup: budget_plan.warmup,
@@ -480,9 +498,6 @@ pub(crate) fn prepare_gi_frame(
             }
         })
         .flatten();
-    let screen_chain = settings.scgi && estimation.is_some();
-    let run_spatial = screen_chain && settings.spatial_filter;
-    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
     let spatial_filter = run_spatial.then(|| GiSpatialFilterDraw {
         pass: pipelines.spatial_filter(),
         push: pack_spatial_filter_push(
