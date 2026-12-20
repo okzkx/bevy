@@ -30,10 +30,10 @@ use super::super::resources::{
 /// 4B push：cascade 索引。
 const SHADOW_PUSH_SIZE: u32 = 4;
 
-/// 硬件深度偏置常量（reverse-Z GREATER 下负值将投射体轻微推离光源，消除自遮蔽 Acne）。
-const SHADOW_DEPTH_BIAS_CONSTANT: f32 = -0.5;
-/// 硬件斜率偏置系数（按光栅三角形精确斜率施加，兼顾薄壳接缝防漏光与户外零 Acne）。
-const SHADOW_DEPTH_BIAS_SLOPE: f32 = -0.85;
+/// 硬件深度偏置常量（reverse-Z GREATER + D32_SFLOAT 下温和收紧，防自遮蔽 Acne 同时减少薄壳脱脚）。
+const SHADOW_DEPTH_BIAS_CONSTANT: f32 = -0.35;
+/// 硬件斜率偏置系数（配合深度重建几何平面法线与双向 RPDB 温和收紧，压制薄壳接缝漏光）。
+const SHADOW_DEPTH_BIAS_SLOPE: f32 = -0.65;
 /// 硬件深度偏置上限（防极掠射角三角形偏置爆炸致 Peter-Panning）。
 const SHADOW_DEPTH_BIAS_CLAMP: f32 = -0.01;
 

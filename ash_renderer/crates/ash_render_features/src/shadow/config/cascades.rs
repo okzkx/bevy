@@ -9,6 +9,9 @@ use ash_render_core::core::math::frustum::frustum_planes;
 pub const SHADOW_CASCADES: usize = 4;
 /// PSSM 混合系数：1 = 纯 log，0 = 均匀。
 const SHADOW_SPLIT_LAMBDA: f32 = 0.76;
+/// 级联分割有效近距基准（米）：与相机 `0.1 m` 贴脸近裁剪解耦，避免 `c0` 被拽短至 7 m；
+/// `bounds[0]` 仍锁定真实 `camera.near` 保证贴脸零漏影。
+const SPLIT_EFFECTIVE_NEAR: f32 = 2.5;
 /// 小场景最短有效阴影覆盖远距（米），与相机位姿无关。
 const MIN_EFFECTIVE_SHADOW_DISTANCE: f32 = 60.0;
 /// 硬件 `depthClamp` 开启时向太阳侧保留的局部投射体深度裕量（米）。
@@ -17,17 +20,18 @@ const DEPTH_CLAMP_CASTER_MARGINS: [f32; SHADOW_CASCADES] = [20.0, 35.0, 55.0, 80
 /// 级间视深（升序，含首尾：`s[0]=near` … `s[4]=far`，长度 = 级数+1）。
 #[must_use]
 pub fn cascade_slice_boundaries(near: f32, far: f32) -> [f32; SHADOW_CASCADES + 1] {
-    let n = near.max(0.05);
-    let f = far.max(n + 1.0);
-    let step = (f / n).sqrt().sqrt();
+    let n_real = near.max(0.05);
+    let f = far.max(n_real + 1.0);
+    let n_split = n_real.max(SPLIT_EFFECTIVE_NEAR).min(f * 0.25);
+    let step = (f / n_split).sqrt().sqrt();
     let mut bounds = [0.0_f32; SHADOW_CASCADES + 1];
-    let mut log = n;
+    let mut log = n_split;
     for (i, slot) in bounds.iter_mut().enumerate() {
-        let uniform = n + (f - n) * i as f32 / SHADOW_CASCADES as f32;
+        let uniform = n_split + (f - n_split) * i as f32 / SHADOW_CASCADES as f32;
         *slot = SHADOW_SPLIT_LAMBDA * log + (1.0 - SHADOW_SPLIT_LAMBDA) * uniform;
         log *= step;
     }
-    bounds[0] = n;
+    bounds[0] = n_real;
     bounds[SHADOW_CASCADES] = f;
     bounds
 }
@@ -404,5 +408,24 @@ mod tests {
             ),
             "高空投射体不得被 c0 近太阳面剔除"
         );
+    }
+
+    #[test]
+    fn c0_extends_into_mid_near_field_with_balanced_cascade_ratios() {
+        let bounds = cascade_slice_boundaries(0.1, 200.0);
+        assert!((bounds[0] - 0.1).abs() < 1e-6, "c0 必须向下覆盖真实 camera.near");
+        assert!(
+            (16.0..=22.0).contains(&bounds[1]),
+            "默认中档 200 m 下 c0 应落在 16~22 m，实际 {}",
+            bounds[1]
+        );
+        assert!((bounds[4] - 200.0).abs() < 1e-4);
+        for w in bounds[1..].windows(2) {
+            let ratio = w[1] / w[0];
+            assert!(
+                ratio < 2.5,
+                "相邻级联倍率应均匀（<2.5×），实际 {ratio:.2}×: {bounds:?}"
+            );
+        }
     }
 }
