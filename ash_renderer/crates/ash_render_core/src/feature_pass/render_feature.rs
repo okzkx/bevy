@@ -204,6 +204,9 @@ pub trait RenderFeature: Send + Sync + 'static {
     /// 每帧入口回调（早于 `fatal_pending` 判定，用于清除未提交帧的跨帧资格）。
     fn on_frame_begin(&mut self) {}
 
+    /// 整场景卸载时的缓存复位回调（驱动层在 `SceneResetEpoch` 推进时统一触发，防旧场残影与光影串味）。
+    fn on_scene_unloaded(&mut self) {}
+
     /// 当前帧槽 fence 等待完成后的回调（供安全收割该槽上一轮异步 GPU 回读统计）。
     fn on_slot_ready(&mut self, _slot: usize) -> Result<()> {
         Ok(())

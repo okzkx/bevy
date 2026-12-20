@@ -198,6 +198,16 @@ impl BcnWorkerPool {
         self.in_flight.remove(&id);
     }
 
+    /// 清空全部排队与待收割的后台 BCn 任务并重置在途跟踪表（整场景卸载时调用）。
+    /// 正在后台线程收尾的旧任务将在下次 [`Self::drain_ready`] 因不在 `in_flight` 表中而被丢弃。
+    pub(in crate::driver) fn cancel_all(&mut self) -> usize {
+        let count = self.in_flight.len();
+        self.in_flight.clear();
+        let _ = self.pool.clear_pending();
+        let _ = self.pool.clear_ready();
+        count
+    }
+
     /// 非阻塞收割全部已完成结果，自动过滤掉已被更新请求覆盖的过期结果。
     pub(in crate::driver) fn drain_ready(&mut self) -> Vec<BcnJobResult> {
         let mut out = Vec::new();

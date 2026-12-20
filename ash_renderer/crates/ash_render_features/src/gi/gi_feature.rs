@@ -52,6 +52,7 @@ pub struct GiFeature {
     debug_view_pass: GiDebugViewPass,
     pending_submitted: Option<PendingGiSubmitted>,
     pending_adapted_config: Option<SurfaceCacheConfig>,
+    pending_scene_reset: bool,
     last_outcome: SegmentOutcome,
 }
 
@@ -76,6 +77,7 @@ impl GiFeature {
             debug_view_pass: GiDebugViewPass::default(),
             pending_submitted: None,
             pending_adapted_config: None,
+            pending_scene_reset: false,
             last_outcome: SegmentOutcome::NotReady("尚未备料"),
         })
     }
@@ -186,6 +188,13 @@ impl RenderFeature for GiFeature {
         self.gpu.invalidate_frame_submission();
     }
 
+    fn on_scene_unloaded(&mut self) {
+        self.pending_scene_reset = true;
+        self.pending_submitted = None;
+        self.state.on_table_rebuilt();
+        self.gpu.reset_scgi_history();
+    }
+
     fn on_slot_ready(&mut self, slot: usize) -> Result<()> {
         self.gpu.on_slot_ready(slot)
     }
@@ -238,6 +247,31 @@ impl RenderFeature for GiFeature {
         let instance_count = bb.scene.indirect_count;
         let scene_clean = bb.scene.scene_clean;
         let outdoor_factor = bb.scene.outdoor_factor;
+
+        if self.pending_scene_reset {
+            self.pending_scene_reset = false;
+            let mut cfg = if self.settings.auto_volume {
+                SurfaceCacheConfig::default()
+            } else {
+                self.settings.config
+            };
+            if self.settings.auto_volume
+                && instance_count > 0
+                && scene_clean
+                && scene_extents.is_finite()
+                && scene_extents.length() > 1.0
+            {
+                cfg = super::config::volume::auto_config_for_bounds(cfg, scene_extents);
+            }
+            unsafe { dev_ctx.device.device_wait_idle()? };
+            self.gpu.rebuild_table(dev_ctx, cfg)?;
+            self.gpu.reset_scgi_history();
+            self.state.on_table_rebuilt();
+            if self.settings.auto_volume {
+                self.settings.config = cfg;
+                self.pending_adapted_config = Some(cfg);
+            }
+        }
 
         if self.gpu.maybe_adapt_volume(
             dev_ctx,

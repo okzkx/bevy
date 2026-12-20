@@ -187,6 +187,11 @@ impl PostGpu {
         self.smaa.rebuild(ctx, extent)
     }
 
+    /// 整场景卸载后复位自动曝光时域历史，避免上一场景的明暗适应惯性串味到新场景。
+    pub fn on_scene_unloaded(&mut self) {
+        self.exposure.reset_history();
+    }
+
     /// 整链帧备料：单次计算校色参数 → 写入 4 份帧槽 UBO 与 HDR 绑定 → 组装 `PostChainDraw` 与子段追踪。
     ///
     /// # Errors
@@ -217,6 +222,7 @@ impl PostGpu {
         let smaa_info = pack_smaa_info(ldr_extent, input.smaa.enabled);
         self.smaa.info_mut(slot).write(0, &smaa_info)?;
 
+        self.exposure.clear_state_if_reset_pending(slot)?;
         self.exposure
             .write_params(slot, &input.exposure.to_params_data(input.dt))?;
         self.grading

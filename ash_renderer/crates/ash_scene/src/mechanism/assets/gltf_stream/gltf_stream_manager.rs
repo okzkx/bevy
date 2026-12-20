@@ -24,22 +24,53 @@ use super::{
     gltf_skeleton_builder::{build_scene_skeleton, estimate_auto_frame_camera_pos},
     gltf_stream_config::{GltfStreamConfig, SceneLoaderMode},
     gltf_stream_workers::{ImageWorkItem, MeshWorkItem, StreamWorkerPools},
+    managed_scene_root::ManagedSceneRoot,
+    scene_reset_epoch::SceneResetEpoch,
     streaming_load_progress::StreamingLoadProgress,
 };
 
-/// 流式场景进场管理器资源（懒启后台工作池 + 持有全部预占位强柄直到写入完成）。
+/// 流式场景进场管理器资源（懒启后台工作池 + 代次令牌隔离 + 持有全部预占位强柄直到写入完成）。
 #[derive(Resource, Default)]
 pub struct GltfStreamManager {
     pools: Option<StreamWorkerPools>,
-    /// 正在等待后台返回的网格句柄（保活 AssetId，合流后移除）。
+    /// 单调递增加载代次号：卸载旧场景时递增，拦截后台线程仍在收尾的旧代次产物防止串台。
+    generation: u64,
+    /// 正在等待后台返回的网格句柄（保活 AssetId，合流或取消后移除）。
     pending_meshes: HashMap<AssetId<Mesh>, Handle<Mesh>>,
-    /// 正在等待后台返回的贴图句柄（保活 AssetId，合流后移除）。
+    /// 正在等待后台返回的贴图句柄（保活 AssetId，合流或取消后移除）。
     pending_images: HashMap<AssetId<Image>, Handle<Image>>,
 }
 
 impl GltfStreamManager {
     fn pools_mut(&mut self) -> &mut StreamWorkerPools {
         self.pools.get_or_insert_with(StreamWorkerPools::spawn)
+    }
+
+    /// 当前流式加载代次号。
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 推进加载代次、清空排队任务并释放全部未合流的预占位强柄；返回 `(取消的在飞任务数, 新代次号)`。
+    ///
+    /// 已在后台工作线程中执行收尾的旧任务会在 [`tick_gltf_streams`] 按代次比对自动丢弃。
+    pub fn cancel_all(&mut self) -> (usize, u64) {
+        let pending_count = self.pending_meshes.len() + self.pending_images.len();
+        self.generation = self.generation.wrapping_add(1);
+        self.pending_meshes.clear();
+        self.pending_images.clear();
+        let drained = self
+            .pools
+            .as_ref()
+            .map_or(0, StreamWorkerPools::clear_pending_and_ready);
+        if pending_count > 0 || drained > 0 {
+            info!(
+                "[stream] 已取消流式加载任务：代次推进至 {}，撤回在飞句柄 {} 条，清空工作池积压 {} 条",
+                self.generation, pending_count, drained
+            );
+        }
+        (pending_count, self.generation)
     }
 }
 
@@ -119,19 +150,30 @@ pub fn launch_gltf_scene(
     let images_total = skeleton.image_tasks.len();
     {
         let mut manager = world.get_resource_or_init::<GltfStreamManager>();
+        let generation = manager.generation;
         for (mesh_id, (handle, task)) in skeleton.prim_tasks {
             let priority = distance_priority(skeleton.mesh_centers.get(&mesh_id), sort_cam);
             manager.pending_meshes.insert(mesh_id, handle);
-            manager
-                .pools_mut()
-                .enqueue_mesh(priority, MeshWorkItem { id: mesh_id, task });
+            manager.pools_mut().enqueue_mesh(
+                priority,
+                MeshWorkItem {
+                    generation,
+                    id: mesh_id,
+                    task,
+                },
+            );
         }
         for (img_id, (handle, task)) in skeleton.image_tasks {
             let priority = distance_priority(skeleton.image_centers.get(&img_id), sort_cam);
             manager.pending_images.insert(img_id, handle);
-            manager
-                .pools_mut()
-                .enqueue_image(priority, ImageWorkItem { id: img_id, task });
+            manager.pools_mut().enqueue_image(
+                priority,
+                ImageWorkItem {
+                    generation,
+                    id: img_id,
+                    task,
+                },
+            );
         }
     }
 
@@ -188,9 +230,11 @@ pub fn tick_gltf_streams(
 ) {
     let GltfStreamManager {
         pools,
+        generation,
         pending_meshes,
         pending_images,
     } = &mut *manager;
+    let current_gen = *generation;
     let Some(pools) = pools.as_ref() else {
         return;
     };
@@ -206,7 +250,10 @@ pub fn tick_gltf_streams(
         let Some(msg) = pools.try_recv_mesh() else {
             break;
         };
-        pending_meshes.remove(&msg.id);
+        // 旧代次或已被撤回的延迟回包直接丢弃，绝不写进当前世界或消耗帧预算
+        if msg.generation != current_gen || pending_meshes.remove(&msg.id).is_none() {
+            continue;
+        }
         match msg.result {
             Ok(mesh) => {
                 let _ = meshes.insert(msg.id, mesh);
@@ -228,7 +275,9 @@ pub fn tick_gltf_streams(
         let Some(msg) = pools.try_recv_image() else {
             break;
         };
-        pending_images.remove(&msg.id);
+        if msg.generation != current_gen || pending_images.remove(&msg.id).is_none() {
+            continue;
+        }
         match msg.result {
             Ok(image) => {
                 let _ = images.insert(msg.id, image);
@@ -268,7 +317,9 @@ fn spawn_legacy_world_asset(world: &mut World, rel_path: &str) -> Result<Entity,
         .get_resource::<AssetServer>()
         .ok_or_else(|| "AssetServer 资源缺席".to_string())?
         .load(GltfAssetLabel::Scene(0).from_asset(parsed));
-    Ok(world.spawn(WorldAssetRoot(handle)).id())
+    Ok(world
+        .spawn((WorldAssetRoot(handle), ManagedSceneRoot::new(rel_path)))
+        .id())
 }
 
 /// 轻量 glTF 流式进场插件：初始化配置、进度与管理器资源，并在 `Update` 注册分帧合流系统。
@@ -279,6 +330,7 @@ impl Plugin for AshGltfStreamPlugin {
         app.init_resource::<GltfStreamConfig>()
             .init_resource::<StreamingLoadProgress>()
             .init_resource::<GltfStreamManager>()
+            .init_resource::<SceneResetEpoch>()
             .add_systems(Update, tick_gltf_streams);
     }
 }
@@ -289,7 +341,7 @@ mod tests {
 
     #[test]
     fn streams_sponza_skeleton_and_all_primitives_cleanly() {
-        let rel = "sponza/glTF/Sponza.gltf";
+        let rel = "scenes/indoor/sponza/glTF/Sponza.gltf";
         if !resolve_asset_file_path(rel).exists() {
             return;
         }
@@ -340,5 +392,45 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(world.resource::<Assets<Mesh>>().len(), 103);
+    }
+
+    #[test]
+    fn cancel_all_advances_generation_and_discards_stale_stream_results() {
+        let rel = "scenes/indoor/sponza/glTF/Sponza.gltf";
+        if !resolve_asset_file_path(rel).exists() {
+            return;
+        }
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<ash_common::material::AshMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<AssetReadiness>()
+            .add_plugins(AshGltfStreamPlugin);
+
+        let _ = launch_gltf_scene(app.world_mut(), rel, SceneLoaderMode::Stream, None)
+            .expect("Sponza 骨架启动应成功");
+        let (canceled, next_gen) = app.world_mut().resource_mut::<GltfStreamManager>().cancel_all();
+        assert_eq!(canceled, 103 + 69, "取消应计入全部待合流的网格与贴图句柄");
+        assert_eq!(next_gen, 1);
+
+        // 等待后台仍在执行收尾的少量旧代次任务回包后跑多轮 tick_gltf_streams，绝不可污染资产容器
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        for _ in 0..8 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<Mesh>>().len(),
+            0,
+            "旧代次网格回包必须被代次守卫彻底拦截"
+        );
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().len(),
+            0,
+            "旧代次贴图回包必须被代次守卫彻底拦截"
+        );
+        let prog = app.world().resource::<StreamingLoadProgress>();
+        assert!(!prog.active);
+        assert_eq!(prog.meshes_ready, 0);
+        assert_eq!(prog.images_ready, 0);
     }
 }

@@ -178,7 +178,7 @@ mod tests {
     fn snapshot_serializes_all_streaming_sections() {
         let progress = StreamingLoadProgress {
             active: true,
-            scene_path: "zero_day/zero_day_measure_one.glb".into(),
+            scene_path: "scenes/indoor/zero_day/zero_day_measure_one.glb".into(),
             loader_mode: "stream",
             skeleton_ms: 72.5,
             total_nodes: 8507,

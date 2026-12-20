@@ -143,6 +143,29 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
         }
         out
     }
+
+    /// 清空尚未出队的排队任务，返回被丢弃的排队条数；已在工作线程中执行的任务由调用方按代次拦截。
+    pub fn clear_pending(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        if let Ok(mut guard) = lock.lock() {
+            let dropped = guard.jobs.len();
+            guard.jobs.clear();
+            dropped
+        } else {
+            0
+        }
+    }
+
+    /// 丢弃输出通道中尚未收割的积压结果，返回被丢弃条数。
+    pub fn clear_ready(&self) -> usize {
+        let mut dropped = 0usize;
+        if let Ok(rx) = self.rx.lock() {
+            while rx.try_recv().is_ok() {
+                dropped += 1;
+            }
+        }
+        dropped
+    }
 }
 
 impl<J: Send + 'static, O: Send + 'static> Drop for PriorityWorkerPool<J, O> {
@@ -250,5 +273,53 @@ mod tests {
         assert_eq!(tags, vec!["blocker", "urgent", "high_a", "high_b", "low"]);
         assert_eq!(counts, vec![1, 2, 3, 4, 5]);
         drop(pool);
+    }
+
+    #[test]
+    fn clear_pending_and_ready_drop_queued_work_without_stopping_workers() {
+        let gate = Arc::new(Barrier::new(2));
+        let gate_worker = Arc::clone(&gate);
+        let mut pool = PriorityWorkerPool::spawn_with_state(
+            "test-clear",
+            1,
+            |_| (),
+            move |_, (generation, block): (u64, bool)| {
+                if block {
+                    gate_worker.wait();
+                }
+                generation
+            },
+        );
+
+        pool.enqueue(0, (1, true));
+        thread::sleep(Duration::from_millis(20));
+        pool.enqueue(1, (1, false));
+        pool.enqueue(2, (1, false));
+        pool.enqueue(3, (1, false));
+
+        // 阻塞任务在飞时，其余 3 个排队任务应被立即清空
+        assert_eq!(pool.clear_pending(), 3);
+        gate.wait();
+
+        // 等阻塞中的旧任务回包到达通道，再用 clear_ready 一次性丢弃
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if pool.clear_ready() > 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待在飞旧任务回包超时");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // 清空后线程池仍存活，可继续正常执行新代次任务
+        pool.enqueue(0, (2, false));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = None;
+        while got.is_none() {
+            assert!(Instant::now() < deadline, "清队后新代次任务未执行");
+            got = pool.try_recv();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, Some(2));
     }
 }

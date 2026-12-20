@@ -223,6 +223,11 @@ impl GiGpu {
         Ok(())
     }
 
+    /// 清空屏幕空间 SCGI 双缓冲时域历史（整场景卸载时调用）。
+    pub(super) fn reset_scgi_history(&mut self) {
+        self.scgi.reset_history();
+    }
+
     /// 读取当前异步收割的池水位/收敛率/多跳命中/自发光/门控快照（供 egui 面板与 BRP 同源展示）。
     #[must_use]
     pub fn ui_snapshot(&self) -> GiUiSnapshot {

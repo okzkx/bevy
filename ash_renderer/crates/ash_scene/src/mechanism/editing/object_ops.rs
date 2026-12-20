@@ -10,6 +10,11 @@ use bevy::{
 use ash_common::material::{AshMaterial, AshMeshMaterial};
 
 use super::scene_op_error::ObjectOpError;
+use super::unload_world_summary::UnloadWorldSummary;
+use crate::mechanism::{
+    GltfStreamManager, ImageMipDemand, LastScenePick, ManagedSceneRoot, PendingScenePick,
+    SceneResetEpoch, SelectedEntity, SelectionSource, StreamingLoadProgress,
+};
 
 #[derive(Debug, Default)]
 pub struct HandleSwapReadback {
@@ -291,6 +296,55 @@ pub fn load_world_scene_with_mode(
     }
 }
 
+/// 卸载当前世界中所有由启动进场或 `load_world` 创建的受管场景根实体（幂等，空世界安全返回）：
+/// 1. 取消流式进场管理器中的全部在飞任务并推进加载代次，拦截后台延迟回包；
+/// 2. 递归销毁全部带 [`ManagedSceneRoot`] 标记的场景子树（宿主主相机、主方向光与系统实体完好保留）；
+/// 3. 清空当前选中态、待处理点选请求、贴图降级锁定与流式加载进度；
+/// 4. 推进 [`SceneResetEpoch`] 通知上传链取消后台 BCn 积压并通知渲染侧复位缓存。
+pub fn unload_world_scenes(world: &mut World) -> UnloadWorldSummary {
+    let (canceled_stream_tasks, generation) = world
+        .get_resource_or_init::<GltfStreamManager>()
+        .cancel_all();
+
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<ManagedSceneRoot>>()
+        .iter(world)
+        .collect();
+    let unloaded_roots = roots.len();
+    for root in roots {
+        if world.get_entity(root).is_ok() {
+            world.despawn(root);
+        }
+    }
+
+    if let Some(mut selected) = world.get_resource_mut::<SelectedEntity>() {
+        selected.clear(SelectionSource::Remote);
+    }
+    if let Some(mut pending_pick) = world.get_resource_mut::<PendingScenePick>() {
+        let _ = pending_pick.take();
+    }
+    if let Some(mut last_pick) = world.get_resource_mut::<LastScenePick>() {
+        last_pick.outcome = None;
+    }
+    if let Some(mut mip_demand) = world.get_resource_mut::<ImageMipDemand>() {
+        let _ = mip_demand.clear();
+    }
+    if let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>() {
+        *progress = StreamingLoadProgress::default();
+    }
+
+    let reset_epoch = world.get_resource_or_init::<SceneResetEpoch>().bump();
+    info!(
+        "[scene] 已卸载受管场景：销毁根实体 {unloaded_roots} 棵，取消流式任务 {canceled_stream_tasks} 项，加载代次 → {generation}，复位代数 → {reset_epoch}"
+    );
+    UnloadWorldSummary {
+        unloaded_roots,
+        canceled_stream_tasks,
+        generation,
+        reset_epoch,
+    }
+}
+
 /// 解析场景生成源实体：显式给定则直接返回，缺省取场景中首个可渲染 primitive。
 ///
 /// # Errors
@@ -370,5 +424,105 @@ mod tests {
             Err(ObjectOpError::InvalidAssetPath(_))
         ));
         assert_eq!(resolve_primitive_source(&mut world, None).ok(), Some(entity));
+    }
+
+    #[test]
+    fn unload_world_scenes_is_idempotent_on_empty_world() {
+        let mut world = World::new();
+        let first = unload_world_scenes(&mut world);
+        assert_eq!(first.unloaded_roots, 0);
+        assert_eq!(first.canceled_stream_tasks, 0);
+        assert_eq!(first.generation, 1);
+        assert_eq!(first.reset_epoch, 1);
+
+        let second = unload_world_scenes(&mut world);
+        assert_eq!(second.unloaded_roots, 0);
+        assert_eq!(second.canceled_stream_tasks, 0);
+        assert_eq!(second.generation, 2);
+        assert_eq!(second.reset_epoch, 2);
+    }
+
+    #[test]
+    fn unload_world_scenes_despawns_managed_tree_and_preserves_host_entities() {
+        use bevy::{camera::Camera, light::DirectionalLight};
+        use crate::mechanism::{ScenePickOutcome, ScenePickRequest};
+
+        let mut world = World::new();
+        world.init_resource::<SelectedEntity>();
+        world.init_resource::<PendingScenePick>();
+        world.init_resource::<LastScenePick>();
+        world.init_resource::<ImageMipDemand>();
+        world.insert_resource(StreamingLoadProgress {
+            active: true,
+            scene_path: "scenes/indoor/sponza/glTF/Sponza.gltf".into(),
+            loader_mode: "stream",
+            total_nodes: 10,
+            total_primitives: 20,
+            scene_aabb: Some((Vec3::ZERO, Vec3::ONE)),
+            ..Default::default()
+        });
+
+        let camera = world.spawn((Camera::default(), Transform::IDENTITY)).id();
+        let sun = world
+            .spawn((DirectionalLight::default(), Transform::IDENTITY))
+            .id();
+
+        let root = world
+            .spawn((
+                Transform::IDENTITY,
+                Name::new("Scene0"),
+                ManagedSceneRoot::new("scenes/indoor/sponza/glTF/Sponza.gltf"),
+            ))
+            .id();
+        let node = world.spawn((Transform::IDENTITY, ChildOf(root))).id();
+        let prim = world
+            .spawn((
+                Mesh3d(Handle::<Mesh>::default()),
+                AshMeshMaterial(Handle::<AshMaterial>::default()),
+                Transform::IDENTITY,
+                ChildOf(node),
+            ))
+            .id();
+
+        world
+            .resource_mut::<SelectedEntity>()
+            .select_entity(prim, None, SelectionSource::ViewportPick);
+        world.resource_mut::<PendingScenePick>().set(ScenePickRequest {
+            screen_pos_logical: Vec2::new(10.0, 20.0),
+            viewport_logical: Vec2::new(100.0, 100.0),
+            source: SelectionSource::ViewportPick,
+            force_cpu: false,
+        });
+        world.resource_mut::<LastScenePick>().record(ScenePickOutcome {
+            hit: true,
+            entity: Some(prim),
+            ..Default::default()
+        });
+        let img_id = Handle::<Image>::default().id();
+        world.resource_mut::<ImageMipDemand>().pin_coarse(img_id, 3);
+
+        let summary = unload_world_scenes(&mut world);
+        assert_eq!(summary.unloaded_roots, 1);
+        assert_eq!(summary.generation, 1);
+        assert_eq!(summary.reset_epoch, 1);
+
+        // 受管场景根及整棵子树必须被递归销毁
+        assert!(world.get_entity(root).is_err());
+        assert!(world.get_entity(node).is_err());
+        assert!(world.get_entity(prim).is_err());
+
+        // 宿主主相机与主方向光必须完好保留
+        assert!(world.get_entity(camera).is_ok());
+        assert!(world.get_entity(sun).is_ok());
+
+        // 选中态、点选队列、贴图降级锁定与流式进度必须复位
+        assert!(world.resource::<SelectedEntity>().is_empty());
+        assert!(world.resource::<PendingScenePick>().peek().is_none());
+        assert!(world.resource::<LastScenePick>().outcome.is_none());
+        assert_eq!(world.resource::<ImageMipDemand>().pinned_count(), 0);
+        let prog = world.resource::<StreamingLoadProgress>();
+        assert!(!prog.active);
+        assert!(prog.scene_path.is_empty());
+        assert!(prog.scene_aabb.is_none());
     }
 }

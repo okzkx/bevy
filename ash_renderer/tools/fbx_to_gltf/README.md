@@ -20,17 +20,17 @@ alpha 语义之后（alpha 工具会把 BLEND 翻回 OPAQUE）；`convert --no-l
 # 完整转换（仓库根目录执行）
 python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py convert \
     assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Day.fbx \
-    assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf
+    assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf
 
 # 只补 ORM 接线（先看改动再落盘）
 python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py fix-orm --dry-run \
-    assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf
+    assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf
 
 # 只补观感修正（两个子命令都可重复执行）
 python ash_renderer/tools/fbx_to_gltf/fix_gltf_look.py drop-placeholders --dry-run \
-    assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf
+    assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf
 python ash_renderer/tools/fbx_to_gltf/fix_gltf_look.py glass-blend \
-    assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf
+    assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf
 ```
 
 Blender 查找顺序：`--blender` 参数 → 环境变量 `BLENDER` → PATH → `C:/Program Files/Blender Foundation/Blender */blender.exe`。

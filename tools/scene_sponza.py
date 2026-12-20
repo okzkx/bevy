@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Sponza 场景基座一键压测驱动（7.1）。
 
-场景来源：Startup 进场组自加载 `sponza/glTF/Sponza.gltf`（内容拍板首推场景，
+场景来源：Startup 进场组自加载 `scenes/indoor/sponza/glTF/Sponza.gltf`（内容拍板首推场景，
 入库资产，无需生成脚本铺场）——本脚本只负责等加载、采证与判定线驱动。
 
 判定线采证（对应 7.1 段施工计划判定线草案）：

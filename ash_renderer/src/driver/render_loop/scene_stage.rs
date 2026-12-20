@@ -10,7 +10,7 @@ use crate::{
         drawlist::{self, DrawabilitySources, ParityDirty},
         view::{FrameLight, FrameView},
     },
-    scene::InstanceLedger,
+    scene::{InstanceLedger, SceneResetEpoch},
 };
 
 use super::frame_input::FrameCoreInput;
@@ -23,6 +23,25 @@ pub(super) fn run_scene_stage(
     extent: vk::Extent2D,
     watch: &mut FrameStopwatch,
 ) -> Result<ScenePrepared, BevyError> {
+    let reset_epoch = core
+        .scene
+        .scene_reset
+        .as_deref()
+        .map_or(0, SceneResetEpoch::epoch);
+    if reset_epoch != *core.scratch.last_scene_reset_epoch {
+        *core.scratch.last_scene_reset_epoch = reset_epoch;
+        *core.scratch.exposure_reset_until_geometry = true;
+        core.scratch.scene_aabb_cache.invalidate();
+        core.scratch.emissive_gizmo_cache.invalidate();
+        core.shading.post.gpu.on_scene_unloaded();
+        core.shading.post.auto_wb.reset();
+        core.shading.post.tod.reset_outdoor();
+        core.aux.feature_host.on_scene_unloaded_all();
+        debug!(
+            "[scene] 驱动侧消费场景复位代数 → {reset_epoch}：已失效包围盒/自发光缓存并复位曝光/AutoWB/TOD/阴影/SCGI"
+        );
+    }
+
     let sources = DrawabilitySources::new(
         &core.scene.pool,
         &core.scene.std_materials,
@@ -44,6 +63,13 @@ pub(super) fn run_scene_stage(
     let ledger: &InstanceLedger = &core.scene.ledger;
     let assembly = ledger.assembly_view();
     let indirect_count = assembly.slots.len() as u32;
+    if *core.scratch.exposure_reset_until_geometry {
+        if indirect_count == 0 || !scene_clean {
+            core.shading.post.gpu.on_scene_unloaded();
+        } else {
+            *core.scratch.exposure_reset_until_geometry = false;
+        }
+    }
     let pending_rows = ledger.len() - assembly.slots.len();
     core.scratch
         .logs

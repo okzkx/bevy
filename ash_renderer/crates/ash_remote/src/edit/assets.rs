@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use ash_scene::{
     load_image_slot, load_mesh_rebind, load_world_scene_with_mode, mutate_asset, reload_asset_path,
-    spawn_with_loaded_mesh, AssetOpError, MutateAsset, SceneLoaderMode,
+    spawn_with_loaded_mesh, unload_world_scenes, AssetOpError, MutateAsset, SceneLoaderMode,
 };
 
 use super::objects::{material_id_string, object_op_error};
@@ -190,7 +190,7 @@ fn asset_op_error(err: AssetOpError) -> BrpError {
 /// `ash_renderer/load_world` 的请求参数。
 #[derive(serde::Deserialize)]
 struct LoadWorldParams {
-    /// 场景资产路径（相对资产根，.gltf 或 .glb，如 `zero_day/zero_day_measure_one.glb`）。
+    /// 场景资产路径（相对资产根，.gltf 或 .glb，如 `scenes/indoor/zero_day/zero_day_measure_one.glb`）。
     path: String,
     /// 可选加载模式覆写（`"stream"` 或 `"legacy"`；缺省沿用当前默认模式）。
     #[serde(default)]
@@ -214,4 +214,39 @@ pub(crate) fn load_world_cmd(In(params): In<Option<Value>>, world: &mut World) -
         "mode": active_mode,
         "state": "loading",
     }))
+}
+
+/// `ash_renderer/unload_world`：纯底层卸载当前全部受管场景（幂等，空世界安全返回）。
+/// 取消流式在飞任务并推代次、递归销毁受管场景根（保留主相机与主方向光）、清空选中态与进度，
+/// 并推进复位代数驱动显存延迟回收与曝光/GI/阴影缓存复位。
+#[system]
+pub(crate) fn unload_world_cmd(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let summary = unload_world_scenes(world);
+    Ok(json!({
+        "ok": true,
+        "unloaded_roots": summary.unloaded_roots,
+        "canceled_stream_tasks": summary.canceled_stream_tasks,
+        "generation": summary.generation,
+        "reset_epoch": summary.reset_epoch,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn unload_world_cmd_returns_summary_on_empty_world() {
+        let mut world = World::new();
+        let res = world
+            .run_system_once_with(unload_world_cmd, None)
+            .expect("system run")
+            .expect("brp ok");
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["unloaded_roots"], 0);
+        assert_eq!(res["canceled_stream_tasks"], 0);
+        assert_eq!(res["generation"], 1);
+        assert_eq!(res["reset_epoch"], 1);
+    }
 }

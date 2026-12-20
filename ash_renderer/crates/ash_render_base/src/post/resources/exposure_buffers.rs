@@ -54,6 +54,8 @@ pub(crate) struct ExposureTargets {
     neutral_set: vk::DescriptorSet,
     bound_hdr: Vec<vk::ImageView>,
     last_submitted_slot: Option<usize>,
+    /// 场景卸载后按位标记各帧槽需清零适应状态（每槽在 fence 就绪后写零并清位，避免旧场亮度惯性）。
+    reset_slots_mask: u32,
 }
 
 impl Drop for ExposureTargets {
@@ -128,6 +130,7 @@ impl ExposureTargets {
             neutral_set: vk::DescriptorSet::null(),
             bound_hdr: vec![vk::ImageView::null(); slots],
             last_submitted_slot: None,
+            reset_slots_mask: 0,
         };
         this.params_layout = EXPOSURE_SET_DESC.create(&ctx.device)?;
         this.state_layout = EXPOSURE_STATE_SET_DESC.create(&ctx.device)?;
@@ -191,6 +194,24 @@ impl ExposureTargets {
         self.params
             .slot_mut(slot)
             .write(0, &pack_exposure_params(data))
+    }
+
+    /// 标记全部帧槽的曝光适应状态在各自下一帧（fence 完成后）清零，让新场景首帧直接瞬时对齐亮度。
+    pub(crate) fn reset_history(&mut self) {
+        self.reset_slots_mask = (1u32 << MAX_FRAMES_IN_FLIGHT) - 1;
+        self.last_submitted_slot = None;
+    }
+
+    /// 若当前帧槽待复位（前提：调用方已完成该槽 fence 等待），将适应状态写零令着色器跳出历史惯性。
+    pub(crate) fn clear_state_if_reset_pending(&mut self, slot: usize) -> Result<()> {
+        let bit = 1u32 << slot;
+        if (self.reset_slots_mask & bit) != 0 {
+            self.states
+                .slot_mut(slot)
+                .write(0, &[0u8; EXPOSURE_STATE_BYTES as usize])?;
+            self.reset_slots_mask &= !bit;
+        }
+        Ok(())
     }
 
     #[must_use]

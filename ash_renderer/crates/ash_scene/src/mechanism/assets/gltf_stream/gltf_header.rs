@@ -280,7 +280,8 @@ mod tests {
 
     #[test]
     fn parses_real_sponza_header_only_quickly() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets/sponza/glTF/Sponza.gltf");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../assets/scenes/indoor/sponza/glTF/Sponza.gltf");
         if !path.exists() {
             return;
         }
@@ -293,7 +294,7 @@ mod tests {
     #[test]
     fn parses_real_zero_day_glb_header_without_reading_bin() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../assets/zero_day/zero_day_measure_one.glb");
+            .join("../../../assets/scenes/indoor/zero_day/zero_day_measure_one.glb");
         if !path.exists() {
             return;
         }
