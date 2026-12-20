@@ -147,7 +147,7 @@ impl RenderFeature for ShadowFeature {
         let extent = ctx.blackboard.timing.extent;
         let slot = ctx.blackboard.timing.slot;
         let count = ctx.blackboard.scene.indirect_count;
-        let scene_clean = ctx.blackboard.scene.scene_clean;
+        let scene_clean = ctx.blackboard.scene.shadow_scene_clean;
         let scene_aabb = ctx.blackboard.scene.scene_aabb;
         let camera = ctx.blackboard.camera;
         let sun = ctx.blackboard.sun;

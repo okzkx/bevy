@@ -148,13 +148,13 @@ impl GiGpu {
         settings: &mut GiSettings,
         scene_extents: Vec3,
         instance_count: u32,
-        scene_clean: bool,
+        aabb_ready: bool,
     ) -> Result<bool> {
         let scene_diag = scene_extents.length();
         if !settings.enabled
             || !settings.auto_volume
             || instance_count == 0
-            || !scene_clean
+            || !aabb_ready
             || !scene_extents.is_finite()
             || !(scene_diag.is_finite() && scene_diag > 1.0)
         {

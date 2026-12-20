@@ -75,8 +75,18 @@ pub struct FrameSceneInfo {
     pub scene_extents: Vec3,
     /// 当前可绘实例总数。
     pub indirect_count: u32,
-    /// 场景相对上一帧是否完全静止无变动。
+    /// 场景相对上一帧是否完全静止无变动（含贴图事件，供静态收敛冻结门控使用）。
     pub scene_clean: bool,
+    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图到达与 Mip 换挡）。
+    pub geometry_clean: bool,
+    /// 本帧影响级联阴影深度的场景状态是否干净（非镂空贴图到达与 Mip 换挡不置脏）。
+    pub shadow_scene_clean: bool,
+    /// 本帧影响 GI 自发光三角形表的场景状态是否干净（非自发光贴图到达与 Mip 换挡不置脏）。
+    pub emissive_scene_clean: bool,
+    /// 后台 glTF 流式进场是否仍在进行中。
+    pub streaming_active: bool,
+    /// 场景总包围盒是否已完整可用于一次性落位 GI 自适应 Volume 规格。
+    pub volume_aabb_ready: bool,
     /// 本帧是否仅有模型矩阵变动（无增删/换资产）。
     pub model_only: bool,
     /// 是否仍有流式 LOD 网格排队就绪。
@@ -94,6 +104,11 @@ impl Default for FrameSceneInfo {
             scene_extents: Vec3::ZERO,
             indirect_count: 0,
             scene_clean: false,
+            geometry_clean: false,
+            shadow_scene_clean: false,
+            emissive_scene_clean: false,
+            streaming_active: false,
+            volume_aabb_ready: false,
             model_only: false,
             lod_pending: false,
             outdoor_factor: 1.0,

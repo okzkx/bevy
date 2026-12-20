@@ -25,6 +25,7 @@ pub(super) fn upload_batch(
     state: &mut UploadState,
 ) -> Result<u64, BevyError> {
     let UploadData {
+        std_materials,
         image_assets,
         ledger,
         invalidations,
@@ -291,12 +292,44 @@ pub(super) fn upload_batch(
     }
     readiness.reconcile(&marked_meshes, &marked_images);
 
+    let mut fresh_img_ids: HashSet<AssetId<Image>> = HashSet::new();
+    for item in &image_specs {
+        if item.transition.is_none() {
+            fresh_img_ids.insert(item.id);
+        }
+    }
+    let (mut alpha_mask_textures, mut emissive_textures) = (0usize, 0usize);
+    if !fresh_img_ids.is_empty() {
+        for (_, mat) in std_materials.iter() {
+            if matches!(mat.alpha_mode, AlphaMode::Mask(_))
+                && mat
+                    .base_color_texture
+                    .as_ref()
+                    .is_some_and(|h| fresh_img_ids.contains(&h.id()))
+            {
+                alpha_mask_textures += 1;
+            }
+            if mat
+                .emissive_texture
+                .as_ref()
+                .is_some_and(|h| fresh_img_ids.contains(&h.id()))
+            {
+                emissive_textures += 1;
+            }
+        }
+    }
+
     let srgb_count = image_specs
         .iter()
         .filter(|item| item.spec.srgb_role())
         .count();
     let batch_bytes = vertex_bytes + index_bytes + image_bytes + record_bytes;
     let stats = &mut ledger.stats;
+    stats.frame_uploaded_meshes = planned_count;
+    stats.frame_staged_records = staged_records.len();
+    stats.frame_uploaded_alpha_mask_textures = alpha_mask_textures;
+    stats.frame_uploaded_emissive_textures = emissive_textures;
+    stats.frame_uploaded_textures = image_specs.len();
     stats.upload_batches_total += 1;
     stats.upload_bytes_total += batch_bytes;
     stats.last_batch_bytes = batch_bytes;

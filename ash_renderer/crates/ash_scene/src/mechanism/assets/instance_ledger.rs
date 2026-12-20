@@ -91,6 +91,24 @@ pub struct IncrementStats {
     pub last_batch_bytes: u64,
     /// 本帧收到的资产事件数（资产事件读侧，按收到计含忽略变体）。
     pub asset_events: usize,
+    /// 本帧收到的网格有效事件数（Added/Modified/Removed）。
+    pub mesh_asset_events: usize,
+    /// 本帧收到的材质有效事件数（Added/Modified/Removed）。
+    pub material_asset_events: usize,
+    /// 本帧收到的贴图有效事件数（Added/Modified/Removed）。
+    pub image_asset_events: usize,
+    /// 脏行中仍在等待网格或材质腿就绪的行数（不含纯等待贴图到货/烘焙的行）。
+    pub mesh_pending_dirty_rows: usize,
+    /// 本帧上传链新提交/替换的网格数。
+    pub frame_uploaded_meshes: usize,
+    /// 本帧上传链新写入的对象表记录数。
+    pub frame_staged_records: usize,
+    /// 本帧首次到达或内容变更的镂空（AlphaMode::Mask）底色贴图数。
+    pub frame_uploaded_alpha_mask_textures: usize,
+    /// 本帧首次到达或内容变更的自发光贴图数。
+    pub frame_uploaded_emissive_textures: usize,
+    /// 本帧上传或 Mip 换挡的贴图总数。
+    pub frame_uploaded_textures: usize,
     /// 本帧因资产内容变化重挂脏标的行数（资产失效联动）。
     pub asset_dirty_rows: usize,
     /// 资产事件累计。
@@ -173,6 +191,51 @@ impl InstanceLedger {
     #[must_use]
     pub fn dirty_count(&self) -> usize {
         self.dirty.len()
+    }
+
+    /// 待回收实例槽是否为空。
+    #[must_use]
+    pub fn freed_slots_empty(&self) -> bool {
+        self.freed_slots.is_empty()
+    }
+
+    /// 帧首重置上传链当帧计量（`flush_uploads` 入口调用）。
+    pub fn reset_frame_upload_stats(&mut self) {
+        let s = &mut self.stats;
+        s.frame_uploaded_meshes = 0;
+        s.frame_staged_records = 0;
+        s.frame_uploaded_alpha_mask_textures = 0;
+        s.frame_uploaded_emissive_textures = 0;
+        s.frame_uploaded_textures = 0;
+    }
+
+    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图流送与 Mip 换挡）。
+    ///
+    /// 调用方须在 `ParityDirty::take` 之前并入 `!self.parity_dirty_pending()`。
+    #[must_use]
+    pub fn geometry_clean(&self) -> bool {
+        let s = &self.stats;
+        self.freed_slots.is_empty()
+            && s.added_rows == 0
+            && s.removed_rows == 0
+            && s.rebound_rows == 0
+            && s.transform_updates == 0
+            && s.mesh_asset_events == 0
+            && s.material_asset_events == 0
+            && s.frame_uploaded_meshes == 0
+            && s.frame_staged_records == 0
+    }
+
+    /// 本帧影响级联阴影深度的场景状态是否干净（非镂空贴图到达与 Mip 换挡不触发重画）。
+    #[must_use]
+    pub fn shadow_scene_clean(&self) -> bool {
+        self.geometry_clean() && self.stats.frame_uploaded_alpha_mask_textures == 0
+    }
+
+    /// 本帧影响 GI 自发光三角形表的场景状态是否干净（非自发光贴图到达与 Mip 换挡不触发重建）。
+    #[must_use]
+    pub fn emissive_scene_clean(&self) -> bool {
+        self.geometry_clean() && self.stats.frame_uploaded_emissive_textures == 0
     }
 
     /// 本帧场景是否**完全静止**（静态收敛门控的第一路信号）。

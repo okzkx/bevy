@@ -109,6 +109,10 @@ pub struct GiPrepareContext<'a> {
     pub camera_pos: Option<Vec3>,
     pub view_proj: Mat4,
     pub scene_clean: bool,
+    pub geometry_clean: bool,
+    pub emissive_scene_clean: bool,
+    pub streaming_active: bool,
+    pub outdoor_factor: f32,
     pub env_bake: bool,
     pub dir_to_light: [f32; 4],
     pub light_color: [f32; 4],
@@ -211,13 +215,13 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
-    // 场景/灯光/环境变化时开启 16 帧衰减式光照响应窗口（把剩余帧数写入 scene_gate.w），
-    // 前 6 帧低滞后快追跳变、后 10 帧平滑拉升滞后压低方差，稳态即回 1/stride 低耗轮转。
-    if !gate.env_static || !gate.light_static || !gate.scene_clean || gate.env_bake {
+    // 场景/灯光/环境变化时开启 16 帧衰减式光照响应窗口（纯贴图流送不触发剧变重置）。
+    if !gate.env_static || !gate.light_static || !req.geometry_clean || gate.env_bake {
         state.lighting_boost_frames = 16;
     } else if state.lighting_boost_frames > 0 {
         state.lighting_boost_frames -= 1;
     }
+    let _ = (req.streaming_active, req.outdoor_factor);
     let lighting_boost = state.lighting_boost_frames;
 
     if gate.frozen {
@@ -263,8 +267,8 @@ pub(crate) fn prepare_gi_frame(
         settings.budget,
     );
 
-    // 事件驱动自发光表失效：仅当场景脏或实例数变化时重算，静态漫游零重建开销。
-    if !req.scene_clean || req.instance_count != state.last_emissive_instances {
+    // 事件驱动自发光表失效：仅当几何/自发光材质真实变动或实例数变化时重算，纯非自发光贴图流送零重建。
+    if !req.emissive_scene_clean || req.instance_count != state.last_emissive_instances {
         state.emissive_built = false;
     }
     let emissive_incremental_allowed = *state
