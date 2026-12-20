@@ -41,15 +41,21 @@ impl MeshLeg {
     }
 }
 
-/// 一行的腿状态汇总:有 pending 腿就保持脏标(可能还在到货路上),无 pending 腿且
+/// 一行的腿状态汇总:区分网格/材质腿与纯贴图腿的 pending 状态,无 pending 腿且
 /// 有失败腿才出队。
 #[derive(Default)]
 struct RowLegs {
-    pending: bool,
+    mesh_or_mat_pending: bool,
+    texture_pending: bool,
     failed: bool,
 }
 
 impl RowLegs {
+    /// 任一腿是否仍在等待就绪。
+    fn pending(&self) -> bool {
+        self.mesh_or_mat_pending || self.texture_pending
+    }
+
     /// 记入一条 mesh 腿,返回"身份需进本批"(待到货)。
     fn tally(&mut self, leg: MeshLeg) -> bool {
         match leg {
@@ -59,7 +65,7 @@ impl RowLegs {
                 false
             }
             MeshLeg::Pending => {
-                self.pending = true;
+                self.mesh_or_mat_pending = true;
                 true
             }
         }
@@ -109,6 +115,7 @@ pub(super) fn scan_dirty_rows(
 ) -> Result<RowScan, BevyError> {
     let mut scan = RowScan::default();
     let mut settled_rows: Vec<Entity> = Vec::new();
+    let mut mesh_pending_rows = 0usize;
     let dirty_entities: Vec<Entity> = data.ledger.dirty_entities().collect();
     for entity in dirty_entities {
         // 被盘点的行可绘输入本帧可能翻面,标记组装重估(draw_frame 组装段消费)
@@ -125,7 +132,10 @@ pub(super) fn scan_dirty_rows(
         if anchor_leg == MeshLeg::Done {
             ensure_object_record(data, entity, &row, anchor_id, &mut scan)?;
         }
-        if !legs.pending {
+        if legs.mesh_or_mat_pending {
+            mesh_pending_rows += 1;
+        }
+        if !legs.pending() {
             settled_rows.push(entity);
             if legs.failed {
                 scan.failed_settled_rows += 1;
@@ -151,6 +161,7 @@ pub(super) fn scan_dirty_rows(
     }
     // 重试队列规模唯一写点:必须在空批早退之前,否则空批帧的该字段滞留上帧值
     data.ledger.stats.dirty_rows = data.ledger.dirty_count();
+    data.ledger.stats.mesh_pending_dirty_rows = mesh_pending_rows;
     data.readiness
         .note_failed_rows_cleared(scan.failed_settled_rows);
     Ok(scan)
@@ -283,7 +294,7 @@ fn scan_texture_legs(
                 if readiness.image_failed(id) {
                     legs.failed = true;
                 } else {
-                    legs.pending = true;
+                    legs.texture_pending = true;
                     scan.image_min_dist
                         .entry(id)
                         .and_modify(|d| *d = d.min(dist))
@@ -298,7 +309,7 @@ fn scan_texture_legs(
             if readiness.material_failed(row.material.id()) {
                 legs.failed = true;
             } else {
-                legs.pending = true;
+                legs.mesh_or_mat_pending = true;
                 scan.materials_pending += 1;
             }
         }

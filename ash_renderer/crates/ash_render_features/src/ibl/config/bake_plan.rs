@@ -2,15 +2,19 @@
 
 use std::time::Instant;
 
+use bevy::math::ops;
+
 use crate::sky::SkySettings;
 
-/// 两次捕获的最小间隔（秒）：TOD 连续变化时 IBL 允许滞后这个窗口。
-pub(crate) const MIN_CAPTURE_INTERVAL_SECS: f32 = 0.1;
+/// 两次捕获的最小间隔（秒）：太阳连续微调时按约 30 Hz 平滑同步天空 IBL，消除 100 ms 滞后回马枪。
+pub(crate) const MIN_CAPTURE_INTERVAL_SECS: f32 = 0.033;
+/// 太阳变化超过该归一化幅度时旁路节流立即重烘（对应约 >=3.75° 夹角或 >=10% 亮度变化）。
+const THROTTLE_BYPASS_SUN_DELTA: f32 = 0.25;
 /// 捕获 hash 里相机海拔的量化步长（米）：地面漫游永不触发重烘，飞行按需。
 const ALTITUDE_HASH_STEP: f32 = 100.0;
 
 /// 烘焙计划（`draw_frame` 判定，`record_frame` 在 ② 段消费）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct IblBakePlan {
     /// 首次使用：cubemap/DFG LUT 布局初始化 + SH/stats/probe 缓冲清零（一辈子一次）。
     pub init: bool,
@@ -20,6 +24,15 @@ pub struct IblBakePlan {
     pub dfg: bool,
     /// 本次计划烘焙的天空参数 hash（仅 `capture == true` 时有效）。
     pub hash: Option<u64>,
+    /// 本次计划烘焙的非太阳天空参数 hash（用于判定是否仅为太阳方向/颜色变动）。
+    pub non_sun_hash: Option<u64>,
+    /// 本次计划对应的太阳方向与物理亮度（供提交后落账）。
+    pub sun_dir: [f32; 3],
+    pub sun_luma: f32,
+    /// 本次重烘是否仅由太阳方向/颜色变化引起（供 GI 协同避免二次 16 帧全屏重置）。
+    pub sun_only_change: bool,
+    /// 本次重烘相对上次已提交捕获的太阳变化归一化幅度（`[0.0, 1.0]`）。
+    pub sun_change_delta: f32,
 }
 
 impl IblBakePlan {
@@ -49,7 +62,12 @@ pub(crate) struct BakeState {
     pub(crate) initialized: bool,
     /// 最近一次已提交捕获的 hash（None = 从未捕获；与当前 hash 不等即脏）。
     pub(crate) captured_hash: Option<u64>,
-    /// 最近一次捕获的墙钟时刻（0.1 s 节流）。
+    /// 最近一次已提交捕获的非太阳天空参数 hash。
+    pub(crate) captured_non_sun_hash: Option<u64>,
+    /// 最近一次已提交捕获的太阳方向与物理亮度。
+    pub(crate) captured_sun_dir: Option<[f32; 3]>,
+    pub(crate) captured_sun_luma: Option<f32>,
+    /// 最近一次捕获的墙钟时刻（33 ms 节流）。
     pub(crate) last_capture: Option<Instant>,
     /// DFG LUT 是否已生成（只生成一次）。
     pub(crate) dfg_baked: bool,
@@ -58,29 +76,92 @@ pub(crate) struct BakeState {
     pub(crate) last_hash: u64,
 }
 
+fn sun_luma_rec709(c: [f32; 4]) -> f32 {
+    (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(0.0)
+}
+
+fn sun_delta_between(
+    prev_dir: Option<[f32; 3]>,
+    prev_luma: Option<f32>,
+    cur_dir: [f32; 3],
+    cur_luma: f32,
+) -> f32 {
+    let (Some(pdir), Some(pluma)) = (prev_dir, prev_luma) else {
+        return 1.0;
+    };
+    let prev_on = pluma > 1e-3;
+    let cur_on = cur_luma > 1e-3;
+    if prev_on != cur_on {
+        return 1.0;
+    }
+    let mut angle_resp = 0.0f32;
+    if prev_on && cur_on {
+        let la = (pdir[0] * pdir[0] + pdir[1] * pdir[1] + pdir[2] * pdir[2]).sqrt();
+        let lb = (cur_dir[0] * cur_dir[0] + cur_dir[1] * cur_dir[1] + cur_dir[2] * cur_dir[2]).sqrt();
+        if la > 1e-6 && lb > 1e-6 {
+            let dot = ((pdir[0] * cur_dir[0] + pdir[1] * cur_dir[1] + pdir[2] * cur_dir[2])
+                / (la * lb))
+                .clamp(-1.0, 1.0);
+            let angle_deg = ops::acos(dot).to_degrees();
+            if angle_deg >= 0.01 {
+                angle_resp = (angle_deg / 15.0).clamp(0.0, 1.0);
+            }
+        }
+    }
+    let rel_luma = (cur_luma - pluma).abs() / pluma.max(cur_luma).max(1e-3);
+    let luma_resp = (rel_luma / 0.40).clamp(0.0, 1.0);
+    angle_resp.max(luma_resp)
+}
+
 impl BakeState {
     /// 根据当前状态与输入算本帧烘焙计划（纯判定，不提前落账）。
     pub(crate) fn plan(&self, input: &IblBakeInput<'_>) -> IblBakePlan {
         let init = !self.initialized;
+        let sun_dir = [
+            input.dir_to_light[0],
+            input.dir_to_light[1],
+            input.dir_to_light[2],
+        ];
+        let sun_luma = sun_luma_rec709(input.light_color);
         let mut plan = IblBakePlan {
             init,
             capture: false,
             dfg: false,
             hash: None,
+            non_sun_hash: None,
+            sun_dir,
+            sun_luma,
+            sun_only_change: false,
+            sun_change_delta: 0.0,
         };
         if !input.enabled {
             return plan;
         }
         let hash = sky_hash(input);
+        let non_sun_hash = sky_non_sun_hash(input);
         let stale = self.captured_hash != Some(hash);
         let dfg_missing = !self.dfg_baked;
-        let throttled = self
-            .last_capture
-            .is_some_and(|t| t.elapsed().as_secs_f32() < MIN_CAPTURE_INTERVAL_SECS);
+        let non_sun_changed = self.captured_non_sun_hash != Some(non_sun_hash);
+        let sun_delta = sun_delta_between(
+            self.captured_sun_dir,
+            self.captured_sun_luma,
+            sun_dir,
+            sun_luma,
+        );
+        let bypass_throttle =
+            dfg_missing || non_sun_changed || sun_delta >= THROTTLE_BYPASS_SUN_DELTA;
+        let throttled = !bypass_throttle
+            && self
+                .last_capture
+                .is_some_and(|t| t.elapsed().as_secs_f32() < MIN_CAPTURE_INTERVAL_SECS);
         if (stale || dfg_missing) && !throttled {
             plan.capture = true;
             plan.dfg = dfg_missing;
             plan.hash = Some(hash);
+            plan.non_sun_hash = Some(non_sun_hash);
+            plan.sun_only_change =
+                !non_sun_changed && !dfg_missing && self.captured_hash.is_some();
+            plan.sun_change_delta = sun_delta;
         }
         plan
     }
@@ -98,6 +179,11 @@ impl BakeState {
                 self.captured_hash = Some(hash);
                 self.last_hash = hash;
             }
+            if let Some(non_sun_hash) = plan.non_sun_hash {
+                self.captured_non_sun_hash = Some(non_sun_hash);
+            }
+            self.captured_sun_dir = Some(plan.sun_dir);
+            self.captured_sun_luma = Some(plan.sun_luma);
             self.last_capture = Some(Instant::now());
             self.capture_count += 1;
         }
@@ -106,6 +192,9 @@ impl BakeState {
     /// IBL 着色器热重载后清除缓存哈希与节流计时，强制下一帧立即重烘。
     pub(crate) fn invalidate_for_reload(&mut self, rebuild_dfg: bool) {
         self.captured_hash = None;
+        self.captured_non_sun_hash = None;
+        self.captured_sun_dir = None;
+        self.captured_sun_luma = None;
         self.last_capture = None;
         if rebuild_dfg {
             self.dfg_baked = false;
@@ -113,13 +202,10 @@ impl BakeState {
     }
 }
 
-/// `sky_hash`：把影响捕获结果的输入 f32 位模式首尾相接地滚一遍 FNV-1a。
-///
-/// 采用**穷尽字段解构**（禁止 `..`）：未来向 [`SkySettings`] 新增任何字段时，
-/// 编译器会强制在本函数里明确决定是否纳入哈希，杜绝静音漏算。
-pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
+/// 仅对非太阳天空参数与量化海拔滚动 FNV-1a（穷尽解构 `SkySettings`，排除太阳方向/颜色）。
+pub(crate) fn sky_non_sun_hash(input: &IblBakeInput<'_>) -> u64 {
     let SkySettings {
-        enabled: _, // 可见天空开关由 `input.enabled` 控制，不改变环境烘焙参数内容
+        enabled: _,
         intensity,
         planet_radius,
         atmosphere_height,
@@ -169,14 +255,28 @@ pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
     for c in uniform_radiance {
         eat(c);
     }
+    eat((input.altitude / ALTITUDE_HASH_STEP).floor());
+    h
+}
+
+/// `sky_hash`：把影响捕获结果的输入 f32 位模式首尾相接地滚一遍 FNV-1a。
+///
+/// 采用**穷尽字段解构**（禁止 `..`）：未来向 [`SkySettings`] 新增任何字段时，
+/// 编译器会强制在本函数里明确决定是否纳入哈希，杜绝静音漏算。
+pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
+    let mut h = sky_non_sun_hash(input);
+    let mut eat = |v: f32| {
+        for b in v.to_bits().to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
     for c in input.dir_to_light {
         eat(c);
     }
     for c in input.light_color {
         eat(c);
     }
-    // 海拔：按 100 m 量化后只吃整数部分（地面漫游的米级差永不触发重烘）
-    eat((input.altitude / ALTITUDE_HASH_STEP).floor());
     h
 }
 
@@ -270,5 +370,43 @@ mod tests {
 
         let p3 = state.plan(&input);
         assert!(p3.is_empty());
+    }
+
+    #[test]
+    fn sun_only_change_throttles_small_tweaks_and_bypasses_large_jumps_or_sky_edits() {
+        let sky = SkySettings::default();
+        let base = sample_input(&sky);
+        let mut state = BakeState::default();
+        let p0 = state.plan(&base);
+        state.commit(p0);
+
+        // 刚提交后的极小太阳微调（1°）受 33 ms 节流抑制
+        let rad1 = 1.0_f32.to_radians();
+        let small = IblBakeInput {
+            dir_to_light: [ops::sin(rad1), ops::cos(rad1), 0.0, 0.0],
+            ..base
+        };
+        let p_small_throttled = state.plan(&small);
+        assert!(!p_small_throttled.capture);
+
+        // 大幅太阳跳变（30°）立即旁路节流并标记 sun_only_change = true
+        let rad30 = 30.0_f32.to_radians();
+        let big = IblBakeInput {
+            dir_to_light: [ops::sin(rad30), ops::cos(rad30), 0.0, 0.0],
+            ..base
+        };
+        let p_big = state.plan(&big);
+        assert!(p_big.capture && p_big.sun_only_change && p_big.sun_change_delta >= 0.99);
+        state.commit(p_big);
+
+        // 非太阳天空参数改动立即旁路节流且 sun_only_change = false
+        let mut changed_sky = SkySettings::default();
+        changed_sky.intensity += 1.0;
+        let sky_edit = IblBakeInput {
+            sky: &changed_sky,
+            ..big
+        };
+        let p_sky = state.plan(&sky_edit);
+        assert!(p_sky.capture && !p_sky.sun_only_change);
     }
 }

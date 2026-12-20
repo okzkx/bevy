@@ -1,5 +1,7 @@
 //! GI 静态收敛门控状态机与参数位指纹（[`GiEnvKey`] / [`GiSettingsKey`] / [`step_gi_gate`]）。
 
+use bevy::math::ops;
+
 use super::settings::GiSettings;
 
 /// 淘汰年龄门限（帧）：心跳超过它就回收（60 fps 下 4 秒）。
@@ -293,6 +295,249 @@ pub fn step_gi_gate(
         last_full_frame: state.last_full_frame,
         skipped_total: state.skipped_total,
         refresh_interval,
+    }
+}
+
+/// 强瞬态加速窗口总帧数（仅开关太阳、大幅角度跳变、局部光源/非流式几何变动触发）。
+pub const STRONG_BOOST_FRAMES: u32 = 16;
+/// 屏幕时域稳像基准新帧权重（稳态与纯贴图流送锁定此值）。
+pub const BASE_SCREEN_TEMPORAL_ALPHA: f32 = 0.10;
+/// 剧烈跳变时的屏幕时域稳像新帧权重上限。
+pub const MAX_SCREEN_TEMPORAL_ALPHA: f32 = 0.50;
+/// 连续响应系数每帧指数衰减因子。
+const RESPONSE_DECAY_FACTOR: f32 = 0.86;
+/// 连续响应系数归零截断阈值。
+const RESPONSE_ZERO_EPS: f32 = 0.005;
+/// 密闭室内室外权重保护门限（低于此值视为全密闭室内，室外太阳变动零响应）。
+const ENCLOSED_INDOOR_THRESHOLD: f32 = 0.005;
+
+/// Rec.709 物理亮度（用于光照强度相对变化度量）。
+#[must_use]
+pub fn luma_rec709(c: [f32; 4]) -> f32 {
+    (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(0.0)
+}
+
+/// 评估两帧之间太阳方向、光强与环境光的连续变化幅度。
+///
+/// 返回 `(sun_delta ∈ [0, 1], sun_jump, ambient_delta ∈ [0, 1])`：
+/// - 太阳开关切换、夹角 ≥ 15° 或光强相对变化 ≥ 40% 判为 `sun_jump = true`；
+/// - 极小角度抖动（`< 0.01°`）归零，避免浮点微抖引起无效响应。
+#[must_use]
+pub fn evaluate_env_change(
+    prev_dir: [f32; 3],
+    prev_light_luma: f32,
+    prev_ambient_luma: f32,
+    cur_dir: [f32; 4],
+    cur_light_color: [f32; 4],
+    cur_ambient_color: [f32; 4],
+) -> (f32, bool, f32) {
+    let cur_luma = luma_rec709(cur_light_color);
+    let cur_amb = luma_rec709(cur_ambient_color);
+
+    let prev_on = prev_light_luma > 1e-3;
+    let cur_on = cur_luma > 1e-3;
+    let mut sun_jump = prev_on != cur_on;
+
+    let mut angle_resp = 0.0f32;
+    if prev_on && cur_on {
+        let len_a = (prev_dir[0] * prev_dir[0] + prev_dir[1] * prev_dir[1] + prev_dir[2] * prev_dir[2]).sqrt();
+        let len_b = (cur_dir[0] * cur_dir[0] + cur_dir[1] * cur_dir[1] + cur_dir[2] * cur_dir[2]).sqrt();
+        if len_a > 1e-6 && len_b > 1e-6 {
+            let dot = ((prev_dir[0] * cur_dir[0] + prev_dir[1] * cur_dir[1] + prev_dir[2] * cur_dir[2])
+                / (len_a * len_b))
+                .clamp(-1.0, 1.0);
+            let angle_deg = ops::acos(dot).to_degrees();
+            if angle_deg >= 0.01 {
+                if angle_deg >= 15.0 - 1e-3 {
+                    sun_jump = true;
+                }
+                angle_resp = ops::powf((angle_deg / 15.0).clamp(0.0, 1.0), 0.85);
+            }
+        }
+    }
+
+    let rel_light = (cur_luma - prev_light_luma).abs() / prev_light_luma.max(cur_luma).max(1e-3);
+    if rel_light >= 0.40 {
+        sun_jump = true;
+    }
+    let int_resp = (rel_light / 0.40).clamp(0.0, 1.0);
+    let sun_delta = if prev_on != cur_on {
+        1.0
+    } else {
+        angle_resp.max(int_resp)
+    };
+
+    let rel_amb = (cur_amb - prev_ambient_luma).abs() / prev_ambient_luma.max(cur_amb).max(1e-3);
+    let ambient_delta = (rel_amb / 0.40).clamp(0.0, 1.0);
+    (sun_delta, sun_jump, ambient_delta)
+}
+
+/// 全局光照连续响应状态机输入。
+#[derive(Clone, Copy, Debug)]
+pub struct GiResponseInput {
+    pub dir_to_light: [f32; 4],
+    pub light_color: [f32; 4],
+    pub ambient_color: [f32; 4],
+    pub outdoor_factor: f32,
+    pub geometry_clean: bool,
+    pub streaming_active: bool,
+    pub light_static: bool,
+    pub env_bake: bool,
+    pub env_bake_sun_only: bool,
+    pub env_bake_delta: f32,
+    pub settings_static: bool,
+}
+
+/// 全局光照连续响应状态机输出（写入 UBO 与屏幕时域稳像推送常量）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiResponseOutput {
+    /// 强瞬态加速余量（`0..=16`），仅真实剧变时非零。
+    pub strong_boost_frames: u32,
+    /// 室外太阳变化平滑响应强度（`[0.0, 1.0]`），着色器按单格受光占比调制。
+    pub sun_response: f32,
+    /// 全局场景/局部光源变化响应强度（`[0.0, 1.0]`），对室内外所有格子生效。
+    pub scene_response: f32,
+    /// 1/4 屏幕时域稳像新帧权重（`[0.10, 0.50]`）。
+    pub screen_temporal_alpha: f32,
+}
+
+/// 全局光照跨帧平滑响应状态机（替代一刀切 16 帧全屏核爆重置）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiResponseState {
+    prev_dir: Option<[f32; 3]>,
+    prev_light_luma: Option<f32>,
+    prev_ambient_luma: Option<f32>,
+    strong_boost_frames: u32,
+    sun_response: f32,
+    scene_response: f32,
+}
+
+impl GiResponseState {
+    /// 表面缓存重建或开关重置时调用：激活一轮完整收敛并清除历史环境基线。
+    pub fn on_reset(&mut self) {
+        self.prev_dir = None;
+        self.prev_light_luma = None;
+        self.prev_ambient_luma = None;
+        self.strong_boost_frames = STRONG_BOOST_FRAMES;
+        self.sun_response = 0.0;
+        self.scene_response = 1.0;
+    }
+
+    /// 推进一步连续响应状态机，输出本帧着色器参数。
+    #[must_use]
+    pub fn step(&mut self, input: GiResponseInput) -> GiResponseOutput {
+        let cur_dir = [
+            input.dir_to_light[0],
+            input.dir_to_light[1],
+            input.dir_to_light[2],
+        ];
+        let cur_light_luma = luma_rec709(input.light_color);
+        let cur_amb_luma = luma_rec709(input.ambient_color);
+
+        // 先对上帧余量做自然衰减。
+        self.strong_boost_frames = self.strong_boost_frames.saturating_sub(1);
+        self.sun_response *= RESPONSE_DECAY_FACTOR;
+        if self.sun_response < RESPONSE_ZERO_EPS {
+            self.sun_response = 0.0;
+        }
+        self.scene_response *= RESPONSE_DECAY_FACTOR;
+        if self.scene_response < RESPONSE_ZERO_EPS {
+            self.scene_response = 0.0;
+        }
+
+        let (Some(prev_dir), Some(prev_light_luma), Some(prev_amb_luma)) =
+            (self.prev_dir, self.prev_light_luma, self.prev_ambient_luma)
+        else {
+            self.prev_dir = Some(cur_dir);
+            self.prev_light_luma = Some(cur_light_luma);
+            self.prev_ambient_luma = Some(cur_amb_luma);
+            return self.current_output();
+        };
+
+        let (sun_delta, sun_jump, ambient_delta) = evaluate_env_change(
+            prev_dir,
+            prev_light_luma,
+            prev_amb_luma,
+            input.dir_to_light,
+            input.light_color,
+            input.ambient_color,
+        );
+        self.prev_dir = Some(cur_dir);
+        self.prev_light_luma = Some(cur_light_luma);
+        self.prev_ambient_luma = Some(cur_amb_luma);
+
+        let outdoor = if input.outdoor_factor.is_finite() {
+            input.outdoor_factor.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let outdoor_sun_gate = if outdoor <= ENCLOSED_INDOOR_THRESHOLD {
+            0.0
+        } else {
+            outdoor
+        };
+
+        let mut eff_sun_delta = sun_delta * outdoor_sun_gate;
+        let mut eff_sun_jump = sun_jump && outdoor > ENCLOSED_INDOOR_THRESHOLD;
+
+        let mut strong_env_bake = false;
+        if input.env_bake {
+            if input.env_bake_sun_only {
+                let bake_delta = if input.env_bake_delta.is_finite() {
+                    input.env_bake_delta.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                eff_sun_delta = eff_sun_delta.max((bake_delta * outdoor_sun_gate).clamp(0.0, 0.85));
+                if bake_delta >= 0.99 && outdoor > ENCLOSED_INDOOR_THRESHOLD {
+                    eff_sun_jump = true;
+                }
+            } else if outdoor > ENCLOSED_INDOOR_THRESHOLD {
+                strong_env_bake = true;
+            }
+        }
+
+        let strong_global = !input.light_static
+            || (!input.geometry_clean && !input.streaming_active)
+            || !input.settings_static
+            || ambient_delta >= 0.40
+            || strong_env_bake;
+
+        if strong_global {
+            self.strong_boost_frames = STRONG_BOOST_FRAMES;
+            self.scene_response = 1.0;
+        }
+        if eff_sun_jump {
+            self.strong_boost_frames = STRONG_BOOST_FRAMES;
+            self.sun_response = 1.0;
+            self.scene_response = self.scene_response.max(0.65 * outdoor_sun_gate);
+        } else if eff_sun_delta > 0.0 {
+            self.sun_response = self.sun_response.max(eff_sun_delta.clamp(0.0, 0.85));
+        }
+        if !input.geometry_clean && input.streaming_active {
+            self.scene_response = self.scene_response.max(0.15);
+        }
+        if ambient_delta > 0.0 && ambient_delta < 0.40 {
+            self.scene_response = self.scene_response.max(ambient_delta.clamp(0.0, 0.60));
+        }
+
+        self.current_output()
+    }
+
+    fn current_output(&self) -> GiResponseOutput {
+        let strong_t = (self.strong_boost_frames as f32 / STRONG_BOOST_FRAMES as f32).clamp(0.0, 1.0);
+        let drive = strong_t
+            .max(self.scene_response * 0.50)
+            .max(self.sun_response * 0.35);
+        let screen_temporal_alpha = (BASE_SCREEN_TEMPORAL_ALPHA
+            + (MAX_SCREEN_TEMPORAL_ALPHA - BASE_SCREEN_TEMPORAL_ALPHA) * drive)
+            .clamp(BASE_SCREEN_TEMPORAL_ALPHA, MAX_SCREEN_TEMPORAL_ALPHA);
+        GiResponseOutput {
+            strong_boost_frames: self.strong_boost_frames,
+            sun_response: self.sun_response,
+            scene_response: self.scene_response,
+            screen_temporal_alpha,
+        }
     }
 }
 

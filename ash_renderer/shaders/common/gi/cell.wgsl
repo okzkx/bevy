@@ -73,7 +73,7 @@ struct GiUniforms {
     frame: vec4u,
     // 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w = 光源清单长度。
     estimation: vec4u,
-    // 估计参数（f32 组）：x = 短时滞后；y = 自发光强度倍数；zw 保留。
+    // 估计参数（f32 组）：x = 短时滞后；y = 自发光强度倍数；z = 太阳变化响应 [0..1]；w = 场景变化响应 [0..1]。
     estimation_f: vec4f,
     // 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；z = 轮转步长；w 保留。
     estimation_l: vec4u,

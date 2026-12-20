@@ -96,10 +96,13 @@ fn irradiance_color(e: f32) -> vec3f {
         + vec3f(0.15, 0.05, 0.0) * smoothstep(0.6, 1.0, t);
 }
 
-// 方差色阶：绿（稳）→ 红（抖），对数映射到 [16, 65536]。
+// 相对方差（CV²）色阶：绿（<=0.01 极稳）→ 黄（~0.16 中等）→ 红（>=2.56 高抖）。
 fn variance_color(v: f32) -> vec3f {
-    let t = clamp((log2(max(v, 1e-3)) - 4.0) / 12.0, 0.0, 1.0);
-    return mix(vec3f(0.15, 0.85, 0.25), vec3f(0.95, 0.15, 0.10), t);
+    let t = clamp((log2(max(v, 1e-4)) - log2(0.01)) / 8.0, 0.0, 1.0);
+    if (t < 0.5) {
+        return mix(vec3f(0.15, 0.85, 0.25), vec3f(0.95, 0.85, 0.18), t * 2.0);
+    }
+    return mix(vec3f(0.95, 0.85, 0.18), vec3f(0.95, 0.15, 0.10), (t - 0.5) * 2.0);
 }
 
 // 收敛色阶：update_count / update_max 越接近 1 越亮（黑 = 刚出生）。

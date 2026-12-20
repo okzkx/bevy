@@ -151,6 +151,11 @@ fn cache_evaluate(
     return max(lookup_eval(previous, n), vec3f(0.0));
 }
 
+struct HitRadiance {
+    total: vec3f,
+    sun_luma: f32,
+};
+
 // 命中点向入射方向反射/发出的物理辐亮度：
 // 1. 太阳直接光（1-hit 硬件阴影射线，无 CSM 视锥裁剪漏光）
 // 2. 多跳表面缓存自查询
@@ -165,7 +170,7 @@ fn hit_radiance(
     write_second: bool,
     can_allocate: bool,
     next_rank: u32,
-) -> vec3f {
+) -> HitRadiance {
     let geo = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
     let world_pos = (hit.object_to_world * vec4f(geo.position, 1.0)).xyz;
     let cof = ray_cofactor_matrix(hit.object_to_world);
@@ -203,12 +208,14 @@ fn hit_radiance(
     let diffuse_albedo = albedo * (1.0 - saturate(metallic));
 
     var radiance = vec3f(0.0);
+    var sun_radiance = vec3f(0.0);
     let no_l = max(dot(world_normal, light_dir), 0.0);
     if (no_l > 0.0 && any(frame.light_color.rgb > vec3f(0.0))) {
         let shadow_origin = world_pos + face_normal * max(hit.t * 1e-3, 0.005);
         atomicAdd(&wg_rays, 1u);
         if (!trace_occluded_masked(shadow_origin, light_dir, 0.0, RAY_TMAX, RAY_MASK)) {
-            radiance = diffuse_albedo * (1.0 / GI_PI) * frame.light_color.rgb * no_l;
+            sun_radiance = diffuse_albedo * (1.0 / GI_PI) * frame.light_color.rgb * no_l;
+            radiance = sun_radiance;
         }
     }
 
@@ -248,7 +255,10 @@ fn hit_radiance(
             radiance = radiance + hit_emissive * mis_w;
         }
     }
-    return gi_clamp_radiance(radiance, HIT_RADIANCE_MAX);
+    return HitRadiance(
+        gi_clamp_radiance(radiance, HIT_RADIANCE_MAX),
+        luma_rec709(min(sun_radiance, vec3f(HIT_RADIANCE_MAX))),
+    );
 }
 
 struct NeeSample {
@@ -371,12 +381,13 @@ fn emissive_area_sample(
     return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
-// 单层亮度标量时域混合：
+// 单层亮度标量时域混合（相对方差局部自适应 + 密闭室内保护）：
 // - 样本累积期（old < update_max）采用精确均值平滑爬坡；
-// - CPU 感知到光照/环境/场景变动（boost_t > 0）时立刻切换至 fast_hysteresis 实现快速收敛；
-// - 稳态期（boost_t == 0 且已过预热）锁定高滞后 GI_CALM_HYSTERESIS，彻底杜绝单帧命中
-//   100,000 lx 阳光墙面的离群火点反向击穿滞后引发 0.5m 表面方块爆闪；
-// - RGB 三通道共享同一标量权重，彻底消除逐通道步调错位造成的偏色。
+// - 剧烈跳变期（strong_boost_w > 0）切向 fast_hysteresis 实现快速收敛；
+// - 温和变化期（patch_global_drive > 0）保持高滞后，仅当短时均值相对长期缓存发生超出常规相对方差的
+//   局部真实漂移（local_change）时对受影响格温和加速；
+// - 稳态期与密闭室内无外源驱动（patch_global_drive == 0）锁定 GI_CALM_HYSTERESIS，杜绝单帧火点爆闪；
+// - RGB 三通道共享同一标量权重，消除逐通道步调错位造成的偏色。
 fn filter_temporally_variance_guided(
     short_hysteresis: f32,
     new_sample_count: u32,
@@ -384,10 +395,14 @@ fn filter_temporally_variance_guided(
     new_estimate: GiRgbl1,
     old_estimate: GiRgbl1,
     update_max: u32,
-    boost_t: f32,
+    strong_boost_w: f32,
+    patch_global_drive: f32,
+    local_change: f32,
 ) -> GiRgbl1 {
     let fast_hysteresis = clamp(short_hysteresis - 0.35, 0.30, 0.55);
-    var update_weight = mix(GI_CALM_HYSTERESIS, fast_hysteresis, boost_t);
+    let gentle_hyst = mix(GI_CALM_HYSTERESIS, 0.90, patch_global_drive);
+    let local_hyst = mix(gentle_hyst, 0.78, local_change * saturate(patch_global_drive * 3.0));
+    var update_weight = mix(local_hyst, fast_hysteresis, strong_boost_w);
     if (old_sample_count < update_max) {
         let ramp = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
         update_weight = min(update_weight, ramp);
@@ -445,14 +460,24 @@ fn estimate_patch(gid_x: u32) {
             return;
         }
     }
-    // 优先级主动相位轮转：新分配槽或光照/场景瞬态响应窗口内每帧必估；稳态收敛槽严格按 1/stride 轮转。
-    let lighting_boost = gi.scene_gate.w != 0u;
-    let boost_t = saturate(f32(gi.scene_gate.w) / 16.0);
-    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || lighting_boost;
+    // 优先级主动相位轮转：新分配槽或强瞬态响应窗口内每帧必估；温和变动期对受影响格仅将步长减半，
+    // 稳态与不受影响的密闭室内格严格按 1/stride 轮转。
+    let strong_boost = gi.scene_gate.w != 0u;
+    let strong_t = saturate(f32(gi.scene_gate.w) / 16.0);
+    let sun_resp = saturate(gi.estimation_f.z);
+    let scene_resp = saturate(gi.estimation_f.w);
+    let patch_sun_w = select(clamp(stats.mean.w, 0.0, 1.0), 1.0, old_count < 4u);
+    let patch_global_drive = max(scene_resp, sun_resp * patch_sun_w);
+    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || strong_boost;
     let cell_seed = low_bias_hash_32(cell);
     let stride = max(gi.estimation_l.z, 1u);
-    if (!is_priority && stride > 1u) {
-        if (cell_seed % stride != gi.frame.x % stride) {
+    let effective_stride = select(
+        stride,
+        max(stride / 2u, 1u),
+        !is_priority && patch_global_drive > 0.04 && stride > 1u,
+    );
+    if (!is_priority && effective_stride > 1u) {
+        if (cell_seed % effective_stride != gi.frame.x % effective_stride) {
             return;
         }
     }
@@ -485,13 +510,15 @@ fn estimate_patch(gid_x: u32) {
 
     var accumulator = gi_rgbl1_zero();
     var local_hits = 0u;
+    var sun_sample_luma = 0.0;
+    var total_sample_luma = 0.0;
     for (var i = 0u; i < sample_count; i = i + 1u) {
         let u = gi_r2_sample2(rng, 0u);
         let dir = cosine_hemisphere_sample_basis(u, normal_basis);
         gi_r2_next(&rng);
         let hit = trace_scene_masked(origin, dir, 0.0, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
         if (hit.hit) {
-            let radiance = hit_radiance(
+            let hr = hit_radiance(
                 hit,
                 dir,
                 normal,
@@ -502,11 +529,16 @@ fn estimate_patch(gid_x: u32) {
                 can_allocate,
                 next_rank,
             );
-            gi_project_cosine_hemi(&accumulator, radiance, dir);
+            gi_project_cosine_hemi(&accumulator, hr.total, dir);
+            sun_sample_luma = sun_sample_luma + hr.sun_luma;
+            total_sample_luma = total_sample_luma + luma_rec709(hr.total);
             local_hits = local_hits + 1u;
         } else {
             let sky = environment_radiance(dir);
+            let sky_l = luma_rec709(sky);
             gi_project_cosine_hemi(&accumulator, sky, dir);
+            sun_sample_luma = sun_sample_luma + sky_l;
+            total_sample_luma = total_sample_luma + sky_l;
         }
     }
     atomicAdd(&wg_rays, sample_count);
@@ -583,7 +615,8 @@ fn estimate_patch(gid_x: u32) {
     let new_estimate_update_count = max(sample_count / samples, 1u);
     let new_count = min(old_count + new_estimate_update_count, update_max);
     let old_mean = stats.mean.xyz;
-    let old_variance = stats.variance.xyz;
+    let old_sun_exp = clamp(stats.mean.w, 0.0, 1.0);
+    let old_rel_var = clamp(stats.variance.xyz, vec3f(0.0), vec3f(16.0));
     var short_weight = 0.0;
     if (old_count != 0u) {
         short_weight = min(
@@ -592,6 +625,29 @@ fn estimate_patch(gid_x: u32) {
         );
     }
     let new_l0_short = mix(estimate.l0, old_mean, vec3f(short_weight));
+    let instant_sun_share = clamp(sun_sample_luma / max(total_sample_luma, 1e-3), 0.0, 1.0);
+    let new_sun_exp = select(
+        mix(old_sun_exp, instant_sun_share, 0.15),
+        instant_sun_share,
+        old_count == 0u,
+    );
+
+    // 相对方差（CV²）归一化：跨 10 lx 室内与 100,000 lx 户外保持无量纲一致，彻底消除 Q10 上限饱和。
+    let ref_scale = max(max(abs(old_mean), abs(new_l0_short)), vec3f(0.25));
+    let rel_diff = (estimate.l0 - new_l0_short) / ref_scale;
+    let rel_var_sample = clamp(rel_diff * rel_diff, vec3f(0.0), vec3f(16.0));
+    let new_rel_var = select(
+        mix(rel_var_sample, old_rel_var, vec3f(short_cap)),
+        vec3f(0.0),
+        old_count == 0u,
+    );
+
+    let long_luma = luma_rec709(max(old_estimate.l0, vec3f(0.0)));
+    let short_luma = luma_rec709(max(new_l0_short, vec3f(0.0)));
+    let rel_drift = abs(short_luma - long_luma) / max(max(long_luma, short_luma), 0.25);
+    let rel_sigma = sqrt(clamp((old_rel_var.x + old_rel_var.y + old_rel_var.z) * (1.0 / 3.0), 0.0, 16.0));
+    let local_change = smoothstep(max(0.20, rel_sigma * 0.65), max(0.75, rel_sigma * 1.80), rel_drift);
+    let strong_boost_w = strong_t * max(scene_resp, patch_sun_w);
 
     let blended = filter_temporally_variance_guided(
         short_hysteresis,
@@ -600,10 +656,10 @@ fn estimate_patch(gid_x: u32) {
         estimate,
         old_estimate,
         update_max,
-        boost_t,
+        strong_boost_w,
+        patch_global_drive,
+        local_change,
     );
-    let variance_sample = (estimate.l0 - new_l0_short) * (estimate.l0 - old_mean);
-    let new_variance = mix(variance_sample, old_variance, vec3f(short_cap));
 
     var out: PatchIrradiance;
     out.l0 = vec4f(blended.l0, 0.0);
@@ -617,9 +673,9 @@ fn estimate_patch(gid_x: u32) {
     }
 
     // 只写归属于估计的字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳。
-    patch_statistics[patch_idx].mean = vec4f(new_l0_short, 0.0);
-    patch_statistics[patch_idx].variance = vec4f(new_variance, 0.0);
-    patch_statistics[patch_idx].request = select(0u, 1u, lighting_boost);
+    patch_statistics[patch_idx].mean = vec4f(new_l0_short, new_sun_exp);
+    patch_statistics[patch_idx].variance = vec4f(new_rel_var, 0.0);
+    patch_statistics[patch_idx].request = select(0u, 1u, strong_boost);
     patch_statistics[patch_idx].update_count = new_count;
 }
 
