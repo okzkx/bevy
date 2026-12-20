@@ -90,7 +90,7 @@ fn recent_visible_patches_survive_all_seed_phases() {
     let source = include_str!("../../../../shaders/scene/gi/cache/eviction.wgsl");
     let age_gate = source.find("if (age <= gi.frame.y)").expect("age gate");
     let demotion = source
-        .find("if (gi.frame.z != 0u)")
+        .find("if ((gi.frame.z & 1u) != 0u)")
         .expect("bounce demotion");
     assert!(age_gate < demotion, "rank changes must follow expiration");
     let evict = |frame: u32, heartbeat: u32, rank: u8, bounce: bool| {
@@ -157,9 +157,10 @@ fn screen_guide_identity_is_independent_of_sample_phase() {
 #[test]
 fn screen_gather_color_does_not_depend_on_sample_phase() {
     let source = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
-    assert!(source.contains("var acc_l0 = reference.l0;"));
-    assert!(source.contains("var weight_sum = 1.0;"));
-    assert!(!source.contains("var weight_sum = 0.0;"));
+    assert!(source.contains("var out_l0 = reference.l0;"));
+    assert!(source.contains("if (weight_sum > 1e-4)"));
+    assert!(source.contains("fn lookup_coplanar_corner("));
+    assert!(!source.contains("gi_tangent_basis("));
     assert!(source.contains("let coverage = select(0.0, edge_fade, reference.usable);"));
     assert!(source.contains("l1_encode_rgb("));
     assert!(!source.contains("let coverage = 1.0;"));

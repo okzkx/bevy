@@ -59,7 +59,7 @@ fn cs_main(
                 } else {
                     var demoted = false;
                     // 只有过期的可见 patch 才降为 bounce；近期 rank 0 跨播种相位保持有效。
-                    if (gi.frame.z != 0u) {
+                    if ((gi.frame.z & 1u) != 0u) {
                         let rank = patch_statistics[slot].state & 0xFFu;
                         if (rank == 0u) {
                             patch_statistics[slot].state =

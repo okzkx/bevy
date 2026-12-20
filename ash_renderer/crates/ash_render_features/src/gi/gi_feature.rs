@@ -295,6 +295,7 @@ impl RenderFeature for GiFeature {
             settings: &self.settings,
             state: &mut self.state,
             camera_pos: bb.camera.valid.then_some(bb.camera.position),
+            scene_aabb: bb.scene.scene_aabb,
             view_proj: bb.camera.view_proj,
             scene_clean,
             geometry_clean,

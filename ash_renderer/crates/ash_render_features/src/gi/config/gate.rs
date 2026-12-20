@@ -6,12 +6,16 @@ use super::settings::GiSettings;
 
 /// 淘汰年龄门限（帧）：心跳超过它就回收（60 fps 下 4 秒）。
 pub const EVICT_AGE: u32 = 240;
-/// 时域更新目标次数：`update_count` 累加到它就封顶（15～30 帧收敛窗口）。
-pub const UPDATE_MAX: u32 = 24;
+/// 时域更新目标次数：`update_count` 累加到它就封顶（拉长静止收敛窗口，抹平初期黑/亮格）。
+pub const UPDATE_MAX: u32 = 48;
 /// 进入冻结前需要连续满足全静止信号的帧数。
-pub const STATIC_FRAMES_TO_FREEZE: u32 = 24;
+pub const STATIC_FRAMES_TO_FREEZE: u32 = 48;
 /// 进入冻结前要求的真实活跃 patch 收敛比例下限。
 pub const FREEZE_CONVERGED_THRESHOLD: f32 = 0.95;
+/// 进入冻结前要求的平均相对方差上限（超过时继续积累样本，避免带着明显噪点提前锁死）。
+pub const FREEZE_MAX_VARIANCE: f32 = 1.25;
+/// 相对方差滞留时的静止强制冻结上限（帧）：约 2.5 秒（60 fps）后放行，避免极端高噪场景永不冻结。
+pub const MAX_STATIC_FRAMES_FORCE_FREEZE: u32 = 150;
 /// 冻结后强制全量刷新的默认间隔（帧）：0 = 收敛后完全不跑。
 pub const FROZEN_REFRESH_DEFAULT: u32 = 0;
 
@@ -174,6 +178,8 @@ pub struct GiStaticSignals {
     pub active_patches: u32,
     /// 上一完成帧的真实活跃收敛比例（`converged / active`，`[0.0, 1.0]`）。
     pub converged_ratio: f32,
+    /// 上一完成帧已估计 patch 的平均相对方差（CV²）；非有限值按未就绪放行。
+    pub variance_mean: f32,
 }
 
 /// 门控档位：废弃脆性 `ScreenOnly` 冻估计模式，动态过程恒走 `Full`（优先级主动相位轮转），
@@ -247,8 +253,11 @@ pub fn step_gi_gate(
     } else {
         state.static_frames = 0;
     }
+    let variance_settled = !signals.variance_mean.is_finite()
+        || signals.variance_mean <= FREEZE_MAX_VARIANCE
+        || state.static_frames >= MAX_STATIC_FRAMES_FORCE_FREEZE;
     let world_converged = signals.active_patches == 0
-        || signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD;
+        || (signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD && variance_settled);
     let converged = state.static_frames >= STATIC_FRAMES_TO_FREEZE && world_converged;
     if world_static {
         if converged {
