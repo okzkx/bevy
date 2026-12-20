@@ -25,7 +25,7 @@ struct PushUpsample {
     full_w: u32,
     full_h: u32,
     mode: u32,
-    reserved: u32,
+    normal_source: u32,
 }
 var<immediate> push: PushUpsample;
 
@@ -47,7 +47,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(f32(push.full_w), f32(push.full_h));
     let position = world_from_depth(uv, depth, frame.inv_view_proj);
-    let normal = scgi_face_normal(normal_raw, position, frame.camera_pos.xyz);
+    let shading_normal = scgi_face_normal(normal_raw, position, frame.camera_pos.xyz);
+    // 几何双边权重与 1/4 guide_norm 同口径（默认深度差分平面法线），杜绝法线贴图高频起伏击穿双边权产生 4×4 像素马赛克；
+    // SH 辐照度求值仍使用全分辨率着色法线，保留砖缝/凹凸材质的微表面方向阴影细节。
+    var guide_normal = shading_normal;
+    if (push.normal_source == 0u) {
+        guide_normal = scgi_stable_guide_normal(
+            depth_tex,
+            pixel,
+            vec2u(push.full_w, push.full_h),
+            position,
+            depth,
+            normal_raw,
+            frame.inv_view_proj,
+            frame.camera_pos.xyz,
+        );
+    }
     let cam_dist = length(frame.camera_pos.xyz - position);
 
     let low_pos = (vec2f(pixel) + vec2f(0.5)) * 0.25 - vec2f(0.5);
@@ -89,16 +104,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let cov = clamp(sample_l0.w, 0.0, 1.0);
         var geom_w = 1.0;
         if (push.mode == 0u) {
-            geom_w = scgi_geometry_weight_scaled(position, normal, nb_gpos.xyz, nb_norm, inv_geom_scale);
+            geom_w = scgi_geometry_weight_scaled(position, guide_normal, nb_gpos.xyz, nb_norm, inv_geom_scale);
         }
         let bw = bilinear[i] * geom_w;
         attempted_weight = attempted_weight + bw;
         let weight = bw * cov;
 
         if (cov > 0.001) {
-            let n_dot = dot(normal, nb_norm);
+            let n_dot = dot(guide_normal, nb_norm);
             let delta = nb_gpos.xyz - position;
-            let plane = max(abs(dot(delta, normal)), abs(dot(delta, nb_norm)));
+            let plane = max(abs(dot(delta, guide_normal)), abs(dot(delta, nb_norm)));
             var score = 0.0;
             if (n_dot > 0.25 && plane < fallback_plane_limit) {
                 score = (1.0 + n_dot) * cov / (1.0 + plane * 4.0);
@@ -137,13 +152,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let l1x = acc_l1x * inv_w;
         let l1y = acc_l1y * inv_w;
         let l1z = acc_l1z * inv_w;
-        irradiance = max(scgi_evaluate(l0, l1x, l1y, l1z, normal), vec3f(0.0));
+        irradiance = max(scgi_evaluate(l0, l1x, l1y, l1z, shading_normal), vec3f(0.0));
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
     } else if (best_score > 0.0) {
         let best_l1x = l1_decode_rgb(textureLoad(scgi_l1x_in, best_low, 0).xyz, best_l0);
         let best_l1y = l1_decode_rgb(textureLoad(scgi_l1y_in, best_low, 0).xyz, best_l0);
         let best_l1z = l1_decode_rgb(textureLoad(scgi_l1z_in, best_low, 0).xyz, best_l0);
-        irradiance = max(scgi_evaluate(best_l0, best_l1x, best_l1y, best_l1z, normal), vec3f(0.0));
+        irradiance = max(scgi_evaluate(best_l0, best_l1x, best_l1y, best_l1z, shading_normal), vec3f(0.0));
         coverage = best_cov;
     }
     textureStore(scgi_irradiance_out, pixel, vec4f(irradiance, coverage));

@@ -349,3 +349,56 @@ fn ray_origin_offset_and_tmin_are_monotonic_and_thin_wall_safe() {
     assert!((t2 - 0.015).abs() < 1e-6);
     assert!(t0 <= t1 && t1 <= t2);
 }
+
+#[test]
+fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views() {
+    // 1. Emerald 6 级（512 m，outer_r = 16 * 14.5 = 232 m）
+    let emerald_cfg = SurfaceCacheConfig {
+        voxel_min: 0.5,
+        res: 32,
+        cascades: 6,
+        capacity: 65_536,
+    };
+    let emerald_aabb = (Vec3::new(-115.0, 0.0, -115.0), Vec3::new(115.0, 113.0, 115.0));
+
+    // 无包围盒时原样返回
+    let aerial_cam = Vec3::new(260.0, 290.0, 220.0);
+    assert_eq!(resolve_volume_focus(aerial_cam, None, &emerald_cfg), aerial_cam);
+
+    // 盒内街区机位与近盒外机位原样返回
+    let street_cam = Vec3::new(12.0, 2.0, -18.0);
+    assert_eq!(
+        resolve_volume_focus(street_cam, Some(emerald_aabb), &emerald_cfg),
+        street_cam
+    );
+    let near_outside = Vec3::new(0.0, 180.0, 0.0);
+    assert_eq!(
+        resolve_volume_focus(near_outside, Some(emerald_aabb), &emerald_cfg),
+        near_outside
+    );
+
+    // 420 m 鸟瞰机位应收回至盒心沿相机方向 0.35·outer_r 处，使场景中心完整落在最粗级联球内
+    let clamped_focus = resolve_volume_focus(aerial_cam, Some(emerald_aabb), &emerald_cfg);
+    let outer_voxel = voxel_size(emerald_cfg.voxel_min, emerald_cfg.cascades - 1);
+    let outer_r = cascade_radius(outer_voxel, emerald_cfg.res);
+    let center = (emerald_aabb.0 + emerald_aabb.1) * 0.5;
+    assert!(((clamped_focus - center).length() - outer_r * 0.35).abs() < 1e-3);
+    assert!(
+        is_inside_cascade(clamped_focus, center, outer_voxel, emerald_cfg.res),
+        "收回后的鸟瞰焦点必须让场景中心重回最粗级联球内"
+    );
+
+    // 2. Zero Day 5 级（voxel_min = 0.25，outer_r = 4 * 14.5 = 58 m）外壳 116 m 机位
+    let zd_cfg = SurfaceCacheConfig {
+        voxel_min: 0.25,
+        res: 32,
+        cascades: 5,
+        capacity: 65_536,
+    };
+    let zd_aabb = (Vec3::new(-38.0, 0.0, -4.0), Vec3::new(38.0, 3.5, 4.0));
+    let shell_cam = Vec3::new(0.0, 40.0, 110.0);
+    let zd_focus = resolve_volume_focus(shell_cam, Some(zd_aabb), &zd_cfg);
+    let zd_outer_voxel = voxel_size(zd_cfg.voxel_min, zd_cfg.cascades - 1);
+    let zd_center = (zd_aabb.0 + zd_aabb.1) * 0.5;
+    assert!(is_inside_cascade(zd_focus, zd_center, zd_outer_voxel, zd_cfg.res));
+}

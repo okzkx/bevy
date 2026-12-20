@@ -7,7 +7,7 @@ use bevy::math::{IVec3, Mat4, Vec3};
 use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::device::context::Context;
-use crate::gi::config::volume::{cascade_offsets, MAX_CASCADES};
+use crate::gi::config::volume::{cascade_offsets, resolve_volume_focus, MAX_CASCADES};
 use crate::gi::config::{
     emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
     GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiResponseInput, GiResponseState,
@@ -108,6 +108,7 @@ pub struct GiPrepareContext<'a> {
     pub settings: &'a GiSettings,
     pub state: &'a mut GiFrameState,
     pub camera_pos: Option<Vec3>,
+    pub scene_aabb: Option<(Vec3, Vec3)>,
     pub view_proj: Mat4,
     pub scene_clean: bool,
     pub geometry_clean: bool,
@@ -173,7 +174,7 @@ pub(crate) fn prepare_gi_frame(
             scgi_consumer: false,
         });
     }
-    let Some(center) = req.camera_pos else {
+    let Some(camera_pos) = req.camera_pos else {
         reset_inactive_state(state, scgi, tables);
         return Ok(GiPreparedFrame {
             prepared: Prepared::skipped("无相机"),
@@ -260,6 +261,7 @@ pub(crate) fn prepare_gi_frame(
     }
 
     let config = tables.config();
+    let center = resolve_volume_focus(camera_pos, req.scene_aabb, &config);
     let offsets = cascade_offsets(center, &config);
     let cascades = config.cascades as usize;
     let offsets_changed =

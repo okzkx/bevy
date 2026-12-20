@@ -12,6 +12,7 @@
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var<storage, read> cell_patch: array<u32>;
+@group(1) @binding(2) var<storage, read> patch_geometry: array<PatchGeometry>;
 @group(1) @binding(3) var<storage, read> patch_irradiance0: array<PatchIrradiance>;
 @group(1) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(1) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
@@ -95,6 +96,85 @@ fn lookup_world_cache(p: vec3f, n: vec3f, c0: u32, res: u32, cascades: u32) -> C
     return out;
 }
 
+struct CornerLookup {
+    weight: f32,
+    l0: vec3f,
+    l1x: vec3f,
+    l1y: vec3f,
+    l1z: vec3f,
+}
+
+// 同平面四邻角体素查表：按目标级联（越界时回退粗级联）查已估计 patch，并校验法线点积 ≥ 0.80
+// 与对称切平面距离 ≤ 0.35·voxel，确保平滑双线性插值不跨墙、不跨柱漏光。
+fn lookup_coplanar_corner(
+    tap_pos: vec3f,
+    ref_pos: vec3f,
+    ref_norm: vec3f,
+    voxel: f32,
+    c0: u32,
+    res: u32,
+    cascades: u32,
+) -> CornerLookup {
+    var out: CornerLookup;
+    out.weight = 0.0;
+    out.l0 = vec3f(0.0);
+    out.l1x = vec3f(0.0);
+    out.l1y = vec3f(0.0);
+    out.l1z = vec3f(0.0);
+
+    var start_c = c0;
+    if (!is_inside_cascade(gi.target_pos.xyz, tap_pos, voxel, res)) {
+        start_c = resolve_cascade(gi.target_pos.xyz, tap_pos, gi.volume.x, res, cascades);
+        if (start_c == INVALID_PATCH) {
+            return out;
+        }
+    }
+
+    var patch_slot = INVALID_PATCH;
+    for (var c = start_c; c < cascades; c = c + 1u) {
+        let key = lookup_cell_key_at_cascade(tap_pos, ref_norm, c, gi.volume.x, res, gi.cascade_offsets);
+        let candidate = cell_patch[key.cell];
+        if (candidate != INVALID_PATCH && patch_statistics[candidate].update_count >= 1u) {
+            patch_slot = candidate;
+            break;
+        }
+    }
+    if (patch_slot == INVALID_PATCH) {
+        return out;
+    }
+
+    let n_geo = patch_geometry[patch_slot];
+    let n_raw = n_geo.normal.xyz;
+    let n_len = length(n_raw);
+    if (n_len <= 0.0) {
+        return out;
+    }
+    let n_norm = n_raw / n_len;
+    let n_dot = dot(ref_norm, n_norm);
+    if (n_dot < 0.80) {
+        return out;
+    }
+    let delta = n_geo.position.xyz - ref_pos;
+    let plane_dist = max(abs(dot(delta, ref_norm)), abs(dot(delta, n_norm)));
+    if (plane_dist > voxel * 0.35) {
+        return out;
+    }
+
+    let nd2 = n_dot * n_dot;
+    let geom_w = (nd2 * nd2) * exp(-plane_dist / max(voxel * 0.20, 1e-3));
+    if (geom_w <= 1e-4) {
+        return out;
+    }
+
+    let irr = load_patch_irradiance(patch_slot);
+    out.weight = geom_w;
+    out.l0 = irr.l0.xyz;
+    out.l1x = irr.l1x.xyz;
+    out.l1y = irr.l1y.xyz;
+    out.l1z = irr.l1z.xyz;
+    return out;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= push.low_w || gid.y >= push.low_h) {
@@ -137,45 +217,88 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    var acc_l0 = reference.l0;
-    var acc_l1x = reference.l1x;
-    var acc_l1y = reference.l1y;
-    var acc_l1z = reference.l1z;
-    var weight_sum = 1.0;
+    var out_l0 = reference.l0;
+    var out_l1x_raw = reference.l1x;
+    var out_l1y_raw = reference.l1y;
+    var out_l1z_raw = reference.l1z;
 
-    // 切平面时空蓝噪声微抖动采样：柔化体素边界方格，同时严格留在当前表面切平面内防跨墙漏光。
-    let extra_samples = clamp(push.samples, 1u, 8u) - 1u;
-    if (extra_samples > 0u) {
-        let basis = gi_tangent_basis(ref_norm);
+    // 确定性同平面 4 邻角双线性体素插值：按表面主法线正交双世界轴对齐体素中心并投影回切平面，
+    // 彻底抹除体素格子马赛克且零跨帧抖动；samples == 1 时直返 reference 保留 A/B 开关。
+    if (push.samples >= 2u) {
         let voxel = voxel_size(gi.volume.x, c0);
-        let jitter_radius = voxel * 0.45;
-        let base_angle = dither * GI_TWO_PI;
-        for (var i = 0u; i < extra_samples; i = i + 1u) {
-            let fi = f32(i);
-            let angle = base_angle + fi * GOLDEN_ANGLE;
-            let r = sqrt((fi + 0.5) / f32(extra_samples)) * jitter_radius;
-            let tap_pos = ref_pos + basis * vec3f(cos(angle) * r, sin(angle) * r, 0.0);
-            let tc = resolve_cascade(gi.target_pos.xyz, tap_pos, gi.volume.x, res, cascades);
-            if (tc == INVALID_PATCH) {
-                continue;
+        let an = abs(ref_norm);
+        var axis_u: vec3f;
+        var axis_v: vec3f;
+        var axis_w: vec3f;
+        if (an.y >= an.x && an.y >= an.z) {
+            axis_u = vec3f(1.0, 0.0, 0.0);
+            axis_v = vec3f(0.0, 0.0, 1.0);
+            axis_w = vec3f(0.0, 1.0, 0.0);
+        } else if (an.x >= an.z) {
+            axis_u = vec3f(0.0, 1.0, 0.0);
+            axis_v = vec3f(0.0, 0.0, 1.0);
+            axis_w = vec3f(1.0, 0.0, 0.0);
+        } else {
+            axis_u = vec3f(1.0, 0.0, 0.0);
+            axis_v = vec3f(0.0, 1.0, 0.0);
+            axis_w = vec3f(0.0, 0.0, 1.0);
+        }
+        let dom_n = dot(axis_w, ref_norm);
+        let g = voxel_warp_position(ref_pos, ref_norm, voxel) / voxel - vec3f(0.5);
+        let fu = fract(dot(g, axis_u));
+        let fv = fract(dot(g, axis_v));
+
+        var acc_l0 = vec3f(0.0);
+        var acc_l1x = vec3f(0.0);
+        var acc_l1y = vec3f(0.0);
+        var acc_l1z = vec3f(0.0);
+        var weight_sum = 0.0;
+
+        for (var iv = 0u; iv < 2u; iv = iv + 1u) {
+            let wv = select(1.0 - fv, fv, iv == 1u);
+            let dv = (f32(iv) - fv) * voxel;
+            for (var iu = 0u; iu < 2u; iu = iu + 1u) {
+                let wu = select(1.0 - fu, fu, iu == 1u);
+                let bw = wu * wv;
+                if (bw <= 1e-5) {
+                    continue;
+                }
+                let du = (f32(iu) - fu) * voxel;
+                let off_grid = axis_u * du + axis_v * dv;
+                let dw = -dot(off_grid, ref_norm) / select(1.0, dom_n, abs(dom_n) > 1e-4);
+                let off_plane = off_grid + axis_w * dw;
+                let corner = lookup_coplanar_corner(
+                    ref_pos + off_plane,
+                    ref_pos,
+                    ref_norm,
+                    voxel,
+                    c0,
+                    res,
+                    cascades,
+                );
+                let w = bw * corner.weight;
+                if (w > 1e-5) {
+                    acc_l0 = acc_l0 + corner.l0 * w;
+                    acc_l1x = acc_l1x + corner.l1x * w;
+                    acc_l1y = acc_l1y + corner.l1y * w;
+                    acc_l1z = acc_l1z + corner.l1z * w;
+                    weight_sum = weight_sum + w;
+                }
             }
-            let sample = lookup_world_cache(tap_pos, ref_norm, tc, res, cascades);
-            if (!sample.usable) {
-                continue;
-            }
-            let w = 0.5;
-            acc_l0 = acc_l0 + sample.l0 * w;
-            acc_l1x = acc_l1x + sample.l1x * w;
-            acc_l1y = acc_l1y + sample.l1y * w;
-            acc_l1z = acc_l1z + sample.l1z * w;
-            weight_sum = weight_sum + w;
+        }
+
+        if (weight_sum > 1e-4) {
+            let inv_w = 1.0 / weight_sum;
+            out_l0 = acc_l0 * inv_w;
+            out_l1x_raw = acc_l1x * inv_w;
+            out_l1y_raw = acc_l1y * inv_w;
+            out_l1z_raw = acc_l1z * inv_w;
         }
     }
 
-    let out_l0 = acc_l0 / weight_sum;
-    let out_l1x = l1_encode_rgb(acc_l1x / weight_sum, out_l0);
-    let out_l1y = l1_encode_rgb(acc_l1y / weight_sum, out_l0);
-    let out_l1z = l1_encode_rgb(acc_l1z / weight_sum, out_l0);
+    let out_l1x = l1_encode_rgb(out_l1x_raw, out_l0);
+    let out_l1y = l1_encode_rgb(out_l1y_raw, out_l0);
+    let out_l1z = l1_encode_rgb(out_l1z_raw, out_l0);
 
     textureStore(scgi_l0_out, coord, vec4f(out_l0 * GI_PRE_EXPOSURE, coverage));
     textureStore(scgi_l1x_out, coord, vec4f(out_l1x, guide_phase));

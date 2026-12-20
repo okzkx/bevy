@@ -355,6 +355,42 @@ pub(crate) fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
     [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
 }
 
+/// 高空鸟瞰与壳外视角焦点保护（D7）：
+/// - 常规机位（相机在场景包围盒内，或距包围盒最近点 `<= 0.55 · outer_r`）原样返回 `camera_pos`，零漂移；
+/// - 当相机远出包围盒（如 Emerald 420 m 鸟瞰、Zero Day 116 m 外壳）时，将 Volume 焦点温和收回
+///   包围盒中心沿相机方向 `0.35 · outer_r` 处，使整座场景重回最粗级联球覆盖内，消除大面积退化回 IBL。
+#[must_use]
+pub fn resolve_volume_focus(
+    camera_pos: Vec3,
+    scene_aabb: Option<(Vec3, Vec3)>,
+    config: &SurfaceCacheConfig,
+) -> Vec3 {
+    let Some((bmin, bmax)) = scene_aabb else {
+        return camera_pos;
+    };
+    if !camera_pos.is_finite() || !bmin.is_finite() || !bmax.is_finite() {
+        return camera_pos;
+    }
+    let outer_cascade = config.cascades.saturating_sub(1);
+    let outer_voxel = voxel_size(config.voxel_min, outer_cascade);
+    let outer_r = cascade_radius(outer_voxel, config.res);
+    if !(outer_r.is_finite() && outer_r > 0.0) {
+        return camera_pos;
+    }
+    let clamped = camera_pos.clamp(bmin, bmax);
+    let dist_to_box = (camera_pos - clamped).length();
+    if dist_to_box <= outer_r * 0.55 {
+        return camera_pos;
+    }
+    let box_center = (bmin + bmax) * 0.5;
+    let to_cam = camera_pos - box_center;
+    let len = to_cam.length();
+    if len <= 1e-4 {
+        return box_center;
+    }
+    box_center + (to_cam / len) * (outer_r * 0.35)
+}
+
 /// 各级整数体素偏移：按 2 个体素步长对齐（`floor(focus / (2v) + 0.5) * 2`），
 /// 降低相机小幅游移引发的高频全池滚动，同时保持世界对齐环形瓦片不变式。
 pub fn cascade_offsets(focus: Vec3, config: &SurfaceCacheConfig) -> [IVec3; MAX_CASCADES] {

@@ -18,8 +18,8 @@ pub const GI_UPSAMPLE_PUSH_SIZE: u32 = 24;
 
 /// 1/4 屏幕 SVGF-lite 时域混合系数（新帧权重；配合 3×3 1.5σ 盒钳位，兼顾低噪与无残影）。
 pub const SCREEN_TEMPORAL_ALPHA: f32 = 0.10;
-/// À-Trous 去噪步长序列（1 / 2 / 4 / 4）。
-pub const DENOISE_STEPS: [u32; 4] = [1, 2, 4, 4];
+/// À-Trous 去噪步长序列（1 / 2 / 4 / 8，补足近场大屏空间跨度）。
+pub const DENOISE_STEPS: [u32; 4] = [1, 2, 4, 8];
 
 #[derive(Clone, Copy)]
 pub struct GiScreenGuideDraw {
@@ -243,12 +243,13 @@ pub fn pack_upsample_push(
     low: vk::Extent2D,
     full: vk::Extent2D,
     mode: u32,
+    normal_source: u32,
 ) -> [u8; GI_UPSAMPLE_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_UPSAMPLE_PUSH_SIZE as usize];
     put_u32s(
         &mut push,
         0,
-        &[low.width, low.height, full.width, full.height, mode, 0],
+        &[low.width, low.height, full.width, full.height, mode, normal_source],
     );
     push
 }
@@ -356,7 +357,12 @@ pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
     };
     let upsample = GiUpsampleDraw {
         pass: pipelines.upsample(),
-        push: pack_upsample_push(low, extent, u32::from(settings.upsample_bilinear)),
+        push: pack_upsample_push(
+            low,
+            extent,
+            u32::from(settings.upsample_bilinear),
+            settings.normal_source,
+        ),
         groups: full_grid,
         frame_set,
         gbuffer_set,
@@ -399,5 +405,13 @@ mod tests {
             grid_groups_8x8(vk::Extent2D { width: 400, height: 225 }),
             (50, 29)
         );
+        let up = pack_upsample_push(
+            vk::Extent2D { width: 480, height: 270 },
+            vk::Extent2D { width: 1920, height: 1080 },
+            0,
+            1,
+        );
+        assert_eq!(u32::from_le_bytes(up[16..20].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(up[20..24].try_into().unwrap()), 1);
     }
 }
