@@ -209,6 +209,9 @@ fn propagate_asset_changes(
     let mut modified_count = 0usize;
     let mut invalidating_count = 0usize; // mesh+image 的 Modified（进失效集，计量口径）
     let mut ignored_count = 0usize;
+    let mut mesh_active_events = 0usize;
+    let mut material_active_events = 0usize;
+    let mut image_active_events = 0usize;
     // 事件总数按"收到计"取消费前的 reader 剩余量（全部变体进总数）
     let asset_events_frame = mesh_events.len() + material_events.len() + image_events.len();
     let mut modified_materials: HashSet<AssetId<AshMaterial>> = HashSet::new();
@@ -221,12 +224,14 @@ fn propagate_asset_changes(
     for event in mesh_events.read() {
         match event {
             AssetEvent::Modified { id } => {
+                mesh_active_events += 1;
                 modified_count += 1;
                 invalidating_count += 1;
                 invalidations.meshes.insert(*id);
                 readiness.revive_mesh(*id); // 复活前提：mutate 修数据重试放行
             }
             AssetEvent::Removed { id } => {
+                mesh_active_events += 1;
                 retirements.retire_mesh(*id);
                 readiness.clear_failure_mesh(*id);
             }
@@ -235,6 +240,7 @@ fn propagate_asset_changes(
                 readiness.clear_failure_mesh(*id); // Unused 不出清则失败账只增
             }
             AssetEvent::Added { id } => {
+                mesh_active_events += 1;
                 readiness.revive_mesh(*id);
                 revived_meshes.insert(*id); // 无条件参与重挂判定
             }
@@ -244,11 +250,13 @@ fn propagate_asset_changes(
     for event in material_events.read() {
         match event {
             AssetEvent::Modified { id } => {
+                material_active_events += 1;
                 modified_count += 1;
                 readiness.revive_material(*id);
                 modified_materials.insert(*id);
             }
             AssetEvent::Removed { id } => {
+                material_active_events += 1;
                 readiness.clear_failure_material(*id);
                 // 材质离开容器后引用行不可绘，标记重估以移除缓存中的旧项。
                 for entity in ledger.rows_with_material(*id) {
@@ -260,6 +268,7 @@ fn propagate_asset_changes(
                 readiness.clear_failure_material(*id); // 与 mesh 同口径
             }
             AssetEvent::Added { id } => {
+                material_active_events += 1;
                 readiness.revive_material(*id);
                 modified_materials.insert(*id); // 材质复活也重挂引用行
             }
@@ -269,6 +278,7 @@ fn propagate_asset_changes(
     for event in image_events.read() {
         match event {
             AssetEvent::Modified { id } => {
+                image_active_events += 1;
                 modified_count += 1;
                 invalidating_count += 1;
                 invalidations.images.insert(*id);
@@ -276,6 +286,7 @@ fn propagate_asset_changes(
                 readiness.revive_image(*id);
             }
             AssetEvent::Removed { id } => {
+                image_active_events += 1;
                 retirements.retire_image(*id);
                 readiness.clear_failure_image(*id);
             }
@@ -284,6 +295,7 @@ fn propagate_asset_changes(
                 readiness.clear_failure_image(*id); // 与 mesh 同口径
             }
             AssetEvent::Added { id } => {
+                image_active_events += 1;
                 readiness.revive_image(*id);
                 revived_images.insert(*id); // 与 mesh 同口径
             }
@@ -295,6 +307,9 @@ fn propagate_asset_changes(
     {
         let stats = &mut ledger.stats;
         stats.asset_events = asset_events_frame;
+        stats.mesh_asset_events = mesh_active_events;
+        stats.material_asset_events = material_active_events;
+        stats.image_asset_events = image_active_events;
         stats.asset_events_total += asset_events_frame as u64;
         stats.asset_dirty_rows = 0;
         stats.asset_invalidations_total += invalidating_count as u64;

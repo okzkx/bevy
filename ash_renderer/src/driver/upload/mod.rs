@@ -175,6 +175,7 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
     if crate::common::error::fatal_pending() {
         return Ok(());
     }
+    data.ledger.reset_frame_upload_stats();
     let reset_epoch = data
         .scene_reset
         .as_deref()
@@ -204,10 +205,6 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
     let (drained_slots, cleared_object_slots) = drain_graveyards(&mut data)?;
     if reclaim_retired(&mut data, drained_slots, &mut state) {
         state.blas_dirty = true;
-    }
-    if state.blas_dirty {
-        reconcile_blas_builds(&mut data)?;
-        state.blas_dirty = false;
     }
     {
         let UploadData {
@@ -247,6 +244,11 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
     } else {
         upload_batch(&mut data, &scan, ready, &mut state)?
     };
+    // 本帧新网格提交入池后同帧立刻排建 BLAS，消除新建筑首帧上屏但光追隐身漏天光的一帧闪烁。
+    if state.blas_dirty {
+        reconcile_blas_builds(&mut data)?;
+        state.blas_dirty = false;
+    }
     refresh_mip_stats(
         &mut data,
         &state,

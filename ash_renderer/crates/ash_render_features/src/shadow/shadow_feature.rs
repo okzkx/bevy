@@ -147,7 +147,7 @@ impl RenderFeature for ShadowFeature {
         let extent = ctx.blackboard.timing.extent;
         let slot = ctx.blackboard.timing.slot;
         let count = ctx.blackboard.scene.indirect_count;
-        let scene_clean = ctx.blackboard.scene.scene_clean;
+        let scene_clean = ctx.blackboard.scene.shadow_scene_clean;
         let scene_aabb = ctx.blackboard.scene.scene_aabb;
         let camera = ctx.blackboard.camera;
         let sun = ctx.blackboard.sun;
@@ -363,7 +363,9 @@ impl RenderFeature for ShadowFeature {
         let (screen_draw, composite_mask_set) = if screen_outcome != SegmentOutcome::Recorded {
             (None, mask_targets.dummy_set())
         } else {
-            let denoise = self.settings.denoise;
+            // D8：RT 软阴影共享两遍分离式双边去噪；0° 硬阴影真值模式自动免去噪保持逐像素硬边真值。
+            let denoise = self.settings.denoise
+                && !(rt_active && self.settings.sun_angular_radius_deg <= 0.05);
             let rt = if rt_active {
                 screen_pass
                     .rt_eval_rec()
@@ -380,7 +382,8 @@ impl RenderFeature for ShadowFeature {
             let draw = ScreenShadowDraw {
                 eval_pipeline: screen_pass.eval_rec(),
                 rt,
-                denoise_pipeline: screen_pass.denoise_rec(),
+                denoise_h_pipeline: screen_pass.denoise_h_rec(),
+                denoise_v_pipeline: screen_pass.denoise_v_rec(),
                 frame_set,
                 gbuffer_set,
                 shadow_set,
@@ -390,14 +393,11 @@ impl RenderFeature for ShadowFeature {
                 raw_set: mask_targets.raw_set(slot),
                 final_image: mask_targets.final_image(slot),
                 final_view: mask_targets.final_view(slot),
+                final_set: mask_targets.final_set(slot),
                 denoise,
             };
-            let mask_set = if denoise {
-                mask_targets.final_set(slot)
-            } else {
-                mask_targets.raw_set(slot)
-            };
-            (Some(draw), mask_set)
+            // 两遍去噪（raw → final → raw）末段回写 raw，无论开/关去噪合成端恒绑 raw_set，零额外显存。
+            (Some(draw), mask_targets.raw_set(slot))
         };
 
         // 3. 稳定向帧资源板发布阴影集与屏幕遮罩集（关档为恒亮兜底集）

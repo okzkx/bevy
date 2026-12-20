@@ -75,8 +75,18 @@ pub struct FrameSceneInfo {
     pub scene_extents: Vec3,
     /// 当前可绘实例总数。
     pub indirect_count: u32,
-    /// 场景相对上一帧是否完全静止无变动。
+    /// 场景相对上一帧是否完全静止无变动（含贴图事件，供静态收敛冻结门控使用）。
     pub scene_clean: bool,
+    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图到达与 Mip 换挡）。
+    pub geometry_clean: bool,
+    /// 本帧影响级联阴影深度的场景状态是否干净（非镂空贴图到达与 Mip 换挡不置脏）。
+    pub shadow_scene_clean: bool,
+    /// 本帧影响 GI 自发光三角形表的场景状态是否干净（非自发光贴图到达与 Mip 换挡不置脏）。
+    pub emissive_scene_clean: bool,
+    /// 后台 glTF 流式进场是否仍在进行中。
+    pub streaming_active: bool,
+    /// 场景总包围盒是否已完整可用于一次性落位 GI 自适应 Volume 规格。
+    pub volume_aabb_ready: bool,
     /// 本帧是否仅有模型矩阵变动（无增删/换资产）。
     pub model_only: bool,
     /// 是否仍有流式 LOD 网格排队就绪。
@@ -94,6 +104,11 @@ impl Default for FrameSceneInfo {
             scene_extents: Vec3::ZERO,
             indirect_count: 0,
             scene_clean: false,
+            geometry_clean: false,
+            shadow_scene_clean: false,
+            emissive_scene_clean: false,
+            streaming_active: false,
+            volume_aabb_ready: false,
             model_only: false,
             lod_pending: false,
             outdoor_factor: 1.0,
@@ -145,6 +160,10 @@ pub struct FeatureBlackboardOutputs {
     pub ibl_set: Option<DescSet>,
     /// 本帧是否触发天空 IBL 重烘（供 GI 等感知环境变化）。
     pub ibl_baked_this_frame: bool,
+    /// 本帧 IBL 重烘是否仅由太阳方向/颜色变动引起（供 GI 协同避免松手后二次重置）。
+    pub ibl_bake_sun_only: bool,
+    /// 本帧 IBL 重烘对应的太阳变化归一化幅度（`[0.0, 1.0]`）。
+    pub ibl_bake_delta: f32,
     /// 写入主帧 UBO 的 IBL 摘要 `(ibl_enabled, ibl_mode, ibl_intensity)`。
     pub ibl_frame_summary: Option<(u32, u32, f32)>,
     /// 阴影级联采样集（供延迟合成、透明前向与体积雾消费）。

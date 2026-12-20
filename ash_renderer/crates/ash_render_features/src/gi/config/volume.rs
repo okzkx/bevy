@@ -109,6 +109,21 @@ pub fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     voxel_min * (1u64 << cascade.min(63)) as f32
 }
 
+/// 辐射估计射线起点的自适应法线抬升（与 `estimation.wgsl::gi_ray_origin_offset` 逐式一致）：
+/// - 贴合当前级联体素尺度（`0.025·voxel`）与相机距离（`0.0015·dist`），下限 `4 mm`；
+/// - 硬上限 `min(0.08·voxel, 0.06 m)`，在 `0.25 m` 细体素室内 ≤ 2 cm，杜绝穿透薄墙。
+#[must_use]
+pub fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
+    let raw = 0.004_f32.max((patch_voxel * 0.025).max(cam_dist * 0.0015));
+    raw.min((patch_voxel * 0.08).min(0.06))
+}
+
+/// 辐射估计半球主射线最小前进距离（与 `estimation.wgsl::gi_ray_tmin` 逐式一致）。
+#[must_use]
+pub fn gi_ray_tmin(patch_voxel: f32) -> f32 {
+    (patch_voxel * 0.01).clamp(0.002, 0.015)
+}
+
 /// 紧凑低矮室内自动收缩最细体素的判定边界（单位：米）：
 /// - `extents.y` 落在 `(0.5, 6.0)`（如 `zero_day` 3.43 m，排除极小测试体与 12.45 m 的 Sponza 大厅）；
 /// - `diag <= 160.0`（排除平坦超大型户外地形误触发）。
@@ -338,6 +353,42 @@ pub(crate) fn low_to_full(low: (u32, u32), sub: (u32, u32)) -> (u32, u32) {
 pub(crate) fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
     let (sx, sy) = seed_subsample(frame_index);
     [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
+}
+
+/// 高空鸟瞰与壳外视角焦点保护（D7）：
+/// - 常规机位（相机在场景包围盒内，或距包围盒最近点 `<= 0.55 · outer_r`）原样返回 `camera_pos`，零漂移；
+/// - 当相机远出包围盒（如 Emerald 420 m 鸟瞰、Zero Day 116 m 外壳）时，将 Volume 焦点温和收回
+///   包围盒中心沿相机方向 `0.35 · outer_r` 处，使整座场景重回最粗级联球覆盖内，消除大面积退化回 IBL。
+#[must_use]
+pub fn resolve_volume_focus(
+    camera_pos: Vec3,
+    scene_aabb: Option<(Vec3, Vec3)>,
+    config: &SurfaceCacheConfig,
+) -> Vec3 {
+    let Some((bmin, bmax)) = scene_aabb else {
+        return camera_pos;
+    };
+    if !camera_pos.is_finite() || !bmin.is_finite() || !bmax.is_finite() {
+        return camera_pos;
+    }
+    let outer_cascade = config.cascades.saturating_sub(1);
+    let outer_voxel = voxel_size(config.voxel_min, outer_cascade);
+    let outer_r = cascade_radius(outer_voxel, config.res);
+    if !(outer_r.is_finite() && outer_r > 0.0) {
+        return camera_pos;
+    }
+    let clamped = camera_pos.clamp(bmin, bmax);
+    let dist_to_box = (camera_pos - clamped).length();
+    if dist_to_box <= outer_r * 0.55 {
+        return camera_pos;
+    }
+    let box_center = (bmin + bmax) * 0.5;
+    let to_cam = camera_pos - box_center;
+    let len = to_cam.length();
+    if len <= 1e-4 {
+        return box_center;
+    }
+    box_center + (to_cam / len) * (outer_r * 0.35)
 }
 
 /// 各级整数体素偏移：按 2 个体素步长对齐（`floor(focus / (2v) + 0.5) * 2`），

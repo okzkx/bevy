@@ -36,7 +36,8 @@ pub const PIPELINES: &[&PipelineDesc] = &[
     &passes::SHADOW_WRITE_MASK_PIPELINE,
     &passes::SCREEN_SHADOW_PIPELINE,
     &passes::SCREEN_SHADOW_RT_PIPELINE,
-    &passes::SHADOW_DENOISE_PIPELINE,
+    &passes::SHADOW_DENOISE_H_PIPELINE,
+    &passes::SHADOW_DENOISE_V_PIPELINE,
     &passes::SHADOW_BUILD_PIPELINE,
 ];
 pub const SET_LAYOUTS: &[&SetLayoutDesc] =

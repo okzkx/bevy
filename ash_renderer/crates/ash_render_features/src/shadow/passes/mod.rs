@@ -18,7 +18,8 @@ pub use self::scheduler::{
 };
 pub use self::screen_shadow::{ScreenShadowDraw, ScreenShadowPass, ScreenShadowRtBindings};
 pub(crate) use self::screen_shadow::{
-    SCREEN_SHADOW_PIPELINE, SCREEN_SHADOW_RT_PIPELINE, SHADOW_DENOISE_PIPELINE,
+    SCREEN_SHADOW_PIPELINE, SCREEN_SHADOW_RT_PIPELINE, SHADOW_DENOISE_H_PIPELINE,
+    SHADOW_DENOISE_V_PIPELINE,
 };
 pub use self::shadow_command_pass::ShadowCommandPass;
 pub use self::shadow_depth_pass::ShadowDepthPass;

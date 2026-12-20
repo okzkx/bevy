@@ -140,7 +140,7 @@ pub struct ShadowParamRanges {
 
 pub const SHADOW_PARAM_RANGES: ShadowParamRanges = ShadowParamRanges {
     shadow_distance: (30.0, 400.0),
-    sun_angular_radius_deg: (0.1, 3.0),
+    sun_angular_radius_deg: (0.0, 3.0),
     mask_cascades: (1, 3),
     min_caster_texels: (0.0, 4.0),
     contact_length: (0.05, 1.0),

@@ -33,11 +33,18 @@ impl PostInput<'_> {
         &mut self,
         slot: usize,
         display_mode: RenderMode,
+        streaming_active: bool,
     ) -> Result<PostPrepared, BevyError> {
         let dt = self.time.delta_secs().clamp(1.0 / 240.0, 0.1);
         let hdr_view = self.gbuffer.hdr_view(slot);
         let gbuffer_sampled_set = self.gbuffer.sampled_set(slot);
         let gbuffer_sampler = self.gbuffer.sampler();
+        let mut exposure = *self.exposure_settings;
+        // 仅流式进场活跃期间温和限速自动曝光，抑制白模与贴图陆续到位期的曝光拉扯；稳态零改动。
+        if streaming_active {
+            exposure.rate_darken = exposure.rate_darken.min(1.0);
+            exposure.rate_brighten = exposure.rate_brighten.min(0.6);
+        }
         self.gpu
             .prepare(
                 &self.ctx,
@@ -50,7 +57,7 @@ impl PostInput<'_> {
                     gbuffer_sampler,
                     bloom: &self.bloom_settings,
                     smaa: &self.smaa_settings,
-                    exposure: &self.exposure_settings,
+                    exposure: &exposure,
                     grading: &self.grading_settings,
                     tod: &self.tod,
                     auto_wb: &self.auto_wb,

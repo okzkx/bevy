@@ -157,8 +157,15 @@ fn estimate_view_input(patch_index: u32, cell: u32) -> EstimateViewInput {
     input.rank = stats.state & 0xFFu;
     input.update_count = stats.update_count;
     input.variance = (stats.variance.x + stats.variance.y + stats.variance.z) / 3.0;
-    // 优先级主动相位轮转跳过判据，与 estimation.wgsl 逐字对齐（前 8 次更新或光照瞬态响应期必估）。
+    // 优先级主动相位轮转跳过判据，与 estimation.wgsl 逐字对齐。
     let is_priority = stats.update_count < 8u || gi.scene_gate.w != 0u;
+    let sun_resp = saturate(gi.estimation_f.z);
+    let scene_resp = saturate(gi.estimation_f.w);
+    let patch_sun_w = select(clamp(stats.mean.w, 0.0, 1.0), 1.0, stats.update_count < 4u);
+    let patch_global_drive = max(scene_resp, sun_resp * patch_sun_w);
+    if (!is_priority && patch_global_drive > 0.04 && input.stride > 1u) {
+        input.stride = max(input.stride / 2u, 1u);
+    }
     if (!is_priority && input.stride > 1u) {
         input.skipped = low_bias_hash_32(cell) % input.stride != gi.frame.x % input.stride;
     }

@@ -2,7 +2,8 @@
 //! - `ScreenShadow`（CSM 主路）：读 G-buffer 法线/深度 + 5 层阴影深度数组，经硬件比较采样、
 //!   世界尺度 PCSS v2、RPDB 与屏幕空间接触阴影，输出全分辨率 `R8_UNORM` `raw` 遮罩；
 //! - `ScreenShadowRt`（可选实验 RT 后端）：复用 TLAS + MASK alpha test 直写同一 `raw` 遮罩；
-//! - `ShadowDenoise`（High/Ultra 可选）：3×3 深度 + 法线边缘保持滤波，读 `raw` 输出 `final`。
+//! - `ShadowDenoiseH / V`（Medium+ 与 RT 软影复用）：两遍分离式 9-tap 几何平面法线引导双边去噪，
+//!   `raw → final（水平）→ raw（垂直）` 零额外显存压平蓝噪声并锁死几何锐边。
 
 use ash::{vk, Device};
 
@@ -54,10 +55,10 @@ pub(crate) static SCREEN_SHADOW_RT_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-pub(crate) static SHADOW_DENOISE_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "shadow_denoise",
+pub(crate) static SHADOW_DENOISE_H_PIPELINE: PipelineDesc = PipelineDesc {
+    label: "shadow_denoise_h",
     shader: "shadow_denoise",
-    entries: &[c"vs_main", c"fs_main"],
+    entries: &[c"vs_main", c"fs_denoise_h"],
     sets: &[
         &FRAME_UNIFORM_SET_DESC,
         &GBUFFER_SAMPLED_SET_DESC,
@@ -68,11 +69,26 @@ pub(crate) static SHADOW_DENOISE_PIPELINE: PipelineDesc = PipelineDesc {
     depth_format: None,
 };
 
-/// 屏幕阴影遮罩（CSM + 可选 RT 实验后端）+ 双边去噪全屏管线组。
+pub(crate) static SHADOW_DENOISE_V_PIPELINE: PipelineDesc = PipelineDesc {
+    label: "shadow_denoise_v",
+    shader: "shadow_denoise",
+    entries: &[c"vs_main", c"fs_denoise_v"],
+    sets: &[
+        &FRAME_UNIFORM_SET_DESC,
+        &GBUFFER_SAMPLED_SET_DESC,
+        &SHADOW_MASK_SET_DESC,
+    ],
+    push: None,
+    color_formats: &[SHADOW_MASK_FORMAT],
+    depth_format: None,
+};
+
+/// 屏幕阴影遮罩（CSM + 可选 RT 实验后端）+ 两遍分离式双边去噪全屏管线组。
 pub struct ScreenShadowPass {
     eval: FullscreenPipeline,
     rt_eval: Option<FullscreenPipeline>,
-    denoise: FullscreenPipeline,
+    denoise_h: FullscreenPipeline,
+    denoise_v: FullscreenPipeline,
 }
 
 impl ScreenShadowPass {
@@ -93,18 +109,21 @@ impl ScreenShadowPass {
         } else {
             None
         };
-        let denoise = FullscreenPipeline::new(ctx, &SHADOW_DENOISE_PIPELINE, layouts, shaders)?;
+        let denoise_h = FullscreenPipeline::new(ctx, &SHADOW_DENOISE_H_PIPELINE, layouts, shaders)?;
+        let denoise_v = FullscreenPipeline::new(ctx, &SHADOW_DENOISE_V_PIPELINE, layouts, shaders)?;
         Ok(Self {
             eval,
             rt_eval,
-            denoise,
+            denoise_h,
+            denoise_v,
         })
     }
 
     pub(crate) fn reload_if_affected(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
         r.fullscreen(&mut self.eval, &SCREEN_SHADOW_PIPELINE)?;
         r.opt_fullscreen(&mut self.rt_eval, &SCREEN_SHADOW_RT_PIPELINE)?;
-        r.fullscreen(&mut self.denoise, &SHADOW_DENOISE_PIPELINE)?;
+        r.fullscreen(&mut self.denoise_h, &SHADOW_DENOISE_H_PIPELINE)?;
+        r.fullscreen(&mut self.denoise_v, &SHADOW_DENOISE_V_PIPELINE)?;
         Ok(())
     }
 
@@ -119,8 +138,13 @@ impl ScreenShadowPass {
     }
 
     #[must_use]
-    pub(crate) fn denoise_rec(&self) -> PipelineRef {
-        self.denoise.rec()
+    pub(crate) fn denoise_h_rec(&self) -> PipelineRef {
+        self.denoise_h.rec()
+    }
+
+    #[must_use]
+    pub(crate) fn denoise_v_rec(&self) -> PipelineRef {
+        self.denoise_v.rec()
     }
 }
 
@@ -133,12 +157,13 @@ pub struct ScreenShadowRtBindings {
     pub ray_set: DescSet,
 }
 
-/// 一帧屏幕阴影求值（CSM 或 RT + 可选双边去噪）的录制输入。
+/// 一帧屏幕阴影求值（CSM 或 RT + 两遍分离式双边去噪）的录制输入。
 #[derive(Clone, Copy)]
 pub struct ScreenShadowDraw {
     pub eval_pipeline: PipelineRef,
     pub rt: Option<ScreenShadowRtBindings>,
-    pub denoise_pipeline: PipelineRef,
+    pub denoise_h_pipeline: PipelineRef,
+    pub denoise_v_pipeline: PipelineRef,
     pub frame_set: DescSet,
     pub gbuffer_set: DescSet,
     pub shadow_set: DescSet,
@@ -148,11 +173,13 @@ pub struct ScreenShadowDraw {
     pub raw_set: DescSet,
     pub final_image: vk::Image,
     pub final_view: vk::ImageView,
+    pub final_set: DescSet,
     pub denoise: bool,
 }
 
 impl ScreenShadowDraw {
-    /// 录制 ④.65 屏幕阴影求值（`raw`）与可选 3×3 双边去噪（`final`），段末目标停在 `SHADER_READ_ONLY_OPTIMAL`。
+    /// 录制 ④.65 屏幕阴影求值（`raw`）与可选两遍分离式双边去噪（`raw → final → raw`），
+    /// 段末最终可读目标恒停在 `raw_image` 的 `SHADER_READ_ONLY_OPTIMAL`。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe {
             ImageBarrier::discard_to_color(self.raw_image, vk::PipelineStageFlags::TOP_OF_PIPE)
@@ -192,6 +219,7 @@ impl ScreenShadowDraw {
             .record(device, cb);
 
             if self.denoise {
+                // Pass 1（水平）：读 raw_set → 写 final_image
                 ImageBarrier::discard_to_color(
                     self.final_image,
                     vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -202,7 +230,7 @@ impl ScreenShadowDraw {
                     view: self.final_view,
                     extent: self.extent,
                     clear: None,
-                    pipeline: self.denoise_pipeline,
+                    pipeline: self.denoise_h_pipeline,
                     sets: &[self.frame_set, self.gbuffer_set, self.raw_set],
                 }
                 .record(device, cb);
@@ -210,6 +238,28 @@ impl ScreenShadowDraw {
                 ImageBarrier {
                     dst_stage: vk::PipelineStageFlags::FRAGMENT_SHADER,
                     ..ImageBarrier::color_to_sampled(self.final_image)
+                }
+                .record(device, cb);
+
+                // Pass 2（垂直）：严格等 Pass 1 片元读完 raw_image 后再写回 raw_image（零 WAR 冒险、零额外显存）
+                ImageBarrier::discard_to_color(
+                    self.raw_image,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                )
+                .record(device, cb);
+
+                FullscreenPass {
+                    view: self.raw_view,
+                    extent: self.extent,
+                    clear: None,
+                    pipeline: self.denoise_v_pipeline,
+                    sets: &[self.frame_set, self.gbuffer_set, self.final_set],
+                }
+                .record(device, cb);
+
+                ImageBarrier {
+                    dst_stage: vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    ..ImageBarrier::color_to_sampled(self.raw_image)
                 }
                 .record(device, cb);
             }

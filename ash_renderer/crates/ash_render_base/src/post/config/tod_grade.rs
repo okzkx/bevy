@@ -17,6 +17,8 @@ pub const TOD_INDOOR_SKY_LOW: f32 = 0.035;
 pub const TOD_INDOOR_SKY_HIGH: f32 = 0.09;
 /// 进出室内门洞时室外权重的指数低通平滑速率（1/s），抑制色温突变闪跳。
 pub const TOD_OUTDOOR_SMOOTH_RATE: f32 = 2.5;
+/// 流式几何刚到齐后等待 GI 64 射线天空开放度探针完成异步回读的稳态帧数（对齐双帧飞行延迟）。
+pub const TOD_STREAM_SETTLE_FRAMES: u8 = 2;
 
 /// 一条 TOD 关键帧（仰角单位：度；色温单位：绝对开尔文 K；EV 乘在曝光倍数上）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -215,6 +217,8 @@ pub struct TodGradeState {
     pub outdoor_factor: f32,
     /// 是否已完成首帧天空开放度观测（首帧直接吸附，避免启动瞬间暖色闪烁）。
     pub outdoor_primed: bool,
+    /// 流式几何刚就绪后已等待的天空探针回读稳态帧数。
+    pub sky_probe_settle_frames: u8,
 }
 
 impl Default for TodGradeState {
@@ -224,6 +228,7 @@ impl Default for TodGradeState {
             elevation_deg: 0.0,
             outdoor_factor: 1.0,
             outdoor_primed: false,
+            sky_probe_settle_frames: 0,
         }
     }
 }
@@ -233,6 +238,7 @@ impl TodGradeState {
     pub fn reset_outdoor(&mut self) {
         self.outdoor_factor = 1.0;
         self.outdoor_primed = false;
+        self.sky_probe_settle_frames = 0;
     }
 
     /// 由设置 + 仰角重算（沿用当前 `outdoor_factor`，`enabled=false` → D65 中性）。
@@ -277,6 +283,34 @@ impl TodGradeState {
             }
         }
         self.refresh(settings, elevation_deg);
+    }
+
+    /// 流式感知版室外权重更新：在流式几何尚未到齐期间暂不锁定 `outdoor_primed`，
+    /// 防止封闭室内屋顶未齐前被误判为 `outdoor_factor = 1.0`；紧凑室内盒场景先行保持中性 `0.0`，
+    /// 待几何到齐并经过 [`TOD_STREAM_SETTLE_FRAMES`] 帧异步回读后再一次吸附真实探针值。
+    pub fn refresh_for_streaming_state(
+        &mut self,
+        settings: &TodGradeSettings,
+        elevation_deg: f32,
+        sky_openness: Option<f32>,
+        dt_secs: f32,
+        geometry_incomplete: bool,
+        compact_indoor_hint: bool,
+    ) {
+        if geometry_incomplete {
+            self.sky_probe_settle_frames = 0;
+            if !self.outdoor_primed {
+                self.outdoor_factor = if compact_indoor_hint { 0.0 } else { 1.0 };
+            }
+            self.refresh(settings, elevation_deg);
+            return;
+        }
+        if !self.outdoor_primed && self.sky_probe_settle_frames < TOD_STREAM_SETTLE_FRAMES {
+            self.sky_probe_settle_frames = self.sky_probe_settle_frames.saturating_add(1);
+            self.refresh(settings, elevation_deg);
+            return;
+        }
+        self.refresh_with_outdoor(settings, elevation_deg, sky_openness, dt_secs);
     }
 }
 
@@ -432,5 +466,43 @@ mod tests {
         }
         assert_eq!(st.outdoor_factor, 0.0);
         assert!(st.output.is_neutral());
+    }
+
+    #[test]
+    fn streaming_compact_indoor_holds_zero_until_geometry_and_probe_settle() {
+        let s = TodGradeSettings::default();
+        let mut st = TodGradeState::default();
+
+        // 屋顶尚未到齐期间即使探针误报 1.0，紧凑室内场景仍应稳定保持 0.0 且不提前 primed
+        for _ in 0..5 {
+            st.refresh_for_streaming_state(&s, 27.0, Some(1.0), 1.0 / 60.0, true, true);
+            assert_eq!(st.outdoor_factor, 0.0);
+            assert!(!st.outdoor_primed);
+            assert!(st.output.is_neutral());
+        }
+
+        // 几何刚到齐后先等 2 帧异步回读稳态期（旧帧探针仍可能报 1.0，不应被吸附）
+        for _ in 0..TOD_STREAM_SETTLE_FRAMES {
+            st.refresh_for_streaming_state(&s, 27.0, Some(1.0), 1.0 / 60.0, false, true);
+            assert_eq!(st.outdoor_factor, 0.0);
+            assert!(!st.outdoor_primed);
+        }
+
+        // 稳态帧满后吸收真实探针（封闭室内 0.0）并正式锁定 outdoor_primed
+        st.refresh_for_streaming_state(&s, 27.0, Some(0.0), 1.0 / 60.0, false, true);
+        assert_eq!(st.outdoor_factor, 0.0);
+        assert!(st.outdoor_primed);
+        assert!(st.output.is_neutral());
+
+        // 半室内天井（如 Sponza）在稳态帧满后读到真实天空开放度 0.35 应一步吸附至 1.0
+        let mut atrium = TodGradeState::default();
+        atrium.refresh_for_streaming_state(&s, 27.0, Some(1.0), 1.0 / 60.0, true, true);
+        assert_eq!(atrium.outdoor_factor, 0.0);
+        for _ in 0..TOD_STREAM_SETTLE_FRAMES {
+            atrium.refresh_for_streaming_state(&s, 27.0, Some(1.0), 1.0 / 60.0, false, true);
+        }
+        atrium.refresh_for_streaming_state(&s, 27.0, Some(0.35), 1.0 / 60.0, false, true);
+        assert_eq!(atrium.outdoor_factor, 1.0);
+        assert!(atrium.outdoor_primed);
     }
 }

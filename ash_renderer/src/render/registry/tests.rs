@@ -121,7 +121,7 @@ fn every_set_declaration_is_valid_and_uniquely_named() {
 #[test]
 fn external_shader_dir_hits_all_host_layout_gates_and_covers_all_pipelines() {
     let shaders = test_shaders();
-    assert_eq!(ALL_PIPELINES.len(), 70, "管线配方总数应保持 70 条");
+    assert_eq!(ALL_PIPELINES.len(), 71, "管线配方总数应保持 71 条");
     assert_eq!(ALL_SETS.len(), 38, "描述符集声明总数应保持 38 个");
     assert_eq!(
         shaders.load_stats().total,

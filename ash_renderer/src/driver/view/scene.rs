@@ -17,7 +17,10 @@ use crate::{
         FrameUniformTable, FrameUniformsData, ImageCache, InstanceTable, MeshPool, RenderMode,
         SkySettings,
     },
-    scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings, SceneResetEpoch},
+    scene::{
+        DrawListVerify, InstanceLedger, LodGroups, ResidencySettings, SceneResetEpoch,
+        StreamingLoadProgress,
+    },
 };
 
 use super::lighting::{FrameLight, LightQuery};
@@ -60,6 +63,8 @@ pub(in crate::driver) struct SceneInput<'w, 's> {
     pub(in crate::driver) sky: Res<'w, SkySettings>,
     /// 场景卸载复位代数（推进时清空 AABB/自发光缓存并通知后链与托管特性复位）。
     pub(in crate::driver) scene_reset: Option<Res<'w, SceneResetEpoch>>,
+    /// 流式场景进场进度（提供首帧已知总包围盒与几何/贴图流送状态）。
+    pub(in crate::driver) stream_progress: Option<Res<'w, StreamingLoadProgress>>,
 }
 
 /// 非透视投影的 near 兜底：级联的 near/d 视深换算只对透视投影成立，正交下
@@ -260,20 +265,38 @@ impl SceneAabbCache {
         ledger: &InstanceLedger,
         pool: &MeshPool,
         live_count: usize,
-        scene_clean: bool,
+        geometry_clean: bool,
+        stream_aabb: Option<(Vec3, Vec3)>,
+        merge_stream_aabb: bool,
     ) -> Option<(Vec3, Vec3)> {
-        if self.valid
-            && scene_clean
+        if !(self.valid
+            && geometry_clean
             && self.last_ledger_len == ledger.len()
-            && self.last_live_count == live_count
+            && self.last_live_count == live_count)
         {
-            return self.cached;
+            self.cached = scene_world_aabb(ledger, pool);
+            self.last_ledger_len = ledger.len();
+            self.last_live_count = live_count;
+            self.valid = true;
         }
-        self.cached = scene_world_aabb(ledger, pool);
-        self.last_ledger_len = ledger.len();
-        self.last_live_count = live_count;
-        self.valid = true;
-        self.cached
+        combine_with_stream_aabb(self.cached, stream_aabb, merge_stream_aabb, !ledger.is_empty())
+    }
+}
+
+/// 流式几何未全部到齐前优先并入骨架首帧总包围盒，避免 GI 自适应 Volume 与阴影分界中途反复重建。
+pub(in crate::driver) fn combine_with_stream_aabb(
+    local_aabb: Option<(Vec3, Vec3)>,
+    stream_aabb: Option<(Vec3, Vec3)>,
+    merge_stream_aabb: bool,
+    ledger_non_empty: bool,
+) -> Option<(Vec3, Vec3)> {
+    if !merge_stream_aabb || !ledger_non_empty {
+        return local_aabb;
+    }
+    match (local_aabb, stream_aabb) {
+        (Some((lmin, lmax)), Some((smin, smax))) => Some((lmin.min(smin), lmax.max(smax))),
+        (None, Some(stream)) => Some(stream),
+        (local, None) => local,
     }
 }
 
@@ -296,4 +319,24 @@ pub(in crate::driver) fn scene_world_aabb(
         });
     }
     scene_aabb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_aabb_merges_during_geometry_streaming_and_yields_to_local_when_settled() {
+        let local = Some((Vec3::new(-5.0, 0.0, -5.0), Vec3::new(5.0, 3.0, 5.0)));
+        let stream = Some((Vec3::new(-100.0, 0.0, -100.0), Vec3::new(100.0, 80.0, 100.0)));
+
+        // 流式几何未齐且局部尚未出网格：优先采用骨架总包围盒
+        assert_eq!(combine_with_stream_aabb(None, stream, true, true), stream);
+        // 空场（卸载态）：不得沿用残留流式包围盒
+        assert_eq!(combine_with_stream_aabb(None, stream, true, false), None);
+        // 流式进行中：局部与总包围盒取并集
+        assert_eq!(combine_with_stream_aabb(local, stream, true, true), stream);
+        // 几何全部到位后：退回真实局部包围盒以反映后续动态编辑
+        assert_eq!(combine_with_stream_aabb(local, stream, false, true), local);
+    }
 }

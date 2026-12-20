@@ -65,6 +65,8 @@ struct PendingBuild {
     as_: vk::AccelerationStructureKHR,
     storage: GpuBuffer,
     scratch: GpuBuffer,
+    /// AS 创建后即可确定的设备地址，供同帧 BLAS 地址表提前写入、同帧 TLAS 立即消费。
+    address: vk::DeviceAddress,
     /// scratch 在 buffer 内的可用地址（按 minScratchOffsetAlignment 向上取整后）。
     scratch_address: vk::DeviceAddress,
     /// **池内偏移**而不是绝对地址：排建与录命令之间网格池可能扩容迁移（地址变、旧 buffer
@@ -218,6 +220,12 @@ impl BlasRegistry {
             ));
         }
         let as_ = as_guard.take();
+        let address = unsafe {
+            self.accel.get_acceleration_structure_device_address(
+                &vk::AccelerationStructureDeviceAddressInfoKHR::default()
+                    .acceleration_structure(as_),
+            )
+        };
         debug!(
             "BLAS 排建: {id:?} {primitive_count} 三角形，storage {}B + scratch {}B（build_scratch {}B）",
             sizes.acceleration_structure_size,
@@ -229,12 +237,15 @@ impl BlasRegistry {
             as_,
             storage,
             scratch,
+            address,
             scratch_address,
             vertex_offset: slot.vertex.offset,
             index_offset: slot.index.offset,
             vertex_count: slot.vertex_count,
             primitive_count,
         });
+        // 排建即递增代际，使本帧 BLAS 地址表立即填入有效地址并在同帧 BLAS→屏障→TLAS 链路就绪。
+        self.generation += 1;
         Ok(true)
     }
 
@@ -309,23 +320,16 @@ impl BlasRegistry {
         for p in self.pending.drain(..) {
             storage_bytes += p.storage.allocation_size();
             scratch_bytes += p.scratch.allocation_size();
-            let address = unsafe {
-                self.accel.get_acceleration_structure_device_address(
-                    &vk::AccelerationStructureDeviceAddressInfoKHR::default()
-                        .acceleration_structure(p.as_),
-                )
-            };
             self.entries.insert(
                 p.id,
                 BlasEntry {
                     as_: p.as_,
                     storage: p.storage,
-                    address,
+                    address: p.address,
                 },
             );
             self.scratch_graveyard.push(p.scratch);
         }
-        self.generation += 1;
         info!(
             "[asset] BLAS 构建命令已录: {count} 条（storage {:.2} MiB + scratch {:.2} MiB，一次 cmd_build_acceleration_structures），缓存 {} 条",
             storage_bytes as f64 / (1024.0 * 1024.0),
@@ -348,12 +352,16 @@ impl BlasRegistry {
             self.generation += 1;
             removed = true;
         }
+        let had_cancelled = !cancelled.is_empty();
         for pending in cancelled {
             // 未录制的 pending 从未被 GPU 引用：先拆 AS 再释放 storage 与 scratch。
             unsafe { self.accel.destroy_acceleration_structure(pending.as_, None) };
             drop(pending.storage);
             drop(pending.scratch);
             removed = true;
+        }
+        if had_cancelled {
+            self.generation += 1;
         }
         removed
     }
@@ -385,10 +393,13 @@ impl BlasRegistry {
         Ok(())
     }
 
-    /// 已建成 BLAS 的设备地址（待建/未建返回 None——地址表写 0，实例引用 0 合法）。
+    /// 已建成或本帧已排建的 BLAS 设备地址（`record_tlas` 先录 BLAS 构建再发屏障供 TLAS 消费）。
     #[must_use]
     pub(crate) fn address(&self, id: AssetId<Mesh>) -> Option<vk::DeviceAddress> {
-        self.entries.get(&id).map(|e| e.address)
+        self.entries
+            .get(&id)
+            .map(|e| e.address)
+            .or_else(|| self.pending.iter().find(|p| p.id == id).map(|p| p.address))
     }
 
     /// 建成/销毁计数：地址表按它判断要不要整表重写。

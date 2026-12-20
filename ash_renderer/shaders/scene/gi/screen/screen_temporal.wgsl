@@ -198,10 +198,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let c_l1y = l1_decode_rgb(curr_l1y.xyz, c_l0);
     let c_l1z = l1_decode_rgb(curr_l1z.xyz, c_l0);
 
-    var alpha = clamp(push.alpha, 0.05, 1.0);
-    if (gi.scene_gate.w != 0u) {
-        alpha = max(alpha, 0.50);
-    }
+    let alpha = clamp(push.alpha, 0.05, 1.0);
     let final_l0 = mix(h_l0, c_l0, alpha);
     let final_l1x = mix(h_l1x, c_l1x, alpha);
     let final_l1y = mix(h_l1y, c_l1y, alpha);

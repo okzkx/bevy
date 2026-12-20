@@ -7,15 +7,16 @@ use bevy::math::{IVec3, Mat4, Vec3};
 use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::device::context::Context;
-use crate::gi::config::volume::{cascade_offsets, MAX_CASCADES};
+use crate::gi::config::volume::{cascade_offsets, resolve_volume_focus, MAX_CASCADES};
 use crate::gi::config::{
     emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
-    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiSettings, GiSettingsKey,
-    GiStaticSignals, EVICT_AGE, UPDATE_MAX,
+    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiResponseInput, GiResponseState,
+    GiSettings, GiSettingsKey, GiStaticSignals, EVICT_AGE, UPDATE_MAX,
 };
 use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
-    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, GI_BOUNCE_REQUEST_CAPACITY,
+    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
+    COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY,
     GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use ash_render_core::resident::tables::light_record::LightRecord;
@@ -37,8 +38,8 @@ use super::world_filter::{
 };
 use super::world_prep::{alloc_grid, pack_alloc_push, scrolling_groups, GiAllocDraw};
 
-/// 空间滤波的切平面样本数。
-const SPATIAL_FILTER_TAPS: u32 = 4;
+/// 空间滤波的切平面样本数（对称 8 邻环：4 正交 + 4 对角）。
+const SPATIAL_FILTER_TAPS: u32 = 8;
 /// 整理触发空洞比例门限（百分比）。
 const DEFRAG_HOLE_PERCENT: u32 = 12;
 
@@ -56,7 +57,7 @@ pub struct GiFrameState {
     pub(crate) emissive_built: bool,
     pub(crate) last_emissive_instances: u32,
     pub(crate) last_irradiance_source: u32,
-    pub(crate) lighting_boost_frames: u32,
+    pub(crate) response: GiResponseState,
 }
 
 impl GiFrameState {
@@ -65,7 +66,7 @@ impl GiFrameState {
         self.was_enabled = false;
         self.emissive_built = false;
         self.last_irradiance_source = 0;
-        self.lighting_boost_frames = 16;
+        self.response.on_reset();
         self.gate.world_settled = false;
         self.gate.static_frames = 0;
         self.gate.frozen = false;
@@ -107,9 +108,16 @@ pub struct GiPrepareContext<'a> {
     pub settings: &'a GiSettings,
     pub state: &'a mut GiFrameState,
     pub camera_pos: Option<Vec3>,
+    pub scene_aabb: Option<(Vec3, Vec3)>,
     pub view_proj: Mat4,
     pub scene_clean: bool,
+    pub geometry_clean: bool,
+    pub emissive_scene_clean: bool,
+    pub streaming_active: bool,
+    pub outdoor_factor: f32,
     pub env_bake: bool,
+    pub env_bake_sun_only: bool,
+    pub env_bake_delta: f32,
     pub dir_to_light: [f32; 4],
     pub light_color: [f32; 4],
     pub ambient_color: [f32; 4],
@@ -166,7 +174,7 @@ pub(crate) fn prepare_gi_frame(
             scgi_consumer: false,
         });
     }
-    let Some(center) = req.camera_pos else {
+    let Some(camera_pos) = req.camera_pos else {
         reset_inactive_state(state, scgi, tables);
         return Ok(GiPreparedFrame {
             prepared: Prepared::skipped("无相机"),
@@ -185,17 +193,33 @@ pub(crate) fn prepare_gi_frame(
     } else {
         counter_words[COUNTER_STAT_CONVERGED] as f32 / active_checked as f32
     };
+    let estimated_patches = counter_words[COUNTER_STAT_ESTIMATED];
+    let variance_mean = if estimated_patches == 0 {
+        0.0
+    } else {
+        counter_words[COUNTER_STAT_VARIANCE_Q10] as f32 / (1024.0 * estimated_patches as f32)
+    };
 
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
+    // 全密闭室内（outdoor_factor <= 0.005）屏蔽室外太阳与天空重烘对静态冻结门控的误唤醒，
+    // 保留环境光、局部光源、几何/材质、相机与设置变动对门控的即时唤醒。
+    let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;
+    let gate_env_key = if enclosed_indoor {
+        GiEnvKey::new([0.0; 4], [0.0; 4], req.ambient_color)
+    } else {
+        GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color)
+    };
+    let gate_env_bake = !enclosed_indoor && req.env_bake;
     let signals = GiStaticSignals {
         scene_clean: req.scene_clean,
         light_writes_total: req.light_dirty_writes_total,
-        env_key: GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color),
-        env_bake: req.env_bake,
+        env_key: gate_env_key,
+        env_bake: gate_env_bake,
         settings_key: GiSettingsKey::new(settings),
         force_update: settings.force_update,
         active_patches,
         converged_ratio,
+        variance_mean,
     };
     let camera_static = req.view_proj == state.prev_view_proj && state.was_enabled;
     let history_ready = state.was_enabled && scgi.initialized();
@@ -211,14 +235,20 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
-    // 场景/灯光/环境变化时开启 16 帧衰减式光照响应窗口（把剩余帧数写入 scene_gate.w），
-    // 前 6 帧低滞后快追跳变、后 10 帧平滑拉升滞后压低方差，稳态即回 1/stride 低耗轮转。
-    if !gate.env_static || !gate.light_static || !gate.scene_clean || gate.env_bake {
-        state.lighting_boost_frames = 16;
-    } else if state.lighting_boost_frames > 0 {
-        state.lighting_boost_frames -= 1;
-    }
-    let lighting_boost = state.lighting_boost_frames;
+    // 按太阳变化幅度、场景流式态与密闭室内保护计算连续响应，替代一刀切 16 帧全屏重置。
+    let response_out = state.response.step(GiResponseInput {
+        dir_to_light: req.dir_to_light,
+        light_color: req.light_color,
+        ambient_color: req.ambient_color,
+        outdoor_factor: req.outdoor_factor,
+        geometry_clean: req.geometry_clean,
+        streaming_active: req.streaming_active,
+        light_static: gate.light_static,
+        env_bake: gate.env_bake,
+        env_bake_sun_only: req.env_bake_sun_only,
+        env_bake_delta: req.env_bake_delta,
+        settings_static: gate.settings_static,
+    });
 
     if gate.frozen {
         let scgi_consumer =
@@ -231,6 +261,7 @@ pub(crate) fn prepare_gi_frame(
     }
 
     let config = tables.config();
+    let center = resolve_volume_focus(camera_pos, req.scene_aabb, &config);
     let offsets = cascade_offsets(center, &config);
     let cascades = config.cascades as usize;
     let offsets_changed =
@@ -263,8 +294,8 @@ pub(crate) fn prepare_gi_frame(
         settings.budget,
     );
 
-    // 事件驱动自发光表失效：仅当场景脏或实例数变化时重算，静态漫游零重建开销。
-    if !req.scene_clean || req.instance_count != state.last_emissive_instances {
+    // 事件驱动自发光表失效：仅当几何/自发光材质真实变动或实例数变化时重算，纯非自发光贴图流送零重建。
+    if !req.emissive_scene_clean || req.instance_count != state.last_emissive_instances {
         state.emissive_built = false;
     }
     let emissive_incremental_allowed = *state
@@ -299,6 +330,16 @@ pub(crate) fn prepare_gi_frame(
         && !emissive_changed.is_empty()
         && emissive_changed.len() <= GI_PATCH_DIRTY_CAPACITY as usize;
 
+    let estimation_ready = settings.estimation
+        && req.instance_count > 0
+        && req.ray_set.is_some()
+        && pipelines.estimation().is_some();
+    let screen_chain = settings.scgi && estimation_ready;
+    let run_spatial = screen_chain && settings.spatial_filter;
+    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
+    let bounce_enabled = u32::from(settings.estimation && settings.multi_bounce)
+        | (u32::from(run_spatial && history_contiguous) << 1);
+
     let data = SurfaceCacheUniformsData {
         prev_view_proj: state.prev_view_proj,
         target_pos: center,
@@ -313,7 +354,7 @@ pub(crate) fn prepare_gi_frame(
         bounce_alloc: u32::from(settings.estimation && settings.bounce_alloc),
         frame_index,
         evict_age: EVICT_AGE,
-        bounce_enabled: u32::from(settings.estimation && settings.multi_bounce),
+        bounce_enabled,
         update_max: UPDATE_MAX,
         samples: budget_plan.samples,
         warmup: budget_plan.warmup,
@@ -321,6 +362,8 @@ pub(crate) fn prepare_gi_frame(
         light_samples: settings.light_samples,
         short_hysteresis: settings.short_hysteresis,
         emissive_intensity: settings.emissive_intensity,
+        sun_response: response_out.sun_response,
+        scene_response: response_out.scene_response,
         light_count,
         light_sample_count,
         estimation_stride: budget_plan.stride,
@@ -333,7 +376,7 @@ pub(crate) fn prepare_gi_frame(
             } else {
                 0
             },
-            lighting_boost,
+            response_out.strong_boost_frames,
         ],
     };
     tables.write_uniforms(slot, &data)?;
@@ -457,9 +500,6 @@ pub(crate) fn prepare_gi_frame(
             }
         })
         .flatten();
-    let screen_chain = settings.scgi && estimation.is_some();
-    let run_spatial = screen_chain && settings.spatial_filter;
-    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
     let spatial_filter = run_spatial.then(|| GiSpatialFilterDraw {
         pass: pipelines.spatial_filter(),
         push: pack_spatial_filter_push(
@@ -509,6 +549,7 @@ pub(crate) fn prepare_gi_frame(
             frame_index,
             irradiance_source,
             history_valid,
+            screen_temporal_alpha: response_out.screen_temporal_alpha,
             frame_set: req.frame_set,
             gi_set,
             gbuffer_set: req.gbuffer_set,
@@ -574,6 +615,7 @@ fn reset_inactive_state(
     state.was_enabled = false;
     state.emissive_built = false;
     state.last_irradiance_source = 0;
+    state.response.on_reset();
     state.gate.world_settled = false;
     state.gate.static_frames = 0;
     state.gate.frozen = false;
@@ -604,5 +646,12 @@ mod tests {
         assert!(ensure_pos < gate_pos, "scgi.ensure 必须早于 step_gi_gate");
         assert!(src.contains("scgi.reset_history();"));
         assert!(src.contains("state.gate.world_settled = false;"));
+    }
+
+    #[test]
+    fn enclosed_indoor_masks_outdoor_sun_and_sky_bake_from_freeze_gate() {
+        let src = include_str!("scheduler.rs");
+        assert!(src.contains("let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;"));
+        assert!(src.contains("let gate_env_bake = !enclosed_indoor && req.env_bake;"));
     }
 }
