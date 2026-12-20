@@ -80,6 +80,8 @@ pub(super) struct FrameScratch<'s> {
     pub(super) debug_line_scratch: Local<'s, Vec<DebugLineVertex>>,
     /// 自发光面光源聚合缓存（静态帧零全量遍历）。
     pub(super) emissive_gizmo_cache: Local<'s, EmissiveGizmoCache>,
+    /// 上次消费的场景卸载复位代数（推进时统一清空驱动缓存与后链/特性历史）。
+    pub(super) last_scene_reset_epoch: Local<'s, u64>,
 }
 
 /// 求交器取用束：设置 + 可选自治 GPU 包（设备不支持时 `gpu` 缺席）。

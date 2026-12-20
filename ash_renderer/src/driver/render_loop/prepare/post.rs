@@ -21,8 +21,8 @@ pub(in crate::driver) struct PostInput<'w> {
     pub(in crate::driver) exposure_settings: Res<'w, ExposureSettings>,
     pub(in crate::driver) color_scope_settings: ResMut<'w, ColorScopeSettings>,
     pub(in crate::driver) grading_settings: ResMut<'w, ColorGradingSettings>,
-    pub(in crate::driver) tod: Res<'w, TodGradeState>,
-    pub(in crate::driver) auto_wb: Res<'w, AutoWbState>,
+    pub(in crate::driver) tod: ResMut<'w, TodGradeState>,
+    pub(in crate::driver) auto_wb: ResMut<'w, AutoWbState>,
     pub(in crate::driver) ctx: Res<'w, Context>,
     pub(in crate::driver) time: Res<'w, Time>,
 }

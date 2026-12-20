@@ -17,7 +17,7 @@ use crate::{
         FrameUniformTable, FrameUniformsData, ImageCache, InstanceTable, MeshPool, RenderMode,
         SkySettings,
     },
-    scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings},
+    scene::{DrawListVerify, InstanceLedger, LodGroups, ResidencySettings, SceneResetEpoch},
 };
 
 use super::lighting::{FrameLight, LightQuery};
@@ -58,6 +58,8 @@ pub(in crate::driver) struct SceneInput<'w, 's> {
     pub(in crate::driver) render_mode: Res<'w, RenderMode>,
     /// 程序化天空参数（AshDriverPlugin 恒插入；天空面板与 BRP sky_set 写）。
     pub(in crate::driver) sky: Res<'w, SkySettings>,
+    /// 场景卸载复位代数（推进时清空 AABB/自发光缓存并通知后链与托管特性复位）。
+    pub(in crate::driver) scene_reset: Option<Res<'w, SceneResetEpoch>>,
 }
 
 /// 非透视投影的 near 兜底：级联的 near/d 视深换算只对透视投影成立，正交下
@@ -245,6 +247,14 @@ pub(in crate::driver) struct SceneAabbCache {
 }
 
 impl SceneAabbCache {
+    /// 整场景卸载后主动失效，避免空场或切场瞬间残留旧场景包围盒。
+    pub(in crate::driver) fn invalidate(&mut self) {
+        self.cached = None;
+        self.last_ledger_len = 0;
+        self.last_live_count = 0;
+        self.valid = false;
+    }
+
     pub(in crate::driver) fn get_or_update(
         &mut self,
         ledger: &InstanceLedger,

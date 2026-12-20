@@ -12,7 +12,7 @@
 //! | [`edit::objects`] | 对象生命周期：spawn 克隆/换柄 + increment_stats 账本读数 |
 //! | [`edit::shapes`] | 测试实体：spawn_shape 五形状 + 颜色/PBR 参数、spawn_lod 阶梯体 |
 //! | [`edit::generate`] | 大场景生成：generate_scene 批量铺实例、chunk 生成/盘点/整块删除 |
-//! | [`edit::assets`] | 资产内容变更与运行期动态加载：mutate/load_mesh/load_image/load_world/reload |
+//! | [`edit::assets`] | 资产内容变更与运行期动态加载/卸载：mutate/load_mesh/load_image/load_world/unload_world/reload |
 //! | [`features::cull`] | 视锥/遮挡剔除：cull_stats 对照、开关、Hi-Z 读回与遮挡判定参照 |
 //! | [`features::lod`] | LOD：lod_census 档位对照、开关与判据参数 |
 //! | [`features::cluster`] | cluster 光照与透明层：灯表增删改读、cluster/透明排序对照 |
@@ -70,6 +70,7 @@ use self::{
     edit::{
         assets::{
             load_image_cmd, load_mesh_cmd, load_world_cmd, mutate_asset_cmd, reload_asset_cmd,
+            unload_world_cmd,
         },
         generate::{chunk_census, chunk_despawn, generate_chunks_cmd, generate_scene},
         mouse::{
@@ -115,7 +116,7 @@ use self::{
 /// 惯例只 `add_plugins`，方法注册收在本插件内（协议面注册单点）。
 pub struct AshRemotePlugin;
 
-/// 场景编辑与输入注入方法族（30 个）。
+/// 场景编辑与输入注入方法族（31 个）。
 fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/scene_tree", scene_tree)
@@ -140,6 +141,7 @@ fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/load_mesh", load_mesh_cmd)
         .with_method_main("ash_renderer/load_image", load_image_cmd)
         .with_method_main("ash_renderer/load_world", load_world_cmd)
+        .with_method_main("ash_renderer/unload_world", unload_world_cmd)
         .with_method_main("ash_renderer/reload_asset", reload_asset_cmd)
         .with_method_main("ash_renderer/increment_stats", increment_stats)
         .with_method_main("ash_renderer/mouse_move", mouse_move)
@@ -315,18 +317,34 @@ mod tests {
     use bevy_remote::RemoteMethods;
 
     #[test]
-    fn registers_all_106_custom_brp_methods() {
+    fn registers_all_107_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
-        let custom_count = methods
+        let custom_names: Vec<String> = methods
             .methods()
             .into_iter()
             .filter(|name| name.starts_with("ash_renderer/"))
-            .count();
+            .collect();
         assert_eq!(
-            custom_count, 106,
-            "BRP 自定义方法总数必须为 106 项（原有 104 项全部兼容 + 2 项选中描边接口）"
+            custom_names.len(),
+            107,
+            "BRP 自定义方法总数必须为 107 项（原有 106 项全部兼容 + 1 项纯底层 unload_world 接口）"
         );
+        assert!(
+            custom_names.iter().any(|n| n == "ash_renderer/unload_world"),
+            "必须注册纯底层 ash_renderer/unload_world 接口"
+        );
+        for forbidden in [
+            "ash_renderer/scene_list",
+            "ash_renderer/scene_status",
+            "ash_renderer/switch_scene",
+            "ash_renderer/apply_scene_preset",
+        ] {
+            assert!(
+                !custom_names.iter().any(|n| n == forbidden),
+                "场景管理职责归外置 agy-scenes 插件，严禁在渲染器注册 {forbidden}"
+            );
+        }
     }
 }
