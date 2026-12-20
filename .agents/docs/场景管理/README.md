@@ -4,7 +4,7 @@ kind: catalog
 project: ash_renderer
 title: ash_renderer 测试场景管理
 subtitle: 现役三大测试场景档案、特点与可测能力矩阵、最新实测结果与渲染器控制台真源
-updated_at: "2026-12-19"
+updated_at: "2026-12-20"
 assets_root: assets
 default_scene: sponza
 renderer:
@@ -55,11 +55,11 @@ categories:
 
 # `ash_renderer` 测试场景管理
 
-这里是 `ash_renderer` 的专用测试场景管理目录，作为**人工查阅、Antigravity `agy-scenes` 可视化面板、以及步骤 16 渲染器内部场景注册表的唯一档案真源**。
+这里是 `ash_renderer` 的专用测试场景管理目录，作为**人工查阅与 Antigravity `agy-scenes` 可视化插件的唯一场景档案真源**（场景管理功能统一留在外置 `agy-scenes` 插件并通过启动参数与 BRP Remote 远程控制渲染器，渲染器本体不内置场景清单与管理界面）。
 
 当前目录聚焦管理本机已落位、持续参与日常开发与回归验收的 **3 个现役主力测试场景**（`Sponza`、`Zero Day`、`Emerald Square Day`），覆盖从 **30 m 轻量古建半室外中庭**、**500 MB 7,159 图元密闭科幻机房** 到 **344 m 现代晴日商业街区** 三种互补尺度与光照形态。后续步骤（18～20）尚未落位的新场景不提前在目录里堆空壳文件夹，而统一登记在文末「后续阶段预留场景规划」中，待真实资产落地后再按规范入档。
 
-> **资产存放红线**：所有外部 `.gltf` / `.glb` / `.bin` / 贴图与源压缩包一律存放在仓库根 `assets/`，并写入 `.git/info/exclude`（及 `assets/external/.gitignore`）彻底排除在 Git 之外；本目录只保存纯文本档案与轻量实测截图。完整下载与离线转换说明见 [测试场景资产获取与处理](../笔记/宿主与场景/测试场景资产获取与处理.md)，渲染器内场景切换与工具建设见 [步骤 16：场景管理](../开发步骤/16-场景管理/README.md)。
+> **资产存放红线**：所有外部 `.gltf` / `.glb` / `.bin` / 贴图与源压缩包一律存放在仓库根 `assets/`，并写入 `.git/info/exclude`（及 `assets/external/.gitignore`）彻底排除在 Git 之外；本目录只保存纯文本档案与轻量实测截图。完整下载与离线转换说明见 [测试场景资产获取与处理](../笔记/宿主与场景/测试场景资产获取与处理.md)；测试场景按五大分类收拢至 `assets/scenes/<分类>/<场景名>/`、渲染器纯底层远程卸载配合与 `agy-scenes` Remote 联调计划见 [步骤 16：场景管理](../开发步骤/16-场景管理/README.md)（现役三场景文件待 `16.1` 施工归位后再同步更新各档案 `asset_path`）。
 
 ## 当前三大测试场景横向总览
 
@@ -82,7 +82,7 @@ categories:
 
 ## 目录规范与 `schema: agy-scenes/v1` 规则
 
-本目录严格遵循 `agy-scenes` 插件规则，以便插件面板、自动化脚本和后续 `ash_renderer` 内置注册表共用同一套元数据：
+本目录严格遵循 `agy-scenes` 插件规则，以便插件面板与自动化脚本共用同一套场景档案，同时保持 `ash_renderer` 渲染器本体只认纯文件路径、不内置场景管理：
 
 1. **目录排布**：每个现役场景占用一个 `NN-<scene-id>/` 子目录，内含 `README.md` 与 `_assets/`（存放封面 `cover.png` 及多张实测对比图）。
 2. **YAML Frontmatter 字段约定（`kind: scene`）**：
@@ -95,28 +95,28 @@ categories:
 3. **本机状态探测与启动/切换机制**：
    - `agy-scenes` 面板会实时检查 `assets/<asset_path>` 与 `.git/info/exclude`，展示真实文件数与字节占用；
    - 点击**「以此场景打开渲染器」**按 `publish` → `Release` → `Debug` → `cargo run` 优先级传 `--scene <asset_path> --scene-loader <stream|legacy>` 启动，等待骨架就绪后自动通过 BRP 套用该场景默认机位与光照预设；
-   - 点击**「切换到此场景」**优先探测运行中渲染器（BRP `:15702` / `:15710`）是否支持 `ash_renderer/switch_scene`（步骤 16.2 落地后零重启就地热切），早期版本自动执行托管平滑重启切场，并支持 `ash_renderer/load_world` 叠加加载与实时点击机位书签跳转。
+   - 点击**「切换到此场景」**：在步骤 `16.2`～`16.3` 落地后，优先探测运行中渲染器（BRP `:15702` / `:15710`）是否支持 `ash_renderer/unload_world` + `ash_renderer/load_world` 组合，由插件经 Remote 依次编排「卸载旧场景 → 加载目标路径 → 套用机位与光照预设」实现零重启切场；对旧版二进制自动执行托管平滑重启切场，并保留 `ash_renderer/load_world` 叠加加载与实时点击机位书签跳转。
 
 ## 新场景入档清单
 
 后续新增任何测试场景时，统一按以下四步操作，禁止只建空目录占位：
 
-1. 将转换好的 `.gltf` / `.glb` 资产落位至 `assets/<dir>/`，并把目录前缀写入 `.git/info/exclude`；
+1. 将转换好的 `.gltf` / `.glb` 资产按分类落位至 `assets/scenes/<分类>/<场景名>/`（对应 `indoor` / `outdoor` / `nature` / `material` / `water` 五大分类），并确认 `.git/info/exclude` 已配置 `assets/scenes/`；
 2. 实机运行渲染器确认加载、光影与 Vulkan Validation + SyncVal **0 VUID / 0 SYNC**，采集封面图与代表性验收截图放入 `NN-<scene-id>/_assets/`；
 3. 按 `schema: agy-scenes/v1` 创建 `NN-<scene-id>/README.md`，填齐场景特点、可测项目、最新实测数据、已核实机位与获取命令；
 4. 更新本页「当前三大测试场景横向总览」表，`agy-scenes` 面板会自动监听刷新并展示新场景。
 
 ## 后续阶段预留场景规划（尚未落位，待对应步骤入档）
 
-以下候选场景按开发步骤路线预留，待实际拉取/转换并完成首次实机加载后再正式建立编号档案文件夹：
+以下候选场景按步骤 16 定案的 `assets/scenes/<分类>/<场景名>/` 路径规范预留（现役三场景将在 `16.1` 施工时由旧路径同步归位至 `scenes/indoor/sponza/`、`scenes/indoor/zero_day/`、`scenes/outdoor/emerald_square_day/`），待实际拉取/转换并完成首次实机加载后再正式建立编号档案文件夹：
 
 | 规划 ID | 名称与定位 | 归属步骤 | 计划资产路径（相对 `assets/`） | 当前状态 |
 |---|---|---|---|---|
-| `emerald-square-dusk` | NVIDIA ORCA Emerald Square Dusk（黄昏商业街区） | 步骤 16 / 17 / 18.2 | `emerald/emerald_square_dusk/EmeraldSquare_Dusk.gltf` | 本机已有源包 `assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Dusk.fbx`，按需跑四步转换即可转正 |
-| `bistro` | Amazon Lumberyard Bistro（复杂室内外混合街景） | 步骤 17 / 18 | `bistro/Exterior/BistroExterior.gltf` | 备选未拉取，用于室内外穿透与高密招牌/玻璃压力测试 |
-| `poly-haven-pack` | Poly Haven 真 PBR 材质标定单品包 | 步骤 19 | `polyhaven/` | 备选按需拉取（可通过 `tools/fetch_polyhaven.py` 自动下载） |
-| `s18-lab-forest-shelter` | 林地与遮蔽屋檐小实验场 | 步骤 18.1 / 18.4 | `nature/s18_lab_forest_shelter/scene.gltf` | 步骤 18 开工前选型（体积雾神光 + 淋雨遮蔽） |
-| `s18-lab-sky-horizon` | 360° 开阔平地天空观察台 | 步骤 18.2 / 18.3 | `nature/s18_lab_sky_horizon/scene.gltf` | 步骤 18 开工前选型（日夜星月 + 体积云） |
-| `s18-nature-valley` | 大自然山谷与远山森林大场景 | 步骤 18.5 | `nature/s18_nature_valley/scene.gltf` | 步骤 18 开工前选型（多天气自然环境综合主战场） |
-| `s19-surface-lab` | 次世代表面大小双层材质展台（树叶/皮肤/绒毛/头发） | 步骤 19 | `materials/s19_surface_lab/scene.gltf` | 步骤 19 开工前选型 |
-| `s20-water-suite` | 湖泊 / 河流 / 大海双层水体测试套件 | 步骤 20 | `water/s20_water_suite/scene.gltf` | 步骤 20 开工前选型 |
+| `emerald-square-dusk` | NVIDIA ORCA Emerald Square Dusk（黄昏商业街区） | 步骤 17 / 18.2 | `scenes/outdoor/emerald_square_dusk/EmeraldSquare_Dusk.gltf` | 本机已有源包 `assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Dusk.fbx`，按需跑四步转换即可转正 |
+| `bistro` | Amazon Lumberyard Bistro（复杂室内外混合街景） | 步骤 17 / 18 | `scenes/outdoor/bistro/Exterior/BistroExterior.gltf` | 备选未拉取，用于室内外穿透与高密招牌/玻璃压力测试 |
+| `poly-haven-pack` | Poly Haven 真 PBR 材质标定单品包 | 步骤 19 | `scenes/material/polyhaven/` | 备选按需拉取（可通过 `tools/fetch_polyhaven.py` 自动下载） |
+| `s18-lab-forest-shelter` | 林地与遮蔽屋檐小实验场 | 步骤 18.1 / 18.4 | `scenes/nature/s18_lab_forest_shelter/scene.gltf` | 步骤 18 开工前选型（体积雾神光 + 淋雨遮蔽） |
+| `s18-lab-sky-horizon` | 360° 开阔平地天空观察台 | 步骤 18.2 / 18.3 | `scenes/nature/s18_lab_sky_horizon/scene.gltf` | 步骤 18 开工前选型（日夜星月 + 体积云） |
+| `s18-nature-valley` | 大自然山谷与远山森林大场景 | 步骤 18.5 | `scenes/nature/s18_nature_valley/scene.gltf` | 步骤 18 开工前选型（多天气自然环境综合主战场） |
+| `s19-surface-lab` | 次世代表面大小双层材质展台（树叶/皮肤/绒毛/头发） | 步骤 19 | `scenes/material/s19_surface_lab/scene.gltf` | 步骤 19 开工前选型 |
+| `s20-water-suite` | 湖泊 / 河流 / 大海双层水体测试套件 | 步骤 20 | `scenes/water/s20_lake_lab/` ～ `scenes/water/s20_ocean_open/` | 步骤 20 开工前选型 |
