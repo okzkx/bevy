@@ -273,7 +273,10 @@ pub(super) fn run_feature_stage<'rt, 't>(
         },
         &mut core.scratch.debug_line_scratch,
     )?;
-    let post_prepared = core.shading.post.prepare(slot, display_mode)?;
+    let post_prepared = core
+        .shading
+        .post
+        .prepare(slot, display_mode, sc.streaming_active)?;
     {
         let feature_out = &mut core.aux.feature_host.blackboard_mut().feature;
         feature_out.exposure_set = Some(post_prepared.draw.exposure_state_set());

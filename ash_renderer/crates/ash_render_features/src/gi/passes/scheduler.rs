@@ -114,6 +114,8 @@ pub struct GiPrepareContext<'a> {
     pub streaming_active: bool,
     pub outdoor_factor: f32,
     pub env_bake: bool,
+    pub env_bake_sun_only: bool,
+    pub env_bake_delta: f32,
     pub dir_to_light: [f32; 4],
     pub light_color: [f32; 4],
     pub ambient_color: [f32; 4],
@@ -225,8 +227,8 @@ pub(crate) fn prepare_gi_frame(
         streaming_active: req.streaming_active,
         light_static: gate.light_static,
         env_bake: gate.env_bake,
-        env_bake_sun_only: false,
-        env_bake_delta: 0.0,
+        env_bake_sun_only: req.env_bake_sun_only,
+        env_bake_delta: req.env_bake_delta,
         settings_static: gate.settings_static,
     });
 

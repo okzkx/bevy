@@ -160,6 +160,10 @@ pub struct FeatureBlackboardOutputs {
     pub ibl_set: Option<DescSet>,
     /// 本帧是否触发天空 IBL 重烘（供 GI 等感知环境变化）。
     pub ibl_baked_this_frame: bool,
+    /// 本帧 IBL 重烘是否仅由太阳方向/颜色变动引起（供 GI 协同避免松手后二次重置）。
+    pub ibl_bake_sun_only: bool,
+    /// 本帧 IBL 重烘对应的太阳变化归一化幅度（`[0.0, 1.0]`）。
+    pub ibl_bake_delta: f32,
     /// 写入主帧 UBO 的 IBL 摘要 `(ibl_enabled, ibl_mode, ibl_intensity)`。
     pub ibl_frame_summary: Option<(u32, u32, f32)>,
     /// 阴影级联采样集（供延迟合成、透明前向与体积雾消费）。

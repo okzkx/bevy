@@ -302,6 +302,8 @@ impl RenderFeature for GiFeature {
             streaming_active,
             outdoor_factor,
             env_bake: bb.feature.ibl_baked_this_frame,
+            env_bake_sun_only: bb.feature.ibl_bake_sun_only,
+            env_bake_delta: bb.feature.ibl_bake_delta,
             dir_to_light: bb.sun.dir_to_light,
             light_color: bb.sun.light_color,
             ambient_color: bb.sun.ambient_color,

@@ -122,6 +122,12 @@ impl RenderFeature for IblFeature {
         // 无论是否触发脏帧重烘或是否开档，必稳定发布 IBL 恒绑集与主帧 UBO 摘要
         ctx.blackboard.feature.ibl_set = Some(self.gpu.frame_set());
         ctx.blackboard.feature.ibl_baked_this_frame = baked_this_frame;
+        ctx.blackboard.feature.ibl_bake_sun_only = plan.capture && plan.sun_only_change;
+        ctx.blackboard.feature.ibl_bake_delta = if plan.capture {
+            plan.sun_change_delta
+        } else {
+            0.0
+        };
         ctx.blackboard.feature.ibl_frame_summary = Some((
             u32::from(ibl_active),
             self.settings.mode,

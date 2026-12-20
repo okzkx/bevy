@@ -7,15 +7,26 @@
 //! 两者都只读设置/场景、只写时域状态；真正写 GPU 由 [`crate::render::PostGpu::prepare`]
 //! 统一完成（BRP / 面板与帧循环读同一份设置）。
 
-use bevy::prelude::*;
+use bevy::{camera::Camera, ecs::system::SystemParam, prelude::*};
 
 use crate::common::error_syntax::OnceLog;
 use crate::render::{
     gi_port, AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context,
     GiSettings, PostGpu, RenderFeatureHost, TodGradeState,
 };
-use crate::scene::SunOrbit;
+use crate::scene::{InstanceLedger, StreamingLoadProgress, SunOrbit};
 use ash_macros::system;
+
+/// 紧凑室内/半室内流式场景包围盒最大边长启发阈值（米）。
+const COMPACT_INDOOR_AABB_MAX_EXTENT: f32 = 80.0;
+
+/// 供 `update_tod_grade` 感知流式几何完整度与相机是否处于紧凑场景包围盒内的组合参数。
+#[derive(SystemParam)]
+pub(in crate::driver) struct TodStreamingProbe<'w, 's> {
+    stream_progress: Option<Res<'w, StreamingLoadProgress>>,
+    ledger: Option<Res<'w, InstanceLedger>>,
+    cameras: Query<'w, 's, &'static GlobalTransform, With<Camera>>,
+}
 
 /// TOD：每帧按太阳仰角插值，并按相机纯几何天空开放度平滑衰减封闭室内偏色。
 /// 没有 `SunOrbit`（无太阳场景）时沿用上次仰角；关闭 GI 时退回全额室外权重。
@@ -26,6 +37,7 @@ pub(in crate::driver) fn update_tod_grade(
     sun: Query<&SunOrbit>,
     gi_settings: Res<GiSettings>,
     feature_host: Option<Res<RenderFeatureHost>>,
+    probe: TodStreamingProbe,
     time: Res<Time>,
 ) {
     let elevation_deg = sun
@@ -39,7 +51,36 @@ pub(in crate::driver) fn update_tod_grade(
             .as_deref()
             .and_then(gi_port::camera_sky_openness)
     };
-    tod.refresh_with_outdoor(&settings.tod, elevation_deg, sky_openness, time.delta_secs());
+    let stream_prog = probe.stream_progress.as_deref();
+    let stream_meshes_pending = stream_prog
+        .is_some_and(|p| p.active && (p.meshes_ready + p.meshes_failed < p.meshes_total));
+    let ledger_geo_pending = probe
+        .ledger
+        .as_deref()
+        .is_some_and(|l| l.assembly_pending() > 0 || l.stats.mesh_pending_dirty_rows > 0);
+    let geometry_incomplete = stream_meshes_pending || ledger_geo_pending;
+    let cam_pos = probe.cameras.iter().next().map(GlobalTransform::translation);
+    let compact_indoor_hint = stream_prog
+        .and_then(|p| p.scene_aabb)
+        .is_some_and(|(mn, mx)| {
+            (mx - mn).max_element() < COMPACT_INDOOR_AABB_MAX_EXTENT
+                && cam_pos.is_some_and(|p| {
+                    p.x >= mn.x
+                        && p.x <= mx.x
+                        && p.y >= mn.y
+                        && p.y <= mx.y
+                        && p.z >= mn.z
+                        && p.z <= mx.z
+                })
+        });
+    tod.refresh_for_streaming_state(
+        &settings.tod,
+        elevation_deg,
+        sky_openness,
+        time.delta_secs(),
+        geometry_incomplete,
+        compact_indoor_hint,
+    );
 }
 
 /// 自动白平衡：读颜色校验最近一次快照的 CbCr 直方图，委托 [`AutoWbState::update`]
