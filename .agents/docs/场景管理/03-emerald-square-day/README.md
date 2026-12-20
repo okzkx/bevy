@@ -10,10 +10,10 @@ tier: large
 status: active
 status_label: 现役主力 · 户外大世界
 default_loader: stream
-asset_path: emerald/emerald_square_day/EmeraldSquare_Day.gltf
-asset_dir: emerald/emerald_square_day
+asset_path: scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf
+asset_dir: scenes/outdoor/emerald_square_day
 source_path: assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Day.fbx
-exclude_pattern: assets/emerald/
+exclude_pattern: assets/scenes/
 cover: _assets/cover.png
 tags: ["城市街区", "户外大场景", "344米尺度", "2K贴图流送", "CSM/SCGI精修", "ORCA"]
 related_steps: ["12.3", "12.4", "13.15", "14.3", "14.4", "14.5", "15.8", "15.11", "16", "17.1", "17.2", "17.3", "18.1", "18.4", "19.2"]
@@ -156,14 +156,14 @@ bookmarks:
     pitch_deg: 30.0
     radius: 420.0
 acquisition:
-  summary: 从 NVIDIA 官网下载 EmeraldSquare_v4_1.zip 解压至 assets/external/orca/EmeraldSquare_v4_1/，再执行仓内 fbx2gltf.py 四步一键转换产出标准 glTF。
+  summary: 从 NVIDIA 官网下载 EmeraldSquare_v4_1.zip 解压至 assets/external/orca/EmeraldSquare_v4_1/，再执行仓内 fbx2gltf.py 四步一键转换产出标准 glTF 至 assets/scenes/outdoor/emerald_square_day/。
   commands:
     - label: 四步一键转换 FBX → glTF（需要 Blender + Pillow）
-      cmd: "python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py convert assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Day.fbx assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf"
+      cmd: "python ash_renderer/tools/fbx_to_gltf/fbx2gltf.py convert assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Day.fbx assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf"
     - label: 以流式加载启动 Emerald Square Day
-      cmd: "cargo run -p ash_renderer --bin ash_renderer --release -- --scene emerald/emerald_square_day/EmeraldSquare_Day.gltf --scene-loader stream"
+      cmd: "cargo run -p ash_renderer --bin ash_renderer --release -- --scene scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf --scene-loader stream"
 summary: 344.6 m 对角线的 NVIDIA ORCA 晴日现代商业街区（2,476 实例 / 220 材质 / 336 张 2K PNG），是 1.33 GiB 贴图流送、大世界 CSM/SCGI 与步骤 17 三段画质精修的头号户外主战场；功能与验证层全绿（GPU 5.34 ms / 0 VUID），3 项画质待优已立案至步骤 17。
-updated_at: "2026-12-19"
+updated_at: "2026-12-20"
 ---
 
 # Emerald Square Day · 晴日现代商业街区
@@ -213,12 +213,12 @@ Emerald Square Day 来自 NVIDIA ORCA，是三个现役场景中**空间跨度�
 
 ## 资产核对与离线转换流水线
 
-- **落位路径**：`assets/emerald/emerald_square_day/EmeraldSquare_Day.gltf`（共 338 个文件：`.gltf` + `.bin` + 336 张 PNG，约 `834.64 MiB`）
+- **落位路径**：`assets/scenes/outdoor/emerald_square_day/EmeraldSquare_Day.gltf`（共 338 个文件：`.gltf` + `.bin` + 336 张 PNG，约 `834.64 MiB`）
 - **结构口径**：`159` meshes / `278` primitives / `1,035` nodes / `2,476` instances / `220` materials（`182 OPAQUE` / `29 MASK` / `9 BLEND`）/ `metallicRoughnessTexture 220` / `occlusionTexture 0` / `extensionsUsed = []`
 - **仓内四步一键转换（`ash_renderer/tools/fbx_to_gltf/fbx2gltf.py`）**：
   1. Blender 导出分离式 glTF 并解码 DDS → PNG；
   2. `fix_gltf_orm.py` 改接 220 份 ORM 贴图并清理 `KHR_materials_specular`；
   3. `tools/fix_gltf_alpha.py` 纠偏 18 份 alpha 语义；
   4. `fix_gltf_look.py` 丢弃 3 处占位图元并将 9 份玻璃材质设为 `BLEND`。
-- **源包与 Git 排除**：源包 `assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Day.fbx` 已由 `assets/external/.gitignore` 忽略；转换产物目录 `assets/emerald/` 已写入 `.git/info/exclude`。
+- **源包与 Git 排除**：源包 `assets/external/orca/EmeraldSquare_v4_1/EmeraldSquare_Day.fbx` 已由 `assets/external/.gitignore` 忽略；转换产物统一位于 `assets/scenes/` 并已写入 `.git/info/exclude`。
 - **延伸参考**：[测试场景资产获取与处理](../../笔记/宿主与场景/测试场景资产获取与处理.md) ｜ [步骤 17：SCGI 与阴影渲染缺陷专项优化](../../开发步骤/17-SCGI与阴影渲染缺陷专项优化/README.md) ｜ [glTF 资产变更记录](../../开发步骤/待修复清单/glTF资产变更记录.md)
