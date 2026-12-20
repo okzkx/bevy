@@ -64,12 +64,13 @@ fn shadow_rpdb_analytic(ci: u32, n: vec3f, no_l: f32, texel_world: f32, inv_span
     let axis_y = normalize(vec3f(vp[0].y, vp[1].y, vp[2].y));
     let nx = dot(n, axis_x);
     let ny = dot(n, axis_y);
-    let nz = max(no_l, 0.25);
-    let slope_texel = clamp(vec2f(-nx / nz, ny / nz), vec2f(-1.25), vec2f(1.25));
+    let nz = max(no_l, 0.22);
+    let slope_texel = clamp(vec2f(-nx / nz, ny / nz), vec2f(-2.5), vec2f(2.5));
     return slope_texel * (texel_world * inv_span * map_size);
 }
 
-// 单级联硬件 PCF / 物理 PCSS v2：硬件深度偏置已在光栅期生效，片元端仅用轻量法线抬升 + 解析 RPDB。
+// 单级联硬件 PCF / 物理 PCSS v2：配合 D32_SFLOAT 与深度重建几何平面法线，
+// 仅需轻量法线抬升（抑制薄壳穿缝白线与 Peter-Panning）+ Blocker/PCF 双向解析 RPDB。
 fn shadow_eval_cascade(
     ci: u32,
     world_pos: vec3f,
@@ -81,8 +82,8 @@ fn shadow_eval_cascade(
     let inv_map = 1.0 / map_size;
     let texel_world = shadow.texel_world[ci];
     let inv_span = shadow.inv_span[ci];
-    // 硬件 depthBias 已承担三角形斜率偏置，这里仅需 0.20~0.65 texel 轻法线抬升（抑制薄壳穿缝与 Peter-Panning）
-    let normal_lift = texel_world * (0.20 + 0.45 * (1.0 - no_l));
+    // D32_SFLOAT + 几何平面法线 + 双向 RPDB 下收紧法线抬升，清零 Zero Day 薄壳接缝白线并收紧挑檐脱脚
+    let normal_lift = texel_world * (0.10 + 0.25 * (1.0 - no_l));
     let lifted = world_pos + n * normal_lift;
     let cs = shadow.cascade_view_proj[ci] * vec4f(lifted, 1.0);
     let ndc = cs.xyz / cs.w;
@@ -100,13 +101,16 @@ fn shadow_eval_cascade(
     let tan_sun = max(shadow.pcss_params.x, 0.0);
     let hard_mode = tan_sun <= 0.001;
 
-    // 微小常数偏置（适配 D32_SFLOAT 浮点精度）
-    let base_bias = max(0.00008, 0.15 * texel_world * inv_span);
+    // 微小常数偏置（适配 D32_SFLOAT 24-bit 尾数精度）
+    let base_bias = max(0.00002, 0.08 * texel_world * inv_span);
     let own_z = ndc.z + base_bias;
 
     let rot_c = cos(rot);
     let rot_s = sin(rot);
     let inv_texel = 1.0 / max(texel_world, 1e-4);
+
+    // 提前计算解析接收面斜率梯度（RPDB），同时服务 Blocker 搜索与 PCF 滤波，消除平地自遮蔽条纹。
+    let rpdb = shadow_rpdb_analytic(ci, n, no_l, texel_world, inv_span, map_size);
 
     // 世界尺度锚定默认滤波与 PCSS 半影上下界，消除跨 c0→c1 级联时半影软硬度瞬间跳变。
     let min_penumbra_m = 0.008;
@@ -120,6 +124,7 @@ fn shadow_eval_cascade(
         // 世界尺度 blocker 搜索半径：消除近硬远糊的物理尺度倒挂
         let search_m = clamp(0.16 + 10.0 * tan_sun, 0.06, 0.55);
         let search_texels = clamp(search_m * inv_texel, 1.0, 5.5);
+        let blocker_rpdb_max = max(search_texels * 1.25, 1.5) * texel_world * inv_span;
         let max_px = i32(map_size) - 1;
         let center_px = uv * map_size;
         let inv_blocker_taps = 1.0 / f32(blocker_taps);
@@ -131,17 +136,20 @@ fn shadow_eval_cascade(
         for (var i = 0u; i < blocker_taps; i = i + 1u) {
             let r = sqrt((f32(i) + 0.5) * inv_blocker_taps) * search_texels;
             let off_px = vec2f(rc, rs) * r;
+            let off_uv = off_px * inv_map;
             let sample_px = clamp(vec2<i32>(center_px + off_px), vec2<i32>(0), vec2<i32>(max_px));
             let d = textureLoad(shadow_map_array, sample_px, layer, 0);
-            if (d > own_z) {
-                blocker_sum = blocker_sum + d;
+            let rpdb_delta = clamp(dot(rpdb, off_uv), -blocker_rpdb_max, blocker_rpdb_max);
+            let ref_z = clamp(own_z + rpdb_delta, 0.0, 1.0);
+            if (d > ref_z) {
+                blocker_sum = blocker_sum + (d - rpdb_delta);
                 blocker_count = blocker_count + 1u;
             }
             let nc = rc * SHADOW_STEP_C - rs * SHADOW_STEP_S;
             rs = rc * SHADOW_STEP_S + rs * SHADOW_STEP_C;
             rc = nc;
         }
-        // 早退 ①：无遮挡体 → 全亮直出，跳过全部 PCF 循环与解析 RPDB
+        // 早退 ①：无遮挡体 → 全亮直出，跳过全部 PCF 循环
         if (blocker_count == 0u) {
             return 1.0;
         }
@@ -150,15 +158,14 @@ fn shadow_eval_cascade(
         let penumbra_m = blocker_dist_m * tan_sun * 2.0;
         let world_r_texels = clamp(penumbra_m, min_penumbra_m, max_penumbra_m) * inv_texel;
         radius_texels = clamp(world_r_texels, 0.35, 8.0);
-        // 早退 ②：搜索盘全遮挡且半影半径落于搜索盘内 → 实心影区直接返回 0.0，省去全部 PCF 与 RPDB
+        // 早退 ②：搜索盘全遮挡且半影半径落于搜索盘内 → 实心影区直接返回 0.0，省去全部 PCF
         if (blocker_count == blocker_taps && radius_texels <= search_texels * 0.95) {
             return 0.0;
         }
     }
 
-    // 推迟到 PCSS 双端早退之后再算解析 RPDB，全亮/全暗像素零额外开销
-    let rpdb = shadow_rpdb_analytic(ci, n, no_l, texel_world, inv_span, map_size);
-    let max_rpdb_z = 1.5 * texel_world * inv_span;
+    // 滤波端 RPDB 上限与实际半影半径联动，消除宽半影迎光侧自遮蔽暗带与平地条纹
+    let max_rpdb_z = max(radius_texels * 1.25, 1.5) * texel_world * inv_span;
     let inv_pcf_taps = 1.0 / f32(pcf_taps);
     let radius_uv = radius_texels * inv_map;
 

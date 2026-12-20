@@ -8,6 +8,7 @@
 // #import core/frame
 // #import lighting/shadow_ubo
 // #import lighting/shadow
+// #import lighting/shadow_geom
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -21,10 +22,15 @@ fn screen_space_contact_shadow(
     world_pos: vec3f,
     n: vec3f,
     l: vec3f,
+    no_l: f32,
     view_depth: f32,
     pixel: vec2f,
 ) -> f32 {
     if (shadow.contact_params.x < 0.5 || view_depth > 28.0) {
+        return 1.0;
+    }
+    let grazing_fade = smoothstep(0.04, 0.16, no_l);
+    if (grazing_fade <= 0.001) {
         return 1.0;
     }
     let steps = clamp(u32(shadow.contact_params.y + 0.5), 4u, 20u);
@@ -33,7 +39,7 @@ fn screen_space_contact_shadow(
     let near = max(shadow.screen_params.z, 0.01);
     // 随视距温和放大步进总长，保证中距依然能跨过屏幕像素，同时上限严控防薄片背后黑边
     let ray_len = min(base_len * (1.0 + view_depth * 0.035), 0.55);
-    let start_pos = world_pos + n * (0.006 + view_depth * 0.0005);
+    let start_pos = world_pos + n * (0.008 + view_depth * 0.001) + l * 0.002;
     let jitter = shadow_ign(pixel + vec2f(5.0, 11.0));
     // 循环外把射线起终点投到裁剪空间，步进内做线性插值省掉每步 mat4×vec4 与纹理尺寸查询。
     let clip_start = frame.view_proj * vec4f(start_pos, 1.0);
@@ -78,7 +84,7 @@ fn screen_space_contact_shadow(
         }
     }
     let dist_fade = 1.0 - smoothstep(20.0, 28.0, view_depth);
-    return 1.0 - hit * dist_fade * 0.92;
+    return 1.0 - hit * dist_fade * grazing_fade * 0.92;
 }
 
 @fragment
@@ -90,20 +96,33 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     }
     let n_raw = textureLoad(normal_tex, pixel_i, 0).xyz;
     let n_len = length(n_raw);
-    let n = select(vec3f(0.0, 1.0, 0.0), n_raw / max(n_len, 1e-6), n_len > 1e-5);
+    let shading_n = select(vec3f(0.0, 1.0, 0.0), n_raw / max(n_len, 1e-6), n_len > 1e-5);
     let l = normalize(select(vec3f(0.0, 1.0, 0.0), frame.dir_to_light.xyz, length(frame.dir_to_light.xyz) > 1e-5));
-    let no_l = dot(n, l);
-    if (no_l <= 0.0) {
-        // 背光面零阴影采样早退（解析 RPDB 不依赖屏幕导数，反投影一并跳过）
+    let world_pos = world_from_depth(in.uv, depth, frame.inv_view_proj);
+    let dims = vec2<i32>(vec2u(textureDimensions(depth_tex)));
+    // 统一采用深度重建干净几何平面法线做阴影抬升、解析斜率补偿与接触阴影，剥离法线贴图凹凸噪音。
+    let geom_n = shadow_geom_normal(
+        depth_tex,
+        pixel_i,
+        dims,
+        world_pos,
+        depth,
+        shading_n,
+        frame.inv_view_proj,
+        frame.camera_pos.xyz,
+    );
+    let no_l_geom = dot(geom_n, l);
+    let no_l_shade = dot(shading_n, l);
+    if (no_l_geom <= -0.02 || (no_l_geom <= 0.0 && no_l_shade <= 0.0)) {
         return vec4f(0.0, 0.0, 0.0, 1.0);
     }
+    let no_l = max(no_l_geom, 0.0);
 
-    let world_pos = world_from_depth(in.uv, depth, frame.inv_view_proj);
-    let csm_vis = shadow_eval_screen(world_pos, n, no_l, in.clip.xy);
+    let csm_vis = shadow_eval_screen(world_pos, geom_n, no_l, in.clip.xy);
     var vis = csm_vis;
     if (csm_vis > 0.02) {
         let view_depth = dot(world_pos - shadow.camera_pos.xyz, shadow.camera_forward.xyz);
-        let contact = screen_space_contact_shadow(world_pos, n, l, view_depth, in.clip.xy);
+        let contact = screen_space_contact_shadow(world_pos, geom_n, l, no_l, view_depth, in.clip.xy);
         vis = min(csm_vis, contact);
     }
     return vec4f(clamp(vis, 0.0, 1.0), 0.0, 0.0, 1.0);
