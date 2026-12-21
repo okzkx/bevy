@@ -3,8 +3,8 @@ schema: agy-steps/v1
 kind: step
 id: 18
 title: 外置编辑器协议补齐与Egui工具窗口退场
-status: planned
-status_label: 已立案待开工
+status: in_progress
+status_label: 施工中
 summary: 承接原外置拓展 #26 并配合独立 Rust Tauri / AGY 全局外置编辑器仓（agy-scenes），先补齐 BRP 只读设置/管线追踪/聚合快照、大场景增量实体树/属性详情与按需贴图缩略图协议，经双轨 1:1 联调验收后再把 ash_overlay 中全部 16 页 Egui 工具窗口干净退场，仅保留极薄视口内空间 HUD
 updated_at: "2026-12-21"
 docs:
