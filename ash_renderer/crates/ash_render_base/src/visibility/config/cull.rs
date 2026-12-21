@@ -1,5 +1,7 @@
 //! 视锥剔除配置与诊断账面；纯数学函数 [`frustum_planes`] / [`aabb_visible`] 真源收在底座 `render::core::math::frustum`。
 
+use std::time::{Duration, Instant};
+
 use bevy::prelude::Resource;
 
 pub use ash_render_core::core::math::frustum::{aabb_visible, frustum_planes};
@@ -32,8 +34,51 @@ pub struct CullDiagnostics {
     pub marks_frame: usize,
     /// 剔除/LOD 诊断面板本帧是否打开（关闭态跳过每帧 GPU→CPU 回读与 CPU 扫描）。
     pub panel_active: bool,
+    /// 外置编辑器通过 BRP 心跳续租的远程诊断门控截止时刻（默认 10 秒租约，异常断连后自动过期停采）。
+    pub remote_lease_until: Option<Instant>,
     /// 本帧 `visible_count` 是否来自实时异步 GPU 回读（BRP `draw_stats` 据此决定是否按需读回）。
     pub live_sampled: bool,
+}
+
+impl CullDiagnostics {
+    /// 远程租约最小/最大时长（秒）。
+    pub const REMOTE_LEASE_DEFAULT_SECS: f32 = 10.0;
+    pub const REMOTE_LEASE_MIN_SECS: f32 = 0.5;
+    pub const REMOTE_LEASE_MAX_SECS: f32 = 60.0;
+
+    /// 远程诊断门控租约当前是否仍在有效期内。
+    #[must_use]
+    pub fn remote_lease_active(&self) -> bool {
+        self.remote_lease_until
+            .is_some_and(|deadline| deadline > Instant::now())
+    }
+
+    /// 远程诊断租约剩余秒数（未开启或已过期为 0.0）。
+    #[must_use]
+    pub fn remote_lease_remaining_secs(&self) -> f32 {
+        self.remote_lease_until
+            .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
+            .map_or(0.0, |d| d.as_secs_f32())
+    }
+
+    /// 本帧是否需要开启异步可见性诊断 GPU 回读（窗口内面板或远程租约任一激活即为真）。
+    #[must_use]
+    pub fn effective_panel_active(&self) -> bool {
+        self.panel_active || self.remote_lease_active()
+    }
+
+    /// 设置或清除远程诊断租约：`Some(secs)` 且 `secs > 0` 按 `[0.5, 60.0]` 夹紧续租；`None` 或 `<= 0` 立即关闭。
+    pub fn set_remote_lease(&mut self, duration_secs: Option<f32>) {
+        match duration_secs {
+            Some(secs) if secs.is_finite() && secs > 0.0 => {
+                let clamped = secs.clamp(Self::REMOTE_LEASE_MIN_SECS, Self::REMOTE_LEASE_MAX_SECS);
+                self.remote_lease_until = Some(Instant::now() + Duration::from_secs_f32(clamped));
+            }
+            _ => {
+                self.remote_lease_until = None;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

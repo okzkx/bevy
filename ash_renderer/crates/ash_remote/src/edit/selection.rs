@@ -198,7 +198,7 @@ fn outcome_to_json(world: &World, o: &ScenePickOutcome) -> Value {
     })
 }
 
-fn selection_snapshot_json(world: &World) -> Value {
+pub(crate) fn selection_snapshot_json(world: &World) -> Value {
     let selected = world.get_resource::<SelectedEntity>().cloned().unwrap_or_default();
     let settings = world
         .get_resource::<PickClickSettings>()

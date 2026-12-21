@@ -19,9 +19,9 @@ docs:
 segments:
   - id: "18.1"
     title: 管线追踪与全局只读设置聚合BRP接口
-    status: planned
-    status_label: 待开工
-    summary: 补齐管线链追踪（FrameTrace/FRAME_STAGES）、全局只读渲染设置、按页签聚合快照（带版本号心跳）、600s 监控历史序列、剔除诊断回读门控与方向光全选写回等 BRP 缺口，不改既有 107 接口行为
+    status: completed
+    status_label: 收官
+    summary: 补齐管线链追踪（FrameTrace/FRAME_STAGES）、全局只读渲染设置、按页签聚合快照（带版本号心跳）、600s 监控历史序列、剔除诊断 10 秒租约门控、方向光全选写回与视口坐标盘开关共 7 项 BRP 接口，100% 兼容既有 107 接口
     plan_doc: 施工计划：外置编辑器BRP协议补齐与Egui工具窗口迁出四段拆解.md
   - id: "18.2"
     title: 大场景增量实体树属性检视与按需贴图缩略图接口
@@ -81,7 +81,7 @@ segments:
 
 | 段 | 文件夹 | 计划做什么 | 实际结果 | 状态 |
 |---|---|---|---|---|
-| 18.1 | `18.1-管线追踪与全局只读设置聚合BRP接口`（开工时立） | 补齐 `pipeline_trace`、`render_settings_get`、`editor_snapshot`、`monitor_history`、剔除诊断门控、多方向光写回与坐标盘开关等 BRP 缺口 | 尚未开工 | ⬜ 待开工 |
+| 18.1 | [18.1-管线追踪与全局只读设置聚合BRP接口](18.1-管线追踪与全局只读设置聚合BRP接口/README.md) | 补齐 `pipeline_trace`、`render_settings_get`、`editor_snapshot`、`monitor_history`、剔除诊断门控、多方向光写回与坐标盘开关等 BRP 缺口 | 新增 7 项 BRP 接口（107→114）、5 包 258 单测与跨包守卫全绿 | ✅ 收官 |
 | 18.2 | `18.2-大场景增量实体树属性检视与按需贴图缩略图接口`（开工时立） | 下沉增量树缓存升级 `scene_tree` 支持版本/懒展开/搜索，新增 `entity_details` 与按需 64×64 PNG `texture_thumbnail` | 尚未开工 | ⬜ 待开工 |
 | 18.3 | `18.3-外置编辑器双轨1比1对照联调与协议收口`（开工时立） | 保留 Egui 对照，与独立 Tauri / AGY 外置编辑器在双端口与三场景完成全 16 页实机 1:1 联调并修齐协议边角 | 尚未开工 | ⬜ 待开工 |
 | 18.4 | `18.4-退场Egui16页工具窗口与极薄视口HUD收口`（开工时立） | 抽离监控节拍底座、删除 `tool_window/` 全 16 页，收口极薄视口 HUD，更新架构守卫、文档与全仓/正式版回归终验 | 尚未开工 | ⬜ 待开工 |

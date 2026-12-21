@@ -6,11 +6,12 @@ use bevy::prelude::*;
 use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
-use crate::common::params::{parse_params, port_err};
+use crate::common::params::{parse_params, parse_params_or_default, port_err};
 use ash_render_base::debug_draw_port::{
     apply_light_gizmo_patch, apply_outline_patch, read_light_gizmo_snapshot, read_outline_snapshot,
     LightGizmoPatch, LightGizmoSnapshot, OutlinePatch, OutlineSnapshot,
 };
+use ash_scene::AxisGizmoSettings;
 
 fn snapshot_to_json(snap: LightGizmoSnapshot) -> Value {
     let s = snap.settings;
@@ -92,4 +93,43 @@ pub(crate) fn outline_set(In(params): In<Option<Value>>, world: &mut World) -> B
     };
     let snap = apply_outline_patch(patch, world).map_err(port_err)?;
     Ok(outline_to_json(snap))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct AxisGizmoPatch {
+    show_camera: Option<bool>,
+    show_light: Option<bool>,
+}
+
+fn axis_gizmo_json(s: AxisGizmoSettings) -> Value {
+    json!({
+        "show_camera": s.show_camera,
+        "show_light": s.show_light,
+    })
+}
+
+/// `ash_renderer/axis_gizmo_get`：只读查询右上角视口坐标盘与光方向辅助盘显隐状态。
+#[system]
+pub(crate) fn axis_gizmo_get(In(_params): In<Option<Value>>, world: &World) -> BrpResult {
+    let s = world
+        .get_resource::<AxisGizmoSettings>()
+        .copied()
+        .unwrap_or_default();
+    Ok(axis_gizmo_json(s))
+}
+
+/// `ash_renderer/axis_gizmo_set`：修改右上角视口坐标盘与光方向辅助盘显隐状态。
+#[system]
+pub(crate) fn axis_gizmo_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let patch: AxisGizmoPatch = parse_params_or_default(params)?;
+    let mut settings = world
+        .get_resource_mut::<AxisGizmoSettings>()
+        .ok_or_else(|| bevy_remote::BrpError::internal("资源缺席：AxisGizmoSettings"))?;
+    if let Some(v) = patch.show_camera {
+        settings.show_camera = v;
+    }
+    if let Some(v) = patch.show_light {
+        settings.show_light = v;
+    }
+    Ok(axis_gizmo_json(*settings))
 }

@@ -60,10 +60,12 @@ use bevy_remote::{
 
 use self::{
     census::{
+        editor_snapshot::editor_snapshot,
         frame_dump::frame_dump,
         layout_contract::layout_contract,
-        monitor::{frame_sync_cmd, monitor_stats},
+        monitor::{frame_sync_cmd, monitor_history, monitor_stats},
         perf::{perf_samples, perf_stats, workload},
+        pipeline_trace::pipeline_trace,
         ring_census::ring_census,
         shader_reload::{shader_reload, shader_reload_status},
     },
@@ -90,7 +92,10 @@ use self::{
             transparent_sort_check,
         },
         color_scope::{color_scope_get, color_scope_set},
-        cull::{cull_set_enabled, cull_stats, hiz_census, occlusion_probe, occlusion_set_enabled},
+        cull::{
+            cull_set_enabled, cull_stats, diag_gate_set, hiz_census, occlusion_probe,
+            occlusion_set_enabled,
+        },
         draw_stats::{draw_stats, drawlist_verify_set},
         gap::{gap_census, gap_set, gap_stats},
         gi::{gi_census, gi_dump, gi_estimate_probe, gi_set, gi_stats, scgi_low_probe, scgi_stats},
@@ -99,10 +104,14 @@ use self::{
             tod_grade_get, tod_grade_set,
         },
         ibl::{ibl_census, ibl_set, ibl_stats},
-        light_gizmo::{light_gizmo_get, light_gizmo_set, outline_get, outline_set},
+        light_gizmo::{
+            axis_gizmo_get, axis_gizmo_set, light_gizmo_get, light_gizmo_set, outline_get,
+            outline_set,
+        },
         lod::{lod_census, lod_set_enabled, lod_set_params},
         ray_tracing::{ray_tracing_census, ray_tracing_dump, ray_tracing_set, ray_tracing_stats},
         render_settings::{bloom_set, exposure_get, exposure_set, set_render_mode, smaa_set},
+        render_settings_snapshot::render_settings_get,
         residency::{residency_set, residency_stats},
         shadow::{shadow_compact_set, shadow_set, shadow_stats},
         sky::{sky_set, sky_stats, sky_uniform},
@@ -160,6 +169,7 @@ fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugi
         .with_method_main("ash_renderer/occlusion_probe", occlusion_probe)
         .with_method_main("ash_renderer/occlusion_set_enabled", occlusion_set_enabled)
         .with_method_main("ash_renderer/cull_set_enabled", cull_set_enabled)
+        .with_method_main("ash_renderer/diag_gate_set", diag_gate_set)
         .with_method_main("ash_renderer/lod_census", lod_census)
         .with_method_main("ash_renderer/lod_set_enabled", lod_set_enabled)
         .with_method_main("ash_renderer/lod_set_params", lod_set_params)
@@ -180,6 +190,8 @@ fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugi
         .with_method_main("ash_renderer/light_gizmo_set", light_gizmo_set)
         .with_method_main("ash_renderer/outline_get", outline_get)
         .with_method_main("ash_renderer/outline_set", outline_set)
+        .with_method_main("ash_renderer/axis_gizmo_get", axis_gizmo_get)
+        .with_method_main("ash_renderer/axis_gizmo_set", axis_gizmo_set)
         .with_method_main("ash_renderer/cluster_census", cluster_census)
         .with_method_main(
             "ash_renderer/transparent_sort_check",
@@ -217,10 +229,11 @@ fn register_environment_and_gi_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/ssr_stats", ssr_stats)
 }
 
-/// 后处理、校色、示波器与全帧盘点监控方法族（24 个）。
+/// 后处理、校色、示波器与全帧盘点监控方法族（26 个）。
 fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/set_render_mode", set_render_mode)
+        .with_method_main("ash_renderer/render_settings_get", render_settings_get)
         .with_method_main("ash_renderer/bloom_set", bloom_set)
         .with_method_main("ash_renderer/smaa_set", smaa_set)
         .with_method_main("ash_renderer/exposure_set", exposure_set)
@@ -238,10 +251,13 @@ fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/perf_samples", perf_samples)
         .with_method_main("ash_renderer/workload", workload)
         .with_method_main("ash_renderer/monitor_stats", monitor_stats)
+        .with_method_main("ash_renderer/monitor_history", monitor_history)
         .with_method_main("ash_renderer/frame_sync", frame_sync_cmd)
         .with_method_main("ash_renderer/ring_census", ring_census)
         .with_method_main("ash_renderer/frame_dump", frame_dump)
         .with_method_main("ash_renderer/layout_contract", layout_contract)
+        .with_method_main("ash_renderer/pipeline_trace", pipeline_trace)
+        .with_method_main("ash_renderer/editor_snapshot", editor_snapshot)
         .with_method_main("ash_renderer/shader_reload_status", shader_reload_status)
         .with_method_main("ash_renderer/shader_reload", shader_reload)
 }
@@ -328,8 +344,8 @@ mod tests {
             .collect();
         assert_eq!(
             custom_names.len(),
-            107,
-            "BRP 自定义方法总数必须为 107 项（原有 106 项全部兼容 + 1 项纯底层 unload_world 接口）"
+            114,
+            "BRP 自定义方法总数必须为 114 项（既有 107 + 18.1 新增 7 项：pipeline_trace/render_settings_get/editor_snapshot/monitor_history/diag_gate_set/axis_gizmo_get/axis_gizmo_set）"
         );
         assert!(
             custom_names.iter().any(|n| n == "ash_renderer/unload_world"),
