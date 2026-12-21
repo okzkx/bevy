@@ -11,55 +11,21 @@ use ash_macros::system;
 use ash_scene::{
     apply_camera_command, apply_sun_rotation, apply_transform_edit, clamp_elevation,
     read_camera_orbit, CameraCommandError, CameraControlMode, CameraInputArbiter,
-    CameraMotionSettings, CameraOrbit, CameraOrbitCommand, EntityRow, SceneTreeIndex, SunOrbit,
-    TransformEdit, TransformEditError, TREE_MAX_DEPTH,
+    CameraMotionSettings, CameraOrbit, CameraOrbitCommand, SunOrbit, TransformEdit,
+    TransformEditError,
 };
 
-use crate::common::params::{invalid_params, parse_params, parse_params_or_default};
+use crate::{
+    common::params::{invalid_params, parse_params, parse_params_or_default},
+    edit::scene_tree_query::handle_scene_tree,
+};
 
-/// `ash_renderer/scene_tree`：场景层级树（只读）。索引与 egui 层级树页共用
-/// [`SceneTreeIndex`]——CLI 树与面板树看到同一棵树、同一套"相关"语义。根 =
-/// 相关且无父的实体，经 `Children` 递归；不相关子树整枝跳过（同面板）。
-/// DefaultPlugins 注册的数百个内部实体被过滤，`relevant`/`total` 如实报出过滤量。
+/// `ash_renderer/scene_tree`：场景层级树（只读）。无参调用严格保留旧版全树返回语义，
+/// 带参数时支持版本缓存（`if_none_match_gen`）、单层懒展开（`parent`/`lazy`）、
+/// 服务端搜索与分类筛选（`query`/`filter`/`offset`/`limit`）及祖先链查询（`ancestors_of`）。
 #[system]
-pub(crate) fn scene_tree(In(_params): In<Option<Value>>, rows: Query<EntityRow>) -> BrpResult {
-    let index = SceneTreeIndex::build(&rows);
-    let tree: Vec<Value> = index
-        .roots
-        .iter()
-        .map(|r| tree_node_json(*r, &index, 0))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
-        "relevant": index.nodes.len(),
-        "total": index.total,
-        "roots": tree,
-    }))
-}
-
-/// 递归序列化一个相关子树：子实体里不相关的整枝跳过（与 egui 树同语义）。
-/// `entity` 不在表内或 `depth` 越过 [`TREE_MAX_DEPTH`] 回 internal——栈溢出走
-/// abort，是"禁 panic"规则下唯一不可兜底的路径。
-fn tree_node_json(entity: Entity, index: &SceneTreeIndex, depth: usize) -> BrpResult {
-    if depth > TREE_MAX_DEPTH {
-        return Err(BrpError::internal(format!(
-            "scene_tree 层级超过深度上限 {TREE_MAX_DEPTH}（病态深树拒绝序列化）"
-        )));
-    }
-    let node = index
-        .nodes
-        .get(&entity)
-        .ok_or_else(|| BrpError::internal(format!("scene_tree 索引缺实体 {entity}——状态矛盾")))?;
-    let children: Vec<Value> = node
-        .children
-        .iter()
-        .filter(|c| index.nodes.contains_key(*c))
-        .map(|c| tree_node_json(*c, index, depth + 1))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
-        "entity": entity.to_string(),
-        "label": node.label,
-        "children": children,
-    }))
+pub(crate) fn scene_tree(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    handle_scene_tree(params, world)
 }
 
 /// `ash_renderer/set_transform` 的请求参数：逐组可选（缺省 = 不动该组），

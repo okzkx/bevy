@@ -8,5 +8,6 @@ pub(crate) mod generate;
 pub(crate) mod mouse;
 pub(crate) mod objects;
 pub(crate) mod scene;
+pub(crate) mod scene_tree_query;
 pub(crate) mod selection;
 pub(crate) mod shapes;
