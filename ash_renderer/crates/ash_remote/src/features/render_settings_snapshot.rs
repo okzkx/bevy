@@ -22,7 +22,7 @@ use ash_render_features::{
     GiQuality, GiSettings, IblSettings, ReflectionSettings, ShadowSettings, SkySettings,
     SsaoSettings,
 };
-use ash_scene::UploadBudgetSettings;
+use ash_scene::{AxisGizmoSettings, UploadBudgetSettings};
 
 fn curve_name(curve: TonemapCurve) -> &'static str {
     match curve {
@@ -297,6 +297,10 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
         .get_resource::<OutlineSettings>()
         .copied()
         .unwrap_or_default();
+    let axis_gizmo = world
+        .get_resource::<AxisGizmoSettings>()
+        .copied()
+        .unwrap_or_default();
     let (frame_sync_enabled, frame_sync_refresh) = world
         .get_resource::<FrameSyncSettings>()
         .map_or((false, None), |fs| (fs.enabled, fs.refresh_millihertz));
@@ -314,6 +318,8 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
         "cull": {
             "enabled": cull.enabled,
             "panel_active": cull_diag.panel_active,
+            "remote_lease_active": cull_diag.remote_lease_active(),
+            "effective_panel_active": cull_diag.effective_panel_active(),
         },
         "occlusion": { "enabled": occlusion.enabled },
         "lod": {
@@ -379,6 +385,10 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
             "width_px": outline.width_px,
             "color_srgb": outline.color_srgb,
             "occluded_alpha": outline.occluded_alpha,
+        },
+        "axis_gizmo": {
+            "show_camera": axis_gizmo.show_camera,
+            "show_light": axis_gizmo.show_light,
         },
         "frame_sync": {
             "enabled": frame_sync_enabled,

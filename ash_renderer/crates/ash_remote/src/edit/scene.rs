@@ -363,17 +363,19 @@ pub(crate) fn sun_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpR
     sun_snapshot_json(world)
 }
 
-/// `ash_renderer/sun_set` 参数（方位/仰角可选，缺省项保持原值）。
+/// `ash_renderer/sun_set` 参数（方位/仰角/照度可选，缺省项保持原值；`all_lights` 默认 false 兼容旧单灯语义）。
 #[derive(serde::Deserialize, Default)]
 struct SunSetParams {
     azimuth_deg: Option<f32>,
     elevation_deg: Option<f32>,
     illuminance: Option<f32>,
+    #[serde(default)]
+    all_lights: bool,
 }
 
 /// `ash_renderer/sun_set`：按方位角/仰角（度）及 illuminance（lx）改方向光，缺省项保持原值。
 /// 写路径与中键拖拽共用 [`apply_sun_rotation`] 与仰角限位（[`clamp_elevation`]），
-/// 两个入口不漂移；写后同帧生效。
+/// 两个入口不漂移；写后同帧生效。`all_lights: true` 时同步写全部方向光实体。
 ///
 /// # Errors
 /// 参数非法数值、方向光实体缺席。
@@ -389,22 +391,38 @@ pub(crate) fn sun_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
         return Err(invalid_params("illuminance 必须是非负有限照度（lx）"));
     }
     let mut q = world.query::<(&mut SunOrbit, &mut Transform, &mut DirectionalLight)>();
-    let (orbit, tf, mut light) = q.iter_mut(world).next().ok_or_else(no_sun)?;
+    let mut iter = q.iter_mut(world);
+    let (first_orbit, first_tf, mut first_light) = iter.next().ok_or_else(no_sun)?;
     if let Some(illuminance) = p.illuminance {
-        light.illuminance = illuminance;
+        first_light.illuminance = illuminance;
     }
-    let orbit = orbit.into_inner();
+    let first_orbit = first_orbit.into_inner();
     if let Some(az) = p.azimuth_deg {
-        orbit.azimuth = az.to_radians();
+        first_orbit.azimuth = az.to_radians();
     }
     if let Some(el) = p.elevation_deg {
-        orbit.elevation = clamp_elevation(el.to_radians());
+        first_orbit.elevation = clamp_elevation(el.to_radians());
     }
-    apply_sun_rotation(orbit, tf.into_inner());
+    apply_sun_rotation(first_orbit, first_tf.into_inner());
+    let target_orbit = *first_orbit;
+    let target_illuminance = first_light.illuminance;
+    let mut updated_count = 1usize;
+    if p.all_lights {
+        for (mut orbit, mut tf, mut light) in iter {
+            *orbit = target_orbit;
+            apply_sun_rotation(&target_orbit, &mut tf);
+            if let Some(illuminance) = p.illuminance {
+                light.illuminance = illuminance;
+            }
+            updated_count += 1;
+        }
+    }
     Ok(json!({
-        "azimuth_deg": orbit.azimuth.to_degrees(),
-        "elevation_deg": orbit.elevation.to_degrees(),
-        "sun_dir": orbit.sun_dir().to_array(),
-        "illuminance": light.illuminance,
+        "azimuth_deg": target_orbit.azimuth.to_degrees(),
+        "elevation_deg": target_orbit.elevation.to_degrees(),
+        "sun_dir": target_orbit.sun_dir().to_array(),
+        "illuminance": target_illuminance,
+        "all_lights": p.all_lights,
+        "updated_count": updated_count,
     }))
 }

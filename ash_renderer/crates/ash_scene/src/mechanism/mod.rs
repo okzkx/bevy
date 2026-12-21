@@ -52,7 +52,8 @@ pub use interaction::{
 };
 pub use interaction::{
     apply_sun_rotation, clamp_elevation, execute_scene_pick, focus_camera_on_selection,
-    sun_rotation, AshCameraControlPlugin, AshLightControlPlugin, CameraControlMode,
+    sun_rotation, AshCameraControlPlugin, AshLightControlPlugin, AxisGizmoSettings,
+    CameraControlMode,
     CameraFocusRequest, CameraInputArbiter, CameraMotionSettings, CameraOrbit, LastScenePick,
     PendingScenePick, PickClickSettings, PointerCapture, PointerCaptureSet, RemoteMouseFeed,
     ScenePickOutcome, ScenePickRequest, SelectedEntity, SelectionSource, SunOrbit,

@@ -133,7 +133,7 @@ pub(super) fn sample_visibility_diagnostics(
     slot_cache: Option<&mut VisibilitySlotCache>,
 ) -> Result<DiagSampleOutcome> {
     let live_len = req.live.len() as u32;
-    let panel_active = diags.cull.panel_active;
+    let panel_active = diags.cull.effective_panel_active();
     let occ_dispatched = matches!(req.occ_verdict, OcclusionVerdict::Dispatch);
     let snapshot_ready = panel_active && req.bound > 0 && reader.has_snapshot(req.slot);
 

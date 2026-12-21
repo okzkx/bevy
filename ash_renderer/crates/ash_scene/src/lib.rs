@@ -51,7 +51,8 @@ pub use mechanism::{
 // mechanism/interaction
 pub use mechanism::{
     apply_camera_command, apply_sun_rotation, clamp_elevation, execute_scene_pick,
-    focus_camera_on_selection, read_camera_orbit, sun_rotation, CameraCommandError,
+    focus_camera_on_selection, read_camera_orbit, sun_rotation, AxisGizmoSettings,
+    CameraCommandError,
     CameraControlMode, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
     CameraOrbitCommand, LastScenePick, PendingScenePick, PickClickSettings, PointerCapture,
     PointerCaptureSet, RemoteMouseFeed, ScenePickOutcome, ScenePickRequest, SelectedEntity,

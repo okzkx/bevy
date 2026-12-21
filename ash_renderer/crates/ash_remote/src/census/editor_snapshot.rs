@@ -22,8 +22,8 @@ use ash_render_core::{
 };
 use ash_render_features::{gi_port, shadow_port};
 use ash_scene::{
-    SceneResetEpoch, SelectedEntity, StreamingLoadProgress, VirtualCursorSettings,
-    VirtualCursorState,
+    AxisGizmoSettings, SceneResetEpoch, SelectedEntity, StreamingLoadProgress,
+    VirtualCursorSettings, VirtualCursorState,
 };
 
 use crate::{
@@ -46,6 +46,9 @@ struct EditorSnapshotParams {
     /// 需要额外打包的按需区块列表；空列表表示仅取轻量心跳 `versions` + `summary`。
     #[serde(default)]
     sections: Vec<String>,
+    /// 可选顺手续租或释放 `CullDiagnostics` 远程诊断门控（`Some(>0)` 续租，`Some(<=0)` 立即关闭，`None` 不变）。
+    #[serde(default)]
+    renew_diag_lease_secs: Option<f32>,
 }
 
 fn build_versions(world: &World) -> Value {
@@ -127,6 +130,8 @@ fn cull_diag_json(world: &World) -> Value {
             "rows_compared": cull.rows_compared,
             "marks_frame": cull.marks_frame,
             "panel_active": cull.panel_active,
+            "remote_lease_active": cull.remote_lease_active(),
+            "effective_panel_active": cull.effective_panel_active(),
             "live_sampled": cull.live_sampled,
         },
         "occlusion": {
@@ -328,6 +333,16 @@ fn collect_section(name: &str, world: &mut World) -> Value {
                 })
             })
             .unwrap_or(Value::Null),
+        "axis_gizmo" => {
+            let s = world
+                .get_resource::<AxisGizmoSettings>()
+                .copied()
+                .unwrap_or_default();
+            json!({
+                "show_camera": s.show_camera,
+                "show_light": s.show_light,
+            })
+        }
         "virtual_cursor" => {
             let s = world
                 .get_resource::<VirtualCursorSettings>()
@@ -357,6 +372,15 @@ fn collect_section(name: &str, world: &mut World) -> Value {
 #[system]
 pub(crate) fn editor_snapshot(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: EditorSnapshotParams = parse_params_or_default(params)?;
+    if let Some(secs) = p.renew_diag_lease_secs
+        && let Some(mut diag) = world.get_resource_mut::<CullDiagnostics>()
+    {
+        if secs.is_finite() && secs > 0.0 {
+            diag.set_remote_lease(Some(secs));
+        } else {
+            diag.set_remote_lease(None);
+        }
+    }
     let versions = build_versions(world);
     let summary = build_summary(world);
     let mut sections_map = serde_json::Map::new();
