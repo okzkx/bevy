@@ -43,7 +43,7 @@ fn entity_name(world: &World, entity: Entity) -> Option<String> {
         .and_then(|er| er.get::<Name>().map(|n| n.as_str().to_owned()))
 }
 
-fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
+pub(crate) fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
     let er = world.get_entity(entity).ok()?;
     let ledger = world.get_resource::<InstanceLedger>();
     let row = ledger.and_then(|l| l.row(entity));
@@ -137,6 +137,7 @@ fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
             }
             textures.push(json!({
                 "slot": slot_label,
+                "asset_id": id.to_string(),
                 "resident": img.is_some(),
                 "tex_slot": binding.map(|b| b.texture),
                 "sampler_slot": binding.map(|b| b.sampler),
