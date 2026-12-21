@@ -22,7 +22,7 @@ use ash_render_core::{
 };
 use ash_render_features::{gi_port, shadow_port};
 use ash_scene::{
-    AxisGizmoSettings, SceneResetEpoch, SelectedEntity, StreamingLoadProgress,
+    AxisGizmoSettings, SceneResetEpoch, SceneTreeCache, SelectedEntity, StreamingLoadProgress,
     VirtualCursorSettings, VirtualCursorState,
 };
 
@@ -64,6 +64,9 @@ fn build_versions(world: &World) -> Value {
     let shader_reload_gen = world
         .get_resource::<ShaderReloadState>()
         .map_or(0, |s| s.generation);
+    let tree_gen = world
+        .get_resource::<SceneTreeCache>()
+        .map_or(0, SceneTreeCache::generation);
     let history_len = world
         .get_resource::<MonitorHistory>()
         .map_or(0, |h| h.samples.len());
@@ -73,7 +76,7 @@ fn build_versions(world: &World) -> Value {
         "viewport_pick_seq": viewport_pick_seq,
         "scene_epoch": scene_epoch,
         "shader_reload_gen": shader_reload_gen,
-        "tree_gen": 0u64,
+        "tree_gen": tree_gen,
         "history_len": history_len,
     })
 }

@@ -74,6 +74,7 @@ use self::{
             load_image_cmd, load_mesh_cmd, load_world_cmd, mutate_asset_cmd, reload_asset_cmd,
             unload_world_cmd,
         },
+        entity_details::entity_details,
         generate::{chunk_census, chunk_despawn, generate_chunks_cmd, generate_scene},
         mouse::{
             mouse_button, mouse_move, mouse_status, mouse_wheel, virtual_cursor_get,
@@ -85,6 +86,7 @@ use self::{
         },
         selection::{pick_at, selection_get, selection_set},
         shapes::{spawn_lod, spawn_shape},
+        texture_thumbnail::texture_thumbnail,
     },
     features::{
         cluster::{
@@ -129,6 +131,8 @@ pub struct AshRemotePlugin;
 fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/scene_tree", scene_tree)
+        .with_method_main("ash_renderer/entity_details", entity_details)
+        .with_method_main("ash_renderer/texture_thumbnail", texture_thumbnail)
         .with_method_main("ash_renderer/set_transform", set_transform)
         .with_method_main("ash_renderer/set_camera", set_camera)
         .with_method_main("ash_renderer/camera_get", camera_get)
@@ -344,8 +348,8 @@ mod tests {
             .collect();
         assert_eq!(
             custom_names.len(),
-            114,
-            "BRP 自定义方法总数必须为 114 项（既有 107 + 18.1 新增 7 项：pipeline_trace/render_settings_get/editor_snapshot/monitor_history/diag_gate_set/axis_gizmo_get/axis_gizmo_set）"
+            116,
+            "BRP 自定义方法总数必须为 116 项（既有 107 + 18.1 7 项 + entity_details + texture_thumbnail）"
         );
         assert!(
             custom_names.iter().any(|n| n == "ash_renderer/unload_world"),

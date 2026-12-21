@@ -27,6 +27,8 @@ pub struct SceneTreeNode {
     pub children: Vec<Entity>,
     /// 是否有父实体。
     has_parent: bool,
+    /// 是否带有 Camera（用于层级树分类筛选）。
+    pub has_camera: bool,
     /// 是否带有 Mesh3d（用于层级树分类筛选）。
     pub has_mesh: bool,
     /// 解析光源类型（方向光 / 点光 / 聚光）。
@@ -50,6 +52,7 @@ impl SceneTreeNode {
             label: label.into(),
             children,
             has_parent,
+            has_camera: false,
             has_mesh,
             light_kind,
         }
@@ -111,6 +114,7 @@ impl SceneTreeIndex {
                         label: node_label(entity, name, cam, light_kind, mesh, mat, root),
                         children: children.map(|c| c.iter().collect()).unwrap_or_default(),
                         has_parent,
+                        has_camera: cam,
                         has_mesh: mesh,
                         light_kind,
                     },

@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use crate::{
     content::SceneEntryPlugin,
     mechanism::{
-        AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin,
-        AshVisibilityExemptPlugin, AshWorkloadPlugin,
+        add_scene_tree_cache, AshCameraAspectPlugin, AshCameraGuardPlugin, AshMaterialHookPlugin,
+        AshVisibilityExemptPlugin, AshWorkloadPlugin, TextureThumbnailCache,
     },
 };
 
@@ -16,6 +16,8 @@ pub struct SceneHostEntryPlugin;
 
 impl Plugin for SceneHostEntryPlugin {
     fn build(&self, app: &mut App) {
+        add_scene_tree_cache(app);
+        app.init_resource::<TextureThumbnailCache>();
         app
             // 禁 PbrPlugin 后的材质容器与 glTF 材质钩子接线
             .add_plugins(AshMaterialHookPlugin)
