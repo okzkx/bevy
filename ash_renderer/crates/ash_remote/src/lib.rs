@@ -86,6 +86,7 @@ use self::{
         },
         selection::{pick_at, selection_get, selection_set},
         shapes::{spawn_lod, spawn_shape},
+        texture_thumbnail::texture_thumbnail,
     },
     features::{
         cluster::{
@@ -131,6 +132,7 @@ fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/scene_tree", scene_tree)
         .with_method_main("ash_renderer/entity_details", entity_details)
+        .with_method_main("ash_renderer/texture_thumbnail", texture_thumbnail)
         .with_method_main("ash_renderer/set_transform", set_transform)
         .with_method_main("ash_renderer/set_camera", set_camera)
         .with_method_main("ash_renderer/camera_get", camera_get)
@@ -346,8 +348,8 @@ mod tests {
             .collect();
         assert_eq!(
             custom_names.len(),
-            115,
-            "BRP 自定义方法总数必须为 115 项（既有 107 + 18.1 7 项 + entity_details）"
+            116,
+            "BRP 自定义方法总数必须为 116 项（既有 107 + 18.1 7 项 + entity_details + texture_thumbnail）"
         );
         assert!(
             custom_names.iter().any(|n| n == "ash_renderer/unload_world"),

@@ -37,8 +37,9 @@ pub use mechanism::{
     load_world_scene_with_mode, mutate_asset, reload_asset_path, replace_handles,
     resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes,
     AssetOpError, EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeCache,
-    SceneTreeFilter, SceneTreeIndex, SceneTreeNode, TransformEdit, TransformEditError,
-    TransformEditQueue, UnloadWorldSummary, TREE_MAX_DEPTH,
+    SceneTreeFilter, SceneTreeIndex, SceneTreeNode, TextureThumbData, TextureThumbOutcome,
+    TextureThumbnailCache, TransformEdit, TransformEditError, TransformEditQueue,
+    UnloadWorldSummary, TREE_MAX_DEPTH,
 };
 
 // mechanism/generation
