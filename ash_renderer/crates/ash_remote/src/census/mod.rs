@@ -3,6 +3,7 @@
 //! 契约清单（[`layout_contract`]）与 LDR 帧取证读回（[`frame_dump`]）。帧级/全局
 //! 证据通道，不隶属单一渲染功能。
 
+pub(crate) mod editor_snapshot;
 pub(crate) mod frame_dump;
 pub(crate) mod layout_contract;
 pub(crate) mod monitor;

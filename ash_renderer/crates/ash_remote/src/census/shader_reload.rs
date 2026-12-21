@@ -61,7 +61,7 @@ fn validate_targets(targets: Option<Vec<String>>) -> Result<Option<Vec<String>>,
     Ok(Some(cleaned))
 }
 
-fn serialize_state(state: &ShaderReloadState) -> Value {
+pub(crate) fn serialize_state(state: &ShaderReloadState) -> Value {
     json!({
         "mode": state.mode.as_str(),
         "shaders_dir": state.shaders_dir,

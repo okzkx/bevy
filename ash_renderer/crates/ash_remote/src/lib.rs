@@ -60,9 +60,10 @@ use bevy_remote::{
 
 use self::{
     census::{
+        editor_snapshot::editor_snapshot,
         frame_dump::frame_dump,
         layout_contract::layout_contract,
-        monitor::{frame_sync_cmd, monitor_stats},
+        monitor::{frame_sync_cmd, monitor_history, monitor_stats},
         perf::{perf_samples, perf_stats, workload},
         pipeline_trace::pipeline_trace,
         ring_census::ring_census,
@@ -241,11 +242,13 @@ fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/perf_samples", perf_samples)
         .with_method_main("ash_renderer/workload", workload)
         .with_method_main("ash_renderer/monitor_stats", monitor_stats)
+        .with_method_main("ash_renderer/monitor_history", monitor_history)
         .with_method_main("ash_renderer/frame_sync", frame_sync_cmd)
         .with_method_main("ash_renderer/ring_census", ring_census)
         .with_method_main("ash_renderer/frame_dump", frame_dump)
         .with_method_main("ash_renderer/layout_contract", layout_contract)
         .with_method_main("ash_renderer/pipeline_trace", pipeline_trace)
+        .with_method_main("ash_renderer/editor_snapshot", editor_snapshot)
         .with_method_main("ash_renderer/shader_reload_status", shader_reload_status)
         .with_method_main("ash_renderer/shader_reload", shader_reload)
 }
@@ -332,8 +335,8 @@ mod tests {
             .collect();
         assert_eq!(
             custom_names.len(),
-            109,
-            "BRP 自定义方法总数必须为 109 项（既有 107 项 + pipeline_trace + render_settings_get）"
+            111,
+            "BRP 自定义方法总数必须为 111 项（既有 107 + pipeline_trace/render_settings_get/editor_snapshot/monitor_history）"
         );
         assert!(
             custom_names.iter().any(|n| n == "ash_renderer/unload_world"),

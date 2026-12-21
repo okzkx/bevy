@@ -211,10 +211,8 @@ pub(crate) fn set_camera(In(params): In<Option<Value>>, world: &mut World) -> Br
     }))
 }
 
-/// `ash_renderer/camera_get`：只读相机状态快照（轨道参数、当前模式、运动设置、
-/// 活跃输入源、冷却余量与拖拽状态），与 `sun_get` 对称。
-#[system]
-pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+/// 供 `camera_get` 与 `editor_snapshot` 复用的相机快照序列化。
+pub(crate) fn camera_snapshot_json(world: &mut World) -> Result<Value, BrpError> {
     let orbit = read_camera_orbit(world).map_err(camera_error_to_brp)?;
     let settings = world
         .get_resource::<CameraMotionSettings>()
@@ -234,6 +232,13 @@ pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> B
         "local_dragging": arbiter.local_dragging,
         "dragging": arbiter.dragging_kind.map(|k| k.as_str()),
     }))
+}
+
+/// `ash_renderer/camera_get`：只读相机状态快照（轨道参数、当前模式、运动设置、
+/// 活跃输入源、冷却余量与拖拽状态），与 `sun_get` 对称。
+#[system]
+pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    camera_snapshot_json(world)
 }
 
 /// `ash_renderer/camera_motion_set` 的请求参数（逐项可选，写回走统一范围夹紧）。
@@ -333,21 +338,29 @@ fn no_sun() -> BrpError {
     BrpError::internal("方向光实体缺席——灯光装配未跑或实体被删")
 }
 
-/// `ash_renderer/sun_get`：方向光球坐标、实际前向与照度（lx）读数。
-///
-/// # Errors
-/// 方向光实体缺席。
-#[system]
-pub(crate) fn sun_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+/// 供 `sun_get` 与 `editor_snapshot` 复用的方向光快照序列化。
+pub(crate) fn sun_snapshot_json(world: &mut World) -> Result<Value, BrpError> {
     let mut q = world.query::<(&SunOrbit, &GlobalTransform, &DirectionalLight)>();
-    let (orbit, tf, light) = q.iter(world).next().ok_or_else(no_sun)?;
+    let mut iter = q.iter(world);
+    let (orbit, tf, light) = iter.next().ok_or_else(no_sun)?;
+    let light_count = 1 + iter.count();
     Ok(json!({
         "azimuth_deg": orbit.azimuth.to_degrees(),
         "elevation_deg": orbit.elevation.to_degrees(),
         "sun_dir": orbit.sun_dir().to_array(),
         "light_forward": tf.forward().to_array(),
         "illuminance": light.illuminance,
+        "light_count": light_count,
     }))
+}
+
+/// `ash_renderer/sun_get`：方向光球坐标、实际前向与照度（lx）读数。
+///
+/// # Errors
+/// 方向光实体缺席。
+#[system]
+pub(crate) fn sun_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    sun_snapshot_json(world)
 }
 
 /// `ash_renderer/sun_set` 参数（方位/仰角可选，缺省项保持原值）。
