@@ -7,5 +7,6 @@ pub(crate) mod frame_dump;
 pub(crate) mod layout_contract;
 pub(crate) mod monitor;
 pub(crate) mod perf;
+pub(crate) mod pipeline_trace;
 pub(crate) mod ring_census;
 pub(crate) mod shader_reload;

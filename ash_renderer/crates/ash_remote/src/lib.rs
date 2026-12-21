@@ -64,6 +64,7 @@ use self::{
         layout_contract::layout_contract,
         monitor::{frame_sync_cmd, monitor_stats},
         perf::{perf_samples, perf_stats, workload},
+        pipeline_trace::pipeline_trace,
         ring_census::ring_census,
         shader_reload::{shader_reload, shader_reload_status},
     },
@@ -103,6 +104,7 @@ use self::{
         lod::{lod_census, lod_set_enabled, lod_set_params},
         ray_tracing::{ray_tracing_census, ray_tracing_dump, ray_tracing_set, ray_tracing_stats},
         render_settings::{bloom_set, exposure_get, exposure_set, set_render_mode, smaa_set},
+        render_settings_snapshot::render_settings_get,
         residency::{residency_set, residency_stats},
         shadow::{shadow_compact_set, shadow_set, shadow_stats},
         sky::{sky_set, sky_stats, sky_uniform},
@@ -217,10 +219,11 @@ fn register_environment_and_gi_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/ssr_stats", ssr_stats)
 }
 
-/// 后处理、校色、示波器与全帧盘点监控方法族（24 个）。
+/// 后处理、校色、示波器与全帧盘点监控方法族（26 个）。
 fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/set_render_mode", set_render_mode)
+        .with_method_main("ash_renderer/render_settings_get", render_settings_get)
         .with_method_main("ash_renderer/bloom_set", bloom_set)
         .with_method_main("ash_renderer/smaa_set", smaa_set)
         .with_method_main("ash_renderer/exposure_set", exposure_set)
@@ -242,6 +245,7 @@ fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/ring_census", ring_census)
         .with_method_main("ash_renderer/frame_dump", frame_dump)
         .with_method_main("ash_renderer/layout_contract", layout_contract)
+        .with_method_main("ash_renderer/pipeline_trace", pipeline_trace)
         .with_method_main("ash_renderer/shader_reload_status", shader_reload_status)
         .with_method_main("ash_renderer/shader_reload", shader_reload)
 }
@@ -328,8 +332,8 @@ mod tests {
             .collect();
         assert_eq!(
             custom_names.len(),
-            107,
-            "BRP 自定义方法总数必须为 107 项（原有 106 项全部兼容 + 1 项纯底层 unload_world 接口）"
+            109,
+            "BRP 自定义方法总数必须为 109 项（既有 107 项 + pipeline_trace + render_settings_get）"
         );
         assert!(
             custom_names.iter().any(|n| n == "ash_renderer/unload_world"),

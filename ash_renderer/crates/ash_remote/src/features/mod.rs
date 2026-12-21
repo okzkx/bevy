@@ -14,6 +14,7 @@ pub(crate) mod light_gizmo;
 pub(crate) mod lod;
 pub(crate) mod ray_tracing;
 pub(crate) mod render_settings;
+pub(crate) mod render_settings_snapshot;
 pub(crate) mod residency;
 pub(crate) mod shadow;
 pub(crate) mod sky;
