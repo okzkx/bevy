@@ -203,7 +203,8 @@ pub(crate) fn occlusion_probe(In(params): In<Option<Value>>, world: &mut World) 
 /// `ash_renderer/diag_gate_set` 请求参数：远程续租或关闭可见性诊断 GPU 回读门控。
 #[derive(serde::Deserialize, Default)]
 struct DiagGateSetParams {
-    /// `true` 开启/续租（默认 10 秒）；`false` 立即清除远程租约。
+    /// `true` 开启/续租（默认 10 秒）；`false` 立即清除远程租约。兼容 `active` 别名。
+    #[serde(alias = "active")]
     enabled: bool,
     /// 可选自定义租约秒数（夹紧至 `0.5..=60.0`，缺省 10.0 秒）。
     #[serde(default)]
@@ -231,4 +232,24 @@ pub(crate) fn diag_gate_set(In(params): In<Option<Value>>, world: &mut World) ->
         "effective_panel_active": diag.effective_panel_active(),
         "remaining_secs": diag.remote_lease_remaining_secs(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diag_gate_params_accepts_enabled_and_active_alias() {
+        let a: DiagGateSetParams =
+            serde_json::from_value(json!({ "enabled": true, "lease_secs": 10.0 })).unwrap();
+        assert!(a.enabled);
+        assert_eq!(a.lease_secs, Some(10.0));
+
+        let b: DiagGateSetParams = serde_json::from_value(json!({ "active": true })).unwrap();
+        assert!(b.enabled);
+        assert_eq!(b.lease_secs, None);
+
+        let c: DiagGateSetParams = serde_json::from_value(json!({ "enabled": false })).unwrap();
+        assert!(!c.enabled);
+    }
 }
