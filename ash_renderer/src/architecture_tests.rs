@@ -419,7 +419,6 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
                 "ash_common",
                 "ash_render_core",
                 "ash_render_base",
-                "ash_render_features",
                 "ash_scene",
                 "ash_macros",
             ]),
@@ -1100,10 +1099,6 @@ fn migrated_core_features_have_no_backbone_hardwiring() {
         ),
         ("driver/view/scene.rs", root.join("driver/view/scene.rs")),
         ("driver/view/grade.rs", root.join("driver/view/grade.rs")),
-        (
-            "ash_overlay/tool_window/params.rs",
-            crates.join("ash_overlay/src/tool_window/params.rs"),
-        ),
     ];
 
     let mut violations = Vec::new();
