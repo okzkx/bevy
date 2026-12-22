@@ -27,12 +27,34 @@ pub struct MonitorSample {
 pub struct MonitorHistory {
     /// 首个采样的时刻（`elapsed` 起点；`None` = 还没采过）。
     started: Option<std::time::Instant>,
+    /// 独立采样节拍累加器（不依赖任何工具窗口，每 0.5 秒自动入账一点）。
+    acc_secs: f32,
+    acc_frames: u32,
     pub samples: VecDeque<MonitorSample>,
 }
 
 impl MonitorHistory {
     /// 容量：0.5s × 7200 = 1 小时。
     const CAP: usize = 7200;
+    /// 自动采样间隔（秒）：0.5s = 2Hz，与原 FpsMeter 快照节拍完全一致。
+    const SAMPLE_INTERVAL_SECS: f32 = 0.5;
+
+    /// 每帧推进独立监控节拍：累计满 0.5s 时自动采样并入账 `samples`。
+    pub fn tick_and_sample(&mut self, delta_secs: f32, ctx: Option<&Context>) -> bool {
+        self.acc_secs += delta_secs.max(0.0);
+        self.acc_frames += 1;
+        if self.acc_secs >= Self::SAMPLE_INTERVAL_SECS {
+            let avg = self.acc_secs / self.acc_frames.max(1) as f32;
+            let fps = 1.0 / avg.max(1e-6);
+            let ms = avg * 1000.0;
+            self.acc_secs = 0.0;
+            self.acc_frames = 0;
+            self.sample(fps, ms, ctx);
+            true
+        } else {
+            false
+        }
+    }
 
     /// 采一个点：fps 快照 + 进程/系统内存 + 显存读数。overlay 在 fps 快照刚刷新时调用。
     pub fn sample(&mut self, fps: f32, ms: f32, ctx: Option<&Context>) {
@@ -130,5 +152,17 @@ mod tests {
             hist.samples.back().map(|s| s.elapsed),
             Some((MonitorHistory::CAP + 4) as f32)
         );
+    }
+
+    #[test]
+    fn tick_and_sample_records_at_half_second_interval() {
+        let mut hist = MonitorHistory::default();
+        assert!(!hist.tick_and_sample(0.25, None));
+        assert!(hist.samples.is_empty());
+        assert!(hist.tick_and_sample(0.25, None));
+        assert_eq!(hist.samples.len(), 1);
+        let s = hist.samples.back().unwrap();
+        assert!((s.fps - 4.0).abs() < 0.01);
+        assert!((s.ms - 250.0).abs() < 0.1);
     }
 }

@@ -1,7 +1,5 @@
-//! overlay 框架："怎么跑"——egui 状态与 pass（[`ui`]）、输入桥（[`egui_input`]）、
-//! 绘制段（[`paint`]：图集镜像/顶点环/`paint_overlay`）。窗口内容"画什么"
-//! 在 [`crate::tool_window`] 与 [`crate::widgets`]。
+//! overlay 极简框架：egui Context / 变更门控 HUD pass（[`ui`]）与绘制段（[`paint`]）。
+//! 绘制内容全部位于 [`crate::widgets`]（4 项纯显示视口内空间叠加件）。
 
-pub(super) mod egui_input;
 pub(super) mod paint;
 pub(super) mod ui;

@@ -35,7 +35,7 @@ use bevy::{
 use crate::render::{
     ray_tracing_port, register_base_settings, register_extension_settings,
     register_feature_settings, Context, GpuRayPickHook, LayoutContractRegistry, LightingGpu,
-    LocalLightLookupHook, RenderFeatureHost, ALL_PIPELINES, ALL_SETS,
+    LocalLightLookupHook, MonitorHistory, RenderFeatureHost, ALL_PIPELINES, ALL_SETS,
 };
 use crate::scene::{execute_scene_pick, DrawListVerify, PendingScenePick};
 use ash_macros::system;
@@ -104,6 +104,8 @@ impl Plugin for AshDriverPlugin {
         app
             // DrawList 组装对照账面（BRP 开关对照模式）
             .init_resource::<DrawListVerify>()
+            // 独立 0.5s 监控采样底座（脱离任何视口 UI，确保 BRP monitor_stats / monitor_history 始终跳数）
+            .init_resource::<MonitorHistory>()
             // update 节流：MAILBOX 没有 vsync 背压，默认 Continuous 会空转烧 CPU；
             // Reactive(1/60) 让空闲时 update 按主屏刷新率封顶，事件（拖拽/输入）仍即时驱动。
             // 之后由 apply_frame_sync 每帧维护，这里只是显示器信息就绪前的初值。
@@ -112,7 +114,15 @@ impl Plugin for AshDriverPlugin {
                 unfocused_mode: UpdateMode::reactive_low_power(fallback_wait()),
             })
             .add_systems(Startup, (announce, init_vulkan))
-            .add_systems(Update, (apply_frame_sync, update_tod_grade, update_auto_wb))
+            .add_systems(
+                Update,
+                (
+                    tick_monitor_history,
+                    apply_frame_sync,
+                    update_tod_grade,
+                    update_auto_wb,
+                ),
+            )
             // 守卫：初始化失败时资源不插入（全有或全无），缺 Context 直接跳过，
             // 等 AppExit 走退出链——否则 Res<Context> 缺席会让帧循环每帧报错
             .add_systems(
@@ -141,6 +151,15 @@ impl Plugin for AshDriverPlugin {
                     .run_if(|messages: Res<Messages<AppExit>>| !messages.is_empty()),
             );
     }
+}
+
+#[system]
+fn tick_monitor_history(
+    time: Res<Time>,
+    mut history: ResMut<MonitorHistory>,
+    ctx: Option<Res<Context>>,
+) {
+    history.tick_and_sample(time.delta_secs(), ctx.as_deref());
 }
 
 #[system]
