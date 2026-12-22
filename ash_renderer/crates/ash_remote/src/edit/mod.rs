@@ -4,9 +4,12 @@
 //! （BRP 与 egui 面板共用），本目录各文件只是协议薄壳。
 
 pub(crate) mod assets;
+pub(crate) mod entity_details;
 pub(crate) mod generate;
 pub(crate) mod mouse;
 pub(crate) mod objects;
 pub(crate) mod scene;
+pub(crate) mod scene_tree_query;
 pub(crate) mod selection;
 pub(crate) mod shapes;
+pub(crate) mod texture_thumbnail;

@@ -14,13 +14,16 @@ use ash_render_base::{
         aabb_visible, frustum_planes, probe_occlusion_entries, read_cull_and_occlusion_marks,
         read_hiz_census, OcclusionProbeInput, OcclusionProbeOutput,
     },
-    CullSettings, OcclusionSettings,
+    CullDiagnostics, CullSettings, OcclusionSettings,
 };
 use ash_scene::{collect_resident_instances, InstanceLedger};
 
 use crate::common::{
     cpu_reference::brp_view_proj,
-    params::{parse_enabled, parse_params, port_err, res, res_mut},
+    params::{
+        invalid_params, parse_enabled, parse_params, parse_params_or_default, port_err, res,
+        res_mut,
+    },
 };
 
 /// `ash_renderer/cull_stats`：剔除读数对照（只读）。返回开关状态、dispatch
@@ -195,4 +198,58 @@ pub(crate) fn occlusion_probe(In(params): In<Option<Value>>, world: &mut World) 
         })
         .collect();
     Ok(json!({ "slot": slot, "rows": rows }))
+}
+
+/// `ash_renderer/diag_gate_set` 请求参数：远程续租或关闭可见性诊断 GPU 回读门控。
+#[derive(serde::Deserialize, Default)]
+struct DiagGateSetParams {
+    /// `true` 开启/续租（默认 10 秒）；`false` 立即清除远程租约。兼容 `active` 别名。
+    #[serde(alias = "active")]
+    enabled: bool,
+    /// 可选自定义租约秒数（夹紧至 `0.5..=60.0`，缺省 10.0 秒）。
+    #[serde(default)]
+    lease_secs: Option<f32>,
+}
+
+/// `ash_renderer/diag_gate_set`：远程门控 `CullDiagnostics` 的 10 秒心跳租约，
+/// 防止外置编辑器异常断开后渲染器永久白跑 GPU 可见性回读。
+#[system]
+pub(crate) fn diag_gate_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let p: DiagGateSetParams = parse_params_or_default(params)?;
+    if p.lease_secs.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        return Err(invalid_params("lease_secs 必须是正有限秒数"));
+    }
+    let mut diag = res_mut::<CullDiagnostics>(world)?;
+    if p.enabled {
+        let secs = p.lease_secs.unwrap_or(CullDiagnostics::REMOTE_LEASE_DEFAULT_SECS);
+        diag.set_remote_lease(Some(secs));
+    } else {
+        diag.set_remote_lease(None);
+    }
+    Ok(json!({
+        "panel_active": diag.panel_active,
+        "remote_lease_active": diag.remote_lease_active(),
+        "effective_panel_active": diag.effective_panel_active(),
+        "remaining_secs": diag.remote_lease_remaining_secs(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diag_gate_params_accepts_enabled_and_active_alias() {
+        let a: DiagGateSetParams =
+            serde_json::from_value(json!({ "enabled": true, "lease_secs": 10.0 })).unwrap();
+        assert!(a.enabled);
+        assert_eq!(a.lease_secs, Some(10.0));
+
+        let b: DiagGateSetParams = serde_json::from_value(json!({ "active": true })).unwrap();
+        assert!(b.enabled);
+        assert_eq!(b.lease_secs, None);
+
+        let c: DiagGateSetParams = serde_json::from_value(json!({ "enabled": false })).unwrap();
+        assert!(!c.enabled);
+    }
 }

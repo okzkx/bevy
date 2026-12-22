@@ -35,8 +35,9 @@ pub use editing::{
 };
 pub use editing::SceneLightKind;
 pub use editing::{
-    apply_transform_edits, euler_deg_yxz, primitive_parts, EntityRow, HandleSwapReadback,
-    ObjectOpError, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH,
+    add_scene_tree_cache, apply_transform_edits, euler_deg_yxz, primitive_parts, EntityRow,
+    HandleSwapReadback, ObjectOpError, SceneTreeCache, SceneTreeFilter, SceneTreeIndex,
+    SceneTreeNode, TextureThumbData, TextureThumbOutcome, TextureThumbnailCache, TREE_MAX_DEPTH,
 };
 pub use generation::{
     chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_lod_ladder,
@@ -52,7 +53,8 @@ pub use interaction::{
 };
 pub use interaction::{
     apply_sun_rotation, clamp_elevation, execute_scene_pick, focus_camera_on_selection,
-    sun_rotation, AshCameraControlPlugin, AshLightControlPlugin, CameraControlMode,
+    sun_rotation, AshCameraControlPlugin, AshLightControlPlugin, AxisGizmoSettings,
+    CameraControlMode,
     CameraFocusRequest, CameraInputArbiter, CameraMotionSettings, CameraOrbit, LastScenePick,
     PendingScenePick, PickClickSettings, PointerCapture, PointerCaptureSet, RemoteMouseFeed,
     ScenePickOutcome, ScenePickRequest, SelectedEntity, SelectionSource, SunOrbit,

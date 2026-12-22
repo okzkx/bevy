@@ -70,6 +70,15 @@ fn snapshot_json(
     })
 }
 
+/// 供 `editor_snapshot` 复用的流送状态只读快照。
+pub(crate) fn streaming_snapshot_json(world: &World) -> Option<Value> {
+    let progress = world.get_resource::<StreamingLoadProgress>()?;
+    let mip = world.get_resource::<MipStreamingStats>()?;
+    let budget = world.get_resource::<UploadBudgetSettings>()?;
+    let config = world.get_resource::<GltfStreamConfig>()?;
+    Some(snapshot_json(progress, mip, budget, config))
+}
+
 /// `ash_renderer/streaming_stats`：只读流式进场与 Mipmap 流送全景读数。
 #[system]
 pub(crate) fn streaming_stats(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {

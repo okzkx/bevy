@@ -1,28 +1,17 @@
-//! 窗口内调试 UI：egui 裸接 ash，自含插件。
+//! 极薄视口内空间 HUD 层：egui 裸接 ash，自含插件。
 //!
-//! **边界**：本模块 = 画在 3D 画面之上的**屏幕空间 egui 2D 层**，全部形状走
-//! egui→epaint→ash 一条绘制路径；3D 场景内的 gizmo（拾取/描边/物体中心拖拽
-//! 手柄）有独立渲染路径，**不归这里**。
-//!
-//! 禁渲染宿主上 `bevy_egui` 挂不上（依赖 bevy_render 的 render graph），egui 官方
-//! 后端只有 wgpu/glow——本模块自己接：[`framework`] 持有 [`egui::Context`] 并在
-//! Update 跑一遍 egui pass（纯 CPU，零 Vulkan 符号），产 [`EguiFrame`] 交给
-//! [`framework::paint`]（draw_frame 内调用的绘制段：图集镜像整传 + 顶点环写入
-//! → `UiPaint`，Vulkan 调用全走 [`crate::render`] 出口）。
+//! **步骤 18 收口边界**：原 16 页窗口内工具面板（`tool_window/`）已 100% 迁出至独立外置编辑器
+//! （`agy-scenes` / Ash Editor，经 BRP JSON-RPC 2.0 操控）。本包仅保留 4 个与 3D 视口精确像素
+//! 空间强耦合的非交互式叠加件：
 //!
 //! | 子模块 | 职责 |
 //! |---|---|
-//! | [`framework`] | 框架："怎么跑"——egui 状态（Context/字体含 CJK）+ Update 的 egui pass + 输入桥 + 绘制段，产 [`EguiFrame`] |
-//! | [`tool_window`] | 业务："画什么"——工具窗口（左侧分组导航 + 右侧页面：着色/剔除/管线/天空/帧统计/监控/实体树） |
-//! | [`widgets`] | 业务：屏幕空间非窗口 widget（右上角坐标轴指示器，永远显示；加载弹窗） |
+//! | [`framework`] | 极简框架：egui Context / 字体 / 变更门控 pass + 顶点环绘制桥（[`paint_overlay`]） |
+//! | [`widgets`] | 四项视口 HUD：右上角坐标盘、3D 光源 2D 徽标与点选命中区、远程虚拟光标、右下角资产加载提示 |
 //!
-//! 与下层的接口：GPU 侧 UI 自治包（`OverlayGpu`）、着色模式、监控账
-//! 与 pass 自计时等数据契约住 [`crate::render`]；Transform 编辑与层级树索引的
-//! 机制层、输入仲裁窄接口 `PointerCapture` 住 [`crate::scene`]——
-//! 本模块只消费/写入这些契约，不被下层与 remote 引用。
+//! 本包零交互式窗口、零文本输入框、零 `ash::vk` 依赖，不拦截任何鼠标或键盘输入。
 
 mod framework;
-mod tool_window;
 mod widgets;
 
 pub use framework::ui::OverlayPlugin;

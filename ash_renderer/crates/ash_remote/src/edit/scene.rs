@@ -11,55 +11,21 @@ use ash_macros::system;
 use ash_scene::{
     apply_camera_command, apply_sun_rotation, apply_transform_edit, clamp_elevation,
     read_camera_orbit, CameraCommandError, CameraControlMode, CameraInputArbiter,
-    CameraMotionSettings, CameraOrbit, CameraOrbitCommand, EntityRow, SceneTreeIndex, SunOrbit,
-    TransformEdit, TransformEditError, TREE_MAX_DEPTH,
+    CameraMotionSettings, CameraOrbit, CameraOrbitCommand, SunOrbit, TransformEdit,
+    TransformEditError,
 };
 
-use crate::common::params::{invalid_params, parse_params, parse_params_or_default};
+use crate::{
+    common::params::{invalid_params, parse_params, parse_params_or_default},
+    edit::scene_tree_query::handle_scene_tree,
+};
 
-/// `ash_renderer/scene_tree`：场景层级树（只读）。索引与 egui 层级树页共用
-/// [`SceneTreeIndex`]——CLI 树与面板树看到同一棵树、同一套"相关"语义。根 =
-/// 相关且无父的实体，经 `Children` 递归；不相关子树整枝跳过（同面板）。
-/// DefaultPlugins 注册的数百个内部实体被过滤，`relevant`/`total` 如实报出过滤量。
+/// `ash_renderer/scene_tree`：场景层级树（只读）。无参调用严格保留旧版全树返回语义，
+/// 带参数时支持版本缓存（`if_none_match_gen`）、单层懒展开（`parent`/`lazy`）、
+/// 服务端搜索与分类筛选（`query`/`filter`/`offset`/`limit`）及祖先链查询（`ancestors_of`）。
 #[system]
-pub(crate) fn scene_tree(In(_params): In<Option<Value>>, rows: Query<EntityRow>) -> BrpResult {
-    let index = SceneTreeIndex::build(&rows);
-    let tree: Vec<Value> = index
-        .roots
-        .iter()
-        .map(|r| tree_node_json(*r, &index, 0))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
-        "relevant": index.nodes.len(),
-        "total": index.total,
-        "roots": tree,
-    }))
-}
-
-/// 递归序列化一个相关子树：子实体里不相关的整枝跳过（与 egui 树同语义）。
-/// `entity` 不在表内或 `depth` 越过 [`TREE_MAX_DEPTH`] 回 internal——栈溢出走
-/// abort，是"禁 panic"规则下唯一不可兜底的路径。
-fn tree_node_json(entity: Entity, index: &SceneTreeIndex, depth: usize) -> BrpResult {
-    if depth > TREE_MAX_DEPTH {
-        return Err(BrpError::internal(format!(
-            "scene_tree 层级超过深度上限 {TREE_MAX_DEPTH}（病态深树拒绝序列化）"
-        )));
-    }
-    let node = index
-        .nodes
-        .get(&entity)
-        .ok_or_else(|| BrpError::internal(format!("scene_tree 索引缺实体 {entity}——状态矛盾")))?;
-    let children: Vec<Value> = node
-        .children
-        .iter()
-        .filter(|c| index.nodes.contains_key(*c))
-        .map(|c| tree_node_json(*c, index, depth + 1))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
-        "entity": entity.to_string(),
-        "label": node.label,
-        "children": children,
-    }))
+pub(crate) fn scene_tree(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    handle_scene_tree(params, world)
 }
 
 /// `ash_renderer/set_transform` 的请求参数：逐组可选（缺省 = 不动该组），
@@ -211,10 +177,8 @@ pub(crate) fn set_camera(In(params): In<Option<Value>>, world: &mut World) -> Br
     }))
 }
 
-/// `ash_renderer/camera_get`：只读相机状态快照（轨道参数、当前模式、运动设置、
-/// 活跃输入源、冷却余量与拖拽状态），与 `sun_get` 对称。
-#[system]
-pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+/// 供 `camera_get` 与 `editor_snapshot` 复用的相机快照序列化。
+pub(crate) fn camera_snapshot_json(world: &mut World) -> Result<Value, BrpError> {
     let orbit = read_camera_orbit(world).map_err(camera_error_to_brp)?;
     let settings = world
         .get_resource::<CameraMotionSettings>()
@@ -234,6 +198,13 @@ pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> B
         "local_dragging": arbiter.local_dragging,
         "dragging": arbiter.dragging_kind.map(|k| k.as_str()),
     }))
+}
+
+/// `ash_renderer/camera_get`：只读相机状态快照（轨道参数、当前模式、运动设置、
+/// 活跃输入源、冷却余量与拖拽状态），与 `sun_get` 对称。
+#[system]
+pub(crate) fn camera_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    camera_snapshot_json(world)
 }
 
 /// `ash_renderer/camera_motion_set` 的请求参数（逐项可选，写回走统一范围夹紧）。
@@ -333,34 +304,44 @@ fn no_sun() -> BrpError {
     BrpError::internal("方向光实体缺席——灯光装配未跑或实体被删")
 }
 
-/// `ash_renderer/sun_get`：方向光球坐标、实际前向与照度（lx）读数。
-///
-/// # Errors
-/// 方向光实体缺席。
-#[system]
-pub(crate) fn sun_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+/// 供 `sun_get` 与 `editor_snapshot` 复用的方向光快照序列化。
+pub(crate) fn sun_snapshot_json(world: &mut World) -> Result<Value, BrpError> {
     let mut q = world.query::<(&SunOrbit, &GlobalTransform, &DirectionalLight)>();
-    let (orbit, tf, light) = q.iter(world).next().ok_or_else(no_sun)?;
+    let mut iter = q.iter(world);
+    let (orbit, tf, light) = iter.next().ok_or_else(no_sun)?;
+    let light_count = 1 + iter.count();
     Ok(json!({
         "azimuth_deg": orbit.azimuth.to_degrees(),
         "elevation_deg": orbit.elevation.to_degrees(),
         "sun_dir": orbit.sun_dir().to_array(),
         "light_forward": tf.forward().to_array(),
         "illuminance": light.illuminance,
+        "light_count": light_count,
     }))
 }
 
-/// `ash_renderer/sun_set` 参数（方位/仰角可选，缺省项保持原值）。
+/// `ash_renderer/sun_get`：方向光球坐标、实际前向与照度（lx）读数。
+///
+/// # Errors
+/// 方向光实体缺席。
+#[system]
+pub(crate) fn sun_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    sun_snapshot_json(world)
+}
+
+/// `ash_renderer/sun_set` 参数（方位/仰角/照度可选，缺省项保持原值；`all_lights` 默认 false 兼容旧单灯语义）。
 #[derive(serde::Deserialize, Default)]
 struct SunSetParams {
     azimuth_deg: Option<f32>,
     elevation_deg: Option<f32>,
     illuminance: Option<f32>,
+    #[serde(default)]
+    all_lights: bool,
 }
 
 /// `ash_renderer/sun_set`：按方位角/仰角（度）及 illuminance（lx）改方向光，缺省项保持原值。
 /// 写路径与中键拖拽共用 [`apply_sun_rotation`] 与仰角限位（[`clamp_elevation`]），
-/// 两个入口不漂移；写后同帧生效。
+/// 两个入口不漂移；写后同帧生效。`all_lights: true` 时同步写全部方向光实体。
 ///
 /// # Errors
 /// 参数非法数值、方向光实体缺席。
@@ -376,22 +357,38 @@ pub(crate) fn sun_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
         return Err(invalid_params("illuminance 必须是非负有限照度（lx）"));
     }
     let mut q = world.query::<(&mut SunOrbit, &mut Transform, &mut DirectionalLight)>();
-    let (orbit, tf, mut light) = q.iter_mut(world).next().ok_or_else(no_sun)?;
+    let mut iter = q.iter_mut(world);
+    let (first_orbit, first_tf, mut first_light) = iter.next().ok_or_else(no_sun)?;
     if let Some(illuminance) = p.illuminance {
-        light.illuminance = illuminance;
+        first_light.illuminance = illuminance;
     }
-    let orbit = orbit.into_inner();
+    let first_orbit = first_orbit.into_inner();
     if let Some(az) = p.azimuth_deg {
-        orbit.azimuth = az.to_radians();
+        first_orbit.azimuth = az.to_radians();
     }
     if let Some(el) = p.elevation_deg {
-        orbit.elevation = clamp_elevation(el.to_radians());
+        first_orbit.elevation = clamp_elevation(el.to_radians());
     }
-    apply_sun_rotation(orbit, tf.into_inner());
+    apply_sun_rotation(first_orbit, first_tf.into_inner());
+    let target_orbit = *first_orbit;
+    let target_illuminance = first_light.illuminance;
+    let mut updated_count = 1usize;
+    if p.all_lights {
+        for (mut orbit, mut tf, mut light) in iter {
+            *orbit = target_orbit;
+            apply_sun_rotation(&target_orbit, &mut tf);
+            if let Some(illuminance) = p.illuminance {
+                light.illuminance = illuminance;
+            }
+            updated_count += 1;
+        }
+    }
     Ok(json!({
-        "azimuth_deg": orbit.azimuth.to_degrees(),
-        "elevation_deg": orbit.elevation.to_degrees(),
-        "sun_dir": orbit.sun_dir().to_array(),
-        "illuminance": light.illuminance,
+        "azimuth_deg": target_orbit.azimuth.to_degrees(),
+        "elevation_deg": target_orbit.elevation.to_degrees(),
+        "sun_dir": target_orbit.sun_dir().to_array(),
+        "illuminance": target_illuminance,
+        "all_lights": p.all_lights,
+        "updated_count": updated_count,
     }))
 }

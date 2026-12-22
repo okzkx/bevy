@@ -8,23 +8,7 @@
 
 use bevy::prelude::*;
 
-/// 坐标轴指示器的显示开关（内存态，不落盘：只影响 overlay 绘制，不是渲染设置）。
-#[derive(Resource, Debug, Clone, Copy)]
-pub(crate) struct AxisGizmoSettings {
-    /// 「显示视角方向指示器」（右侧相机盘）：默认开；关掉后相机盘不画，灯盘留原位。
-    pub(crate) show_camera: bool,
-    /// 「显示光方向指示器」（左侧灯盘）：默认开；关掉后灯盘不画，相机盘照旧。
-    pub(crate) show_light: bool,
-}
-
-impl Default for AxisGizmoSettings {
-    fn default() -> Self {
-        Self {
-            show_camera: true,
-            show_light: true,
-        }
-    }
-}
+pub(crate) use ash_scene::AxisGizmoSettings;
 
 /// 指示器一次构建输入：框架 pass 每帧组好。
 pub(crate) struct AxisGizmo<'a> {

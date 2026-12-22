@@ -5,19 +5,17 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# 窗口内 egui 调试界面包（严格零底层 Vulkan 依赖，不依赖 ash、ash_render_extensions 或 ash_remote）：
-# 叶节点包，改 UI 面板 1 行只重编本包 + 链接主程序。
+# 极薄视口内空间 HUD 层（严格零底层 Vulkan 依赖，不依赖 ash、ash_render_features、ash_render_extensions 或 ash_remote）：
+# 原 16 页 Egui 工具窗口已于步骤 18 完整迁出至独立外置编辑器（agy-scenes / Ash Editor），
+# 本包仅保留 4 个与 3D 视口像素空间强耦合的轻量叠加件：坐标盘、光源 2D 徽标、远程虚拟光标与加载提示。
 
 [dependencies]
 ash_common = { path = "../ash_common" }
 ash_render_core = { path = "../ash_render_core" }
 ash_render_base = { path = "../ash_render_base" }
-ash_render_features = { path = "../ash_render_features" }
 ash_scene = { path = "../ash_scene" }
 ash_macros = { path = "../../../ash_macros" }
 egui = { version = "0.36.2", default-features = false, features = ["default_fonts"] }
-serde_json = "1.0.140"
-wgpu-types = { version = "30.0.1", default-features = false }
 bevy = { path = "../../..", default-features = false, features = [
     "default_app",
     "std",
@@ -25,10 +23,5 @@ bevy = { path = "../../..", default-features = false, features = [
     "bevy_window",
     "bevy_camera",
     "bevy_color",
-    "bevy_image",
-    "bevy_mesh",
-    "bevy_light",
-    "bevy_material",
     "debug",
-    "serialize",
 ] }

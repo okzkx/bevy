@@ -36,9 +36,10 @@ pub use mechanism::{
     apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind,
     load_world_scene_with_mode, mutate_asset, reload_asset_path, replace_handles,
     resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes,
-    AssetOpError, EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeIndex,
-    SceneTreeNode, TransformEdit, TransformEditError, TransformEditQueue, UnloadWorldSummary,
-    TREE_MAX_DEPTH,
+    AssetOpError, EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeCache,
+    SceneTreeFilter, SceneTreeIndex, SceneTreeNode, TextureThumbData, TextureThumbOutcome,
+    TextureThumbnailCache, TransformEdit, TransformEditError, TransformEditQueue,
+    UnloadWorldSummary, TREE_MAX_DEPTH,
 };
 
 // mechanism/generation
@@ -51,7 +52,8 @@ pub use mechanism::{
 // mechanism/interaction
 pub use mechanism::{
     apply_camera_command, apply_sun_rotation, clamp_elevation, execute_scene_pick,
-    focus_camera_on_selection, read_camera_orbit, sun_rotation, CameraCommandError,
+    focus_camera_on_selection, read_camera_orbit, sun_rotation, AxisGizmoSettings,
+    CameraCommandError,
     CameraControlMode, CameraFocusRequest, CameraInputArbiter, CameraMotionSettings, CameraOrbit,
     CameraOrbitCommand, LastScenePick, PendingScenePick, PickClickSettings, PointerCapture,
     PointerCaptureSet, RemoteMouseFeed, ScenePickOutcome, ScenePickRequest, SelectedEntity,
