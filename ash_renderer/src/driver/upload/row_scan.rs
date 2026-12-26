@@ -41,11 +41,12 @@ impl MeshLeg {
     }
 }
 
-/// 一行的腿状态汇总:区分网格/材质腿与纯贴图腿的 pending 状态,无 pending 腿且
-/// 有失败腿才出队。
+/// 一行的腿状态汇总:区分主网格/材质腿、非锚点 LOD 变体腿与贴图腿的 pending 状态；
+/// 仅当全部腿不再 pending 且存在失败腿时清脏标出队。
 #[derive(Default)]
 struct RowLegs {
     mesh_or_mat_pending: bool,
+    lod_variant_pending: bool,
     texture_pending: bool,
     failed: bool,
 }
@@ -53,7 +54,7 @@ struct RowLegs {
 impl RowLegs {
     /// 任一腿是否仍在等待就绪。
     fn pending(&self) -> bool {
-        self.mesh_or_mat_pending || self.texture_pending
+        self.mesh_or_mat_pending || self.lod_variant_pending || self.texture_pending
     }
 
     /// 记入一条 mesh 腿,返回"身份需进本批"(待到货)。
@@ -214,8 +215,9 @@ fn scan_mesh_legs(
         {
             continue; // 非需求档不盘点
         }
-        // 完成档跳过;失败档不再重试
+        // 完成档跳过；失败档不置 pending 防止死循环；待到货/被分帧预算顺延的档保持行脏标重试。
         if MeshLeg::of(level_id, pool, invalidations, readiness) == MeshLeg::Pending {
+            legs.lod_variant_pending = true;
             scan.enqueue_mesh(
                 level_id,
                 handle.clone(),
@@ -371,10 +373,22 @@ fn ensure_object_record(
 
 #[cfg(test)]
 mod tests {
-    use super::RowScan;
+    use super::{RowLegs, RowScan};
     use bevy::prelude::*;
 
-    /// S4-6：同一 mesh 同时被某行作 LOD 变体与另一行作锚/基准引用时，只能入队一次。
+    #[test]
+    fn lod_variant_pending_keeps_row_dirty_without_blocking_primary_mesh_gate() {
+        let mut legs = RowLegs::default();
+        assert!(!legs.pending());
+        legs.lod_variant_pending = true;
+        assert!(legs.pending(), "LOD 变体待上传时不得提前清行脏标");
+        assert!(
+            !legs.mesh_or_mat_pending,
+            "非锚点 LOD 变体不得阻塞首帧几何完成门控"
+        );
+    }
+
+    /// 同一 mesh 同时被某行作 LOD 变体与另一行作锚/基准引用时，只能入队一次。
     #[test]
     fn enqueue_mesh_deduplicates_across_all_legs() {
         let mut meshes = Assets::<Mesh>::default();

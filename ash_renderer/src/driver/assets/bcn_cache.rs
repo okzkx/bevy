@@ -1,8 +1,7 @@
 //! BCn 烘焙缓存：解码后 RGBA8 内容哈希为键的磁盘缓存（`assets/bcn_cache/`）。
 //!
-//! 新版文件头自带各级 Mip 偏移表（`ASHBCN2\n`）：支持只读文件头或按 `base_mip`
+//! 文件头自带各级 Mip 偏移表（`ASHBCN2\n`）：支持只读文件头或按 `base_mip`
 //! 直接 `seek` 读取尾部低清 Mip，无需把整张 2K 块数据读进内存。
-//! 另附轻量源文件指纹映射（`src_*.ref`），供流式加载器热启免解 PNG 直达缓存。
 //! 文件损坏、截断或版本不符一律按缺席处理（重烤覆盖），不阻塞加载。
 
 use std::collections::hash_map::DefaultHasher;
@@ -20,19 +19,16 @@ use crate::common::bytes::{read_i32_le, read_u32_le, read_u64_le};
 use crate::render::image_abi::full_mip_chain;
 use crate::render::transfer_abi::{block_bytes, level_bytes};
 
-/// 缓存目录（相对运行目录；与资产根同侧，gitignore 挡住不入库）。
-const CACHE_DIR: &str = "assets/bcn_cache";
+/// BCn 磁盘缓存目录覆盖环境变量（非空时优先于默认目录解析）。
+const BCN_CACHE_DIR_ENV: &str = "ASH_BCN_CACHE_DIR";
+/// 相对兜底缓存目录名（无法确定仓库根或 exe 目录时回退）。
+const CACHE_DIR_REL: &str = "assets/bcn_cache";
 /// 带 Mip 偏移表的缓存文件魔数：解析拒绝时按缓存缺失处理。
 const MAGIC: &[u8; 8] = b"ASHBCN2\n";
 /// 固定头部长度：magic(8) + 版本(4) + vk 格式(4) + 宽(4) + 高(4) + 级数(4)。
 const FIXED_HEADER_LEN: usize = 28;
 /// 单条 Mip 偏移表项长度：文件绝对偏移(u64) + 本级字节长(u64)。
 const MIP_ENTRY_LEN: usize = 16;
-/// 源文件指纹映射文件魔数与固定长度：magic(8) + 版本(4) + 内容键(8)。
-#[allow(dead_code)]
-const REF_MAGIC: &[u8; 8] = b"ASHREF1\n";
-#[allow(dead_code)]
-const REF_LEN: usize = 20;
 
 /// 生成并发写盘时的唯一临时文件后缀，避免多线程写同一键撞名。
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -60,15 +56,25 @@ pub(in crate::driver) fn cache_key(role: TextureRole, rgba: &[u8], width: u32, h
     h.finish()
 }
 
-/// 源文件指纹键：供流式加载器热启直接查内容键（由路径/大小/修改时间/偏移等拼成）。
-#[allow(dead_code)]
-#[must_use]
-pub(in crate::driver) fn source_key(role: TextureRole, fingerprint: &[u8]) -> u64 {
-    let mut h = DefaultHasher::new();
-    BAKE_VERSION.hash(&mut h);
-    role.hash(&mut h);
-    h.write(fingerprint);
-    h.finish()
+/// 按运行环境确定 BCn 磁盘缓存目录，不受启动工作目录（CWD）影响。
+fn resolve_default_cache_dir() -> PathBuf {
+    if let Ok(raw) = std::env::var(BCN_CACHE_DIR_ENV) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if crate::driver::shader_reload::is_dev_instance() {
+        return Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(CACHE_DIR_REL);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        return exe_dir.join(CACHE_DIR_REL);
+    }
+    PathBuf::from(CACHE_DIR_REL)
 }
 
 /// BCn 烘焙缓存（目录懒建；只含路径，可廉价克隆跨线程使用）。
@@ -87,7 +93,7 @@ impl BcnCache {
     /// 打开默认缓存目录（不存在则建；建失败时读写各调用点按缺失处理）。
     #[must_use]
     pub(in crate::driver) fn open() -> Self {
-        Self::open_dir(Path::new(CACHE_DIR).to_path_buf())
+        Self::open_dir(resolve_default_cache_dir())
     }
 
     /// 打开指定缓存目录（测试与自定义目录入口）。
@@ -104,11 +110,6 @@ impl BcnCache {
 
     fn file_path(&self, key: u64) -> PathBuf {
         self.dir.join(format!("{key:016x}.bcn"))
-    }
-
-    #[allow(dead_code)]
-    fn ref_path(&self, src_key: u64) -> PathBuf {
-        self.dir.join(format!("src_{src_key:016x}.ref"))
     }
 
     /// 仅读取文件头与 Mip 偏移表（几十至二百余字节），不读像素块体。
@@ -181,37 +182,6 @@ impl BcnCache {
             ));
         }
         atomic_write(&self.dir, &self.file_path(key), &cache_to_bytes(baked))
-    }
-
-    /// 查源文件指纹对应的内容键（未命中或损坏返回 `None`）。
-    #[allow(dead_code)]
-    pub(in crate::driver) fn lookup_source_content_key(&self, src_key: u64) -> Option<u64> {
-        let bytes = fs::read(self.ref_path(src_key)).ok()?;
-        if bytes.len() != REF_LEN || &bytes[..8] != REF_MAGIC {
-            return None;
-        }
-        let version = read_u32_le(&bytes, 8)?;
-        if version != BAKE_VERSION {
-            return None;
-        }
-        read_u64_le(&bytes, 12)
-    }
-
-    /// 写源文件指纹 → 内容键映射（轻量 20 字节）。
-    ///
-    /// # Errors
-    /// 写盘失败。
-    #[allow(dead_code)]
-    pub(in crate::driver) fn store_source_content_key(
-        &self,
-        src_key: u64,
-        content_key: u64,
-    ) -> io::Result<()> {
-        let mut buf = [0u8; REF_LEN];
-        buf[..8].copy_from_slice(REF_MAGIC);
-        buf[8..12].copy_from_slice(&BAKE_VERSION.to_le_bytes());
-        buf[12..20].copy_from_slice(&content_key.to_le_bytes());
-        atomic_write(&self.dir, &self.ref_path(src_key), &buf)
     }
 }
 
@@ -461,11 +431,6 @@ mod tests {
         assert_eq!((tail.full_width, tail.full_height), (32, 32));
         assert_eq!(tail.mip_levels, 3);
         assert_eq!(tail.data, expected_tail.data);
-
-        // 源文件指纹映射读写验证
-        let sk = source_key(TextureRole::BaseColor, b"sponza/wall.jpg:1024:1700000");
-        cache.store_source_content_key(sk, key).unwrap();
-        assert_eq!(cache.lookup_source_content_key(sk), Some(key));
 
         let _ = fs::remove_dir_all(&dir);
     }

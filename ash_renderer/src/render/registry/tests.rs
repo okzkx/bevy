@@ -671,7 +671,7 @@ fn shader_dependency_graph_validates_all_pipelines_reload_abi() {
     let mut compiled = HashMap::new();
     compiled.insert("present_tonemap".to_owned(), runtime.clone());
     let labels = ShaderDependencyGraph::validate_reloaded_abi(ALL_PIPELINES, &compiled)
-        .expect("一致的 present_tonemap 重载应通过全部 70 条管线对账");
+        .expect("一致的 present_tonemap 重载应通过全部 71 条管线对账");
     assert!(
         labels.contains(&PRESENT_TONEMAP_PIPELINE.label),
         "受影响管线必须命中 PRESENT_TONEMAP_PIPELINE: {labels:?}"

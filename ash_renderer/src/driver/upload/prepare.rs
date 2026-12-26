@@ -21,14 +21,14 @@ pub(super) enum MipTransitionKind {
     Downgrade,
 }
 
-/// 待上传的单个贴图条目：包含像素/压缩产物、流送元信息与换挡标记。
+/// 待上传的单个 BCn 贴图条目：包含压缩产物、流送元信息与换挡标记。
 pub(super) struct ReadyImage {
     pub(super) id: AssetId<Image>,
     pub(super) spec: ImageSpec,
     pub(super) replace: bool,
-    pub(super) bcn: Option<BakedBcn>,
+    pub(super) bcn: BakedBcn,
     pub(super) mip_info: ImageMipInfo,
-    pub(super) bcn_meta: Option<BcnImageMeta>,
+    pub(super) bcn_meta: BcnImageMeta,
     pub(super) transition: Option<MipTransitionKind>,
 }
 
@@ -236,21 +236,12 @@ fn prepare_fresh_images(
             }
         };
 
-        // 无压缩角色或无 CPU 像素时走 RGBA8 直通上传
+        // 材质五槽全部具备压缩角色且 `image_spec` 已保证 `image.data` 非空；异常缺失则驱逐不阻塞帧循环。
         let (Some(&role), Some(pixels)) = (scan.image_roles.get(&id), image.data.as_ref()) else {
-            let track_bytes = !scan.image_roles.contains_key(&id);
-            if !tracker.can_take_image() {
-                ready.deferred = true;
-                if track_bytes && data.readiness.is_pending_image(id) {
-                    ready.marked_images.insert(id);
-                }
-                continue;
+            if state.warned_images.insert(id) {
+                warn!("贴图 {id:?} 缺少压缩角色或 CPU 像素数据，跳过采样，帧循环照常");
             }
-            state.bcn_passthrough += 1;
-            if track_bytes {
-                tracker.note_image(u64::from(spec.width) * u64::from(spec.height) * 4);
-            }
-            ready.image_specs.push(passthrough_ready_image(id, spec, replace));
+            data.readiness.expel_image(id);
             continue;
         };
 
@@ -344,29 +335,6 @@ fn prepare_fresh_images(
         ready.pending_images += 1;
         data.readiness.mark_pending_image(id);
         ready.marked_images.insert(id);
-    }
-}
-
-fn passthrough_ready_image(
-    id: AssetId<Image>,
-    spec: ImageSpec,
-    replace: bool,
-) -> ReadyImage {
-    let mip_info = ImageMipInfo {
-        resident_base_mip: 0,
-        full_width: spec.width,
-        full_height: spec.height,
-        full_mip_levels: spec.mip_levels,
-        tail_base_mip: 0,
-    };
-    ReadyImage {
-        id,
-        spec,
-        replace,
-        bcn: None,
-        mip_info,
-        bcn_meta: None,
-        transition: None,
     }
 }
 

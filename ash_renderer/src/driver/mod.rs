@@ -33,8 +33,8 @@ use bevy::{
 };
 
 use crate::render::{
-    ray_tracing_port, register_base_settings, register_extension_settings,
-    register_feature_settings, Context, GpuRayPickHook, LayoutContractRegistry, LightingGpu,
+    lighting_port, ray_tracing_port, register_base_settings, register_extension_settings,
+    register_feature_settings, Context, GpuRayPickHook, LayoutContractRegistry,
     LocalLightLookupHook, MonitorHistory, RenderFeatureHost, ALL_PIPELINES, ALL_SETS,
 };
 use crate::scene::{execute_scene_pick, DrawListVerify, PendingScenePick};
@@ -83,20 +83,7 @@ impl Plugin for AshDriverPlugin {
         register_extension_settings(app);
         // 跨层轻量桥接钩子与契约表：让 scene / remote 仅依赖底座，彻底解耦具体基础/扩展包
         app.insert_resource(GpuRayPickHook(ray_tracing_port::gpu_ray_pick))
-            .insert_resource(LocalLightLookupHook(|world, slot| {
-                let record = world
-                    .get_resource::<LightingGpu>()?
-                    .clusters()
-                    .light_record(slot)?;
-                Some((
-                    Vec3::new(
-                        record.pos_radius[0],
-                        record.pos_radius[1],
-                        record.pos_radius[2],
-                    ),
-                    record.pos_radius[3],
-                ))
-            }))
+            .insert_resource(LocalLightLookupHook(lighting_port::local_light_sphere))
             .insert_resource(LayoutContractRegistry {
                 pipelines: ALL_PIPELINES,
                 sets: ALL_SETS,
@@ -164,7 +151,7 @@ fn tick_monitor_history(
 
 #[system]
 fn announce() {
-    info!("[startup] 宿主壳启动：渲染族 8 插件已禁用，无 RenderApp / 无 wgpu 初始化");
+    info!("[startup] 宿主壳启动：渲染族已编译期裁剪，无 RenderApp / 无 wgpu 初始化");
 }
 
 #[system]

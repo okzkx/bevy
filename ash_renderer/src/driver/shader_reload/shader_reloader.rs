@@ -230,7 +230,7 @@ fn execute_reload_batch(
     for stem in &stems {
         let Some(entry_path) = reloader.graph.entry_path(stem).map(PathBuf::from) else {
             let msg = format!("着色器入口 `{stem}` 不在当前目录索引中，已保留旧管线继续渲染");
-            error!("[shader-reload] {msg}");
+            warn!("[shader-reload] {msg}");
             state.record_failure(
                 trigger,
                 elapsed_ms(started),
@@ -272,7 +272,7 @@ fn execute_reload_batch(
                 } else {
                     format!("{err}（已保留旧管线继续稳定渲染）")
                 };
-                error!("[shader-reload] 重编 `{stem}` 失败：{msg}");
+                warn!("[shader-reload] 重编 `{stem}` 失败：{msg}");
                 state.record_failure(
                     trigger,
                     elapsed_ms(started),
@@ -291,7 +291,7 @@ fn execute_reload_batch(
         ShaderDependencyGraph::validate_reloaded_abi(ALL_PIPELINES, &compiled_map)
     {
         let msg = abi_errors.join("\n");
-        error!("[shader-reload] 接口对账未通过，已保留旧管线：\n{msg}");
+        warn!("[shader-reload] 接口对账未通过，已保留旧管线：\n{msg}");
         state.record_failure(
             trigger,
             elapsed_ms(started),
@@ -369,7 +369,7 @@ fn execute_reload_batch(
         }
         Err(err) => {
             let msg = format!("重建 Vulkan 管线失败（{err}），受影响旧管线已尽量保持原状");
-            error!("[shader-reload] {msg}");
+            warn!("[shader-reload] {msg}");
             state.record_failure(
                 trigger,
                 elapsed_ms(started),

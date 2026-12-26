@@ -12,14 +12,9 @@ use bevy::prelude::*;
 
 use crate::common::error_syntax::ResultTierExt;
 use crate::render::{instance_abi::BLAS_ADDRESS_SIZE, InstanceTable, MeshPool, RayScene};
-use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
+use crate::scene::{InstanceLedger, LodGroups};
 
-/// 账本行及其实例槽。行已清/槽未落 = None：槽位在回收途中或从未分配，环内容无人
-/// 读，调用方跳过。
-fn row_with_slot(ledger: &InstanceLedger, entity: Entity) -> Option<(&InstanceRow, u32)> {
-    let row = ledger.row(entity)?;
-    Some((row, row.instance_slot?))
-}
+use super::row_with_slot;
 
 /// 一个 LOD 组里"最粗的已驻留变体"的身份（无组 = 自身）：BLAS 只给这一档建一份
 ///（与 `anchor_level` 同源但不依赖 floor_anchor 开关）。

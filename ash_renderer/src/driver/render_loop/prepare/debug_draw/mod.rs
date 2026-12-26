@@ -14,7 +14,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use self::light_gizmos::{collect_light_gizmos, LightGizmoCollectArgs};
 use crate::{
     common::{error_syntax::ResultTierExt, material::AshMaterial},
-    driver::view::LightQuery,
+    driver::{drawlist::resident_mesh_slot, view::LightQuery},
     render::{
         debug_draw_prep::{
             compute_outline_scissor, DebugLineDraw, DebugLineVertex, OutlineFrameDraw,
@@ -24,7 +24,7 @@ use crate::{
         Context, DebugDrawGpu, LightClusterTable, LightGizmoMarkerList, LightGizmoSettings,
         LightGizmoStats, MeshPool, OutlineSettings, OutlineStats,
     },
-    scene::{InstanceLedger, SelectedEntity},
+    scene::{InstanceLedger, LodGroups, SelectedEntity},
 };
 
 /// 3D 调试线框与选中描边备料取用束。
@@ -56,6 +56,7 @@ pub(in crate::driver) struct DebugDrawFrameArgs<'a, 'w, 's> {
     pub(in crate::driver) scene_clean: bool,
     pub(in crate::driver) ledger: &'a InstanceLedger,
     pub(in crate::driver) pool: &'a MeshPool,
+    pub(in crate::driver) lod_groups: &'a LodGroups,
     pub(in crate::driver) std_materials: &'a Res<'w, Assets<AshMaterial>>,
     pub(in crate::driver) directional_lights: &'a LightQuery<'w, 's>,
     pub(in crate::driver) clusters: &'a LightClusterTable,
@@ -71,6 +72,7 @@ pub(crate) fn collect_selected_subtree_primitives(
     children: &Query<Option<&Children>>,
     ledger: &InstanceLedger,
     pool: &MeshPool,
+    lod_groups: &LodGroups,
 ) -> (Vec<OutlinePrimitiveDraw>, Vec<WorldAabb>) {
     let mut stack = vec![root];
     let mut visited = HashSet::new();
@@ -82,7 +84,7 @@ pub(crate) fn collect_selected_subtree_primitives(
         }
         if let Some(row) = ledger.row(entity)
             && let Some(instance_slot) = row.instance_slot
-            && let Some(mesh_slot) = pool.resident(row.mesh.id())
+            && let Some(mesh_slot) = resident_mesh_slot(pool, lod_groups, row.mesh.id())
             && mesh_slot.index_count > 0
         {
             out.push(OutlinePrimitiveDraw {
@@ -121,7 +123,13 @@ pub(in crate::driver) fn prepare_debug_draw(
     let (outline_primitives, outline_aabbs) = if outline_settings.enabled
         && let Some(root) = selected_entity
     {
-        collect_selected_subtree_primitives(root, &input.children, args.ledger, args.pool)
+        collect_selected_subtree_primitives(
+            root,
+            &input.children,
+            args.ledger,
+            args.pool,
+            args.lod_groups,
+        )
     } else {
         (Vec::new(), Vec::new())
     };
@@ -183,6 +191,7 @@ pub(in crate::driver) fn prepare_debug_draw(
             scene_clean: args.scene_clean,
             ledger: args.ledger,
             pool: args.pool,
+            lod_groups: args.lod_groups,
             std_materials: args.std_materials,
             directional_lights: args.directional_lights,
             clusters: args.clusters,

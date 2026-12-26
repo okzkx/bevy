@@ -23,7 +23,6 @@ pub(in crate::driver) struct PostInput<'w> {
     pub(in crate::driver) grading_settings: ResMut<'w, ColorGradingSettings>,
     pub(in crate::driver) tod: ResMut<'w, TodGradeState>,
     pub(in crate::driver) auto_wb: ResMut<'w, AutoWbState>,
-    pub(in crate::driver) ctx: Res<'w, Context>,
     pub(in crate::driver) time: Res<'w, Time>,
 }
 
@@ -31,6 +30,7 @@ impl PostInput<'_> {
     /// 整链帧备料：单次写入 4 份帧槽 UBO / 描述符绑定，并组装 `PostChainDraw` 与子段追踪。
     pub(in crate::driver) fn prepare(
         &mut self,
+        ctx: &Context,
         slot: usize,
         display_mode: RenderMode,
         streaming_active: bool,
@@ -47,7 +47,7 @@ impl PostInput<'_> {
         }
         self.gpu
             .prepare(
-                &self.ctx,
+                ctx,
                 PostPrepareInput {
                     slot,
                     dt,

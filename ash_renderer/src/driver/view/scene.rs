@@ -251,6 +251,17 @@ pub(in crate::driver) struct SceneAabbCache {
     valid: bool,
 }
 
+/// `SceneAabbCache::get_or_update` 的输入参数束。
+pub(in crate::driver) struct SceneAabbUpdate<'a> {
+    pub(in crate::driver) ledger: &'a InstanceLedger,
+    pub(in crate::driver) pool: &'a MeshPool,
+    pub(in crate::driver) lod_groups: &'a crate::scene::LodGroups,
+    pub(in crate::driver) live_count: usize,
+    pub(in crate::driver) geometry_clean: bool,
+    pub(in crate::driver) stream_aabb: Option<(Vec3, Vec3)>,
+    pub(in crate::driver) merge_stream_aabb: bool,
+}
+
 impl SceneAabbCache {
     /// 整场景卸载后主动失效，避免空场或切场瞬间残留旧场景包围盒。
     pub(in crate::driver) fn invalidate(&mut self) {
@@ -262,24 +273,24 @@ impl SceneAabbCache {
 
     pub(in crate::driver) fn get_or_update(
         &mut self,
-        ledger: &InstanceLedger,
-        pool: &MeshPool,
-        live_count: usize,
-        geometry_clean: bool,
-        stream_aabb: Option<(Vec3, Vec3)>,
-        merge_stream_aabb: bool,
+        input: SceneAabbUpdate<'_>,
     ) -> Option<(Vec3, Vec3)> {
         if !(self.valid
-            && geometry_clean
-            && self.last_ledger_len == ledger.len()
-            && self.last_live_count == live_count)
+            && input.geometry_clean
+            && self.last_ledger_len == input.ledger.len()
+            && self.last_live_count == input.live_count)
         {
-            self.cached = scene_world_aabb(ledger, pool);
-            self.last_ledger_len = ledger.len();
-            self.last_live_count = live_count;
+            self.cached = scene_world_aabb(input.ledger, input.pool, input.lod_groups);
+            self.last_ledger_len = input.ledger.len();
+            self.last_live_count = input.live_count;
             self.valid = true;
         }
-        combine_with_stream_aabb(self.cached, stream_aabb, merge_stream_aabb, !ledger.is_empty())
+        combine_with_stream_aabb(
+            self.cached,
+            input.stream_aabb,
+            input.merge_stream_aabb,
+            !input.ledger.is_empty(),
+        )
     }
 }
 
@@ -300,14 +311,17 @@ pub(in crate::driver) fn combine_with_stream_aabb(
     }
 }
 
-/// 场景世界 AABB 并集（级联 far 外扩与深度盒向太阳侧延伸的输入）。
+/// 场景世界 AABB 并集（支持保底锚淘汰基准档时回退已驻留变体，供级联阴影深度盒与 GI Volume 使用）。
 pub(in crate::driver) fn scene_world_aabb(
     ledger: &InstanceLedger,
     pool: &MeshPool,
+    lod_groups: &crate::scene::LodGroups,
 ) -> Option<(Vec3, Vec3)> {
     let mut scene_aabb: Option<(Vec3, Vec3)> = None;
     for (_, row) in ledger.rows() {
-        let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
+        let Some(mesh_slot) =
+            crate::driver::drawlist::resident_mesh_slot(pool, lod_groups, row.mesh.id())
+        else {
             continue;
         };
         let (wmin, wmax) =

@@ -1,5 +1,5 @@
 //! 布局契约登记表：按渲染子包自声明清单（`PIPELINES` / `SET_LAYOUTS` / `LAYOUT_GATES`）在编译期扁平汇总全仓全部
-//! 管线配方、描述符集声明与跨端布局守卫（71 管线 / 38 描述符集 / 50 布局守卫）。
+//! 管线配方、描述符集声明与跨端布局守卫（71 管线 / 38 描述符集 / 51 布局守卫）。
 //!
 //! 契约测试（`every_shader_entry_has_a_pipeline` 等）、外部着色器加载/热重载与运行期 BRP
 //! `ash_renderer/layout_contract` 共用同一份 `ALL_PIPELINES` / `ALL_SETS` / `ALL_LAYOUT_GATES`。

@@ -124,7 +124,7 @@ fn canonical_or_original(path: PathBuf) -> PathBuf {
 
 /// 与 `ash_remote` 同口径：判断当前 exe 是否直接从 cargo `target/` 构建产物目录启动。
 /// 兼容不同 Cargo 版本的 `OUT_DIR` 层级（`build/<crate>-<hash>/out` 与 `build/<crate>/<hash>/out`）。
-fn is_dev_instance() -> bool {
+pub(in crate::driver) fn is_dev_instance() -> bool {
     let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) else {
         return false;
     };

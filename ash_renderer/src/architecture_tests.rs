@@ -17,7 +17,7 @@ const RENDER_CORE_SUBS: &[&str] = &["error", "core", "resident", "stats", "featu
 /// 双轨体量守卫：基础/特性/宿主常规生产文件单文件行数红线。
 const CORE_FILE_LINE_LIMIT: usize = 700;
 
-/// 既有超 700 行历史热点文件的棘轮上限（已全部拆分清零，不再豁免任何核心生产文件）。
+/// 超 700 行单文件体量豁免表（当前为空，核心生产文件统一执行 700 行上限）。
 const GRANDFATHERED_HOTSPOT_LIMITS: &[(&str, usize)] = &[];
 
 fn src_root() -> PathBuf {
@@ -359,27 +359,289 @@ fn contains_token_prefix(cleaned: &str, prefix: &str) -> Option<usize> {
     None
 }
 
-/// 提取 `Cargo.toml` 中 `[dependencies]` 段声明的直接依赖包名集合（忽略注释与 dev/target 以外段）。
-fn parse_cargo_direct_dependencies(toml_src: &str) -> BTreeSet<String> {
-    let mut deps = BTreeSet::new();
-    let mut in_deps = false;
-    for raw_line in toml_src.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
+/// 剥离 TOML 行尾注释（跳过字符串字面量内部的 `#`）。
+fn strip_toml_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+        } else if b == b'"' {
+            in_double = true;
+        } else if b == b'\'' {
+            in_single = true;
+        } else if b == b'#' {
+            return &raw[..i];
+        }
+    }
+    raw
+}
+
+/// 从 TOML 片段中提取 `package = "..."` 的真实包名（识别依赖别名绕过）。
+fn extract_inline_package_name(rhs: &str) -> Option<String> {
+    let bytes = rhs.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = rhs[from..].find("package") {
+        let pos = from + rel;
+        from = pos + "package".len();
+        if pos > 0 && is_ident_char(bytes[pos - 1]) {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_deps = line == "[dependencies]";
+        let rest = rhs[from..].trim_start();
+        let Some(after_eq) = rest.strip_prefix('=') else {
             continue;
+        };
+        let val = after_eq.trim_start();
+        if let Some(quoted) = val.strip_prefix('"')
+            && let Some(end) = quoted.find('"')
+        {
+            return Some(quoted[..end].to_owned());
         }
-        if in_deps && let Some((key, _)) = line.split_once('=') {
-            let name = key.trim().trim_matches('"');
-            if !name.is_empty() {
-                deps.insert(name.to_owned());
+    }
+    None
+}
+
+/// 更新行内 `{...}` / `[...]` 嵌套深度（跳过引号内容），防止多行内联表键被误判为依赖名。
+fn update_toml_nesting(line: &str, depth: &mut i32) {
+    let bytes = line.as_bytes();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+        } else {
+            match b {
+                b'"' => in_double = true,
+                b'\'' => in_single = true,
+                b'{' | b'[' => *depth += 1,
+                b'}' | b']' => *depth = (*depth - 1).max(0),
+                _ => {}
             }
         }
     }
+}
+
+/// 解析 TOML 节头，区分 `[dependencies]`/`[target.*.dependencies]` 表与 `*.dependencies.<pkg>` 子表。
+enum DepSection {
+    None,
+    Table,
+    Subtable(String),
+}
+
+fn classify_dep_section(header: &str) -> DepSection {
+    let inner = header.trim_start_matches('[').trim_end_matches(']').trim();
+    if inner == "dependencies" {
+        return DepSection::Table;
+    }
+    if let Some(pkg) = inner.strip_prefix("dependencies.") {
+        let pkg = pkg.trim().trim_matches('"');
+        if !pkg.is_empty() && !pkg.contains('.') {
+            return DepSection::Subtable(pkg.to_owned());
+        }
+    }
+    if inner.starts_with("target.") {
+        if inner.ends_with(".dependencies") {
+            return DepSection::Table;
+        }
+        if let Some((_, tail)) = inner.rsplit_once(".dependencies.") {
+            let pkg = tail.trim().trim_matches('"');
+            if !pkg.is_empty() && !pkg.contains('.') {
+                return DepSection::Subtable(pkg.to_owned());
+            }
+        }
+    }
+    DepSection::None
+}
+
+/// 提取 `Cargo.toml` 中所有运行期依赖包名（覆盖 `[dependencies]`、`[dependencies.<pkg>]`、
+/// `[target.*.dependencies]` 及其子表，并解析 `package = "..."` 别名）。
+fn parse_cargo_direct_dependencies(toml_src: &str) -> BTreeSet<String> {
+    let mut deps = BTreeSet::new();
+    let mut section = DepSection::None;
+    let mut subtable_pkg: Option<String> = None;
+    let mut subtable_alias_pkg: Option<String> = None;
+    let mut nesting = 0i32;
+    let mut active_entry_key: Option<String> = None;
+    let mut active_entry_buf = String::new();
+
+    let flush_subtable = |sub: &mut Option<String>,
+                          alias: &mut Option<String>,
+                          out: &mut BTreeSet<String>| {
+        if let Some(name) = alias.take().or_else(|| sub.take()) {
+            out.insert(name);
+        }
+        *sub = None;
+    };
+    let flush_entry = |key: &mut Option<String>, buf: &mut String, out: &mut BTreeSet<String>| {
+        if let Some(k) = key.take() {
+            let real = extract_inline_package_name(buf).unwrap_or(k);
+            out.insert(real);
+            buf.clear();
+        }
+    };
+
+    for raw_line in toml_src.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if nesting == 0 && line.starts_with('[') && line.ends_with(']') {
+            flush_entry(&mut active_entry_key, &mut active_entry_buf, &mut deps);
+            flush_subtable(&mut subtable_pkg, &mut subtable_alias_pkg, &mut deps);
+            section = classify_dep_section(line);
+            if let DepSection::Subtable(ref pkg) = section {
+                subtable_pkg = Some(pkg.clone());
+            }
+            continue;
+        }
+        match section {
+            DepSection::None => {}
+            DepSection::Subtable(_) => {
+                if nesting == 0
+                    && let Some(real) = extract_inline_package_name(line)
+                {
+                    subtable_alias_pkg = Some(real);
+                }
+                update_toml_nesting(line, &mut nesting);
+            }
+            DepSection::Table => {
+                if nesting == 0 {
+                    flush_entry(&mut active_entry_key, &mut active_entry_buf, &mut deps);
+                    if let Some((key, rhs)) = line.split_once('=') {
+                        let name = key.trim().trim_matches('"');
+                        if !name.is_empty() {
+                            active_entry_key = Some(name.to_owned());
+                            active_entry_buf.clear();
+                            active_entry_buf.push_str(rhs);
+                        }
+                    }
+                } else {
+                    active_entry_buf.push(' ');
+                    active_entry_buf.push_str(line);
+                }
+                update_toml_nesting(line, &mut nesting);
+                if nesting == 0 {
+                    flush_entry(&mut active_entry_key, &mut active_entry_buf, &mut deps);
+                }
+            }
+        }
+    }
+    flush_entry(&mut active_entry_key, &mut active_entry_buf, &mut deps);
+    flush_subtable(&mut subtable_pkg, &mut subtable_alias_pkg, &mut deps);
     deps
+}
+
+/// 校验 `[features]` 中 `default` 未启用官方渲染特性，且 `bevy` 依赖关闭默认特性并禁混入重型渲染特性。
+fn check_bevy_default_features_clean(
+    crate_name: &str,
+    toml_src: &str,
+    violations: &mut Vec<String>,
+) {
+    let mut section = String::new();
+    let mut nesting = 0i32;
+    let mut bevy_block = String::new();
+    let mut in_bevy = false;
+    let mut default_feat_block = String::new();
+    let mut in_default_feat = false;
+
+    for raw_line in toml_src.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if nesting == 0 && line.starts_with('[') && line.ends_with(']') {
+            section = line.to_owned();
+            in_bevy = section == "[dependencies.bevy]";
+            in_default_feat = false;
+            continue;
+        }
+        if section == "[features]" {
+            if nesting == 0
+                && let Some((k, rhs)) = line.split_once('=')
+                && k.trim() == "default"
+            {
+                in_default_feat = true;
+                default_feat_block.push_str(rhs);
+            } else if in_default_feat {
+                default_feat_block.push(' ');
+                default_feat_block.push_str(line);
+            }
+            update_toml_nesting(line, &mut nesting);
+            if nesting == 0 {
+                in_default_feat = false;
+            }
+            continue;
+        }
+        if section == "[dependencies]" {
+            if nesting == 0
+                && let Some((k, rhs)) = line.split_once('=')
+                && k.trim().trim_matches('"') == "bevy"
+            {
+                in_bevy = true;
+                bevy_block.push_str(rhs);
+            } else if in_bevy {
+                bevy_block.push(' ');
+                bevy_block.push_str(line);
+            }
+            update_toml_nesting(line, &mut nesting);
+            if nesting == 0 {
+                in_bevy = false;
+            }
+        } else if section == "[dependencies.bevy]" {
+            bevy_block.push(' ');
+            bevy_block.push_str(line);
+            update_toml_nesting(line, &mut nesting);
+        }
+    }
+
+    for forbidden in ["\"bevy_render\"", "\"bevy_pbr\"", "\"3d\"", "\"official-reference\""] {
+        if default_feat_block.contains(forbidden) {
+            violations.push(format!(
+                "{crate_name}/Cargo.toml `[features] default` 禁止默认启用 {forbidden}"
+            ));
+        }
+    }
+    if !bevy_block.is_empty() {
+        let disables_default = bevy_block.contains("default-features = false")
+            || bevy_block.contains("default-features=false")
+            || bevy_block.contains("default_features = false")
+            || bevy_block.contains("default_features=false");
+        if !disables_default {
+            violations.push(format!(
+                "{crate_name}/Cargo.toml 的 `bevy` 依赖必须声明 `default-features = false`"
+            ));
+        }
+        for forbidden in ["\"bevy_render\"", "\"bevy_pbr\"", "\"3d\""] {
+            if bevy_block.contains(forbidden) {
+                violations.push(format!(
+                    "{crate_name}/Cargo.toml 的 `bevy` 默认 features 禁止包含 {forbidden}"
+                ));
+            }
+        }
+    }
 }
 
 #[test]
@@ -461,6 +723,7 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
         let toml_src = fs::read_to_string(&toml_path)
             .unwrap_or_else(|e| panic!("读取 {crate_name} Cargo.toml 失败: {e}"));
         let deps = parse_cargo_direct_dependencies(&toml_src);
+        check_bevy_default_features_clean(crate_name, &toml_src, &mut violations);
         for dep in &deps {
             if dep.starts_with("ash_") && !allowed_targets.contains(dep.as_str()) {
                 violations.push(format!("{crate_name}/Cargo.toml 禁止依赖 `{dep}`"));
@@ -493,7 +756,7 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
         }
     }
 
-    // 核对 ash_renderer/src/driver 仍不反向引用 remote
+    // 核对 ash_renderer/src/driver 仍不反向引用 remote（含 crate::remote 与外部包 ash_remote::）
     let mut driver_files = Vec::new();
     collect_rs_files(&src_root().join("driver"), &mut driver_files);
     for file in driver_files {
@@ -504,6 +767,9 @@ fn six_layer_dependency_dag_is_strictly_acyclic() {
             if target == "remote" {
                 violations.push(format!("{rel}:{lineno} (driver 禁止反向依赖 remote)"));
             }
+        }
+        if let Some(lineno) = contains_token_prefix(&cleaned, "ash_remote::") {
+            violations.push(format!("{rel}:{lineno} (driver 禁止直接引用 ash_remote::)"));
         }
     }
 
@@ -674,7 +940,9 @@ fn render_internal_sublayers_and_base_features_never_depend_on_extensions() {
 fn all_render_pass_ports_follow_uniform_module_naming() {
     let root = src_root();
     let crates = crates_root();
-    let render_mod = fs::read_to_string(root.join("render/mod.rs")).expect("读取 render/mod.rs 失败");
+    let render_mod_raw =
+        fs::read_to_string(root.join("render/mod.rs")).expect("读取 render/mod.rs 失败");
+    let render_mod = strip_comments_and_strings(&render_mod_raw);
     let pass_roots = [
         ("ash_render_base", crates.join("ash_render_base/src")),
         ("ash_render_features", crates.join("ash_render_features/src")),
@@ -682,8 +950,9 @@ fn all_render_pass_ports_follow_uniform_module_naming() {
 
     let mut violations = Vec::new();
     for (crate_name, passes_dir) in pass_roots {
-        let crate_lib = fs::read_to_string(passes_dir.join("lib.rs"))
+        let crate_lib_raw = fs::read_to_string(passes_dir.join("lib.rs"))
             .unwrap_or_else(|e| panic!("读取 {crate_name}/src/lib.rs 失败: {e}"));
+        let crate_lib = strip_comments_and_strings(&crate_lib_raw);
         let mut dirs: Vec<PathBuf> = fs::read_dir(&passes_dir)
             .unwrap_or_else(|e| panic!("读取 {crate_name}/src 失败: {e}"))
             .flatten()
@@ -1060,46 +1329,44 @@ fn migrated_core_features_have_no_backbone_hardwiring() {
         "SsaoFeature",
         "ReflectionFeature",
     ];
-    let backbone_files: Vec<(&str, PathBuf)> = vec![
+    let mut backbone_files: Vec<(String, PathBuf)> = vec![
         (
-            "ash_render_base/frame/core_render_packs.rs",
+            "ash_render_base/frame/core_render_packs.rs".to_owned(),
             crates.join("ash_render_base/src/frame/core_render_packs.rs"),
         ),
         (
-            "ash_render_base/frame/render_features.rs",
+            "ash_render_base/frame/render_features.rs".to_owned(),
             crates.join("ash_render_base/src/frame/render_features.rs"),
         ),
         (
-            "ash_render_base/frame/record_frame.rs",
+            "ash_render_base/frame/record_frame.rs".to_owned(),
             crates.join("ash_render_base/src/frame/record_frame.rs"),
         ),
+        ("driver/mod.rs".to_owned(), root.join("driver/mod.rs")),
+        ("driver/resize.rs".to_owned(), root.join("driver/resize.rs")),
         (
-            "driver/render_loop/draw_frame.rs",
-            root.join("driver/render_loop/draw_frame.rs"),
+            "driver/view/scene.rs".to_owned(),
+            root.join("driver/view/scene.rs"),
         ),
         (
-            "driver/render_loop/frame_input.rs",
-            root.join("driver/render_loop/frame_input.rs"),
+            "driver/view/grade.rs".to_owned(),
+            root.join("driver/view/grade.rs"),
         ),
-        (
-            "driver/render_loop/scene_stage.rs",
-            root.join("driver/render_loop/scene_stage.rs"),
-        ),
-        (
-            "driver/render_loop/feature_stage.rs",
-            root.join("driver/render_loop/feature_stage.rs"),
-        ),
-        (
-            "driver/render_loop/stage_state.rs",
-            root.join("driver/render_loop/stage_state.rs"),
-        ),
-        (
-            "driver/render_loop/submit_stage.rs",
-            root.join("driver/render_loop/submit_stage.rs"),
-        ),
-        ("driver/view/scene.rs", root.join("driver/view/scene.rs")),
-        ("driver/view/grade.rs", root.join("driver/view/grade.rs")),
     ];
+    let mut render_loop_files = Vec::new();
+    collect_rs_files(&root.join("driver/render_loop"), &mut render_loop_files);
+    for file in render_loop_files {
+        backbone_files.push((rel_posix(&file, &root), file));
+    }
+    let overlay_src = crates.join("ash_overlay/src");
+    let mut overlay_files = Vec::new();
+    collect_rs_files(&overlay_src, &mut overlay_files);
+    for file in overlay_files {
+        backbone_files.push((
+            format!("ash_overlay/{}", rel_posix(&file, &overlay_src)),
+            file,
+        ));
+    }
 
     let mut violations = Vec::new();
     for (rel, full_path) in backbone_files {

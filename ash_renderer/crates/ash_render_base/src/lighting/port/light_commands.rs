@@ -309,7 +309,7 @@ pub fn read_light_stats(world: &World) -> Result<LightStatsSnapshot, PortError> 
     })
 }
 
-/// 查询指定槽位活跃局部光源的世界坐标与合理聚焦半径（供宿主视角聚焦回调使用）。
+/// 查询指定槽位活跃局部光源的世界坐标与作用半径（供宿主视角聚焦回调使用）。
 #[must_use]
 pub fn local_light_sphere(world: &World, slot: u32) -> Option<(Vec3, f32)> {
     let record = world
@@ -321,8 +321,7 @@ pub fn local_light_sphere(world: &World, slot: u32) -> Option<(Vec3, f32)> {
         record.pos_radius[1],
         record.pos_radius[2],
     );
-    let focus_radius = (record.pos_radius[3] * 0.25).clamp(0.4, 2.5);
-    Some((pos, focus_radius))
+    Some((pos, record.pos_radius[3]))
 }
 
 #[cfg(test)]

@@ -22,14 +22,9 @@ use crate::render::{
     },
     ImageCache, InstanceTable, MeshPool,
 };
-use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
+use crate::scene::{InstanceLedger, LodGroups};
 
-/// 账本行及其实例槽。行已清/槽未落 = None：槽位在回收途中或从未分配，环内容无人
-/// 读，调用方跳过。
-fn row_with_slot(ledger: &InstanceLedger, entity: Entity) -> Option<(&InstanceRow, u32)> {
-    let row = ledger.row(entity)?;
-    Some((row, row.instance_slot?))
-}
+use super::row_with_slot;
 
 /// 写模型环（增量）：改动行跨两个帧槽各写一次（两帧后两个环都新鲜），静态场景零写入。
 pub(crate) fn write_model_ring(
