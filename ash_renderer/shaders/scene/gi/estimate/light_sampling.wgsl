@@ -69,16 +69,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let cos_outer = clamp(light.cos_outer, -1.0, 0.9999);
         let cos_theta = mix(cos_outer, 1.0, u.x);
         let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
-        let phi = GI_TWO_PI * u.y;
+        let phi = TWO_PI * u.y;
         let basis = gi_tangent_basis(spot_dir);
         direction = basis * vec3f(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
-        solid_angle = GI_TWO_PI * (1.0 - cos_outer);
+        solid_angle = TWO_PI * (1.0 - cos_outer);
     } else {
         let z = u.x * 2.0 - 1.0;
         let r = sqrt(max(0.0, 1.0 - z * z));
-        let phi = GI_TWO_PI * u.y;
+        let phi = TWO_PI * u.y;
         direction = vec3f(r * cos(phi), r * sin(phi), z);
-        solid_angle = GI_SPHERE_PDF_4PI;
+        solid_angle = FOUR_PI;
     }
 
     let origin = light.pos_radius.xyz;

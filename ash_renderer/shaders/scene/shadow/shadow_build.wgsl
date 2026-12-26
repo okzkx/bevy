@@ -65,6 +65,39 @@ fn build_cmd(rec: ObjectRecord, slot: u32, target_lod: u32) -> IndirectCommand {
     );
 }
 
+// 单级联阴影绘制命令与通道分流准备结果（单面不透明 / 双面不透明 / MASK）。
+struct CascadePrepared {
+    vis: u32,
+    cmd: IndirectCommand,
+    ob: u32,
+    dsb: u32,
+    mb: u32,
+}
+
+fn prepare_cascade(
+    c: u32,
+    wmin: vec3f,
+    wmax: vec3f,
+    diag: f32,
+    rec: ObjectRecord,
+    slot: u32,
+    target_lod: u32,
+    is_transparent: bool,
+    is_mask: bool,
+    split_double_sided: bool,
+    allow_mask: bool,
+) -> CascadePrepared {
+    let vis = cascade_visible(c, wmin, wmax, diag);
+    let cmd = build_cmd(rec, slot, target_lod);
+    let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
+    let use_mask = allow_mask && is_mask && push.mask_cascades > c;
+    let use_ds = !use_mask && split_double_sided;
+    let ob = select(base, 0u, use_mask || use_ds);
+    let dsb = select(0u, base, use_ds);
+    let mb = select(0u, base, use_mask);
+    return CascadePrepared(vis, cmd, ob, dsb, mb);
+}
+
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -73,14 +106,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let slot = presence[i];
     let rec = objects[slot];
-    let model = models[slot];
-    var wmin = vec3f(1e30);
-    var wmax = vec3f(-1e30);
-    for (var k = 0u; k < 8u; k = k + 1u) {
-        let p = (model * vec4f(aabb_corner(rec, k), 1.0)).xyz;
-        wmin = min(wmin, p);
-        wmax = max(wmax, p);
-    }
+    let world_box = transform_world_aabb(rec, models[slot]);
+    let wmin = world_box.min;
+    let wmax = world_box.max;
     let diag = length(wmax - wmin);
 
     let mat = materials[rec.material_index];
@@ -95,40 +123,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // ---- Cascade 0（与主画面保持同级几何 LOD，消除 c0→c1 轮廓跳档）----
     if (push.dirty_mask & 1u) != 0u {
-        let vis = cascade_visible(0u, wmin, wmax, diag);
-        shadow_marks[slot * 4u + 0u] = vis;
-        var cmd = build_cmd(rec, slot, main_lod);
-        let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
-        let use_mask = is_mask && push.mask_cascades > 0u;
-        let use_ds = !use_mask && split_double_sided;
-        let ob = select(base, 0u, use_mask || use_ds);
-        let dsb = select(0u, base, use_ds);
-        let mb = select(0u, base, use_mask);
+        let prep = prepare_cascade(0u, wmin, wmax, diag, rec, slot, main_lod, is_transparent, is_mask, split_double_sided, true);
+        shadow_marks[slot * 4u + 0u] = prep.vis;
+        var cmd = prep.cmd;
         if push.compact == 0u {
-            cmd.instance_count = ob * vis;
+            cmd.instance_count = prep.ob * prep.vis;
             commands_c0[i] = cmd;
             if push.backface_culling != 0u && i < ds_cap {
-                cmd.instance_count = dsb * vis;
+                cmd.instance_count = prep.dsb * prep.vis;
                 double_sided_commands_c0[i] = cmd;
             }
             if i < mask_cap {
-                cmd.instance_count = mb * vis;
+                cmd.instance_count = prep.mb * prep.vis;
                 mask_commands_c0[i] = cmd;
             }
-        } else if vis != 0u {
-            if ob > 0u {
-                cmd.instance_count = ob;
+        } else if prep.vis != 0u {
+            if prep.ob > 0u {
+                cmd.instance_count = prep.ob;
                 commands_c0[atomicAdd(&counts[0], 1u)] = cmd;
-            } else if dsb > 0u {
+            } else if prep.dsb > 0u {
                 let idx = atomicAdd(&counts[4], 1u);
                 if idx < ds_cap {
-                    cmd.instance_count = dsb;
+                    cmd.instance_count = prep.dsb;
                     double_sided_commands_c0[idx] = cmd;
                 }
-            } else if mb > 0u {
+            } else if prep.mb > 0u {
                 let idx = atomicAdd(&counts[8], 1u);
                 if idx < mask_cap {
-                    cmd.instance_count = mb;
+                    cmd.instance_count = prep.mb;
                     mask_commands_c0[idx] = cmd;
                 }
             }
@@ -137,40 +159,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // ---- Cascade 1 ----
     if (push.dirty_mask & 2u) != 0u {
-        let vis = cascade_visible(1u, wmin, wmax, diag);
-        shadow_marks[slot * 4u + 1u] = vis;
-        var cmd = build_cmd(rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u));
-        let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
-        let use_mask = is_mask && push.mask_cascades > 1u;
-        let use_ds = !use_mask && split_double_sided;
-        let ob = select(base, 0u, use_mask || use_ds);
-        let dsb = select(0u, base, use_ds);
-        let mb = select(0u, base, use_mask);
+        let prep = prepare_cascade(1u, wmin, wmax, diag, rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u), is_transparent, is_mask, split_double_sided, true);
+        shadow_marks[slot * 4u + 1u] = prep.vis;
+        var cmd = prep.cmd;
         if push.compact == 0u {
-            cmd.instance_count = ob * vis;
+            cmd.instance_count = prep.ob * prep.vis;
             commands_c1[i] = cmd;
             if push.backface_culling != 0u && i < ds_cap {
-                cmd.instance_count = dsb * vis;
+                cmd.instance_count = prep.dsb * prep.vis;
                 double_sided_commands_c1[i] = cmd;
             }
             if i < mask_cap {
-                cmd.instance_count = mb * vis;
+                cmd.instance_count = prep.mb * prep.vis;
                 mask_commands_c1[i] = cmd;
             }
-        } else if vis != 0u {
-            if ob > 0u {
-                cmd.instance_count = ob;
+        } else if prep.vis != 0u {
+            if prep.ob > 0u {
+                cmd.instance_count = prep.ob;
                 commands_c1[atomicAdd(&counts[1], 1u)] = cmd;
-            } else if dsb > 0u {
+            } else if prep.dsb > 0u {
                 let idx = atomicAdd(&counts[5], 1u);
                 if idx < ds_cap {
-                    cmd.instance_count = dsb;
+                    cmd.instance_count = prep.dsb;
                     double_sided_commands_c1[idx] = cmd;
                 }
-            } else if mb > 0u {
+            } else if prep.mb > 0u {
                 let idx = atomicAdd(&counts[9], 1u);
                 if idx < mask_cap {
-                    cmd.instance_count = mb;
+                    cmd.instance_count = prep.mb;
                     mask_commands_c1[idx] = cmd;
                 }
             }
@@ -179,40 +195,34 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // ---- Cascade 2 ----
     if (push.dirty_mask & 4u) != 0u {
-        let vis = cascade_visible(2u, wmin, wmax, diag);
-        shadow_marks[slot * 4u + 2u] = vis;
-        var cmd = build_cmd(rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u));
-        let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
-        let use_mask = is_mask && push.mask_cascades > 2u;
-        let use_ds = !use_mask && split_double_sided;
-        let ob = select(base, 0u, use_mask || use_ds);
-        let dsb = select(0u, base, use_ds);
-        let mb = select(0u, base, use_mask);
+        let prep = prepare_cascade(2u, wmin, wmax, diag, rec, slot, min(main_lod + 1u, MAX_LOD_LEVELS - 1u), is_transparent, is_mask, split_double_sided, true);
+        shadow_marks[slot * 4u + 2u] = prep.vis;
+        var cmd = prep.cmd;
         if push.compact == 0u {
-            cmd.instance_count = ob * vis;
+            cmd.instance_count = prep.ob * prep.vis;
             commands_c2[i] = cmd;
             if push.backface_culling != 0u && i < ds_cap {
-                cmd.instance_count = dsb * vis;
+                cmd.instance_count = prep.dsb * prep.vis;
                 double_sided_commands_c2[i] = cmd;
             }
             if i < mask_cap {
-                cmd.instance_count = mb * vis;
+                cmd.instance_count = prep.mb * prep.vis;
                 mask_commands_c2[i] = cmd;
             }
-        } else if vis != 0u {
-            if ob > 0u {
-                cmd.instance_count = ob;
+        } else if prep.vis != 0u {
+            if prep.ob > 0u {
+                cmd.instance_count = prep.ob;
                 commands_c2[atomicAdd(&counts[2], 1u)] = cmd;
-            } else if dsb > 0u {
+            } else if prep.dsb > 0u {
                 let idx = atomicAdd(&counts[6], 1u);
                 if idx < ds_cap {
-                    cmd.instance_count = dsb;
+                    cmd.instance_count = prep.dsb;
                     double_sided_commands_c2[idx] = cmd;
                 }
-            } else if mb > 0u {
+            } else if prep.mb > 0u {
                 let idx = atomicAdd(&counts[10], 1u);
                 if idx < mask_cap {
-                    cmd.instance_count = mb;
+                    cmd.instance_count = prep.mb;
                     mask_commands_c2[idx] = cmd;
                 }
             }
@@ -221,27 +231,24 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // ---- Cascade 3（恒不透明实心，不走 MASK；双面仍分流无背面剔除，防远级联穿墙漏光）----
     if (push.dirty_mask & 8u) != 0u {
-        let vis = cascade_visible(3u, wmin, wmax, diag);
-        shadow_marks[slot * 4u + 3u] = vis;
-        var cmd = build_cmd(rec, slot, MAX_LOD_LEVELS - 1u);
-        let base = select(1u, 0u, is_transparent || cmd.index_count == 0u);
-        let ob = select(base, 0u, split_double_sided);
-        let dsb = select(0u, base, split_double_sided);
+        let prep = prepare_cascade(3u, wmin, wmax, diag, rec, slot, MAX_LOD_LEVELS - 1u, is_transparent, is_mask, split_double_sided, false);
+        shadow_marks[slot * 4u + 3u] = prep.vis;
+        var cmd = prep.cmd;
         if push.compact == 0u {
-            cmd.instance_count = ob * vis;
+            cmd.instance_count = prep.ob * prep.vis;
             commands_c3[i] = cmd;
             if push.backface_culling != 0u && i < ds_cap {
-                cmd.instance_count = dsb * vis;
+                cmd.instance_count = prep.dsb * prep.vis;
                 double_sided_commands_c3[i] = cmd;
             }
-        } else if vis != 0u {
-            if ob > 0u {
-                cmd.instance_count = ob;
+        } else if prep.vis != 0u {
+            if prep.ob > 0u {
+                cmd.instance_count = prep.ob;
                 commands_c3[atomicAdd(&counts[3], 1u)] = cmd;
-            } else if dsb > 0u {
+            } else if prep.dsb > 0u {
                 let idx = atomicAdd(&counts[7], 1u);
                 if idx < ds_cap {
-                    cmd.instance_count = dsb;
+                    cmd.instance_count = prep.dsb;
                     double_sided_commands_c3[idx] = cmd;
                 }
             }

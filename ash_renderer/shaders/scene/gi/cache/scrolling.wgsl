@@ -1,20 +1,10 @@
-// 9.5 滚动释放（compute）：逐 Volume 体素检查 slot 身份，失效就把这个体素下 16 个桶的
-// cell 三连释放（cell→patch / patch→cell / 心跳统计都归零由淘汰侧处理；这里只摘指针）。
+// 滚动释放（compute）：逐 Volume 体素检查 slot 身份，失效时摘除对应 16 个方向桶的 cell 映射。
 //
-// 为什么不需要搬运数据：volume_to_storage 里级联偏移被代数消掉，世界体素 → 存储槽是
-// 世界对齐的环形瓦片（见 gi_cell.wgsl）。相机移动时数据原地不动，只有"已经出界"的槽
-// 需要回收。
+// 环形瓦片无需搬运数据：世界体素到存储槽由 `common/gi/cell.wgsl` 的取模映射固定，
+// 相机移动时仅需回收已滚出 Volume 边界的槽。
 //
-// 判据：直接按级联整数偏移增量判断被滚出的存储槽，避免回绕后再套球判据产生误判。
-// 而 storage_to_volume 是 mod res 的回绕——已经滑出 Volume 的旧槽被模回对侧边缘，反推出的
-// 世界位置落在球内，于是旧 patch 既不被释放、又会被对侧 cell 的查表读到（辐照度鬼影/穿墙
-// 漏光），同时白占池槽直到心跳老化。Unity 的等价判据是 Scrolling.compute:32-40：用
-// unwrapped 位置（oldPos = mod(storage − offset, res)、offsettedOld = oldPos − (new − old)）
-// 判断是否越出 [0, res)，越出才释放。
-//
-// 这里改成更强的自校验：直接用 patch 自己的几何记录反算 (级联球, 存储槽, 方向桶)，
-// 与它注册的 cell 不一致就释放。对环形回绕、级联降档、defrag 搬移都成立，
-// 且不需要在 UBO 里多存一份上一帧 offset。
+// 回收判据采用几何自校验：直接用 patch 自身几何记录反算 (级联球, 存储槽, 方向桶)，
+// 与注册 cell 不一致即释放，同时覆盖环形回绕、级联降档与 defrag 搬移，无需在 UBO 存上一帧 offset。
 //
 // 接口：set0 b0 cell→patch / b2 patch 几何 / b6 patch→cell / b7 ring / b8 计数 / b9 GI UBO。
 // dispatch 线程 = 级联数 × res³（每线程循环 16 桶）。

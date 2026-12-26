@@ -1,5 +1,5 @@
 // 延迟光照累积（全屏）：读 G-buffer（albedo/normal/matparam/emissive/depth），逐像素查
-// 3D cluster 列表（索引 = 光源常驻表槽号）逐灯累加 BRDF（common/brdf.wgsl），叠加
+// 3D cluster 列表（索引 = 光源常驻表槽号）逐灯累加 BRDF（`common/lighting/brdf.wgsl`），叠加
 // 方向光（乘屏幕阴影遮罩）、环境光（IBL / SCGI / SSAO）与自发光，输出 HDR。
 //
 // 模式（frame.mode，FRAME_MODE_*）：
@@ -12,6 +12,7 @@
 // - 12 SSAO 灰度直出
 //
 // 背景判定：reverse-Z 深度清 0 = 远平面 → 程序化天空（sky_enabled 关时回清屏色）。
+// #import core/color_space
 // #import core/frame
 // #import core/fullscreen
 // #import core/octahedral
@@ -19,7 +20,6 @@
 // #import lighting/shadow_ubo
 // #import lighting/sky
 // #import lighting/ibl
-// #import post/color_space
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
@@ -156,7 +156,8 @@ fn apply_scgi(
     occlusion: f32,
     ao: f32,
 ) -> ScgiEnv {
-    var scgi_diffuse = ibl.diffuse * ao;
+    // 纯 IBL 漫反射同时受材质 AO 与屏幕 SSAO 调制；开启 SCGI 时在体积内替换为世界表面缓存。
+    var scgi_diffuse = ibl.diffuse * ao * occlusion;
     var scgi_specular = ibl.specular;
     var spec_occ = 1.0;
     if (frame.scgi.x != 0u && frame.ibl_enabled != 0u) {
@@ -165,15 +166,14 @@ fn apply_scgi(
         let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
         let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
         let micro_ao = mix(1.0, min(occlusion, ao), 0.35);
-        let irr_raw = irr.rgb * 100.0;
+        let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
         let replacement = pixel.diffuseColor * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
-        scgi_diffuse = mix(ibl.diffuse * ao, replacement, cov);
+        scgi_diffuse = mix(ibl.diffuse * ao * occlusion, replacement, cov);
 
         if (so_strength > 0.0 && cov > 0.0) {
             let scgi_luma = luma_rec709(irr_raw);
-            // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面（天花板/管道底面）因地面半球
-            // IBL 偏暗而虚高 gi_vis，把室内辐射误判为高天空可见度。
-            let ibl_iso = sh_coeffs[0].rgb * 0.28209479 * frame.ibl_intensity;
+            // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面因地面半球偏暗而虚高 gi_vis。
+            let ibl_iso = sh_coeffs[0].rgb * SH_Y00 * frame.ibl_intensity;
             let ibl_luma = max(max(luma_rec709(ibl.irradiance), luma_rec709(ibl_iso)), 1e-3);
             let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
             let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
@@ -307,9 +307,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             * shadow_vis;
     }
 
-    // AO 只乘环境项（IBL / SCGI / 常量 ambient），直射侧已乘材质 AO。
+    // 常量环境光与 IBL 漫反射均同时乘入 SSAO 与材质 AO。
     let ao = ssao_at(px_coord);
-    let ambient = albedo.rgb * frame.ambient_color.rgb * ao;
+    let ambient = albedo.rgb * frame.ambient_color.rgb * ao * occlusion;
     let scgi_env = apply_scgi(pixel, ibl, px_coord, NoV, matparam.b, occlusion, ao);
     let environment = select(ambient, scgi_env.color, frame.ibl_enabled != 0u);
     let spec_occ = select(1.0, scgi_env.spec_occ, frame.ibl_enabled != 0u);

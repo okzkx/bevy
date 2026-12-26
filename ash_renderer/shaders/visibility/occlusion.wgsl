@@ -1,9 +1,8 @@
 // Hi-Z 遮挡测试（compute，在视锥剔除之后、indirect 组装之前）：逐实例做"AABB 投屏 vs
 // 前帧深度金字塔"保守判定。被完全遮挡的实例把视锥标记清零（marks = 视锥 ∧ 遮挡，
 // instanceCount=0），遮挡独立标记 occ[slot] 只进诊断读数（分列视锥/遮挡剔除量）。
-// CPU 参照 = src/render/passes/visibility/hiz.rs 的 occluded_reverse_z /
-// occlusion_mip_level 与 occlusion.rs 的 aabb_screen_rect。
-// 原理见 .agents/docs/开发步骤/6-高级剔除LOD与流送/6.1-Hi-Z遮挡/Hi-Z遮挡原理：深度金字塔与保守遮挡判定.md。
+// CPU 参照见 `ash_render_base::visibility::port::hiz_port::occluded_reverse_z`
+// 与 `ash_render_base::visibility::config::frustum::aabb_screen_rect`。
 //
 // 判定语义：
 // - 投屏：任一角点 w ≤ 0（在相机平面背后/过近）→ 恒判可见（透视除法无意义）；
@@ -59,38 +58,22 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn occlusion_verdict(slot: u32) -> u32 {
     let rec = objects[slot];
     let mvp = push.view_proj * models[slot];
-    // 8 角点直乘 MVP（等价于 model→world→clip，省掉每角点第二次 mat4×vec4）
-    var px_min = vec2f(1e30);
-    var px_max = vec2f(-1e30);
-    var obj_depth_max = -1e30;
-    for (var k = 0u; k < 8u; k = k + 1u) {
-        let clip = mvp * vec4f(aabb_corner(rec, k), 1.0);
-        if (clip.w <= 0.0) {
-            return 1u;
-        }
-        let ndc = clip.xy / clip.w;
-        let px = (ndc * vec2f(0.5, -0.5) + vec2f(0.5)) * push.screen;
-        px_min = min(px_min, px);
-        px_max = max(px_max, px);
-        obj_depth_max = max(obj_depth_max, clip.z / clip.w);
+    let rect = project_aabb_screen_rect(rec, mvp, push.screen);
+    if (!rect.valid) {
+        return 1u;
     }
-    // —— 矩形 clamp 到屏内（离屏部分不渲染，不参与判定）
-    px_min = clamp(px_min, vec2f(0.0), push.screen);
-    px_max = clamp(px_max, vec2f(0.0), push.screen);
-    // —— mip 层选择：金字塔从半分辨率（2px tile）起建，mip 0 即原全分辨率 mip 1，
-    //    因此对 ceil(log2(max(max_px, 1.0))) 统一减 1 并 clamp 到 [0, levels - 1]。
+    // mip 层选择：金字塔从半分辨率（2px tile）起建，mip 0 对应 2px 步长，
+    // 对 ceil(log2(max(max_px, 1.0))) 减 1 并钳至 [0, levels - 1]。
     let levels = u32(textureNumLevels(hiz));
-    let max_px = max(px_max.x - px_min.x, px_max.y - px_min.y);
+    let max_px = max(rect.px_max.x - rect.px_min.x, rect.px_max.y - rect.px_min.y);
     let wanted = u32(ceil(log2(max(max_px, 1.0))));
     let shifted = select(0u, wanted - 1u, wanted > 0u);
     let level = min(shifted, levels - 1u);
     let level_i = i32(level);
     let dims_l = max(vec2<u32>(textureDimensions(hiz, level_i)), vec2<u32>(1u, 1u));
-    // —— 覆盖 AABB 左上角的 2×2 tile（每轴至多跨 2 tile，见头注），坐标 clamp 进本级
-    // 尺寸。坑：textureLoad 越界读 0 会把 tile 假装成"最远"，方向上保守但读数失真
+    // 按 2×2 归约的真实幂次步长 2^(level+1) 寻址左上角 tile，消除非 2 幂分辨率的浮点比例漂移错杀。
     let last = dims_l - vec2<u32>(1u);
-    let scale = vec2<f32>(dims_l) / push.screen;
-    let tile = vec2<u32>(clamp(px_min * scale, vec2f(0.0), vec2<f32>(last)));
+    let tile = min(vec2<u32>(max(rect.px_min, vec2f(0.0))) >> vec2<u32>(level + 1u), last);
     let t1 = min(tile + vec2<u32>(1u, 0u), last);
     let t2 = min(tile + vec2<u32>(0u, 1u), last);
     let t3 = min(tile + vec2<u32>(1u), last);
@@ -99,6 +82,6 @@ fn occlusion_verdict(slot: u32) -> u32 {
     let c = textureLoad(hiz, t2, level_i).x;
     let d = textureLoad(hiz, t3, level_i).x;
     let occluder = min(min(a, b), min(c, d));
-    let occluded = obj_depth_max < occluder;
+    let occluded = rect.depth_max < occluder;
     return select(1u, 0u, occluded);
 }

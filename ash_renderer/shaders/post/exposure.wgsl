@@ -1,6 +1,6 @@
 // 自动曝光（眼适应）——独立的显示段模块，**不属于 SCGI**：它只读 HDR 中间目标，
 // 输出一个全帧统一的曝光倍数，由 present tonemap 在色调映射前乘上去。GI / IBL 的
-// 物理辐照度、`common/brdf.wgsl` 的 EXPOSURE 锚点、`BloomSettings::gain` 都不因为
+// 物理辐照度、`common/lighting/brdf.wgsl` 的 EXPOSURE 锚点、`BloomSettings::gain` 都不因为
 // 这个模块而改变；关闭时（mode = 0）倍数恒 1，画面与没有本模块逐像素相同。
 //
 // 两段 dispatch（同一描述符集，管线不同 entry）：
@@ -18,7 +18,7 @@
 // 采样数固定为 64×36 tile × 4×4 = 36864 个点（1600×900 的 2.6%），与分辨率无关；
 // 平均量本来就不需要全像素，且固定采样数让 cost 与窗口大小脱钩。
 
-// #import post/color_space
+// #import core/color_space
 
 // 线性亮度下限：HDR 里大片真零（未受光的室内）取 log 会发散，钳到这里相当于 -20 EV，
 // 已经远低于 8-bit 显示下限，不会影响可观察画面。
@@ -71,10 +71,10 @@ fn cs_measure(@builtin(global_invocation_id) gid: vec3u) {
                 vec2i(0),
                 max_coord,
             );
-            let luma = luma_rec709(textureLoad(hdr_tex, coord, 0).rgb);
-            // NaN / 负数（不该出现，但别让它污染整帧曝光）落到下限
-            let safe = select(LUMINANCE_FLOOR, luma, luma > 0.0);
-            acc = acc + log2(max(safe, LUMINANCE_FLOOR));
+            let hdr = sanitize_hdr(textureLoad(hdr_tex, coord, 0).rgb);
+            let luma = luma_rec709(hdr);
+            let safe = max(luma, LUMINANCE_FLOOR);
+            acc = acc + log2(safe);
         }
     }
     measures[index] = acc / TILE_SAMPLES;
@@ -88,12 +88,13 @@ fn cs_adapt() {
     for (var i = 0u; i < tiles; i = i + 1u) {
         sum = sum + measures[i];
     }
-    let avg_log = sum / f32(tiles);
+    let avg_log = sum / f32(max(tiles, 1u));
 
     let previous = state[0];
     var adapted = avg_log;
-    // w > 0.5 = 上一帧写过（首帧直接吸附，避免从 0 慢慢爬）
-    if (previous.w > 0.5) {
+    // 上一帧已初始化且适应值有限时执行指数平滑；非有限值自动回退直吸自愈。
+    let prev_finite = previous.x == previous.x && abs(previous.x) < 1e6;
+    if (previous.w > 0.5 && prev_finite) {
         // avg_log 升高表示场景变亮，需快速压暗曝光（rate_darken）；反之需慢速提亮（rate_brighten）
         let scene_brighter = avg_log > previous.x;
         let rate = select(params.rate_brighten, params.rate_darken, scene_brighter);

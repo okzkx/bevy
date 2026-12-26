@@ -75,7 +75,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // 消除半分辨率阶梯，并按深度相似度拦住跨轮廓渗漏。
     let half = vec2f(textureDimensions(reflection));
     let inv_half = vec2f(1.0) / half;
-    let texel = in.uv * half - vec2f(0.5);
+    // texel 落在当前半分辨率纹素坐标空间内，i0 指向所属半分辨率纹素，核距与 tuv 纹素中心严格同源。
+    let texel = in.uv * half;
     let i0 = vec2i(floor(texel));
     let hi = vec2i(half) - vec2i(1);
     // 核宽以「半分辨率 texel」为单位定义（平面地板 5×5、曲面 3×3），按分辨率比例缩放保持世界足迹一致。
@@ -90,8 +91,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     for (var oy = -radius; oy <= radius; oy = oy + 1) {
         for (var ox = -radius; ox <= radius; ox = ox + 1) {
             let o = vec2i(ox, oy);
-            // texel 已减去半纹素中心偏移，直接与整格索引求距即可保持采样核居中对称。
-            let d = texel - vec2f(i0 + o);
+            let d = texel - (vec2f(i0 + o) + vec2f(0.5));
             let bw = max(0.0, 1.0 - abs(d.x) * inv_radius) * max(0.0, 1.0 - abs(d.y) * inv_radius);
             if (bw <= 0.0) {
                 continue;
@@ -155,7 +155,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                     );
                     let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
                     let indoor_weight = max(eff_local - spec_occ, 0.0);
-                    let irr_raw = irr.rgb * 100.0;
+                    let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
                     spec = spec + scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
                 }
             }

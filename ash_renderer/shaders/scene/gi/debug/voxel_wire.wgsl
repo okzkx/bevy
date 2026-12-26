@@ -141,5 +141,5 @@ fn fs_wire(in: WireOut) -> @location(0) vec4f {
     if (scene_depth > 0.0 && in.clip.z < scene_depth) {
         discard;
     }
-    return vec4f(display_encode(in.color), WIRE_ALPHA);
+    return vec4f(display_to_linear(in.color), WIRE_ALPHA);
 }

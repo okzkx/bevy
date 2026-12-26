@@ -1,7 +1,7 @@
-// bounce 分配请求的记录定义（跨端契约）：生产者是 `scene/gi/estimation.wgsl`
-// 的多跳自查询（cell 里没有 patch 时追加一条），消费者是同帧 ④.5 段末尾的
-// `scene/gi/bounce_alloc.wgsl`。Rust 镜像见 `resident/tables/surface_cache.rs` 的
-// GI_BOUNCE_REQUEST_SIZE（48B）。只放结构定义与常量，不声明任何 @group/@binding。
+// bounce 分配请求的跨端记录定义：生产者为 `scene/gi/estimate/estimation.wgsl`，
+// 消费者为同帧末尾的 `scene/gi/cache/bounce_alloc.wgsl`。宿主镜像见
+// `ash_render_features::gi::resources::table_schema::GI_BOUNCE_REQUEST_SIZE`（48B）。
+// 只放结构定义与常量，不声明任何 @group/@binding。
 
 // 一条 bounce 分配请求（48B）：cell + 命中点位置 + 命中点法线。
 struct BounceRequest {

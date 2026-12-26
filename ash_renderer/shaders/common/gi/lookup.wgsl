@@ -91,7 +91,7 @@ fn lookup_eval(irr: PatchIrradiance, n: vec3f) -> vec3f {
 
 // ---- 1/4 屏幕网格映射（播种与屏幕引导共享同一子像素双射）----
 // 每帧在 4×4 块内走一个子像素：sub = (frame·7) mod 16，列 = sub%4、行 = sub/4。
-// CPU 镜像测试见 `src/render/passes/gi/config/volume.rs` 的 `seed_subsample`。
+// CPU 镜像测试见 `ash_render_features::gi::config::volume::seed_subsample`。
 const QUARTER_BLOCK: u32 = 4u;
 const QUARTER_SUBSAMPLES: u32 = QUARTER_BLOCK * QUARTER_BLOCK;
 

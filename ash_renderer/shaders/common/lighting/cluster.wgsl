@@ -1,5 +1,5 @@
 // Clustered 光源族：光源常驻表记录 + cluster 网格参数 + 逐 cluster 列表。
-// 与 src/render/resident/tables/light_record.rs（64B LightRecord）逐字节对齐。
+// 与 `ash_render_core::resident::tables::light_record`（64B LightRecord）逐字节对齐。
 
 const LIGHT_TYPE_POINT: u32 = 0u;
 const LIGHT_TYPE_SPOT: u32 = 1u;

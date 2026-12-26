@@ -229,14 +229,14 @@ fn hit_radiance(
         let shadow_origin = world_pos + face_normal * max(hit.t * 1e-3, 0.005);
         atomicAdd(&wg_rays, 1u);
         if (!trace_occluded_masked(shadow_origin, light_dir, SHADOW_RAY_TMIN, RAY_TMAX, RAY_MASK)) {
-            sun_radiance = diffuse_albedo * (1.0 / GI_PI) * frame.light_color.rgb * no_l;
+            sun_radiance = diffuse_albedo * (1.0 / PI) * frame.light_color.rgb * no_l;
             radiance = sun_radiance;
         }
     }
 
     if (gi.estimation.z != 0u) {
         let cached = cache_evaluate(world_pos, face_normal, write_second, can_allocate, next_rank);
-        radiance = radiance + diffuse_albedo * (1.0 / GI_PI) * cached;
+        radiance = radiance + diffuse_albedo * (1.0 / PI) * cached;
     }
 
     let emissive_intensity = gi.estimation_f.y;
@@ -260,7 +260,7 @@ fn hit_radiance(
             if (emissive_count > 0u && total_flux > 1e-6 && tri_area > 1e-6) {
                 let cos_n = max(dot(patch_normal, incident_dir), 1e-4);
                 let cos_tri = max(abs(dot(face_normal, incident_dir)), 1e-4);
-                let pdf_hemi = cos_n / GI_PI;
+                let pdf_hemi = cos_n / PI;
                 let flux_hit = emissive_triangle_flux(tri_area, hit_physical);
                 let p_tri_hit = flux_hit / total_flux;
                 let pdf_nee = p_tri_hit * max(hit.t * hit.t, EMISSIVE_MIN_DIST_SQ)
@@ -329,7 +329,7 @@ fn punctual_bounce_sample(
         return empty;
     }
     let emitted = light.color_intensity.rgb * light.color_intensity.w * window;
-    let reflected = record.albedo.rgb * (1.0 / GI_PI) * emitted;
+    let reflected = record.albedo.rgb * (1.0 / PI) * emitted;
     let cos_reconnection = max(dot(-direction, record.hit_normal.xyz), 0.0);
     let contribution = reflected
         * (cos_reconnection / max(distance_squared, PUNCTUAL_MIN_DIST_SQ))
@@ -607,7 +607,7 @@ fn estimate_patch(gid_x: u32) {
             if (s.cos_n <= 0.0 || all(s.radiance == vec3f(0.0))) {
                 continue;
             }
-            let pdf_hemi = s.cos_n / GI_PI;
+            let pdf_hemi = s.cos_n / PI;
             let mis_w = power_heuristic(s.pdf_nee, pdf_hemi);
             let weight = (record.p0.w / p_tri) * emissive_intensity * mis_w;
             let contrib = gi_clamp_radiance(s.radiance * weight, EMISSIVE_NEE_MAX_CONTRIB);

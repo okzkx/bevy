@@ -8,8 +8,6 @@
 // dispatch = 1（单 workgroup；线程数也是 PARTIAL 行数，sh_reduce 按同值归约）。
 // #import lighting/ibl
 
-const SH_SAMPLES: u32 = 1024u;
-const SH_THREADS: u32 = 256u;
 const SH_PER_THREAD: u32 = SH_SAMPLES / SH_THREADS;
 
 @group(0) @binding(0) var env_src: texture_cube<f32>;

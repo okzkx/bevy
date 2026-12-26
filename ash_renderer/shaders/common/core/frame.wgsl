@@ -1,5 +1,5 @@
-// 每帧 UBO（352B）：字段序与 src/render/resident/tables/frame_uniforms.rs 布局
-// 镜像及 HOST_LAYOUT_GATE 互证一致，描述符 range = FRAME_UBO_SIZE。
+// 每帧 UBO（352B）：字段序与 `ash_render_core::resident::tables::frame_uniforms` 布局
+// 镜像及 `HOST_LAYOUT_GATE` 互证一致，描述符 range = FRAME_UBO_SIZE。
 // 只读前缀字段的 pass 也导入完整定义——绑定的 UBO 恒为 352B，range 足够。
 struct FrameUniforms {
     view_proj: mat4x4f,

@@ -76,12 +76,11 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
         out.l1y = probe_buckets[base + 2u] * intensity;
         out.l1z = probe_buckets[base + 3u] * intensity;
     } else {
-        // SH-L2 只取 l=0/l=1 带（高阶折进 l0 会改变近场各向异性，故只丢不折）；
-        // 系数已折余弦卷积 A_l 与 Y 基常数，l1 的 0.48860251 是 Y1 基函数常数。
-        out.l0 = vec4f(sh_coeffs[0].rgb * 0.28209479 * intensity, 0.0);
-        out.l1x = vec4f(sh_coeffs[3].rgb * 0.48860251 * intensity, 0.0);
-        out.l1y = vec4f(sh_coeffs[1].rgb * 0.48860251 * intensity, 0.0);
-        out.l1z = vec4f(sh_coeffs[2].rgb * 0.48860251 * intensity, 0.0);
+        // SH-L2 只取 l=0/l=1 带，复用 `core/math.wgsl` 的 SH_Y00 / SH_Y1 基常数。
+        out.l0 = vec4f(sh_coeffs[0].rgb * SH_Y00 * intensity, 0.0);
+        out.l1x = vec4f(sh_coeffs[3].rgb * SH_Y1 * intensity, 0.0);
+        out.l1y = vec4f(sh_coeffs[1].rgb * SH_Y1 * intensity, 0.0);
+        out.l1z = vec4f(sh_coeffs[2].rgb * SH_Y1 * intensity, 0.0);
     }
     return out;
 }
@@ -172,9 +171,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= total) {
         return;
     }
-    // 处理序轮转：低分辨率像素序按帧号平移（双射），池将满时"哪些 cell 先拿预算"
-    // 不固定偏向屏幕某角。子像素轮转 = 4×4 块内 16 帧走遍。
-    let rotated = (gid.x + push.frame_index * 2654435761u) % total;
+    // 处理序轮转：先对帧偏移取模再相加，避免 u32 溢出回绕破坏低分辨率全屏双射。
+    let shift = (push.frame_index * 2654435761u) % total;
+    let rotated = (gid.x + shift) % total;
     let low_coord = vec2u(rotated % push.low_w, rotated / push.low_w);
     let full_coord = low_to_full(low_coord, seed_subsample(push.frame_index));
     let full_x = full_coord.x;

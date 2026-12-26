@@ -7,7 +7,7 @@
 // 录制点在 tonemap 出场屏障之后、SMAA edge 之前；`frame.mode != 0` 或
 // `BloomSettings::tonemap == false` 时宿主整段跳过（present 直出 HDR，没有 C 域）。
 //
-// bins 布局（u32，宿主侧常量镜像在 src/render/passes/post/config/color_scope.rs）：
+// bins 布局（u32，宿主侧常量镜像见 `ash_render_base::post::config::color_scope`）：
 //   [0..16)      头：magic / stride / 宽 / 高 / 帧号 / 曝光状态 4×f32 / 保留 7（本 shader 写）
 //   [16..1045)   A：luma 256 + RGB 3×256 + 计数 5（样本 / 低于轴 / 高于轴 / ≤0 / ≥1）
 //   [1045..2074) B：同 A
@@ -17,7 +17,7 @@
 // 轴：A/B 是绝对 log2（−16…+8 EV，每 bin 0.09375 EV）；C 是 sRGB 编码后的 0…1
 // （每 bin 1/256）。A/B 的 RGB 通道共用同一 log2 轴；越轴通道不落 bin，只靠
 // luma 的三个计数（低于/高于/零）暴露。
-// #import post/color_space
+// #import core/color_space
 // #import post/tonemap_shared
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -84,9 +84,9 @@ fn add_log2_axis(domain: u32, rgb: vec3f) {
             }
         }
     }
-    // luma：轴、低于、高于、零
+    // luma：先清洗非有限值防止 NaN 穿透比较静默落入 bin 0。
     let luma = luma_rec709(rgb);
-    if (luma <= 0.0) {
+    if (!(luma > 0.0)) {
         atomicAdd(&bins[domain + COUNT_OFFSET + CNT_ZERO], 1u);
         return;
     }
@@ -157,26 +157,26 @@ fn cs_main(
         // 三域的样本数相同（同一批在界线程），本组先累加，组末一次写回
         atomicAdd(&wg_samples, 1u);
 
-        // A 域：present 采样到的原始 HDR
-        let hdr = textureSampleLevel(hdr_tex, blit_sampler, uv, 0.0).rgb;
+        // A 域：present 采样到的原始 HDR（先清洗 +Inf/NaN 防污染直方图）
+        let hdr = sanitize_hdr(textureSampleLevel(hdr_tex, blit_sampler, uv, 0.0).rgb);
         add_log2_axis(BASE_A, hdr);
 
         // B 域：曲线输入色（与 present 同式，含 Bloom 与曝光倍数）
         var bloom = vec3f(0.0);
         if (bloom_params.enabled > 0.5) {
-            bloom = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
+            bloom = sanitize_hdr(textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb);
         }
-        let b = tonemap_input_color(
+        let b = sanitize_hdr(tonemap_input_color(
             hdr,
             bloom,
             bloom_params,
             exposure_scale_of(exposure_state[0]),
             push.ev_log2,
-        );
+        ));
         add_log2_axis(BASE_B, b);
 
         // C 域：采样 LDR SRGB 自动解码回线性，再编码到 sRGB 感知轴落 bin
-        let c_linear = textureSampleLevel(ldr_tex, blit_sampler, uv, 0.0).rgb;
+        let c_linear = sanitize_hdr(textureSampleLevel(ldr_tex, blit_sampler, uv, 0.0).rgb);
         if (all(c_linear <= vec3f(0.0))) {
             // 与 A/B 同口径：全零样本只计数、不落 bin，直方图和 + 零 = 样本数才成立
             atomicAdd(&bins[BASE_C + COUNT_OFFSET + CNT_ZERO], 1u);

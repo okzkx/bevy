@@ -6,7 +6,7 @@ use bevy::prelude::Resource;
 use super::color_grading::ColorGradingSettings;
 use super::color_scope::{ColorScopeSettings, ColorScopeSnapshot};
 
-/// Rec.709 亮度权重（与 `shaders/common/post/color_space.wgsl` 同源）。
+/// Rec.709 亮度权重（与 `shaders/common/core/color_space.wgsl` 同源）。
 pub const LUMA_W: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 /// 色温中性基准（D65 标准白点，单位开尔文）。

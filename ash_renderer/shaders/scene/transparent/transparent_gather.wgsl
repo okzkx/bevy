@@ -23,8 +23,6 @@ struct PushGather {
     count: u32,  // 在场行数上界（dispatch 组数口径）
 }
 
-const TRANSPARENT_CAPACITY: u32 = 16384u;  // transparent_targets.rs 同名常量
-
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;

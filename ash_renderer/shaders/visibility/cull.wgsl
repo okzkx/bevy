@@ -22,17 +22,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     gap_marks[slot] = 0u;
     let rec = objects[slot];
-    let model = models[slot];
-    var wmin = vec3f(1e30);
-    var wmax = vec3f(-1e30);
-    for (var k = 0u; k < 8u; k = k + 1u) {
-        let p = (model * vec4f(aabb_corner(rec, k), 1.0)).xyz;
-        wmin = min(wmin, p);
-        wmax = max(wmax, p);
-    }
+    let world_box = transform_world_aabb(rec, models[slot]);
     var visible = 1u;
     for (var p = 0u; p < 6u; p = p + 1u) {
-        if aabb_outside(push.planes[p], wmin, wmax) {
+        if aabb_outside(push.planes[p], world_box.min, world_box.max) {
             visible = 0u;
             break;
         }

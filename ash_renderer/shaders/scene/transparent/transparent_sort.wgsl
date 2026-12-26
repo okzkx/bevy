@@ -10,8 +10,7 @@
 //
 // 并发：每线程独占读改写一对 (i, i+j)，无写冲突；派发之间的屏障由录制层
 // 逐次插入（compute 读写 → compute 读写）。
-
-const TRANSPARENT_CAPACITY: u32 = 16384u;  // transparent_targets.rs 同名常量
+// #import core/instance
 
 @group(0) @binding(0) var<storage, read_write> t_index_list: array<u32>;
 @group(0) @binding(1) var<storage, read_write> t_keys: array<f32>;

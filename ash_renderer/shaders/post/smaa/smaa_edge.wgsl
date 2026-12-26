@@ -1,7 +1,7 @@
 // SMAA 1x 第一 pass：亮度边缘检测（输出 edges RG）。
-// 移植口径与公共段见 common/smaa_common.wgsl。
+// 公共段见 `common/post/smaa_common.wgsl`。
+// #import core/color_space
 // #import post/smaa_common
-// #import post/color_space
 
 //-----------------------------------------------------------------------------
 // Vertex Shaders

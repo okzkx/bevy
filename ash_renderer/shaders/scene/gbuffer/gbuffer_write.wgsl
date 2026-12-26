@@ -26,20 +26,6 @@ enable wgpu_binding_array;
 @group(2) @binding(1) var<storage, read> models: array<mat4x4f>;
 @group(2) @binding(2) var<storage, read> materials: array<MaterialRecord>;
 
-// 屏幕空间余切框架（Schüler 2015）：入参为在一致控制流内预取好的位置与 UV 偏导数，
-// 仅在材质确有法线贴图时计算叉乘与归一化，避免无法线贴图表面空耗 ALU。
-fn cotangent_frame(n: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f) -> mat3x3f {
-    let dp2perp = cross(dp2, n);
-    let dp1perp = cross(n, dp1);
-    let t = dp2perp * duv1.x + dp1perp * duv2.x;
-    let b = dp2perp * duv1.y + dp1perp * duv2.y;
-    let t_len2 = dot(t, t);
-    let b_len2 = dot(b, b);
-    let t_d = select(vec3f(0.0), t * inverseSqrt(max(t_len2, 1e-20)), t_len2 > 1e-20);
-    let b_d = select(vec3f(0.0), b * inverseSqrt(max(b_len2, 1e-20)), b_len2 > 1e-20);
-    return mat3x3f(t_d, b_d, n);
-}
-
 @vertex
 fn vs_main(
     @location(0) position: vec3f,
@@ -85,14 +71,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> GBufferOut {
     if (mat.alpha_mode == ALPHA_MODE_MASK && surf.albedo.a < mat.alpha_cutoff) {
         discard;
     }
-    var n = geom_n;
-    if (mat.tex_normal != NO_TEXTURE) {
-        let tbn = cotangent_frame(geom_n, p_dx, p_dy, uv_dx, uv_dy);
-        let nt = textureSampleGrad(
-            textures[mat.tex_normal], samplers[mat.sampler_index], in.uv, uv_dx, uv_dy).xy * 2.0 - 1.0;
-        let nz = sqrt(max(0.0, 1.0 - dot(nt, nt)));
-        n = safe_normalize(tbn * vec3(nt, nz), n);
-    }
+    let n = perturb_surface_normal(mat, geom_n, in.uv, p_dx, p_dy, uv_dx, uv_dy);
 
     return GBufferOut(
         vec4f(surf.albedo.rgb, 1.0),

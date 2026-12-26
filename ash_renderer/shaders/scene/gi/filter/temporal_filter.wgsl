@@ -27,7 +27,7 @@
 @group(1) @binding(18) var<storage, read> active_patches: array<u32>;
 @group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 
-// push 布局与 `src/render/passes/gi/filtering.rs` 的 `pack_temporal_filter_push` 一一对应。
+// push 布局与 `ash_render_features::gi::passes::filtering::pack_temporal_filter_push` 一一对应。
 struct PushTemporalFilter {
     // 0 = 直拷（B = A）；1 = 时域混合。
     enabled: u32,

@@ -8,7 +8,7 @@
 //   半个体素避免与表面 z-fighting。
 //
 // 视图号（push.view）：0 关 / 1 覆盖 / 2 级联 / 3 桶 / 4 rank / 5 心跳 /
-// 6 池水位与失败计数（屏幕顶部 5% 条）/ 7 位置偏离（判定线 ① 的阈值视图）/ 8 cell 归属 /
+// 6 池水位与失败计数（屏幕顶部 5% 条）/ 7 位置偏离（离面切平面阈值视图）/ 8 cell 归属 /
 // 9 样本档与稀释 / 10 辐照度 E(n) / 11 方差 / 12 更新次数 / 13 rank 分布（估计视图）/
 // 14 屏幕辐照度 / 15 覆盖率 / 16 cell 分类（命中 rank0 / 命中 rank1 / Volume 内无 patch / 背景）。
 // 视图 16 逐像素四色直读（rank0 / rank1 / Volume 内空洞 / Volume 外），不占计数器，直接定位未注入区。
@@ -16,6 +16,7 @@
 //
 // 接口：set0 帧 UBO / set1 G-buffer（b1 normal、b3 depth）/ set2 GI 表 + UBO；
 // push（var<immediate>，16B）：视图号 + 法线来源 + 屏幕宽高。
+// #import core/color_space
 // #import core/frame
 // #import core/fullscreen
 // #import lighting/brdf
@@ -23,7 +24,6 @@
 // #import gi/debug
 // #import gi/lookup
 // #import gi/sampling
-// #import post/color_space
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -100,7 +100,8 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
         return hit;
     }
     hit.world = p;
-    hit.normal = normalize(n);
+    // 与播种、查表同口径：法线统一朝相机半球翻正，确保双面几何背面落入可见侧方向桶。
+    hit.normal = face_forward(normalize(n), frame.camera_pos.xyz - p);
 
     let center = gi.target_pos.xyz;
     let res = u32(gi.volume.y);
@@ -186,7 +187,7 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
     let pixel_xy = in.clip.xy;
     let pixel = vec2i(i32(pixel_xy.x), i32(pixel_xy.y));
 
-    // 视图 14：屏幕辐照度（乘 EXPOSURE 后直接显示，色阶按判定线②的实测定档）
+    // 视图 14：屏幕辐照度（还原预曝光后乘 EXPOSURE 并 Reinhard 显示）
     // 视图 15：覆盖率 a（0 = 不接管 → 暗，1 = 完全接管 → 亮）
     if (push.view == 14u || push.view == 15u) {
         let irr = textureLoad(scgi_irradiance, pixel, 0);
@@ -202,13 +203,13 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
     if (push.view == 6u) {
         let bar = status_bar(pixel_xy);
         if (pixel_xy.y < f32(push.height) * 0.05) {
-            return vec4f(display_encode(bar), 1.0);
+            return vec4f(display_to_linear(bar), 1.0);
         }
         let hit = resolve_surface(pixel, in.uv);
         if (!hit.valid) {
-            return vec4f(display_encode(VIEW_BACKGROUND), 1.0);
+            return vec4f(display_to_linear(VIEW_BACKGROUND), 1.0);
         }
-        return vec4f(display_encode(hash_color(hit.cell / BUCKETS_PER_CELL) * 0.25), 1.0);
+        return vec4f(display_to_linear(hash_color(hit.cell / BUCKETS_PER_CELL) * 0.25), 1.0);
     }
 
     // 视图 16：cell 分类色（四色直读，不做聚合统计）：
@@ -218,12 +219,12 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
         let hit16 = resolve_surface(pixel, in.uv);
         if (!hit16.valid) {
             let color = select(VIEW_BACKGROUND, VIEW_OUTSIDE_VOLUME, hit16.outside_volume);
-            return vec4f(display_encode(color), 1.0);
+            return vec4f(display_to_linear(color), 1.0);
         }
         let patch16 = cell_patch[hit16.cell];
         if (patch16 == INVALID_PATCH) {
             // Volume 内、但这一格没有 patch（空洞着色）
-            return vec4f(display_encode(vec3f(0.55, 0.12, 0.10)), 1.0);
+            return vec4f(display_to_linear(vec3f(0.55, 0.12, 0.10)), 1.0);
         }
         let rank16 = patch_statistics[patch16].state & 0xFFu;
         let color16 = select(
@@ -231,13 +232,13 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
             vec3f(0.70, 0.30, 0.92),
             rank16 != 0u,
         );
-        return vec4f(display_encode(color16), 1.0);
+        return vec4f(display_to_linear(color16), 1.0);
     }
 
     let hit = resolve_surface(pixel, in.uv);
     if (!hit.valid) {
         let color = select(VIEW_BACKGROUND, VIEW_OUTSIDE_VOLUME, hit.outside_volume);
-        return vec4f(display_encode(color), 1.0);
+        return vec4f(display_to_linear(color), 1.0);
     }
     let patch_index = cell_patch[hit.cell];
     var age = 0u;
@@ -259,7 +260,7 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
         push.view, hit.cell, patch_index, hit.cascade, bucket, age, gi.frame.y, deviation,
         est_input,
     );
-    return vec4f(display_encode(color), 1.0);
+    return vec4f(display_to_linear(color), 1.0);
 }
 
 // —— 形态 B：池槽方片 ——
@@ -338,5 +339,5 @@ fn fs_marker(in: MarkerOut) -> @location(0) vec4f {
     if (in.clip.z < scene_depth) {
         discard;
     }
-    return vec4f(display_encode(in.color), 1.0);
+    return vec4f(display_to_linear(in.color), 1.0);
 }

@@ -158,7 +158,7 @@ impl Default for ColorGradingParamsData {
     }
 }
 
-/// 打包装箱：字段序即 WGSL 结构体序（`shaders/common/post/color_grading.wgsl`）。
+/// 打包装箱：字段序即 WGSL 结构体序（`shaders/post/present_tonemap.wgsl` 中的 `ColorGradingParams`）。
 #[must_use]
 pub fn pack_color_grading_params(
     p: &ColorGradingParamsData,

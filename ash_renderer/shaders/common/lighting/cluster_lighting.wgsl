@@ -1,6 +1,7 @@
 // cluster 点光源累加（不透明光照累积与透明前向共用）。导入方须声明全局
 // `frame`（FrameUniforms）、`lights: array<LightRecord>` 与
 // `clusters: array<ClusterRecord>`。
+// #import core/frame
 // #import lighting/brdf
 // #import lighting/cluster
 

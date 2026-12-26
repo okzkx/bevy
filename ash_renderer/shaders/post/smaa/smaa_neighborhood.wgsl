@@ -1,5 +1,5 @@
 // SMAA 1x 第三 pass：邻域混合（SmaaInfo.flags.x = 0 时权重清零直通）。
-// 移植口径与公共段见 common/smaa_common.wgsl。
+// 公共段见 `common/post/smaa_common.wgsl`。
 // #import post/smaa_common
 
 //-----------------------------------------------------------------------------
