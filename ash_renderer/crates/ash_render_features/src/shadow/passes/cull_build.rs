@@ -165,16 +165,14 @@ impl ShadowBuildDraw {
                 dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
             }
             .record(device, command_buffer);
-        }
-        self.pass.record(
-            device,
-            command_buffer,
-            &[instance_set, shadow_set],
-            &self.push,
-            self.groups,
-            Handoff::IndirectCommandRead,
-        );
-        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[instance_set, shadow_set],
+                &self.push,
+                self.groups,
+                Handoff::IndirectCommandRead,
+            );
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::COMPUTE_SHADER,
                 src_access: vk::AccessFlags::SHADER_WRITE,

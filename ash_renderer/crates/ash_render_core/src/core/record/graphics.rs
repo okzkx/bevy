@@ -71,14 +71,14 @@ pub fn load_color_attachment(view: vk::ImageView) -> vk::RenderingAttachmentInfo
         .store_op(vk::AttachmentStoreOp::STORE)
 }
 
-/// 深度附件 LOAD，只测不写：storeOp DONT_CARE 没关系——shader 没写过东西，内容不丢，
-/// 后续 pass 还要采样它。
+/// 深度附件 LOAD，只测不写：用 `StoreOp::NONE`（Vulkan 1.3 核心）显式声明不回写深度内容，
+/// 避免 `DONT_CARE` 允许驱动丢弃原有深度数据导致后续 Hi-Z/采样读取未定义值。
 pub fn load_depth_attachment(view: vk::ImageView) -> vk::RenderingAttachmentInfo<'static> {
     vk::RenderingAttachmentInfo::default()
         .image_view(view)
         .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
         .load_op(vk::AttachmentLoadOp::LOAD)
-        .store_op(vk::AttachmentStoreOp::DONT_CARE)
+        .store_op(vk::AttachmentStoreOp::NONE)
 }
 
 /// 全幅 viewport，深度范围 `[0,1]`。

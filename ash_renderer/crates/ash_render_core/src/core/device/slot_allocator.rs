@@ -39,12 +39,20 @@ impl SlotAllocator {
     /// 立即归还，下次 `alloc` 就可能拿到它。
     pub fn release(&mut self, slot: u32) {
         debug_assert!(slot < self.high_water, "归还了从没分配过的槽 {slot}");
+        debug_assert!(
+            !self.free.contains(&slot) && !self.retired.contains(&slot),
+            "重复归还已在空闲/待回收账中的槽 {slot}"
+        );
         self.free.push(slot);
     }
 
     /// 延迟归还：在 [`Self::drain_retired`] 之前不会被再次分配。
     pub fn retire(&mut self, slot: u32) {
         debug_assert!(slot < self.high_water, "回收了从没分配过的槽 {slot}");
+        debug_assert!(
+            !self.free.contains(&slot) && !self.retired.contains(&slot),
+            "重复回收已在空闲/待回收账中的槽 {slot}"
+        );
         self.retired.push(slot);
     }
 

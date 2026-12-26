@@ -191,7 +191,8 @@ impl TlasFrame {
             scratch_needed + scratch_align,
             BufferRole::AccelerationStructureScratch,
         )?;
-        let base = ctx.buffer_address(scratch.buffer());
+        // Safety：scratch 为 AccelerationStructureScratch（带 BDA 用途）且刚分配存活。
+        let base = unsafe { ctx.buffer_address(scratch.buffer()) };
         let scratch_address = align_up(base, scratch_align) as vk::DeviceAddress;
         if scratch_address - base + scratch_needed > scratch.allocation_size() {
             return Err(VulkanError::Contract(

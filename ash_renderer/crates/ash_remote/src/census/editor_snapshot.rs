@@ -69,7 +69,7 @@ fn build_versions(world: &World) -> Value {
         .map_or(0, SceneTreeCache::generation);
     let history_len = world
         .get_resource::<MonitorHistory>()
-        .map_or(0, |h| h.samples.len());
+        .map_or(0, |h| h.samples().len());
     json!({
         "frame_no": frame_no,
         "selection_gen": selection_gen,
@@ -84,7 +84,7 @@ fn build_versions(world: &World) -> Value {
 fn build_summary(world: &World) -> Value {
     let last_mon = world
         .get_resource::<MonitorHistory>()
-        .and_then(|h| h.samples.back().copied());
+        .and_then(|h| h.samples().back().copied());
     let last_perf = world.get_resource::<PerfLedger>().and_then(|p| p.latest());
     let trace = world.get_resource::<FrameTrace>();
     let render_mode = world

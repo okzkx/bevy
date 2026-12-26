@@ -81,7 +81,10 @@ impl Handoff {
 
 impl ComputeHandles {
     /// 绑 compute 管线 + 从 set 0 起连续绑 `sets`（绑定序过配方校验，热路径零堆分配）。
-    pub fn bind(&self, device: &Device, cb: vk::CommandBuffer, sets: &[DescSet]) {
+    ///
+    /// # Safety
+    /// `cb` 须处于录制态，本管线句柄与全部 `sets` 须有效且存活至命令执行结束。
+    pub unsafe fn bind(&self, device: &Device, cb: vk::CommandBuffer, sets: &[DescSet]) {
         assert_set_sequence(self.sets, sets);
         unsafe {
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipeline);
@@ -96,7 +99,10 @@ impl ComputeHandles {
     }
 
     /// push（`push` 为空 = 管线无 push range，跳过）→ 一维 dispatch → 交接屏障。
-    pub fn dispatch(
+    ///
+    /// # Safety
+    /// 同 [`Self::bind`]，且已绑定本管线及配套描述符集、`push` 尺寸满足布局声明。
+    pub unsafe fn dispatch(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -104,11 +110,14 @@ impl ComputeHandles {
         groups: u32,
         handoff: Handoff,
     ) {
-        self.dispatch_grid(device, cb, push, (groups, 1), handoff);
+        unsafe { self.dispatch_grid(device, cb, push, (groups, 1), handoff) };
     }
 
     /// 二维 dispatch（屏幕网格类 pass：`(x, y)` 两组数，z 恒 1）→ 交接屏障。
-    pub fn dispatch_grid(
+    ///
+    /// # Safety
+    /// 同 [`Self::dispatch`]。
+    pub unsafe fn dispatch_grid(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -126,7 +135,10 @@ impl ComputeHandles {
     }
 
     /// 绑定 + push + 一维 dispatch，但不追加交接屏障（由紧随其后的合并屏障或帧末 fence 兜底）。
-    pub fn record_no_barrier(
+    ///
+    /// # Safety
+    /// 同 [`Self::bind`]，且 `push` 尺寸满足布局声明。
+    pub unsafe fn record_no_barrier(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -134,8 +146,8 @@ impl ComputeHandles {
         push: &[u8],
         groups: u32,
     ) {
-        self.bind(device, cb, sets);
         unsafe {
+            self.bind(device, cb, sets);
             if !push.is_empty() {
                 device.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
             }
@@ -144,7 +156,10 @@ impl ComputeHandles {
     }
 
     /// 单次 dispatch 的完整录制：[`Self::bind`] + [`Self::dispatch`]。
-    pub fn record(
+    ///
+    /// # Safety
+    /// 同 [`Self::bind`]，且 `push` 尺寸满足布局声明。
+    pub unsafe fn record(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -153,12 +168,17 @@ impl ComputeHandles {
         groups: u32,
         handoff: Handoff,
     ) {
-        self.bind(device, cb, sets);
-        self.dispatch(device, cb, push, groups, handoff);
+        unsafe {
+            self.bind(device, cb, sets);
+            self.dispatch(device, cb, push, groups, handoff);
+        }
     }
 
     /// 二维网格版本的完整录制：[`Self::bind`] + [`Self::dispatch_grid`]。
-    pub fn record_grid(
+    ///
+    /// # Safety
+    /// 同 [`Self::bind`]，且 `push` 尺寸满足布局声明。
+    pub unsafe fn record_grid(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -167,12 +187,17 @@ impl ComputeHandles {
         groups: (u32, u32),
         handoff: Handoff,
     ) {
-        self.bind(device, cb, sets);
-        self.dispatch_grid(device, cb, push, groups, handoff);
+        unsafe {
+            self.bind(device, cb, sets);
+            self.dispatch_grid(device, cb, push, groups, handoff);
+        }
     }
 
     /// push（可空）→ `vkCmdDispatchIndirect` → 交接屏障。
-    pub fn dispatch_indirect(
+    ///
+    /// # Safety
+    /// 同 [`Self::dispatch`]，且 `indirect.buffer` 具备 `INDIRECT_BUFFER` 用途、偏移 4B 对齐并在界内。
+    pub unsafe fn dispatch_indirect(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -190,7 +215,10 @@ impl ComputeHandles {
     }
 
     /// GPU-driven Indirect Dispatch 的完整录制：[`Self::bind`] + [`Self::dispatch_indirect`]。
-    pub fn record_indirect(
+    ///
+    /// # Safety
+    /// 同 [`Self::bind`] 与 [`Self::dispatch_indirect`]。
+    pub unsafe fn record_indirect(
         &self,
         device: &Device,
         cb: vk::CommandBuffer,
@@ -199,7 +227,9 @@ impl ComputeHandles {
         indirect: IndirectSlice,
         handoff: Handoff,
     ) {
-        self.bind(device, cb, sets);
-        self.dispatch_indirect(device, cb, push, indirect, handoff);
+        unsafe {
+            self.bind(device, cb, sets);
+            self.dispatch_indirect(device, cb, push, indirect, handoff);
+        }
     }
 }

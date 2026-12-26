@@ -123,33 +123,35 @@ impl GiFrameDraw {
 
     /// 滚动 → 整理（先压紧再构活跃表，确保 active_patches 槽位零过期）→ Indirect 淘汰 + 建活跃表。
     fn record_meta_passes(&self, device: &Device, cb: vk::CommandBuffer) {
-        if let Some(scrolling) = &self.scrolling {
-            scrolling.record(
+        unsafe {
+            if let Some(scrolling) = &self.scrolling {
+                scrolling.record(
+                    device,
+                    cb,
+                    &[self.gi_set],
+                    &[],
+                    self.scrolling_groups,
+                    Handoff::ComputeReadWrite,
+                );
+            }
+            for wave in 0..self.defrag_waves {
+                let handoff = if wave + 1 == self.defrag_waves {
+                    Handoff::ComputeIndirectReadWrite
+                } else {
+                    Handoff::ComputeReadWrite
+                };
+                self.defrag
+                    .record(device, cb, &[self.gi_set], &[], 1, handoff);
+            }
+            self.eviction.record_indirect(
                 device,
                 cb,
                 &[self.gi_set],
                 &[],
-                self.scrolling_groups,
-                Handoff::ComputeReadWrite,
+                IndirectSlice::new(self.dispatch_args_buf, 16),
+                Handoff::ComputeIndirectReadWrite,
             );
         }
-        for wave in 0..self.defrag_waves {
-            let handoff = if wave + 1 == self.defrag_waves {
-                Handoff::ComputeIndirectReadWrite
-            } else {
-                Handoff::ComputeReadWrite
-            };
-            self.defrag
-                .record(device, cb, &[self.gi_set], &[], 1, handoff);
-        }
-        self.eviction.record_indirect(
-            device,
-            cb,
-            &[self.gi_set],
-            &[],
-            IndirectSlice::new(self.dispatch_args_buf, 16),
-            Handoff::ComputeIndirectReadWrite,
-        );
     }
 
     fn record_estimation_chain(

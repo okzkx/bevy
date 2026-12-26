@@ -33,14 +33,16 @@ pub struct GiScreenGuideDraw {
 
 impl GiScreenGuideDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -56,14 +58,16 @@ pub struct GiScreenGatherDraw {
 
 impl GiScreenGatherDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gi_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gi_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -79,14 +83,16 @@ pub struct GiScreenTemporalDraw {
 
 impl GiScreenTemporalDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gi_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gi_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -101,14 +107,16 @@ pub struct GiDenoiseDraw {
 
 impl GiDenoiseDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -124,14 +132,16 @@ pub struct GiUpsampleDraw {
 
 impl GiUpsampleDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 

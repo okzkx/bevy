@@ -379,7 +379,8 @@ impl RayTracingGpu {
                 debug_outcome: debug_skip,
             });
         };
-        let instance_address = input.ctx.buffer_address(instance_buffer);
+        // Safety：本实例仅在 ray_tracing_support 启用 BDA 时构建，instance_buffer 携带 BDA 用途且存活。
+        let instance_address = unsafe { input.ctx.buffer_address(instance_buffer) };
         let (Some(vertex_base), Some(index_base)) =
             (input.pool.vertex_address(), input.pool.index_address())
         else {

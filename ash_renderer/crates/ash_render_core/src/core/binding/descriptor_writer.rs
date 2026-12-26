@@ -167,14 +167,28 @@ impl DescriptorWriter {
         self
     }
 
-    /// 校验每个写入：binding 存在、句柄非空、描述符种类匹配写入形状、元素在声明数量内。
-    /// 返回全部问题，空 = 通过。
+    /// 校验每个写入：目标集非空、binding 存在、句柄非空、buffer 范围合法、无重复目标、
+    /// 描述符种类匹配写入形状、元素在声明数量内。返回全部问题，空 = 通过。
     fn write_problems(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for write in &self.writes {
+        if self.set == vk::DescriptorSet::null() {
+            out.push("目标描述符集句柄为空".to_owned());
+        }
+        for (i, write) in self.writes.iter().enumerate() {
             let (binding, element) = write.target();
+            if self.writes[..i]
+                .iter()
+                .any(|prev| prev.target() == (binding, element))
+            {
+                out.push(format!("b{binding}[{element}]：同批次重复写入"));
+            }
             let (shape, is_null) = match write {
-                Write::Buffer { info, .. } => ("buffer", info.buffer == vk::Buffer::null()),
+                Write::Buffer { info, .. } => {
+                    if info.range == 0 {
+                        out.push(format!("b{binding}：buffer 写入 range 不得为 0（须 > 0 或 WHOLE_SIZE）"));
+                    }
+                    ("buffer", info.buffer == vk::Buffer::null())
+                }
                 Write::Image { info, .. } => ("image", info.image_view == vk::ImageView::null()),
                 Write::Sampler { info, .. } => ("sampler", info.sampler == vk::Sampler::null()),
                 Write::AccelerationStructure { handle, .. } => (
@@ -328,5 +342,45 @@ impl DescriptorWriter {
             unsafe { device.update_descriptor_sets(std::slice::from_ref(&write), &[]) };
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk::Handle;
+
+    use super::*;
+    use crate::core::binding::set_layout::BindingDesc;
+
+    static TEST_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
+        "writer_test",
+        &[BindingDesc::new(
+            0,
+            DescKind::StorageBuffer,
+            vk::ShaderStageFlags::COMPUTE,
+        )],
+    );
+
+    #[test]
+    fn writer_rejects_null_set_zero_range_and_duplicate_targets() {
+        let valid_buf = BufferHandle::new(vk::Buffer::from_raw(1));
+        let valid_set = vk::DescriptorSet::from_raw(1);
+
+        let mut null_set = DescriptorWriter::new(&TEST_SET_DESC, vk::DescriptorSet::null());
+        null_set.buffer(0, valid_buf, 0, vk::WHOLE_SIZE);
+        assert!(null_set.check().is_err());
+
+        let mut zero_range = DescriptorWriter::new(&TEST_SET_DESC, valid_set);
+        zero_range.buffer(0, valid_buf, 0, 0);
+        assert!(zero_range.check().is_err());
+
+        let mut dup = DescriptorWriter::new(&TEST_SET_DESC, valid_set);
+        dup.buffer(0, valid_buf, 0, 64);
+        dup.buffer(0, valid_buf, 0, 64);
+        assert!(dup.check().is_err());
+
+        let mut ok = DescriptorWriter::new(&TEST_SET_DESC, valid_set);
+        ok.buffer(0, valid_buf, 0, vk::WHOLE_SIZE);
+        assert!(ok.check().is_ok());
     }
 }

@@ -185,9 +185,10 @@ impl RenderPassQueue {
     /// [`super::RenderFeature::render_pass`] 返回的索引严格一致）。
     pub fn enqueue(&mut self, pass_index: usize, pass: &dyn RenderPass) {
         let event = pass.event();
-        if self.active_first_event.is_none() {
-            self.active_first_event = Some(event);
-        }
+        self.active_first_event = Some(
+            self.active_first_event
+                .map_or(event, |prev| prev.min(event)),
+        );
         let enqueue_seq = self.next_enqueue_seq;
         self.next_enqueue_seq += 1;
         self.active_pushed_count += 1;

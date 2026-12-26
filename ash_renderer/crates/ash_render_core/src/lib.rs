@@ -30,7 +30,7 @@ pub use self::core::contracts::light_gizmo_markers::{
     project_world_to_logical, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
     LightGizmoMarkerList, LightGizmoScreenHits,
 };
-pub use self::core::contracts::lod::{lod_raw_level, LodSettings};
+pub use self::core::contracts::lod::{decode_lod_gap_bits, lod_raw_level, LodSettings};
 pub use self::core::contracts::scene_bridge::{
     GpuRayPickHit, GpuRayPickHook, GpuRayPickOutcome, LayoutContractRegistry, LocalLightLookupHook,
     ProbeGBufferTargets,
@@ -42,9 +42,7 @@ pub use self::core::device::swapchain::Swapchain;
 pub use self::core::device::transfer as transfer_abi;
 pub use self::core::device::transfer::Uploader;
 pub use self::core::frame_pool::{FramePool, UploadWait};
-pub use self::core::math::frustum::{
-    aabb_screen_rect, aabb_visible, decode_lod_gap_bits, frustum_planes,
-};
+pub use self::core::math::frustum::{aabb_screen_rect, aabb_visible, frustum_planes};
 pub use self::core::pipeline::pipeline_reloader::PipelineReloader;
 pub use self::core::pipeline::render_pack_lifecycle::{
     RenderPackLifecycle, RenderPackTier, ResizeContext,

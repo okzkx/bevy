@@ -24,33 +24,35 @@ impl SsaoFrameDraw {
     /// 录两段 dispatch：半分辨率 AO（写）→ 全分辨率 AO（双边上采样）。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         let sets = [self.frame_set, self.gbuffer_set, self.storage_set];
-        if self.full_res {
+        unsafe {
+            if self.full_res {
+                self.ssao.record_grid(
+                    device,
+                    cb,
+                    &sets,
+                    &self.ssao_push,
+                    groups_of(self.full),
+                    Handoff::ComputeFragmentRead,
+                );
+                return;
+            }
             self.ssao.record_grid(
                 device,
                 cb,
                 &sets,
                 &self.ssao_push,
+                groups_of(self.half),
+                Handoff::ComputeReadWrite,
+            );
+            self.upsample.record_grid(
+                device,
+                cb,
+                &sets,
+                &self.upsample_push,
                 groups_of(self.full),
                 Handoff::ComputeFragmentRead,
             );
-            return;
         }
-        self.ssao.record_grid(
-            device,
-            cb,
-            &sets,
-            &self.ssao_push,
-            groups_of(self.half),
-            Handoff::ComputeReadWrite,
-        );
-        self.upsample.record_grid(
-            device,
-            cb,
-            &sets,
-            &self.upsample_push,
-            groups_of(self.full),
-            Handoff::ComputeFragmentRead,
-        );
     }
 }
 

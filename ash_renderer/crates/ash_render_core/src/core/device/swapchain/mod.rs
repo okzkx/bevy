@@ -1,19 +1,17 @@
 //! 交换链：窗口尺寸一变就整体重建，images、views、格式、尺寸全换。
 //!
 //! 帧槽对象（fence、image_available、命令缓冲）跨重建复用，不归这里管；
-//! render_finished 信号量按 image 分配，挂在本结构下随重建一起换（原因见 `frame/frame_pool.rs` 模块注释）。
+//! render_finished 信号量按 image 分配，挂在本结构下随重建一起换（原因见 `core/frame_pool.rs` 模块注释）。
 
 mod swapchain_config;
 
 use ash::{khr::swapchain, vk, Device};
-use bevy::ecs::error::BevyError;
 use bevy::log::info;
 
 use crate::error::{Result, VulkanError};
-use ash_common::error_syntax::{fatal, warning};
 
 use super::context::Context;
-use self::swapchain_config::{resolve_swapchain_config, SwapchainBuildGuard};
+use self::swapchain_config::{resolve_swapchain_config, SwapchainBuildGuard, SwapchainConfig};
 
 /// swapchain 输出格式常量：BGRA8-UNORM 底板的 SRGB view 别名。
 /// [`Swapchain::new`] 拿不到这个 view 格式就报错，所以 view_format 恒等于它——管线配方按此常量声明附件。
@@ -34,7 +32,7 @@ pub enum PresentOutcome {
 }
 
 /// 一次 acquire 的整套产物：本帧的呈现目标与提交信号量。四个值同属一个 image index，
-/// 跟着 acquire 走、不按帧槽轮转（与帧槽对象的分界见 `frame/frame_pool.rs` 模块注释）。
+/// 跟着 acquire 走、不按帧槽轮转（与帧槽对象的分界见 `core/frame_pool.rs` 模块注释）。
 #[derive(Debug, Clone, Copy)]
 pub struct PresentTarget {
     /// 本帧渲染写入的 swapchain image。
@@ -74,8 +72,12 @@ impl Swapchain {
     }
 
     fn create(ctx: &Context, is_rebuild: bool) -> Result<Self> {
-        let fns = swapchain::Device::new(&ctx.instance, &ctx.device);
         let cfg = resolve_swapchain_config(ctx)?;
+        Self::create_with_config(ctx, cfg, is_rebuild)
+    }
+
+    fn create_with_config(ctx: &Context, cfg: SwapchainConfig, is_rebuild: bool) -> Result<Self> {
+        let fns = swapchain::Device::new(&ctx.instance, &ctx.device);
 
         // 坑：格式清单必须包含 swapchain 自身格式（VUID-VkSwapchainCreateInfoKHR-pNext-07781）；
         // format_list 和 format_list_info 必须活到 create_swapchain 返回（pNext 只存指针）
@@ -195,24 +197,32 @@ impl Swapchain {
             return Ok(false);
         }
         // 坑：上次重建失败会留下空壳（句柄 null、extent 是旧值），尺寸相等也必须重建，否则之后每帧都拿 null 去 acquire
-        if caps.current_extent == self.extent
+        Ok(!(caps.current_extent == self.extent
             && self.swapchain != vk::SwapchainKHR::null()
-            && !self.out_of_date
-        {
-            return Ok(false);
-        }
-        Ok(true)
+            && !self.out_of_date))
     }
 
     /// 在调用方已完成 `device_wait_idle()` 排空的前提下原地重建交换链（不重复等待 GPU）。
     ///
+    /// 先完成 surface 能力与格式协商，全部通过后再拆旧建新，避免协商失败时把原可用交换链拆成空壳；
+    /// 若建新阶段失败则保留 `out_of_date = true` 供后续帧重试。
+    ///
     /// # Errors
-    /// 新交换链、image view 或信号量创建失败。
+    /// surface 协商失败，或新交换链、image view、信号量创建失败。
     pub fn rebuild_idle(&mut self, ctx: &Context) -> Result<()> {
-        // 坑：不能直接写 `*self = Self::new(ctx)?`——右边先求值，会变成先建新再拆旧
+        let cfg = resolve_swapchain_config(ctx)?;
+        // 坑：不能在持有旧交换链时直接创建新交换链（未传 oldSwapchain），先拆旧再按已协商配置建新
         self.destroy();
-        *self = Self::create(ctx, true)?;
-        Ok(())
+        match Self::create_with_config(ctx, cfg, true) {
+            Ok(rebuilt) => {
+                *self = rebuilt;
+                Ok(())
+            }
+            Err(err) => {
+                self.out_of_date = true;
+                Err(err)
+            }
+        }
     }
 
     /// 窗口尺寸变化或 OUT_OF_DATE 后重建。窗口最小化（尺寸为 0），或尺寸没变且未过时，什么都不做。
@@ -245,8 +255,11 @@ impl Swapchain {
     }
 
     /// 取下一张可画的 image；这张图真正可写时 `semaphore` 被置位。
-    /// OUT_OF_DATE 返回 [`VulkanError::SwapchainOutOfDate`]。
+    /// 句柄为空或驱动报 OUT_OF_DATE 返回 [`VulkanError::SwapchainOutOfDate`]。
     pub fn acquire(&self, semaphore: vk::Semaphore) -> Result<AcquireOutcome> {
+        if self.swapchain == vk::SwapchainKHR::null() {
+            return Err(VulkanError::SwapchainOutOfDate);
+        }
         match unsafe {
             self.fns
                 .acquire_next_image(self.swapchain, u64::MAX, semaphore, vk::Fence::null())
@@ -261,19 +274,22 @@ impl Swapchain {
         }
     }
 
-    /// 取下一张可画的 image 并就地消化过时，返回即可用。
-    pub fn acquire_index(&mut self, semaphore: vk::Semaphore) -> Result<u32, BevyError> {
+    /// 取下一张可画的 image 并就地消化过时状态：
+    /// - `Ok(Some(index))`：拿到可用图像（`Suboptimal` 会顺手置 `out_of_date` 供下帧首重建）；
+    /// - `Ok(None)`：交换链已过时（已置 `out_of_date`），调用方本帧让路；
+    /// - `Err(err)`：其他 Vulkan 真失败，由顶层按致命错误冒泡。
+    pub fn acquire_index(&mut self, semaphore: vk::Semaphore) -> Result<Option<u32>> {
         match self.acquire(semaphore) {
-            Ok(AcquireOutcome::Ready(index)) => Ok(index),
+            Ok(AcquireOutcome::Ready(index)) => Ok(Some(index)),
             Ok(AcquireOutcome::Suboptimal(index)) => {
                 self.mark_out_of_date();
-                Ok(index)
+                Ok(Some(index))
             }
             Err(VulkanError::SwapchainOutOfDate) => {
                 self.mark_out_of_date();
-                Err(warning("swapchain 过时，本帧作废让路，下个帧首重建"))
+                Ok(None)
             }
-            Err(e) => Err(fatal("acquire 失败，渲染链无法继续", e)),
+            Err(e) => Err(e),
         }
     }
 

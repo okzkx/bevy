@@ -5,11 +5,15 @@
 
 use bevy::material::AlphaMode;
 use bevy::math::Mat4;
+use bevy::prelude::{Handle, Image};
 
 use ash_common::bytes::{
     put_f32s, put_mat4, put_u32, put_u32s, put_vec4, read_f32_le, read_i32_le, read_u32_le,
 };
 use ash_common::material::AshMaterial;
+
+use crate::resident::assets::image_cache::ImageCache;
+use super::bindless_texture_table::BindlessTextureTable;
 
 /// 对象表容量（实例槽数）：131072 ≥ 10 万实例压测档，用尽报错不截断。
 pub const OBJECT_TABLE_CAPACITY: u32 = 1 << 17;
@@ -93,7 +97,6 @@ pub struct MaterialRecordData {
 }
 
 /// 解码后的 LOD 变体条目（12B）。
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LodEntryData {
     pub first_index: u32,
@@ -291,6 +294,41 @@ pub fn pack_material_record(
     out
 }
 
+/// 将 Bevy 材质与当前贴图驻留槽统一编码为 80B GPU 材质记录（帧写入与 `ring_census` 对账唯一口径）。
+#[must_use]
+pub fn encode_ash_material(
+    material: &AshMaterial,
+    image_cache: &ImageCache,
+) -> [u8; MATERIAL_RECORD_SIZE as usize] {
+    let color = material.base_color.to_linear();
+    let resident = |texture: Option<&Handle<Image>>| {
+        texture.and_then(|handle| image_cache.slots(handle.id()))
+    };
+    let slots = resident(material.base_color_texture.as_ref())
+        .unwrap_or_else(BindlessTextureTable::fallback_slots);
+    let optional_slot = |texture: Option<&Handle<Image>>| {
+        resident(texture).map_or(NO_TEXTURE_INDEX, |s| s.texture)
+    };
+    let alpha = material_alpha_fields(material);
+    let emissive = material.emissive;
+    pack_material_record(
+        [color.red, color.green, color.blue, color.alpha],
+        material.metallic,
+        material.perceptual_roughness,
+        material.reflectance,
+        [
+            slots.texture,
+            optional_slot(material.normal_map_texture.as_ref()),
+            optional_slot(material.metallic_roughness_texture.as_ref()),
+            optional_slot(material.occlusion_texture.as_ref()),
+        ],
+        optional_slot(material.emissive_texture.as_ref()),
+        slots.sampler,
+        alpha,
+        [emissive.red, emissive.green, emissive.blue, 0.0],
+    )
+}
+
 /// 从 80B 字节解码材质记录；长度不足返回 `None`。
 #[must_use]
 pub fn decode_material_record(bytes: &[u8]) -> Option<MaterialRecordData> {
@@ -342,7 +380,6 @@ pub fn pack_lod_entry(
 }
 
 /// 从 12B 字节解码 LOD 变体条目；长度不足返回 `None`。
-#[cfg(test)]
 #[must_use]
 pub fn decode_lod_entry(bytes: &[u8]) -> Option<LodEntryData> {
     if bytes.len() < LOD_ENTRY_SIZE as usize {

@@ -21,7 +21,7 @@ use crate::stats::gpu_timer::FrameMark;
 use crate::stats::prepared::SegmentOutcome;
 
 use super::feature_tier::FeatureTier;
-use super::frame_blackboard::{FeatureBlackboardOutputs, FrameBlackboard, FrameBlackboardInit};
+use super::frame_blackboard::{FrameBlackboard, FrameBlackboardInit};
 use super::render_feature::{FeaturePrepareCtx, FeatureResizeCtx, RenderFeature};
 use super::render_pass::{PassExecuteCtx, RenderPassQueue};
 use super::render_pass_event::RenderPassEvent;
@@ -82,6 +82,18 @@ struct HostedFeature {
     last_pass_count: u8,
     last_first_event: Option<RenderPassEvent>,
 }
+
+impl HostedFeature {
+    /// 某托管功能包在当前总开关与单件开关组合下是否处于活跃态（核心特性恒活跃）。
+    #[must_use]
+    fn is_active(&self, extensions_enabled: bool) -> bool {
+        self.feature.tier() != FeatureTier::Extension
+            || (extensions_enabled && self.feature.is_enabled())
+    }
+}
+
+/// 固定层级遍历顺序：先核心特性层，后外部扩展层。
+const TIER_ORDER: [FeatureTier; 2] = [FeatureTier::Feature, FeatureTier::Extension];
 
 /// 全局唯一独立渲染功能托管器（`Resource`；退出拆除时最先移除，严格早于基础层与常驻池）。
 #[derive(Resource)]
@@ -154,9 +166,12 @@ impl RenderFeatureHost {
                 });
             }
             existing.feature = feature;
+            existing.prepared_this_frame = false;
             existing.last_outcome = SegmentOutcome::Unknown("刚替换");
             existing.last_pass_count = 0;
             existing.last_first_event = None;
+            // 替换后旧通道队列里的 pass 索引不再可信，强制清空待下一帧重备料
+            self.queue.clear();
             return Ok(());
         }
         let seq = self.next_registration_seq;
@@ -189,6 +204,8 @@ impl RenderFeatureHost {
         }
         let removed = self.features.remove(pos);
         drop(removed);
+        // `Vec::remove` 会前移后续下标，清空旧队列防止悬空 feature_index
+        self.queue.clear();
         Ok(true)
     }
 
@@ -229,6 +246,7 @@ impl RenderFeatureHost {
             }
         }
         self.features = kept;
+        self.queue.clear();
         extensions.sort_by_key(|e| e.registration_seq);
         while let Some(entry) = extensions.pop() {
             drop(entry);
@@ -304,26 +322,48 @@ impl RenderFeatureHost {
         &mut self.blackboard
     }
 
-    /// 每帧绘制前从 Bevy `World` 同步全部已托管功能的纯数据设置（先特性后扩展）。
-    pub fn extract_all_settings(&mut self, world: &mut World) {
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
-            for hosted in &mut self.features {
+    fn for_each_by_tier(&self, mut f: impl FnMut(FeatureTier, &HostedFeature)) {
+        for tier in TIER_ORDER {
+            for hosted in &self.features {
                 if hosted.feature.tier() == tier {
-                    hosted.feature.extract_settings(world);
+                    f(tier, hosted);
                 }
             }
         }
     }
 
-    /// 帧结束后将各功能包内部自适应更新的配置回写至 Bevy `World`。
-    pub fn flush_all_world_updates(&mut self, world: &mut World) {
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
+    fn for_each_by_tier_mut(&mut self, mut f: impl FnMut(FeatureTier, &mut HostedFeature)) {
+        for tier in TIER_ORDER {
             for hosted in &mut self.features {
                 if hosted.feature.tier() == tier {
-                    hosted.feature.flush_world_updates(world);
+                    f(tier, hosted);
                 }
             }
         }
+    }
+
+    fn try_for_each_by_tier_mut(
+        &mut self,
+        mut f: impl FnMut(FeatureTier, &mut HostedFeature) -> Result<()>,
+    ) -> Result<()> {
+        for tier in TIER_ORDER {
+            for hosted in &mut self.features {
+                if hosted.feature.tier() == tier {
+                    f(tier, hosted)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 每帧绘制前从 Bevy `World` 同步全部已托管功能的纯数据设置（先特性后扩展）。
+    pub fn extract_all_settings(&mut self, world: &mut World) {
+        self.for_each_by_tier_mut(|_, hosted| hosted.feature.extract_settings(world));
+    }
+
+    /// 帧结束后将各功能包内部自适应更新的配置回写至 Bevy `World`。
+    pub fn flush_all_world_updates(&mut self, world: &mut World) {
+        self.for_each_by_tier_mut(|_, hosted| hosted.feature.flush_world_updates(world));
     }
 
     /// 每帧入口统一回调（早于 `fatal_pending` 判定，清除未提交帧资格）。
@@ -341,12 +381,12 @@ impl RenderFeatureHost {
         Ok(())
     }
 
-    /// 任一已托管功能包是否需要光追 TLAS 启用 MASK alpha test。
+    /// 任一活跃托管功能包是否需要光追 TLAS 启用 MASK alpha test（已关闭的扩展不触发）。
     #[must_use]
     pub fn wants_rt_mask_alpha_test(&self) -> bool {
         self.features
             .iter()
-            .any(|h| h.feature.wants_rt_mask_alpha_test())
+            .any(|h| h.is_active(self.extensions_enabled) && h.feature.wants_rt_mask_alpha_test())
     }
 
     /// 开始新帧：刷新黑板并清空复用通道队列（稳态零堆分配）。
@@ -359,12 +399,6 @@ impl RenderFeatureHost {
             hosted.last_pass_count = 0;
             hosted.last_first_event = None;
         }
-    }
-
-    /// 过渡辅助：将特性层产出集写入黑板供下游通道消费。
-    #[allow(dead_code)]
-    pub fn seed_feature_outputs(&mut self, feature: FeatureBlackboardOutputs) {
-        self.blackboard.seed_feature_outputs(feature);
     }
 
     fn prepare_index(&mut self, idx: usize, ctx: Option<&Context>) -> Result<()> {
@@ -512,11 +546,24 @@ impl RenderFeatureHost {
         let pass_ctx = PassExecuteCtx::new(device, cb, &self.blackboard, mark);
         let mut executed = 0usize;
         for entry in passes {
-            if let Some(hosted) = self.features.get(entry.feature_index)
-                && let Some(pass) = hosted.feature.render_pass(entry.pass_index)
-            {
-                pass.execute(&pass_ctx);
-                executed += 1;
+            let hosted = self.features.get(entry.feature_index);
+            debug_assert!(
+                hosted.is_some(),
+                "RenderPassQueue 引用了越界的 feature_index={}",
+                entry.feature_index
+            );
+            if let Some(hosted) = hosted {
+                let pass = hosted.feature.render_pass(entry.pass_index);
+                debug_assert!(
+                    pass.is_some(),
+                    "功能 {} 的 render_pass({}) 返回 None",
+                    hosted.feature.id(),
+                    entry.pass_index
+                );
+                if let Some(pass) = pass {
+                    pass.execute(&pass_ctx);
+                    executed += 1;
+                }
             }
         }
         executed
@@ -524,20 +571,12 @@ impl RenderFeatureHost {
 
     /// 整帧命令提交成功后统一触发各功能包回执（先特性后扩展；关掉的扩展不触发）。
     pub fn on_submitted_all(&mut self, slot: usize) {
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
-            if tier == FeatureTier::Extension && !self.extensions_enabled {
-                continue;
-            }
-            for hosted in &mut self.features {
-                if hosted.feature.tier() != tier {
-                    continue;
-                }
-                if tier == FeatureTier::Extension && !hosted.feature.is_enabled() {
-                    continue;
-                }
+        let extensions_enabled = self.extensions_enabled;
+        self.for_each_by_tier_mut(|_, hosted| {
+            if hosted.is_active(extensions_enabled) {
                 hosted.feature.on_submitted(slot);
             }
-        }
+        });
     }
 
     /// 统一驱动全部已托管功能响应窗口缩放（前提：调用方已完成唯一 1 次 `device_wait_idle`）。
@@ -548,24 +587,20 @@ impl RenderFeatureHost {
     pub fn resize_all_idle(&mut self, rc: &FeatureResizeCtx<'_>) -> Result<(usize, usize)> {
         let mut feature_count = 0usize;
         let mut extension_count = 0usize;
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
-            for hosted in &mut self.features {
-                if hosted.feature.tier() != tier {
-                    continue;
-                }
-                hosted.feature.resize_idle(rc).map_err(|e| {
-                    VulkanError::Init(format!(
-                        "{} 功能 {} resize 重建失败: {e}",
-                        tier.label_zh(),
-                        hosted.feature.id()
-                    ))
-                })?;
-                match tier {
-                    FeatureTier::Feature => feature_count += 1,
-                    FeatureTier::Extension => extension_count += 1,
-                }
+        self.try_for_each_by_tier_mut(|tier, hosted| {
+            hosted.feature.resize_idle(rc).map_err(|e| {
+                VulkanError::Init(format!(
+                    "{} 功能 {} resize 重建失败: {e}",
+                    tier.label_zh(),
+                    hosted.feature.id()
+                ))
+            })?;
+            match tier {
+                FeatureTier::Feature => feature_count += 1,
+                FeatureTier::Extension => extension_count += 1,
             }
-        }
+            Ok(())
+        })?;
         Ok((feature_count, extension_count))
     }
 
@@ -574,14 +609,7 @@ impl RenderFeatureHost {
     /// # Errors
     /// 任一功能包管线重建失败。
     pub fn reload_all_pipelines_idle(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
-            for hosted in &mut self.features {
-                if hosted.feature.tier() == tier {
-                    hosted.feature.reload_pipelines_idle(reloader)?;
-                }
-            }
-        }
-        Ok(())
+        self.try_for_each_by_tier_mut(|_, hosted| hosted.feature.reload_pipelines_idle(reloader))
     }
 
     /// 通知全部已托管功能响应整场景卸载，清空旧场缓存与时域历史。
@@ -602,42 +630,33 @@ impl RenderFeatureHost {
 
     /// 将全部已托管功能包的本帧运行/跳过状态汇报到 [`FrameTrace`]（空表零迭代）。
     pub fn write_trace(&self, trace: &mut FrameTrace) {
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
-            for hosted in &self.features {
-                if hosted.feature.tier() != tier {
-                    continue;
-                }
-                hosted.feature.write_segment_trace(trace);
-                let (state, reason) = outcome_to_trace(hosted.last_outcome);
-                trace.push_feature_pass(FeaturePassTrace {
-                    feature_id: hosted.feature.id(),
-                    feature_label: hosted.feature.label(),
-                    tier: tier.to_pack_tier(),
-                    state,
-                    reason,
-                    pass_count: hosted.last_pass_count,
-                    first_event: hosted.last_first_event.map(RenderPassEvent::label_zh),
-                });
-            }
-        }
+        self.for_each_by_tier(|tier, hosted| {
+            hosted.feature.write_segment_trace(trace);
+            let (state, reason) = outcome_to_trace(hosted.last_outcome);
+            trace.push_feature_pass(FeaturePassTrace {
+                feature_id: hosted.feature.id(),
+                feature_label: hosted.feature.label(),
+                tier: tier.to_pack_tier(),
+                state,
+                reason,
+                pass_count: hosted.last_pass_count,
+                first_event: hosted.last_first_event.map(RenderPassEvent::label_zh),
+            });
+        });
     }
 
     /// 导出全部已托管功能包的只读摘要清单（按 先特性后扩展 与注册序）。
     #[must_use]
     pub fn summaries(&self) -> Vec<FeatureSummary> {
         let mut out = Vec::with_capacity(self.features.len());
-        for tier in [FeatureTier::Feature, FeatureTier::Extension] {
-            for hosted in &self.features {
-                if hosted.feature.tier() == tier {
-                    out.push(FeatureSummary {
-                        id: hosted.feature.id(),
-                        label: hosted.feature.label(),
-                        tier,
-                        enabled: hosted.feature.is_enabled(),
-                    });
-                }
-            }
-        }
+        self.for_each_by_tier(|tier, hosted| {
+            out.push(FeatureSummary {
+                id: hosted.feature.id(),
+                label: hosted.feature.label(),
+                tier,
+                enabled: hosted.feature.is_enabled(),
+            });
+        });
         out
     }
 }

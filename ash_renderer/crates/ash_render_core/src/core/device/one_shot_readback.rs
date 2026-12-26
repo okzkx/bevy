@@ -152,8 +152,9 @@ pub fn readback_buffer_range(
     unsafe {
         let device = &ctx.device;
         let readback = OneShotReadback::begin(ctx, byte_size)?;
-        // 源 buffer 的写者在前序提交（compute 写标记/索引、transfer 上传等）：
-        // 全局内存屏障按提交序把它们纳入第一同步域，拷贝读才见得到写入
+        // 源 buffer 的写者若在同一图形队列 `ctx.queue` 的前序提交中（compute 写标记/索引等），
+        // 全局内存屏障按同队列提交序将其纳入第一同步域；若源 buffer 由独立 transfer 队列
+        // （`Uploader`）写入，调用方须先 `uploader.wait_all_uploads()` 建立跨队列同步。
         MemoryBarrierDesc {
             src_stage: vk::PipelineStageFlags::ALL_COMMANDS,
             src_access: vk::AccessFlags::MEMORY_WRITE,

@@ -56,14 +56,14 @@ impl ColorScopeDraw {
                 dst_access: vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
             }
             .record(device, cb);
+            self.handles.record_grid(
+                device,
+                cb,
+                &[self.set],
+                &push,
+                self.groups,
+                Handoff::TransferRead,
+            );
         }
-        self.handles.record_grid(
-            device,
-            cb,
-            &[self.set],
-            &push,
-            self.groups,
-            Handoff::TransferRead,
-        );
     }
 }

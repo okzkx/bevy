@@ -56,6 +56,7 @@ pub fn square_to_sphere(f: [f32; 2]) -> [f32; 3] {
 
 /// 方向 → 桶索引（先施加固定正交旋转，再按行主序 `y * res + x` 落桶）。
 pub fn direction_to_bucket(n: [f32; 3], res: u32) -> u32 {
+    let res = res.max(1);
     let s = sphere_to_square(oct_rotate(n));
     let scale = res as f32;
     let x = ((s[0] * scale) as u32).min(res - 1);
@@ -65,6 +66,7 @@ pub fn direction_to_bucket(n: [f32; 3], res: u32) -> u32 {
 
 /// 桶索引 → 桶中心方向（反投影后乘逆旋转回到世界空间）。
 pub fn bucket_to_direction(index: u32, res: u32) -> [f32; 3] {
+    let res = res.max(1);
     let x = (index % res) as f32;
     let y = (index / res) as f32;
     let scale = res as f32;

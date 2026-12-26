@@ -26,7 +26,7 @@ pub(crate) struct MonitorSources<'w> {
 /// `ash_renderer/monitor_stats`：持续监控快照（只读）。
 #[system]
 pub(crate) fn monitor_stats(In(_params): In<Option<Value>>, src: MonitorSources) -> BrpResult {
-    let last = src.history.samples.back().copied();
+    let last = src.history.samples().back().copied();
     let frame_wall = src.perf.latest().map(|s| s.frame_wall_ms);
     let vram = src
         .ctx
@@ -47,7 +47,7 @@ pub(crate) fn monitor_stats(In(_params): In<Option<Value>>, src: MonitorSources)
         "egui_pass_samples": src.egui_timing.sample_count(),
         "ms": last.map(|s| s.ms),
         "elapsed_secs": last.map(|s| s.elapsed),
-        "history_len": src.history.samples.len(),
+        "history_len": src.history.samples().len(),
         "refresh_millihertz": src.frame_sync.refresh_millihertz,
         "frame_sync_enabled": src.frame_sync.enabled,
         "proc_working_set": last.and_then(|s| s.proc_working_set),
@@ -91,7 +91,7 @@ pub(crate) fn frame_sync_cmd(
 /// 供 `editor_snapshot` 复用的监控摘要快照（只读，零拷贝全历史）。
 pub(crate) fn monitor_summary_json(world: &World) -> Value {
     let history = world.get_resource::<MonitorHistory>();
-    let last = history.and_then(|h| h.samples.back().copied());
+    let last = history.and_then(|h| h.samples().back().copied());
     let frame_wall = world
         .get_resource::<PerfLedger>()
         .and_then(|p| p.latest())
@@ -122,7 +122,7 @@ pub(crate) fn monitor_summary_json(world: &World) -> Value {
         "egui_pass_samples": egui_timing.map_or(0, |e| e.sample_count()),
         "ms": last.map(|s| s.ms),
         "elapsed_secs": last.map(|s| s.elapsed),
-        "history_len": history.map_or(0, |h| h.samples.len()),
+        "history_len": history.map_or(0, |h| h.samples().len()),
         "refresh_millihertz": frame_sync.and_then(|f| f.refresh_millihertz),
         "frame_sync_enabled": frame_sync.is_some_and(|f| f.enabled),
         "proc_working_set": last.and_then(|s| s.proc_working_set),
@@ -165,7 +165,7 @@ pub(crate) fn monitor_history(In(params): In<Option<Value>>, src: MonitorSources
         return Err(invalid_params("span_secs 必须是正有限秒数"));
     }
     let max_points = p.max_points.unwrap_or(2400).clamp(1, 7200);
-    let latest_elapsed = src.history.samples.back().map(|s| s.elapsed);
+    let latest_elapsed = src.history.samples().back().map(|s| s.elapsed);
     let min_elapsed = if let Some(since) = p.since_elapsed {
         since
     } else {
@@ -175,7 +175,7 @@ pub(crate) fn monitor_history(In(params): In<Option<Value>>, src: MonitorSources
 
     let mut matched: Vec<Value> = src
         .history
-        .samples
+        .samples()
         .iter()
         .filter(|s| {
             if p.since_elapsed.is_some() {
@@ -205,7 +205,7 @@ pub(crate) fn monitor_history(In(params): In<Option<Value>>, src: MonitorSources
 
     let ((v_used, v_cap), (i_used, i_cap)) = src.mesh_pool.usage();
     Ok(json!({
-        "history_len": src.history.samples.len(),
+        "history_len": src.history.samples().len(),
         "latest_elapsed": latest_elapsed,
         "truncated": truncated,
         "samples": matched,

@@ -7,6 +7,14 @@ use crate::core::port_error::PortError;
 /// 每实例槽的 LOD 档数：0 = 基准 mesh（与对象记录相同），1..3 = 渐粗变体或缺席。
 pub const MAX_LOD_LEVELS: u32 = 4;
 
+/// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表。
+#[must_use]
+pub fn decode_lod_gap_bits(bits: u32) -> Vec<u32> {
+    (0..MAX_LOD_LEVELS)
+        .filter(|level| (bits >> level) & 1 == 1)
+        .collect()
+}
+
 /// 屏幕覆盖尺寸 → 自然档位：`floor(log2(threshold / s))`，`s` 每减半升一档，
 /// clamp 进 `[0, max_levels-1]`（`s ≥ 阈值` → 0 最细档；完全离屏 `s=0` → 最粗档）。
 #[must_use]
@@ -106,7 +114,10 @@ pub struct LodDiagnostics {
 
 #[cfg(test)]
 mod tests {
-    use super::{lod_hysteresis_level, lod_raw_level, validate_lod_params, MAX_LOD_LEVELS as MAX_LEVELS};
+    use super::{
+        decode_lod_gap_bits, lod_hysteresis_level, lod_raw_level, validate_lod_params,
+        MAX_LOD_LEVELS as MAX_LEVELS,
+    };
 
     #[test]
     fn raw_level_bands() {
@@ -156,5 +167,12 @@ mod tests {
         assert!(validate_lod_params(Some(f32::NAN), None).is_err());
         assert!(validate_lod_params(None, Some(1.0)).is_err());
         assert!(validate_lod_params(None, Some(-0.1)).is_err());
+    }
+
+    #[test]
+    fn decode_lod_gap_bits_unpacks_set_levels() {
+        assert_eq!(decode_lod_gap_bits(0b101), vec![0, 2]);
+        assert_eq!(decode_lod_gap_bits(0b1010), vec![1, 3]);
+        assert!(decode_lod_gap_bits(0).is_empty());
     }
 }

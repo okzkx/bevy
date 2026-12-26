@@ -209,14 +209,16 @@ impl TransparentCollectDraw {
         cluster_set: DescSet,
         transparent_set: DescSet,
     ) {
-        self.pass.record(
-            device,
-            command_buffer,
-            &[instance_set, cluster_set, transparent_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[instance_set, cluster_set, transparent_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -228,15 +230,17 @@ impl TransparentSortPlan<'_> {
         command_buffer: vk::CommandBuffer,
         transparent_set: DescSet,
     ) {
-        self.pass.bind(device, command_buffer, &[transparent_set]);
-        for pass in self.passes {
-            self.pass.dispatch(
-                device,
-                command_buffer,
-                pass,
-                self.groups,
-                Handoff::ComputeReadWrite,
-            );
+        unsafe {
+            self.pass.bind(device, command_buffer, &[transparent_set]);
+            for pass in self.passes {
+                self.pass.dispatch(
+                    device,
+                    command_buffer,
+                    pass,
+                    self.groups,
+                    Handoff::ComputeReadWrite,
+                );
+            }
         }
     }
 }
@@ -250,13 +254,15 @@ impl TransparentGatherDraw {
         instance_set: DescSet,
         transparent_set: DescSet,
     ) {
-        self.pass.record(
-            device,
-            command_buffer,
-            &[instance_set, transparent_set],
-            &self.push,
-            self.groups,
-            Handoff::IndirectCommandRead,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[instance_set, transparent_set],
+                &self.push,
+                self.groups,
+                Handoff::IndirectCommandRead,
+            );
+        }
     }
 }

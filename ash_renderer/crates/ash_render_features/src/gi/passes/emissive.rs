@@ -25,19 +25,21 @@ pub struct GiLightSampleDraw {
 
 impl GiLightSampleDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record(
-            device,
-            cb,
-            &[
-                self.gi_set,
-                self.instance_set,
-                self.ray_set,
-                self.texture_set,
-            ],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                cb,
+                &[
+                    self.gi_set,
+                    self.instance_set,
+                    self.ray_set,
+                    self.texture_set,
+                ],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -68,14 +70,16 @@ pub struct GiEmissivePlanDraw {
 
 impl GiEmissivePlanDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record(
-            device,
-            cb,
-            &[self.gi_set, self.instance_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeIndirectReadWrite,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                cb,
+                &[self.gi_set, self.instance_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeIndirectReadWrite,
+            );
+        }
     }
 }
 
@@ -92,19 +96,21 @@ pub struct GiEmissiveBuildDraw {
 
 impl GiEmissiveBuildDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_indirect(
-            device,
-            cb,
-            &[
-                self.gi_set,
-                self.instance_set,
-                self.ray_set,
-                self.texture_set,
-            ],
-            &[],
-            IndirectSlice::new(self.dispatch_args_buf, 32),
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_indirect(
+                device,
+                cb,
+                &[
+                    self.gi_set,
+                    self.instance_set,
+                    self.ray_set,
+                    self.texture_set,
+                ],
+                &[],
+                IndirectSlice::new(self.dispatch_args_buf, 32),
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -119,33 +125,35 @@ pub struct GiEmissiveCdfDraw {
 
 impl GiEmissiveCdfDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        // 1. 4 组 × 64 线程 = 256 线程并行做块内 Kahan 前缀和 → ComputeReadWrite 闭合块和写入；
-        self.block_scan.record(
-            device,
-            cb,
-            &[self.gi_set],
-            &[],
-            GI_EMISSIVE_CDF_BLOCK_COUNT / 64,
-            Handoff::ComputeReadWrite,
-        );
-        // 2. 单线程扫 256 个块总和转为独占块偏移 → ComputeReadWrite 闭合块偏移与总功率写入；
-        self.scan_blocks.record(
-            device,
-            cb,
-            &[self.gi_set],
-            &[],
-            1,
-            Handoff::ComputeReadWrite,
-        );
-        // 3. 256 组回加独占块偏移并同步末元素到总功率槽 → ComputeReadWrite 闭合给下游 estimation 读。
-        self.add_blocks.record(
-            device,
-            cb,
-            &[self.gi_set],
-            &[],
-            GI_EMISSIVE_CDF_BLOCK_COUNT,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            // 1. 4 组 × 64 线程 = 256 线程并行做块内 Kahan 前缀和 → ComputeReadWrite 闭合块和写入；
+            self.block_scan.record(
+                device,
+                cb,
+                &[self.gi_set],
+                &[],
+                GI_EMISSIVE_CDF_BLOCK_COUNT / 64,
+                Handoff::ComputeReadWrite,
+            );
+            // 2. 单线程扫 256 个块总和转为独占块偏移 → ComputeReadWrite 闭合块偏移与总功率写入；
+            self.scan_blocks.record(
+                device,
+                cb,
+                &[self.gi_set],
+                &[],
+                1,
+                Handoff::ComputeReadWrite,
+            );
+            // 3. 256 组回加独占块偏移并同步末元素到总功率槽 → ComputeReadWrite 闭合给下游 estimation 读。
+            self.add_blocks.record(
+                device,
+                cb,
+                &[self.gi_set],
+                &[],
+                GI_EMISSIVE_CDF_BLOCK_COUNT,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 

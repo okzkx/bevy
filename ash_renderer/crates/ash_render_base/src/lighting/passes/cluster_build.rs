@@ -83,14 +83,16 @@ impl ClusterBuildDraw {
         command_buffer: vk::CommandBuffer,
         cluster_set: DescSet,
     ) {
-        self.pass.record(
-            device,
-            command_buffer,
-            &[cluster_set],
-            &[],
-            self.groups,
-            Handoff::ComputeFragmentRead,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[cluster_set],
+                &[],
+                self.groups,
+                Handoff::ComputeFragmentRead,
+            );
+        }
     }
 }
 

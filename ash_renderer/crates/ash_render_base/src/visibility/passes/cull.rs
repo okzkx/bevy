@@ -119,14 +119,16 @@ impl CullDraw {
         command_buffer: vk::CommandBuffer,
         instance_set: DescSet,
     ) {
-        self.pass.record(
-            device,
-            command_buffer,
-            &[instance_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[instance_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 

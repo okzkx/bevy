@@ -1,8 +1,8 @@
 //! 帧阶段单一元数据真源：集中声明整帧着色顺序（①～⑪）、三层归属（基础/特性/调试工具壳）、
 //! 中文展示名、父子折叠分组、开关控制类型、GPU 计时提取与详情页跳转语义。
 //!
-//! `frame_trace.rs`、`driver/render_loop/stage_state.rs` 与 `overlay/tool_window/pipeline_overview.rs`
-//! 全部直接消费本模块中的 [`FRAME_STAGES`]，避免四处各自维护一份阶段顺序表。
+//! `frame_trace.rs`、`driver/render_loop/stage_state.rs` 与 `ash_remote/census/pipeline_trace.rs`
+//! 全部直接消费本模块中的 [`FRAME_STAGES`]，避免多处各自维护一份阶段顺序表。
 
 use crate::core::pipeline::render_pack_lifecycle::RenderPackTier;
 

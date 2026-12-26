@@ -37,11 +37,11 @@ use crate::core::device::one_shot_readback::{fill_device_buffer_ranges, readback
 use crate::core::device::slot_allocator::SlotAllocator;
 
 pub use super::instance_records::{
-    conservative_world_aabb, material_alpha_fields, material_is_transparent, pack_lod_entry,
-    pack_material_record, pack_model, pack_object_record, BLAS_ADDRESS_SIZE, GAP_MARK_SIZE,
-    INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE, MARK_SIZE,
-    MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX, OBJECT_RECORD_SIZE,
-    OBJECT_TABLE_CAPACITY, TLAS_INSTANCE_SIZE,
+    conservative_world_aabb, encode_ash_material, material_alpha_fields, material_is_transparent,
+    pack_lod_entry, pack_material_record, pack_model, pack_object_record, BLAS_ADDRESS_SIZE,
+    GAP_MARK_SIZE, INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_LEVEL_SIZE, LOD_TABLE_STRIDE,
+    MARK_SIZE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS, MODEL_STRIDE, NO_TEXTURE_INDEX,
+    OBJECT_RECORD_SIZE, OBJECT_TABLE_CAPACITY, TLAS_INSTANCE_SIZE,
 };
 use super::instance_records::{MATERIAL_TABLE_CAPACITY, OCC_MARK_SIZE, PRESENCE_ENTRY_SIZE};
 
@@ -74,6 +74,7 @@ pub static INSTANCE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 );
 
 pub use super::visibility_ring_ops::{InstanceDiagCopy, VisibilityRingOps};
+use super::visibility_ring_ops::DiagReadbackRing;
 
 /// 打包 set2 描述符绑定用的 12 份 buffer 引用（消除 13 参构造签名）。
 struct InstanceRingBuffers<'a> {
@@ -108,10 +109,10 @@ pub struct InstanceTable {
     gap_mark_rings: FrameRings,
     blas_address_rings: Option<FrameRings>,
     tlas_instance_rings: Option<FrameRings>,
+    /// 每帧槽在场环已写入的有效槽数（`ring_census` 按此精确切片，不读旧场景尾部残留）。
+    presence_len: [u32; MAX_FRAMES_IN_FLIGHT],
     /// 每帧槽一份懒增长 `Readback` 镜像（仅覆盖 `3 × align_up(bound*4, 256)`，零 VRAM）。
-    diag_readback: [Option<GpuBuffer>; MAX_FRAMES_IN_FLIGHT],
-    diag_stride: [u64; MAX_FRAMES_IN_FLIGHT],
-    diag_copied_bound: [u32; MAX_FRAMES_IN_FLIGHT],
+    diag_ring: DiagReadbackRing,
     object_slots: SlotAllocator,
     material_slots: HashMap<AssetId<AshMaterial>, u32>,
     used_materials: u32,
@@ -242,9 +243,8 @@ impl InstanceTable {
             gap_mark_rings,
             blas_address_rings,
             tlas_instance_rings,
-            diag_readback: std::array::from_fn(|_| None),
-            diag_stride: [0; MAX_FRAMES_IN_FLIGHT],
-            diag_copied_bound: [0; MAX_FRAMES_IN_FLIGHT],
+            presence_len: [0; MAX_FRAMES_IN_FLIGHT],
+            diag_ring: DiagReadbackRing::default(),
             object_slots: SlotAllocator::new(OBJECT_TABLE_CAPACITY),
             material_slots: HashMap::new(),
             used_materials: 0,
@@ -421,6 +421,17 @@ impl InstanceTable {
         self.presence_rings.slot_mut(frame)
     }
 
+    /// 记录第 `frame` 帧槽本帧写入在场环的有效条数（空场置 0）。
+    pub fn set_presence_len(&mut self, frame: usize, len: u32) {
+        self.presence_len[frame] = len;
+    }
+
+    /// 第 `frame` 帧槽在场环当前有效条数。
+    #[must_use]
+    pub fn presence_len(&self, frame: usize) -> u32 {
+        self.presence_len[frame]
+    }
+
     #[must_use]
     pub fn indirect_buffer(&self, frame: usize) -> BufferHandle {
         self.command_rings.raw(frame)
@@ -463,46 +474,28 @@ impl InstanceTable {
         slot: usize,
         bound: u32,
     ) -> Result<Option<InstanceDiagCopy>> {
-        if bound == 0 {
-            return Ok(None);
-        }
-        let copy_bytes = u64::from(bound) * MARK_SIZE;
-        let stride = align_up(copy_bytes, 256);
-        let needed = stride * 3;
-        let need_alloc = self.diag_readback[slot]
-            .as_ref()
-            .is_none_or(|b| b.allocation_size() < needed);
-        if need_alloc {
-            let cap = needed.max(4096);
-            let buf = GpuBuffer::create(&self.device, &self.contract, cap, BufferRole::Readback)?;
-            self.diag_readback[slot] = Some(buf);
-            // 换了新缓冲后旧槽数据无效，待本帧提交后再发布有效长度
-            self.diag_copied_bound[slot] = 0;
-        }
-        self.diag_stride[slot] = stride;
-        let dst = self.diag_readback[slot]
-            .as_ref()
-            .map(GpuBuffer::buffer)
-            .ok_or_else(|| VulkanError::Contract("内部矛盾：diag_readback 分配后仍缺席".into()))?;
-        Ok(Some(InstanceDiagCopy {
-            mark_src: self.mark_rings.raw(slot),
-            occ_src: self.occ_mark_rings.raw(slot),
-            lod_src: self.lod_level_rings.raw(slot),
-            dst,
-            copy_bytes,
-            stride,
-        }))
+        self.diag_ring.prepare(
+            &self.device,
+            &self.contract,
+            slot,
+            bound,
+            [
+                self.mark_rings.raw(slot),
+                self.occ_mark_rings.raw(slot),
+                self.lod_level_rings.raw(slot),
+            ],
+        )
     }
 
-    /// 帧提交成功后发布本槽异步诊断镜像的有效长度（未拷出时传 `0` 清除旧槽陈旧数据）。
+    /// 帧提交成功后原子发布本槽异步诊断镜像的有效长度与步距（未拷出时传 `0` 清除陈旧数据）。
     pub fn on_diag_submitted(&mut self, slot: usize, bound: u32) {
-        self.diag_copied_bound[slot] = bound;
+        self.diag_ring.on_submitted(slot, bound);
     }
 
     /// 本槽异步诊断镜像是否已包含上一轮 GPU 拷出的有效数据。
     #[must_use]
     pub fn has_diag_snapshot(&self, slot: usize) -> bool {
-        self.diag_copied_bound[slot] > 0 && self.diag_readback[slot].is_some()
+        self.diag_ring.has_snapshot(slot)
     }
 
     /// 读取两帧前异步拷入本槽镜像的剔除标记（`wait_for_slot` 之后，零停顿）。
@@ -510,7 +503,7 @@ impl InstanceTable {
     /// # Errors
     /// `Readback` 映射读取失败。
     pub fn read_diag_marks(&mut self, slot: usize, bound: u32) -> Result<Vec<u32>> {
-        self.read_diag_section(slot, 0, bound, 1)
+        self.diag_ring.read_section(slot, 0, bound, 1)
     }
 
     /// 读取两帧前异步拷入本槽镜像的遮挡标记（`wait_for_slot` 之后，零停顿）。
@@ -518,7 +511,7 @@ impl InstanceTable {
     /// # Errors
     /// `Readback` 映射读取失败。
     pub fn read_diag_occ_marks(&mut self, slot: usize, bound: u32) -> Result<Vec<u32>> {
-        self.read_diag_section(slot, 1, bound, 1)
+        self.diag_ring.read_section(slot, 1, bound, 1)
     }
 
     /// 读取两帧前异步拷入本槽镜像的 LOD 档位（`wait_for_slot` 之后，零停顿）。
@@ -526,35 +519,7 @@ impl InstanceTable {
     /// # Errors
     /// `Readback` 映射读取失败。
     pub fn read_diag_lod_levels(&mut self, slot: usize, bound: u32) -> Result<Vec<u32>> {
-        self.read_diag_section(slot, 2, bound, 0)
-    }
-
-    fn read_diag_section(
-        &mut self,
-        slot: usize,
-        section: u64,
-        bound: u32,
-        default_val: u32,
-    ) -> Result<Vec<u32>> {
-        let copied = self.diag_copied_bound[slot].min(bound) as usize;
-        if copied == 0 {
-            return Ok(vec![default_val; bound as usize]);
-        }
-        let Some(buf) = self.diag_readback[slot].as_mut() else {
-            return Ok(vec![default_val; bound as usize]);
-        };
-        let mut raw = vec![0u8; copied * 4];
-        buf.read(section * self.diag_stride[slot], &mut raw)?;
-        let mut out: Vec<u32> = raw
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c))
-            .collect();
-        if out.len() < bound as usize {
-            out.resize(bound as usize, default_val);
-        }
-        Ok(out)
+        self.diag_ring.read_section(slot, 2, bound, 0)
     }
 
     /// 低频 BRP 按需显式回读剔除标记环（经 `one_shot_readback` 拷回，绝不在帧热路径调用）。

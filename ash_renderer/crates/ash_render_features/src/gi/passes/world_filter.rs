@@ -20,14 +20,16 @@ pub struct GiSpatialFilterDraw {
 
 impl GiSpatialFilterDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_indirect(
-            device,
-            cb,
-            &[self.frame_set, self.gi_set],
-            &self.push,
-            IndirectSlice::new(self.dispatch_args_buf, 0),
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_indirect(
+                device,
+                cb,
+                &[self.frame_set, self.gi_set],
+                &self.push,
+                IndirectSlice::new(self.dispatch_args_buf, 0),
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -56,14 +58,16 @@ pub struct GiTemporalFilterDraw {
 
 impl GiTemporalFilterDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_indirect(
-            device,
-            cb,
-            &[self.frame_set, self.gi_set],
-            &self.push,
-            IndirectSlice::new(self.dispatch_args_buf, 0),
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_indirect(
+                device,
+                cb,
+                &[self.frame_set, self.gi_set],
+                &self.push,
+                IndirectSlice::new(self.dispatch_args_buf, 0),
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 

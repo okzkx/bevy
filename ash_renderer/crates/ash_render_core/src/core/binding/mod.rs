@@ -3,6 +3,7 @@
 
 pub mod descriptor_pool;
 pub mod descriptor_writer;
+pub mod owned_set_group;
 pub mod pipeline_layout;
 pub mod set_layout;
 pub mod shader_abi;

@@ -26,20 +26,22 @@ pub struct GiAllocDraw {
 impl GiAllocDraw {
     /// 录一次播种 dispatch；尾屏障覆盖 COMPUTE 读写与后续 Indirect Dispatch 交接。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer, gi_set: DescSet) {
-        self.pass.record(
-            device,
-            cb,
-            &[
-                self.frame_set,
-                self.gbuffer_set,
-                self.ibl_set,
-                gi_set,
-                self.scgi_set,
-            ],
-            &self.push,
-            self.groups,
-            Handoff::ComputeIndirectReadWrite,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                cb,
+                &[
+                    self.frame_set,
+                    self.gbuffer_set,
+                    self.ibl_set,
+                    gi_set,
+                    self.scgi_set,
+                ],
+                &self.push,
+                self.groups,
+                Handoff::ComputeIndirectReadWrite,
+            );
+        }
     }
 }
 

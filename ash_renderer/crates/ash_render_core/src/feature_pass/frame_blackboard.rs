@@ -279,11 +279,6 @@ impl FrameBlackboard {
         &self.dirty_model_slots
     }
 
-    /// 兼容过渡辅助：将特性层产出集一次性写入黑板供下游通道消费。
-    pub fn seed_feature_outputs(&mut self, feature: FeatureBlackboardOutputs) {
-        self.feature = feature;
-    }
-
     /// 发布或覆盖一条扩展层只读槽位（同 `key` 原地覆写，稳态零堆分配）。
     pub fn publish_extension_slot(&mut self, key: &'static str, value: ExtensionBlackboardValue) {
         if let Some(entry) = self.extension_slots.iter_mut().find(|e| e.key == key) {

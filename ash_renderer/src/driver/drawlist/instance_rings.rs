@@ -17,11 +17,10 @@ use crate::common::error_syntax::ResultTierExt;
 use crate::common::material::AshMaterial;
 use crate::render::{
     instance_abi::{
-        material_alpha_fields, material_is_transparent, pack_lod_entry, pack_material_record,
-        pack_model, LOD_ENTRY_SIZE, LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE, MODEL_STRIDE,
-        NO_TEXTURE_INDEX,
+        encode_ash_material, material_is_transparent, pack_lod_entry, pack_model, LOD_ENTRY_SIZE,
+        LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE, MODEL_STRIDE,
     },
-    BindlessTextureTable, ImageCache, InstanceTable, MeshPool,
+    ImageCache, InstanceTable, MeshPool,
 };
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
@@ -74,35 +73,7 @@ pub(crate) fn write_material_ring(
             continue; // 可绘行的材质槽必在；防御性跳过
         };
         has_transparent |= material_is_transparent(material);
-        let color = material.base_color.to_linear();
-        let resident = |texture: Option<&Handle<Image>>| {
-            texture.and_then(|handle| image_cache.slots(handle.id()))
-        };
-        let slots = resident(material.base_color_texture.as_ref())
-            .unwrap_or_else(BindlessTextureTable::fallback_slots);
-        // 其余四贴图缺席写 NO_TEXTURE_INDEX（shader 跳过采样）。roughness 记 perceptual
-        // 域、reflectance 记原值，clamp 与换算在 shader 端
-        let optional_slot = |texture: Option<&Handle<Image>>| {
-            resident(texture).map_or(NO_TEXTURE_INDEX, |slots| slots.texture)
-        };
-        let alpha = material_alpha_fields(material);
-        let emissive = material.emissive;
-        let bytes = pack_material_record(
-            [color.red, color.green, color.blue, color.alpha],
-            material.metallic,
-            material.perceptual_roughness,
-            material.reflectance,
-            [
-                slots.texture,
-                optional_slot(material.normal_map_texture.as_ref()),
-                optional_slot(material.metallic_roughness_texture.as_ref()),
-                optional_slot(material.occlusion_texture.as_ref()),
-            ],
-            optional_slot(material.emissive_texture.as_ref()),
-            slots.sampler,
-            alpha,
-            [emissive.red, emissive.green, emissive.blue, 0.0],
-        );
+        let bytes = encode_ash_material(material, image_cache);
         table
             .material_ring(frame)
             .write(u64::from(slot) * MATERIAL_RECORD_SIZE, &bytes)
@@ -119,6 +90,7 @@ pub(crate) fn write_presence_ring(
     frame: usize,
     scratch: &mut Vec<u8>,
 ) -> Result<(), BevyError> {
+    table.set_presence_len(frame, slots.len() as u32);
     if slots.is_empty() {
         return Ok(()); // 空场：环内容无人读（dispatch 上界 = count = 0）
     }

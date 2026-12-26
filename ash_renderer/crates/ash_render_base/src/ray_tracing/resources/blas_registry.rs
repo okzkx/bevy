@@ -142,9 +142,9 @@ impl BlasRegistry {
         if slot.index_count < 3 || slot.vertex_count == 0 {
             return Ok(false);
         }
-        // 这里只用基址查构建尺寸；最终构建输入地址在 record_builds 用当帧基址现拼
-        let vertex_address = ctx.buffer_address(vertex_buffer) + slot.vertex.offset;
-        let index_address = ctx.buffer_address(index_buffer) + slot.index.offset;
+        // Safety：BlasRegistry 仅在 BDA 启用时创建，几何大池缓冲创建时携带 BDA 用途且存活。
+        let vertex_address = unsafe { ctx.buffer_address(vertex_buffer) } + slot.vertex.offset;
+        let index_address = unsafe { ctx.buffer_address(index_buffer) } + slot.index.offset;
         let primitive_count = slot.index_count / 3;
         let triangles = vk::AccelerationStructureGeometryTrianglesDataKHR::default()
             .vertex_format(vk::Format::R32G32B32_SFLOAT)
@@ -211,7 +211,8 @@ impl BlasRegistry {
             sizes.build_scratch_size + scratch_align,
             BufferRole::AccelerationStructureScratch,
         )?;
-        let base = ctx.buffer_address(scratch.buffer());
+        // Safety：scratch 为 AccelerationStructureScratch（带 BDA 用途）且刚分配存活。
+        let base = unsafe { ctx.buffer_address(scratch.buffer()) };
         let scratch_address = align_up(base, scratch_align) as vk::DeviceAddress;
         let scratch_offset = scratch_address - base;
         if scratch_offset + sizes.build_scratch_size > scratch.allocation_size() {
