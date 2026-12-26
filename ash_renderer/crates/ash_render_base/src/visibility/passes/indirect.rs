@@ -1,32 +1,25 @@
 //! indirect 命令组装 compute 管线与录制输入（`INSTANCE_SET_DESC` 单集 + 4B push）。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::log::info;
 
 use ash_common::bytes::put_u32;
 use ash_render_core::error::{Result, VulkanError};
-use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::{DescSet, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
 use ash_render_core::resident::tables::instance_table::INSTANCE_SET_DESC;
 
-pub(crate) static BUILD_INDIRECT_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "build_indirect",
-    shader: "build_indirect",
-    entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC],
-    push: Some(PushRange {
-        stages: vk::ShaderStageFlags::COMPUTE,
-        size: INDIRECT_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static BUILD_INDIRECT_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "build_indirect",
+    "build_indirect",
+    &[&INSTANCE_SET_DESC],
+    INDIRECT_PUSH_SIZE,
+);
 
 /// compute push 总长（layout 声明 + WGSL `PushBuild` 同源）：count（u32）4B。
 const INDIRECT_PUSH_SIZE: u32 = 4;
@@ -66,22 +59,9 @@ impl IndirectPass {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.pipeline.reload_if_affected(
-            ctx,
-            &BUILD_INDIRECT_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+        reloader.compute(&mut self.pipeline, &BUILD_INDIRECT_PIPELINE)?;
+        Ok(())
     }
 
     /// 组一帧 dispatch 输入。

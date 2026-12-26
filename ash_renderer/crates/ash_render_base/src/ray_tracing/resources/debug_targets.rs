@@ -218,22 +218,6 @@ impl RayDebugTargets {
         alloc.resize_images(ctx, extent)
     }
 
-    /// 窗口 resize 回调：仅当调试图当前已分配且尺寸确实改变时才排空并重建图像（默认关闭态零开销）。
-    ///
-    /// # Errors
-    /// 排空或图像重建失败。
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.extent = extent;
-        let Some(alloc) = self.allocation.as_mut() else {
-            return Ok(());
-        };
-        if alloc.extent == extent || extent.width == 0 || extent.height == 0 {
-            return Ok(());
-        }
-        unsafe { ctx.device.device_wait_idle() }?;
-        alloc.resize_images(ctx, extent)
-    }
-
     #[must_use]
     pub fn set_layout(&self) -> SetLayout {
         SetLayout::new(&RAY_DEBUG_SET_DESC, self.layout)

@@ -1,7 +1,5 @@
 //! `cluster_build` compute 管线与单帧录制束：计算每个 3D 视锥簇的光源索引列表。
 
-use std::collections::HashSet;
-
 use ash::{vk, Device};
 use bevy::log::info;
 
@@ -11,20 +9,18 @@ use ash_render_core::core::binding::set_layout::{DescSet, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
 
 use super::super::config::ClusterGrid;
 use super::super::resources::LIGHT_CLUSTER_SET_DESC;
 
-pub(crate) static CLUSTER_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "cluster_build",
-    shader: "cluster_build",
-    entries: &[c"cs_main"],
-    sets: &[&LIGHT_CLUSTER_SET_DESC],
-    push: None,
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static CLUSTER_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "cluster_build",
+    "cluster_build",
+    &[&LIGHT_CLUSTER_SET_DESC],
+    0,
+);
 
 /// `cluster_build` 的一次 dispatch。
 #[derive(Clone, Copy)]
@@ -47,22 +43,9 @@ impl ClusterBuildPass {
         Ok(Self { pipeline })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.pipeline.reload_if_affected(
-            ctx,
-            &CLUSTER_BUILD_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+        reloader.compute(&mut self.pipeline, &CLUSTER_BUILD_PIPELINE)?;
+        Ok(())
     }
 
     /// 每线程组 64 格。

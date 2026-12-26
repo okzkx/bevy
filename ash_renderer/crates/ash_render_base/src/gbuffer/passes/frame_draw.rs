@@ -3,7 +3,6 @@
 
 use ash::{vk, Device};
 
-use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::device::barrier::ImageBarrier;
 use ash_render_core::core::device::buffer::BufferHandle;
@@ -68,7 +67,7 @@ impl GBufferFrameDraw<'_> {
         device: &Device,
         cb: vk::CommandBuffer,
         mark: &FrameMark<'_>,
-    ) -> Result<()> {
+    ) {
         let views = self.targets.gbuffer_views(self.slot);
         let color_attachments = [
             color_attachment(views[0], Some(GBUFFER_CLEAR_COLORS[0])),
@@ -123,6 +122,5 @@ impl GBufferFrameDraw<'_> {
             ];
             ImageBarrier::record_batch(device, cb, &exit_barriers);
         }
-        Ok(())
     }
 }

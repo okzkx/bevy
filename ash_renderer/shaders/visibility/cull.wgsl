@@ -12,7 +12,6 @@ var<immediate> push: PushCull;
 struct PushCull {
     planes: array<vec4f, 6>,
     bound: u32,
-    main_cull: u32,
 }
 
 @compute @workgroup_size(64)
@@ -22,10 +21,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     gap_marks[slot] = 0u;
-    if push.main_cull == 0u {
-        marks[slot] = 1u;
-        return;
-    }
     let rec = objects[slot];
     let model = models[slot];
     var wmin = vec3f(1e30);

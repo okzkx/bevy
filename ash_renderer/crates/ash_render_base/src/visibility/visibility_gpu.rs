@@ -100,15 +100,10 @@ impl RenderPackLifecycle for VisibilityGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
-        self.cull
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
-        self.occlusion
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
-        self.lod
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
-        self.indirect
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
+        self.cull.reload_if_affected(r)?;
+        self.occlusion.reload_if_affected(r)?;
+        self.lod.reload_if_affected(r)?;
+        self.indirect.reload_if_affected(r)?;
         self.hiz_reduce
             .reload_if_affected(r, self.hiz.reduce_layout())
     }
@@ -141,32 +136,6 @@ impl VisibilityGpu {
             instances,
             diags,
         )
-    }
-
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随深度附件同步重建 Hi-Z 金字塔。
-    ///
-    /// # Errors
-    /// 金字塔重建失败。
-    pub fn resize_idle(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        depth_images: &[vk::Image],
-    ) -> Result<()> {
-        self.hiz.rebuild_idle(ctx, extent, depth_images)
-    }
-
-    /// 窗口 resize 时随深度附件同步重建 Hi-Z 金字塔（`initialized` 与 `warmup` 重置）。
-    ///
-    /// # Errors
-    /// 排空或金字塔重建失败。
-    pub fn resize(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        depth_images: &[vk::Image],
-    ) -> Result<()> {
-        self.hiz.rebuild(ctx, extent, depth_images)
     }
 
     /// `queue_submit` 成功后发布本槽 Hi-Z 金字塔已初始化状态并推进 warmup。

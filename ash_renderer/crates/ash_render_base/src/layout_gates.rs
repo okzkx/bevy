@@ -107,7 +107,7 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
         name: "PushCull",
         wgsl_span: 112,
         host_size: 112,
-        fields: &[("planes", 0), ("bound", 96), ("main_cull", 100)],
+        fields: &[("planes", 0), ("bound", 96)],
     },
     HostLayoutGate {
         stem: Some("occlusion"),

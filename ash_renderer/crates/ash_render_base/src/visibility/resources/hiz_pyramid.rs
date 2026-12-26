@@ -219,7 +219,8 @@ impl HizPyramid {
 
     #[must_use]
     pub fn occlusion_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&HIZ_OCCLUSION_SET_DESC, self.occlusion_sets[slot])
+        let idx = slot % self.occlusion_sets.len();
+        DescSet::new(&HIZ_OCCLUSION_SET_DESC, self.occlusion_sets[idx])
     }
 
     #[must_use]
@@ -256,16 +257,18 @@ impl HizPyramid {
         if self.screen_extent == extent {
             return Ok(());
         }
-        self.drop_resources();
-        let base_extent = half_res_extent(extent);
-        self.screen_extent = extent;
-        self.extent = base_extent;
-        self.levels = full_mip_chain(base_extent.width, base_extent.height);
+        // 先清尺寸态与初始化账，避免重建中途失败留下旧尺寸假阳性
+        self.screen_extent = vk::Extent2D::default();
         self.initialized = [false; MAX_FRAMES_IN_FLIGHT];
         self.warmup = MAX_FRAMES_IN_FLIGHT as u32;
+        self.drop_resources();
+        let base_extent = half_res_extent(extent);
+        self.extent = base_extent;
+        self.levels = full_mip_chain(base_extent.width, base_extent.height);
         self.build_images_and_views(ctx, depth_images)?;
         self.write_reduction_sets(ctx)?;
         self.build_occlusion_sets(ctx)?;
+        self.screen_extent = extent;
         debug!(
             "Hi-Z 金字塔随 swapchain 重建: 半分辨率 {}x{}（屏幕 {}x{}）×{} 级（{} 帧槽，warmup 重置）",
             base_extent.width,
@@ -278,27 +281,10 @@ impl HizPyramid {
         Ok(())
     }
 
-    /// resize 随 swapchain 重建（`screen_extent` 没变则跳过）。
-    ///
-    /// # Errors
-    /// 等待排空或新资源创建失败。
-    pub fn rebuild(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        depth_images: &[vk::Image],
-    ) -> Result<()> {
-        if self.screen_extent == extent {
-            return Ok(());
-        }
-        unsafe { ctx.device.device_wait_idle() }?;
-        self.rebuild_idle(ctx, extent, depth_images)
-    }
-
     /// 读回指定级全量（原始 f32 行主序）。布局 `GENERAL → TRANSFER_SRC_OPTIMAL → GENERAL`。
     ///
     /// # Errors
-    /// staging/命令池/fence 创建、录制、提交或映射失败。
+    /// 槽位或级号越界、该帧槽尚未完成首帧归约初始化，或 staging/命令提交/映射失败。
     pub fn readback_level_raw(
         &self,
         ctx: &Context,
@@ -306,8 +292,25 @@ impl HizPyramid {
         level: u32,
     ) -> Result<(u32, u32, Vec<f32>)> {
         use vk::{AccessFlags as A, ImageLayout as L, PipelineStageFlags as S};
+        if slot >= self.slots.len() {
+            return Err(VulkanError::Capacity(format!(
+                "Hi-Z 读回槽位 {slot} 越界（共 {} 槽）",
+                self.slots.len()
+            )));
+        }
+        if level >= self.levels {
+            return Err(VulkanError::Capacity(format!(
+                "Hi-Z 读回级号 {level} 越界（共 {} 级）",
+                self.levels
+            )));
+        }
+        if !self.initialized[slot] {
+            return Err(VulkanError::Contract(format!(
+                "Hi-Z 槽位 {slot} 尚未初始化（仍处 UNDEFINED 布局），禁止按 GENERAL 读回"
+            )));
+        }
         let (w, h) = self.level_dims(level);
-        let image = self.image(slot);
+        let image = self.slots[slot].image;
         let byte_size = u64::from(w) * u64::from(h) * 4;
         let region = vk::BufferImageCopy::default()
             .buffer_offset(0)

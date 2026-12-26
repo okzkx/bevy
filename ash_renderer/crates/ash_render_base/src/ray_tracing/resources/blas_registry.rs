@@ -21,34 +21,7 @@ use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::ray_tracing_support::RayTracingProperties;
 use ash_render_core::resident::assets::mesh_pool::MeshSlot;
 
-/// 构造期间保护刚创建的 AS 句柄：若后续分配/校验失败，确保在 `storage` Drop 之前先销毁 AS。
-struct AsGuard<'a> {
-    accel: &'a ash::khr::acceleration_structure::Device,
-    handle: vk::AccelerationStructureKHR,
-}
-
-impl<'a> AsGuard<'a> {
-    fn new(
-        accel: &'a ash::khr::acceleration_structure::Device,
-        handle: vk::AccelerationStructureKHR,
-    ) -> Self {
-        Self { accel, handle }
-    }
-
-    fn take(mut self) -> vk::AccelerationStructureKHR {
-        let handle = self.handle;
-        self.handle = vk::AccelerationStructureKHR::null();
-        handle
-    }
-}
-
-impl Drop for AsGuard<'_> {
-    fn drop(&mut self) {
-        if self.handle != vk::AccelerationStructureKHR::null() {
-            unsafe { self.accel.destroy_acceleration_structure(self.handle, None) };
-        }
-    }
-}
+use super::as_guard::AsGuard;
 
 /// 一个已建成的 BLAS：AS 对象、它引用的存储 buffer（保活）与设备地址。
 struct BlasEntry {

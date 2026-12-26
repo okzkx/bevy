@@ -11,7 +11,7 @@ use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::pipeline::render_pack_lifecycle::{RenderPackLifecycle, RenderPackTier};
 use ash_render_core::stats::prepared::Prepared;
 
-use super::config::transparent_skip_reason;
+use super::config::{transparent_skip_reason, TRANSPARENT_CAPACITY};
 use super::passes::{
     TransparentFrame, TransparentPasses, TransparentPipeline, TRANSPARENT_FORWARD_PIPELINE,
 };
@@ -78,9 +78,7 @@ impl RenderPackLifecycle for TransparentGpu {
             &TRANSPARENT_FORWARD_PIPELINE,
             TransparentPipeline::new,
         )?;
-        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
-        self.passes
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
+        self.passes.reload_if_affected(r)
     }
 }
 
@@ -108,7 +106,8 @@ impl TransparentGpu {
             t_commands: self.targets.command_buffer(slot),
             t_keys: self.targets.key_buffer(slot),
             t_count: self.targets.count_buffer(slot),
-            command_count: count,
+            // 透明命令环容量为 TRANSPARENT_CAPACITY，防止场景总行数超限时越界间接绘制
+            command_count: count.min(TRANSPARENT_CAPACITY),
         }))
     }
 

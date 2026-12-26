@@ -252,6 +252,8 @@ impl LightClusterTable {
         if self.extent == extent {
             return Ok(());
         }
+        // 先清尺寸态再拆旧池，避免重建中途失败留下旧尺寸假阳性
+        self.extent = vk::Extent2D::default();
         self.release_sets();
         let new_grid = cluster_grid(extent);
         let (uniforms, lists, counts, pool, sets) =
@@ -271,18 +273,6 @@ impl LightClusterTable {
             self.grid.cluster_count(),
         );
         Ok(())
-    }
-
-    /// 尺寸没变直接返回；变了先等 GPU 空闲，再按新网格重建 buffer 和描述符集。
-    ///
-    /// # Errors
-    /// 等待排空或新 buffer/描述符创建失败。
-    pub fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        if self.extent == extent {
-            return Ok(());
-        }
-        unsafe { ctx.device.device_wait_idle() }?;
-        self.rebuild_idle(ctx, extent)
     }
 
     fn release_sets(&mut self) {

@@ -3,71 +3,50 @@
 //! - `collect → sort` 使用 [`Handoff::ComputeReadWrite`] 保证 RAW + WAW 同步闭环；
 //! - `TransparentSortPlan<'a>` 借用预生成的 105 组 `(k, j)` 只读切片，零每帧堆克隆。
 
-use std::collections::HashSet;
-
 use ash::{vk, Device};
 use bevy::log::info;
 
 use ash_common::bytes::put_u32;
 use ash_render_core::error::{Result, VulkanError};
-use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::{DescSet, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
 use ash_render_core::core::binding::shared_layouts::LIGHT_CLUSTER_SET_DESC;
-use ash_render_core::resident::tables::instance_table::INSTANCE_SET_DESC;
+use ash_render_core::resident::tables::instance_table::{INSTANCE_SET_DESC, OBJECT_TABLE_CAPACITY};
 
 use super::super::config::{
     bitonic_sequence, TRANSPARENT_CAPACITY, TRANSPARENT_PUSH_SIZE, TRANSPARENT_SORT_PUSH,
 };
 use super::super::resources::TRANSPARENT_SET_DESC;
 
-const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
-
-pub(crate) static TRANSPARENT_COLLECT_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "transparent_collect",
-    shader: "transparent_collect",
-    entries: &[c"cs_main"],
-    sets: &[
+pub(crate) static TRANSPARENT_COLLECT_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "transparent_collect",
+    "transparent_collect",
+    &[
         &INSTANCE_SET_DESC,
         &LIGHT_CLUSTER_SET_DESC,
         &TRANSPARENT_SET_DESC,
     ],
-    push: Some(PushRange {
-        stages: CS,
-        size: TRANSPARENT_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+    TRANSPARENT_PUSH_SIZE,
+);
 
-pub(crate) static TRANSPARENT_SORT_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "transparent_sort",
-    shader: "transparent_sort",
-    entries: &[c"cs_main"],
-    sets: &[&TRANSPARENT_SET_DESC],
-    push: Some(PushRange {
-        stages: CS,
-        size: TRANSPARENT_SORT_PUSH,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static TRANSPARENT_SORT_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "transparent_sort",
+    "transparent_sort",
+    &[&TRANSPARENT_SET_DESC],
+    TRANSPARENT_SORT_PUSH,
+);
 
-pub(crate) static TRANSPARENT_GATHER_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "transparent_gather",
-    shader: "transparent_gather",
-    entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC, &TRANSPARENT_SET_DESC],
-    push: Some(PushRange {
-        stages: CS,
-        size: TRANSPARENT_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static TRANSPARENT_GATHER_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "transparent_gather",
+    "transparent_gather",
+    &[&INSTANCE_SET_DESC, &TRANSPARENT_SET_DESC],
+    TRANSPARENT_PUSH_SIZE,
+);
 
 /// `collect` 的一次 dispatch；push = 在场行数。
 #[derive(Clone, Copy)]
@@ -124,46 +103,21 @@ impl TransparentPasses {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.sort.reload_if_affected(
-            ctx,
-            &TRANSPARENT_SORT_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )?;
-        self.collect.reload_if_affected(
-            ctx,
-            &TRANSPARENT_COLLECT_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )?;
-        self.gather.reload_if_affected(
-            ctx,
-            &TRANSPARENT_GATHER_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+        reloader.compute(&mut self.sort, &TRANSPARENT_SORT_PIPELINE)?;
+        reloader.compute(&mut self.collect, &TRANSPARENT_COLLECT_PIPELINE)?;
+        reloader.compute(&mut self.gather, &TRANSPARENT_GATHER_PIPELINE)?;
+        Ok(())
     }
 
+    /// 扫描全部在场行（含不透明与透明）并筛选写入透明列表；仅校验在场总行数不超过对象表容量。
+    ///
     /// # Errors
-    /// 在场行数超过 [`TRANSPARENT_CAPACITY`]。
+    /// 在场行数超过 [`OBJECT_TABLE_CAPACITY`]。
     pub fn collect(&self, count: u32) -> Result<TransparentCollectDraw> {
-        if count > TRANSPARENT_CAPACITY {
+        if count > OBJECT_TABLE_CAPACITY {
             return Err(VulkanError::Capacity(format!(
-                "在场行数 {count} 超出透明行容量 {TRANSPARENT_CAPACITY}——显式报错不截断"
+                "在场行数 {count} 超出对象表容量 {OBJECT_TABLE_CAPACITY}——显式报错不截断"
             )));
         }
         Ok(TransparentCollectDraw {
@@ -173,12 +127,14 @@ impl TransparentPasses {
         })
     }
 
+    /// 组装透明间接命令：命令环容量为 [`TRANSPARENT_CAPACITY`]，dispatch 与上界钳制至该容量。
     #[must_use]
     pub fn gather(&self, count: u32) -> TransparentGatherDraw {
+        let clamped = count.min(TRANSPARENT_CAPACITY);
         TransparentGatherDraw {
             pass: self.gather.handles(),
-            push: count_push(count),
-            groups: count.div_ceil(64),
+            push: count_push(clamped),
+            groups: clamped.div_ceil(64),
         }
     }
 

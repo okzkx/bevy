@@ -223,8 +223,10 @@ impl PostGpu {
         self.smaa.info_mut(slot).write(0, &smaa_info)?;
 
         self.exposure.clear_state_if_reset_pending(slot)?;
-        self.exposure
-            .write_params(slot, &input.exposure.to_params_data(input.dt))?;
+        self.exposure.write_params(
+            slot,
+            &super::config::ExposureParamsData::from_settings(*input.exposure, input.dt),
+        )?;
         self.grading
             .write(slot, &pack_color_grading_params(&grading_params))?;
         self.exposure.bind_hdr(ctx, slot, input.hdr_view)?;

@@ -259,7 +259,8 @@ unsafe fn record_gbuffer(
         extent,
         slot,
     };
-    unsafe { gbuffer_draw.record(frames.device(), cb, mark) }
+    unsafe { gbuffer_draw.record(frames.device(), cb, mark) };
+    Ok(())
 }
 
 /// 屏幕前光照：经 `PreLighting` 注入点按序派发 SCGI(100) → SSAO(200) → 屏幕阴影遮罩(300) 与扩展。
