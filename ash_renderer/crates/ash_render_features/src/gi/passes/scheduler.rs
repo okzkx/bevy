@@ -335,9 +335,14 @@ pub(crate) fn prepare_gi_frame(
         && req.ray_set.is_some()
         && pipelines.estimation().is_some();
     let screen_chain = settings.scgi && estimation_ready;
+    if !screen_chain {
+        // 屏幕消费链停跑时清空历史标记，防止恢复后误沿用过时的 1/4 屏时域历史。
+        scgi.reset_history();
+    }
     let run_spatial = screen_chain && settings.spatial_filter;
     let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
-    let bounce_enabled = u32::from(settings.estimation && settings.multi_bounce)
+    let multi_bounce_ready = settings.estimation && settings.multi_bounce && history_contiguous;
+    let bounce_enabled = u32::from(multi_bounce_ready)
         | (u32::from(run_spatial && history_contiguous) << 1);
 
     let data = SurfaceCacheUniformsData {
@@ -358,7 +363,7 @@ pub(crate) fn prepare_gi_frame(
         update_max: UPDATE_MAX,
         samples: budget_plan.samples,
         warmup: budget_plan.warmup,
-        multi_bounce: u32::from(settings.estimation && settings.multi_bounce),
+        multi_bounce: u32::from(multi_bounce_ready),
         light_samples: settings.light_samples,
         short_hysteresis: settings.short_hysteresis,
         emissive_intensity: settings.emissive_intensity,
@@ -396,7 +401,7 @@ pub(crate) fn prepare_gi_frame(
         0
     };
     let history_set = scgi.route_set(slot, frame_index, ScgiRoute::Tmp0ToHist);
-    let history_valid = settings.scgi && scgi.initialized();
+    let history_valid = screen_chain && history_contiguous && scgi.initialized();
     let alloc = settings.seed.then(|| {
         let (low, groups) = alloc_grid(extent);
         GiAllocDraw {
@@ -606,12 +611,16 @@ pub(crate) fn prepare_gi_frame(
     })
 }
 
-/// 关闭 GI 或无相机时重置门控与历史状态，避免重开首帧误沿用过时辐照度直接进入冻结。
+/// 关闭 GI 或无相机时重置门控与历史状态，并前跳帧号驱逐旧表面缓存面片。
 fn reset_inactive_state(
     state: &mut GiFrameState,
     scgi: &mut ScgiTargets,
     tables: &mut SurfaceCacheTable,
 ) {
+    if state.was_enabled {
+        // 跳过超过两倍淘汰窗口的帧号，确保重开首帧由 GPU eviction 自动清理残留旧面片。
+        state.frame_index = state.frame_index.wrapping_add(EVICT_AGE * 2 + 2);
+    }
     state.was_enabled = false;
     state.emissive_built = false;
     state.last_irradiance_source = 0;

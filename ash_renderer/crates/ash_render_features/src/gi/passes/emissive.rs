@@ -5,10 +5,10 @@ use ash::{vk, Device};
 use ash_common::bytes::put_u32s;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
-use crate::gi::resources::GI_EMISSIVE_CDF_BLOCK_COUNT;
+use crate::gi::resources::{
+    GI_EMISSIVE_CDF_BLOCK_COUNT, GI_EMISSIVE_PLAN_PUSH_SIZE, GI_LIGHT_SAMPLING_PUSH_SIZE,
+};
 
-pub const GI_LIGHT_SAMPLING_PUSH_SIZE: u32 = 8;
-pub const GI_EMISSIVE_PLAN_PUSH_SIZE: u32 = 56;
 pub const GI_EMISSIVE_CHANGED_CAPACITY: usize = 12;
 
 /// 光源侧采样清单录制输入（先于 estimation 录）。

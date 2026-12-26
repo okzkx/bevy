@@ -1200,10 +1200,10 @@ fn three_tier_boundaries_lock_base_direct_and_all_five_features_hosted() {
     }
 
     // 3. FeatureStages::mount_all 必须按帧内数据依赖序注册全部 5 特性：IBL → Shadow → GI → SSAO → Reflection
-    let feature_packs_raw =
-        fs::read_to_string(features_src.join("feature_packs.rs")).expect("读取 feature_packs.rs 失败");
-    let feature_packs_clean = strip_comments_and_strings(&feature_packs_raw);
-    let mount_body = feature_packs_clean
+    let feature_stages_raw = fs::read_to_string(features_src.join("feature_stages.rs"))
+        .expect("读取 feature_stages.rs 失败");
+    let feature_stages_clean = strip_comments_and_strings(&feature_stages_raw);
+    let mount_body = feature_stages_clean
         .split("pub fn mount_all")
         .nth(1)
         .expect("未找到 FeatureStages::mount_all 函数体");

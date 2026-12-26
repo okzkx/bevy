@@ -3,7 +3,7 @@
 //! 全部 5 个可编程特性通道以 `FeatureTier::Feature` 托管于 `RenderFeatureHost`，
 //! 与 `ash_render_base`、`ash_render_extensions` 严格平级并行编译。
 
-pub mod feature_packs;
+pub mod feature_stages;
 pub mod feature_settings;
 pub mod gi;
 pub mod ibl;
@@ -13,7 +13,7 @@ pub mod shadow;
 pub mod sky;
 pub mod ssao;
 
-pub use self::feature_packs::FeatureStages;
+pub use self::feature_stages::FeatureStages;
 pub use self::feature_settings::register_feature_settings;
 
 use ash_render_core::core::binding::pipeline_layout::PipelineDesc;

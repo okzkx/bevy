@@ -1,28 +1,34 @@
-//! SCGI 目标图创建、视图构建与同步读回辅助（从 `targets.rs` 拆分保持单文件精炼）。
+//! SCGI 目标图 RAII 封装（图像 + 内存 + 视图同生共死）与同步读回辅助。
 
 use ash::{vk, Device};
 
-use ash_render_core::error::Result;
 use ash_render_core::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use ash_render_core::core::device::buffer::create_bound_image_memory;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::OneShotReadback;
+use ash_render_core::error::Result;
 
+/// 独占一张 SCGI 2D 图像、绑定显存与默认 2D 视图；析构按 `view → image → memory` 逆序释放。
 pub(super) struct ScgiImage {
     device: Device,
     pub(super) image: vk::Image,
+    pub(super) view: vk::ImageView,
     memory: vk::DeviceMemory,
 }
 
 impl Drop for ScgiImage {
     fn drop(&mut self) {
         unsafe {
+            if self.view != vk::ImageView::null() {
+                self.device.destroy_image_view(self.view, None);
+            }
             self.device.destroy_image(self.image, None);
             self.device.free_memory(self.memory, None);
         }
     }
 }
 
+/// 创建一张 SCGI 2D 存储/采样图像及其默认 2D 视图；中途任意失败由 RAII 立即回收。
 pub(super) fn create_target(
     ctx: &Context,
     extent: vk::Extent2D,
@@ -55,23 +61,17 @@ pub(super) fn create_target(
     }?;
     let bound = create_bound_image_memory(device, ctx.memory_contract(), image)
         .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
-    Ok(ScgiImage {
+    let mut handle = ScgiImage {
         device: device.clone(),
         image,
+        view: vk::ImageView::null(),
         memory: bound.memory,
-    })
-}
-
-pub(super) fn create_view(
-    device: &Device,
-    image: vk::Image,
-    format: vk::Format,
-) -> Result<vk::ImageView> {
+    };
     let range = vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .level_count(1)
         .layer_count(1);
-    Ok(unsafe {
+    handle.view = unsafe {
         device.create_image_view(
             &vk::ImageViewCreateInfo::default()
                 .image(image)
@@ -79,8 +79,9 @@ pub(super) fn create_view(
                 .format(format)
                 .subresource_range(range),
             None,
-        )
-    }?)
+        )?
+    };
+    Ok(handle)
 }
 
 /// 同步读回全分辨率辐照度图（`RGBA16F`，读完迁回 `GENERAL`）。

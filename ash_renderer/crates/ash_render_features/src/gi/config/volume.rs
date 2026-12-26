@@ -69,26 +69,30 @@ impl SurfaceCacheConfig {
         self.voxel_min * self.res as f32 * levels as f32
     }
 
-    /// cell 总数（含全部级联与桶）。
+    /// cell 总数（含全部级联与桶，使用饱和乘法防超大配置溢出）。
     pub fn cell_count(&self) -> u64 {
-        u64::from(self.res).pow(3) * u64::from(BUCKETS_PER_CELL) * u64::from(self.cascades)
+        let r = u64::from(self.res);
+        r.saturating_mul(r)
+            .saturating_mul(r)
+            .saturating_mul(u64::from(BUCKETS_PER_CELL))
+            .saturating_mul(u64::from(self.cascades))
     }
 
     /// 规格自检：返回问题清单（空 = 通过）。BRP `gi_set` 与建表前共用。
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if !(self.voxel_min.is_finite() && self.voxel_min > 0.0) {
-            out.push("voxel_min 必须是正有限数".to_owned());
+        if !(self.voxel_min.is_finite() && (0.05..=64.0).contains(&self.voxel_min)) {
+            out.push("voxel_min 须为有限值且落在 0.05..=64.0".to_owned());
         }
-        if self.res == 0 {
-            out.push("res 必须大于 0".to_owned());
+        if !(8..=64).contains(&self.res) {
+            out.push("res 须落在 8..=64".to_owned());
         }
         if !(1..=MAX_CASCADES as u32).contains(&self.cascades) {
             out.push(format!("级联数须在 1..={MAX_CASCADES}"));
         }
-        // 环形取模前提：容量是 2 的幂才整除 2³²（65536 / 2^18 都满足）
-        if self.capacity == 0 || !self.capacity.is_power_of_two() {
-            out.push("池容量必须是 2 的幂".to_owned());
+        // 环形取模前提：容量为 2 的幂且受限于合理显存上限（1024..=262144）。
+        if !(1024..=262_144).contains(&self.capacity) || !self.capacity.is_power_of_two() {
+            out.push("池容量须为 2 的幂且落在 1024..=262144".to_owned());
         }
         out
     }
@@ -112,6 +116,7 @@ pub fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
 /// 辐射估计射线起点的自适应法线抬升（与 `estimation.wgsl::gi_ray_origin_offset` 逐式一致）：
 /// - 贴合当前级联体素尺度（`0.025·voxel`）与相机距离（`0.0015·dist`），下限 `4 mm`；
 /// - 硬上限 `min(0.08·voxel, 0.06 m)`，在 `0.25 m` 细体素室内 ≤ 2 cm，杜绝穿透薄墙。
+#[cfg(test)]
 #[must_use]
 pub fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
     let raw = 0.004_f32.max((patch_voxel * 0.025).max(cam_dist * 0.0015));
@@ -119,6 +124,7 @@ pub fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
 }
 
 /// 辐射估计半球主射线最小前进距离（与 `estimation.wgsl::gi_ray_tmin` 逐式一致）。
+#[cfg(test)]
 #[must_use]
 pub fn gi_ray_tmin(patch_voxel: f32) -> f32 {
     (patch_voxel * 0.01).clamp(0.002, 0.015)
@@ -355,10 +361,9 @@ pub(crate) fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
     [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
 }
 
-/// 高空鸟瞰与壳外视角焦点保护（D7）：
-/// - 常规机位（相机在场景包围盒内，或距包围盒最近点 `<= 0.55 · outer_r`）原样返回 `camera_pos`，零漂移；
-/// - 当相机远出包围盒（如 Emerald 420 m 鸟瞰、Zero Day 116 m 外壳）时，将 Volume 焦点温和收回
-///   包围盒中心沿相机方向 `0.35 · outer_r` 处，使整座场景重回最粗级联球覆盖内，消除大面积退化回 IBL。
+/// 高空鸟瞰与壳外视角焦点保护：
+/// - 常规机位（相机在场景包围盒内，或距包围盒最近点 `<= 0.55 · outer_r`）原样返回 `camera_pos`；
+/// - 相机远出包围盒时，将 Volume 焦点收回包围盒中心沿相机方向 `0.35 · outer_r` 处，避免场景落出最粗级联球。
 #[must_use]
 pub fn resolve_volume_focus(
     camera_pos: Vec3,
@@ -368,7 +373,11 @@ pub fn resolve_volume_focus(
     let Some((bmin, bmax)) = scene_aabb else {
         return camera_pos;
     };
-    if !camera_pos.is_finite() || !bmin.is_finite() || !bmax.is_finite() {
+    if !camera_pos.is_finite()
+        || !bmin.is_finite()
+        || !bmax.is_finite()
+        || !bmin.cmple(bmax).all()
+    {
         return camera_pos;
     }
     let outer_cascade = config.cascades.saturating_sub(1);

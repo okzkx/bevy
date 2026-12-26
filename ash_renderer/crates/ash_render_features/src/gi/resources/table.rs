@@ -29,7 +29,7 @@ use super::table_schema::{
     STATS_READBACK_SIZE,
 };
 use super::uniforms::{
-    identity_uniforms, pack_surface_cache_uniforms, SurfaceCacheUniformsData, GI_UBO_SIZE,
+    initial_uniforms_for, pack_surface_cache_uniforms, SurfaceCacheUniformsData, GI_UBO_SIZE,
     PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE,
 };
 
@@ -187,7 +187,7 @@ impl SurfaceCacheTable {
         )?;
 
         let mut ubos = FrameRings::new(device, contract, GI_UBO_SIZE, BufferRole::FrameUniform)?;
-        let initial = pack_surface_cache_uniforms(&identity_uniforms());
+        let initial = pack_surface_cache_uniforms(&initial_uniforms_for(config));
         for ubo in ubos.iter_mut() {
             ubo.write(0, &initial)?;
         }
@@ -445,13 +445,13 @@ impl SurfaceCacheTable {
         );
     }
 
-    /// 帧槽 fence 等完后调用：将上一轮 GPU 拷回的 160B `ring + counters + emissive_meta` 刷新进 CPU 缓存。
+    /// 帧槽 fence 等完后调用：消费并清位该槽的 160B 异步统计拷贝，防止关态/冻结帧重复收割旧值。
     pub fn harvest_slot_stats(&mut self, slot: usize) -> Result<()> {
-        if !self.stats_recorded[slot] {
+        if !std::mem::take(&mut self.stats_recorded[slot]) {
             return Ok(());
         }
         let mut raw = [0u8; STATS_READBACK_SIZE as usize];
-        self.stats_readback.slot_mut(slot).read(0, &mut raw)?;
+        self.stats_readback.slot(slot).read(0, &mut raw)?;
         for (i, w) in self.cached_ring.iter_mut().enumerate() {
             let off = i * 4;
             *w = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
@@ -467,6 +467,17 @@ impl SurfaceCacheTable {
             *w = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
         }
         Ok(())
+    }
+
+    /// 场景卸载后清零全部 CPU 缓存统计与待收割标志，杜绝旧场景读数串味到新场景。
+    pub fn reset_cached_stats(&mut self) {
+        self.stats_recorded = [false; MAX_FRAMES_IN_FLIGHT];
+        self.cached_ring = [0; RING_CONFIG_WORDS];
+        self.cached_counters = [0; GI_COUNTER_WORDS];
+        self.cached_emissive_meta = [0; GI_EMISSIVE_META_WORDS];
+        self.submitted_gi = None;
+        self.gate = GiGateSnapshot::default();
+        self.emissive_build = GiEmissiveBuildStat::default();
     }
 
     /// 最近已完成帧槽的 ring 配置快照（零阻塞、无竞态）。
@@ -511,6 +522,7 @@ impl SurfaceCacheTable {
         Ok(())
     }
 
+    /// 按当帧活跃光源数量零堆分配写入紧凑光源表（着色器仅按 `light_count` 读取前缀）。
     pub fn write_gi_lights(&mut self, slot: usize, lights: &[LightRecord]) -> Result<()> {
         if lights.len() > GI_LIGHT_CAPACITY as usize {
             return Err(VulkanError::Init(format!(
@@ -519,16 +531,25 @@ impl SurfaceCacheTable {
                 GI_LIGHT_CAPACITY
             )));
         }
-        let mut bytes = vec![0u8; (u64::from(GI_LIGHT_CAPACITY) * GI_LIGHT_SAMPLE_SIZE) as usize];
+        if lights.is_empty() {
+            return Ok(());
+        }
+        let mut bytes = [0u8; (GI_LIGHT_CAPACITY as usize) * (GI_LIGHT_SAMPLE_SIZE as usize)];
         for (i, record) in lights.iter().enumerate() {
             let base = i * GI_LIGHT_SAMPLE_SIZE as usize;
             bytes[base..base + LIGHT_RECORD_SIZE as usize].copy_from_slice(&record.pack());
         }
-        self.gi_lights.slot_mut(slot).write(0, &bytes)
+        let active_bytes = lights.len() * GI_LIGHT_SAMPLE_SIZE as usize;
+        self.gi_lights.slot_mut(slot).write(0, &bytes[..active_bytes])
     }
 
     pub fn ubo(&mut self, frame: usize) -> &mut GpuBuffer {
         self.ubos.slot_mut(frame)
+    }
+
+    #[must_use]
+    pub fn ubo_ref(&self, frame: usize) -> &GpuBuffer {
+        self.ubos.slot(frame)
     }
 
     /// 供 `GiFrameDraw::record` 执行 GPU 侧计数清零与末段 160B 异步统计回读拷贝。

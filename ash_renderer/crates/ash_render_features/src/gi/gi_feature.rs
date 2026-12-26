@@ -12,12 +12,11 @@ use std::any::Any;
 use ash::vk;
 use bevy::prelude::World;
 
-use ash_render_core::error::{Result, VulkanError};
 use ash_render_core::core::binding::set_layout::SetLayouts;
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
+use ash_render_core::error::{Result, VulkanError};
 use ash_render_core::feature_pass::{
     FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, FeatureTier, RenderFeature,
     RenderPass, RenderPassQueue,
@@ -26,7 +25,7 @@ use ash_render_core::stats::frame_trace::{FrameTrace, SegmentId};
 use ash_render_core::stats::prepared::SegmentOutcome;
 
 use super::config::{GiSettings, SurfaceCacheConfig};
-use super::gi_gpu::{GiGpu, GiStage, GiUiSnapshot};
+use super::gi_gpu::{GiGpu, GiStage};
 use super::passes::{
     GiDebugViewPass, GiEmissiveIncrement, GiFrameState, GiMainPass, GiPrepareContext,
 };
@@ -93,7 +92,7 @@ impl GiFeature {
         &mut self.gpu
     }
 
-    /// 控制面关态按新规格重建常驻表并同步重置跨帧状态机。
+    /// 控制面关态按新规格重建常驻表、清空 SCGI 历史并同步重置跨帧状态机。
     pub(crate) fn rebuild_table(
         &mut self,
         ctx: &Context,
@@ -104,16 +103,13 @@ impl GiFeature {
         Ok(())
     }
 
-    /// 供 egui 面板只读展示的 GI 异步统计快照。
-    #[must_use]
-    pub fn ui_snapshot(&self) -> GiUiSnapshot {
-        self.gpu.ui_snapshot()
-    }
-
-    /// 供昼夜校色读取的相机上半球纯几何天空开放度（0 = 封闭室内，1 = 露天）。
+    /// 供昼夜校色读取的相机上半球纯几何天空开放度（GI 关闭或无样本时返回 `None`）。
     #[must_use]
     pub fn camera_sky_openness(&self) -> Option<f32> {
-        self.gpu.camera_sky_openness()
+        self.settings
+            .enabled
+            .then(|| self.gpu.camera_sky_openness())
+            .flatten()
     }
 }
 
@@ -191,8 +187,10 @@ impl RenderFeature for GiFeature {
     fn on_scene_unloaded(&mut self) {
         self.pending_scene_reset = true;
         self.pending_submitted = None;
+        self.pending_adapted_config = None;
         self.state.on_table_rebuilt();
         self.gpu.reset_scgi_history();
+        self.gpu.reset_cached_stats();
     }
 
     fn on_slot_ready(&mut self, slot: usize) -> Result<()> {
@@ -252,6 +250,7 @@ impl RenderFeature for GiFeature {
         let volume_aabb_ready = bb.scene.volume_aabb_ready;
         let outdoor_factor = bb.scene.outdoor_factor;
 
+        // 场景卸载后的表重建与自适应 Volume 收敛在单次排空内，避免同帧双重建。
         if self.pending_scene_reset {
             self.pending_scene_reset = false;
             let mut cfg = if self.settings.auto_volume {
@@ -269,15 +268,12 @@ impl RenderFeature for GiFeature {
             }
             unsafe { dev_ctx.device.device_wait_idle()? };
             self.gpu.rebuild_table(dev_ctx, cfg)?;
-            self.gpu.reset_scgi_history();
             self.state.on_table_rebuilt();
             if self.settings.auto_volume {
                 self.settings.config = cfg;
                 self.pending_adapted_config = Some(cfg);
             }
-        }
-
-        if self.gpu.maybe_adapt_volume(
+        } else if self.gpu.maybe_adapt_volume(
             dev_ctx,
             &mut self.settings,
             scene_extents,
@@ -360,7 +356,7 @@ impl RenderFeature for GiFeature {
 
         ctx.blackboard.feature.scgi_set = Some(prepared.scgi_set);
         ctx.blackboard.feature.gi_frame_summary = Some(scgi_pack);
-        ctx.blackboard.feature.outdoor_sky_openness = self.gpu.camera_sky_openness();
+        ctx.blackboard.feature.outdoor_sky_openness = self.camera_sky_openness();
 
         self.pending_submitted = Some(PendingGiSubmitted {
             normal_source: self.settings.normal_source,

@@ -8,8 +8,7 @@ use ash::{vk, Device};
 use ash_common::bytes::put_u32s;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
-
-pub const GI_ALLOC_PUSH_SIZE: u32 = 32;
+use crate::gi::resources::GI_ALLOC_PUSH_SIZE;
 
 /// 屏幕播种 dispatch 的录制输入。
 #[derive(Clone, Copy)]

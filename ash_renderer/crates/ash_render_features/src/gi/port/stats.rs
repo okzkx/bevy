@@ -4,18 +4,19 @@
 use bevy::prelude::*;
 use serde_json::{json, Value};
 
+use ash_common::bytes::half_to_f32;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::{readback_buffer_range, readback_image_region};
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::port_error::{
-    port_f16_at as f16_at, port_internal as internal_err, port_read_buffer as read_buffer,
-    port_res as res, port_res_mut as res_mut, port_u32_at as u32_at, PortError,
+    port_f16_at as f16_at, port_internal as internal_err, port_res as res, port_u32_at as u32_at,
+    PortError,
 };
 use ash_render_core::feature_pass::RenderFeatureHost;
-use ash_render_core::core::frame_pool::FramePool;
+use ash_render_core::stats::perf_ledger::PerfLedger;
 use crate::gi::config::volume::GI_INV_PRE_EXPOSURE;
 use crate::gi::config::{GiGateTier, GiSettings, STATIC_FRAMES_TO_FREEZE};
 use crate::gi::gi_feature::GiFeature;
-use crate::gi::gi_gpu::GiUiSnapshot;
 use crate::gi::resources::{
     unpack_surface_cache_uniforms, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EST_BOUNCE_HITS,
     COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES,
@@ -25,23 +26,51 @@ use crate::gi::resources::{
     GI_EMISSIVE_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, RING_ACTIVE,
     RING_CONFIGS, RING_FLIP, RING_WATERMARK,
 };
-use ash_common::bytes::half_to_f32;
-use ash_render_core::stats::gpu_timer::GpuTimer;
 
 use super::commands::settings_json;
+
+/// 供外置编辑器与快照面板只读展示的 GI 异步统计摘要（与 BRP `gi_stats` 同源，零额外 GPU 回读）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GiUiSnapshot {
+    pub active_patches: u32,
+    pub capacity: u32,
+    pub active_checked: u32,
+    pub converged_patches: u32,
+    pub est_patches: u32,
+    pub est_rays: u32,
+    pub bounce_hits: u32,
+    pub bounce_misses: u32,
+    pub emissive_triangles: u32,
+    pub emissive_capacity: u32,
+    pub emissive_overflow: bool,
+    pub gate_frozen: bool,
+}
 
 fn invalid_params(msg: impl Into<String>) -> PortError {
     PortError::invalid_params(msg)
 }
 
-/// `ash_renderer/gi_stats`：读异步收割的池水位/计数器、类型化 UBO、光源采样有效数与五段 GPU 耗时。
-///
-/// # Errors
-/// 读回失败或 GPU 计时取回失败。
-/// 供 egui 面板只读查询 GI 异步统计快照（经 `RenderFeatureHost` 解耦查靶）。
+/// 供快照接口只读查询 GI 异步统计摘要（经 `RenderFeatureHost` 解耦查靶）。
 #[must_use]
 pub fn ui_snapshot(host: &RenderFeatureHost) -> Option<GiUiSnapshot> {
-    host.feature::<GiFeature>().map(GiFeature::ui_snapshot)
+    let tables = host.feature::<GiFeature>()?.gpu().tables();
+    let ring = tables.cached_ring();
+    let counters = tables.cached_counters();
+    let emissive_raw = tables.cached_emissive_meta()[0];
+    Some(GiUiSnapshot {
+        active_patches: ring[RING_ACTIVE],
+        capacity: tables.config().capacity,
+        active_checked: counters[COUNTER_STAT_ACTIVE],
+        converged_patches: counters[COUNTER_STAT_CONVERGED],
+        est_patches: counters[COUNTER_EST_PATCHES],
+        est_rays: counters[COUNTER_EST_RAYS],
+        bounce_hits: counters[COUNTER_EST_BOUNCE_HITS],
+        bounce_misses: counters[COUNTER_EST_BOUNCE_MISSES],
+        emissive_triangles: emissive_raw.min(GI_EMISSIVE_CAPACITY),
+        emissive_capacity: GI_EMISSIVE_CAPACITY,
+        emissive_overflow: emissive_raw > GI_EMISSIVE_CAPACITY,
+        gate_frozen: tables.gate().frozen,
+    })
 }
 
 /// 供昼夜校色读取相机上半球纯几何天空开放度（经 `RenderFeatureHost` 解耦查靶）。
@@ -51,56 +80,66 @@ pub fn camera_sky_openness(host: &RenderFeatureHost) -> Option<f32> {
         .and_then(GiFeature::camera_sky_openness)
 }
 
+/// `ash_renderer/gi_stats`：读异步收割的池水位/计数器、同步后类型化 UBO、光源采样有效数与只读性能账本耗时。
+///
+/// # Errors
+/// 帧槽等待、UBO 解码或光源采样清单回读失败。
 pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
     let settings = world
         .get_resource::<GiSettings>()
         .map_or_else(GiSettings::default, |s| *s);
-    let slot = res::<FramePool>(world)?.current_index();
-    let (
-        ring,
-        counters,
-        emissive_meta,
-        memory,
-        config,
-        gate,
-        emissive_build,
-        ubo_data,
-        light_samples_handle,
-    ) = {
-        let mut host = res_mut::<RenderFeatureHost>(world)?;
-        let gi_gpu = host
-            .feature_mut::<GiFeature>()
-            .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
-            .gpu_mut();
-        let tables = gi_gpu.tables_mut();
-        let ubo_bytes = read_buffer(tables.ubo(slot), GI_UBO_SIZE as usize, "GI UBO 读失败")?;
-        let ubo_data = unpack_surface_cache_uniforms(&ubo_bytes)
-            .ok_or_else(|| internal_err("GI UBO 长度不足")("GI UBO 解码失败"))?;
-        (
-            tables.cached_ring(),
-            tables.cached_counters(),
-            tables.cached_emissive_meta(),
-            tables.memory(),
-            tables.config(),
-            tables.gate(),
-            tables.emissive_build_stat(),
-            ubo_data,
-            tables.light_samples_handle(slot),
-        )
-    };
+    let frames = res::<FramePool>(world)?;
+    let host = res::<RenderFeatureHost>(world)?;
+    let tables = host
+        .feature::<GiFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+        .gpu()
+        .tables();
+    let slot = tables
+        .submitted_gi_slot()
+        .unwrap_or_else(|| frames.current_index());
+    // 读取该槽 UBO 与设备侧光源采样前先等对应帧槽 fence 完成，消除在飞竞争。
+    frames
+        .wait_slot_fence(slot)
+        .map_err(internal_err("等待 GI 帧槽 fence 失败"))?;
+
+    let mut ubo_bytes = [0u8; GI_UBO_SIZE as usize];
+    tables
+        .ubo_ref(slot)
+        .read(0, &mut ubo_bytes)
+        .map_err(internal_err("GI UBO 读失败"))?;
+    let ubo_data = unpack_surface_cache_uniforms(&ubo_bytes)
+        .ok_or_else(|| internal_err("GI UBO 长度不足")("GI UBO 解码失败"))?;
+    let ring = tables.cached_ring();
+    let counters = tables.cached_counters();
+    let emissive_meta = tables.cached_emissive_meta();
+    let memory = tables.memory();
+    let config = tables.config();
+    let gate = tables.gate();
+    let emissive_build = tables.emissive_build_stat();
+    let light_samples_handle = tables.light_samples_handle(slot);
+
     let flip = ring[RING_FLIP] as usize;
     let ring_start = ring[RING_CONFIGS + flip * 4];
     let ring_count = ring[RING_CONFIGS + flip * 4 + 1];
     let active = ring[RING_ACTIVE];
     let watermark = ring[RING_WATERMARK];
-    let gi_timings = world
-        .get_resource_mut::<GpuTimer>()
-        .map_or(Ok(None), |mut timer| {
-            timer.fetch_frame(slot).map(|opt| opt.map(|f| f.gi))
-        })
-        .map_err(internal_err("GPU 表面缓存段计时取回失败"))?
-        .unwrap_or_default();
-    let gi_ms = gi_timings.total_ms;
+    // 只读消费 PerfLedger 最近完整样本，不调用 GpuTimer::fetch_frame 避免破坏性清空计时环。
+    let latest_perf = world
+        .get_resource::<PerfLedger>()
+        .and_then(PerfLedger::latest);
+    let (gi_ms, world_prep_ms, estimate_ms, world_filter_ms, screen_ms, tlas_ms) =
+        match latest_perf {
+            Some(s) => (
+                s.gpu_gi_ms,
+                s.gpu_gi_world_prep_ms,
+                s.gpu_gi_estimate_ms,
+                s.gpu_gi_world_filter_ms,
+                s.gpu_gi_screen_ms,
+                s.gpu_gi_tlas_ms,
+            ),
+            None => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        };
 
     let light_count = ubo_data.light_count;
     let light_sample_total = ubo_data.light_sample_count;
@@ -214,12 +253,12 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         },
         "gi_ms": gi_ms,
         "timings_ms": {
-            "total": gi_timings.total_ms,
-            "world_prep": gi_timings.world_prep_ms,
-            "estimate": gi_timings.estimate_ms,
-            "world_filter": gi_timings.world_filter_ms,
-            "screen": gi_timings.screen_ms,
-            "tlas": gi_timings.tlas_ms,
+            "total": gi_ms,
+            "world_prep": world_prep_ms,
+            "estimate": estimate_ms,
+            "world_filter": world_filter_ms,
+            "screen": screen_ms,
+            "tlas": tlas_ms,
         },
         "gate": {
             "frozen": gate.frozen,
@@ -397,6 +436,12 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
     let pixel = p
         .pixel
         .ok_or_else(|| invalid_params("scgi_low_probe 需要 pixel = [x, y]"))?;
+    let settings = world
+        .get_resource::<GiSettings>()
+        .map_or_else(GiSettings::default, |s| *s);
+    if !settings.enabled {
+        return Ok(json!({ "enabled": false }));
+    }
     let Some(ctx) = world.get_resource::<Context>() else {
         return Err(internal_err("Context 缺席——初始化链未插入")(
             "scgi_low_probe 需要 Context",

@@ -1,25 +1,21 @@
-//! 表面缓存全部 16 条管线配方、体素线框图形管线与 [`GiPipelines`] 聚合容器。
+//! 表面缓存全部 22 条管线配方、push 字节常量、体素线框图形管线与 [`GiPipelines`] 聚合容器。
 
-use ash_render_core::error::Result;
 use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use ash_render_core::core::binding::set_layout::{stages, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
-use ash_render_core::core::device::context::Context;
-use ash_render_core::core::pipeline::compute::ComputePipeline;
-use ash_render_core::core::pipeline::fullscreen::FullscreenPipeline;
-use ash_render_core::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
-use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::record::compute::ComputeHandles;
-use ash_render_core::core::record::graphics::PipelineRef;
 use ash_render_core::core::binding::shared_layouts::{
     GBUFFER_SAMPLED_SET_DESC, IBL_SET_DESC, LDR_FORMAT, RAY_SCENE_SET_DESC,
 };
-use crate::gi::passes::{
-    GI_ALLOC_PUSH_SIZE, GI_DENOISE_PUSH_SIZE, GI_EMISSIVE_PLAN_PUSH_SIZE,
-    GI_LIGHT_SAMPLING_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SCREEN_GUIDE_PUSH_SIZE,
-    GI_SCREEN_TEMPORAL_PUSH_SIZE, GI_SPATIAL_FILTER_PUSH_SIZE, GI_TEMPORAL_FILTER_PUSH_SIZE,
-    GI_UPSAMPLE_PUSH_SIZE, GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE,
+use ash_render_core::core::device::context::Context;
+use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::fullscreen::FullscreenPipeline;
+use ash_render_core::core::pipeline::graphics::{
+    create_depthless_dynamic_pipeline, PipelineHandle,
 };
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
+use ash_render_core::core::record::compute::ComputeHandles;
+use ash_render_core::core::record::graphics::PipelineRef;
+use ash_render_core::error::Result;
 use ash_render_core::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use ash_render_core::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
 use ash_render_core::resident::tables::instance_table::INSTANCE_SET_DESC;
@@ -28,6 +24,20 @@ use super::table_schema::GI_SET_DESC;
 use super::targets::{SCGI_SAMPLE_SET_DESC, SCGI_TARGET_SET_DESC};
 
 use ash::vk;
+
+/// 各 GI pass 的 push constant 字节长度真源（集中落于资源层，消除 `resources ↔ passes` 双向依赖）。
+pub const GI_ALLOC_PUSH_SIZE: u32 = 32;
+pub const GI_EMISSIVE_PLAN_PUSH_SIZE: u32 = 56;
+pub const GI_LIGHT_SAMPLING_PUSH_SIZE: u32 = 8;
+pub const GI_SPATIAL_FILTER_PUSH_SIZE: u32 = 24;
+pub const GI_TEMPORAL_FILTER_PUSH_SIZE: u32 = 24;
+pub const GI_SCREEN_GUIDE_PUSH_SIZE: u32 = 24;
+pub const GI_SCREEN_GATHER_PUSH_SIZE: u32 = 32;
+pub const GI_SCREEN_TEMPORAL_PUSH_SIZE: u32 = 24;
+pub const GI_DENOISE_PUSH_SIZE: u32 = 24;
+pub const GI_UPSAMPLE_PUSH_SIZE: u32 = 24;
+pub const GI_VIEW_PUSH_SIZE: u32 = 16;
+pub const VOXEL_WIRE_PUSH_SIZE: u32 = 32;
 
 const VERT_FRAG: vk::ShaderStageFlags =
     stages(&[vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT]);
@@ -254,22 +264,8 @@ impl VoxelWirePipeline {
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
-        let device = &ctx.device;
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-            .topology(vk::PrimitiveTopology::LINE_LIST);
-        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-            .viewport_count(1)
-            .scissor_count(1);
-        let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-            .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
-            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-            .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
-        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+        let blend = vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -277,31 +273,19 @@ impl VoxelWirePipeline {
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .alpha_blend_op(vk::BlendOp::ADD)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let color_blend =
-            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic_info =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(VOXEL_WIRE_PIPELINE.color_formats)
-            .depth_attachment_format(vk::Format::UNDEFINED);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&input_assembly)
-            .viewport_state(&viewport_state)
-            .rasterization_state(&rasterization)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth_stencil)
-            .color_blend_state(&color_blend)
-            .dynamic_state(&dynamic_info)
-            .layout(layout)
-            .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
-        Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, VOXEL_WIRE_PIPELINE.sets),
-        })
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let handle = unsafe {
+            create_depthless_dynamic_pipeline(
+                ctx,
+                &VOXEL_WIRE_PIPELINE,
+                layout,
+                stages,
+                &vertex_input,
+                vk::PrimitiveTopology::LINE_LIST,
+                blend,
+            )?
+        };
+        Ok(Self { handle })
     }
 
     #[must_use]

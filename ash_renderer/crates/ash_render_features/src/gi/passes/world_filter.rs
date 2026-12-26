@@ -5,9 +5,7 @@ use ash::{vk, Device};
 use ash_common::bytes::{put_f32, put_u32s};
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff, IndirectSlice};
-
-pub const GI_SPATIAL_FILTER_PUSH_SIZE: u32 = 24;
-pub const GI_TEMPORAL_FILTER_PUSH_SIZE: u32 = 24;
+use crate::gi::resources::{GI_SPATIAL_FILTER_PUSH_SIZE, GI_TEMPORAL_FILTER_PUSH_SIZE};
 
 #[derive(Clone, Copy)]
 pub struct GiSpatialFilterDraw {

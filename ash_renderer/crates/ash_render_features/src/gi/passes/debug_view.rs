@@ -10,8 +10,7 @@ use ash_render_core::core::record::graphics::{
     PipelineRef,
 };
 
-pub const GI_VIEW_PUSH_SIZE: u32 = 16;
-pub const VOXEL_WIRE_PUSH_SIZE: u32 = 32;
+use crate::gi::resources::{GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE};
 
 /// ⑧ 段 patch 视图的录制输入。
 #[derive(Clone, Copy)]
@@ -170,7 +169,14 @@ pub(crate) fn build_view_draw(ctx: ViewDrawCtx<'_>) -> Option<GiViewDraw> {
     if cover.is_none() && marker.is_none() && wire.is_none() {
         return None;
     }
-    let wire_edges = ctx.config.cascades * ctx.config.res * ctx.config.res * ctx.config.res * 3;
+    let res = ctx.config.res;
+    let wire_edges = ctx
+        .config
+        .cascades
+        .saturating_mul(res)
+        .saturating_mul(res)
+        .saturating_mul(res)
+        .saturating_mul(3);
     let wire_options = u32::from(ctx.settings.voxel_wire_finest_only) << 1;
     Some(GiViewDraw {
         cover,
