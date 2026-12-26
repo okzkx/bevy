@@ -235,7 +235,7 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
-    // 按太阳变化幅度、场景流式态与密闭室内保护计算连续响应，替代一刀切 16 帧全屏重置。
+    // 按太阳变化幅度、场景流式态与密闭室内保护计算连续平滑响应。
     let response_out = state.response.step(GiResponseInput {
         dir_to_light: req.dir_to_light,
         light_color: req.light_color,

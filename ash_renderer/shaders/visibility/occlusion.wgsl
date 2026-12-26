@@ -1,8 +1,8 @@
 // Hi-Z 遮挡测试（compute，在视锥剔除之后、indirect 组装之前）：逐实例做"AABB 投屏 vs
 // 前帧深度金字塔"保守判定。被完全遮挡的实例把视锥标记清零（marks = 视锥 ∧ 遮挡，
 // instanceCount=0），遮挡独立标记 occ[slot] 只进诊断读数（分列视锥/遮挡剔除量）。
-// CPU 参照见 `ash_render_base::visibility::port::hiz_port::occluded_reverse_z`
-// 与 `ash_render_base::visibility::config::frustum::aabb_screen_rect`。
+// CPU 参照见 `ash_render_base::visibility::resources::hiz_math::occluded_reverse_z`
+// 与 `ash_render_base::visibility::config::occlusion::aabb_screen_rect`。
 //
 // 判定语义：
 // - 投屏：任一角点 w ≤ 0（在相机平面背后/过近）→ 恒判可见（透视除法无意义）；

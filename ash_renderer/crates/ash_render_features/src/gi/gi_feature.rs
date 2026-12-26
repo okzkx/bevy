@@ -206,7 +206,14 @@ impl RenderFeature for GiFeature {
     }
 
     fn reload_pipelines_idle(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
-        self.gpu.reload_pipelines_idle(reloader)
+        let before = reloader.rebuilt_len();
+        self.gpu.reload_pipelines_idle(reloader)?;
+        if reloader.rebuilt_len() > before {
+            // GI 管线热重载后解除静态冻结、重跑自发光表并清空屏幕时域历史，使新着色器立即生效。
+            self.state.on_table_rebuilt();
+            self.gpu.reset_scgi_history();
+        }
+        Ok(())
     }
 
     fn prepare(

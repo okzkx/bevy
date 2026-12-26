@@ -66,7 +66,7 @@ fn shadow_rpdb_analytic(ci: u32, n: vec3f, no_l: f32, texel_world: f32, inv_span
     return slope_texel * (texel_world * inv_span * map_size);
 }
 
-// 单级联硬件 PCF / 物理 PCSS v2：配合 D32_SFLOAT 与深度重建几何平面法线，
+// 单级联硬件 PCF / 物理 PCSS：配合 D32_SFLOAT 与深度重建几何平面法线，
 // 仅需轻量法线抬升（抑制薄壳穿缝白线与 Peter-Panning）+ Blocker/PCF 双向解析 RPDB。
 fn shadow_eval_cascade(
     ci: u32,

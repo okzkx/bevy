@@ -308,16 +308,67 @@ impl ShadowTargets {
         mask
     }
 
-    /// 仅在 `queue_submit` 成功后落账首次初始化掩码、双缓冲 c0 层号与本槽已建级联掩码。
-    pub fn commit_submitted(&mut self, slot: usize, init_mask: u8, c0_layer: u32, dirty_mask: u8) {
+    /// 仅在 `queue_submit` 成功后落账首次初始化掩码、双缓冲 c0 层号与各帧槽已建级联掩码。
+    /// CSM 停跑或清空缓存时整体清零掩码；重算脏级联时先清除其他帧槽上的对应位，防止错帧对账误报。
+    pub fn commit_submitted(
+        &mut self,
+        slot: usize,
+        init_mask: u8,
+        c0_layer: u32,
+        dirty_mask: u8,
+        clear_built: bool,
+    ) {
         for (layer, init) in self.initialized.iter_mut().enumerate() {
             if (init_mask & (1u8 << layer)) != 0 {
                 *init = true;
             }
         }
         self.active_c0_layer = c0_layer;
-        if slot < MAX_FRAMES_IN_FLIGHT && dirty_mask != 0 {
-            self.built_cascades_mask[slot] |= dirty_mask;
+        update_built_cascades_mask(&mut self.built_cascades_mask, slot, dirty_mask, clear_built);
+    }
+}
+
+/// 纯规则更新各帧槽已建级联掩码：停跑清全槽；更新脏位时失效其余帧槽同位并置位本槽。
+fn update_built_cascades_mask(
+    masks: &mut [u8; MAX_FRAMES_IN_FLIGHT],
+    slot: usize,
+    dirty_mask: u8,
+    clear_built: bool,
+) {
+    if clear_built {
+        *masks = [0; MAX_FRAMES_IN_FLIGHT];
+    } else if slot < MAX_FRAMES_IN_FLIGHT && dirty_mask != 0 {
+        for (other, mask) in masks.iter_mut().enumerate() {
+            if other != slot {
+                *mask &= !dirty_mask;
+            }
         }
+        masks[slot] |= dirty_mask;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{update_built_cascades_mask, MAX_FRAMES_IN_FLIGHT};
+
+    #[test]
+    fn built_cascades_mask_invalidates_other_slots_and_clears_when_inactive() {
+        let mut masks = [0u8; MAX_FRAMES_IN_FLIGHT];
+        update_built_cascades_mask(&mut masks, 0, 0b1111, false);
+        assert_eq!(masks[0], 0b1111);
+        if MAX_FRAMES_IN_FLIGHT > 1 {
+            assert_eq!(masks[1], 0);
+            // 另一槽更新 c0 后，槽 0 的 c0 须同步失效而 c1..c3 保留。
+            update_built_cascades_mask(&mut masks, 1, 0b0001, false);
+            assert_eq!(masks[0], 0b1110);
+            assert_eq!(masks[1], 0b0001);
+            // 静止跳过（dirty_mask=0）不误清已有合法掩码。
+            update_built_cascades_mask(&mut masks, 0, 0, false);
+            assert_eq!(masks[0], 0b1110);
+            assert_eq!(masks[1], 0b0001);
+        }
+        // CSM 停跑/空场时清零全部帧槽。
+        update_built_cascades_mask(&mut masks, 0, 0, true);
+        assert_eq!(masks, [0; MAX_FRAMES_IN_FLIGHT]);
     }
 }

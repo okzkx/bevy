@@ -133,7 +133,7 @@ fn load_fonts() -> egui::FontDefinitions {
     fonts
 }
 
-/// 视口 HUD 极简只读参数束（零工具窗口状态、零渲染设置写回）。
+/// 视口 HUD 只读参数束（仅驱动视口内小部件渲染，不回写渲染设置）。
 #[derive(SystemParam)]
 struct ViewportHudParams<'w, 's> {
     time: Res<'w, Time>,

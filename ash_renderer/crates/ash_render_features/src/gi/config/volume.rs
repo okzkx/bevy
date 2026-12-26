@@ -23,7 +23,7 @@ pub const DEPTH_EDGE_RELATIVE: f32 = 0.015;
 pub const VOXEL_WARP_SCALE: f32 = 0.1;
 /// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
 pub const SCROLL_VOXEL_STEP: i32 = 2;
-/// 屏幕 RGBA16F 目标预曝光缩放与反缩放（与 `gi_cell.wgsl::GI_PRE_EXPOSURE` 严格一致）。
+/// 屏幕 RGBA16F 目标预曝光缩放与反缩放（与 `shaders/common/gi/cell.wgsl::GI_PRE_EXPOSURE` 严格一致）。
 pub const GI_PRE_EXPOSURE: f32 = 0.01;
 pub const GI_INV_PRE_EXPOSURE: f32 = 1.0 / GI_PRE_EXPOSURE;
 
@@ -204,7 +204,7 @@ pub fn is_inside_cascade(center: Vec3, p: Vec3, voxel: f32, res: u32) -> bool {
     (p - center).length_squared() < radius * radius
 }
 
-/// 表面法线微偏置：与 `gi_cell.wgsl::voxel_warp_position` 同式。
+/// 表面法线微偏置：与 `shaders/common/gi/cell.wgsl::voxel_warp_position` 同式。
 #[must_use]
 pub fn voxel_warp_position(p: Vec3, n: Vec3, voxel: f32) -> Vec3 {
     p + n * (voxel * VOXEL_WARP_SCALE)
@@ -282,7 +282,7 @@ pub fn direction_bucket(normal: [f32; 3]) -> u32 {
     octahedral::direction_to_bucket(normal, BUCKET_RESOLUTION)
 }
 
-/// 与 `gi_cell.wgsl` 同式的 reverse-Z 深度反投影。
+/// 与 `shaders/common/core/math.wgsl::world_from_depth` 同式的 reverse-Z 深度反投影。
 pub(crate) fn world_from_depth(uv: Vec2, depth: f32, inv_view_proj: Mat4) -> Vec3 {
     let world = inv_view_proj * Vec4::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
     world.truncate() / world.w

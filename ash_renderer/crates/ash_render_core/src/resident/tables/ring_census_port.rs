@@ -28,6 +28,7 @@ use super::instance_records::{
 use super::instance_table::InstanceTable;
 
 /// 单行宿主侧期望输入（由调用方从 `InstanceLedger` 过滤提取）。
+/// `mesh_id` 须传对象表实际绑定的锚档网格身份（如 `row.bound` 首元素，未绑定时回退 `row.mesh.id()`）。
 #[derive(Clone, Debug)]
 pub struct RingCensusInputRow {
     pub entity: Entity,

@@ -18,8 +18,7 @@ use ash_render_core::resident::tables::instance_table::INSTANCE_SET_DESC;
 
 use super::super::config::SHADOW_CASCADES;
 use super::super::resources::{
-    MAX_MASK_CASCADES, SHADOW_COUNTS_SIZE, SHADOW_DOUBLE_SIDED_COUNT_OFFSET,
-    SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
+    SHADOW_COUNTS_SIZE, SHADOW_DOUBLE_SIDED_COUNT_OFFSET, SHADOW_MASK_COUNT_OFFSET, SHADOW_SET_DESC,
 };
 
 pub(crate) static SHADOW_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
@@ -137,24 +136,14 @@ impl ShadowBuildDraw {
                         4,
                         0,
                     );
-                    if (c as usize) < MAX_MASK_CASCADES {
-                        device.cmd_fill_buffer(
-                            command_buffer,
-                            self.counts.raw(),
-                            u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c) * 4,
-                            4,
-                            0,
-                        );
-                    } else {
-                        // 第 11 预留字（c3 无 MASK）一并置 0，确保整块 48B 回读零未初始化字节。
-                        device.cmd_fill_buffer(
-                            command_buffer,
-                            self.counts.raw(),
-                            u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c) * 4,
-                            4,
-                            0,
-                        );
-                    }
+                    // c0..c2 的 MASK 计数与 c3 预留字一并清零，确保整块 48B 回读零未初始化字节。
+                    device.cmd_fill_buffer(
+                        command_buffer,
+                        self.counts.raw(),
+                        u64::from(SHADOW_MASK_COUNT_OFFSET) + u64::from(c) * 4,
+                        4,
+                        0,
+                    );
                 }
             }
             // 清零写对随后 compute 原子累加可见。

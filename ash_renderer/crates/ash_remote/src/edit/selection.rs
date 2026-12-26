@@ -183,16 +183,17 @@ pub(crate) fn entity_gpu_resources_json_with_textures(
     });
 
     let mesh_pool = world.get_resource::<MeshPool>();
-    let mesh_slot = mesh_id.and_then(|id| mesh_pool.and_then(|p| p.resident(id)));
+    let lod_groups = world.get_resource::<LodGroups>();
+    let mesh_slot = mesh_id.and_then(|id| {
+        let pool = mesh_pool?;
+        lod_groups.map_or_else(|| pool.resident(id), |g| g.resident_mesh_slot(pool, id))
+    });
     let vertex_bytes = mesh_slot.map_or(0, |s| s.vertex.size);
     let index_bytes = mesh_slot.map_or(0, |s| s.index.size);
     let mesh_bytes = vertex_bytes + index_bytes;
 
     let (lod_total, lod_resident) = mesh_id.map_or((0u32, 0u32), |id| {
-        if let Some(levels) = world
-            .get_resource::<LodGroups>()
-            .and_then(|g| g.levels_of(id))
-        {
+        if let Some(levels) = lod_groups.and_then(|g| g.levels_of(id)) {
             let mut total = 0u32;
             let mut resident = 0u32;
             for h in levels.iter().flatten() {
@@ -214,7 +215,12 @@ pub(crate) fn entity_gpu_resources_json_with_textures(
         "disabled"
     } else if mesh_id
         .zip(world.get_resource::<RayTracingGpu>())
-        .is_some_and(|(id, rt)| rt.has_blas(id))
+        .is_some_and(|(id, rt)| {
+            let blas_id = lod_groups
+                .zip(mesh_pool)
+                .map_or(id, |(g, p)| g.blas_asset_id(p, id));
+            rt.has_blas(blas_id)
+        })
     {
         "ready"
     } else {

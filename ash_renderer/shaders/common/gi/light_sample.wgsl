@@ -1,7 +1,6 @@
 // 光源侧采样清单记录定义（跨端契约）：生产者 `scene/gi/estimate/light_sampling.wgsl`，
 // 消费者 `scene/gi/estimate/estimation.wgsl`；宿主镜像见 `ash_render_features::gi::resources::table_schema`（64B）。
 // 只放结构定义，不声明任何 @group/@binding。
-// #import core/math
 
 // 一条光源侧采样（64B）。
 struct LightSample {

@@ -57,9 +57,9 @@ pub(in crate::driver) struct SceneInput<'w, 's> {
     pub(in crate::driver) cameras: CameraQuery<'w, 's>,
     pub(in crate::driver) lights: LightQuery<'w, 's>,
     pub(in crate::driver) ambient: Option<Res<'w, GlobalAmbientLight>>,
-    /// 着色模式（AshDriverPlugin 恒插入；overlay 单选钮与 BRP 写）。
+    /// 着色模式（AshDriverPlugin 恒插入；BRP 与热键写入）。
     pub(in crate::driver) render_mode: Res<'w, RenderMode>,
-    /// 程序化天空参数（AshDriverPlugin 恒插入；天空面板与 BRP sky_set 写）。
+    /// 程序化天空参数（AshDriverPlugin 恒插入；BRP `sky_set` 写入）。
     pub(in crate::driver) sky: Res<'w, SkySettings>,
     /// 场景卸载复位代数（推进时清空 AABB/自发光缓存并通知后链与托管特性复位）。
     pub(in crate::driver) scene_reset: Option<Res<'w, SceneResetEpoch>>,

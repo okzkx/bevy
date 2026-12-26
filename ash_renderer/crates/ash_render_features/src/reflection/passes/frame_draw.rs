@@ -28,7 +28,7 @@ pub struct ReflectionFrameDraw {
 }
 
 impl ReflectionFrameDraw {
-    /// 录 ④.7 整段（HDR 拷贝 + 步进/解析 compute + 反射全屏合成）。
+    /// 录制 ⑥ 屏幕空间反射整段（HDR 拷贝 + 步进/解析 compute + 反射全屏合成）。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe {
             // 合成写 HDR → 只读：拷贝 pass 与步进 compute 均采样它

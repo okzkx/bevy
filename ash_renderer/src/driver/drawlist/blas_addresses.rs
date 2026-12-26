@@ -16,25 +16,13 @@ use crate::scene::{InstanceLedger, LodGroups};
 
 use super::row_with_slot;
 
-/// 一个 LOD 组里"最粗的已驻留变体"的身份（无组 = 自身）：BLAS 只给这一档建一份
-///（与 `anchor_level` 同源但不依赖 floor_anchor 开关）。
+/// 一个 LOD 组里"最粗的已驻留变体"的身份（无组 = 自身），委托 [`LodGroups::blas_asset_id`]。
 pub(crate) fn blas_asset_id(
     pool: &MeshPool,
     lod_groups: &LodGroups,
     mesh_id: AssetId<Mesh>,
 ) -> AssetId<Mesh> {
-    let Some(levels) = lod_groups.levels_of(mesh_id) else {
-        return mesh_id;
-    };
-    // 从最粗档（MAX-1）往细找第一个已驻留的变体；都没有则基准 mesh 自为组
-    for level in (1..crate::render::MAX_LOD_LEVELS).rev() {
-        if let Some(handle) = &levels[level as usize]
-            && pool.resident(handle.id()).is_some()
-        {
-            return handle.id();
-        }
-    }
-    mesh_id
+    lod_groups.blas_asset_id(pool, mesh_id)
 }
 
 /// 写本帧槽 BLAS 地址表（增量）：行的锚档资产地址；未建成/未驻留写 0（实例引用 0 合法）。

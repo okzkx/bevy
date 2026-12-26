@@ -1,6 +1,6 @@
 //! 级联阴影协议壳：`shadow_set` / `shadow_compact_set` / `shadow_stats`（100% 向后兼容）。
 //!
-//! 参数校验与 UBO/标记回读收归 `render/passes/shadow/port/`，本模块只做 JSON 协议适配。
+//! 参数校验与 UBO/标记回读收归 `ash_render_features::shadow_port`，本模块只做 JSON 协议适配。
 
 use ash_macros::system;
 use bevy::prelude::*;

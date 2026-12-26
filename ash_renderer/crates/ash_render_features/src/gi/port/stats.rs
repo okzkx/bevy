@@ -330,6 +330,13 @@ pub fn read_scgi_stats(p: ScgiStatsParams, world: &mut World) -> Result<Value, P
     if extent.width == 0 || extent.height == 0 {
         return Err(invalid_params("SCGI 目标还没建（尺寸 0）"));
     }
+    if !scgi.initialized() {
+        return Ok(json!({ "enabled": true, "ready": false, "reason": "not_ready" }));
+    }
+    if let Some(pool) = world.get_resource::<FramePool>() {
+        pool.wait_all_inflight()
+            .map_err(internal_err("等待在飞帧完成失败"))?;
+    }
     let bytes = scgi
         .readback_irradiance(ctx)
         .map_err(internal_err("SCGI 辐照度读回失败"))?;
@@ -462,6 +469,13 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
     }
     if pixel[0] >= full.width || pixel[1] >= full.height {
         return Err(invalid_params("pixel 超出全分辨率画面"));
+    }
+    if !scgi.initialized() {
+        return Ok(json!({ "enabled": true, "ready": false, "reason": "not_ready" }));
+    }
+    if let Some(pool) = world.get_resource::<FramePool>() {
+        pool.wait_all_inflight()
+            .map_err(internal_err("等待在飞帧完成失败"))?;
     }
     let block = ash::vk::Offset2D {
         x: (pixel[0] / 4).min(low.width - 1) as i32,

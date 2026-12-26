@@ -173,8 +173,7 @@ pub(crate) fn reload_asset_cmd(In(params): In<Option<Value>>, world: &mut World)
     }))
 }
 
-/// 资产操作错误 → 协议错误码（AssetOpError 是 Tier② 语义的载体，只翻译
-/// 不吞——原 message 原样带出）。
+/// 资产操作错误 → BRP 协议错误码（原样透传错误说明，不吞错）。
 fn asset_op_error(err: AssetOpError) -> BrpError {
     match err {
         AssetOpError::EntityMissing(e) => BrpError::entity_not_found(e),

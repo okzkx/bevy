@@ -33,11 +33,11 @@ pub struct TransparentFrame<'a> {
     pub t_keys: BufferHandle,
     /// 本帧槽透明行计数缓冲（`DEVICE_LOCAL`，帧首 GPU 填 `0`）。
     pub t_count: BufferHandle,
-    /// 命令条数上界 = 在场行数（非透明行 `instanceCount = 0`）。
+    /// 命令条数上界 = `min(在场行数, TRANSPARENT_CAPACITY)`（非透明行 `instanceCount = 0`）。
     pub command_count: u32,
 }
 
-/// ⑤.5 透明前向绘制所需的目标附件、几何缓冲与 6 套描述符集。
+/// ⑦ 透明前向绘制所需的目标附件、几何缓冲与 6 套描述符集。
 pub(crate) struct TransparentForwardTargets {
     pub(crate) extent: vk::Extent2D,
     pub(crate) hdr_view: vk::ImageView,
@@ -88,7 +88,7 @@ impl TransparentFrame<'_> {
             .record(device, cb, instance_set, self.transparent_set);
     }
 
-    /// ⑤.5 透明前向混合：合成写 HDR → 透明读写内存屏障 + 深度转附件（合并为单次 barrier），
+    /// ⑦ 透明前向混合：合成写 HDR → 透明读写内存屏障 + 深度转附件（合并为单次 barrier），
     /// 随后 LOAD HDR + 只测不写深度执行一次 `cmd_draw_indexed_indirect`。
     ///
     /// # Safety

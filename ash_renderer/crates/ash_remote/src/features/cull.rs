@@ -1,6 +1,6 @@
 //! 剔除读数与开关方法族：`cull_stats`、`cull_set_enabled`、`occlusion_set_enabled`、
 //! `hiz_census`、`occlusion_probe`。GPU 标记环与 Hi-Z 金字塔读回全部收在
-//! `render::passes::visibility::visibility_port`，本文件只负责收集场景参照与 JSON 协议壳。
+//! `ash_render_base::visibility_port`，本文件只负责收集场景参照与 JSON 协议壳。
 
 use bevy::prelude::*;
 use bevy_remote::BrpResult;

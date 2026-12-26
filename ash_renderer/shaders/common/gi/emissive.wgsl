@@ -1,6 +1,6 @@
 // 自发光三角形表跨端契约：生产者 `emissive_build.wgsl`（事件驱动、三角形并行）与
 // `emissive_cdf.wgsl`（脏帧两级前缀和），消费者 `estimation.wgsl`（功率重要性采样）。
-// Rust 镜像见 `passes/gi/resources/table_schema.rs`。
+// Rust 镜像见 `ash_render_features::gi::resources::table_schema`。
 // #import core/color_space
 // #import core/instance
 // #import lighting/brdf

@@ -294,7 +294,7 @@ impl VoxelWirePipeline {
     }
 }
 
-/// 表面缓存十七条管线（光线求交五条按硬件门控建）。
+/// 表面缓存 22 条管线（其中 8 条光追相关计算管线按硬件能力门控创建）。
 pub struct GiPipelines {
     scrolling: ComputePipeline,
     eviction: ComputePipeline,

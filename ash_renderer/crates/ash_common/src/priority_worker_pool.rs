@@ -7,7 +7,7 @@ use std::collections::BinaryHeap;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use bevy::log::{error, warn};
+use bevy::log::warn;
 
 /// 优先级队列条目：数值越小越先出队，同优先级按 `seq` FIFO。
 struct PriorityJob<J> {
@@ -67,7 +67,7 @@ struct WorkerExitGuard<J> {
 impl<J> Drop for WorkerExitGuard<J> {
     fn drop(&mut self) {
         if thread::panicking() {
-            error!("后台工作线程 {} 发生异常并提前退出", self.thread_name);
+            warn!("后台工作线程 {} 发生异常并提前退出", self.thread_name);
         }
         let (lock, cvar) = &*self.shared;
         let mut guard = lock_recover(lock);
@@ -142,7 +142,7 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
             let mut guard = lock_recover(lock);
             guard.shutdown = true;
             guard.jobs.clear();
-            error!("后台工作池 {name_prefix} 全部线程启动失败，已停用入队");
+            warn!("后台工作池 {name_prefix} 全部线程启动失败，已停用入队");
         }
 
         Self {

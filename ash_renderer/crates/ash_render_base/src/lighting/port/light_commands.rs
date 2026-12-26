@@ -92,6 +92,10 @@ impl LightParams {
         Ok(())
     }
 
+/// 聚光灯默认内/外半角（度），新建与点光切聚光共用同一基准。
+const DEFAULT_SPOT_INNER_DEG: f32 = 20.0;
+const DEFAULT_SPOT_OUTER_DEG: f32 = 35.0;
+
     fn merge_onto(self, record: &mut LightRecord) {
         if let Some(pos) = self.pos {
             record.pos_radius[..3].copy_from_slice(&pos);
@@ -116,6 +120,12 @@ impl LightParams {
             } else {
                 LIGHT_TYPE_POINT
             };
+            // 点光首次切为聚光时补齐默认朝向与内外锥角，避免遗留零向量导致聚光熄灭。
+            if code == LIGHT_TYPE_SPOT && record.light_type() != LIGHT_TYPE_SPOT {
+                record.dir = [0.0, -1.0, 0.0, 0.0];
+                record.cos_inner = bevy::math::ops::cos(Self::DEFAULT_SPOT_INNER_DEG.to_radians());
+                record.cos_outer = bevy::math::ops::cos(Self::DEFAULT_SPOT_OUTER_DEG.to_radians());
+            }
             record.flags = (record.flags & !(0xFF << LIGHT_TYPE_SHIFT)) | (code << LIGHT_TYPE_SHIFT);
         }
         if let Some(d) = self.dir {
@@ -216,8 +226,8 @@ pub fn spawn_light_port(p: LightParams, world: &mut World) -> Result<LightSpawnR
             color,
             intensity,
             dir: Vec3::NEG_Y.to_array(),
-            inner_angle: 20.0_f32.to_radians(),
-            outer_angle: 35.0_f32.to_radians(),
+            inner_angle: LightParams::DEFAULT_SPOT_INNER_DEG.to_radians(),
+            outer_angle: LightParams::DEFAULT_SPOT_OUTER_DEG.to_radians(),
             shadow: false,
         })
     } else {
@@ -369,5 +379,26 @@ mod tests {
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn merge_onto_initializes_default_spot_direction_and_cone_on_point_to_spot() {
+        let mut record = super::LightRecord::point([0.0, 2.0, 0.0], 8.0, [1.0, 1.0, 1.0], 10.0, false);
+        assert_eq!(record.dir, [0.0; 4]);
+        let patch = LightParams {
+            pos: None,
+            radius: None,
+            color: None,
+            intensity: None,
+            shadow: None,
+            kind: Some("spot".to_owned()),
+            dir: None,
+            inner_angle_deg: None,
+            outer_angle_deg: None,
+        };
+        patch.merge_onto(&mut record);
+        assert_eq!(record.light_type(), super::LIGHT_TYPE_SPOT);
+        assert_eq!(record.dir, [0.0, -1.0, 0.0, 0.0]);
+        assert!(record.cos_inner > record.cos_outer && record.cos_outer > 0.0);
     }
 }

@@ -19,7 +19,7 @@
 //!
 //! 坑：主程序现状已与本例不同源——默认场景 Sponza（`--scene` 可换回头盔）、相机为
 //! Sponza 中庭机位、环境光 800、输出链 HDR + Bloom + ACES + SMAA；只有方向光照度与
-//! 朝向仍一致（`src/scene/content/lights.rs`）。并排对照前须先对齐这些条件，否则差异
+//! 朝向仍一致（`crates/ash_scene/src/content/lights.rs`）。并排对照前须先对齐这些条件，否则差异
 //! 不可归因。
 //!
 //! 跑法：`cargo run -p ash_renderer --example official_reference --features official-reference`；

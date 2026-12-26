@@ -53,7 +53,7 @@ pub(crate) static SMAA_A_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     ],
 );
 
-/// neighborhood 集：b0 LDR + b1 参数 UBO + b3 blend 纹理 + b2 线性采样器。
+/// neighborhood 集：b0 LDR + b1 参数 UBO + b3 blend 纹理 + b4 线性采样器。
 pub(crate) static SMAA_B_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "smaa_b",
     &[

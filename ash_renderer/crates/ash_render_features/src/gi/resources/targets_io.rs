@@ -2,10 +2,9 @@
 
 use ash::{vk, Device};
 
-use ash_render_core::core::device::barrier::{ImageBarrier, MemoryBarrierDesc};
 use ash_render_core::core::device::buffer::create_bound_image_memory;
 use ash_render_core::core::device::context::Context;
-use ash_render_core::core::device::one_shot_readback::OneShotReadback;
+use ash_render_core::core::device::one_shot_readback::readback_image_region;
 use ash_render_core::error::Result;
 
 /// 独占一张 SCGI 2D 图像、绑定显存与默认 2D 视图；析构按 `view → image → memory` 逆序释放。
@@ -84,77 +83,20 @@ pub(super) fn create_target(
     Ok(handle)
 }
 
-/// 同步读回全分辨率辐照度图（`RGBA16F`，读完迁回 `GENERAL`）。
+/// 同步读回全分辨率辐照度图（`RGBA16F`，委托底座回读并恢复 `GENERAL` 布局）。
 pub(super) fn readback_irradiance_image(
     ctx: &Context,
     image: vk::Image,
     extent: vk::Extent2D,
     bytes_per_texel: u64,
 ) -> Result<Vec<u8>> {
-    let byte_size = u64::from(extent.width) * u64::from(extent.height) * bytes_per_texel;
-    let mut out = vec![0u8; byte_size as usize];
-    let device = &ctx.device;
-    unsafe {
-        let readback = OneShotReadback::begin(ctx, byte_size)?;
-        MemoryBarrierDesc {
-            src_stage: vk::PipelineStageFlags::ALL_COMMANDS,
-            src_access: vk::AccessFlags::MEMORY_WRITE,
-            dst_stage: vk::PipelineStageFlags::TRANSFER,
-            dst_access: vk::AccessFlags::TRANSFER_READ,
-        }
-        .record(device, readback.cb);
-        ImageBarrier::transition(
-            image,
-            vk::ImageAspectFlags::COLOR,
-            (
-                vk::ImageLayout::GENERAL,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            ),
-            (
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::PipelineStageFlags::TRANSFER,
-            ),
-            (
-                vk::AccessFlags::SHADER_WRITE,
-                vk::AccessFlags::TRANSFER_READ,
-            ),
-        )
-        .record(device, readback.cb);
-        let region = vk::BufferImageCopy::default()
-            .image_subresource(
-                vk::ImageSubresourceLayers::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .mip_level(0)
-                    .base_array_layer(0)
-                    .layer_count(1),
-            )
-            .image_extent(vk::Extent3D {
-                width: extent.width,
-                height: extent.height,
-                depth: 1,
-            });
-        device.cmd_copy_image_to_buffer(
-            readback.cb,
-            image,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            readback.staging,
-            std::slice::from_ref(&region),
-        );
-        ImageBarrier::transition(
-            image,
-            vk::ImageAspectFlags::COLOR,
-            (
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::ImageLayout::GENERAL,
-            ),
-            (
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::ALL_COMMANDS,
-            ),
-            (vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::SHADER_READ),
-        )
-        .record(device, readback.cb);
-        readback.finish_and_read(ctx, &mut out)?;
-    }
-    Ok(out)
+    readback_image_region(
+        ctx,
+        image,
+        vk::ImageAspectFlags::COLOR,
+        vk::ImageLayout::GENERAL,
+        vk::Offset2D { x: 0, y: 0 },
+        extent,
+        bytes_per_texel,
+    )
 }

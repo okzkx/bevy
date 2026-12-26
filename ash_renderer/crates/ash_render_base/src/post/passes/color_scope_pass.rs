@@ -77,12 +77,14 @@ impl ColorScopeDraw {
                 self.readback.raw(),
                 std::slice::from_ref(&region),
             );
-            // 双重收口：确保主机读取可见，且本 pass 对 LDR 的计算读取先于 `AfterPostLdr` 颜色写。
+            // 双重收口：确保主机读取可见，且本 pass 对 LDR 的计算读取先于 `AfterPostLdr` 布局迁移与颜色写。
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::TRANSFER
                     | vk::PipelineStageFlags::COMPUTE_SHADER,
                 src_access: vk::AccessFlags::TRANSFER_WRITE,
                 dst_stage: vk::PipelineStageFlags::HOST
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER
+                    | vk::PipelineStageFlags::COMPUTE_SHADER
                     | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 dst_access: vk::AccessFlags::HOST_READ,
             }

@@ -14,7 +14,7 @@ use super::super::config::{CascadeFit, ShadowCascades, ShadowQualityPreset, SHAD
 use super::super::resources::SHADOW_ARRAY_LAYERS;
 use super::depth_pass::ShadowWriteDraw;
 
-/// 调度器缓存统计快照（供 `shadow_stats` 与 egui 诊断页展示）。
+/// 调度器缓存统计快照（供 `shadow_stats` 与快照接口展示）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShadowCacheStats {
     pub total_frames: u64,
@@ -83,6 +83,14 @@ pub struct ShadowCacheCommit {
     fov: f32,
     aspect: f32,
     settings_key: u64,
+}
+
+impl ShadowCacheCommit {
+    /// 本帧提交是否要求清空级联缓存（关闭阴影或 RT 后端接管）。
+    #[must_use]
+    pub(crate) fn clears_cache(&self) -> bool {
+        self.clear_cache
+    }
 }
 
 impl ShadowCacheState {

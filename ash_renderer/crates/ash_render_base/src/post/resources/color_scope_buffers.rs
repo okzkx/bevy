@@ -50,7 +50,7 @@ pub struct ColorScopeTargets {
     layout: vk::DescriptorSetLayout,
     pool: vk::DescriptorPool,
     bins: FrameRings,
-    /// 按帧槽异步拷贝落点的主机可读镜像缓冲，消除周期性 `OneShotReadback` 阻塞。
+    /// 按帧槽异步拷贝落点的主机可读镜像缓冲。
     readback_bins: FrameRings,
     sets: Vec<vk::DescriptorSet>,
     bound: Vec<[vk::ImageView; 3]>,
@@ -60,8 +60,6 @@ pub struct ColorScopeTargets {
     last_submitted: Option<(usize, u64)>,
     /// 位于另一帧槽的上一笔已提交采样，供常规 8 Hz 回读优先复用以避开当帧等待。
     prev_submitted: Option<(usize, u64)>,
-    /// 各帧槽最近一次已提交的采样帧号。
-    slot_submitted_frame: [Option<u64>; MAX_FRAMES_IN_FLIGHT],
 }
 
 impl Drop for ColorScopeTargets {
@@ -128,7 +126,6 @@ impl ColorScopeTargets {
             next_frame_index: 0,
             last_submitted: None,
             prev_submitted: None,
-            slot_submitted_frame: [None; MAX_FRAMES_IN_FLIGHT],
         })
     }
 
@@ -161,7 +158,6 @@ impl ColorScopeTargets {
             self.prev_submitted = Some(prev);
         }
         self.last_submitted = Some((slot, idx));
-        self.slot_submitted_frame[slot] = Some(idx);
     }
 
     pub(crate) fn bind_resources(

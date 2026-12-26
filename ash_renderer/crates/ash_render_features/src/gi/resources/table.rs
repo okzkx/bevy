@@ -1,6 +1,6 @@
 //! 表面缓存常驻表：全部大块 GPU 表落在 `BufferRole::DeviceStorage`（VRAM `DEVICE_LOCAL`），
-//! 建表期一次性 GPU `vkCmdFillBuffer` 清零/填哨兵；每帧仅保留 320B UBO、16 KiB 光源表
-//! 与 160B 异步统计回读环在主机可见内存，消除 ~47.7 MiB 跨 PCIe 带宽墙与无 fence 竞态。
+//! 建表期一次性 GPU `vkCmdFillBuffer` 清零/填哨兵；主机可见区仅保留 320B UBO、16 KiB 光源表
+//! 与 160B 异步统计回读环。
 
 use std::time::Instant;
 

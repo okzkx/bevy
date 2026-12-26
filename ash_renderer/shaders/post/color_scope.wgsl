@@ -151,7 +151,7 @@ fn cs_main(
     }
     let coord = gid.xy * STRIDE;
     // 越界线程不能提前 return：组末的 workgroupBarrier 要求整组都到达，
-    // 这里改成单边 if，越界线程只跳过采样。
+    // 仅由在界线程执行采样，越界线程跳过采样直达屏障。
     if (coord.x < dims.x && coord.y < dims.y) {
         let uv = (vec2f(coord) + vec2f(0.5)) / vec2f(dims);
         // 三域的样本数相同（同一批在界线程），本组先累加，组末一次写回
@@ -191,7 +191,7 @@ fn cs_main(
         }
     }
 
-    // 组末把本组样本数合并回三域（每组 3 次全局原子写，此前是每样本 3 次）。
+    // 组末将工作组累计样本数一次性原子合并回三域（每组仅 3 次全局原子写）。
     workgroupBarrier();
     let lid = local_invocation_index;
     if (lid == 0u) {

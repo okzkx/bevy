@@ -53,6 +53,7 @@ struct PendingShadowSubmitted {
     init_mask: u8,
     c0_layer: u32,
     dirty_mask: u8,
+    clear_built: bool,
     rt_active: bool,
 }
 
@@ -463,6 +464,7 @@ impl RenderFeature for ShadowFeature {
             queue.enqueue(2, &self.screen_pass);
         }
 
+        let clear_built = cache_commit.clears_cache() || count == 0;
         self.pending_submitted = Some(PendingShadowSubmitted {
             cache_commit,
             splits: decision.splits,
@@ -470,6 +472,7 @@ impl RenderFeature for ShadowFeature {
             init_mask,
             c0_layer,
             dirty_mask: recorded_dirty,
+            clear_built,
             rt_active,
         });
         self.last_depth_outcome = depth_outcome;
@@ -503,6 +506,7 @@ impl RenderFeature for ShadowFeature {
                 p.init_mask,
                 p.c0_layer,
                 p.dirty_mask,
+                p.clear_built,
                 p.rt_active,
             );
         }

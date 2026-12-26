@@ -27,7 +27,7 @@
 
 use bevy::{asset::AssetId, prelude::*};
 
-use crate::render::{MeshPool, MeshSlot, MAX_LOD_LEVELS};
+use crate::render::{MeshPool, MeshSlot};
 use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
 mod assemble;
@@ -52,22 +52,11 @@ pub(super) fn row_with_slot(ledger: &InstanceLedger, entity: Entity) -> Option<(
     Some((row, row.instance_slot?))
 }
 
-/// 优先查询基准网格（LOD 0）的驻留槽；开启保底锚淘汰基准档时，按由细到粗顺序回退到已驻留变体槽。
+/// 优先查询基准网格（LOD 0）的驻留槽；基准档被保底锚淘汰时回退到已驻留变体槽。
 pub(in crate::driver) fn resident_mesh_slot<'a>(
     pool: &'a MeshPool,
     lod_groups: &LodGroups,
     mesh_id: AssetId<Mesh>,
 ) -> Option<&'a MeshSlot> {
-    if let Some(slot) = pool.resident(mesh_id) {
-        return Some(slot);
-    }
-    let levels = lod_groups.levels_of(mesh_id)?;
-    for handle in levels.iter().skip(1).take((MAX_LOD_LEVELS as usize).saturating_sub(1)) {
-        if let Some(handle) = handle
-            && let Some(slot) = pool.resident(handle.id())
-        {
-            return Some(slot);
-        }
-    }
-    None
+    lod_groups.resident_mesh_slot(pool, mesh_id)
 }

@@ -1,4 +1,4 @@
-//! ④.5 段 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
+//! ⑤ 屏幕前光照 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
 //! 世界准备/分配/估计/滤波（GPU-driven Indirect Dispatch）→ 屏幕消费链 →
 //! 160B 异步统计回读拷贝 + 末段屏障。
 
@@ -24,7 +24,7 @@ use super::screen_chain::{
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
 use super::world_prep::GiAllocDraw;
 
-/// ④.5 段 GI 帧录制束（GI 关或冻结时为 None）。
+/// ⑤ 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
 pub struct GiFrameDraw {
     pub scrolling: Option<ComputeHandles>,
     pub scrolling_groups: u32,
@@ -56,7 +56,7 @@ pub struct GiFrameDraw {
 }
 
 impl GiFrameDraw {
-    /// 录制完整 ④.5 段：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
+    /// 录制完整 GI 帧链路：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
     pub(crate) fn record(
         &self,
         device: &Device,

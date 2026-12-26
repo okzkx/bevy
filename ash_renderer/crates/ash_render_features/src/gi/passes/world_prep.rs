@@ -1,7 +1,7 @@
 //! 世界侧前置准备 pass：滚动 / 淘汰 / 整理组数计算与屏幕播种录制束。
 //!
-//! `GiAllocDraw::record` 尾部必须发 `Handoff::ComputeReadWrite`（含 `SHADER_WRITE`），
-//! 闭合播种写 `patch_statistics`/`patch_cell` 与下游 `estimation`/`bounce_alloc` 写同一表之间的 WAW 竞态。
+//! `GiAllocDraw::record` 尾部发 `Handoff::ComputeIndirectReadWrite`，
+//! 闭合播种写表与下游计算读写及间接派发之间的同步依赖。
 
 use ash::{vk, Device};
 

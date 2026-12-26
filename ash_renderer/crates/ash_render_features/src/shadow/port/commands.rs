@@ -2,7 +2,8 @@
 
 use bevy::prelude::World;
 
-use ash_render_core::core::port_error::{port_res_mut as res_mut, PortError};
+use ash_render_core::core::device::context::Context;
+use ash_render_core::core::port_error::{port_res as res, port_res_mut as res_mut, PortError};
 use ash_render_core::feature_pass::RenderFeatureHost;
 
 use super::super::config::{
@@ -10,7 +11,7 @@ use super::super::config::{
 };
 use super::super::shadow_feature::ShadowFeature;
 
-/// `shadow_set` 请求参数（全量增量更新，所有范围校验与 egui 共用 [`SHADOW_PARAM_RANGES`]）。
+/// `shadow_set` 请求参数（增量更新，所有范围校验共用 [`SHADOW_PARAM_RANGES`]）。
 #[derive(Default, Clone, Debug)]
 pub struct ShadowSetParams {
     pub enabled: Option<bool>,
@@ -189,6 +190,11 @@ pub fn apply_shadow_settings(
 
 /// 切换阴影命令环压缩路径，返回修改前的值。
 pub fn apply_shadow_compact(world: &mut World, enabled: bool) -> Result<bool, PortError> {
+    if enabled && !res::<Context>(world)?.draw_indirect_count_supported() {
+        return Err(PortError::invalid_params(
+            "当前设备未启用 drawIndirectCount，无法开启阴影命令压缩",
+        ));
+    }
     let mut host = res_mut::<RenderFeatureHost>(world)?;
     let gpu = host
         .feature_mut::<ShadowFeature>()

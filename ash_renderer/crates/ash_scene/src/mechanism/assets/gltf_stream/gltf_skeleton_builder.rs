@@ -1,5 +1,5 @@
 //! glTF JSON 头部骨架展开器：不触碰数百 MB BIN 主体，首帧立刻生成完整节点层级、
-//! `StandardMaterial`、预占位 `Handle<Mesh>` / `Handle<Image>` 与保守世界包围盒。
+//! `AshMaterial`、预占位 `Handle<Mesh>` / `Handle<Image>` 与保守世界包围盒。
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

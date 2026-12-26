@@ -132,11 +132,10 @@ impl ReflectionTargets {
         })
     }
 
-    /// 尺寸或 `scale` 变化时重建全部反射图与历史图并重写描述符集；相同时空操作。
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随尺寸或 `scale` 重建反射目标；相同时空操作。
     ///
     /// # Errors
-    /// 图像创建、一次性转布局清零或描述符更新失败；失败时已清空旧图且缓存尺寸归零，
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建反射目标；同尺寸与 scale 空操作。
+    /// 图像创建、一次性转布局清零或描述符更新失败；失败时清空旧图且缓存尺寸归零，不留半建脏态。
     pub(crate) fn ensure_idle(
         &mut self,
         ctx: &Context,
@@ -161,7 +160,10 @@ impl ReflectionTargets {
         self.rebuild_targets_inner(ctx, full_size, scale)
     }
 
-    /// 下次 `ensure` 会干净重试，不留半建脏态或泄漏旧历史纹理。
+    /// 尺寸或 `scale` 变化时等待设备空闲并重建全部反射图与历史图；相同时空操作。
+    ///
+    /// # Errors
+    /// 等待空闲、图像创建、转布局清零或描述符更新失败；失败后缓存尺寸归零，下次调用可干净重试。
     pub(crate) fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D, scale: u32) -> Result<()> {
         let full_size = vk::Extent2D {
             width: extent.width.max(1),

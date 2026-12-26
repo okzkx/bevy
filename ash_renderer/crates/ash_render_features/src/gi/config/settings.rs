@@ -1,6 +1,6 @@
 //! 表面缓存设置真源（[`GiSettings`]）与唯一参数范围表（[`GI_PARAM_RANGES`]）。
 //!
-//! BRP `gi_set` 校验与 egui 面板滑杆共用本文件定义的范围常量，消除跨层漂移。
+//! BRP `gi_set` 与外部编辑器校验共用本文件定义的范围常量，消除跨层漂移。
 
 use std::ops::RangeInclusive;
 
@@ -52,7 +52,7 @@ pub const GI_PARAM_RANGES: GiParamRanges = GiParamRanges {
     voxel_wire_shrink: 0.0..=0.5,
 };
 
-/// 表面缓存设置（宿主真源；egui 面板与 BRP `gi_set` 共写同一资源）。
+/// 表面缓存设置（宿主真源，由 BRP `gi_set` 读写）。
 #[derive(Clone, Copy, bevy::prelude::Resource)]
 pub struct GiSettings {
     /// 总开关：关 = 不录 dispatch、不建视图（画面与关 GI 时逐位一致）。

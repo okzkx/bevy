@@ -25,8 +25,7 @@ fn sky_rayleigh_phase(cos_theta: f32) -> f32 {
     return (3.0 / (16.0 * PI)) * (1.0 + cos_theta * cos_theta);
 }
 
-// Cornette-Shanks 米氏相函数（正本：render-pipelines.core 的 VolumeRendering.hlsl）。
-// g>0 时在 cos_theta=1（正对太阳）出前向峰——这是太阳周围亮区的来源。
+// Cornette-Shanks 米氏相函数：g > 0 时在 cos_theta = 1（正对太阳）形成前向散射亮峰。
 fn sky_mie_phase(g: f32, cos_theta: f32) -> f32 {
     let gg = g * g;
     let k = (3.0 / (8.0 * PI)) * (1.0 - gg) / (2.0 + gg);

@@ -130,7 +130,7 @@ impl ShadowGpu {
         self.cache.plan(input)
     }
 
-    /// 仅在 `queue_submit` 成功后推进帧号、缓存状态机、深度数组布局/c0 层与本槽已建级联掩码。
+    /// 仅在 `queue_submit` 成功后推进帧号、缓存状态机、深度数组布局/c0 层与各帧槽已建级联掩码。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_submitted(
         &mut self,
@@ -141,12 +141,13 @@ impl ShadowGpu {
         init_mask: u8,
         c0_layer: u32,
         dirty_mask: u8,
+        clear_built: bool,
         rt_active: bool,
     ) {
         self.frame_index = self.frame_index.wrapping_add(1);
         self.cache.commit(cache_commit);
         self.targets
-            .commit_submitted(slot, init_mask, c0_layer, dirty_mask);
+            .commit_submitted(slot, init_mask, c0_layer, dirty_mask, clear_built);
         self.last_splits = splits;
         self.last_texel_world = texel_world;
         self.last_rt_active = rt_active;

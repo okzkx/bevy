@@ -87,7 +87,7 @@ impl TransparentGpu {
     /// 备料本帧透明层录制束；空场或本帧活跃材质无透明项时自报 `AutoSkipped`，跳过全部 105 趟排序与空前向 pass。
     ///
     /// # Errors
-    /// 在场行数超过透明行容量上限。
+    /// 在场行数超过对象表容量上限。
     pub fn prepare(
         &self,
         slot: usize,

@@ -74,7 +74,7 @@ const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 const MAX_LOD_LEVELS: u32 = 4u;
 // 交错顶点池单顶点步长的 f32 数量（宿主 VERTEX_STRIDE = 36B：pos 3 + norm 3 + uv 2 + color 1）。
 const RAY_VERTEX_STRIDE_F32: u32 = 9u;
-// 透明命令环容量（与宿主 `ash_render_base::transparent::TRANSPARENT_CAPACITY` 同源）。
+// 透明命令环容量（与宿主 `ash_render_base::transparent::config::TRANSPARENT_CAPACITY` 同源）。
 const TRANSPARENT_CAPACITY: u32 = 16384u;
 
 // 局部包围盒第 k 个角点（k ∈ 0..8，bit2/bit1/bit0 = x/y/z 取 max）。世界保守盒

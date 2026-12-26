@@ -217,7 +217,7 @@ pub(in crate::driver) fn has_alpha(rgba: &[u8]) -> bool {
 /// box-filter 逐级减半并逐级编码。
 ///
 /// # Errors
-/// 角色不压缩、像素数据不足或 BC7 编码失败。
+/// 维度为 0、像素数据不足或 BC7 编码失败。
 pub(in crate::driver) fn bake_with_alpha(
     role: TextureRole,
     rgba: &[u8],
@@ -301,7 +301,7 @@ pub(in crate::driver) fn bake_with_alpha(
 /// 烘焙便捷入口：内部探测 `has_alpha(rgba)` 后委派给 [`bake_with_alpha`]。
 ///
 /// # Errors
-/// 角色不压缩、维度为 0、像素数据不足或 BC7 编码失败。
+/// 维度为 0、像素数据不足或 BC7 编码失败。
 #[cfg(test)]
 pub(in crate::driver) fn bake(
     role: TextureRole,
