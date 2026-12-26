@@ -22,8 +22,6 @@
 @group(2) @binding(1) var<storage, read_write> t_keys: array<f32>;
 @group(2) @binding(3) var<storage, read_write> t_count: array<atomic<u32>>;
 
-const TRANSPARENT_CAPACITY: u32 = 16384u;  // transparent_targets.rs 同名常量
-
 var<immediate> push: PushCollect;
 struct PushCollect {
     count: u32,  // 在场行数（dispatch 上界）

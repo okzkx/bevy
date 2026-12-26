@@ -16,34 +16,7 @@ use ash_render_core::core::device::ray_tracing_support::RayTracingProperties;
 /// 首建容量：即使空场景也要给光线求交描述符集一个合法 TLAS 句柄（0 实例的 AS 不合法）。
 const INITIAL_CAPACITY: u32 = 1024;
 
-/// 保护单条刚建成的 TLAS 句柄，构造中途失败时确保先拆 AS 再释放 storage。
-struct AsGuard<'a> {
-    accel: &'a ash::khr::acceleration_structure::Device,
-    handle: vk::AccelerationStructureKHR,
-}
-
-impl<'a> AsGuard<'a> {
-    fn new(
-        accel: &'a ash::khr::acceleration_structure::Device,
-        handle: vk::AccelerationStructureKHR,
-    ) -> Self {
-        Self { accel, handle }
-    }
-
-    fn take(mut self) -> vk::AccelerationStructureKHR {
-        let handle = self.handle;
-        self.handle = vk::AccelerationStructureKHR::null();
-        handle
-    }
-}
-
-impl Drop for AsGuard<'_> {
-    fn drop(&mut self) {
-        if self.handle != vk::AccelerationStructureKHR::null() {
-            unsafe { self.accel.destroy_acceleration_structure(self.handle, None) };
-        }
-    }
-}
+use super::as_guard::AsGuard;
 
 /// 保护 `ensure_capacity` 批量新建的槽位列表：若第 `k` 槽建失败，先拆前 `k` 槽的 AS 再放 buffer。
 struct FreshSlotsGuard<'a> {
@@ -191,7 +164,8 @@ impl TlasFrame {
             scratch_needed + scratch_align,
             BufferRole::AccelerationStructureScratch,
         )?;
-        let base = ctx.buffer_address(scratch.buffer());
+        // Safety：scratch 为 AccelerationStructureScratch（带 BDA 用途）且刚分配存活。
+        let base = unsafe { ctx.buffer_address(scratch.buffer()) };
         let scratch_address = align_up(base, scratch_align) as vk::DeviceAddress;
         if scratch_address - base + scratch_needed > scratch.allocation_size() {
             return Err(VulkanError::Contract(

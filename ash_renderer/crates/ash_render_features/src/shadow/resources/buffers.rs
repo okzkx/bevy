@@ -1,8 +1,11 @@
 //! 阴影 GPU 缓冲族：UBO、DEVICE_LOCAL 标记环、单面/双面不透明与按需紧凑 MASK 命令环、压缩计数及回读镜像。
 
-use ash_render_core::error::Result;
+use ash::vk;
+
 use ash_render_core::core::device::buffer::{BufferHandle, BufferRole, FrameRings, GpuBuffer};
-use ash_render_core::core::device::context::Context;
+use ash_render_core::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use ash_render_core::core::device::one_shot_readback::fill_device_buffer_ranges;
+use ash_render_core::error::Result;
 use ash_render_core::resident::tables::instance_table::{
     INDIRECT_COMMAND_SIZE, MARK_SIZE, OBJECT_TABLE_CAPACITY,
 };
@@ -83,13 +86,23 @@ impl ShadowBuffers {
             BufferRole::ShadowCounts,
             &sharing,
         )?;
-        let counts_readback = FrameRings::with_families(
+        let mut counts_readback = FrameRings::with_families(
             device,
             contract,
             SHADOW_COUNTS_SIZE,
             BufferRole::Readback,
             &sharing,
         )?;
+        // 预先清零主机镜像与设备侧 counts/marks，消除未建槽读回未初始化显存垃圾。
+        for buf in counts_readback.iter_mut() {
+            buf.write(0, &[0u8; SHADOW_COUNTS_SIZE as usize])?;
+        }
+        let mut fills = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT * 2);
+        for slot in 0..MAX_FRAMES_IN_FLIGHT {
+            fills.push((counts.raw(slot).raw(), 0, vk::WHOLE_SIZE, 0));
+            fills.push((marks.raw(slot).raw(), 0, vk::WHOLE_SIZE, 0));
+        }
+        fill_device_buffer_ranges(ctx, &fills)?;
         let mut commands = Vec::with_capacity(SHADOW_CASCADES);
         for _ in 0..SHADOW_CASCADES {
             commands.push(FrameRings::with_families(
@@ -136,6 +149,11 @@ impl ShadowBuffers {
     }
 
     #[must_use]
+    pub fn ubo_ref(&self, slot: usize) -> &GpuBuffer {
+        self.ubos.slot(slot)
+    }
+
+    #[must_use]
     pub fn mark_handle(&self, slot: usize) -> BufferHandle {
         self.marks.raw(slot)
     }
@@ -150,8 +168,9 @@ impl ShadowBuffers {
         self.counts_readback.raw(slot)
     }
 
-    pub fn counts_readback_mut(&mut self, slot: usize) -> &mut GpuBuffer {
-        self.counts_readback.slot_mut(slot)
+    #[must_use]
+    pub fn counts_readback_ref(&self, slot: usize) -> &GpuBuffer {
+        self.counts_readback.slot(slot)
     }
 
     #[must_use]

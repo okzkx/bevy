@@ -11,8 +11,9 @@ use bevy::{camera::Camera, ecs::system::SystemParam, prelude::*};
 
 use crate::common::error_syntax::OnceLog;
 use crate::render::{
-    gi_port, AutoWbState, ColorGradingSettings, ColorScopeReader, ColorScopeSettings, Context,
-    GiSettings, PostGpu, RenderFeatureHost, TodGradeState,
+    gi_port, AutoWbState, BloomSettings, ColorGradingSettings, ColorScopeReader,
+    ColorScopeSettings, FramePool, GiSettings, PostGpu, RenderFeatureHost, RenderMode,
+    TodGradeState,
 };
 use crate::scene::{InstanceLedger, StreamingLoadProgress, SunOrbit};
 use ash_macros::system;
@@ -103,30 +104,45 @@ pub(in crate::driver) fn update_auto_wb(
     );
 }
 
-/// 颜色校验测光回读：`ColorScopeSettings.enabled` 为真时按 [`ColorScopeReader`] 节流间隔
-/// 在 `Last` 帧循环之后把最近一帧 bins 拷回 CPU；关闭持续采样但刚完成单帧采样（`once`）时
-/// 立即强制回读一次，供下一帧 [`update_auto_wb`] 与颜色面板只读消费（解耦 `Update` 同步阻塞）。
+/// 颜色校验异步回读本地状态：记录已回读帧计数与去重告警标记。
+#[derive(Default)]
+pub(in crate::driver) struct ScopeRefreshState {
+    last_fetched_gpu_frame: u64,
+    warned_readback: OnceLog,
+}
+
+/// 颜色校验异步回读：按 [`ColorScopeReader`] 节流读取已完成帧槽镜像缓冲，单帧采样（`once`）立即可读。
 #[system]
 pub(in crate::driver) fn refresh_color_scope_snapshot(
     mut reader: ResMut<ColorScopeReader>,
     scope: Res<ColorScopeSettings>,
+    render_mode: Res<RenderMode>,
+    bloom: Res<BloomSettings>,
     post_gpu: Res<PostGpu>,
-    ctx: Res<Context>,
-    mut last_fetched_gpu_frame: Local<u64>,
-    mut warned_readback: Local<OnceLog>,
+    frames: Res<FramePool>,
+    mut state: Local<ScopeRefreshState>,
 ) {
-    let gpu_frame = post_gpu.color_scope_frame_index();
-    let once_captured = !scope.enabled && gpu_frame != *last_fetched_gpu_frame;
-    if !scope.enabled && !once_captured {
+    let ldr_extent = post_gpu.smaa().ldr_extent();
+    if ldr_extent.width == 0 || ldr_extent.height == 0 {
         return;
     }
-    let force = once_captured;
-    match post_gpu.refresh_color_scope(&ctx, &mut reader, force) {
-        Ok(true) => *last_fetched_gpu_frame = gpu_frame,
+    let gpu_frame = post_gpu.color_scope_frame_index();
+    if gpu_frame == 0 {
+        return;
+    }
+    let once_captured = !scope.enabled && gpu_frame != state.last_fetched_gpu_frame;
+    let chain_active = *render_mode == RenderMode::Lambert && bloom.tonemap;
+    if !(scope.enabled && chain_active) && !once_captured {
+        return;
+    }
+    match post_gpu.refresh_color_scope(&frames, &mut reader, once_captured) {
+        Ok(true) => state.last_fetched_gpu_frame = gpu_frame,
         Ok(false) => {}
         Err(err) => {
-            *last_fetched_gpu_frame = gpu_frame;
-            warned_readback.log(|| warn!("颜色校验测光回读失败：{err}"));
+            state.last_fetched_gpu_frame = gpu_frame;
+            state
+                .warned_readback
+                .log(|| warn!("颜色校验测光回读失败：{err}"));
         }
     }
 }

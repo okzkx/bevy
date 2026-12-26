@@ -10,8 +10,6 @@
 // dispatch = 1（线程 0 做 l=0，线程 0..13 各做一个法线；无共享内存、无屏障）。
 // #import lighting/ibl
 
-const SH_SAMPLES: u32 = 1024u;
-
 @group(0) @binding(0) var<storage, read> radiance: array<vec4f>;
 @group(0) @binding(1) var<storage, read> sh_out: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> stats: array<f32>;
@@ -55,7 +53,7 @@ fn cs_main(@builtin(local_invocation_id) lid: vec3<u32>) {
         }
         mean = mean / f32(SH_SAMPLES);
         // Y00 常量：C00·Y00 对 π·mean
-        stats[0] = rel_err_rgb(sh_out[0].rgb * 0.28209479, mean * PI);
+        stats[0] = rel_err_rgb(sh_out[0].rgb * SH_Y00, mean * PI);
     }
     if (t < 14u) {
         let n = check_normal(t);

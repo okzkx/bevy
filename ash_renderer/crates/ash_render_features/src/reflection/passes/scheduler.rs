@@ -119,6 +119,7 @@ pub(crate) fn prepare_reflection_draw(
             input.scgi_set,
             input.ssao_set,
         ],
+        roughness_cutoff: input.settings.roughness_cutoff.clamp(0.0, 1.0),
     };
     ReflectionPrepared {
         prepared: Prepared::recorded(draw),

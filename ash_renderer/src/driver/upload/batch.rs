@@ -26,7 +26,6 @@ pub(super) fn upload_batch(
 ) -> Result<u64, BevyError> {
     let UploadData {
         std_materials,
-        image_assets,
         ledger,
         invalidations,
         readiness,
@@ -81,13 +80,7 @@ pub(super) fn upload_batch(
         .or_fatal("贴图创建失败,上传链无法继续")?;
         gpu_images.push((item.id, g));
     }
-    let image_bytes: u64 = image_specs
-        .iter()
-        .map(|item| match &item.bcn {
-            Some(baked) => baked.total_bytes(),
-            None => u64::from(item.spec.width) * u64::from(item.spec.height) * 4,
-        })
-        .sum();
+    let image_bytes: u64 = image_specs.iter().map(|item| item.bcn.total_bytes()).sum();
     let mut staging = Vec::with_capacity(
         (vertex_bytes + index_bytes + image_bytes) as usize
             + staged_records.len() * OBJECT_RECORD_SIZE as usize,
@@ -117,43 +110,13 @@ pub(super) fn upload_batch(
         planned.push((id, replace, c, vertex, index));
     }
     for (item, (_, gpu)) in image_specs.iter().zip(&gpu_images) {
-        if let Some(baked) = &item.bcn {
-            // 块压缩直通：全链或尾部子链块数据连排，offset 对齐到块字节倍数(VUID 红线)
-            let bb = u64::from(block_bytes(baked.format));
-            while !(staging.len() as u64).is_multiple_of(bb) {
-                staging.push(0);
-            }
-            let src_offset = staging.len() as u64;
-            staging.extend_from_slice(&baked.data);
-            image_uploads.push(StagingImageCopy {
-                image: gpu.image(),
-                src_offset,
-                width: item.spec.width,
-                height: item.spec.height,
-                mip_levels: gpu.mip_levels(),
-                format: item.spec.format,
-            });
-            continue;
+        // 块压缩直通：全链或尾部子链块数据连排，offset 对齐到块字节倍数（VUID 红线）。
+        let bb = u64::from(block_bytes(item.bcn.format));
+        while !(staging.len() as u64).is_multiple_of(bb) {
+            staging.push(0);
         }
-        // RGBA8 未压缩直通：上一阶段已验 Some，取不到是状态矛盾
-        let image = image_assets.get(item.id).ok_or_fatal(format!(
-            "贴图 {:?} 在规格映射与排批之间消失,状态矛盾",
-            item.id
-        ))?;
-        let bytes = image
-            .data
-            .as_ref()
-            .ok_or_fatal(format!("贴图 {:?} 像素数据消失,状态矛盾", item.id))?;
-        let level0_bytes = u64::from(item.spec.width) * u64::from(item.spec.height) * 4;
-        (bytes.len() as u64 >= level0_bytes)
-            .then_some(())
-            .ok_or_fatal(format!(
-                "贴图 {:?} 数据 {}B 不足 level 0 {level0_bytes}B,资产形状矛盾",
-                item.id,
-                bytes.len()
-            ))?;
         let src_offset = staging.len() as u64;
-        staging.extend_from_slice(&bytes[..level0_bytes as usize]);
+        staging.extend_from_slice(&item.bcn.data);
         image_uploads.push(StagingImageCopy {
             image: gpu.image(),
             src_offset,
@@ -214,12 +177,7 @@ pub(super) fn upload_batch(
         state.blas_dirty = true;
     }
 
-    let bcn_count = image_specs.iter().filter(|item| item.bcn.is_some()).count();
-    let mip_chained = gpu_images
-        .iter()
-        .zip(&image_specs)
-        .filter(|((_, gpu), item)| gpu.mip_levels() > 1 && item.bcn.is_none())
-        .count();
+    let bcn_count = image_specs.len();
     let mut sampler_slots_hit = HashSet::new();
     let mut replaced_images = 0usize;
     let mut gpu_iter = gpu_images.into_iter();
@@ -258,9 +216,7 @@ pub(super) fn upload_batch(
         }
         sampler_slots_hit.insert(slots.sampler);
         image_cache.swap_commit_with_mip(item.id, gpu, ticket, slots, item.mip_info, tables);
-        if let Some(meta) = &item.bcn_meta {
-            state.bcn_meta.insert(item.id, meta.clone());
-        }
+        state.bcn_meta.insert(item.id, item.bcn_meta.clone());
         match item.transition {
             Some(MipTransitionKind::Upgrade) => mip_stats.upgrades_total += 1,
             Some(MipTransitionKind::Downgrade) => mip_stats.downgrades_total += 1,
@@ -348,7 +304,7 @@ pub(super) fn upload_batch(
     state.last_ticket = ticket;
     debug!(
         "上传批次 #{ticket}:mesh {} 个(其中换内容 {replaced_meshes},顶点 {vertex_bytes}B / 索引 {index_bytes}B)\
-         + 贴图 {} 张(其中换内容/换级重传 {replaced_images},{image_bytes}B,sRGB 角色 {srgb_count} / 线性 {},mip 链 {mip_chained} 张,BCn 直通 {bcn_count} 张)\
+         + 贴图 {} 张(其中换内容/换级重传 {replaced_images},{image_bytes}B,sRGB 角色 {srgb_count} / 线性 {},BCn 块压缩 {bcn_count} 张)\
          + 对象记录 {} 条(换槽重写,{record_bytes}B);\
          槽位发布:纹理槽 {}/{}(含 fallback 0 号)、采样器槽 {} 种(本批涉及 {new_sampler});\
          实例槽 {}/{}(待回收 {})、材质槽 {}/{};\

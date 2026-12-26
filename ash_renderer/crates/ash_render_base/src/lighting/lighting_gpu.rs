@@ -76,36 +76,19 @@ impl RenderPackLifecycle for LightingGpu {
     }
 
     fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
-        self.resize_idle(rc.ctx, rc.extent)
+        if self.clusters.extent() != rc.extent {
+            self.last_submitted_slot = None;
+        }
+        self.clusters.rebuild_idle(rc.ctx, rc.extent)
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
-        self.composite
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())?;
-        self.cluster_build
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
+        self.composite.reload_if_affected(r)?;
+        self.cluster_build.reload_if_affected(r)
     }
 }
 
 impl LightingGpu {
-
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建分簇网格表。
-    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        if self.clusters.extent() != extent {
-            self.last_submitted_slot = None;
-        }
-        self.clusters.rebuild_idle(ctx, extent)
-    }
-
-    /// 窗口 resize 时幂等重建分簇网格表（光源常驻表本身不重建；清空已提交槽避免跨尺寸误读）。
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        if self.clusters.extent() != extent {
-            self.last_submitted_slot = None;
-        }
-        self.clusters.rebuild(ctx, extent)
-    }
-
     /// 写本帧槽的 160B `ClusterParams` 与光源常驻表脏行（须在 `wait_for_slot` 之后调用）。
     ///
     /// # Errors
@@ -138,11 +121,9 @@ impl LightingGpu {
         }
     }
 
-    /// `queue_submit` 成功后发布本帧是否已运行 `cluster_build`（未跑时保留上一有效槽）。
+    /// `queue_submit` 成功后发布本帧是否已运行 `cluster_build`（未跑时清空槽位，避免空场误读旧场景分簇）。
     pub fn on_submitted(&mut self, slot: usize, built: bool) {
-        if built {
-            self.last_submitted_slot = Some(slot);
-        }
+        self.last_submitted_slot = built.then_some(slot);
     }
 
     #[must_use]

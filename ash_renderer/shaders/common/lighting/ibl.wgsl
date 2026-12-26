@@ -12,8 +12,11 @@
 //   粗糙度必须用 **perceptualRoughness**（α = p² 直接喂 mip 会把粗糙面算得过锐）。
 // #import lighting/brdf
 
-// 预滤波 mip 上界 = 级数 − 1（与 `passes/ibl/resources/targets.rs` 的 IBL_MAX_MIP 同源）
+// 预滤波 mip 上界 = 级数 − 1（与 `ash_render_features::ibl::resources::IBL_MAX_MIP` 同源）。
 const IBL_MAX_MIP: f32 = 8.0;
+// SH-L2 球面投影样本总数与工作组线程数（sh_project / sh_reduce / sh_check 共用真源）。
+const SH_SAMPLES: u32 = 1024u;
+const SH_THREADS: u32 = 256u;
 
 // ---- 立方体面 ↔ 方向 ----
 
@@ -37,10 +40,10 @@ fn cube_face_direction(face: u32, uv: vec2f) -> vec3f {
 // real SH 的 9 个基函数（参数是单位方向；极轴取 z，与投影端同一张表）。
 fn sh_basis(n: vec3f) -> array<f32, 9> {
     return array<f32, 9>(
-        0.28209479,
-        0.48860251 * n.y,
-        0.48860251 * n.z,
-        0.48860251 * n.x,
+        SH_Y00,
+        SH_Y1 * n.y,
+        SH_Y1 * n.z,
+        SH_Y1 * n.x,
         1.09254843 * n.x * n.y,
         1.09254843 * n.y * n.z,
         0.31539157 * (3.0 * n.z * n.z - 1.0),
@@ -81,13 +84,9 @@ fn probe16_eval(n: vec3f, l0: vec3f, l1x: vec3f, l1y: vec3f, l1z: vec3f) -> vec3
 
 // ---- 采样与预滤波 ----
 
-// 以 n 为 z 轴的正交基（列 = 切线、副切线、法线）。
+// 以 n 为 z 轴的正交基（复用 `core/math.wgsl` 无分支正交基）。
 fn tangent_frame(n: vec3f) -> mat3x3f {
-    // 挑选与 n 不平行的辅助轴，避免 cross 退化（n 接近 ±X 时换用 +Y）
-    let helper = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.99);
-    let t = normalize(cross(helper, n));
-    let b = cross(n, t);
-    return mat3x3f(t, b, n);
+    return orthonormal_basis(n);
 }
 
 // 预置正交基版 GGX 半程向量重要性采样：循环外算一次 tangent_frame，避免循环内重复叉乘归一化。

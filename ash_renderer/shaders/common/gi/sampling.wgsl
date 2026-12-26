@@ -4,15 +4,14 @@
 //
 // 系数口径：投影后写进 `PatchIrradiance` 的系数已折余弦卷积与 Y 基常数，
 // 求值式 `E(n) = l0 + l1x·n.x + l1y·n.y + l1z·n.z`，消费端仅另乘 `albedo/π`。
+// #import core/math
 
-const GI_PI: f32 = 3.141592653589793;
-const GI_TWO_PI: f32 = 6.283185307179586;
 // 余弦加权辐照度 SH 投影系数（a = b = 0.6）：
 // - 常量天空 L=1 下 E[l0] = 0.6π、E[l1] = 0.4π·n，E(n) = l0 + l1·n = πL 严格守恒；
 // - 任意方向满足 |l1| ≤ l0，零负瓣振铃；
 // - 余弦加权采样 pdf = cosθ/π 与被积 cosθ 精确相消，零地平线 1/cos 方差爆炸。
 const GI_COS_SH_WEIGHT: f32 = 0.6;
-const GI_COS_HEMI_SCALE: f32 = GI_COS_SH_WEIGHT * GI_PI;
+const GI_COS_HEMI_SCALE: f32 = GI_COS_SH_WEIGHT * PI;
 // Kronecker 序列下标周期：超过后浮点精度下降。
 const GI_R2_PERIOD: u32 = 1048576u;
 // 浮点 1 − ε（1 − 2⁻²⁴）。
@@ -74,7 +73,7 @@ fn gi_r2_float(s: GiR2, dimension: u32) -> f32 {
     return gi_uint_to_float01(rot + gi_r2_alpha(dimension) * s.index);
 }
 
-// 取二维样本：dimension 与 dimension+1 两维（Unity 的 `GetSample`）。
+// 取二维样本：dimension 与 dimension+1 两维。
 fn gi_r2_sample2(s: GiR2, dimension: u32) -> vec2f {
     return vec2f(gi_r2_float(s, dimension * 2u), gi_r2_float(s, dimension * 2u + 1u));
 }
@@ -85,20 +84,15 @@ fn gi_r2_next(s: ptr<function, GiR2>) {
     (*s).index = select(next_index, 0u, next_index >= GI_R2_PERIOD);
 }
 
-// 由法线构造正交基（`OrthoBasisFromVector`）：列向量 = (t, b, n)，`basis * local` 即世界方向。
+// 由法线构造正交基（复用 `core/math.wgsl` 无分支正交基）：`basis * local` 即世界方向。
 fn gi_tangent_basis(n: vec3f) -> mat3x3f {
-    let sign = select(-1.0, 1.0, n.z >= 0.0);
-    let a = -1.0 / (sign + n.z);
-    let b = n.x * n.y * a;
-    let t = vec3f(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
-    let bt = vec3f(b, sign + n.y * n.y * a, -n.y);
-    return mat3x3f(t, bt, n);
+    return orthonormal_basis(n);
 }
 
 // 余弦加权半球采样（预置正交基版，循环外算一次 gi_tangent_basis，pdf = cosθ / π）。
 fn cosine_hemisphere_sample_basis(u: vec2f, basis: mat3x3f) -> vec3f {
     let a = sqrt(u.x);
-    let phi = GI_TWO_PI * u.y;
+    let phi = TWO_PI * u.y;
     let local = vec3f(a * cos(phi), a * sin(phi), sqrt(max(0.0, 1.0 - u.x)));
     return basis * local;
 }
@@ -149,12 +143,13 @@ fn gi_project_nee(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f
     (*acc).l1z += w * direction.z;
 }
 
-// 保色萤火虫上限：抑制单样本极端尖峰并阻断 NaN/Inf 扩散进时域缓存。
+// 保色萤火虫上限：抑制单样本极端尖峰并拦截 NaN/+Inf，防止 (+Inf)*(max_peak/+Inf)=NaN 污染缓存。
 fn gi_clamp_radiance(c: vec3f, max_peak: f32) -> vec3f {
     if (any(c != c)) {
         return vec3f(0.0);
     }
-    let clean = max(c, vec3f(0.0));
+    let clamped = select(vec3f(1e30), c, c <= vec3f(1e30));
+    let clean = max(clamped, vec3f(0.0));
     let peak = max(clean.r, max(clean.g, clean.b));
     if (peak > max_peak) {
         return clean * (max_peak / peak);

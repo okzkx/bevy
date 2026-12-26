@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use ash_render_core::MAX_LOD_LEVELS;
+use ash_render_core::{MeshPool, MeshSlot, MAX_LOD_LEVELS};
 
 /// LOD 组登记处：基准 mesh 身份 → 各档变体柄（level 0 = 基准自身），加
 /// level → base 反查（档位资产到货时重挂引用行 LOD 脏标用）。
@@ -118,6 +118,47 @@ impl LodGroups {
             }
         }
         base_id
+    }
+
+    /// 优先查询基准网格（LOD 0）的驻留槽；基准档被保底锚淘汰时，按由细到粗顺序回退到首个已驻留变体槽。
+    #[must_use]
+    pub fn resident_mesh_slot<'a>(
+        &self,
+        pool: &'a MeshPool,
+        mesh_id: AssetId<Mesh>,
+    ) -> Option<&'a MeshSlot> {
+        if let Some(slot) = pool.resident(mesh_id) {
+            return Some(slot);
+        }
+        let levels = self.by_base.get(&mesh_id)?;
+        for handle in levels
+            .iter()
+            .skip(1)
+            .take((MAX_LOD_LEVELS as usize).saturating_sub(1))
+        {
+            if let Some(handle) = handle
+                && let Some(slot) = pool.resident(handle.id())
+            {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    /// 解析 LOD 组中“最粗的已驻留变体”身份（无组或全未驻留时返回基准自身），与光追 BLAS 排建口径同源。
+    #[must_use]
+    pub fn blas_asset_id(&self, pool: &MeshPool, mesh_id: AssetId<Mesh>) -> AssetId<Mesh> {
+        let Some(levels) = self.by_base.get(&mesh_id) else {
+            return mesh_id;
+        };
+        for level in (1..MAX_LOD_LEVELS).rev() {
+            if let Some(handle) = &levels[level as usize]
+                && pool.resident(handle.id()).is_some()
+            {
+                return handle.id();
+            }
+        }
+        mesh_id
     }
 }
 

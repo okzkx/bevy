@@ -5,8 +5,8 @@
 //
 // 接口：set0 帧 UBO / set1 G-buffer 采样集（b3 depth_tex）；push 16B（FRAGMENT）。
 // 顶点输入 16B：@location(0) pos vec3f + @location(1) color vec4f（UNORM 解包，sRGB 显示色 + alpha）。
+// #import core/color_space
 // #import core/frame
-// #import post/color_space
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;

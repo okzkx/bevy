@@ -14,7 +14,7 @@ use super::super::config::{CascadeFit, ShadowCascades, ShadowQualityPreset, SHAD
 use super::super::resources::SHADOW_ARRAY_LAYERS;
 use super::depth_pass::ShadowWriteDraw;
 
-/// 调度器缓存统计快照（供 `shadow_stats` 与 egui 诊断页展示）。
+/// 调度器缓存统计快照（供 `shadow_stats` 与快照接口展示）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShadowCacheStats {
     pub total_frames: u64,
@@ -68,8 +68,33 @@ pub struct ShadowScheduleDecision {
     pub static_skipped: bool,
 }
 
+/// 调度器单帧待落账快照（仅在 `queue_submit` 成功后由 [`ShadowCacheState::commit`] 写入状态机）。
+#[derive(Clone, Copy)]
+pub struct ShadowCacheCommit {
+    clear_cache: bool,
+    dirty_mask: u8,
+    static_skipped: bool,
+    active_frame: bool,
+    cascades: [CascadeFit; SHADOW_CASCADES],
+    splits: [f32; SHADOW_CASCADES],
+    cam_pos: Vec3,
+    cam_forward: Vec3,
+    dir_to_light: Vec3,
+    fov: f32,
+    aspect: f32,
+    settings_key: u64,
+}
+
+impl ShadowCacheCommit {
+    /// 本帧提交是否要求清空级联缓存（关闭阴影或 RT 后端接管）。
+    #[must_use]
+    pub(crate) fn clears_cache(&self) -> bool {
+        self.clear_cache
+    }
+}
+
 impl ShadowCacheState {
-    /// 主动清空全部级联缓存（如质量档位/深度图重建后）。
+    /// 主动清空全部级联缓存（如质量档位/深度图重建或场景卸载后）。
     pub fn invalidate(&mut self) {
         self.cached = [None; SHADOW_CASCADES];
     }
@@ -79,27 +104,40 @@ impl ShadowCacheState {
         self.stats
     }
 
-    /// 推进一帧调度：判定哪些级联需要重绘、哪些复用缓存拟合矩阵。
-    pub fn schedule(&mut self, input: &ShadowScheduleInput<'_>) -> ShadowScheduleDecision {
-        self.stats.total_frames += 1;
-
+    /// 纯规划一帧调度：判定哪些级联需要重绘、哪些复用缓存矩阵；不提前修改状态机。
+    #[must_use]
+    pub fn plan(
+        &self,
+        input: &ShadowScheduleInput<'_>,
+    ) -> (ShadowScheduleDecision, ShadowCacheCommit) {
+        let norm_light = input.dir_to_light.normalize_or_zero();
         if !input.enabled || input.count == 0 {
-            if !input.enabled {
-                // 阴影关闭期间清空缓存，确保重开首帧立即全量刷新
-                self.cached = [None; SHADOW_CASCADES];
-            }
-            self.stats.last_dirty_mask = 0;
-            return ShadowScheduleDecision {
+            let decision = ShadowScheduleDecision {
                 dirty_mask: 0,
                 effective: input.fresh.cascades,
                 splits: input.fresh.splits,
                 static_skipped: false,
             };
+            let commit = ShadowCacheCommit {
+                clear_cache: !input.enabled,
+                dirty_mask: 0,
+                static_skipped: false,
+                active_frame: false,
+                cascades: input.fresh.cascades,
+                splits: input.fresh.splits,
+                cam_pos: input.cam_pos,
+                cam_forward: input.cam_forward,
+                dir_to_light: norm_light,
+                fov: input.fov,
+                aspect: input.aspect,
+                settings_key: input.settings_key,
+            };
+            return (decision, commit);
         }
 
         let all_valid = self.cached.iter().all(Option::is_some);
         let sun_changed = self.last_dir_to_light.length_squared() < 1e-6
-            || input.dir_to_light.normalize_or_zero().dot(self.last_dir_to_light) < 0.999_999;
+            || norm_light.dot(self.last_dir_to_light) < 0.999_999;
         let settings_changed = input.settings_key != self.last_settings_key;
         let proj_changed = (input.fov - self.last_fov).abs() > 1e-5
             || (input.aspect - self.last_aspect).abs() > 1e-5;
@@ -123,7 +161,6 @@ impl ShadowCacheState {
             // 全静态帧：零剔除、零光栅化、零屏障
             dirty_mask = 0;
             static_skipped = true;
-            self.stats.static_skipped_frames += 1;
         } else {
             // 动态相机移动：c0 恒刷新；c1..c3 越过安全裕量必刷，否则每帧至多轮转 1 个超期远级联
             dirty_mask |= 1u8 << 0;
@@ -158,34 +195,77 @@ impl ShadowCacheState {
         }
 
         let mut effective = input.fresh.cascades;
-        for (c, slot) in self.cached.iter_mut().enumerate() {
-            if (dirty_mask & (1u8 << c)) != 0 {
-                let fit = input.fresh.cascades[c];
-                *slot = Some(CachedCascade { fit, age_frames: 0 });
-                effective[c] = fit;
-                self.stats.cascade_updates[c] += 1;
-            } else if let Some(prev) = slot {
-                prev.age_frames = prev.age_frames.saturating_add(1);
+        for (c, cached) in self.cached.iter().enumerate() {
+            if (dirty_mask & (1u8 << c)) == 0
+                && let Some(prev) = cached
+            {
                 effective[c] = prev.fit;
-                self.stats.cascade_skips[c] += 1;
             }
         }
 
-        self.splits = input.fresh.splits;
-        self.last_cam_pos = input.cam_pos;
-        self.last_cam_forward = input.cam_forward;
-        self.last_dir_to_light = input.dir_to_light.normalize_or_zero();
-        self.last_fov = input.fov;
-        self.last_aspect = input.aspect;
-        self.last_settings_key = input.settings_key;
-        self.stats.last_dirty_mask = dirty_mask;
-
-        ShadowScheduleDecision {
+        let decision = ShadowScheduleDecision {
             dirty_mask,
             effective,
-            splits: self.splits,
+            splits: input.fresh.splits,
             static_skipped,
+        };
+        let commit = ShadowCacheCommit {
+            clear_cache: false,
+            dirty_mask,
+            static_skipped,
+            active_frame: true,
+            cascades: input.fresh.cascades,
+            splits: input.fresh.splits,
+            cam_pos: input.cam_pos,
+            cam_forward: input.cam_forward,
+            dir_to_light: norm_light,
+            fov: input.fov,
+            aspect: input.aspect,
+            settings_key: input.settings_key,
+        };
+        (decision, commit)
+    }
+
+    /// 仅在 `queue_submit` 成功后把本次调度结果落账至跨帧缓存状态机。
+    pub fn commit(&mut self, commit: ShadowCacheCommit) {
+        self.stats.total_frames += 1;
+        if !commit.active_frame {
+            if commit.clear_cache {
+                self.cached = [None; SHADOW_CASCADES];
+            }
+            self.stats.last_dirty_mask = 0;
+            return;
         }
+        if commit.static_skipped {
+            self.stats.static_skipped_frames += 1;
+        }
+        for (c, slot) in self.cached.iter_mut().enumerate() {
+            if (commit.dirty_mask & (1u8 << c)) != 0 {
+                *slot = Some(CachedCascade {
+                    fit: commit.cascades[c],
+                    age_frames: 0,
+                });
+                self.stats.cascade_updates[c] += 1;
+            } else if let Some(prev) = slot {
+                prev.age_frames = prev.age_frames.saturating_add(1);
+                self.stats.cascade_skips[c] += 1;
+            }
+        }
+        self.splits = commit.splits;
+        self.last_cam_pos = commit.cam_pos;
+        self.last_cam_forward = commit.cam_forward;
+        self.last_dir_to_light = commit.dir_to_light;
+        self.last_fov = commit.fov;
+        self.last_aspect = commit.aspect;
+        self.last_settings_key = commit.settings_key;
+        self.stats.last_dirty_mask = commit.dirty_mask;
+    }
+
+    #[cfg(test)]
+    fn schedule(&mut self, input: &ShadowScheduleInput<'_>) -> ShadowScheduleDecision {
+        let (decision, commit) = self.plan(input);
+        self.commit(commit);
+        decision
     }
 }
 
@@ -388,5 +468,24 @@ mod tests {
             fresh: &fresh_sun,
         });
         assert_eq!(d4.dirty_mask, 0b1111);
+
+        // 仅 plan 不 commit（模拟提交失败）：缓存状态保持未推进，下帧重算仍全量刷新
+        let unsubmitted = ShadowCacheState::default();
+        let (p0, _) = unsubmitted.plan(&ShadowScheduleInput {
+            enabled: true,
+            force_update: false,
+            scene_clean: true,
+            count: 100,
+            cam_pos: Vec3::ZERO,
+            cam_forward: Vec3::NEG_Z,
+            dir_to_light: light,
+            fov: 1.0,
+            aspect: 16.0 / 9.0,
+            settings_key: 1,
+            preset,
+            fresh: &fresh0,
+        });
+        assert_eq!(p0.dirty_mask, 0b1111);
+        assert_eq!(unsubmitted.stats().total_frames, 0);
     }
 }

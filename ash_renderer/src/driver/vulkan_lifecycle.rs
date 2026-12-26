@@ -43,7 +43,7 @@ pub(super) fn init_vulkan(
         .or_fatal("Vulkan 初始化失败，资源束一个都不插入")?;
     let rt_available = bundle.packs.ray_tracing_available();
     let mut names = bundle.base.insert_all(&mut commands);
-    // 光线求交自治包只在设备支持时存在；设置已由 register_feature_settings 占位，这里按探测结果同步 enabled 初值。
+    // 光线求交自治包只在设备支持时存在；设置已由 register_base_settings 占位，这里按探测结果同步 enabled 初值。
     commands.insert_resource(RayTracingSettings {
         enabled: rt_available,
         view: 0,
@@ -103,22 +103,37 @@ fn try_init_vulkan(
     let instance_table = InstanceTable::new(&ctx, ray_tracing_enabled)?;
 
     // ---- 统一基础核心功能包 + 特性层独立通道装配（阶段 A/B，互不跨包依赖） ----
+    // 声明顺序决定失败栈展开时的逆序 Drop：必须满足 feature_host → packs → set_layouts → base，
+    // 且在 Uploader 建好后的任一可失败步骤出错时先 device_wait_idle 排空在飞传输再析构。
+    let wait_idle_on_err = |_: &crate::common::error::VulkanError| {
+        // # Safety: `ctx.device` 在当前栈帧存活期内有效。
+        unsafe {
+            let _ = ctx.device.device_wait_idle();
+        }
+    };
     let shaders = shader_reloader.library();
-    let mut feature_host = RenderFeatureHost::default();
-    let core_stages =
-        CoreRenderStages::new(&ctx, &mut uploader, &frame_pool, swapchain.extent)?;
-    let feature_stages = FeatureStages::new(&ctx, &frame_uniform_table, swapchain.extent)?;
+    let core_stages = CoreRenderStages::new(&ctx, &mut uploader, &frame_pool, swapchain.extent)
+        .inspect_err(wait_idle_on_err)?;
+    let feature_stages = FeatureStages::new(&ctx, &frame_uniform_table, swapchain.extent)
+        .inspect_err(wait_idle_on_err)?;
     let feature_layouts = feature_stages.layouts();
-    let set_layouts = core_stages.build_set_layouts(
-        &ctx,
-        &bindless_texture_table,
-        &frame_uniform_table,
-        &instance_table,
-        &feature_layouts,
-    )?;
+    let set_layouts = core_stages
+        .build_set_layouts(
+            &ctx,
+            &bindless_texture_table,
+            &frame_uniform_table,
+            &instance_table,
+            &feature_layouts,
+        )
+        .inspect_err(wait_idle_on_err)?;
     let rt_available = core_stages.ray_tracing_available();
-    let packs = core_stages.finish(&ctx, &set_layouts, shaders)?;
-    feature_stages.mount_all(&ctx, &set_layouts, shaders, rt_available, &mut feature_host)?;
+    let packs = core_stages
+        .finish(&ctx, &set_layouts, shaders)
+        .inspect_err(wait_idle_on_err)?;
+    let mut feature_host = RenderFeatureHost::default();
+    feature_stages
+        .mount_all(&ctx, &set_layouts, shaders, rt_available, &mut feature_host)
+        .inspect_err(wait_idle_on_err)?;
 
     // ---- 挂载扩展层独立通道（在特性之后注册，退出时严格先于特性逆序拆除） ----
     let mut create_ctx = FeatureCreateCtx {
@@ -129,7 +144,8 @@ fn try_init_vulkan(
         extent: swapchain.extent,
         ray_tracing_available: packs.ray_tracing_available(),
     };
-    let _ = mount_extension_features(&mut feature_host, &mut create_ctx)?;
+    let _ = mount_extension_features(&mut feature_host, &mut create_ctx)
+        .inspect_err(wait_idle_on_err)?;
 
     Ok(VulkanBundle {
         base: BaseVulkanChain {

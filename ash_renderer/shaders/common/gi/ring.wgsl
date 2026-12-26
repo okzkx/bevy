@@ -1,9 +1,7 @@
 // ring 追加（分配入口专用）：返回池内槽号（INVALID_PATCH = 池满）。
-// count 只增不减，洞由整理回收。
-//
-// 引用全局 `ring: array<atomic<u32>, 12>`（由导入方声明，名字即契约）；`INVALID_PATCH`
-// 来自 common/gi_cell.wgsl，所以本片段要在它之后 import。屏幕播种（patch_alloc）与
-// bounce 分配（bounce_alloc）共用这一份，避免两条分配路径写出不一致的 ring 水位。
+// count 只增不减，空洞由整理回收。
+// 引用全局 `ring: array<atomic<u32>, 12>`（由导入方声明），屏幕播种与 bounce 分配共用。
+// #import gi/cell
 
 fn ring_append(capacity: u32) -> u32 {
     let flip = atomicLoad(&ring[0]);

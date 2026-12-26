@@ -2,7 +2,7 @@
 // cluster，逐 cluster 以世界空间 AABB 与点光球求交，写光源索引表（b2）+ 逐
 // cluster 计数（b3，DEVICE_LOCAL，BRP cluster_census 按需回读）。
 //
-// 接口（光源分簇集，布局见 src/render/passes/lighting/resources/cluster_table.rs）：
+// 接口（光源分簇集，布局见 `ash_render_base::lighting::resources::cluster_table`）：
 // - b0 ClusterParams（160B，每帧槽直写）。
 // - b1 LightRecord 数组（光源常驻表本帧槽；槽号就是 cluster 列表里存的索引）。
 // - b2 cluster 光源索引表（DEVICE_LOCAL，count + 16 索引/cluster）。

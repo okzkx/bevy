@@ -82,27 +82,6 @@ impl RenderPackLifecycle for GBufferGpu {
 }
 
 impl GBufferGpu {
-
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按新尺寸重建 G-buffer 目标。
-    pub fn resize_idle(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        depth_views: &[vk::ImageView],
-    ) -> Result<()> {
-        self.targets.rebuild_idle(ctx, extent, depth_views)
-    }
-
-    /// 窗口 resize 时按新尺寸与新深度视图重建 G-buffer 目标（幂等，复用静态采样器与描述符池）。
-    pub fn resize(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        depth_views: &[vk::ImageView],
-    ) -> Result<()> {
-        self.targets.rebuild(ctx, extent, depth_views)
-    }
-
     #[must_use]
     pub fn pipeline_rec(&self) -> PipelineRef {
         self.pipeline.rec()

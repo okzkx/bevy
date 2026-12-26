@@ -31,7 +31,8 @@ use ash_common::material::AshMaterial;
 use ash_render_core::{frustum_planes, ImageCache, LodSettings, MeshPool, Swapchain};
 
 use super::{
-    asset_events::AssetRetirements, instance_ledger::InstanceLedger, lod_groups::LodGroups,
+    asset_events::AssetRetirements, asset_readiness::AssetReadiness,
+    instance_ledger::InstanceLedger, lod_groups::LodGroups,
 };
 
 use self::{
@@ -60,6 +61,7 @@ struct TickResources<'w> {
     snapshot: Res<'w, GapSnapshot>,
     std_materials: Res<'w, Assets<AshMaterial>>,
     lod_groups: Res<'w, LodGroups>,
+    readiness: Option<Res<'w, AssetReadiness>>,
 }
 
 /// tick 写入的可变状态资源束。
@@ -203,6 +205,7 @@ fn residency_tick(
         settings,
         pool,
         lod_groups,
+        readiness: resources.readiness.as_deref(),
         stats: &mut state.stats,
         cooldown: &mut state.cooldown,
         ledger: &mut state.ledger,
@@ -236,6 +239,7 @@ fn residency_tick(
     image_budget.run(
         image_cache,
         std_materials,
+        resources.readiness.as_deref(),
         cam_pos,
         &requested_rows,
         used_image,

@@ -282,7 +282,10 @@ fn virtual_cursor_held_names(held: [bool; 3]) -> Vec<&'static str> {
     names
 }
 
-fn virtual_cursor_json(settings: &VirtualCursorSettings, state: &VirtualCursorState) -> Value {
+pub(crate) fn virtual_cursor_json(
+    settings: &VirtualCursorSettings,
+    state: &VirtualCursorState,
+) -> Value {
     json!({
         "enabled": settings.enabled,
         "idle_timeout_secs": settings.idle_timeout_secs,
@@ -342,8 +345,7 @@ fn validate_virtual_cursor_params(p: &VirtualCursorSetParams) -> Result<(), BrpE
     Ok(())
 }
 
-/// `ash_renderer/virtual_cursor_set`：调整虚拟鼠标 2D 光标开关、静止隐藏超时与缩放倍数，
-/// 与工具窗口「相机控制」页读写同一份 [`VirtualCursorSettings`]。
+/// `ash_renderer/virtual_cursor_set`：调整虚拟鼠标 2D 光标开关、静止隐藏超时与缩放倍数。
 #[system]
 pub(crate) fn virtual_cursor_set(
     In(params): In<Option<Value>>,

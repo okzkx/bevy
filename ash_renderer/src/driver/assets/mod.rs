@@ -7,10 +7,5 @@ pub(in crate::driver) mod bcn;
 pub(in crate::driver) mod bcn_cache;
 pub(in crate::driver) mod bcn_worker;
 
-#[allow(unused_imports)]
-pub(in crate::driver) use bcn::{
-    bake_with_alpha, has_alpha, mip_extent, tail_base_mip, BakeError, BakedBcn, TextureRole,
-};
-#[allow(unused_imports)]
-pub(in crate::driver) use bcn_cache::{cache_key, source_key, BcnCache, BcnCacheHeader};
+pub(in crate::driver) use bcn::{tail_base_mip, BakeError, BakedBcn, TextureRole};
 pub(in crate::driver) use bcn_worker::{BcnWorkOutcome, BcnWorkerPool};

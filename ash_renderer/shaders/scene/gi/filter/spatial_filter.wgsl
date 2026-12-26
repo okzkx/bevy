@@ -1,16 +1,13 @@
-// patch 级空间滤波（compute）：每活跃 patch 在本帧估计出的辐照度上，沿切平面按
-// `radius_cells × 体素边长` 投若干抖动样本，用只读查表取邻居 patch 的辐照度，
-// 按 `1 − |jitter|/√2` 归一化混合后写 `filtered_irradiance0`（b14）。
+// patch 级空间滤波（compute）：沿活跃 patch 切平面以确定性对称 8 邻核（`SYM_OFFSETS`）
+// 步进 1.0 体素，叠加法线点积、切平面距离、置信度与相对方差权重归一化混合后写 `filtered_irradiance0`（b14）。
 //
 // 三条硬口径：
-// 1. **不原地写**：读 `patch_irradiance{0,1}`（estimation 的本帧输出），写独立的 filtered 表。
-//    同一 dispatch 里边写边读邻居，读到的值取决于工作组调度顺序——那是不可复现的噪声源。
-// 2. **不把 rank 1 与刚分配的 patch 抹开**：它们身上只有 IBL 种子，铺开会污染整片表面；
-//    自身与邻居都按同一条门槛（rank 0 且 `update_count ≥ 1`）筛。
-// 3. **查不到的样本跳过**：累加器以自身值 × 权重 1 起头，因此一个邻居都没查到时输出与输入
-//    逐位相同——不需要额外分支，也不会出现"归一化除零"。
+// 1. **不原地写**：读 `patch_irradiance{0,1}`（estimation 本帧输出），写独立的 filtered 表，
+//    避免并发读写邻居引入调度序噪声。
+// 2. **已估计门槛**：自身与邻居均要求 `update_count >= 1`（放行已估计的 rank 1，不把未估计的 IBL 种子铺开）。
+// 3. **查不到的样本跳过**：累加器以自身值 × 权重 1 起头，无可用邻居时输出与输入逐位相同且无除零风险。
 //
-// 线程 = 池容量（每线程一条 patch，空槽直接返回）。
+// 调度：按紧凑活跃表 `active_patches` 间接派发（长度取 `dispatch_args[3]`）。
 //
 // 接口：
 // - set0 b0：帧 UBO（只保证与其它 compute 的集序一致，本文件不读它的字段）。
@@ -34,7 +31,7 @@
 @group(1) @binding(18) var<storage, read> active_patches: array<u32>;
 @group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 
-// push 布局与 `src/render/passes/gi/filtering.rs` 的 `pack_spatial_filter_push` 一一对应。
+// push 布局与 `ash_render_features::gi::passes::world_filter::pack_spatial_filter_push` 一一对应。
 struct PushSpatialFilter {
     // 0 = 直拷（A 与源逐位一致）；1 = 滤波。
     enabled: u32,

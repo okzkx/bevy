@@ -166,6 +166,11 @@ impl ExposureTargets {
         Ok(this)
     }
 
+    /// 失效已缓存的 HDR 视图绑定，确保窗口尺寸重建后按新视图重写描述符集。
+    pub(crate) fn invalidate_bindings(&mut self) {
+        self.bound_hdr.fill(vk::ImageView::null());
+    }
+
     /// 把该帧槽的 HDR 视图写进测光描述符集（视图变了才重写）。
     pub(crate) fn bind_hdr(
         &mut self,
@@ -234,9 +239,9 @@ impl ExposureTargets {
     }
 
     /// 读某帧槽的适应状态（调用方须先等该槽 fence 完成）。
-    pub(crate) fn read_state(&mut self, slot: usize) -> Result<[f32; 4]> {
+    pub(crate) fn read_state(&self, slot: usize) -> Result<[f32; 4]> {
         let mut raw = [0u8; EXPOSURE_STATE_BYTES as usize];
-        self.states.slot_mut(slot).read(0, &mut raw)?;
+        self.states.slot(slot).read(0, &mut raw)?;
         Ok([
             f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
             f32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),

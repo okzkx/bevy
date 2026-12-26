@@ -10,7 +10,8 @@
 //! | UV_0 | 24 | 8B(`[f32;2]`) | `Mesh::ATTRIBUTE_UV_0`,缺则全 0 |
 //! | COLOR_0 | 32 | 4B(`unorm8x4`) | `Mesh::ATTRIBUTE_COLOR`,缺则全白 |
 //!
-//! 顶点数据只走 vertex-input，不进描述符；交错 36B 未经验证不得当作 WGSL storage struct 复用。
+//! 顶点数据同时供图形管线 vertex-input 与硬件光追 `RAY_SCENE_SET_DESC`（只读 storage buffer，
+//! 按 `RAY_VERTEX_STRIDE_F32 = 9` 解包）消费；修改 36B 交错布局须同步更新两处约定。
 //!
 //! 顶点色按 `R8G8B8A8_UNORM` 收：glTF 的 COLOR_0 是 [0,1] 线性乘子（含 alpha），8 位
 //! 量化到 1/255 对反照率乘子无可测差异，换来 4B/顶点（stride 32→36）。
@@ -41,6 +42,10 @@ pub enum MeshConvertError {
     PositionLengthMismatch(usize, usize),
     #[error("网格为空(0 顶点)")]
     EmptyMesh,
+    #[error("{what}数量 {count} 超出 u32 上界")]
+    CountOverflow { what: &'static str, count: usize },
+    #[error("索引 {index} 越界（顶点数仅 {vertex_count}）")]
+    IndexOutOfBounds { index: u32, vertex_count: u32 },
 }
 
 /// 一个网格的转换产物，字节原样进 staging。
@@ -69,6 +74,12 @@ pub fn convert_mesh(mesh: &Mesh) -> Result<ConvertedMesh, MeshConvertError> {
     if vertex_count == 0 {
         return Err(MeshConvertError::EmptyMesh);
     }
+    let vertex_count_u32 = u32::try_from(vertex_count).map_err(|_| {
+        MeshConvertError::CountOverflow {
+            what: "顶点",
+            count: vertex_count,
+        }
+    })?;
     let VertexAttributeValues::Float32x3(positions) = mesh
         .try_attribute(Mesh::ATTRIBUTE_POSITION)
         .map_err(|_| MeshConvertError::MissingPosition)?
@@ -188,22 +199,41 @@ pub fn convert_mesh(mesh: &Mesh) -> Result<ConvertedMesh, MeshConvertError> {
         }
     }
 
-    // 索引统一 U32；无索引则顺序生成 0..n
+    // 索引统一 U32；无索引则顺序生成 0..n，并逐项校验索引不越界
     let index_count = mesh.indices().map_or(vertex_count, Indices::len);
+    let index_count_u32 = u32::try_from(index_count).map_err(|_| {
+        MeshConvertError::CountOverflow {
+            what: "索引",
+            count: index_count,
+        }
+    })?;
     let mut indices = Vec::with_capacity(index_count * 4);
     match mesh.indices() {
         Some(Indices::U16(list)) => {
             for &v in list {
-                indices.extend_from_slice(&(u32::from(v)).to_le_bytes());
+                let idx = u32::from(v);
+                if idx >= vertex_count_u32 {
+                    return Err(MeshConvertError::IndexOutOfBounds {
+                        index: idx,
+                        vertex_count: vertex_count_u32,
+                    });
+                }
+                indices.extend_from_slice(&idx.to_le_bytes());
             }
         }
         Some(Indices::U32(list)) => {
             for &v in list {
+                if v >= vertex_count_u32 {
+                    return Err(MeshConvertError::IndexOutOfBounds {
+                        index: v,
+                        vertex_count: vertex_count_u32,
+                    });
+                }
                 indices.extend_from_slice(&v.to_le_bytes());
             }
         }
         None => {
-            for v in 0..vertex_count as u32 {
+            for v in 0..vertex_count_u32 {
                 indices.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -211,15 +241,18 @@ pub fn convert_mesh(mesh: &Mesh) -> Result<ConvertedMesh, MeshConvertError> {
     Ok(ConvertedMesh {
         vertices,
         indices,
-        vertex_count: vertex_count as u32,
-        index_count: index_count as u32,
+        vertex_count: vertex_count_u32,
+        index_count: index_count_u32,
         local_aabb: (aabb_min, aabb_max),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::VERTEX_STRIDE;
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+
+    use super::{convert_mesh, MeshConvertError, VERTEX_STRIDE};
 
     #[test]
     fn ray_vertex_stride_matches_mesh_convert_stride() {
@@ -228,5 +261,29 @@ mod tests {
             include_str!("../../../../../shaders/common/core/instance.wgsl").contains(&expected),
             "common/core/instance.wgsl 的 RAY_VERTEX_STRIDE_F32 必须与 VERTEX_STRIDE ({VERTEX_STRIDE}B) 一致"
         );
+    }
+
+    #[test]
+    fn convert_mesh_rejects_out_of_bounds_indices() {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        mesh.insert_indices(Indices::U32(vec![0, 1, 3]));
+        let err = match convert_mesh(&mesh) {
+            Ok(_) => panic!("越界索引必须被拒收"),
+            Err(err) => err,
+        };
+        assert!(matches!(
+            err,
+            MeshConvertError::IndexOutOfBounds {
+                index: 3,
+                vertex_count: 3
+            }
+        ));
     }
 }

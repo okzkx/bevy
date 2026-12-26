@@ -21,7 +21,7 @@ use ash_render_core::core::binding::set_layout::{
 use ash_render_core::core::device::one_shot_image::{init_images_from_undefined, ImageInitOp};
 use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
-use self::targets_io::{create_target, create_view, readback_irradiance_image, ScgiImage};
+use self::targets_io::{create_target, readback_irradiance_image, ScgiImage};
 
 const CS: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
@@ -90,42 +90,16 @@ struct LowBundle {
     l1x: ScgiImage,
     l1y: ScgiImage,
     l1z: ScgiImage,
-    l0_view: vk::ImageView,
-    l1x_view: vk::ImageView,
-    l1y_view: vk::ImageView,
-    l1z_view: vk::ImageView,
 }
 
 impl LowBundle {
     fn create(ctx: &Context, low: vk::Extent2D) -> Result<Self> {
-        let device = &ctx.device;
-        let l0 = create_target(ctx, low, SCGI_L0_FORMAT)?;
-        let l1x = create_target(ctx, low, SCGI_L1_FORMAT)?;
-        let l1y = create_target(ctx, low, SCGI_L1_FORMAT)?;
-        let l1z = create_target(ctx, low, SCGI_L1_FORMAT)?;
-        let l0_view = create_view(device, l0.image, SCGI_L0_FORMAT)?;
-        let l1x_view = create_view(device, l1x.image, SCGI_L1_FORMAT)?;
-        let l1y_view = create_view(device, l1y.image, SCGI_L1_FORMAT)?;
-        let l1z_view = create_view(device, l1z.image, SCGI_L1_FORMAT)?;
         Ok(Self {
-            l0,
-            l1x,
-            l1y,
-            l1z,
-            l0_view,
-            l1x_view,
-            l1y_view,
-            l1z_view,
+            l0: create_target(ctx, low, SCGI_L0_FORMAT)?,
+            l1x: create_target(ctx, low, SCGI_L1_FORMAT)?,
+            l1y: create_target(ctx, low, SCGI_L1_FORMAT)?,
+            l1z: create_target(ctx, low, SCGI_L1_FORMAT)?,
         })
-    }
-
-    fn destroy_views(&self, device: &Device) {
-        unsafe {
-            device.destroy_image_view(self.l0_view, None);
-            device.destroy_image_view(self.l1x_view, None);
-            device.destroy_image_view(self.l1y_view, None);
-            device.destroy_image_view(self.l1z_view, None);
-        }
     }
 
     fn push_images(&self, out: &mut Vec<vk::Image>) {
@@ -141,30 +115,14 @@ impl LowBundle {
 struct GuideBundle {
     pos: ScgiImage,
     norm: ScgiImage,
-    pos_view: vk::ImageView,
-    norm_view: vk::ImageView,
 }
 
 impl GuideBundle {
     fn create(ctx: &Context, low: vk::Extent2D) -> Result<Self> {
-        let device = &ctx.device;
-        let pos = create_target(ctx, low, SCGI_GUIDE_POS_FORMAT)?;
-        let norm = create_target(ctx, low, SCGI_GUIDE_NORM_FORMAT)?;
-        let pos_view = create_view(device, pos.image, SCGI_GUIDE_POS_FORMAT)?;
-        let norm_view = create_view(device, norm.image, SCGI_GUIDE_NORM_FORMAT)?;
         Ok(Self {
-            pos,
-            norm,
-            pos_view,
-            norm_view,
+            pos: create_target(ctx, low, SCGI_GUIDE_POS_FORMAT)?,
+            norm: create_target(ctx, low, SCGI_GUIDE_NORM_FORMAT)?,
         })
-    }
-
-    fn destroy_views(&self, device: &Device) {
-        unsafe {
-            device.destroy_image_view(self.pos_view, None);
-            device.destroy_image_view(self.norm_view, None);
-        }
     }
 
     fn push_images(&self, out: &mut Vec<vk::Image>) {
@@ -182,7 +140,6 @@ pub struct ScgiTargets {
     bundles: Vec<LowBundle>,
     guides: Vec<GuideBundle>,
     irradiance: Vec<ScgiImage>,
-    irradiance_views: Vec<vk::ImageView>,
     /// 静态预烘焙集：`sets[slot][parity][route]`。
     sets: [[[vk::DescriptorSet; ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
     sample_layout: vk::DescriptorSetLayout,
@@ -203,7 +160,6 @@ impl ScgiTargets {
             bundles: Vec::new(),
             guides: Vec::new(),
             irradiance: Vec::new(),
-            irradiance_views: Vec::new(),
             sets: [[[vk::DescriptorSet::null(); ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
             sample_layout: vk::DescriptorSetLayout::null(),
             sample_pool: vk::DescriptorPool::null(),
@@ -230,10 +186,10 @@ impl ScgiTargets {
             )?
         };
         let mut cursor = 0;
-        for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            for parity in 0..PARITIES {
-                for route in 0..ROUTE_COUNT {
-                    this.sets[slot][parity][route] = allocated[cursor];
+        for slot_sets in &mut this.sets {
+            for parity_sets in slot_sets {
+                for dst in parity_sets {
+                    *dst = allocated[cursor];
                     cursor += 1;
                 }
             }
@@ -292,15 +248,15 @@ impl ScgiTargets {
             self.guides.push(GuideBundle::create(ctx, low)?);
         }
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            let img = create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?;
-            let view = create_view(device, img.image, SCGI_IRRADIANCE_FORMAT)?;
-            self.irradiance.push(img);
-            self.irradiance_views.push(view);
+            self.irradiance
+                .push(create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?);
         }
         let general = vk::ImageLayout::GENERAL;
-        for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            let irr_view = self.irradiance_views[slot];
-            for parity in 0..PARITIES {
+        for (slot, (slot_sets, &sample_set)) in
+            self.sets.iter().zip(self.sample_sets.iter()).enumerate()
+        {
+            let irr_view = self.irradiance[slot].view;
+            for (parity, parity_sets) in slot_sets.iter().enumerate() {
                 let curr = parity;
                 let prev = 1 - parity;
                 let routes: [(usize, usize); ROUTE_COUNT] = [
@@ -312,35 +268,31 @@ impl ScgiTargets {
                 let hist = &self.bundles[prev];
                 let g_curr = &self.guides[curr];
                 let g_prev = &self.guides[prev];
-                for (r_idx, (in_idx, out_idx)) in routes.into_iter().enumerate() {
+                for ((in_idx, out_idx), &route_set) in routes.into_iter().zip(parity_sets.iter()) {
                     let inp = &self.bundles[in_idx];
                     let out = &self.bundles[out_idx];
-                    let mut w = DescriptorWriter::new(
-                        &SCGI_TARGET_SET_DESC,
-                        self.sets[slot][parity][r_idx],
-                    );
-                    w.image(0, inp.l0_view, general)
-                        .image(1, inp.l1x_view, general)
-                        .image(2, inp.l1y_view, general)
-                        .image(3, inp.l1z_view, general)
-                        .image(4, out.l0_view, general)
-                        .image(5, out.l1x_view, general)
-                        .image(6, out.l1y_view, general)
-                        .image(7, out.l1z_view, general)
-                        .image(8, hist.l0_view, general)
-                        .image(9, hist.l1x_view, general)
-                        .image(10, hist.l1y_view, general)
-                        .image(11, hist.l1z_view, general)
-                        .image(12, g_curr.pos_view, general)
-                        .image(13, g_curr.norm_view, general)
-                        .image(14, g_prev.pos_view, general)
-                        .image(15, g_prev.norm_view, general)
+                    let mut w = DescriptorWriter::new(&SCGI_TARGET_SET_DESC, route_set);
+                    w.image(0, inp.l0.view, general)
+                        .image(1, inp.l1x.view, general)
+                        .image(2, inp.l1y.view, general)
+                        .image(3, inp.l1z.view, general)
+                        .image(4, out.l0.view, general)
+                        .image(5, out.l1x.view, general)
+                        .image(6, out.l1y.view, general)
+                        .image(7, out.l1z.view, general)
+                        .image(8, hist.l0.view, general)
+                        .image(9, hist.l1x.view, general)
+                        .image(10, hist.l1y.view, general)
+                        .image(11, hist.l1z.view, general)
+                        .image(12, g_curr.pos.view, general)
+                        .image(13, g_curr.norm.view, general)
+                        .image(14, g_prev.pos.view, general)
+                        .image(15, g_prev.norm.view, general)
                         .image(16, irr_view, general);
                     w.submit(device)?;
                 }
             }
-            let mut sample_writer =
-                DescriptorWriter::new(&SCGI_SAMPLE_SET_DESC, self.sample_sets[slot]);
+            let mut sample_writer = DescriptorWriter::new(&SCGI_SAMPLE_SET_DESC, sample_set);
             sample_writer.image(0, irr_view, general);
             sample_writer.submit(device)?;
         }
@@ -447,15 +399,6 @@ impl ScgiTargets {
     }
 
     fn drop_targets(&mut self) {
-        for b in &self.bundles {
-            b.destroy_views(&self.device);
-        }
-        for g in &self.guides {
-            g.destroy_views(&self.device);
-        }
-        for view in self.irradiance_views.drain(..) {
-            unsafe { self.device.destroy_image_view(view, None) };
-        }
         self.bundles.clear();
         self.guides.clear();
         self.irradiance.clear();

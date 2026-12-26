@@ -1,4 +1,4 @@
-//! 选中描边单通道剪影掩码目标（D5 首次选中懒分配）：
+//! 选中描边单通道剪影掩码目标（首次选中按需懒分配）：
 //! - 启动期仅创建 [`OUTLINE_MASK_SET_DESC`] 描述符集布局，零显存分配；
 //! - 首次实际选中带网格实体时按当前窗口分辨率分配 `R8_UNORM × MAX_FRAMES_IN_FLIGHT` 掩码图；
 //! - 窗口 resize 时仅当已分配才同步重建（未分配零开销）；退出随 `DebugDrawGpu` 析构安全释放。
@@ -132,17 +132,12 @@ impl OutlineTargets {
         SetLayout::new(&OUTLINE_MASK_SET_DESC, self.layout)
     }
 
-    /// 首次选中需要画描边时按当前尺寸懒分配（若已分配且尺寸不符则按需对齐，需确保已排空）。
-    pub(crate) fn ensure_allocated(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-    ) -> Result<Option<(vk::Image, vk::ImageView, DescSet)>> {
+    /// 首次选中需要画描边时按当前尺寸懒分配（若已分配且尺寸不符则安全排空对齐）。
+    pub(crate) fn ensure_allocated(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         if extent.width == 0 || extent.height == 0 {
-            return Ok(None);
+            return Ok(());
         }
-        let need_alloc = self.allocation.is_none();
-        if need_alloc {
+        if self.allocation.is_none() {
             self.allocation = Some(OutlineAllocation::new(ctx, self.layout, extent)?);
         } else if let Some(alloc) = self.allocation.as_mut()
             && alloc.extent != extent
@@ -151,14 +146,7 @@ impl OutlineTargets {
             unsafe { ctx.device.device_wait_idle() }?;
             alloc.resize_images(ctx, extent)?;
         }
-        Ok(self.allocation.as_ref().map(|alloc| {
-            // 返回槽 0 占位；实际按调用方 slot 索引走 `slot_handles`
-            (
-                alloc.masks[0].image(),
-                alloc.masks[0].view(),
-                DescSet::new(&OUTLINE_MASK_SET_DESC, alloc.sets[0]),
-            )
-        }))
+        Ok(())
     }
 
     /// 取指定帧槽的 `(image, view, set)`（调用前须 `ensure_allocated`）。

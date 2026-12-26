@@ -5,9 +5,9 @@ use bevy::prelude::World;
 
 use ash_render_core::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use ash_render_core::core::device::one_shot_readback::readback_buffer_range;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::port_error::{
-    port_read_buffer as read_buffer, port_res as res, port_res_mut as res_mut,
-    port_u32_at as u32_at, PortError,
+    port_internal as internal_err, port_res as res, port_u32_at as u32_at, PortError,
 };
 use ash_render_core::feature_pass::RenderFeatureHost;
 use ash_render_core::resident::tables::instance_table::InstanceTable;
@@ -136,31 +136,34 @@ pub fn read_shadow_stats(
     let mark_bytes_needed = max_slot * SHADOW_CASCADES * 4;
     let mut slots = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
 
+    let frames = res::<FramePool>(world)?;
+    let ctx = res::<Context>(world)?;
+    let targets = res::<RenderFeatureHost>(world)?
+        .feature::<ShadowFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 ShadowFeature"))?
+        .gpu()
+        .targets();
+
     for frame_slot in 0..MAX_FRAMES_IN_FLIGHT {
-        let (ubo_bytes, mark_handle, count_bytes, compact) = {
-            let mut host = res_mut::<RenderFeatureHost>(world)?;
-            let gpu = host
-                .feature_mut::<ShadowFeature>()
-                .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 ShadowFeature"))?
-                .gpu_mut();
-            let compact = gpu.targets().compact();
-            let mark_handle = gpu.targets().mark_handle(frame_slot);
-            let targets = gpu.targets_mut();
-            let ubo_bytes = read_buffer(
-                targets.ubo(frame_slot),
-                SHADOW_UBO_SIZE as usize,
-                "shadow UBO 读失败",
-            )?;
-            let count_bytes = read_buffer(
-                targets.counts_readback_mut(frame_slot),
-                SHADOW_COUNTS_SIZE as usize,
-                "shadow 压缩计数镜像读失败",
-            )?;
-            (ubo_bytes, mark_handle, count_bytes, compact)
-        };
+        // 读取该槽 UBO、压缩计数与设备侧标记前先等待帧槽 fence 完成，消除在飞竞争。
+        frames
+            .wait_slot_fence(frame_slot)
+            .map_err(internal_err("等待阴影帧槽 fence 失败"))?;
+        let compact = targets.compact();
+        let built_mask = targets.built_cascades_mask(frame_slot);
+        let mark_handle = targets.mark_handle(frame_slot);
+        let mut ubo_bytes = [0u8; SHADOW_UBO_SIZE as usize];
+        targets
+            .ubo_ref(frame_slot)
+            .read(0, &mut ubo_bytes)
+            .map_err(internal_err("shadow UBO 读失败"))?;
+        let mut count_bytes = [0u8; SHADOW_COUNTS_SIZE as usize];
+        targets
+            .counts_readback_ref(frame_slot)
+            .read(0, &mut count_bytes)
+            .map_err(internal_err("shadow 压缩计数镜像读失败"))?;
         let mut gpu_marks = vec![0u8; mark_bytes_needed];
-        if mark_bytes_needed > 0 {
-            let ctx = res::<Context>(world)?;
+        if mark_bytes_needed > 0 && built_mask != 0 {
             readback_buffer_range(ctx, mark_handle, 0, &mut gpu_marks)
                 .map_err(|e| PortError::Internal(format!("shadow DEVICE_LOCAL 标记回读失败: {e}")))?;
         }
@@ -171,20 +174,26 @@ pub fn read_shadow_stats(
         let mut mismatches = [0u32; SHADOW_CASCADES];
         let mut gpu_visible = [0u32; SHADOW_CASCADES];
         let mut cpu_visible = [0u32; SHADOW_CASCADES];
-        for (slot, (wmin, wmax)) in boxes {
-            let mn: Vec3 = (*wmin).into();
-            let mx: Vec3 = (*wmax).into();
-            let diag = (mx - mn).length();
-            let tier_scales = [0.0_f32, 1.0, 2.5, 5.0];
-            for c in 0..SHADOW_CASCADES {
-                let gpu_vis = u32_at(&gpu_marks, *slot as usize * 16 + c * 4)? == 1;
-                let size_ok = c == 0
-                    || min_caster_texels <= 0.0
-                    || diag >= min_caster_texels * tier_scales[c] * decoded.texel_world[c];
-                let cpu_vis = size_ok && aabb_in_frustum(&decoded.planes[c], mn, mx);
-                gpu_visible[c] += u32::from(gpu_vis);
-                cpu_visible[c] += u32::from(cpu_vis);
-                mismatches[c] += u32::from(gpu_vis != cpu_vis);
+        // 与 `shaders/scene/shadow/shadow_build.wgsl::cascade_visible` 同源的级联投射体尺寸系数。
+        let tier_scales = [0.0_f32, 0.5, 2.0, 4.5];
+        if built_mask != 0 {
+            for (slot, (wmin, wmax)) in boxes {
+                let mn: Vec3 = (*wmin).into();
+                let mx: Vec3 = (*wmax).into();
+                let diag = (mx - mn).length();
+                for c in 0..SHADOW_CASCADES {
+                    if (built_mask & (1u8 << c)) == 0 {
+                        continue;
+                    }
+                    let gpu_vis = u32_at(&gpu_marks, *slot as usize * 16 + c * 4)? == 1;
+                    let size_ok = c == 0
+                        || min_caster_texels <= 0.0
+                        || diag >= min_caster_texels * tier_scales[c] * decoded.texel_world[c];
+                    let cpu_vis = size_ok && aabb_in_frustum(&decoded.planes[c], mn, mx);
+                    gpu_visible[c] += u32::from(gpu_vis);
+                    cpu_visible[c] += u32::from(cpu_vis);
+                    mismatches[c] += u32::from(gpu_vis != cpu_vis);
+                }
             }
         }
 

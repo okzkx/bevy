@@ -14,7 +14,7 @@ use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::resident::tables::instance_table::{
     InstanceTable, BLAS_ADDRESS_SIZE, TLAS_INSTANCE_SIZE,
 };
-use ash_render_core::stats::gpu_timer::GpuTimer;
+use ash_render_core::stats::perf_ledger::PerfLedger;
 
 use super::super::config::RayTracingSettings;
 use super::super::ray_tracing_gpu::RayTracingGpu;
@@ -99,9 +99,6 @@ pub fn read_ray_tracing_stats(world: &mut World) -> Result<RayTracingStatsSnapsh
             }
             None => (0, 0, 0, 0, 0, 0, None),
         };
-    let slot = world
-        .get_resource::<FramePool>()
-        .map_or(0, |f| f.current_index());
     let debug_active = supported && settings.enabled && settings.debug;
     let (rays, hits) = if debug_active
         && let Some(done_slot) = submitted_slot
@@ -134,13 +131,12 @@ pub fn read_ray_tracing_stats(world: &mut World) -> Result<RayTracingStatsSnapsh
     } else {
         (0, 0)
     };
-    let (ray_tracing_tlas_ms, ray_tracing_rays_ms) = match world.get_resource_mut::<GpuTimer>() {
-        Some(mut timer) => timer
-            .fetch_frame(slot)
-            .map_err(internal_err("GPU 光线求交计时取回失败"))?
-            .map_or((0.0, 0.0), |f| (f.rt_tlas_ms, f.rt_rays_ms)),
-        None => (0.0, 0.0),
-    };
+    let (ray_tracing_tlas_ms, ray_tracing_rays_ms) = world
+        .get_resource::<PerfLedger>()
+        .and_then(PerfLedger::latest)
+        .map_or((0.0, 0.0), |s| {
+            (s.gpu_ray_tracing_tlas_ms, s.gpu_ray_tracing_rays_ms)
+        });
     let (rays, hits, hit_rate, last_rays_ms) = if debug_active {
         let rate = if rays > 0 {
             f64::from(hits) / f64::from(rays)
@@ -249,10 +245,18 @@ pub fn read_ray_tracing_census(
     world: &mut World,
 ) -> Result<RayTracingCensusSnapshot, PortError> {
     let supported = res::<Context>(world)?.ray_tracing_support().enabled();
-    if !supported || world.get_resource::<RayTracingGpu>().is_none() {
+    let Some(rt_gpu) = world.get_resource::<RayTracingGpu>() else {
+        return Ok(RayTracingCensusSnapshot::Unavailable { supported });
+    };
+    if !supported {
         return Ok(RayTracingCensusSnapshot::Unavailable { supported });
     }
-    let slot = res::<FramePool>(world)?.current_index();
+    let tlas_slot = rt_gpu.pickable_tlas_slot();
+    let slot = tlas_slot.unwrap_or_else(|| {
+        world
+            .get_resource::<FramePool>()
+            .map_or(0, FramePool::current_index)
+    });
     let used = res::<InstanceTable>(world)?.used_object_slots();
     let n_slots = used.min(p.slots.unwrap_or(16).min(64)) as usize;
     let mut address_tables = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
@@ -285,10 +289,22 @@ pub fn read_ray_tracing_census(
             nonzero,
         });
     }
-    let count = world
-        .get_resource::<RayTracingGpu>()
-        .map_or(0, RayTracingGpu::last_instances)
-        .min(p.instances.unwrap_or(8).min(64));
+    let count = if tlas_slot.is_some() {
+        world
+            .get_resource::<RayTracingGpu>()
+            .map_or(0, RayTracingGpu::last_instances)
+            .min(p.instances.unwrap_or(8).min(64))
+    } else {
+        0
+    };
+    if let Some(done_slot) = tlas_slot
+        && count > 0
+        && let Some(frames) = world.get_resource::<FramePool>()
+    {
+        frames
+            .wait_slot_fence(done_slot)
+            .map_err(internal_err("等待 TLAS 槽位 fence 失败"))?;
+    }
     let buffer = res::<InstanceTable>(world)?.tlas_instance_buffer(slot);
     let mut bytes = vec![0u8; count as usize * TLAS_INSTANCE_SIZE as usize];
     if let Some(buffer) = buffer

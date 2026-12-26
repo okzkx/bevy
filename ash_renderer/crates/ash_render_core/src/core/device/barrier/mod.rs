@@ -32,6 +32,7 @@ mod tests {
         };
         let (src, dst) = merge_barrier_stages(img.src_stage, img.dst_stage, &[mem]);
         assert!(src.contains(vk::PipelineStageFlags::FRAGMENT_SHADER));
+        assert!(src.contains(vk::PipelineStageFlags::COMPUTE_SHADER));
         assert!(src.contains(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT));
         assert!(dst.contains(vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS));
         assert!(dst.contains(vk::PipelineStageFlags::COMPUTE_SHADER));

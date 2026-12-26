@@ -4,6 +4,12 @@ const PI: f32 = 3.141592653589793;
 const TWO_PI: f32 = 6.283185307179586;
 const FOUR_PI: f32 = 12.566370614359172;
 const GOLDEN_ANGLE: f32 = 2.399963229728653;
+// 实球谐前两带基函数常数：Y00 = 1/(2√π)，Y1 = √(3/(4π))。
+const SH_Y00: f32 = 0.28209479;
+const SH_Y1: f32 = 0.48860251;
+// SCGI 屏幕 RGBA16F 目标预曝光缩放及逆倍率（覆盖 100,000 lx 户外直光并保 FP16 尾数精度）。
+const GI_PRE_EXPOSURE: f32 = 0.01;
+const GI_INV_PRE_EXPOSURE: f32 = 100.0;
 
 // Interleaved Gradient Noise（Jimenez 2014）：屏幕空间高频蓝噪声近似，范围 [0, 1)。
 fn ign_noise(pixel: vec2f) -> f32 {
@@ -43,4 +49,14 @@ fn safe_normalize(v: vec3f, fallback: vec3f) -> vec3f {
 // 将法线翻转到面向向量 v 的一侧。
 fn face_forward(n: vec3f, v: vec3f) -> vec3f {
     return select(n, -n, dot(n, v) < 0.0);
+}
+
+// 无分支正交基（Duff 2017）：列向量为 (tangent, bitangent, n)，`basis * local` 将局部方向旋至世界空间。
+fn orthonormal_basis(n: vec3f) -> mat3x3f {
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    let bt = vec3f(b, s + n.y * n.y * a, -n.y);
+    return mat3x3f(t, bt, n);
 }

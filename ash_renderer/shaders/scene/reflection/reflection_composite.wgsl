@@ -27,6 +27,11 @@
 @group(4) @binding(0) var scgi_irradiance: texture_2d<f32>;
 @group(5) @binding(0) var ssao_ao: texture_2d<f32>;
 
+struct PushReflectionComposite {
+    roughness_cutoff: f32,
+}
+var<immediate> push: PushReflectionComposite;
+
 // SCGI 辐照度采样：坐标按尺寸钳制，GI 关闭绑定 1×1 兜底图时不越界。
 fn scgi_at(pixel: vec2i) -> vec4f {
     let size = vec2i(vec2u(textureDimensions(scgi_irradiance)));
@@ -56,20 +61,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (depth <= 1e-6) {
         return vec4f(base.rgb, 1.0);
     }
-    // 粗糙表面提前早退：p_ibl = sqrt(matparam.b² + n_variance) >= matparam.b，
-    // 当 p_ibl >= 0.35 时 gate_target_r 恒为 0，直接跳过整个 9–25 tap 双边上采样核。
+    // 粗糙表面早退：与步进端共用同一粗糙度阈值，避免硬编码截断与平滑面双重衰减。
     let matparam = textureSampleLevel(matparam_tex, gbuf_sampler, in.uv, 0.0);
     let p_ibl = ibl_roughness_from_variance(matparam.b, n_variance);
-    let gate_target_r = saturate(1.0 - p_ibl / 0.35);
-    if (gate_target_r <= 0.0) {
+    let cutoff = max(push.roughness_cutoff, 1e-3);
+    if (p_ibl >= cutoff) {
         return vec4f(base.rgb, 1.0);
     }
+    // 仅在阈值边界（85%..100%）做平滑收口，避免跨粗糙边界的硬边。
+    let edge_guard = smoothstep(cutoff, cutoff * 0.85, p_ibl);
 
     // 半分辨率反射图深度感知双边上采样：storage 图停在 GENERAL 布局，邻域 textureLoad 加权
     // 消除半分辨率阶梯，并按深度相似度拦住跨轮廓渗漏。
     let half = vec2f(textureDimensions(reflection));
     let inv_half = vec2f(1.0) / half;
-    let texel = in.uv * half - vec2f(0.5);
+    // texel 落在当前半分辨率纹素坐标空间内，i0 指向所属半分辨率纹素，核距与 tuv 纹素中心严格同源。
+    let texel = in.uv * half;
     let i0 = vec2i(floor(texel));
     let hi = vec2i(half) - vec2i(1);
     // 核宽以「半分辨率 texel」为单位定义（平面地板 5×5、曲面 3×3），按分辨率比例缩放保持世界足迹一致。
@@ -84,7 +91,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     for (var oy = -radius; oy <= radius; oy = oy + 1) {
         for (var ox = -radius; ox <= radius; ox = ox + 1) {
             let o = vec2i(ox, oy);
-            let d = texel - vec2f(i0 + o) - vec2f(0.5);
+            let d = texel - (vec2f(i0 + o) + vec2f(0.5));
             let bw = max(0.0, 1.0 - abs(d.x) * inv_radius) * max(0.0, 1.0 - abs(d.y) * inv_radius);
             if (bw <= 0.0) {
                 continue;
@@ -109,7 +116,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         r = csum / wacc;
         w = clamp(wacc / max(wsum, 1e-5), 0.0, 1.0);
     }
-    let w_eff = w * gate_target_r;
+    let w_eff = w * edge_guard;
     if (w_eff <= 0.0) {
         return vec4f(base.rgb, 1.0);
     }
@@ -148,7 +155,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                     );
                     let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
                     let indoor_weight = max(eff_local - spec_occ, 0.0);
-                    let irr_raw = irr.rgb * 100.0;
+                    let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
                     spec = spec + scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
                 }
             }

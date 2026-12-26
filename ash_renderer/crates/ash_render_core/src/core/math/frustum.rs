@@ -1,9 +1,7 @@
-//! 纯 CPU 视锥平面提取、包围盒保守可见判定与 LOD 缺口位图解码（零 Vulkan / 上层通道依赖）。
+//! 纯 CPU 视锥平面提取与包围盒保守可见判定（零 Vulkan / 业务契约依赖）。
 //! 供可见性链、阴影级联裁剪与场景驻留管理器共用。
 
 use bevy::math::{Mat4, Vec2, Vec3, Vec4};
-
-use crate::core::contracts::lod::MAX_LOD_LEVELS;
 
 /// 视锥六平面提取（Gribb-Hartmann，列主序 `view_proj`）：每个平面是 world 空间
 /// 半空间 `(a,b,c,d)`，**`dot(p, plane) ≥ 0` 为内侧**。顺序 = 左/右/下/上/近/远；
@@ -82,19 +80,11 @@ pub fn aabb_screen_rect(
     Some((px_min, px_max, depth_max))
 }
 
-/// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表。
-#[must_use]
-pub fn decode_lod_gap_bits(bits: u32) -> Vec<u32> {
-    (0..MAX_LOD_LEVELS)
-        .filter(|level| (bits >> level) & 1 == 1)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use bevy::math::{Mat4, Vec3, Vec4};
 
-    use super::{aabb_outside_plane, aabb_visible, decode_lod_gap_bits, frustum_planes};
+    use super::{aabb_outside_plane, aabb_visible, frustum_planes};
 
     /// 恒等 view_proj 的六平面 = NDC 盒半空间（D3D 型 Z[0,1]），钉死行组合约定。
     #[test]
@@ -156,12 +146,5 @@ mod tests {
             Vec3::new(-4.0, 2.0, 0.0),
             Vec3::new(-2.0, 4.0, 1.0),
         ));
-    }
-
-    #[test]
-    fn decode_lod_gap_bits_unpacks_set_levels() {
-        assert_eq!(decode_lod_gap_bits(0b101), vec![0, 2]);
-        assert_eq!(decode_lod_gap_bits(0b1010), vec![1, 3]);
-        assert!(decode_lod_gap_bits(0).is_empty());
     }
 }

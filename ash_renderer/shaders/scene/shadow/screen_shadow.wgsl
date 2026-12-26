@@ -2,10 +2,11 @@
 // 排在 ④ G-buffer 转只读之后、⑤ gbuffer_composite 之前，输出 R8_UNORM 阴影可见度。
 // 特性：
 // - 天空背景（depth == 0）与背光面（NoL <= 0）零采样早退
-// - 硬件 sampler_comparison + 世界角半径物理 PCSS + RPDB + IGN 级间过渡 + 远距淡出
+// - 硬件 sampler_comparison + 世界角半径物理 PCSS + RPDB + 蓝噪声级间过渡 + 远距淡出
 // - 屏幕空间短步进接触阴影（Screen-Space Contact Shadows），消灭路沿/墙脚/杆底漂浮感
 // #import core/fullscreen
 // #import core/frame
+// #import lighting/brdf
 // #import lighting/shadow_ubo
 // #import lighting/shadow
 // #import lighting/shadow_geom
@@ -44,6 +45,13 @@ fn screen_space_contact_shadow(
     // 循环外把射线起终点投到裁剪空间，步进内做线性插值省掉每步 mat4×vec4 与纹理尺寸查询。
     let clip_start = frame.view_proj * vec4f(start_pos, 1.0);
     let clip_span = frame.view_proj * vec4f(l * ray_len, 0.0);
+    // 循环外提取 inv_view_proj 第四行，用精确投影公式换算线性视深，兼容任意透视投影。
+    let inv_row3 = vec4f(
+        frame.inv_view_proj[0].w,
+        frame.inv_view_proj[1].w,
+        frame.inv_view_proj[2].w,
+        frame.inv_view_proj[3].w,
+    );
     let screen_dims = vec2<i32>(vec2u(textureDimensions(depth_tex)));
     let screen_dims_f = vec2f(screen_dims);
     let screen_max = screen_dims - vec2<i32>(1);
@@ -68,8 +76,8 @@ fn screen_space_contact_shadow(
         if (scene_z <= 0.0) {
             continue;
         }
-        let ray_linear = near / max(ndc.z, 1e-6);
-        let scene_linear = near / max(scene_z, 1e-6);
+        let ray_linear = clip.w;
+        let scene_linear = 1.0 / max(dot(inv_row3, vec4f(ndc.x, ndc.y, scene_z, 1.0)), 1e-7);
         let dz = ray_linear - scene_linear;
         // 仅当光线刚好穿过前方紧邻几何（min_dz < dz < max_dz）时判接触遮挡
         if (dz > min_dz && dz < max_dz) {
@@ -94,10 +102,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (depth <= 0.0) {
         return vec4f(1.0, 0.0, 0.0, 1.0);
     }
-    let n_raw = textureLoad(normal_tex, pixel_i, 0).xyz;
-    let n_len = length(n_raw);
-    let shading_n = select(vec3f(0.0, 1.0, 0.0), n_raw / max(n_len, 1e-6), n_len > 1e-5);
-    let l = normalize(select(vec3f(0.0, 1.0, 0.0), frame.dir_to_light.xyz, length(frame.dir_to_light.xyz) > 1e-5));
+    let shading_n = safe_normalize(textureLoad(normal_tex, pixel_i, 0).xyz, vec3f(0.0, 1.0, 0.0));
+    let l = safe_light_dir(frame.dir_to_light.xyz);
     let world_pos = world_from_depth(in.uv, depth, frame.inv_view_proj);
     let dims = vec2<i32>(vec2u(textureDimensions(depth_tex)));
     // 统一采用深度重建干净几何平面法线做阴影抬升、解析斜率补偿与接触阴影，剥离法线贴图凹凸噪音。

@@ -30,25 +30,16 @@ struct PushSsao {
     intensity: f32,
     steps: u32,
     frame: u32,
-    // bit0 = 全分辨率诊断模式（判定线 4 的半/全对照）：按全分辨率像素中心采样、
-    // 写进绑在 b0 的全分辨率图；正常渲染为 0（半分辨率 + 上采样）。
+    // bit0 = 全分辨率诊断模式：按全分辨率像素中心采样并直写 b0，正常渲染为 0（半分辨率 + 上采样）。
     flags: u32,
 }
 
 var<immediate> push: PushSsao;
 
-// Interleaved Gradient Noise：同帧内相邻像素的旋转角不同，把 4 方向×steps 的采样
-// 图案打散成近似均匀的半球覆盖（不做时域累积，见边界）。
+// Interleaved Gradient Noise：同帧内相邻像素的旋转角不同，将 4 方向×steps 采样打散成近似均匀半球覆盖。
 fn ign(pixel: vec2u, frame_index: u32) -> f32 {
     let p = vec2f(pixel) + vec2f(0.5) + f32(frame_index & 63u);
     return ign_noise(p);
-}
-
-fn basis_from_normal(n: vec3f) -> mat3x3f {
-    let up = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.99);
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    return mat3x3f(t, b, n);
 }
 
 fn ssao_tap_occluded(
@@ -103,9 +94,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let v = safe_normalize(frame.camera_pos.xyz - world, vec3f(0.0, 0.0, 1.0));
     let n_raw = safe_normalize(textureLoad(normal_tex, vec2i(pix), 0).xyz, vec3f(0.0, 1.0, 0.0));
     let n = face_forward(n_raw, v);
-    let basis = basis_from_normal(n);
-    // 旋转相位：正常按帧号轮换；诊断模式（flags bit1）冻结到 0，且用 pix/2 索引，
-    // 让半分辨率像素 (x,y) 与全分辨率像素 (2x,2y) 拿到同一组采样方向（判定线 4 的对照口径）。
+    let basis = orthonormal_basis(n);
+    // 旋转相位：正常按帧号轮换；诊断模式（flags bit1）冻结到 0 并按 pix/2 索引，
+    // 使半分辨率 (x,y) 与全分辨率 (2x,2y) 共用同一组采样方向。
     let frozen = (push.flags & 2u) != 0u;
     let seed_index = select(push.frame, 0u, frozen);
     let seed = ign(pix / 2u, seed_index) * 2.0 * PI;

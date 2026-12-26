@@ -27,6 +27,12 @@ pub(super) fn create(
     usage: vk::ImageUsageFlags,
     aspect: vk::ImageAspectFlags,
 ) -> Result<Attachment> {
+    if extent.width == 0 || extent.height == 0 {
+        return Err(VulkanError::Init(format!(
+            "附件图像尺寸不得为零（{}x{}）",
+            extent.width, extent.height
+        )));
+    }
     // # Safety:create_image 参数全为合法常量 + 调用方查过的格式/usage,无裸指针
     let image = unsafe {
         ctx.device.create_image(

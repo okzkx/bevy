@@ -40,8 +40,7 @@ impl VirtualCursor<'_> {
         }
         let s = self.scale.clamp(0.5, 2.5);
         let tip = egui::pos2(pos.x, pos.y);
-        // 用 Order::Debug 裸画笔：压在所有工具窗口/Tooltip/坐标轴指示器上方，且不注册 Area，
-        // 绝不进入 `ctx.layer_id_at`，零干扰点击命中与 `PointerCapture` 仲裁。
+        // 用 Order::Debug 裸画笔置顶绘制且不注册 Area，不参与 `ctx.layer_id_at` 命中仲裁。
         let painter = self.ctx.layer_painter(egui::LayerId::new(
             egui::Order::Debug,
             egui::Id::new("virtual_cursor"),

@@ -5,10 +5,12 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 use ash_common::bytes::half_to_f32;
-use ash_render_core::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::readback_image_region;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::port_error::{port_internal as internal_err, port_res as res, PortError};
 use ash_render_core::feature_pass::RenderFeatureHost;
+use crate::{clamp_stats_region, resolve_frame_slot};
 use crate::reflection::config::ReflectionSettings;
 use crate::reflection::reflection_feature::ReflectionFeature;
 use ash_render_core::stats::perf_ledger::PerfLedger;
@@ -46,25 +48,9 @@ pub struct SsrStatsSnapshot {
     pub sample_stride: Option<u32>,
 }
 
-/// 校验并解析帧槽号：显式传入越界槽位返回 `PortError::InvalidParams`，绝不索引越界 panic。
-fn resolve_slot(requested: Option<u32>, written: Option<usize>) -> Result<usize, PortError> {
-    match requested {
-        Some(s) => {
-            let slot = s as usize;
-            if slot >= MAX_FRAMES_IN_FLIGHT {
-                return Err(PortError::invalid_params(format!(
-                    "slot {s} 越界（有效范围 0..{MAX_FRAMES_IN_FLIGHT}）"
-                )));
-            }
-            Ok(slot)
-        }
-        None => Ok(written.unwrap_or(0)),
-    }
-}
-
 /// `ash_renderer/ssr_stats`：SSR 参数、`ssr_ms` 与反射图 1/16 二维抽样统计。
 ///
-/// 关档、目标未建或尚未完成任何有效帧写入（`written == None`）时不触发回读。
+/// 关档、目标未建或目标帧槽尚未完成有效写入时不触发回读。
 ///
 /// # Errors
 /// `slot` 越界、资源缺席或反射图读回失败。
@@ -77,14 +63,18 @@ pub fn read_ssr_stats(p: SsrStatsParams, world: &World) -> Result<SsrStatsSnapsh
     let extent = targets.half_extent();
     let full_extent = targets.full_extent();
     let written = targets.ledger().written_slot();
-    let slot = resolve_slot(p.slot, written)?;
+    let slot = resolve_frame_slot(p.slot, written)?;
     let ssr_ms = res::<PerfLedger>(world)?
         .percentile(0.5, |s| s.gpu_ssr_ms)
         .map(f64::from);
-    let (rx, ry, rw, rh) = stats_region(p.rect, extent);
+    let (rx, ry, rw, rh) = clamp_stats_region(p.rect, extent);
 
-    // 关档、尺寸为零或尚未完成首帧写入时不触发 GPU 回读，避免读回未初始化显存
-    if !settings.enabled || extent.width == 0 || extent.height == 0 || written.is_none() {
+    // 关档、尺寸为零或所选槽位尚未完成有效写入时不触发 GPU 回读，避免读回未初始化显存。
+    if !settings.enabled
+        || extent.width == 0
+        || extent.height == 0
+        || !targets.ledger().is_slot_valid(slot)
+    {
         return Ok(SsrStatsSnapshot {
             settings,
             ssr_ms,
@@ -103,6 +93,10 @@ pub fn read_ssr_stats(p: SsrStatsParams, world: &World) -> Result<SsrStatsSnapsh
     let bytes = if rw == 0 || rh == 0 {
         Vec::new()
     } else {
+        if let Some(pool) = world.get_resource::<FramePool>() {
+            pool.wait_slot_fence(slot)
+                .map_err(internal_err("等待 SSR 帧槽 fence 失败"))?;
+        }
         let ctx = res::<Context>(world)?;
         let image = targets
             .image_checked(slot)
@@ -141,19 +135,6 @@ pub fn read_ssr_stats(p: SsrStatsParams, world: &World) -> Result<SsrStatsSnapsh
         written,
         sample_stride: Some(READBACK_STRIDE),
     })
-}
-
-/// 解析并裁剪 `ssr_stats` 的统计矩形：缺省整帧，越界部分裁到图内。
-fn stats_region(rect: Option<[u32; 4]>, extent: vk::Extent2D) -> (u32, u32, u32, u32) {
-    let (x, y, w, h) = match rect {
-        Some([x, y, w, h]) => (x, y, w, h),
-        None => (0, 0, extent.width, extent.height),
-    };
-    let x = x.min(extent.width);
-    let y = y.min(extent.height);
-    let w = w.min(extent.width - x);
-    let h = h.min(extent.height - y);
-    (x, y, w, h)
 }
 
 /// 2D 4×4 均匀抽样扫描反射图：数有限命中纹素（`w > HIT_W`）、有限样本数与 `w` 均值。
@@ -204,15 +185,16 @@ mod tests {
 
     #[test]
     fn resolve_slot_rejects_out_of_range_without_panic() {
-        assert_eq!(resolve_slot(None, None).unwrap(), 0);
-        assert_eq!(resolve_slot(None, Some(1)).unwrap(), 1);
-        assert_eq!(resolve_slot(Some(0), Some(1)).unwrap(), 0);
+        use ash_render_core::core::device::context::MAX_FRAMES_IN_FLIGHT;
+        assert_eq!(resolve_frame_slot(None, None).unwrap(), 0);
+        assert_eq!(resolve_frame_slot(None, Some(1)).unwrap(), 1);
+        assert_eq!(resolve_frame_slot(Some(0), Some(1)).unwrap(), 0);
         assert!(matches!(
-            resolve_slot(Some(MAX_FRAMES_IN_FLIGHT as u32), Some(0)),
+            resolve_frame_slot(Some(MAX_FRAMES_IN_FLIGHT as u32), Some(0)),
             Err(PortError::InvalidParams(_))
         ));
         assert!(matches!(
-            resolve_slot(Some(99), None),
+            resolve_frame_slot(Some(99), None),
             Err(PortError::InvalidParams(_))
         ));
     }

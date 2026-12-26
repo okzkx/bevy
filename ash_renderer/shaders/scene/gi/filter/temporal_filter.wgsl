@@ -5,10 +5,10 @@
 // （辐照度双份），本文件的 b14/b15 有固定角色（空间输出 / 时域输出），不参与那个奇偶——
 // 复用同一索引会读到"上一帧的上一帧"。
 //
-// 首次出现或屏幕链不连续时直取 A：b15.l0.w 是有限的 23-bit 帧戳，分配时清零，
-// 只有上一帧的已估计结果可作历史。预热会一次增加多次 update_count，不能据此判断首帧。
+// 首次出现或屏幕链不连续时直取 A：`b15.l0.w` 与 `b15.l1x.w` 分别存帧号低/高 16 位加 1
+//（拼合完整 32-bit 帧戳，分配时清零），仅上一帧的已估计结果可作历史；预热会一次累加多次 update_count，不以 >1 判首帧。
 //
-// 线程 = 池容量（每线程一条 patch，空槽直接返回）。
+// 调度：按紧凑活跃表 `active_patches` 间接派发（长度取 `dispatch_args[3]`）。
 //
 // 接口：set0 帧 UBO（只用集序占位）；set1 GI 表（b5 统计 / b6 patch→cell / b9 GI UBO /
 // b14 空间输出 / b15 时域输出）；push 24B。
@@ -27,7 +27,7 @@
 @group(1) @binding(18) var<storage, read> active_patches: array<u32>;
 @group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
 
-// push 布局与 `src/render/passes/gi/filtering.rs` 的 `pack_temporal_filter_push` 一一对应。
+// push 布局与 `ash_render_features::gi::passes::world_filter::pack_temporal_filter_push` 一一对应。
 struct PushTemporalFilter {
     // 0 = 直拷（B = A）；1 = 时域混合。
     enabled: u32,
@@ -37,7 +37,7 @@ struct PushTemporalFilter {
     frame_index: u32,
     // 0 = 读 b14（空间滤波输出）；1 = 空间滤波已跳过，直读 b3/b4 原始估计。
     read_raw: u32,
-    // 平滑度 [0,1]：w = lerp(0.9, 0.95, smoothing)。
+    // 平滑度 [0,1]：w = mix(0.0, 0.50, smoothing)。
     smoothing: f32,
     // 对齐填充（保持 24B）。
     pad0: f32,

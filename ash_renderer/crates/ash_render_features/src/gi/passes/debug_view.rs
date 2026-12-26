@@ -1,4 +1,4 @@
-//! patch 调试视图（覆盖图 / 方片 / 体素线框）录制束，画在 ⑧ 段 SMAA 前 LDR 目标上。
+//! patch 调试视图（覆盖图 / 方片 / 体素线框）录制束，画在 ⑨ 后处理 `AfterPostLdr`（SMAA 前 LDR 目标）上。
 
 use ash::{vk, Device};
 
@@ -10,10 +10,9 @@ use ash_render_core::core::record::graphics::{
     PipelineRef,
 };
 
-pub const GI_VIEW_PUSH_SIZE: u32 = 16;
-pub const VOXEL_WIRE_PUSH_SIZE: u32 = 32;
+use crate::gi::resources::{GI_VIEW_PUSH_SIZE, VOXEL_WIRE_PUSH_SIZE};
 
-/// ⑧ 段 patch 视图的录制输入。
+/// ⑨ 后处理 `AfterPostLdr` patch 调试视图的录制输入。
 #[derive(Clone, Copy)]
 pub struct GiViewDraw {
     pub cover: Option<PipelineRef>,
@@ -161,7 +160,7 @@ pub(crate) struct ViewDrawCtx<'a> {
     pub(crate) ldr: (vk::ImageView, vk::Image, vk::Extent2D),
 }
 
-/// 按当前设置与管线组装 ⑧ 段 GI 调试视图录制束（全关时返回 `None`）。
+/// 按当前设置与管线组装 `AfterPostLdr` GI 调试视图录制束（全关时返回 `None`）。
 #[must_use]
 pub(crate) fn build_view_draw(ctx: ViewDrawCtx<'_>) -> Option<GiViewDraw> {
     let cover = ctx.settings.cover_enabled().then(|| ctx.pipelines.cover());
@@ -170,7 +169,14 @@ pub(crate) fn build_view_draw(ctx: ViewDrawCtx<'_>) -> Option<GiViewDraw> {
     if cover.is_none() && marker.is_none() && wire.is_none() {
         return None;
     }
-    let wire_edges = ctx.config.cascades * ctx.config.res * ctx.config.res * ctx.config.res * 3;
+    let res = ctx.config.res;
+    let wire_edges = ctx
+        .config
+        .cascades
+        .saturating_mul(res)
+        .saturating_mul(res)
+        .saturating_mul(res)
+        .saturating_mul(3);
     let wire_options = u32::from(ctx.settings.voxel_wire_finest_only) << 1;
     Some(GiViewDraw {
         cover,

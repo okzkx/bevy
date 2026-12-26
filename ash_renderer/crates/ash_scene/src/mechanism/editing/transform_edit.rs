@@ -1,9 +1,8 @@
-//! Transform 编辑由 egui 与 BRP 共用。
-//! UI 在 egui pass 后、Transform 传播前应用队列；BRP 直接调用 [`apply_transform_edit`]。
+//! Transform 编辑与欧拉角换算：由 BRP 与场景生成共用。
 
 use bevy::{math::EulerRot, prelude::*};
 
-use ash_macros::system;
+use super::scene_op_error::TransformEditError;
 
 /// 一次 Transform 修改；旋转以度数输入，并按 YXZ 顺序转换。
 #[derive(Clone, Debug, Default)]
@@ -13,18 +12,27 @@ pub struct TransformEdit {
     pub scale: Option<Vec3>,
 }
 
-use super::scene_op_error::TransformEditError;
-
-/// egui pass 生成、[`apply_transform_edits`] 消费的编辑队列。
-#[derive(Resource, Default)]
-pub struct TransformEditQueue(pub Vec<(Entity, TransformEdit)>);
-
-/// 仅覆盖 Some 指定的字段；目标须存在且包含 `Transform`。
+/// 仅覆盖 Some 指定的字段；目标须存在且包含 `Transform`，且全部数值分量须为有限数。
 pub fn apply_transform_edit(
     world: &mut World,
     entity: Entity,
     edit: TransformEdit,
 ) -> Result<(), TransformEditError> {
+    if edit.translation.is_some_and(|v| !v.is_finite()) {
+        return Err(TransformEditError::InvalidParams(
+            "translation 必须为有限三维向量",
+        ));
+    }
+    if edit.rotation_euler_deg.is_some_and(|v| !v.is_finite()) {
+        return Err(TransformEditError::InvalidParams(
+            "rotation_euler_deg 必须为有限三维向量",
+        ));
+    }
+    if edit.scale.is_some_and(|v| !v.is_finite()) {
+        return Err(TransformEditError::InvalidParams(
+            "scale 必须为有限三维向量",
+        ));
+    }
     world
         .get_entity(entity)
         .map_err(|_| TransformEditError::EntityMissing)?;
@@ -51,18 +59,4 @@ pub fn euler_deg_yxz(e: Vec3) -> Quat {
         e.y.to_radians(),
         e.z.to_radians(),
     )
-}
-
-/// 单条编辑失败时记录警告并丢弃该项，继续处理后续编辑。
-#[system]
-pub fn apply_transform_edits(world: &mut World) {
-    let Some(mut queue) = world.get_resource_mut::<TransformEditQueue>() else {
-        return;
-    };
-    let edits = std::mem::take(&mut queue.0);
-    for (entity, edit) in edits {
-        if let Err(e) = apply_transform_edit(world, entity, edit.clone()) {
-            warn!("Transform 编辑被拒（{e:?}）：实体 {entity:?}，编辑 {edit:?}");
-        }
-    }
 }

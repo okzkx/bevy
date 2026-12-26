@@ -8,9 +8,6 @@ use ash_render_core::core::binding::set_layout::{SetLayout, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::{
-    RenderPackLifecycle, RenderPackTier, ResizeContext,
-};
 
 use super::passes::scheduler::{
     prepare_reflection_draw, ReflectionPrepareInput, ReflectionPrepared, ReflectionSubmitted,
@@ -65,28 +62,21 @@ pub struct ReflectionGpu {
     targets: ReflectionTargets,
 }
 
-impl RenderPackLifecycle for ReflectionGpu {
-    fn pack_name(&self) -> &'static str {
-        "ReflectionGpu"
-    }
-
-    fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Feature
-    }
-
-    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
-        let scale = self.targets.scale();
-        self.targets.ensure_idle(rc.ctx, rc.extent, scale)
-    }
-
-    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
-        self.pipelines
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
-    }
-}
-
 impl ReflectionGpu {
+    /// 热重载受影响的反射管线；任一管线重建后清空时域历史账本防止旧历史串帧。
+    pub(super) fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let before = r.rebuilt_len();
+        self.pipelines.reload_if_affected(r)?;
+        if r.rebuilt_len() > before {
+            self.targets.ledger_mut().reset();
+        }
+        Ok(())
+    }
+
+    /// 场景卸载时重置时域历史账本，避免跨场景残影与跨场统计误读。
+    pub(super) fn reset_history(&mut self) {
+        self.targets.ledger_mut().reset();
+    }
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按当前 scale 幂等重建反射目标。
     ///
@@ -111,12 +101,14 @@ impl ReflectionGpu {
         Ok(prepare_reflection_draw(&self.targets, &self.pipelines, input))
     }
 
-    /// 仅在 `queue_submit` 成功后调用：翻转时域历史奇偶、记下投影矩阵/位姿并发布新鲜槽位。
+    /// 仅在 `queue_submit` 成功后调用：翻转时域历史奇偶、记下投影矩阵/位姿或清除未录槽位。
     pub fn on_submitted(&mut self, slot: usize, submitted: Option<ReflectionSubmitted>) {
         if let Some(sub) = submitted {
             self.targets
                 .ledger_mut()
                 .on_submitted(slot, sub.view_proj, sub.camera);
+        } else {
+            self.targets.ledger_mut().clear_slot(slot);
         }
     }
 

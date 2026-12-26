@@ -4,8 +4,9 @@
 // `samplers: binding_array<sampler>`。
 // #import core/frame
 // #import core/instance
+// #import core/math
 
-// 最小 perceptualRoughness（取 Filament 桌面档）；clamp 在材质换算端做，光照端直用。
+// 最小感知粗糙度下界，防止镜面高光退化；在材质换算端钳制，光照端直接使用。
 const MIN_PERCEPTUAL_ROUGHNESS: f32 = 0.045;
 
 struct VsOut {
@@ -17,8 +18,8 @@ struct VsOut {
     @location(4) color: vec4f,
 }
 
-// 模型的法线矩阵（cofactor 形态）：与逆转置只差行列式倒数这一标量，normalize
-// 后消失；免 WGSL 无 inverse() 内建的限制，非均匀缩放正确。
+// 模型的伴随余子矩阵：非均匀缩放保持法线垂直，负缩放（det < 0）会整体取反并连同绕向翻转，
+// 片元段须配合 `!front_facing` 二次翻正还原可见侧朝向。
 fn normal_cofactor(m: mat4x4f) -> mat3x3f {
     let a = m[0].xyz;
     let b = m[1].xyz;
@@ -92,4 +93,38 @@ fn sample_surface(mat: MaterialRecord, uv: vec2f) -> SurfaceSample {
     }
     s.emissive = emissive;
     return s;
+}
+
+// 屏幕空间余切框架（Schüler 2015）：入参为一致控制流内预取的位置与 UV 偏导数，供不透明与透明前向共用。
+fn cotangent_frame(n: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f) -> mat3x3f {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let t_len2 = dot(t, t);
+    let b_len2 = dot(b, b);
+    let t_d = select(vec3f(0.0), t * inverseSqrt(max(t_len2, 1e-20)), t_len2 > 1e-20);
+    let b_d = select(vec3f(0.0), b * inverseSqrt(max(b_len2, 1e-20)), b_len2 > 1e-20);
+    return mat3x3f(t_d, b_d, n);
+}
+
+// 采样法线贴图并沿余切空间扰动已翻正的几何法线；无法线贴图时直接返回几何法线。
+fn perturb_surface_normal(
+    mat: MaterialRecord,
+    geom_n: vec3f,
+    uv: vec2f,
+    p_dx: vec3f,
+    p_dy: vec3f,
+    uv_dx: vec2f,
+    uv_dy: vec2f,
+) -> vec3f {
+    if (mat.tex_normal == NO_TEXTURE) {
+        return geom_n;
+    }
+    let tbn = cotangent_frame(geom_n, p_dx, p_dy, uv_dx, uv_dy);
+    let nt = textureSampleGrad(
+        textures[mat.tex_normal], samplers[mat.sampler_index], uv, uv_dx, uv_dy,
+    ).xy * 2.0 - 1.0;
+    let nz = sqrt(max(0.0, 1.0 - dot(nt, nt)));
+    return safe_normalize(tbn * vec3f(nt, nz), geom_n);
 }

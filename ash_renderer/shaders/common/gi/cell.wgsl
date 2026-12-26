@@ -7,6 +7,7 @@
 // - 级联归属用球判据（距离 < voxel·(res/2−1.5)），存储是立方体，角落 cell 判出界不分配。
 // - 方向桶复用 core/octahedral.wgsl 的 4×4 八面体映射（16 桶），不另写一份。
 // #import core/frame
+// #import core/math
 // #import core/octahedral
 
 // patch 池空槽哨兵（cell→patch 与 patch→cell 双向都用它）。
@@ -16,16 +17,12 @@ const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 // 级联数上限（GI UBO 的级联偏移数组长度）。
 const MAX_CASCADES: u32 = 8u;
-// 深度不连续剔除门限：与 Rust 镜像 `volume::DEPTH_EDGE_RELATIVE` 严格一致。
+// 深度不连续剔除门限：与宿主镜像 `ash_render_features::gi::config::volume::DEPTH_EDGE_RELATIVE` 严格一致。
 const DEPTH_EDGE_RELATIVE: f32 = 0.015;
 // 体素微偏置比例：沿表面法线推出 0.1 个体素边长，消除整数坐标建筑墙/地面的体素 Z-fighting。
 const VOXEL_WARP_SCALE: f32 = 0.1;
-// 屏幕 RGBA16F 目标的稳态预曝光缩放（0.01 = 1/100）：将 [0.006 lx .. 6,550,000 lx] 全部压入
-// FP16 正规数区，100,000 lx 户外直光零 Inf/NaN 且 L=1 常量天空保持全 10-bit 尾数精度。
-const GI_PRE_EXPOSURE: f32 = 0.01;
-const GI_INV_PRE_EXPOSURE: f32 = 100.0;
 
-// ---- 跨端记录结构（Rust 镜像在 src/render/resident/tables/surface_cache.rs）----
+// ---- 跨端记录结构（宿主镜像见 `ash_render_features::gi::resources::table_schema`）----
 
 // patch 几何：位置 + 平面法线（w 未用）。
 struct PatchGeometry {
@@ -225,9 +222,5 @@ fn flat_normal(
     if (dot(cross_normal, cross_normal) < 1e-24) {
         return vec3f(0.0);
     }
-    var n = normalize(cross_normal);
-    if (dot(n, camera_pos - p) < 0.0) {
-        n = -n;
-    }
-    return n;
+    return face_forward(normalize(cross_normal), camera_pos - p);
 }

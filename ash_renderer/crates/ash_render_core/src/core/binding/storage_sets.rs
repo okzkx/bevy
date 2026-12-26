@@ -31,7 +31,13 @@ pub unsafe fn create_sets<const N: usize>(
             desc.name
         ))
     })?;
-    if n != N as u32 || slots.is_empty() {
+    if slots.is_empty() {
+        return Err(VulkanError::Init(format!(
+            "描述符集布局 {} 槽位列表不能为空",
+            desc.name
+        )));
+    }
+    if n != N as u32 {
         return Err(VulkanError::Init(format!(
             "描述符集布局 {} 声明 {n} 个 storage binding，与槽位行宽 {} 不一致",
             desc.name, N

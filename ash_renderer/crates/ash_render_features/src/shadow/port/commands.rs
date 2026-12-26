@@ -2,7 +2,8 @@
 
 use bevy::prelude::World;
 
-use ash_render_core::core::port_error::{port_res_mut as res_mut, PortError};
+use ash_render_core::core::device::context::Context;
+use ash_render_core::core::port_error::{port_res as res, port_res_mut as res_mut, PortError};
 use ash_render_core::feature_pass::RenderFeatureHost;
 
 use super::super::config::{
@@ -10,7 +11,7 @@ use super::super::config::{
 };
 use super::super::shadow_feature::ShadowFeature;
 
-/// `shadow_set` 请求参数（全量增量更新，所有范围校验与 egui 共用 [`SHADOW_PARAM_RANGES`]）。
+/// `shadow_set` 请求参数（增量更新，所有范围校验共用 [`SHADOW_PARAM_RANGES`]）。
 #[derive(Default, Clone, Debug)]
 pub struct ShadowSetParams {
     pub enabled: Option<bool>,
@@ -29,6 +30,27 @@ pub struct ShadowSetParams {
     pub debug_mode: Option<ShadowDebugMode>,
     pub debug_slice: Option<u32>,
     pub backend: Option<ShadowBackend>,
+}
+
+impl ShadowSetParams {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+            && self.quality.is_none()
+            && self.force_update.is_none()
+            && self.shadow_distance.is_none()
+            && self.sun_angular_radius_deg.is_none()
+            && self.mask_cascades.is_none()
+            && self.min_caster_texels.is_none()
+            && self.backface_culling.is_none()
+            && self.contact_shadows.is_none()
+            && self.contact_length.is_none()
+            && self.contact_thickness.is_none()
+            && self.denoise.is_none()
+            && self.transparent_receive.is_none()
+            && self.debug_mode.is_none()
+            && self.debug_slice.is_none()
+            && self.backend.is_none()
+    }
 }
 
 /// `shadow_set` 写后返回快照（保留既有顶层字段向后兼容）。
@@ -65,11 +87,16 @@ fn check_u32(name: &str, value: u32, (lo, hi): (u32, u32)) -> Result<u32, PortEr
     Ok(value)
 }
 
-/// 应用 `shadow_set` 参数：先校验全部字段再写入，保证失败时不留半写态。
+/// 应用 `shadow_set` 参数：先校验非空与全部字段范围再写入，保证失败时不留半写态。
 pub fn apply_shadow_settings(
     world: &mut World,
     params: ShadowSetParams,
 ) -> Result<ShadowSetResult, PortError> {
+    if params.is_empty() {
+        return Err(PortError::invalid_params(
+            "params 缺失：请至少提供一个可更新的阴影参数字段",
+        ));
+    }
     let r = SHADOW_PARAM_RANGES;
     let shadow_distance = params
         .shadow_distance
@@ -163,6 +190,11 @@ pub fn apply_shadow_settings(
 
 /// 切换阴影命令环压缩路径，返回修改前的值。
 pub fn apply_shadow_compact(world: &mut World, enabled: bool) -> Result<bool, PortError> {
+    if enabled && !res::<Context>(world)?.draw_indirect_count_supported() {
+        return Err(PortError::invalid_params(
+            "当前设备未启用 drawIndirectCount，无法开启阴影命令压缩",
+        ));
+    }
     let mut host = res_mut::<RenderFeatureHost>(world)?;
     let gpu = host
         .feature_mut::<ShadowFeature>()
@@ -182,6 +214,12 @@ mod tests {
     fn shadow_set_validates_all_fields_before_mutating() {
         let mut world = World::new();
         world.insert_resource(ShadowSettings::default());
+
+        // 空补丁必须拒绝
+        assert!(matches!(
+            apply_shadow_settings(&mut world, ShadowSetParams::default()),
+            Err(PortError::InvalidParams(_))
+        ));
 
         // 非法 shadow_distance 与合法 quality 同传时须整批拒绝，不留半写态
         let err = apply_shadow_settings(

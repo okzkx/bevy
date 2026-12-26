@@ -5,9 +5,8 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# 极薄视口内空间 HUD 层（严格零底层 Vulkan 依赖，不依赖 ash、ash_render_features、ash_render_extensions 或 ash_remote）：
-# 原 16 页 Egui 工具窗口已于步骤 18 完整迁出至独立外置编辑器（agy-scenes / Ash Editor），
-# 本包仅保留 4 个与 3D 视口像素空间强耦合的轻量叠加件：坐标盘、光源 2D 徽标、远程虚拟光标与加载提示。
+# 极薄视口内空间 HUD 层（零底层 Vulkan 依赖，不依赖 ash、ash_render_features、ash_render_extensions 或 ash_remote）：
+# 仅承载 4 个与 3D 视口像素空间强耦合的非交互式叠加件：坐标盘、光源 2D 徽标、远程虚拟光标与加载提示。
 
 [dependencies]
 ash_common = { path = "../ash_common" }

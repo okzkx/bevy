@@ -209,19 +209,22 @@ impl BindlessTextureTable {
             .texture_slots
             .alloc()
             .ok_or_else(|| capacity_error("贴图", &self.texture_slots))?;
-        let (sampler, handle) = self
+        let (sampler, handle, is_new_sampler) = self
             .acquire_sampler(key)
             .inspect_err(|_| self.texture_slots.release(texture))?;
-        // 写入和声明对不上才会失败，属于代码错误，不回滚槽位
+        // 写入和声明对不上才会失败，属于代码错误，不回滚槽位；
+        // 已有共享采样器槽不可重复写描述符，避免在飞 draw 正在读同一采样器槽时触发 VUID-08114
         let mut writer = DescriptorWriter::new(&BINDLESS_TEXTURE_SET_DESC, self.set);
         writer.image_at(0, texture, view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-        writer.sampler_at(1, sampler, handle);
+        if is_new_sampler {
+            writer.sampler_at(1, sampler, handle);
+        }
         writer.submit(&self.device)?;
         Ok(SlotBinding { texture, sampler })
     }
 
     /// 交回一次发布：贴图槽进待回收账；采样器引用减一，归零时槽和句柄一起进待回收账。
-    /// 槽要等 [`Self::drain_retired_slots`] 之后才会被复用。fallback 贴图槽 0 永不回收。
+    /// 槽要等 [`Self::drain_retired_slots`] 之后才会被复用。fallback 贴图槽 0 与采样器槽 0 永不回收。
     pub fn retire(&mut self, slots: SlotBinding) {
         if slots.texture == 0 {
             warn!("忽略回收 fallback 贴图槽 0 的非法请求（slots={slots:?}）");
@@ -229,8 +232,13 @@ impl BindlessTextureTable {
         }
         self.texture_slots.retire(slots.texture);
         if let Some(shared) = self.samplers.get_mut(&slots.sampler) {
+            if slots.sampler == 0 && shared.users <= 1 {
+                warn!("忽略将 fallback 采样器槽 0 引用归零的异常回收请求（slots={slots:?}）");
+                return;
+            }
             shared.users = shared.users.saturating_sub(1);
             if shared.users == 0
+                && slots.sampler != 0
                 && let Some(shared) = self.samplers.remove(&slots.sampler)
             {
                 self.sampler_slot_by_key.remove(&shared.key);
@@ -260,12 +268,13 @@ impl BindlessTextureTable {
     }
 
     /// 同参数的采样器已有槽就加一次引用，否则分新槽并创建句柄。
-    fn acquire_sampler(&mut self, key: &SamplerKey) -> Result<(u32, vk::Sampler)> {
+    /// 返回 `(槽位, 句柄, 是否为新分配槽)`。
+    fn acquire_sampler(&mut self, key: &SamplerKey) -> Result<(u32, vk::Sampler, bool)> {
         if let Some(&slot) = self.sampler_slot_by_key.get(key)
             && let Some(shared) = self.samplers.get_mut(&slot)
         {
             shared.users += 1;
-            return Ok((slot, shared.handle));
+            return Ok((slot, shared.handle, false));
         }
         let slot = self
             .sampler_slots
@@ -283,7 +292,7 @@ impl BindlessTextureTable {
                 users: 1,
             },
         );
-        Ok((slot, handle))
+        Ok((slot, handle, true))
     }
 }
 
@@ -399,7 +408,9 @@ fn upload_fallback(ctx: &Context, uploader: &mut Uploader) -> Result<GpuImage> {
             ..Default::default()
         })?
         .ok_or_else(|| VulkanError::Contract("内部矛盾:fallback 批次非空却未产生提交".into()))?;
-    // 坑：必须当场等完。GpuImage 的 Drop 不等 GPU，建表后面任一步失败丢掉它时拷贝可能还在写
-    uploader.wait_until(ticket)?;
+    // 坑：必须当场等完。GpuImage 的 Drop 不等 GPU，等待超时或出错返回前先 device_wait_idle 兜底防销毁在飞图像
+    uploader.wait_until(ticket).inspect_err(|_| unsafe {
+        let _ = ctx.device.device_wait_idle();
+    })?;
     Ok(image)
 }

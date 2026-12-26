@@ -2,7 +2,7 @@
 //!
 //! 一次返回着色模式、Bloom/Tonemap、SMAA、曝光、剔除/遮挡/LOD、阴影、IBL、SCGI、
 //! SSAO、SSR、程序化天空、光线求交、颜色校验、显示域校色、光源 Gizmo/描边、帧率同步
-//! 与流送上传预算的当前值，供外置编辑器连接首帧同步全部控件，零写入副作用。
+//! 与流送上传预算的当前值，供外置编辑器连接首帧同步全部控件，零写入且零 GPU Fence 阻塞。
 
 use bevy::prelude::*;
 use bevy_remote::BrpResult;
@@ -11,32 +11,25 @@ use serde_json::{json, Value};
 use ash_macros::system;
 
 use ash_render_base::{
-    post_config::{ExposureMode, TodKeyframe, TonemapCurve},
-    post_port::read_exposure_snapshot,
     BloomSettings, ColorGradingSettings, ColorScopeSettings, CullDiagnostics, CullSettings,
     FrameSyncSettings, LightGizmoSettings, OcclusionSettings, OutlineSettings, RayTracingSettings,
     SmaaSettings,
 };
-use ash_render_core::{ExposureSettings, LodSettings, RenderMode};
+use ash_render_core::{Context, ExposureSettings, LodSettings, RenderMode};
 use ash_render_features::{
-    GiQuality, GiSettings, IblSettings, ReflectionSettings, ShadowSettings, SkySettings,
-    SsaoSettings,
+    ibl_port::IblSettingsSnapshot, sky_port::SkySettingsSnapshot, GiQuality, GiSettings,
+    IblSettings, ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings,
 };
-use ash_scene::{AxisGizmoSettings, UploadBudgetSettings};
+use ash_scene::{AxisGizmoSettings, GltfStreamConfig, UploadBudgetSettings};
 
-fn curve_name(curve: TonemapCurve) -> &'static str {
-    match curve {
-        TonemapCurve::Narkowicz => "narkowicz",
-        TonemapCurve::FilamentAces => "filament",
-    }
-}
-
-fn exposure_mode_name(mode: ExposureMode) -> &'static str {
-    match mode {
-        ExposureMode::Manual => "manual",
-        ExposureMode::Auto => "auto",
-    }
-}
+use crate::features::{
+    grading::grading_settings_json,
+    ibl::ibl_settings_json,
+    light_gizmo::axis_gizmo_json,
+    render_settings::{bloom_settings_json, exposure_json},
+    shadow::shadow_settings_json,
+    sky::sky_snapshot_json,
+};
 
 fn gi_quality_name(q: GiQuality) -> &'static str {
     match q {
@@ -46,48 +39,6 @@ fn gi_quality_name(q: GiQuality) -> &'static str {
         GiQuality::Ultra => "ultra",
         GiQuality::Custom => "custom",
     }
-}
-
-fn keyframe_json(k: &TodKeyframe) -> Value {
-    json!({
-        "elevation_deg": k.elevation_deg,
-        "temperature_k": k.temperature_k,
-        "ev": k.ev,
-        "contrast": k.contrast,
-        "saturation": k.saturation,
-    })
-}
-
-fn bloom_json(s: &BloomSettings) -> Value {
-    json!({
-        "enabled": s.enabled,
-        "strength": s.strength,
-        "tonemap": s.tonemap,
-        "curve": curve_name(s.curve),
-        "gain": s.gain,
-        "tonemap_strength": s.tonemap_strength,
-    })
-}
-
-fn shadow_json(s: &ShadowSettings) -> Value {
-    json!({
-        "enabled": s.enabled,
-        "quality": s.quality.as_str(),
-        "force_update": s.force_update,
-        "shadow_distance": s.shadow_distance,
-        "sun_angular_radius_deg": s.sun_angular_radius_deg,
-        "mask_cascades": s.mask_cascades,
-        "min_caster_texels": s.min_caster_texels,
-        "backface_culling": s.backface_culling,
-        "contact_shadows": s.contact_shadows,
-        "contact_length": s.contact_length,
-        "contact_thickness": s.contact_thickness,
-        "denoise": s.denoise,
-        "transparent_receive": s.transparent_receive,
-        "debug_mode": s.debug_mode.as_str(),
-        "debug_slice": s.debug_slice,
-        "backend": s.backend.as_str(),
-    })
 }
 
 fn gi_json(s: &GiSettings) -> Value {
@@ -137,58 +88,8 @@ fn gi_json(s: &GiSettings) -> Value {
     })
 }
 
-fn sky_json(s: &SkySettings) -> Value {
-    json!({
-        "enabled": s.enabled,
-        "intensity": s.intensity,
-        "planet_radius": s.planet_radius,
-        "atmosphere_height": s.atmosphere_height,
-        "rayleigh": s.rayleigh_scattering,
-        "rayleigh_scale_height": s.rayleigh_scale_height,
-        "mie": s.mie_scattering,
-        "mie_scale_height": s.mie_scale_height,
-        "mie_anisotropy": s.mie_anisotropy,
-        "ozone": s.ozone_absorption,
-        "ozone_center": s.ozone_center,
-        "ozone_width": s.ozone_width,
-        "ground_albedo": s.ground_albedo,
-        "sun_gain": s.sun_gain,
-        "sun_radius": s.sun_radius,
-        "uniform_enabled": s.uniform_enabled,
-        "uniform_radiance": s.uniform_radiance,
-    })
-}
-
-fn grading_json(s: &ColorGradingSettings) -> Value {
-    json!({
-        "enabled": s.enabled,
-        "strength": s.strength,
-        "temperature_k": s.temperature_k,
-        "tint": s.tint,
-        "contrast": s.contrast,
-        "contrast_pivot": s.contrast_pivot,
-        "saturation": s.saturation,
-        "ev_offset": s.ev_offset,
-        "lift": s.lift,
-        "gamma": s.gamma,
-        "gain": s.gain,
-        "auto_wb": {
-            "enabled": s.auto_wb.enabled,
-            "strength": s.auto_wb.strength,
-            "limit": s.auto_wb.limit,
-            "rate": s.auto_wb.rate,
-            "mood_gate_low_deg": s.auto_wb.mood_gate_low_deg,
-            "mood_gate_high_deg": s.auto_wb.mood_gate_high_deg,
-        },
-        "tod": {
-            "enabled": s.tod.enabled,
-            "keyframes": s.tod.keyframes.iter().map(keyframe_json).collect::<Vec<_>>(),
-        },
-    })
-}
-
-/// 组装全量渲染设置只读快照（供 `render_settings_get` 与 `editor_snapshot` 共用）。
-pub(crate) fn render_settings_json(world: &mut World) -> Value {
+/// 组装全量渲染设置只读快照（供 `render_settings_get` 与 `editor_snapshot` 共用，零 GPU 同步阻塞）。
+pub(crate) fn render_settings_json(world: &World) -> Value {
     let mode = world
         .get_resource::<RenderMode>()
         .copied()
@@ -203,35 +104,10 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
         .get_resource::<SmaaSettings>()
         .copied()
         .unwrap_or_default();
-
-    let exposure = match read_exposure_snapshot(world) {
-        Ok(snap) => json!({
-            "mode": exposure_mode_name(snap.settings.mode),
-            "key": snap.settings.key,
-            "min_scale": snap.settings.min_scale,
-            "max_scale": snap.settings.max_scale,
-            "rate_brighten": snap.settings.rate_brighten,
-            "rate_darken": snap.settings.rate_darken,
-            "adapted_log2": snap.state.adapted_log2,
-            "scale": snap.state.scale,
-            "avg_log2": snap.state.avg_log2,
-            "initialized": snap.state.initialized,
-        }),
-        Err(_) => {
-            let s = world
-                .get_resource::<ExposureSettings>()
-                .copied()
-                .unwrap_or_default();
-            json!({
-                "mode": exposure_mode_name(s.mode),
-                "key": s.key,
-                "min_scale": s.min_scale,
-                "max_scale": s.max_scale,
-                "rate_brighten": s.rate_brighten,
-                "rate_darken": s.rate_darken,
-            })
-        }
-    };
+    let exposure_settings = world
+        .get_resource::<ExposureSettings>()
+        .copied()
+        .unwrap_or_default();
 
     let cull = world
         .get_resource::<CullSettings>()
@@ -273,14 +149,13 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
         .get_resource::<SkySettings>()
         .copied()
         .unwrap_or_default();
-    let ray_tracing = world.get_resource::<RayTracingSettings>().map(|s| {
-        json!({
-            "supported": true,
-            "enabled": s.enabled,
-            "debug": s.debug,
-            "view": s.view,
-        })
-    });
+    let rt_supported = world
+        .get_resource::<Context>()
+        .is_some_and(|ctx| ctx.ray_tracing_support().enabled());
+    let rt = world
+        .get_resource::<RayTracingSettings>()
+        .copied()
+        .unwrap_or_default();
     let color_scope = world
         .get_resource::<ColorScopeSettings>()
         .copied()
@@ -308,13 +183,17 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
         .get_resource::<UploadBudgetSettings>()
         .copied()
         .unwrap_or_default();
+    let gltf_stream = world
+        .get_resource::<GltfStreamConfig>()
+        .copied()
+        .unwrap_or_default();
 
     json!({
         "render_mode": mode.label(),
         "render_modes": render_modes,
-        "bloom": bloom_json(&bloom),
+        "bloom": bloom_settings_json(&bloom),
         "smaa": { "enabled": smaa.enabled },
-        "exposure": exposure,
+        "exposure": exposure_json(&exposure_settings, None),
         "cull": {
             "enabled": cull.enabled,
             "panel_active": cull_diag.panel_active,
@@ -327,13 +206,8 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
             "threshold_px": lod.threshold_px,
             "hysteresis": lod.hysteresis,
         },
-        "shadow": shadow_json(&shadow),
-        "ibl": {
-            "enabled": ibl.enabled,
-            "intensity": ibl.intensity,
-            "mode": ibl.mode,
-            "diffuse_mode": IblSettings::mode_name(ibl.mode),
-        },
+        "shadow": shadow_settings_json(&shadow),
+        "ibl": ibl_settings_json(IblSettingsSnapshot::from_settings(&ibl)),
         "gi": gi_json(&gi),
         "ssao": {
             "enabled": ssao.enabled,
@@ -356,18 +230,18 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
             "temporal_weight": ssr.temporal_weight,
             "scale": ssr.scale,
         },
-        "sky": sky_json(&sky),
-        "ray_tracing": ray_tracing.unwrap_or_else(|| json!({
-            "supported": false,
-            "enabled": false,
-            "debug": false,
-            "view": 0,
-        })),
+        "sky": sky_snapshot_json(SkySettingsSnapshot::from_settings(&sky)),
+        "ray_tracing": {
+            "supported": rt_supported,
+            "enabled": rt_supported && rt.enabled,
+            "debug": rt.debug,
+            "view": rt.view,
+        },
         "color_scope": {
             "enabled": color_scope.enabled,
             "once": color_scope.once,
         },
-        "color_grading": grading_json(&grading),
+        "color_grading": grading_settings_json(&grading),
         "light_gizmo": {
             "enabled": light_gizmo.enabled,
             "show_directional": light_gizmo.show_directional,
@@ -386,10 +260,7 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
             "color_srgb": outline.color_srgb,
             "occluded_alpha": outline.occluded_alpha,
         },
-        "axis_gizmo": {
-            "show_camera": axis_gizmo.show_camera,
-            "show_light": axis_gizmo.show_light,
-        },
+        "axis_gizmo": axis_gizmo_json(axis_gizmo),
         "frame_sync": {
             "enabled": frame_sync_enabled,
             "refresh_millihertz": frame_sync_refresh,
@@ -403,12 +274,18 @@ pub(crate) fn render_settings_json(world: &mut World) -> Value {
             "mip_streaming_enabled": upload_budget.mip_streaming_enabled,
             "tail_max_dim": upload_budget.tail_max_dim,
         },
+        "gltf_stream": {
+            "default_mode": gltf_stream.default_mode.as_str(),
+            "meshes_per_frame": gltf_stream.meshes_per_frame,
+            "images_per_frame": gltf_stream.images_per_frame,
+            "insert_budget_ms": gltf_stream.insert_budget_ms,
+        },
     })
 }
 
 /// `ash_renderer/render_settings_get`：无副作用一次读取全量渲染配置。
 #[system]
-pub(crate) fn render_settings_get(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn render_settings_get(In(_params): In<Option<Value>>, world: &World) -> BrpResult {
     Ok(render_settings_json(world))
 }
 
@@ -426,13 +303,19 @@ mod tests {
             ..Default::default()
         });
         world.insert_resource(SmaaSettings { enabled: false });
+        // 即使 RayTracingSettings 已存在且 enabled=true，无硬件 Context 支持时必须报 supported=false。
+        world.insert_resource(RayTracingSettings {
+            enabled: true,
+            ..Default::default()
+        });
 
-        let snap = render_settings_json(&mut world);
+        let snap = render_settings_json(&world);
         assert_eq!(snap["render_mode"], "normal");
         assert_eq!(snap["render_modes"].as_array().unwrap().len(), 13);
         assert_eq!(snap["bloom"]["enabled"], false);
         assert_eq!(snap["smaa"]["enabled"], false);
         assert_eq!(snap["ray_tracing"]["supported"], false);
+        assert_eq!(snap["ray_tracing"]["enabled"], false);
         assert_eq!(*world.resource::<RenderMode>(), RenderMode::Normal);
     }
 }

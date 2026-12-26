@@ -8,8 +8,8 @@
 //   之后，说明线段在这两步之间穿过几何），命中后 4 次二分细化。深度差直接用采样点的
 //   `clip.z / clip.w` 与深度图比较，两者同源同量纲（reverse-Z 下越近越大），不经
 //   `clip_w` 这类「对 clip 点求视距」的换算。轮廓边缘的深度是跳变的（球面直接跳到
-//   地面），「差值落在容差内」的旧判据会把从物体旁边擦过的射线也判成命中，表现为物体
-//   外圈一圈假反射；变号本身就能把这类跳变排除掉。
+//   地面），仅以“差值落容差内”会把擦边射线误判命中、形成物体外圈假反射；
+//   深度差由正转负的变号判据可自然排除这类跳变。
 // - 天空（reverse-Z 深度 <= 1e-6）与屏幕外的步直接跳过；起点沿法线抬 2 cm 防自相交。
 // - 输出两张半分辨率中间图（本 pass 不做时域；时域与邻域夹取在 ssr_resolve.wgsl）：
 //   b0 = 原始反射结果 RGBA16F：rgb = 命中色（从 HDR 拷贝里取，已含曝光），a = 权重 w：
@@ -59,8 +59,11 @@ fn none_hit() -> SsrHit {
 fn ssr_roughness_2x2(pix: vec2i, full_max: vec2i, n: vec3f, v: vec3f, raw_roughness: f32) -> f32 {
     let px_r = min(pix + vec2i(1, 0), full_max);
     let px_d = min(pix + vec2i(0, 1), full_max);
-    let nr = ibl_normal(normalize(textureLoad(normal_tex, px_r, 0).xyz), v);
-    let nd = ibl_normal(normalize(textureLoad(normal_tex, px_d, 0).xyz), v);
+    // 天空邻像素（depth <= 1e-6）或零法线回退至当前法线 n，防止 normalize(0) 产出 NaN 污染时域历史。
+    let dr = textureLoad(depth_tex, px_r, 0).r;
+    let dd = textureLoad(depth_tex, px_d, 0).r;
+    let nr = select(n, ibl_normal(safe_normalize(textureLoad(normal_tex, px_r, 0).xyz, n), v), dr > 1e-6);
+    let nd = select(n, ibl_normal(safe_normalize(textureLoad(normal_tex, px_d, 0).xyz, n), v), dd > 1e-6);
     let dn_x = nr - n;
     let dn_y = nd - n;
     let variance = dot(dn_x, dn_x) + dot(dn_y, dn_y);
@@ -78,8 +81,8 @@ fn trace_ssr(uv: vec2f, pix: vec2i, depth: f32, phase: f32) -> SsrHit {
         return none_hit();
     }
     let world = world_from_depth(uv, depth, frame.inv_view_proj);
-    let v = normalize(frame.camera_pos.xyz - world);
-    let n_raw = normalize(textureLoad(normal_tex, pix, 0).xyz);
+    let v = safe_normalize(frame.camera_pos.xyz - world, vec3f(0.0, 0.0, 1.0));
+    let n_raw = safe_normalize(textureLoad(normal_tex, pix, 0).xyz, vec3f(0.0, 1.0, 0.0));
     // 法线翻到视向侧（双面几何），与合成端 `ibl_environmental` 同口径
     let n = ibl_normal(n_raw, v);
     let perceptual_roughness = ssr_roughness_2x2(pix, full_max, n, v, matparam.b);
@@ -123,8 +126,8 @@ fn trace_ssr(uv: vec2f, pix: vec2i, depth: f32, phase: f32) -> SsrHit {
             if (sd > 1e-6) {
                 let delta = clip.z / clip.w - sd;
                 if (delta < 0.0 && prev_delta > 0.0) {
-                    // 仅在深度确实由前转后时才读法线判朝向，省掉未穿过步进的全部法线访存与归一化。
-                    let hit_n = normalize(textureLoad(normal_tex, spix, 0).xyz);
+                    // 仅在深度确实由前转后时才读法线判朝向，零法线安全兜底。
+                    let hit_n = safe_normalize(textureLoad(normal_tex, spix, 0).xyz, -dir);
                     if (dot(hit_n, dir) < -0.05) {
                         hit_t = t;
                         found = true;

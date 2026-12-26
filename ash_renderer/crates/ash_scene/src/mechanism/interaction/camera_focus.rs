@@ -12,7 +12,7 @@ use bevy::{
 };
 
 use ash_render_core::{instance_abi::conservative_world_aabb, LocalLightLookupHook, MeshPool};
-use crate::mechanism::assets::InstanceLedger;
+use crate::mechanism::assets::{InstanceLedger, LodGroups};
 
 use super::camera_orbit::{CameraOrbit, MAX_ORBIT_RADIUS, MIN_ORBIT_RADIUS};
 use super::selection::SelectedEntity;
@@ -113,12 +113,16 @@ fn collect_subtree_world_aabb(
     let mut wmax = Vec3::splat(f32::NEG_INFINITY);
     let mut found = false;
 
+    let lod_groups = world.get_resource::<LodGroups>();
     while let Some(entity) = stack.pop() {
         if !visited.insert(entity) {
             continue;
         }
         if let Some(row) = ledger.row(entity)
-            && let Some(slot) = pool.resident(row.mesh.id())
+            && let Some(slot) = lod_groups.map_or_else(
+                || pool.resident(row.mesh.id()),
+                |g| g.resident_mesh_slot(pool, row.mesh.id()),
+            )
         {
             let (bmin, bmax) =
                 conservative_world_aabb(&row.model, slot.local_aabb.0, slot.local_aabb.1);

@@ -1,4 +1,4 @@
-//! 层级树索引供 egui 与 BRP 共用。
+//! 场景层级树索引，供 BRP 与外置编辑器查询复用。
 //! 只收录带 Name、层级、相机、灯、mesh、材质、WorldAssetRoot 或 Transform 的实体；total 统计全部查询实体。
 //! 根按实体号排序；递归时跳过未收录子实体所在的整枝。
 
@@ -38,24 +38,6 @@ pub struct SceneTreeNode {
 impl SceneTreeNode {
     pub fn has_parent(&self) -> bool {
         self.has_parent
-    }
-
-    #[doc(hidden)]
-    pub fn test_node(
-        label: impl Into<String>,
-        children: Vec<Entity>,
-        has_parent: bool,
-        has_mesh: bool,
-        light_kind: Option<SceneLightKind>,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            children,
-            has_parent,
-            has_camera: false,
-            has_mesh,
-            light_kind,
-        }
     }
 }
 

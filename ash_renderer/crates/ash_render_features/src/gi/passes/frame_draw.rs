@@ -1,4 +1,4 @@
-//! ④.5 段 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
+//! ⑤ 屏幕前光照 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
 //! 世界准备/分配/估计/滤波（GPU-driven Indirect Dispatch）→ 屏幕消费链 →
 //! 160B 异步统计回读拷贝 + 末段屏障。
 
@@ -24,7 +24,7 @@ use super::screen_chain::{
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
 use super::world_prep::GiAllocDraw;
 
-/// ④.5 段 GI 帧录制束（GI 关或冻结时为 None）。
+/// ⑤ 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
 pub struct GiFrameDraw {
     pub scrolling: Option<ComputeHandles>,
     pub scrolling_groups: u32,
@@ -56,7 +56,7 @@ pub struct GiFrameDraw {
 }
 
 impl GiFrameDraw {
-    /// 录制完整 ④.5 段：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
+    /// 录制完整 GI 帧链路：GPU 清计数 → 世界准备/分配/估计/滤波 → 屏幕链 → 160B 异步回读拷贝 + 屏障。
     pub(crate) fn record(
         &self,
         device: &Device,
@@ -123,33 +123,35 @@ impl GiFrameDraw {
 
     /// 滚动 → 整理（先压紧再构活跃表，确保 active_patches 槽位零过期）→ Indirect 淘汰 + 建活跃表。
     fn record_meta_passes(&self, device: &Device, cb: vk::CommandBuffer) {
-        if let Some(scrolling) = &self.scrolling {
-            scrolling.record(
+        unsafe {
+            if let Some(scrolling) = &self.scrolling {
+                scrolling.record(
+                    device,
+                    cb,
+                    &[self.gi_set],
+                    &[],
+                    self.scrolling_groups,
+                    Handoff::ComputeReadWrite,
+                );
+            }
+            for wave in 0..self.defrag_waves {
+                let handoff = if wave + 1 == self.defrag_waves {
+                    Handoff::ComputeIndirectReadWrite
+                } else {
+                    Handoff::ComputeReadWrite
+                };
+                self.defrag
+                    .record(device, cb, &[self.gi_set], &[], 1, handoff);
+            }
+            self.eviction.record_indirect(
                 device,
                 cb,
                 &[self.gi_set],
                 &[],
-                self.scrolling_groups,
-                Handoff::ComputeReadWrite,
+                IndirectSlice::new(self.dispatch_args_buf, 16),
+                Handoff::ComputeIndirectReadWrite,
             );
         }
-        for wave in 0..self.defrag_waves {
-            let handoff = if wave + 1 == self.defrag_waves {
-                Handoff::ComputeIndirectReadWrite
-            } else {
-                Handoff::ComputeReadWrite
-            };
-            self.defrag
-                .record(device, cb, &[self.gi_set], &[], 1, handoff);
-        }
-        self.eviction.record_indirect(
-            device,
-            cb,
-            &[self.gi_set],
-            &[],
-            IndirectSlice::new(self.dispatch_args_buf, 16),
-            Handoff::ComputeIndirectReadWrite,
-        );
     }
 
     fn record_estimation_chain(

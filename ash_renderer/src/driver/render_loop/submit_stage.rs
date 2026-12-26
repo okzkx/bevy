@@ -77,11 +77,15 @@ pub(super) fn run_submit_stage(
     record_frame(&core.gpu.frames, &target, &mut feature, &res)
         .or_fatal("录制/提交失败，渲染链无法继续")?;
     let has_exposure = feature.post.has_exposure();
+    let has_color_scope = feature.post.has_color_scope();
     let has_cluster_build = feature.cluster.build.is_some();
     let has_transparent = feature.transparent.is_some();
     drop(feature);
 
-    core.shading.post.gpu.on_submitted(slot, has_exposure);
+    core.shading
+        .post
+        .gpu
+        .on_submitted(slot, has_exposure, has_color_scope);
     core.shading.cluster.gpu.on_submitted(slot, has_cluster_build);
     core.scene
         .instance_table

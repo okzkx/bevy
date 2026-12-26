@@ -28,16 +28,13 @@ pub use assets::{
 };
 pub use assets::{material_texture_handles, material_texture_slots, update_ledger};
 pub use editing::{
-    apply_transform_edit, load_image_slot, load_mesh_rebind, load_world_scene_with_mode,
-    mutate_asset, reload_asset_path, replace_handles, resolve_primitive_source,
-    spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes, AssetOpError, MutateAsset,
-    TransformEdit, TransformEditError, TransformEditQueue, UnloadWorldSummary,
-};
-pub use editing::SceneLightKind;
-pub use editing::{
-    add_scene_tree_cache, apply_transform_edits, euler_deg_yxz, primitive_parts, EntityRow,
-    HandleSwapReadback, ObjectOpError, SceneTreeCache, SceneTreeFilter, SceneTreeIndex,
-    SceneTreeNode, TextureThumbData, TextureThumbOutcome, TextureThumbnailCache, TREE_MAX_DEPTH,
+    add_scene_tree_cache, apply_transform_edit, euler_deg_yxz, load_image_slot, load_mesh_rebind,
+    load_world_scene_with_mode, mutate_asset, primitive_parts, reload_asset_path, replace_handles,
+    resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes,
+    AssetOpError, EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneLightKind,
+    SceneTreeCache, SceneTreeFilter, SceneTreeIndex, SceneTreeNode, TextureThumbData,
+    TextureThumbOutcome, TextureThumbnailCache, TransformEdit, TransformEditError,
+    UnloadWorldSummary, TREE_MAX_DEPTH,
 };
 pub use generation::{
     chunk_census, despawn_chunk, generate_chunks, generate_instances, spawn_lod_ladder,

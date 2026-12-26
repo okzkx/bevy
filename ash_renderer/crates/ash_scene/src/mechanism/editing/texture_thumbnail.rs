@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::{asset::AssetId, prelude::*};
-use wgpu_types::TextureFormat;
+use wgpu_types::{TextureDimension, TextureFormat};
 
 const THUMB_EDGE: u32 = 64;
 const CACHE_LIMIT: usize = 512;
@@ -38,7 +38,8 @@ pub struct TextureThumbnailCache {
 }
 
 impl TextureThumbnailCache {
-    /// 按 `AssetId<Image>` 查缓存或按需生成 64×64 PNG 缩略图（命中负缓存不重复解码）。
+    /// 按 `AssetId<Image>` 查缓存或按需生成 64×64 PNG 缩略图。
+    /// 尚未加载完成的贴图绝不写入负缓存，确保流式到货后可立即自愈命中。
     pub fn resolve(
         &mut self,
         id: AssetId<Image>,
@@ -47,18 +48,23 @@ impl TextureThumbnailCache {
         if let Some(cached) = self.entries.get(&id) {
             return cached.clone();
         }
-        let outcome = match images.and_then(|assets| assets.get(id)) {
-            Some(img) => build_thumbnail_outcome(img),
-            None => TextureThumbOutcome::Unavailable {
+        let Some(img) = images.and_then(|assets| assets.get(id)) else {
+            return TextureThumbOutcome::Unavailable {
                 reason: "CPU 侧 Image 资产不存在或尚未加载完成",
                 format_label: "unknown".to_owned(),
-            },
+            };
         };
+        let outcome = build_thumbnail_outcome(img);
         if self.entries.len() >= CACHE_LIMIT {
             self.entries.clear();
         }
         self.entries.insert(id, outcome.clone());
         outcome
+    }
+
+    /// 贴图资产新增、修改或移除时失效对应缓存条目，避免陈旧缩略图残留。
+    pub fn invalidate(&mut self, id: AssetId<Image>) {
+        self.entries.remove(&id);
     }
 
     pub fn clear(&mut self) {
@@ -88,18 +94,27 @@ fn build_thumbnail_outcome(image: &Image) -> TextureThumbOutcome {
         };
     }
     let size = image.texture_descriptor.size;
-    if size.depth_or_array_layers != 1 {
+    if image.texture_descriptor.dimension != TextureDimension::D2
+        || size.depth_or_array_layers != 1
+        || size.width == 0
+        || size.height == 0
+    {
         return TextureThumbOutcome::Unavailable {
-            reason: "仅支持单层 2D 贴图缩略图",
+            reason: "仅支持非空单层 2D 贴图缩略图",
             format_label,
         };
     }
-    let (w, h) = (size.width.max(1), size.height.max(1));
-    let Some(mip0) = image
-        .data
-        .as_ref()
-        .and_then(|d| d.get(..w as usize * h as usize * 4))
+    let (w, h) = (size.width, size.height);
+    let Some(byte_len) = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
     else {
+        return TextureThumbOutcome::Unavailable {
+            reason: "贴图尺寸计算溢出",
+            format_label,
+        };
+    };
+    let Some(mip0) = image.data.as_ref().and_then(|d| d.get(..byte_len)) else {
         return TextureThumbOutcome::Unavailable {
             reason: "CPU 原始像素已释放（例如 BCn 驻留流送贴图）",
             format_label,
@@ -299,5 +314,40 @@ mod tests {
         // 再次查负缓存无需资产容器也能直接命中
         let res_bcn2 = cache.resolve(h_bcn.id(), None);
         assert!(matches!(res_bcn2, TextureThumbOutcome::Unavailable { .. }));
+    }
+
+    #[test]
+    fn missing_image_is_not_negative_cached_and_invalidate_refreshes_entry() {
+        let mut assets = Assets::<Image>::default();
+        let reserved = assets.reserve_handle();
+        let mut cache = TextureThumbnailCache::default();
+
+        // 尚未到货时不写负缓存，避免流式加载到齐后永久卡死在 Unavailable
+        let pending = cache.resolve(reserved.id(), Some(&assets));
+        assert!(matches!(pending, TextureThumbOutcome::Unavailable { .. }));
+        assert!(cache.is_empty());
+
+        // 贴图到货后立即自愈并成功生成缩略图
+        let img = Image::new_fill(
+            Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[32, 64, 128, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        );
+        let _ = assets.insert(reserved.id(), img);
+        assert!(matches!(
+            cache.resolve(reserved.id(), Some(&assets)),
+            TextureThumbOutcome::Available(_)
+        ));
+        assert_eq!(cache.len(), 1);
+
+        // 收到资产变更时按 ID 失效对应条目
+        cache.invalidate(reserved.id());
+        assert!(cache.is_empty());
     }
 }

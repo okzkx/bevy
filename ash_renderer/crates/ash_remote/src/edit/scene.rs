@@ -1,6 +1,6 @@
 //! 场景直控方法族：`scene_tree`（层级树只读）、`set_transform`（写 Transform）、
 //! `set_camera`（相机轨道给值）、`sun_get`/`sun_set`（太阳方位/仰角读改）。写侧
-//! 全部直调 scene 机制层的既有封装，与 egui 面板/鼠标拖拽同一实现、不养两份逻辑。
+//! 全部直调 `ash_scene` 机制层封装，与视口鼠标交互共用同一实现。
 
 use bevy::prelude::*;
 use bevy_remote::{BrpError, BrpResult};
@@ -20,9 +20,7 @@ use crate::{
     edit::scene_tree_query::handle_scene_tree,
 };
 
-/// `ash_renderer/scene_tree`：场景层级树（只读）。无参调用严格保留旧版全树返回语义，
-/// 带参数时支持版本缓存（`if_none_match_gen`）、单层懒展开（`parent`/`lazy`）、
-/// 服务端搜索与分类筛选（`query`/`filter`/`offset`/`limit`）及祖先链查询（`ancestors_of`）。
+/// `ash_renderer/scene_tree`：场景层级树只读查询，支持全树返回、版本缓存、懒展开、搜索筛选与祖先链查询。
 #[system]
 pub(crate) fn scene_tree(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     handle_scene_tree(params, world)
@@ -62,6 +60,7 @@ pub(crate) fn set_transform(In(params): In<Option<Value>>, world: &mut World) ->
         TransformEditError::TransformMissing => {
             BrpError::component_not_present("Transform", p.entity)
         }
+        TransformEditError::InvalidParams(msg) => invalid_params(msg),
     })?;
     // 刚写入成功，组件必在；查无 = 内部矛盾，回协议错误不 panic
     let t = world
@@ -102,10 +101,15 @@ struct SetCameraParams {
 }
 
 fn camera_error_to_brp(e: CameraCommandError) -> BrpError {
-    BrpError::component_error(match e {
-        CameraCommandError::NoCamera => "World 里没有带 CameraOrbit 的相机",
-        CameraCommandError::AmbiguousCamera => "World 里带 CameraOrbit 的相机不止一台,机位目标不明确",
-    })
+    match e {
+        CameraCommandError::NoCamera => {
+            BrpError::component_error("World 里没有带 CameraOrbit 的相机")
+        }
+        CameraCommandError::AmbiguousCamera => {
+            BrpError::component_error("World 里带 CameraOrbit 的相机不止一台，机位目标不明确")
+        }
+        CameraCommandError::InvalidParams(msg) => invalid_params(msg),
+    }
 }
 
 fn orbit_json(orbit: &CameraOrbit) -> Value {
@@ -213,6 +217,8 @@ struct CameraMotionSetParams {
     mode: Option<String>,
     roam_speed: Option<f32>,
     inspect_speed_factor: Option<f32>,
+    inspect_min_speed: Option<f32>,
+    inspect_max_speed: Option<f32>,
     boost_multiplier: Option<f32>,
     slow_multiplier: Option<f32>,
     look_sensitivity: Option<f32>,
@@ -240,6 +246,8 @@ pub(crate) fn camera_motion_set(In(params): In<Option<Value>>, world: &mut World
     let numerics = [
         p.roam_speed,
         p.inspect_speed_factor,
+        p.inspect_min_speed,
+        p.inspect_max_speed,
         p.boost_multiplier,
         p.slow_multiplier,
         p.look_sensitivity,
@@ -252,47 +260,60 @@ pub(crate) fn camera_motion_set(In(params): In<Option<Value>>, world: &mut World
     if numerics.into_iter().flatten().any(|v| !v.is_finite()) {
         return Err(invalid_params("相机运动参数必须是有限数值"));
     }
-    let mut settings = world
-        .get_resource_mut::<CameraMotionSettings>()
-        .ok_or_else(|| BrpError::internal("CameraMotionSettings 资源缺席"))?;
-    if p.reset {
-        *settings = CameraMotionSettings::default();
-    }
-    if let Some(m) = mode {
-        settings.mode = m;
-    }
-    if let Some(v) = p.roam_speed {
-        settings.roam_speed = v;
-    }
-    if let Some(v) = p.inspect_speed_factor {
-        settings.inspect_speed_factor = v;
-    }
-    if let Some(v) = p.boost_multiplier {
-        settings.boost_multiplier = v;
-    }
-    if let Some(v) = p.slow_multiplier {
-        settings.slow_multiplier = v;
-    }
-    if let Some(v) = p.look_sensitivity {
-        settings.look_sensitivity = v;
-    }
-    if let Some(v) = p.zoom_step {
-        settings.zoom_step = v;
-    }
-    if let Some(v) = p.roam_wheel_step {
-        settings.roam_wheel_step = v;
-    }
-    if let Some(v) = p.max_dt {
-        settings.max_dt = v;
-    }
-    if let Some(v) = p.smoothing {
-        settings.smoothing = v;
-    }
-    if let Some(v) = p.local_hold_secs {
-        settings.local_hold_secs = v;
-    }
-    settings.clamp_all();
-    let snapshot = *settings;
+    let has_mutation = p.reset || mode.is_some() || numerics.into_iter().any(|v| v.is_some());
+    let snapshot = if has_mutation {
+        let mut settings = world
+            .get_resource_mut::<CameraMotionSettings>()
+            .ok_or_else(|| BrpError::internal("CameraMotionSettings 资源缺席"))?;
+        if p.reset {
+            *settings = CameraMotionSettings::default();
+        }
+        if let Some(m) = mode {
+            settings.mode = m;
+        }
+        if let Some(v) = p.roam_speed {
+            settings.roam_speed = v;
+        }
+        if let Some(v) = p.inspect_speed_factor {
+            settings.inspect_speed_factor = v;
+        }
+        if let Some(v) = p.inspect_min_speed {
+            settings.inspect_min_speed = v;
+        }
+        if let Some(v) = p.inspect_max_speed {
+            settings.inspect_max_speed = v;
+        }
+        if let Some(v) = p.boost_multiplier {
+            settings.boost_multiplier = v;
+        }
+        if let Some(v) = p.slow_multiplier {
+            settings.slow_multiplier = v;
+        }
+        if let Some(v) = p.look_sensitivity {
+            settings.look_sensitivity = v;
+        }
+        if let Some(v) = p.zoom_step {
+            settings.zoom_step = v;
+        }
+        if let Some(v) = p.roam_wheel_step {
+            settings.roam_wheel_step = v;
+        }
+        if let Some(v) = p.max_dt {
+            settings.max_dt = v;
+        }
+        if let Some(v) = p.smoothing {
+            settings.smoothing = v;
+        }
+        if let Some(v) = p.local_hold_secs {
+            settings.local_hold_secs = v;
+        }
+        settings.clamp_all();
+        *settings
+    } else {
+        *world
+            .get_resource::<CameraMotionSettings>()
+            .ok_or_else(|| BrpError::internal("CameraMotionSettings 资源缺席"))?
+    };
     Ok(json!({
         "mode": snapshot.mode.as_str(),
         "settings": camera_settings_json(&snapshot),
@@ -355,6 +376,22 @@ pub(crate) fn sun_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
     }
     if p.illuminance.is_some_and(|v| !v.is_finite() || v < 0.0) {
         return Err(invalid_params("illuminance 必须是非负有限照度（lx）"));
+    }
+    if p.azimuth_deg.is_none()
+        && p.elevation_deg.is_none()
+        && p.illuminance.is_none()
+        && !p.all_lights
+    {
+        let mut q = world.query::<(&SunOrbit, &DirectionalLight)>();
+        let (orbit, light) = q.iter(world).next().ok_or_else(no_sun)?;
+        return Ok(json!({
+            "azimuth_deg": orbit.azimuth.to_degrees(),
+            "elevation_deg": orbit.elevation.to_degrees(),
+            "sun_dir": orbit.sun_dir().to_array(),
+            "illuminance": light.illuminance,
+            "all_lights": false,
+            "updated_count": 0usize,
+        }));
     }
     let mut q = world.query::<(&mut SunOrbit, &mut Transform, &mut DirectionalLight)>();
     let mut iter = q.iter_mut(world);

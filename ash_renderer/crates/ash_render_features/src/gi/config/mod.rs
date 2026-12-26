@@ -6,10 +6,10 @@ pub mod settings;
 pub mod volume;
 
 pub use gate::{
-    emissive_incremental_enabled, evaluate_env_change, gi_gate_config, patch_incremental_enabled,
-    step_gi_gate, GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier,
-    GiResponseInput, GiResponseOutput, GiResponseState, GiSettingsKey, GiStaticSignals, EVICT_AGE,
-    STATIC_FRAMES_TO_FREEZE, STRONG_BOOST_FRAMES, UPDATE_MAX,
+    emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
+    GiEnvKey, GiGateConfig, GiGateSnapshot, GiGateState, GiGateTier, GiResponseInput,
+    GiResponseState, GiSettingsKey, GiStaticSignals, EVICT_AGE, STATIC_FRAMES_TO_FREEZE,
+    UPDATE_MAX,
 };
 pub use quality::GiQuality;
 pub use settings::{GiSettings, GI_PARAM_RANGES};

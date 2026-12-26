@@ -1,15 +1,13 @@
 //! 实体与局部光源属性检视 BRP 接口：`ash_renderer/entity_details`。
 //!
-//! 下沉并 1:1 对齐原 Egui `entity_tree/details.rs` 的纯数据采集逻辑：
 //! 返回基础名称/子节点与子树可绘计数、本地 YXZ 欧拉与世界坐标、材质摘要卡、
-//! 光源卡（方向光/点光/聚光/纯 BRP 局部灯槽）、贴图槽位（带稳定 `asset_id` 供
+//! 光源卡（方向光/点光/聚光/局部灯槽）、贴图槽位（带稳定 `asset_id` 供
 //! `texture_thumbnail` 按需懒取）、三段 GPU 渲染资源与已注册 Reflect 组件字段。
 
 use std::any::TypeId;
 use std::collections::HashSet;
 
 use bevy::{
-    asset::{AssetId, UntypedAssetId},
     ecs::{
         reflect::{AppTypeRegistry, ReflectComponent},
         world::EntityRef,
@@ -28,23 +26,18 @@ use ash_macros::system;
 
 use ash_common::material::{AshMaterial, AshMeshMaterial};
 use ash_render_base::LightingGpu;
-use ash_render_core::{ImageCache, LIGHT_FLAG_SHADOW, LIGHT_TYPE_SPOT};
+use ash_render_core::{LIGHT_FLAG_SHADOW, LIGHT_TYPE_SPOT};
 use ash_scene::{InstanceLedger, SelectedEntity, TREE_MAX_DEPTH};
 
 use crate::{
     common::params::parse_params_or_default,
-    edit::selection::entity_gpu_resources_json,
+    edit::selection::{
+        asset_display_name, collect_material_texture_rows, entity_gpu_resources_json_with_textures,
+    },
 };
 
-type TextureSlotGet = fn(&AshMaterial) -> &Option<Handle<Image>>;
-
-const TEXTURE_SLOTS: &[(&str, TextureSlotGet)] = &[
-    ("base_color", |m| &m.base_color_texture),
-    ("emissive", |m| &m.emissive_texture),
-    ("metallic_roughness", |m| &m.metallic_roughness_texture),
-    ("normal", |m| &m.normal_map_texture),
-    ("occlusion", |m| &m.occlusion_texture),
-];
+/// 单条 Reflect 字段 Debug 文本的最大字符数，避免大集合组件撑爆单次 JSON 响应。
+const MAX_REFLECT_FIELD_CHARS: usize = 512;
 
 const SKIP_REFLECT: &[TypeId] = &[
     TypeId::of::<Transform>(),
@@ -62,18 +55,6 @@ struct EntityDetailsParams {
     entity: Option<Entity>,
     #[serde(default)]
     light_slot: Option<u32>,
-}
-
-fn asset_display_name(world: &World, id: impl Into<UntypedAssetId>) -> Option<String> {
-    let server = world.get_resource::<AssetServer>()?;
-    let path = server.get_path(id)?;
-    match path.label() {
-        Some(label) => Some(label.to_owned()),
-        None => path
-            .path()
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned()),
-    }
 }
 
 fn count_subtree_renderables(world: &World, root: Entity) -> usize {
@@ -209,15 +190,29 @@ fn light_slot_card_json(world: &World, slot: u32) -> Option<Value> {
     }))
 }
 
+fn truncate_debug(mut text: String, max_chars: usize) -> String {
+    if let Some((byte_idx, _)) = text.char_indices().nth(max_chars) {
+        text.truncate(byte_idx);
+        text.push('…');
+    }
+    text
+}
+
 fn reflect_field_rows(v: &dyn PartialReflect) -> Vec<Value> {
     match v.reflect_ref() {
         ReflectRef::Struct(s) => (0..s.field_len())
             .filter_map(|i| {
                 let field = s.field_at(i)?;
-                Some(json!([s.name_at(i)?, format!("{field:?}")]))
+                Some(json!([
+                    s.name_at(i)?,
+                    truncate_debug(format!("{field:?}"), MAX_REFLECT_FIELD_CHARS)
+                ]))
             })
             .collect(),
-        _ => vec![json!(["值", format!("{v:?}")])],
+        _ => vec![json!([
+            "值",
+            truncate_debug(format!("{v:?}"), MAX_REFLECT_FIELD_CHARS)
+        ])],
     }
 }
 
@@ -242,37 +237,6 @@ fn component_rows_json(world: &World, er: &EntityRef) -> Vec<Value> {
             })
         })
         .collect()
-}
-
-fn texture_rows_json(world: &World, mat: &AshMaterial) -> Vec<Value> {
-    let image_cache = world.get_resource::<ImageCache>();
-    let mut rows = Vec::new();
-    for &(slot_label, getter) in TEXTURE_SLOTS {
-        let Some(handle) = getter(mat).as_ref() else {
-            continue;
-        };
-        let id: AssetId<Image> = handle.id();
-        let img = image_cache.and_then(|c| c.image(id));
-        let binding = image_cache.and_then(|c| c.slots(id));
-        let mip = image_cache.and_then(|c| c.mip_info(id));
-        rows.push(json!({
-            "slot": slot_label,
-            "asset_id": id.to_string(),
-            "name": asset_display_name(world, id),
-            "resident": img.is_some(),
-            "tex_slot": binding.map(|b| b.texture),
-            "sampler_slot": binding.map(|b| b.sampler),
-            "width": img.map(|g| g.width()),
-            "height": img.map(|g| g.height()),
-            "full_width": mip.map(|m| m.full_width),
-            "full_height": mip.map(|m| m.full_height),
-            "format": img.map(|g| g.format_label()),
-            "mip_levels": img.map(|g| g.mip_levels()),
-            "resident_base_mip": mip.map(|m| m.resident_base_mip),
-            "bytes": img.map_or(0, |g| g.alloc_bytes()),
-        }));
-    }
-    rows
 }
 
 /// 组装指定实体或局部灯槽的完整属性快照（只读）。
@@ -357,12 +321,18 @@ pub(crate) fn collect_entity_details_json(
             .and_then(|assets| assets.get(id))
     });
     let material_card = mat_ref.map(material_card_json);
-    let textures = mat_ref
-        .map(|m| texture_rows_json(world, m))
+    let tex_scan = mat_ref.map(|m| collect_material_texture_rows(world, m));
+    let textures: Vec<Value> = tex_scan
+        .as_ref()
+        .map(|(rows, _)| rows.iter().map(|r| r.to_json(Some(world))).collect())
         .unwrap_or_default();
     let light_card = entity_light_card_json(&er, light_slot_opt)
         .or_else(|| light_slot_opt.and_then(|s| light_slot_card_json(world, s)));
-    let gpu_resources = entity_gpu_resources_json(world, entity);
+    let gpu_resources = entity_gpu_resources_json_with_textures(
+        world,
+        entity,
+        tex_scan.as_ref().map(|(rows, bytes)| (rows.as_slice(), *bytes)),
+    );
     let components = component_rows_json(world, &er);
 
     json!({

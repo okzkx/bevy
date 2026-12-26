@@ -9,13 +9,14 @@
 //!   带 self 的函数永远变不成 system，但编译器要到 `add_systems` 调用点才报
 //!   trait 不匹配且信息难读，这里提前到标注点拒绝。
 //!
-//! 边界：不做参数白名单校验——`SystemParam` 是开放集合（可自定义 derive），
-//! 参数签名合法性仍由 `add_systems` 调用点的 trait 检查裁决。
+//! 边界：只解析函数头（属性、可见性、签名）而不解析函数体内部语句，避免函数体编写中途的
+//! 语法错误被宏吞掉或破坏 IDE 补全；参数签名合法性仍由 `add_systems` 调用点的 trait 检查裁决。
 
 use proc_macro::TokenStream;
-use proc_macro2::TokenStream as TokenStream2;
+use proc_macro2::{Delimiter, Group, TokenStream as TokenStream2};
 use quote::ToTokens;
-use syn::{ImplItemFn, ItemFn, Signature};
+use syn::parse::{Parse, ParseStream};
+use syn::{Abi, Attribute, Signature, Token, Visibility};
 
 #[proc_macro_attribute]
 pub fn system(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -27,11 +28,17 @@ fn system_impl(attr: TokenStream2, item: TokenStream2) -> TokenStream {
     if !attr.is_empty() {
         return err(attr, "#[system] 暂不支持参数");
     }
-    let sig = match parse_signature(item.clone()) {
-        Ok(sig) => sig,
-        Err(_) => return err(item, "#[system] 只能标注函数"),
+    let head = match syn::parse2::<FnHead>(item.clone()) {
+        Ok(head) => head,
+        Err(parse_err) => {
+            if head_has_fn_keyword(item.clone()) {
+                // 确实是函数，但签名自身存在语法错误：透传真实语法报错定位
+                return parse_err.to_compile_error().into();
+            }
+            return err(item, "#[system] 只能标注函数");
+        }
     };
-    if sig.receiver().is_some() {
+    if head.sig.receiver().is_some() {
         return err(
             item,
             "#[system] 不能标注带 self 的方法：Bevy 的 System 无业务 self，状态走 Local/Resource",
@@ -40,12 +47,48 @@ fn system_impl(attr: TokenStream2, item: TokenStream2) -> TokenStream {
     item.into()
 }
 
-// 自由函数与 impl 块内的关联函数走不同 parse 路径；两者都不成立时按"非函数"拒绝
-fn parse_signature(item: TokenStream2) -> syn::Result<Signature> {
-    if let Ok(f) = syn::parse2::<ItemFn>(item.clone()) {
-        return Ok(f.sig);
+/// 轻量函数头解析器：仅解析外部属性、可见性、可选 `default`、签名与未展开的 `{ ... }` 块。
+struct FnHead {
+    sig: Signature,
+}
+
+impl Parse for FnHead {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let _attrs = input.call(Attribute::parse_outer)?;
+        let _vis: Visibility = input.parse()?;
+        let _defaultness: Option<Token![default]> = input.parse()?;
+        let sig: Signature = input.parse()?;
+        // 不解析函数体内部语句，只消费顶层花括号（或 trait/extern 声明末尾分号）
+        let body: Group = input.parse()?;
+        if body.delimiter() != Delimiter::Brace {
+            return Err(syn::Error::new(body.span(), "期望函数体 `{ ... }`"));
+        }
+        if !input.is_empty() {
+            return Err(input.error("函数体后出现多余记号"));
+        }
+        Ok(Self { sig })
     }
-    syn::parse2::<ImplItemFn>(item).map(|f| f.sig)
+}
+
+/// 粗判头部前导修饰符之后是否紧跟 `fn` 关键字，用于区分“标注在非函数上”与“函数签名语法有误”。
+fn head_has_fn_keyword(item: TokenStream2) -> bool {
+    struct PrefixCheck(bool);
+    impl Parse for PrefixCheck {
+        fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+            let _ = input.call(Attribute::parse_outer);
+            let _ = input.parse::<Visibility>();
+            let _ = input.parse::<Option<Token![default]>>();
+            let _ = input.parse::<Option<Token![const]>>();
+            let _ = input.parse::<Option<Token![async]>>();
+            let _ = input.parse::<Option<Token![unsafe]>>();
+            let _ = input.parse::<Option<Abi>>();
+            let is_fn = input.peek(Token![fn]);
+            // 丢弃剩余 token 防止 syn 报“未消费完”
+            let _ = input.parse::<TokenStream2>();
+            Ok(Self(is_fn))
+        }
+    }
+    syn::parse2::<PrefixCheck>(item).is_ok_and(|c| c.0)
 }
 
 fn err(span_source: impl ToTokens, message: &str) -> TokenStream {

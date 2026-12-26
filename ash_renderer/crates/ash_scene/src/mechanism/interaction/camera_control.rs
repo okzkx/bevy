@@ -77,6 +77,8 @@ struct CameraSessions {
     left_click: Option<LeftClickTracker>,
     /// 可选平滑模式下的期望目标点（`None` = 无待收敛位移）。
     smooth_desired_target: Option<Vec3>,
+    /// 上次平滑步进写回的 `orbit.target`，用于检测外部聚焦或 `set_camera` 改写并取消残留平滑。
+    last_smooth_target: Option<Vec3>,
 }
 
 impl CameraSessions {
@@ -86,6 +88,12 @@ impl CameraSessions {
         self.pan.reset();
         self.left_click = None;
         self.smooth_desired_target = None;
+        self.last_smooth_target = None;
+    }
+
+    fn cancel_smoothing(&mut self) {
+        self.smooth_desired_target = None;
+        self.last_smooth_target = None;
     }
 
     fn any_local_active(&self) -> bool {
@@ -264,6 +272,7 @@ fn camera_control(
             state.selected.clear(SelectionSource::ViewportPick);
         }
         if hw.keys.just_pressed(KeyCode::KeyF) && !state.selected.is_empty() {
+            sessions.cancel_smoothing();
             state.focus_request.request();
         }
     }
@@ -524,8 +533,15 @@ fn camera_control(
             );
             orbit.target += offset;
         }
-        sessions.smooth_desired_target = None;
+        sessions.cancel_smoothing();
         dirty = true;
+    }
+
+    // 若外部聚焦（KeyF）或 BRP `set_camera` 改写了 `orbit.target`，立刻取消残留平滑目标防镜头回弹。
+    if let (Some(prev), Ok((_, orbit, _))) = (sessions.last_smooth_target, cameras.single())
+        && (orbit.target - prev).length_squared() > 1e-8
+    {
+        sessions.cancel_smoothing();
     }
 
     let mut step_delta = Vec3::ZERO;
@@ -546,12 +562,13 @@ fn camera_control(
             if let Ok((_, orbit, _)) = cameras.single() {
                 let base = sessions.smooth_desired_target.unwrap_or(orbit.target);
                 sessions.smooth_desired_target = Some(base + step_delta);
+                sessions.last_smooth_target = Some(orbit.target);
             }
         } else {
             for (_, mut orbit, _) in &mut cameras {
                 orbit.target += step_delta;
             }
-            sessions.smooth_desired_target = None;
+            sessions.cancel_smoothing();
             dirty = true;
         }
     }
@@ -561,7 +578,7 @@ fn camera_control(
             for (_, mut orbit, _) in &mut cameras {
                 orbit.target = desired;
             }
-            sessions.smooth_desired_target = None;
+            sessions.cancel_smoothing();
             dirty = true;
         } else if let Ok((_, mut orbit, _)) = cameras.single_mut() {
             let next = step_smoothed_target(orbit.target, desired, state.settings.smoothing, dt);
@@ -570,7 +587,9 @@ fn camera_control(
                 dirty = true;
             }
             if next == desired {
-                sessions.smooth_desired_target = None;
+                sessions.cancel_smoothing();
+            } else {
+                sessions.last_smooth_target = Some(next);
             }
         }
     }

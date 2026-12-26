@@ -2,22 +2,28 @@
 //! bevy_remote 默认端口 15702，拷出 target 的正式版用 [`PUBLISHED_PORT`]，环境
 //! 变量 `ASH_BRP_PORT` 可改，见 [`brp_port`]），AI/脚本不开 UI 即可查询与改场景。
 //! 读侧优先用官方 inspection 方法族（`world.query`/`world.inspect` 等，随
-//! [`RemotePlugin`] 默认注册，`rpc.discover` 可列全量）；本模块只注册官方够不着
-//! 的自定义方法，写侧全部复用 scene 机制层封装，与 egui 面板同一实现。
+//! [`RemotePlugin`] 默认注册，`rpc.discover` 可列全量）；本模块注册自定义方法，
+//! 写侧复用 `ash_scene` 机制层与渲染控制面封装。
 //!
 //! | 子模块 | 职责 |
 //! |---|---|
 //! | [`edit::scene`] | 场景直控：层级树读、Transform/相机/太阳方向写 |
-//! | [`edit::mouse`] | 拟鼠标：注入 `Messages<WindowEvent>`，与 bevy_winit 同层 |
+//! | [`edit::scene_tree_query`] | 层级树增量缓存、按父懒展开、搜索筛选与祖先链查询 |
+//! | [`edit::entity_details`] | 实体与局部灯槽属性快照查询（`entity_details`） |
+//! | [`edit::texture_thumbnail`] | 按需 64×64 PNG 贴图缩略图生成（`texture_thumbnail`） |
+//! | [`edit::selection`] | 场景精确点选与选中态读写（`pick_at`/`selection_get`/`selection_set`） |
+//! | [`edit::mouse`] | 虚拟鼠标输入注入与 2D 虚拟光标设置 |
 //! | [`edit::objects`] | 对象生命周期：spawn 克隆/换柄 + increment_stats 账本读数 |
 //! | [`edit::shapes`] | 测试实体：spawn_shape 五形状 + 颜色/PBR 参数、spawn_lod 阶梯体 |
 //! | [`edit::generate`] | 大场景生成：generate_scene 批量铺实例、chunk 生成/盘点/整块删除 |
 //! | [`edit::assets`] | 资产内容变更与运行期动态加载/卸载：mutate/load_mesh/load_image/load_world/unload_world/reload |
-//! | [`features::cull`] | 视锥/遮挡剔除：cull_stats 对照、开关、Hi-Z 读回与遮挡判定参照 |
+//! | [`features::cull`] | 视锥/遮挡剔除：cull_stats 对照、开关、诊断租约、Hi-Z 读回与遮挡判定参照 |
 //! | [`features::lod`] | LOD：lod_census 档位对照、开关与判据参数 |
 //! | [`features::cluster`] | cluster 光照与透明层：灯表增删改读、cluster/透明排序对照 |
-//! | [`features::shadow`] | 阴影：开关 + 逐 cascade 标记对照 |
+//! | [`features::light_gizmo`] | 光源 3D Gizmo、选中物体描边与视口坐标盘读写 |
+//! | [`features::shadow`] | 阴影：开关 + 紧凑模式 + 逐 cascade 标记对照 |
 //! | [`features::render_settings`] | 画面设置：Bloom/tonemap、SMAA、曝光与着色调试模式 |
+//! | [`features::render_settings_snapshot`] | 全量渲染设置无副作用只读快照（`render_settings_get`） |
 //! | [`features::grading`] | 校色与白平衡：基础调色、TOD 关键帧、AutoWB 与预设清单 |
 //! | [`features::color_scope`] | 颜色校验：三域直方图开关/单帧采样（`color_scope_set`）与 bins 快照读数（`color_scope_get`） |
 //! | [`features::sky`] | 程序化天空：参数读写（`sky_set`/`sky_stats`）与常量天空自检开关（`sky_uniform`） |
@@ -28,11 +34,14 @@
 //! | [`features::ssr`] | 屏幕空间反射：开关与步进参数（`ssr_set`），帧计时与反射图命中率/权重均值（`ssr_stats`） |
 //! | [`features::draw_stats`] | indirect 闭环读数与组装对照开关 |
 //! | [`features::residency`] | 驻留管理器读数与设置 |
+//! | [`features::streaming`] | 流式进场与 Mipmap 流送状态读数与预算设置 |
 //! | [`features::gap`] | GPU 缺口请求读数与模式 |
+//! | [`census::editor_snapshot`] | 外置编辑器按需聚合快照与轻量版本心跳（`editor_snapshot`） |
+//! | [`census::pipeline_trace`] | 渲染管线阶段状态与特性通道轨迹查询（`pipeline_trace`） |
 //! | [`census::ring_census`](mod@census::ring_census) | 环与常驻表 GPU 内容 vs 宿主期望字节对账 |
-//! | [`census::frame_dump`] | LDR 帧取证读回（`frame_dump`：写 PPM；锁屏/遮挡下画面 A/B 的兜底） |
+//! | [`census::frame_dump`] | LDR 帧取证读回（`frame_dump`：写 PPM） |
 //! | [`census::perf`] | 性能读数、原始样本导出与 workload 变更形态开关 |
-//! | [`census::monitor`] | 持续监控读数（与 egui 监控窗口同账）与帧率同步开关 |
+//! | [`census::monitor`] | 持续监控读数、时间序列历史查询与帧率同步开关 |
 //! | [`census::layout_contract`](mod@census::layout_contract) | 描述符集布局与管线配方清单 |
 //! | [`census::shader_reload`](mod@census::shader_reload) | 着色器热重载状态查询与手动触发 |
 //!
@@ -127,7 +136,7 @@ use self::{
 /// 惯例只 `add_plugins`，方法注册收在本插件内（协议面注册单点）。
 pub struct AshRemotePlugin;
 
-/// 场景编辑与输入注入方法族（31 个）。
+/// 场景编辑与输入注入方法族（33 个）。
 fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/scene_tree", scene_tree)
@@ -165,7 +174,7 @@ fn register_edit_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/virtual_cursor_set", virtual_cursor_set)
 }
 
-/// 可见性、驻留、流送、灯光与阴影方法族（26 个）。
+/// 可见性、驻留、流送、灯光与阴影方法族（33 个）。
 fn register_visibility_and_lighting_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/cull_stats", cull_stats)
@@ -233,7 +242,7 @@ fn register_environment_and_gi_methods(plugin: RemotePlugin) -> RemotePlugin {
         .with_method_main("ash_renderer/ssr_stats", ssr_stats)
 }
 
-/// 后处理、校色、示波器与全帧盘点监控方法族（26 个）。
+/// 后处理、校色、示波器与全帧盘点监控方法族（28 个）。
 fn register_post_and_census_methods(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main("ash_renderer/set_render_mode", set_render_mode)
@@ -337,7 +346,7 @@ mod tests {
     use bevy_remote::RemoteMethods;
 
     #[test]
-    fn registers_all_107_custom_brp_methods() {
+    fn registers_all_116_custom_brp_methods() {
         let mut app = App::new();
         app.add_plugins(build_remote_plugin());
         let methods = app.world().resource::<RemoteMethods>();
@@ -346,11 +355,7 @@ mod tests {
             .into_iter()
             .filter(|name| name.starts_with("ash_renderer/"))
             .collect();
-        assert_eq!(
-            custom_names.len(),
-            116,
-            "BRP 自定义方法总数必须为 116 项（既有 107 + 18.1 7 项 + entity_details + texture_thumbnail）"
-        );
+        assert_eq!(custom_names.len(), 116, "BRP 自定义方法总数必须为 116 项");
         assert!(
             custom_names.iter().any(|n| n == "ash_renderer/unload_world"),
             "必须注册纯底层 ash_renderer/unload_world 接口"

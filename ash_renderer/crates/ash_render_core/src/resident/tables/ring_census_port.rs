@@ -5,28 +5,30 @@
 use bevy::asset::AssetId;
 use bevy::math::Mat4;
 use bevy::mesh::Mesh;
-use bevy::prelude::{Entity, Handle, Image, World};
+use bevy::prelude::{Entity, World};
 
 use ash_common::material::AshMaterial;
 
 use crate::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
 use crate::core::device::one_shot_readback::readback_buffer;
+use crate::core::device::transfer::Uploader;
 use crate::core::port_error::{
     port_internal, port_read_buffer, port_res, port_res_mut, port_words, PortError,
 };
 use crate::resident::assets::image_cache::ImageCache;
 use crate::resident::assets::mesh_pool::MeshPool;
 
-use super::bindless_texture_table::BindlessTextureTable;
 use super::instance_records::{
-    decode_indirect_command, decode_material_record, decode_object_record, material_alpha_fields,
-    pack_material_record, pack_model, pack_object_record, IndirectCommandData, MaterialRecordData,
-    ObjectRecordData, INDIRECT_COMMAND_SIZE, MATERIAL_RECORD_SIZE, MODEL_STRIDE, NO_TEXTURE_INDEX,
-    OBJECT_RECORD_SIZE,
+    decode_indirect_command, decode_lod_entry, decode_material_record, decode_object_record,
+    encode_ash_material, material_is_transparent, pack_model, pack_object_record,
+    IndirectCommandData, LodEntryData, MaterialRecordData, ObjectRecordData,
+    INDIRECT_COMMAND_SIZE, LOD_ENTRY_SIZE, LOD_TABLE_STRIDE, MATERIAL_RECORD_SIZE, MAX_LOD_LEVELS,
+    MODEL_STRIDE, OBJECT_RECORD_SIZE,
 };
 use super::instance_table::InstanceTable;
 
 /// 单行宿主侧期望输入（由调用方从 `InstanceLedger` 过滤提取）。
+/// `mesh_id` 须传对象表实际绑定的锚档网格身份（如 `row.bound` 首元素，未绑定时回退 `row.mesh.id()`）。
 #[derive(Clone, Debug)]
 pub struct RingCensusInputRow {
     pub entity: Entity,
@@ -71,9 +73,34 @@ struct PreparedExpect {
     entity: Entity,
     slot: u32,
     mat_slot: u32,
+    is_transparent: bool,
     model_bytes: [u8; MODEL_STRIDE as usize],
     material_bytes: [u8; MATERIAL_RECORD_SIZE as usize],
     expected_object: Option<([u8; OBJECT_RECORD_SIZE as usize], ObjectRecordData)>,
+}
+
+/// 复刻 `common/core/lod_pick.wgsl::pick_lod_entry` 的选档回退规则（从 `level` 向 0 找首个非空条目，否则回退 `rec`）。
+fn resolve_expected_lod_pins(
+    rec: &ObjectRecordData,
+    lod_entries: &[LodEntryData; MAX_LOD_LEVELS as usize],
+    level: u32,
+) -> LodEntryData {
+    let mut l = level.min(MAX_LOD_LEVELS - 1) as usize;
+    loop {
+        let e = lod_entries[l];
+        if e.index_count != 0 {
+            return e;
+        }
+        if l == 0 {
+            break;
+        }
+        l -= 1;
+    }
+    LodEntryData {
+        first_index: rec.first_index,
+        index_count: rec.index_count,
+        vertex_base: rec.vertex_base,
+    }
 }
 
 /// 执行对象表与双帧槽各环 GPU 内容读回并对账。
@@ -104,20 +131,6 @@ pub fn read_ring_census(
                     row.entity, row.material_id
                 ))
             })?;
-            let color = material.base_color.to_linear();
-            let slots = material
-                .base_color_texture
-                .as_ref()
-                .and_then(|handle| image_cache.slots(handle.id()))
-                .unwrap_or_else(BindlessTextureTable::fallback_slots);
-            let optional_slot = |texture: Option<&Handle<Image>>| {
-                texture
-                    .and_then(|handle| image_cache.slots(handle.id()))
-                    .map(|s| s.texture)
-                    .unwrap_or(NO_TEXTURE_INDEX)
-            };
-            let alpha = material_alpha_fields(material);
-            let emissive = material.emissive;
             let expected_object = pool.resident(row.mesh_id).map(|mesh_slot| {
                 let (min, max) = mesh_slot.local_aabb;
                 let bytes = pack_object_record(
@@ -142,28 +155,21 @@ pub fn read_ring_census(
                 entity: row.entity,
                 slot: row.slot,
                 mat_slot,
+                is_transparent: material_is_transparent(material),
                 model_bytes: pack_model(&row.model),
-                material_bytes: pack_material_record(
-                    [color.red, color.green, color.blue, color.alpha],
-                    material.metallic,
-                    material.perceptual_roughness,
-                    material.reflectance,
-                    [
-                        slots.texture,
-                        optional_slot(material.normal_map_texture.as_ref()),
-                        optional_slot(material.metallic_roughness_texture.as_ref()),
-                        optional_slot(material.occlusion_texture.as_ref()),
-                    ],
-                    optional_slot(material.emissive_texture.as_ref()),
-                    slots.sampler,
-                    alpha,
-                    [emissive.red, emissive.green, emissive.blue, 0.0],
-                ),
+                material_bytes: encode_ash_material(material, image_cache),
                 expected_object,
             });
         }
         (list, tables.used_object_slots())
     };
+
+    // object_buffer 由独立 transfer 队列（Uploader）上传：读回在图形队列执行，先等在飞上传落地
+    if let Some(uploader) = world.get_resource::<Uploader>() {
+        uploader
+            .wait_all_uploads()
+            .map_err(port_internal("等待对象表在飞上传失败"))?;
+    }
 
     let mut object_bytes = vec![0u8; used_slots as usize * OBJECT_RECORD_SIZE as usize];
     {
@@ -177,9 +183,13 @@ pub fn read_ring_census(
     {
         let mut tables = port_res_mut::<InstanceTable>(world)?;
         for (frame, list) in presence_lists.iter_mut().enumerate() {
+            let len = tables.presence_len(frame).min(used_slots) as usize;
+            if len == 0 {
+                continue;
+            }
             let bytes = port_read_buffer(
                 tables.presence_ring(frame),
-                used_slots as usize * 4,
+                len * 4,
                 "在场环读失败",
             )?;
             *list = port_words(&bytes)
@@ -191,6 +201,7 @@ pub fn read_ring_census(
 
     let mut combined_marks: [Vec<u32>; MAX_FRAMES_IN_FLIGHT] = Default::default();
     let mut occ_only_marks: [Vec<u32>; MAX_FRAMES_IN_FLIGHT] = Default::default();
+    let mut lod_levels: [Vec<u32>; MAX_FRAMES_IN_FLIGHT] = Default::default();
     let mut commands: [Vec<IndirectCommandData>; MAX_FRAMES_IN_FLIGHT] = Default::default();
     let indirect_buffers = {
         let tables = port_res::<InstanceTable>(world)?;
@@ -206,6 +217,9 @@ pub fn read_ring_census(
             occ_only_marks[frame] = tables
                 .readback_occ_marks(ctx, frame, used_slots as usize)
                 .map_err(port_internal("遮挡标记环回读失败"))?;
+            lod_levels[frame] = tables
+                .readback_lod_levels(ctx, frame, used_slots as usize)
+                .map_err(port_internal("LOD 档位环回读失败"))?;
         }
         let count = presence_lists[frame].len();
         let mut bytes = vec![0u8; count * INDIRECT_COMMAND_SIZE as usize];
@@ -293,16 +307,41 @@ pub fn read_ring_census(
                 .get(row.slot as usize)
                 .copied()
                 .unwrap_or(0);
+            let selected_lod = lod_levels[frame]
+                .get(row.slot as usize)
+                .copied()
+                .unwrap_or(0);
+            let mut lod_raw = [0u8; LOD_TABLE_STRIDE as usize];
+            tables
+                .lod_table_ring(frame)
+                .read(u64::from(row.slot) * LOD_TABLE_STRIDE, &mut lod_raw)
+                .map_err(port_internal("LOD 变体表环读失败"))?;
+            let mut lod_entries = [LodEntryData {
+                first_index: 0,
+                index_count: 0,
+                vertex_base: 0,
+            }; MAX_LOD_LEVELS as usize];
+            for (lv, dst) in lod_entries.iter_mut().enumerate() {
+                let off = lv * LOD_ENTRY_SIZE as usize;
+                *dst = decode_lod_entry(&lod_raw[off..off + LOD_ENTRY_SIZE as usize])
+                    .ok_or_else(|| PortError::internal("LOD 变体条目解码失败"))?;
+            }
             let found = commands[frame]
                 .iter()
                 .find(|c| c.first_instance == row.slot)
                 .copied()
                 .unwrap_or(cmd_actual[frame]);
             cmd_match[frame] = exp_obj.is_some_and(|exp| {
-                found.index_count == exp.index_count
-                    && found.instance_count == mark
-                    && found.first_index == exp.first_index
-                    && found.vertex_offset.cast_unsigned() == exp.vertex_base
+                let pins = resolve_expected_lod_pins(exp, &lod_entries, selected_lod);
+                let expected_instances = if row.is_transparent || pins.index_count == 0 {
+                    0
+                } else {
+                    mark
+                };
+                found.index_count == pins.index_count
+                    && found.instance_count == expected_instances
+                    && found.first_index == pins.first_index
+                    && found.vertex_offset.cast_unsigned() == pins.vertex_base
                     && found.first_instance == row.slot
             });
             cmd_actual[frame] = found;

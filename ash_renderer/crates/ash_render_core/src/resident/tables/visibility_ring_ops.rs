@@ -4,7 +4,9 @@
 use ash::{vk, Device};
 
 use crate::core::device::barrier::MemoryBarrierDesc;
-use crate::core::device::buffer::BufferHandle;
+use crate::core::device::buffer::{align_up, BufferHandle, BufferRole, GpuBuffer, MemoryContract};
+use crate::core::device::context::MAX_FRAMES_IN_FLIGHT;
+use crate::error::{Result, VulkanError};
 
 use super::instance_records::{LOD_LEVEL_SIZE, MARK_SIZE, OCC_MARK_SIZE};
 
@@ -34,6 +36,111 @@ pub struct VisibilityRingOps {
     pub fill_lod_zero: Option<(BufferHandle, u32)>,
     /// 异步诊断镜像拷贝（② 段末尾录入，零停顿）。
     pub diag_copy: Option<InstanceDiagCopy>,
+}
+
+/// 每帧槽一份懒增长 `Readback` 镜像，管理异步拷出 stride/bound 的原子发布与读取。
+pub(super) struct DiagReadbackRing {
+    buffers: [Option<GpuBuffer>; MAX_FRAMES_IN_FLIGHT],
+    committed_stride: [u64; MAX_FRAMES_IN_FLIGHT],
+    pending_stride: [u64; MAX_FRAMES_IN_FLIGHT],
+    copied_bound: [u32; MAX_FRAMES_IN_FLIGHT],
+}
+
+impl Default for DiagReadbackRing {
+    fn default() -> Self {
+        Self {
+            buffers: std::array::from_fn(|_| None),
+            committed_stride: [0; MAX_FRAMES_IN_FLIGHT],
+            pending_stride: [0; MAX_FRAMES_IN_FLIGHT],
+            copied_bound: [0; MAX_FRAMES_IN_FLIGHT],
+        }
+    }
+}
+
+impl DiagReadbackRing {
+    pub(super) fn prepare(
+        &mut self,
+        device: &Device,
+        contract: &MemoryContract,
+        slot: usize,
+        bound: u32,
+        sources: [BufferHandle; 3],
+    ) -> Result<Option<InstanceDiagCopy>> {
+        if bound == 0 {
+            self.pending_stride[slot] = 0;
+            return Ok(None);
+        }
+        let copy_bytes = u64::from(bound) * MARK_SIZE;
+        let stride = align_up(copy_bytes, 256);
+        let needed = stride * 3;
+        let need_alloc = self.buffers[slot]
+            .as_ref()
+            .is_none_or(|b| b.allocation_size() < needed);
+        if need_alloc {
+            let cap = needed.max(4096);
+            let buf = GpuBuffer::create(device, contract, cap, BufferRole::Readback)?;
+            self.buffers[slot] = Some(buf);
+            // 换了新缓冲后旧槽数据无效，待本帧提交后再发布有效长度与步距
+            self.copied_bound[slot] = 0;
+            self.committed_stride[slot] = 0;
+        }
+        // 只更新待提交步距，不覆盖上一轮已完成快照仍在使用的 committed_stride
+        self.pending_stride[slot] = stride;
+        let dst = self.buffers[slot]
+            .as_ref()
+            .map(GpuBuffer::buffer)
+            .ok_or_else(|| VulkanError::Contract("内部矛盾：diag_readback 分配后仍缺席".into()))?;
+        Ok(Some(InstanceDiagCopy {
+            mark_src: sources[0],
+            occ_src: sources[1],
+            lod_src: sources[2],
+            dst,
+            copy_bytes,
+            stride,
+        }))
+    }
+
+    pub(super) fn on_submitted(&mut self, slot: usize, bound: u32) {
+        self.copied_bound[slot] = bound;
+        self.committed_stride[slot] = if bound > 0 {
+            self.pending_stride[slot]
+        } else {
+            0
+        };
+    }
+
+    #[must_use]
+    pub(super) fn has_snapshot(&self, slot: usize) -> bool {
+        self.copied_bound[slot] > 0 && self.buffers[slot].is_some()
+    }
+
+    pub(super) fn read_section(
+        &mut self,
+        slot: usize,
+        section: u64,
+        bound: u32,
+        default_val: u32,
+    ) -> Result<Vec<u32>> {
+        let copied = self.copied_bound[slot].min(bound) as usize;
+        if copied == 0 {
+            return Ok(vec![default_val; bound as usize]);
+        }
+        let Some(buf) = self.buffers[slot].as_mut() else {
+            return Ok(vec![default_val; bound as usize]);
+        };
+        let mut raw = vec![0u8; copied * 4];
+        buf.read(section * self.committed_stride[slot], &mut raw)?;
+        let mut out: Vec<u32> = raw
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        if out.len() < bound as usize {
+            out.resize(bound as usize, default_val);
+        }
+        Ok(out)
+    }
 }
 
 impl VisibilityRingOps {

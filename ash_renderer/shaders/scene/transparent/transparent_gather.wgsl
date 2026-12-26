@@ -1,6 +1,6 @@
 // 透明命令组装（compute 单入口）：透明行索引列表 → 20B 命令环（与
 // build_indirect 的 IndirectCommand 同布局）。LOD 选档与 build_indirect 相同
-//（common/lod_pick.wgsl：选中档未驻留就向细档回退，最后用基准 mesh）；instanceCount
+//（`common/core/lod_pick.wgsl`：选中档未驻留就向细档回退，最后用基准 mesh）；instanceCount
 // 取剔除标记（透明行同样受视锥/遮挡剔除，在场槽的标记每帧都是新的）。列表 =
 // collect 的紧凑产物经 transparent_sort 升序排好，本 pass 从尾部反向取。
 //
@@ -22,8 +22,6 @@ var<immediate> push: PushGather;
 struct PushGather {
     count: u32,  // 在场行数上界（dispatch 组数口径）
 }
-
-const TRANSPARENT_CAPACITY: u32 = 16384u;  // transparent_targets.rs 同名常量
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {

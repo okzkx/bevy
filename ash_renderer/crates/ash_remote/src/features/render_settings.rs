@@ -13,23 +13,38 @@ use ash_render_base::post_port::{
     apply_bloom_settings, apply_exposure_settings, apply_smaa_settings, read_exposure_snapshot,
     BloomSetParams, ExposureSetParams, ExposureStateReading,
 };
+use ash_render_base::BloomSettings;
 use ash_render_core::{ExposureSettings, RenderMode};
 
-fn curve_name(curve: TonemapCurve) -> &'static str {
+pub(crate) fn curve_name(curve: TonemapCurve) -> &'static str {
     match curve {
         TonemapCurve::Narkowicz => "narkowicz",
         TonemapCurve::FilamentAces => "filament",
     }
 }
 
-fn exposure_mode_name(mode: ExposureMode) -> &'static str {
+pub(crate) fn exposure_mode_name(mode: ExposureMode) -> &'static str {
     match mode {
         ExposureMode::Manual => "manual",
         ExposureMode::Auto => "auto",
     }
 }
 
-fn exposure_json(settings: &ExposureSettings, state: Option<ExposureStateReading>) -> Value {
+pub(crate) fn bloom_settings_json(s: &BloomSettings) -> Value {
+    json!({
+        "enabled": s.enabled,
+        "strength": s.strength,
+        "tonemap": s.tonemap,
+        "curve": curve_name(s.curve),
+        "gain": s.gain,
+        "tonemap_strength": s.tonemap_strength,
+    })
+}
+
+pub(crate) fn exposure_json(
+    settings: &ExposureSettings,
+    state: Option<ExposureStateReading>,
+) -> Value {
     let mut out = json!({
         "mode": exposure_mode_name(settings.mode),
         "key": settings.key,
@@ -76,14 +91,7 @@ pub(crate) fn bloom_set(In(params): In<Option<Value>>, world: &mut World) -> Brp
     }
     Ok(json!({
         "applied": Value::Object(applied),
-        "current": {
-            "enabled": r.current.enabled,
-            "strength": r.current.strength,
-            "tonemap": r.current.tonemap,
-            "curve": curve_name(r.current.curve),
-            "gain": r.current.gain,
-            "tonemap_strength": r.current.tonemap_strength,
-        }
+        "current": bloom_settings_json(&r.current),
     }))
 }
 

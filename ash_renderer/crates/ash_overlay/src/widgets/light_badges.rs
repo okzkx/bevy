@@ -1,7 +1,7 @@
 //! 场景光源 2D 矢量小图标（egui `Order::Background` 无交互画笔）：
 //! - 在距离合适处为方向光（太阳）、点光源（灯泡）、聚光灯（光锥）与主要自发光面光源（灯板）
 //!   叠画清晰易辨的小徽标；
-//! - 画在 Background 层，绝不压过工具窗口、绝不拦截场景点击也不破坏稳态按需求值；
+//! - 画在 Background 层，不拦截场景点击也不破坏稳态按需求值；
 //! - 内置远距柔和淡出、屏幕空间防拥挤排重与上限裁剪，并输出投影命中区供场景点选复用。
 
 use std::f32::consts::TAU;
@@ -18,14 +18,16 @@ const EMISSIVE_MIN_SPACING_PT: f32 = 22.0;
 /// 两个解析光源徽标之间的最小屏幕间距（points）。
 const ANALYTIC_MIN_SPACING_PT: f32 = 8.0;
 
-/// 徽标层视觉签名：仅在标记清单代数、相机位姿或视口尺寸真实变化时触发 egui 重绘，
+/// 徽标层视觉签名：仅在标记清单代数、相机位姿、投影缩放、视口尺寸或全显开关变化时触发重绘，
 /// 保证稳态静止帧零额外重绘。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LightBadgesVisualKey {
     generation: u64,
     cam_pos_mm: [i32; 3],
     cam_rot_q: [i32; 4],
+    proj_sig: [u32; 4],
     size_px: [u32; 3],
+    show_all_badges: bool,
 }
 
 impl LightBadgesVisualKey {
@@ -34,7 +36,9 @@ impl LightBadgesVisualKey {
         generation: u64,
         cam_pos: Vec3,
         cam_rot: Quat,
+        clip_from_view: Mat4,
         size: [f32; 3],
+        show_all_badges: bool,
     ) -> Self {
         let q = |v: f32, scale: f32| -> i32 {
             if v.is_finite() {
@@ -58,15 +62,24 @@ impl LightBadgesVisualKey {
                 q(r.z, 10000.0),
                 q(r.w, 10000.0),
             ],
+            proj_sig: [
+                clip_from_view.x_axis.x.to_bits(),
+                clip_from_view.y_axis.y.to_bits(),
+                clip_from_view.z_axis.z.to_bits(),
+                clip_from_view.w_axis.z.to_bits(),
+            ],
             size_px: [size[0].to_bits(), size[1].to_bits(), size[2].to_bits()],
+            show_all_badges,
         }
     }
 }
 
-/// 光源 2D 徽标绘制组件（在 `run_egui_pass` 内、窗口绘制之前执行）。
+/// 光源 2D 徽标绘制组件（在 `run_egui_pass` 内执行）。
 pub(crate) struct LightBadges<'a> {
     pub(crate) ctx: &'a egui::Context,
     pub(crate) markers: &'a [LightGizmoMarker],
+    /// 为 true 时仅绘制选中高亮的光源徽标，屏蔽其余未选中条目。
+    pub(crate) only_highlighted: bool,
     pub(crate) cam_pos: Vec3,
     pub(crate) view_proj: Mat4,
     pub(crate) screen_points: Vec2,
@@ -90,6 +103,9 @@ impl LightBadges<'_> {
         }
         let mut candidates: Vec<ProjectedBadge> = Vec::with_capacity(self.markers.len().min(64));
         for &marker in self.markers {
+            if self.only_highlighted && !marker.highlighted {
+                continue;
+            }
             let Some(screen_pos) =
                 project_world_to_logical(marker.world_pos, self.view_proj, self.screen_points)
             else {
@@ -343,10 +359,92 @@ mod tests {
     }
 
     #[test]
-    fn visual_key_normalizes_opposite_quaternions() {
+    fn visual_key_tracks_quaternion_projection_and_show_all_flag() {
+        use bevy::camera::{CameraProjection, PerspectiveProjection};
         let q = Quat::from_rotation_y(0.6);
-        let k1 = LightBadgesVisualKey::new(3, Vec3::ONE, q, [1280.0, 720.0, 1.0]);
-        let k2 = LightBadgesVisualKey::new(3, Vec3::ONE, -q, [1280.0, 720.0, 1.0]);
+        let p1 = PerspectiveProjection {
+            fov: 1.0,
+            aspect_ratio: 16.0 / 9.0,
+            near: 0.1,
+            far: 1000.0,
+            ..Default::default()
+        }
+        .get_clip_from_view();
+        let p2 = PerspectiveProjection {
+            fov: 1.3,
+            aspect_ratio: 16.0 / 9.0,
+            near: 0.1,
+            far: 1000.0,
+            ..Default::default()
+        }
+        .get_clip_from_view();
+        let k1 = LightBadgesVisualKey::new(3, Vec3::ONE, q, p1, [1280.0, 720.0, 1.0], true);
+        let k2 = LightBadgesVisualKey::new(3, Vec3::ONE, -q, p1, [1280.0, 720.0, 1.0], true);
+        let k_proj = LightBadgesVisualKey::new(3, Vec3::ONE, q, p2, [1280.0, 720.0, 1.0], true);
+        let k_flag = LightBadgesVisualKey::new(3, Vec3::ONE, q, p1, [1280.0, 720.0, 1.0], false);
         assert_eq!(k1, k2);
+        assert_ne!(k1, k_proj);
+        assert_ne!(k1, k_flag);
+    }
+
+    #[test]
+    fn only_highlighted_filters_unselected_markers() {
+        use bevy::camera::{CameraProjection, PerspectiveProjection};
+        use bevy::prelude::Transform;
+        let ctx = egui::Context::default();
+        let proj = PerspectiveProjection {
+            fov: 1.0,
+            aspect_ratio: 16.0 / 9.0,
+            near: 0.1,
+            far: 1000.0,
+            ..Default::default()
+        }
+        .get_clip_from_view();
+        let cam_tf = Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let view = cam_tf.to_matrix().inverse();
+        let markers = [
+            LightGizmoMarker {
+                kind: LightGizmoKind::Point,
+                world_pos: Vec3::new(-1.0, 0.0, 0.0),
+                color_srgb: [255, 220, 120],
+                entity: None,
+                light_slot: Some(0),
+                importance: 10.0,
+                range_hint: 5.0,
+                highlighted: true,
+            },
+            LightGizmoMarker {
+                kind: LightGizmoKind::Emissive,
+                world_pos: Vec3::new(1.0, 0.0, 0.0),
+                color_srgb: [255, 180, 100],
+                entity: None,
+                light_slot: None,
+                importance: 10.0,
+                range_hint: 2.0,
+                highlighted: false,
+            },
+        ];
+        let mut hits = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        ctx.begin_pass(raw);
+        LightBadges {
+            ctx: &ctx,
+            markers: &markers,
+            only_highlighted: true,
+            cam_pos: Vec3::new(0.0, 0.0, 5.0),
+            view_proj: proj * view,
+            screen_points: Vec2::new(1280.0, 720.0),
+        }
+        .show(&mut hits);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].light_slot, Some(0));
     }
 }

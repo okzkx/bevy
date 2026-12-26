@@ -1,9 +1,7 @@
-//! overlay 字体图集与用户贴图的 GPU 生命周期管理及延迟回收（graveyard）。
+//! overlay 字体图集的 GPU 生命周期管理及延迟回收（graveyard）。
 //!
 //! 统一封装 RGBA8 UNORM 单级 `GpuImage` 创建、staging 批次提交与 bindless 槽位发布，
-//! 消除上层重复的 Vulkan 纹理上传模板代码；本结构由 [`super::super::OverlayGpu`] 独占持有。
-
-use std::collections::HashMap;
+//! 本结构由 [`super::super::OverlayGpu`] 独占持有。
 
 use ash::vk;
 use bevy::image::ImageSamplerDescriptor;
@@ -17,21 +15,19 @@ use ash_render_core::core::device::transfer::{StagingImageCopy, Ticket, UploadBa
 use ash_render_core::resident::assets::gpu_image::GpuImage;
 use ash_render_core::resident::tables::bindless_texture_table::{BindlessTextureTable, SlotBinding};
 
-/// 一代图集/用户贴图的 GPU 资源与 bindless 槽位。
+/// 一代字体图集的 GPU 资源与 bindless 槽位。
 struct AtlasSlot {
     image: GpuImage,
     ticket: Ticket,
     slots: SlotBinding,
 }
 
-/// overlay 字体图集与用户贴图 GPU 账面（由 `OverlayGpu` 独占，不单独作为 ECS 资源）。
+/// overlay 字体图集 GPU 账面（由 `OverlayGpu` 独占，不单独作为 ECS 资源）。
 #[derive(Default)]
 pub(crate) struct AtlasGpu {
     /// 当前在用的字体图集代（最近一次整传）。
     current: Option<AtlasSlot>,
-    /// 用户贴图（egui `Managed(n > 0)`）。
-    user: HashMap<u64, AtlasSlot>,
-    /// 换下或释放的旧代图像与票据；在双条件（在飞帧 + 上传票据）齐备后由 [`Self::drain_graveyard`] 销毁。
+    /// 换下的旧代图像与票据；在双条件（在飞帧 + 上传票据）齐备后由 [`Self::drain_graveyard`] 销毁。
     graveyard: Vec<(GpuImage, Ticket)>,
     /// 已整传的字体图集代数。
     uploaded_generation: u64,
@@ -94,7 +90,14 @@ fn upload_rgba8_texture(
     let ticket = uploader
         .submit_batch(batch)?
         .ok_or_else(|| VulkanError::Init(format!("{role} 批未产生提交（staging 非空）")))?;
-    let slots = tables.publish(gpu_image.view(), &sampler_key(&spec.sampler))?;
+    // 槽位发布失败时先等上传完成再释放 GpuImage，避免在飞传输命令访问已销毁图像。
+    let slots = match tables.publish(gpu_image.view(), &sampler_key(&spec.sampler)) {
+        Ok(slots) => slots,
+        Err(err) => {
+            let _ = uploader.wait_until(ticket);
+            return Err(err);
+        }
+    };
     Ok((gpu_image, ticket, slots))
 }
 
@@ -112,11 +115,6 @@ impl AtlasGpu {
     #[must_use]
     pub(crate) fn current_slots(&self) -> Option<SlotBinding> {
         self.current.as_ref().map(|slot| slot.slots)
-    }
-
-    #[must_use]
-    pub(crate) fn user_slots(&self, id: u64) -> Option<SlotBinding> {
-        self.user.get(&id).map(|slot| slot.slots)
     }
 
     /// 整传并安装新一代字体图集；旧代槽位交回表并入 graveyard。
@@ -143,40 +141,6 @@ impl AtlasGpu {
         self.load_installs += 1;
         self.last_extent = extent;
         Ok((ticket, slots))
-    }
-
-    /// 整传并安装一张用户贴图；同 id 重传时旧资源进 graveyard。
-    pub(crate) fn upload_user_texture(
-        &mut self,
-        ctx: &Context,
-        tables: &mut BindlessTextureTable,
-        uploader: &mut Uploader,
-        id: u64,
-        rgba8: &[u8],
-        extent: [u32; 2],
-    ) -> Result<(Ticket, SlotBinding)> {
-        let (image, ticket, slots) =
-            upload_rgba8_texture(ctx, tables, uploader, rgba8, extent, "用户贴图")?;
-        if let Some(old) = self.user.insert(
-            id,
-            AtlasSlot {
-                image,
-                ticket,
-                slots,
-            },
-        ) {
-            tables.retire(old.slots);
-            self.graveyard.push((old.image, old.ticket));
-        }
-        Ok((ticket, slots))
-    }
-
-    /// 释放用户贴图（幂等）：槽位交回表，GPU 资源连同票据进 graveyard 等统一排空。
-    pub(crate) fn free_user(&mut self, tables: &mut BindlessTextureTable, id: u64) {
-        if let Some(slot) = self.user.remove(&id) {
-            tables.retire(slot.slots);
-            self.graveyard.push((slot.image, slot.ticket));
-        }
     }
 
     /// 取走自上次汇总以来的图集换代与排空统计 `(代次, 终态尺寸, 排空次数, 销毁张数)`。

@@ -148,5 +148,5 @@ pub fn apply_lod_params(
     Ok(*settings)
 }
 
-/// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表（真源收在底座 `render::core::math::frustum`）。
-pub use ash_render_core::core::math::frustum::decode_lod_gap_bits;
+/// 把 GPU 缺口位图字解码为置位的 LOD 档位号列表（真源收在底座 `core::contracts::lod`）。
+pub use ash_render_core::core::contracts::lod::decode_lod_gap_bits;

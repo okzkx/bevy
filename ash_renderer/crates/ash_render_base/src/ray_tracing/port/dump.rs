@@ -7,7 +7,7 @@ use ash::vk;
 use bevy::prelude::World;
 
 use ash_common::bytes::half_to_f32;
-use ash_common::ppm::encode_rgb8_ppm;
+use ash_common::ppm::write_rgb8_ppm;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::readback_image_region;
 use ash_render_core::core::port_error::{port_internal as internal_err, port_res as res, PortError};
@@ -108,19 +108,14 @@ pub fn read_ray_tracing_dump(
             rgb.push((v * 255.0 + 0.5) as u8);
         }
     }
-    let ppm = encode_rgb8_ppm(extent.width, extent.height, &rgb)
-        .map_err(internal_err("编码光线求交调试图 PPM 失败"))?;
-    let path = Path::new(&p.path);
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(internal_err("创建 PPM 输出目录失败"))?;
-    }
-    std::fs::write(path, &ppm).map_err(internal_err("写 PPM 失败"))?;
+    let bytes = write_rgb8_ppm(Path::new(&p.path), extent.width, extent.height, &rgb)
+        .map_err(internal_err("写光线求交调试图 PPM 失败"))?;
     Ok(RayTracingDumpResult {
         path: p.path,
         width,
         height,
         view: settings.view,
         slot,
-        bytes: ppm.len(),
+        bytes,
     })
 }

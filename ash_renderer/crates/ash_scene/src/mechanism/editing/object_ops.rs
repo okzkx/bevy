@@ -10,6 +10,8 @@ use bevy::{
 use ash_common::material::{AshMaterial, AshMeshMaterial};
 
 use super::scene_op_error::ObjectOpError;
+use super::scene_tree_cache::SceneTreeCache;
+use super::texture_thumbnail::TextureThumbnailCache;
 use super::unload_world_summary::UnloadWorldSummary;
 use crate::mechanism::{
     GltfStreamManager, ImageMipDemand, LastScenePick, ManagedSceneRoot, PendingScenePick,
@@ -77,6 +79,9 @@ pub fn spawn_primitive_clone(
     offset: Vec3,
     name_suffix: &str,
 ) -> Result<Entity, ObjectOpError> {
+    if !offset.is_finite() {
+        return Err(ObjectOpError::InvalidParams("offset 必须为有限三维向量".into()));
+    }
     let (mesh, material, mut transform) = primitive_parts(world, source)?;
     transform.translation += offset;
     let name = world
@@ -259,15 +264,6 @@ pub fn reload_asset_path(world: &World, path: &str) -> Result<(), ObjectOpError>
     Ok(())
 }
 
-/// 整场景动态进场：按默认加载模式（或指定 `mode`）走流式分批进场或原 `#Scene0` 整包路径。
-///
-/// # Errors
-/// 路径非法或缺少必需资源（如 `AssetServer`）。
-#[allow(dead_code)]
-pub fn load_world_scene(world: &mut World, path: &str) -> Result<Entity, ObjectOpError> {
-    load_world_scene_with_mode(world, path, None).map(|(entity, _)| entity)
-}
-
 /// 整场景动态进场（可显式指定 `stream` / `legacy` 模式），返回 `(场景根实体, 实际生效模式)`。
 ///
 /// # Errors
@@ -331,6 +327,12 @@ pub fn unload_world_scenes(world: &mut World) -> UnloadWorldSummary {
     }
     if let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>() {
         *progress = StreamingLoadProgress::default();
+    }
+    if let Some(mut thumbs) = world.get_resource_mut::<TextureThumbnailCache>() {
+        thumbs.clear();
+    }
+    if let Some(mut tree_cache) = world.get_resource_mut::<SceneTreeCache>() {
+        tree_cache.mark_dirty();
     }
 
     let reset_epoch = world.get_resource_or_init::<SceneResetEpoch>().bump();
@@ -416,7 +418,7 @@ mod tests {
             Err(ObjectOpError::ResourceMissing("AssetServer"))
         ));
         assert!(matches!(
-            load_world_scene(&mut world, "foo.glb"),
+            load_world_scene_with_mode(&mut world, "foo.glb", None),
             Err(ObjectOpError::ResourceMissing("AssetServer"))
         ));
         assert!(matches!(

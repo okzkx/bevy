@@ -1,11 +1,11 @@
 //! 整帧核心渲染目标的显式生命周期与阶段边界布局迁移辅助。
 //!
-//! 集中管理 5 类核心附件在 ①～⑪ 阶段之间的布局归属，让 [`super::record_frame`] 的主干不再散落手写屏障：
+//! 集中管理 5 类核心附件在各渲染阶段之间的布局归属，让 [`super::record_frame`] 主干保持简洁：
 //!
-//! | 核心附件 | ① 进场 / `PreCompute` / `AfterVisibility` / `ShadowDepth` | ④ 后 & `AfterGBuffer` / `PreLighting` | ⑥ 后 & `AfterComposite` / `PostOpaqueAtmosphere` | ⑦ 后 & `PostTransparent` | ⑦→⑧ 边界 / `BeforePostLdr` | ⑨ 后 & `AfterPostLdr` | ⑪ 出场 |
+//! | 核心附件 | 帧首进场 / `PreCompute` / `AfterVisibility` / `ShadowDepth` | G-Buffer 后 & `AfterGBuffer` / `PreLighting` | 合成后 & `AfterComposite` / `PostOpaqueAtmosphere` | 透明后 & `PostTransparent` | 后处理前 & `BeforePostLdr` | Tonemap 后 & `AfterPostLdr` | 呈现出场 |
 //! |---|---|---|---|---|---|---|---|
 //! | 交换链颜色 | `COLOR_ATTACHMENT` | 同左 | 同左 | 同左 | 同左 | `COLOR_ATTACHMENT` | `PRESENT_SRC` |
-//! | 主深度 | `DEPTH_STENCIL_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY`（透明已归还） | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
+//! | 主深度 | `DEPTH_STENCIL_ATTACHMENT` | `DEPTH_STENCIL_READ_ONLY` | `DEPTH_STENCIL_READ_ONLY` | `DEPTH_STENCIL_READ_ONLY`（透明已归还） | `DEPTH_STENCIL_READ_ONLY` | `DEPTH_STENCIL_READ_ONLY` | 跨帧丢弃 |
 //! | G-buffer×4 | `COLOR_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
 //! | HDR 目标 | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `COLOR_ATTACHMENT` | `SHADER_READ_ONLY` | `SHADER_READ_ONLY` | 跨帧丢弃 |
 //! | LDR 目标 | 随 Tonemap 进场 | — | — | — | — | `SHADER_READ_ONLY` | 跨帧丢弃 |

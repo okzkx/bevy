@@ -193,9 +193,9 @@ fn validate_params(p: &GiSetParams) -> Result<(), PortError> {
         return Err(invalid_params("light_samples 越界（1..=1024）"));
     }
     if p.emissive_intensity
-        .is_some_and(|v| v < r.emissive_intensity_min)
+        .is_some_and(|v| !(v.is_finite() && v >= r.emissive_intensity_min))
     {
-        return Err(invalid_params("emissive_intensity 必须 ≥ 0"));
+        return Err(invalid_params("emissive_intensity 必须为 ≥ 0 的有限数"));
     }
     if p.spatial_radius
         .is_some_and(|v| !r.spatial_radius.contains(&v))

@@ -6,15 +6,33 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::{
-    ecs::lifecycle::{DespawnEvent, InsertEvent, RemoveEvent},
+    camera::Camera,
+    ecs::lifecycle::{Insert, Remove},
+    light::{DirectionalLight, PointLight, SpotLight},
     prelude::*,
+    world_serialization::WorldAssetRoot,
 };
 
-use ash_common::material::AshMaterial;
-
-use crate::mechanism::assets::InstanceLedger;
+use ash_common::material::{AshMaterial, AshMeshMaterial};
+use ash_macros::system;
 
 use super::scene_tree::{EntityRow, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH};
+
+/// 触发层级树缓存标脏的组件集合（Bevy 0.20 生命周期观察器采用 OR 语义匹配）。
+type TrackedTreeComponents = (
+    Name,
+    Children,
+    ChildOf,
+    Camera,
+    DirectionalLight,
+    PointLight,
+    SpotLight,
+    Mesh3d,
+    AshMeshMaterial,
+    WorldAssetRoot,
+    Transform,
+    GlobalTransform,
+);
 
 /// 层级树分类筛选器（BRP 与外置编辑器共用）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,7 +90,8 @@ impl Default for SceneTreeCache {
             },
             parent_map: HashMap::new(),
             emissive_entities: HashSet::new(),
-            generation: 0,
+            // 初始代数为 1（与首查结果一致）；后续每次由干净转脏边沿递增，供只读快照立即感知。
+            generation: 1,
             dirty: true,
         }
     }
@@ -89,8 +108,12 @@ impl SceneTreeCache {
         self.dirty
     }
 
+    /// 标记层级树已脏：在干净 → 脏边沿立即推进代数，使只读 `editor_snapshot` 无需重建树即可感知变化。
     pub fn mark_dirty(&mut self) {
-        self.dirty = true;
+        if !self.dirty {
+            self.dirty = true;
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
     }
 
     #[must_use]
@@ -226,7 +249,7 @@ impl SceneTreeCache {
             || entity.to_string().to_lowercase().contains(needle_lower)
     }
 
-    /// 用新的 `SceneTreeIndex` 与自发光实体集合替换缓存并递增代数。
+    /// 用新的 `SceneTreeIndex` 与自发光实体集合替换缓存并清除脏标。
     pub fn update_from_index(
         &mut self,
         index: SceneTreeIndex,
@@ -243,8 +266,14 @@ impl SceneTreeCache {
         self.index = index;
         self.parent_map = parent_map;
         self.emissive_entities = emissive_entities;
-        self.generation = self.generation.wrapping_add(1).max(1);
-        self.dirty = false;
+        if self.dirty {
+            self.dirty = false;
+            if self.generation == 0 {
+                self.generation = 1;
+            }
+        } else {
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
     }
 
     /// 若缓存已脏或尚未初始化，则在 `&mut World` 上按需重建；否则 O(1) 直接返回。
@@ -257,10 +286,7 @@ impl SceneTreeCache {
         }
         let mut query = world.query::<EntityRow>();
         let index = SceneTreeIndex::build(&query.query(world));
-        let emissive = collect_emissive_entities(
-            world.get_resource::<InstanceLedger>(),
-            world.get_resource::<Assets<AshMaterial>>(),
-        );
+        let emissive = collect_emissive_entities(world);
         if let Some(mut cache) = world.get_resource_mut::<Self>() {
             cache.update_from_index(index, emissive);
         } else {
@@ -271,16 +297,18 @@ impl SceneTreeCache {
     }
 }
 
-fn collect_emissive_entities(
-    ledger: Option<&InstanceLedger>,
-    materials: Option<&Assets<AshMaterial>>,
-) -> HashSet<Entity> {
+/// 直接遍历带 `AshMeshMaterial` 的实体与材质资产容器收集自发光实体，不依赖上传账本滞后同步。
+fn collect_emissive_entities(world: &mut World) -> HashSet<Entity> {
     let mut set = HashSet::new();
-    let (Some(ledger), Some(materials)) = (ledger, materials) else {
+    let pairs: Vec<(Entity, AssetId<AshMaterial>)> = {
+        let mut q = world.query::<(Entity, &AshMeshMaterial)>();
+        q.iter(world).map(|(e, m)| (e, m.0.id())).collect()
+    };
+    let Some(materials) = world.get_resource::<Assets<AshMaterial>>() else {
         return set;
     };
-    for (entity, row) in ledger.rows() {
-        let Some(mat) = materials.get(row.material.id()) else {
+    for (entity, mat_id) in pairs {
+        let Some(mat) = materials.get(mat_id) else {
             continue;
         };
         let max_emissive = mat
@@ -295,18 +323,42 @@ fn collect_emissive_entities(
     set
 }
 
-fn mark_cache_dirty<E: Event>(_: On<E>, cache: Option<ResMut<SceneTreeCache>>) {
+fn mark_cache_dirty_insert(
+    _: On<Insert<TrackedTreeComponents>>,
+    cache: Option<ResMut<SceneTreeCache>>,
+) {
     if let Some(mut cache) = cache {
         cache.mark_dirty();
     }
 }
 
-/// 注册增量层级树缓存与生命周期脏观测器。
+fn mark_cache_dirty_remove(
+    _: On<Remove<TrackedTreeComponents>>,
+    cache: Option<ResMut<SceneTreeCache>>,
+) {
+    if let Some(mut cache) = cache {
+        cache.mark_dirty();
+    }
+}
+
+/// 捕获原位修改 `Name` 或 `AshMeshMaterial`（不触发组件 Insert）的变更并标脏层级树。
+#[system]
+fn mark_tree_dirty_on_in_place_changes(
+    changed_names: Query<(), Changed<Name>>,
+    changed_materials: Query<(), Changed<AshMeshMaterial>>,
+    mut cache: ResMut<SceneTreeCache>,
+) {
+    if !changed_names.is_empty() || !changed_materials.is_empty() {
+        cache.mark_dirty();
+    }
+}
+
+/// 注册增量层级树缓存、组件限定生命周期脏观测器与原位变更检测系统。
 pub fn add_scene_tree_cache(app: &mut App) -> &mut App {
     app.init_resource::<SceneTreeCache>()
-        .add_observer(mark_cache_dirty::<InsertEvent>)
-        .add_observer(mark_cache_dirty::<RemoveEvent>)
-        .add_observer(mark_cache_dirty::<DespawnEvent>)
+        .add_observer(mark_cache_dirty_insert)
+        .add_observer(mark_cache_dirty_remove)
+        .add_systems(PostUpdate, mark_tree_dirty_on_in_place_changes)
 }
 
 #[cfg(test)]
@@ -341,5 +393,73 @@ mod tests {
             world.resource::<SceneTreeCache>().index().nodes[&leaf].light_kind,
             Some(SceneLightKind::Point)
         );
+    }
+
+    #[test]
+    fn component_observers_advance_generation_on_spawn_despawn_rename_and_emissive() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AshMaterial>>();
+        add_scene_tree_cache(&mut app);
+
+        let initial = app.world_mut().spawn(Name::new("Initial")).id();
+        app.update();
+        SceneTreeCache::ensure_fresh(app.world_mut());
+        let gen1 = app.world().resource::<SceneTreeCache>().generation();
+        assert!(!app.world().resource::<SceneTreeCache>().is_dirty());
+
+        // 1. 首查之后新增实体：组件限定 Insert 观测器立即标脏并推进只读可见代数
+        let mat_handle = app
+            .world_mut()
+            .resource_mut::<Assets<AshMaterial>>()
+            .add(AshMaterial {
+                emissive: LinearRgba::rgb(2.0, 1.0, 0.5),
+                ..Default::default()
+            });
+        let added = app
+            .world_mut()
+            .spawn((Name::new("NewLamp"), AshMeshMaterial(mat_handle)))
+            .id();
+        let gen_after_spawn = app.world().resource::<SceneTreeCache>().generation();
+        assert!(gen_after_spawn > gen1, "新增实体必须立即推进 tree_gen");
+        assert!(app.world().resource::<SceneTreeCache>().is_dirty());
+
+        SceneTreeCache::ensure_fresh(app.world_mut());
+        assert_eq!(
+            app.world().resource::<SceneTreeCache>().generation(),
+            gen_after_spawn
+        );
+        assert!(app.world().resource::<SceneTreeCache>().is_emissive(added));
+        assert_eq!(
+            app.world()
+                .resource::<SceneTreeCache>()
+                .search("newlamp", SceneTreeFilter::Emissive),
+            vec![added]
+        );
+
+        // 2. 原位修改 Name：PostUpdate 变更检测标脏并推进代数
+        app.world_mut()
+            .get_mut::<Name>(initial)
+            .unwrap()
+            .set("RenamedRoot");
+        app.update();
+        let gen_after_rename = app.world().resource::<SceneTreeCache>().generation();
+        assert!(gen_after_rename > gen_after_spawn, "原地改名必须推进 tree_gen");
+        SceneTreeCache::ensure_fresh(app.world_mut());
+        assert_eq!(
+            app.world()
+                .resource::<SceneTreeCache>()
+                .search("renamedroot", SceneTreeFilter::All),
+            vec![initial]
+        );
+
+        // 3. 销毁实体：组件限定 Remove 观测器立即标脏并推进代数
+        app.world_mut().despawn(added);
+        let gen_after_despawn = app.world().resource::<SceneTreeCache>().generation();
+        assert!(
+            gen_after_despawn > gen_after_rename,
+            "销毁实体必须立即推进 tree_gen"
+        );
+        SceneTreeCache::ensure_fresh(app.world_mut());
+        assert!(!app.world().resource::<SceneTreeCache>().index().nodes.contains_key(&added));
     }
 }

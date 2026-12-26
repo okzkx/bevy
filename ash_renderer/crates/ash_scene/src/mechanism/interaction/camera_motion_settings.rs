@@ -174,46 +174,60 @@ impl Default for CameraMotionSettings {
     }
 }
 
+/// 非有限浮点先回退默认值再夹紧到合法区间，避免 `f32::clamp` 在 `NaN` 下触发 panic。
+fn sanitize_clamp(v: f32, default: f32, range: RangeInclusive<f32>) -> f32 {
+    let base = if v.is_finite() { v } else { default };
+    base.clamp(*range.start(), *range.end())
+}
+
 impl CameraMotionSettings {
-    /// 把全部数值参数夹紧到合法范围，保证外部写回与滑杆同源有效。
+    /// 把全部数值参数夹紧到合法范围，非有限值安全回退默认项，绝不 panic。
     pub fn clamp_all(&mut self) {
-        self.roam_speed = self
-            .roam_speed
-            .clamp(*ROAM_SPEED_RANGE.start(), *ROAM_SPEED_RANGE.end());
-        self.inspect_speed_factor = self.inspect_speed_factor.clamp(
-            *INSPECT_SPEED_FACTOR_RANGE.start(),
-            *INSPECT_SPEED_FACTOR_RANGE.end(),
+        let def = Self::default();
+        self.roam_speed = sanitize_clamp(self.roam_speed, def.roam_speed, ROAM_SPEED_RANGE);
+        self.inspect_speed_factor = sanitize_clamp(
+            self.inspect_speed_factor,
+            def.inspect_speed_factor,
+            INSPECT_SPEED_FACTOR_RANGE,
         );
-        self.inspect_min_speed = self
-            .inspect_min_speed
-            .clamp(*ROAM_SPEED_RANGE.start(), *ROAM_SPEED_RANGE.end());
-        self.inspect_max_speed = self
-            .inspect_max_speed
-            .clamp(self.inspect_min_speed, *ROAM_SPEED_RANGE.end());
-        self.boost_multiplier = self
-            .boost_multiplier
-            .clamp(*BOOST_MULTIPLIER_RANGE.start(), *BOOST_MULTIPLIER_RANGE.end());
-        self.slow_multiplier = self
-            .slow_multiplier
-            .clamp(*SLOW_MULTIPLIER_RANGE.start(), *SLOW_MULTIPLIER_RANGE.end());
-        self.look_sensitivity = self
-            .look_sensitivity
-            .clamp(*LOOK_SENSITIVITY_RANGE.start(), *LOOK_SENSITIVITY_RANGE.end());
-        self.zoom_step = self
-            .zoom_step
-            .clamp(*ZOOM_STEP_RANGE.start(), *ZOOM_STEP_RANGE.end());
-        self.roam_wheel_step = self
-            .roam_wheel_step
-            .clamp(*ROAM_WHEEL_STEP_RANGE.start(), *ROAM_WHEEL_STEP_RANGE.end());
-        self.max_dt = self
-            .max_dt
-            .clamp(*MAX_DT_RANGE.start(), *MAX_DT_RANGE.end());
-        self.smoothing = self
-            .smoothing
-            .clamp(*SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end());
-        self.local_hold_secs = self
-            .local_hold_secs
-            .clamp(*LOCAL_HOLD_SECS_RANGE.start(), *LOCAL_HOLD_SECS_RANGE.end());
+        self.inspect_min_speed = sanitize_clamp(
+            self.inspect_min_speed,
+            def.inspect_min_speed,
+            ROAM_SPEED_RANGE,
+        );
+        self.inspect_max_speed = sanitize_clamp(
+            self.inspect_max_speed,
+            def.inspect_max_speed,
+            self.inspect_min_speed..=*ROAM_SPEED_RANGE.end(),
+        );
+        self.boost_multiplier = sanitize_clamp(
+            self.boost_multiplier,
+            def.boost_multiplier,
+            BOOST_MULTIPLIER_RANGE,
+        );
+        self.slow_multiplier = sanitize_clamp(
+            self.slow_multiplier,
+            def.slow_multiplier,
+            SLOW_MULTIPLIER_RANGE,
+        );
+        self.look_sensitivity = sanitize_clamp(
+            self.look_sensitivity,
+            def.look_sensitivity,
+            LOOK_SENSITIVITY_RANGE,
+        );
+        self.zoom_step = sanitize_clamp(self.zoom_step, def.zoom_step, ZOOM_STEP_RANGE);
+        self.roam_wheel_step = sanitize_clamp(
+            self.roam_wheel_step,
+            def.roam_wheel_step,
+            ROAM_WHEEL_STEP_RANGE,
+        );
+        self.max_dt = sanitize_clamp(self.max_dt, def.max_dt, MAX_DT_RANGE);
+        self.smoothing = sanitize_clamp(self.smoothing, def.smoothing, SMOOTHING_RANGE);
+        self.local_hold_secs = sanitize_clamp(
+            self.local_hold_secs,
+            def.local_hold_secs,
+            LOCAL_HOLD_SECS_RANGE,
+        );
     }
 }
 
@@ -385,5 +399,29 @@ mod tests {
         assert!((faster - 5.0 * 1.15 * 1.15).abs() < 1e-4);
         let capped = apply_roam_wheel_speed(190.0, 10.0, &settings);
         assert_eq!(capped, *ROAM_SPEED_RANGE.end());
+    }
+
+    #[test]
+    fn clamp_all_sanitizes_nan_and_infinity_without_panic() {
+        let mut s = CameraMotionSettings {
+            mode: CameraControlMode::Roam,
+            roam_speed: f32::NAN,
+            inspect_speed_factor: f32::INFINITY,
+            inspect_min_speed: f32::NAN,
+            inspect_max_speed: f32::NEG_INFINITY,
+            boost_multiplier: f32::NAN,
+            slow_multiplier: f32::INFINITY,
+            look_sensitivity: f32::NAN,
+            zoom_step: f32::NAN,
+            roam_wheel_step: f32::NAN,
+            max_dt: f32::NAN,
+            smoothing: f32::NAN,
+            local_hold_secs: f32::NAN,
+        };
+        s.clamp_all();
+        assert!(s.roam_speed.is_finite() && ROAM_SPEED_RANGE.contains(&s.roam_speed));
+        assert!(s.inspect_min_speed <= s.inspect_max_speed);
+        assert!(s.smoothing.is_finite() && SMOOTHING_RANGE.contains(&s.smoothing));
+        assert!(s.local_hold_secs.is_finite());
     }
 }

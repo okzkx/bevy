@@ -26,9 +26,7 @@ fn denoise_axis(in: VsOut, axis: vec2<i32>) -> vec4f {
         return vec4f(center_v, 0.0, 0.0, 1.0);
     }
 
-    let n_raw = textureLoad(normal_tex, center, 0).xyz;
-    let n_len = length(n_raw);
-    let center_sn = select(vec3f(0.0, 1.0, 0.0), n_raw / max(n_len, 1e-6), n_len > 1e-5);
+    let center_sn = safe_normalize(textureLoad(normal_tex, center, 0).xyz, vec3f(0.0, 1.0, 0.0));
     let center_uv = (vec2f(center) + vec2f(0.5)) * inv_dims;
     let center_pos = world_from_depth(center_uv, center_d, frame.inv_view_proj);
     let center_gn = shadow_geom_normal(
@@ -61,9 +59,7 @@ fn denoise_axis(in: VsOut, axis: vec2<i32>) -> vec4f {
         let plane_dist = abs(dot(tap_pos - center_pos, center_gn));
         let w_plane = exp(-plane_dist * inv_plane_sigma);
 
-        let tn_raw = textureLoad(normal_tex, p, 0).xyz;
-        let tn_len = length(tn_raw);
-        let tap_n = select(center_gn, tn_raw / max(tn_len, 1e-6), tn_len > 1e-5);
+        let tap_n = safe_normalize(textureLoad(normal_tex, p, 0).xyz, center_gn);
         // 粗粒度法线门槛：放行法线贴图微凹凸（<=56° 权 1.0），坚决阻断 90° 墙角跨面糊影
         let w_norm = smoothstep(0.15, 0.55, dot(tap_n, center_gn));
 

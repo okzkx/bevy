@@ -6,7 +6,7 @@ use bevy::prelude::Resource;
 use super::color_grading::ColorGradingSettings;
 use super::color_scope::{ColorScopeSettings, ColorScopeSnapshot};
 
-/// Rec.709 亮度权重（与 `shaders/common/post/color_space.wgsl` 同源）。
+/// Rec.709 亮度权重（与 `shaders/common/core/color_space.wgsl` 同源）。
 pub const LUMA_W: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 /// 色温中性基准（D65 标准白点，单位开尔文）。
@@ -213,8 +213,11 @@ pub fn target_wb_gain(
     gate: f32,
 ) -> [f32; 3] {
     let k = s.strength.clamp(0.0, 1.0) * gate.clamp(0.0, 1.0);
-    let target_r = 1.0 / (1.0 + 1.5748 * mean_cr);
-    let target_b = 1.0 / (1.0 + 1.8556 * mean_cb);
+    // 分母保留正下界，防止极端偏色导致除零或符号翻转。
+    let denom_r = (1.0 + 1.5748 * mean_cr).max(0.1);
+    let denom_b = (1.0 + 1.8556 * mean_cb).max(0.1);
+    let target_r = 1.0 / denom_r;
+    let target_b = 1.0 / denom_b;
     let mut gain = [1.0 + (target_r - 1.0) * k, 1.0, 1.0 + (target_b - 1.0) * k];
     for g in &mut gain {
         *g = g.clamp(1.0 - s.limit, 1.0 + s.limit);
@@ -289,5 +292,14 @@ mod tests {
         assert!(next[0] < 1.05 && next[0] > 1.0);
         st.reset();
         assert!(!st.primed && st.gain == [1.0; 3]);
+    }
+
+    #[test]
+    fn target_wb_gain_stays_finite_on_extreme_negative_chroma() {
+        let s = AutoWhiteBalanceSettings::default();
+        let g = target_wb_gain(-0.9, -0.9, &s, 1.0);
+        for v in g {
+            assert!(v.is_finite() && v > 0.0);
+        }
     }
 }

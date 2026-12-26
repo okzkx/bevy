@@ -8,16 +8,11 @@ use ash::{vk, Device};
 use ash_common::bytes::{put_f32, put_u32s};
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
-use crate::gi::resources::ScgiRoute;
+use crate::gi::resources::{
+    ScgiRoute, GI_DENOISE_PUSH_SIZE, GI_SCREEN_GATHER_PUSH_SIZE, GI_SCREEN_GUIDE_PUSH_SIZE,
+    GI_SCREEN_TEMPORAL_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
+};
 
-pub const GI_SCREEN_GUIDE_PUSH_SIZE: u32 = 24;
-pub const GI_SCREEN_GATHER_PUSH_SIZE: u32 = 32;
-pub const GI_SCREEN_TEMPORAL_PUSH_SIZE: u32 = 24;
-pub const GI_DENOISE_PUSH_SIZE: u32 = 24;
-pub const GI_UPSAMPLE_PUSH_SIZE: u32 = 24;
-
-/// 1/4 屏幕 SVGF-lite 时域混合系数（新帧权重；配合 3×3 1.5σ 盒钳位，兼顾低噪与无残影）。
-pub const SCREEN_TEMPORAL_ALPHA: f32 = 0.10;
 /// À-Trous 去噪步长序列（1 / 2 / 4 / 8，补足近场大屏空间跨度）。
 pub const DENOISE_STEPS: [u32; 4] = [1, 2, 4, 8];
 
@@ -33,14 +28,16 @@ pub struct GiScreenGuideDraw {
 
 impl GiScreenGuideDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -56,14 +53,16 @@ pub struct GiScreenGatherDraw {
 
 impl GiScreenGatherDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gi_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gi_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -79,14 +78,16 @@ pub struct GiScreenTemporalDraw {
 
 impl GiScreenTemporalDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gi_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gi_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -101,14 +102,16 @@ pub struct GiDenoiseDraw {
 
 impl GiDenoiseDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -124,14 +127,16 @@ pub struct GiUpsampleDraw {
 
 impl GiUpsampleDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.target_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 

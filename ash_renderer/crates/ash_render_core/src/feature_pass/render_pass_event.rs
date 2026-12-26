@@ -78,16 +78,16 @@ impl RenderPassEvent {
     #[must_use]
     pub const fn layout_contract(self) -> &'static str {
         match self {
-            Self::PreCompute => "进/出：交换链与 HDR/G-buffer 处于写入布局，深度处于深度附件布局；仅执行离屏计算或环境烘焙",
+            Self::PreCompute => "进/出：交换链与 HDR/G-buffer 处于写入布局，主深度处于 DEPTH_STENCIL_ATTACHMENT；仅执行离屏计算或环境烘焙",
             Self::AfterVisibility => "进/出：基础层可见性环（视锥/阴影标记/LOD/Indirect）已写入并有 compute 屏障，核心颜色/深度布局不变",
             Self::ShadowDepth => "进/出：仅读写各模块私有阴影深度目标，离开前须将阴影深度转为 SHADER_READ_ONLY，核心附件布局不变",
-            Self::AfterGBuffer => "进/出：G-buffer×4 与主深度为 SHADER_READ_ONLY；HDR 为 COLOR_ATTACHMENT；离开须还原一致",
-            Self::PreLighting => "进/出：G-buffer×4 与主深度为 SHADER_READ_ONLY；HDR 为 COLOR_ATTACHMENT；仅产出屏幕前光照供合成采样",
-            Self::AfterComposite => "进/出：HDR 为 COLOR_ATTACHMENT（已写入不透明主着色）；G-buffer×4 与主深度为 SHADER_READ_ONLY",
-            Self::PostOpaqueAtmosphere => "进/出：HDR 为 COLOR_ATTACHMENT（含主着色与 SSR）；G-buffer×4 与主深度为 SHADER_READ_ONLY",
-            Self::PostTransparent => "进/出：HDR 为 COLOR_ATTACHMENT（含透明前向）；主深度已归还 SHADER_READ_ONLY",
-            Self::BeforePostLdr => "进/出：HDR、G-buffer×4 与主深度均为 SHADER_READ_ONLY；Hi-Z 已归约就绪",
-            Self::AfterPostLdr => "进/出：LDR、HDR、G-buffer×4 与主深度均为 SHADER_READ_ONLY；交换链为 COLOR_ATTACHMENT",
+            Self::AfterGBuffer => "进/出：G-buffer×4 为 SHADER_READ_ONLY、主深度为 DEPTH_STENCIL_READ_ONLY；HDR 为 COLOR_ATTACHMENT；离开须还原一致",
+            Self::PreLighting => "进/出：G-buffer×4 为 SHADER_READ_ONLY、主深度为 DEPTH_STENCIL_READ_ONLY；HDR 为 COLOR_ATTACHMENT；仅产出屏幕前光照供合成采样",
+            Self::AfterComposite => "进/出：HDR 为 COLOR_ATTACHMENT（已写入不透明主着色）；G-buffer×4 为 SHADER_READ_ONLY、主深度为 DEPTH_STENCIL_READ_ONLY",
+            Self::PostOpaqueAtmosphere => "进/出：HDR 为 COLOR_ATTACHMENT（含主着色与 SSR）；G-buffer×4 为 SHADER_READ_ONLY、主深度为 DEPTH_STENCIL_READ_ONLY",
+            Self::PostTransparent => "进/出：HDR 为 COLOR_ATTACHMENT（含透明前向）；主深度已归还 DEPTH_STENCIL_READ_ONLY",
+            Self::BeforePostLdr => "进/出：HDR 与 G-buffer×4 为 SHADER_READ_ONLY、主深度为 DEPTH_STENCIL_READ_ONLY；本帧 Hi-Z 已归约就绪（黑板 hiz_set 仍指向 prev_slot）",
+            Self::AfterPostLdr => "进/出：LDR、HDR 与 G-buffer×4 为 SHADER_READ_ONLY、主深度为 DEPTH_STENCIL_READ_ONLY；交换链为 COLOR_ATTACHMENT",
         }
     }
 }

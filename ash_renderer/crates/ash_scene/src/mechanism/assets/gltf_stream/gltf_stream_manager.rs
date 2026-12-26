@@ -52,6 +52,12 @@ impl GltfStreamManager {
         self.generation
     }
 
+    /// 当前是否存在尚未合流完毕的在飞流式任务。
+    #[must_use]
+    pub fn has_in_flight(&self) -> bool {
+        !self.pending_meshes.is_empty() || !self.pending_images.is_empty()
+    }
+
     /// 推进加载代次、清空排队任务并释放全部未合流的预占位强柄；返回 `(取消的在飞任务数, 新代次号)`。
     ///
     /// 已在后台工作线程中执行收尾的旧任务会在 [`tick_gltf_streams`] 按代次比对自动丢弃。
@@ -78,8 +84,6 @@ impl GltfStreamManager {
 pub struct StreamLaunchOutcome {
     pub root_entity: Entity,
     pub mode: &'static str,
-    #[allow(dead_code)]
-    pub fallback_reason: Option<String>,
 }
 
 /// 解析资产根下的真实文件路径（优先 cwd/assets，兼容 publish 与 cargo run 两种运行目录）。
@@ -106,15 +110,21 @@ pub fn launch_gltf_scene(
     mode: SceneLoaderMode,
     camera_hint: Option<Vec3>,
 ) -> Result<StreamLaunchOutcome, String> {
+    let had_in_flight = world
+        .get_resource::<GltfStreamManager>()
+        .is_some_and(GltfStreamManager::has_in_flight);
+
     if mode == SceneLoaderMode::Legacy {
         let root_entity = spawn_legacy_world_asset(world, rel_path)?;
-        if let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>() {
+        // 同代次仍有流式任务在飞时，不覆写活跃流式进度避免后续合流超 100% 或反转状态。
+        if !had_in_flight
+            && let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>()
+        {
             progress.set_legacy(rel_path.to_string(), None);
         }
         return Ok(StreamLaunchOutcome {
             root_entity,
             mode: "legacy",
-            fallback_reason: None,
         });
     }
 
@@ -126,13 +136,14 @@ pub fn launch_gltf_scene(
             let reason = reject.reason().to_string();
             warn!("[stream] {rel_path} 无法走流式快路径（{reason}），自动回退原 #Scene0 整包链路");
             let root_entity = spawn_legacy_world_asset(world, rel_path)?;
-            if let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>() {
-                progress.set_legacy(rel_path.to_string(), Some(reason.clone()));
+            if !had_in_flight
+                && let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>()
+            {
+                progress.set_legacy(rel_path.to_string(), Some(reason));
             }
             return Ok(StreamLaunchOutcome {
                 root_entity,
                 mode: "fallback",
-                fallback_reason: Some(reason),
             });
         }
     };
@@ -179,22 +190,39 @@ pub fn launch_gltf_scene(
 
     let skeleton_ms = started.elapsed().as_secs_f32() * 1000.0;
     if let Some(mut progress) = world.get_resource_mut::<StreamingLoadProgress>() {
-        *progress = StreamingLoadProgress {
-            active: meshes_total > 0 || images_total > 0,
-            scene_path: rel_path.to_string(),
-            loader_mode: "stream",
-            fallback_reason: None,
-            skeleton_ms,
-            total_nodes: skeleton.total_nodes,
-            total_primitives: skeleton.total_primitives,
-            meshes_ready: 0,
-            meshes_total,
-            meshes_failed: 0,
-            images_ready: 0,
-            images_total,
-            images_failed: 0,
-            scene_aabb: skeleton.scene_aabb,
-        };
+        if had_in_flight && progress.loader_mode == "stream" {
+            // 运行期叠加加载进活跃流式代次：累加总数与合并包围盒，保持 ready <= total 不超 100%。
+            progress.active = true;
+            progress.scene_path = rel_path.to_string();
+            progress.skeleton_ms += skeleton_ms;
+            progress.total_nodes += skeleton.total_nodes;
+            progress.total_primitives += skeleton.total_primitives;
+            progress.meshes_total += meshes_total;
+            progress.images_total += images_total;
+            progress.scene_aabb = match (progress.scene_aabb, skeleton.scene_aabb) {
+                (Some((a_min, a_max)), Some((b_min, b_max))) => {
+                    Some((a_min.min(b_min), a_max.max(b_max)))
+                }
+                (existing, added) => existing.or(added),
+            };
+        } else {
+            *progress = StreamingLoadProgress {
+                active: meshes_total > 0 || images_total > 0,
+                scene_path: rel_path.to_string(),
+                loader_mode: "stream",
+                fallback_reason: None,
+                skeleton_ms,
+                total_nodes: skeleton.total_nodes,
+                total_primitives: skeleton.total_primitives,
+                meshes_ready: 0,
+                meshes_total,
+                meshes_failed: 0,
+                images_ready: 0,
+                images_total,
+                images_failed: 0,
+                scene_aabb: skeleton.scene_aabb,
+            };
+        }
     }
     info!(
         "[stream] 骨架秒出：{rel_path} 仅读 JSON 耗时 {skeleton_ms:.1} ms → 节点 {}、图元 {}、唯一网格 {meshes_total}、唯一贴图 {images_total}，后台按视距分批流式构建中",
@@ -203,7 +231,6 @@ pub fn launch_gltf_scene(
     Ok(StreamLaunchOutcome {
         root_entity: skeleton.root_entity,
         mode: "stream",
-        fallback_reason: None,
     })
 }
 

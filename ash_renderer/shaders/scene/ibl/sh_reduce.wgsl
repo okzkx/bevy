@@ -6,8 +6,6 @@
 // dispatch = 1（前 9 个线程各认领一个系数；线程数取 32）。
 // #import lighting/ibl
 
-const SH_THREADS: u32 = 256u;
-
 @group(0) @binding(0) var<storage, read> partial: array<f32>;
 @group(0) @binding(1) var<storage, read_write> sh_out: array<vec4f>;
 
@@ -23,6 +21,6 @@ fn cs_main(@builtin(local_invocation_id) lid: vec3<u32>) {
         let base = i * 27u + c * 3u;
         sum += vec3f(partial[base], partial[base + 1u], partial[base + 2u]);
     }
-    let scale = sh_band_factor(c) * (4.0 * PI / 1024.0);
+    let scale = sh_band_factor(c) * (FOUR_PI / f32(SH_SAMPLES));
     sh_out[c] = vec4f(sum * scale, 0.0);
 }

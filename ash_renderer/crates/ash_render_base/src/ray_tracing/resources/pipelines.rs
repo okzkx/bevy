@@ -1,23 +1,22 @@
-//! 光线求交描述符集声明与两条 compute 管线（`tlas_build` + `ray_debug`）。
+//! 光线求交描述符集声明与三条 compute 管线（`tlas_build` / `ray_debug` / `ray_pick`）。
 //!
-//! 描述符集按生命周期与分辨率相关性拆分为两套：
-//! - [`RAY_SCENE_SET_DESC`]（b0 TLAS / b1 顶点池 / b2 索引池）：分辨率无关，GI、RT 阴影与调试图共用，
-//!   窗口 resize 时完全不重建、不断链；
-//! - [`RAY_DEBUG_SET_DESC`]（b0 RGBA16F 调试图 / b1 8B 统计缓冲）：仅 `ray_debug` 使用，按需懒分配。
-
-use std::collections::HashSet;
+//! 描述符集按生命周期与分辨率相关性拆分为三套：
+//! - [`RAY_SCENE_SET_DESC`]（b0 TLAS / b1 顶点池 / b2 索引池）：分辨率无关，GI、RT 阴影与调试图共用；
+//! - [`RAY_DEBUG_SET_DESC`]（b0 RGBA16F 调试图 / b1 8B 统计缓冲）：仅调试视图按需懒分配；
+//! - [`RAY_PICK_SET_DESC`]（b0 32B 拾取结果）：仅单射线拾取按需懒分配。
 
 use ash::vk;
 use bevy::log::info;
 
 use ash_render_core::error::Result;
-use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayoutDesc, SetLayouts,
 };
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::ComputeHandles;
 use ash_render_core::resident::tables::bindless_texture_table::BINDLESS_TEXTURE_SET_DESC;
 use ash_render_core::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
@@ -44,56 +43,38 @@ pub(crate) static RAY_PICK_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
 );
 
 /// TLAS 实例数组组装（set0 实例表 + 8B push）。
-pub(crate) static TLAS_BUILD_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "tlas_build",
-    shader: "tlas_build",
-    entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC],
-    push: Some(PushRange {
-        stages: COMPUTE,
-        size: TLAS_BUILD_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static TLAS_BUILD_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "tlas_build",
+    "tlas_build",
+    &[&INSTANCE_SET_DESC],
+    TLAS_BUILD_PUSH_SIZE,
+);
 
 /// 调试图（set0 实例表 / set1 帧 UBO / set2 场景求交集 / set3 调试目标集 + 16B push）。
-pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "ray_debug",
-    shader: "ray_debug",
-    entries: &[c"cs_main"],
-    sets: &[
+pub(crate) static RAY_DEBUG_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "ray_debug",
+    "ray_debug",
+    &[
         &INSTANCE_SET_DESC,
         &FRAME_UNIFORM_SET_DESC,
         &RAY_SCENE_SET_DESC,
         &RAY_DEBUG_SET_DESC,
     ],
-    push: Some(PushRange {
-        stages: COMPUTE,
-        size: RAY_DEBUG_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+    RAY_DEBUG_PUSH_SIZE,
+);
 
 /// 单射线精确拾取（set0 实例表 / set1 bindless 贴图 / set2 场景求交集 / set3 拾取输出 + 32B push）。
-pub(crate) static RAY_PICK_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "ray_pick",
-    shader: "ray_pick",
-    entries: &[c"cs_main"],
-    sets: &[
+pub(crate) static RAY_PICK_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "ray_pick",
+    "ray_pick",
+    &[
         &INSTANCE_SET_DESC,
         &BINDLESS_TEXTURE_SET_DESC,
         &RAY_SCENE_SET_DESC,
         &RAY_PICK_SET_DESC,
     ],
-    push: Some(PushRange {
-        stages: COMPUTE,
-        size: RAY_PICK_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+    RAY_PICK_PUSH_SIZE,
+);
 
 /// TLAS 组装的 push 字节：count（u32）+ mask_alpha_test（u32）。
 pub const TLAS_BUILD_PUSH_SIZE: u32 = 8;
@@ -126,38 +107,11 @@ impl RayTracingPipelines {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.tlas_build.reload_if_affected(
-            ctx,
-            &TLAS_BUILD_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )?;
-        self.ray_debug.reload_if_affected(
-            ctx,
-            &RAY_DEBUG_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )?;
-        self.ray_pick.reload_if_affected(
-            ctx,
-            &RAY_PICK_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+        reloader.compute(&mut self.tlas_build, &TLAS_BUILD_PIPELINE)?;
+        reloader.compute(&mut self.ray_debug, &RAY_DEBUG_PIPELINE)?;
+        reloader.compute(&mut self.ray_pick, &RAY_PICK_PIPELINE)?;
+        Ok(())
     }
 
     #[must_use]

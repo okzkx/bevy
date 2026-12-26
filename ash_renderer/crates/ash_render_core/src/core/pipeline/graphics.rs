@@ -67,6 +67,60 @@ pub fn create_graphics_pipeline(
     }
 }
 
+/// 构建无深度动态渲染图形管线并附着 Vulkan 调试名，供叠加与调试工具管线复用。
+///
+/// 固定单视口/单裁剪动态态、双面无剔除、1x 采样、深度读写关闭与 `UNDEFINED` 深度附件格式。
+///
+/// # Safety
+/// `layout` 与 `stages` 中的着色器模块句柄须合法且存活至管线创建结束。
+pub unsafe fn create_depthless_dynamic_pipeline(
+    ctx: &Context,
+    desc: &PipelineDesc,
+    layout: vk::PipelineLayout,
+    stages: &[vk::PipelineShaderStageCreateInfo<'_>],
+    vertex_input: &vk::PipelineVertexInputStateCreateInfo<'_>,
+    topology: vk::PrimitiveTopology,
+    blend: vk::PipelineColorBlendAttachmentState,
+) -> Result<PipelineHandle> {
+    let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(topology);
+    let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+    let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .line_width(1.0);
+    let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
+        .depth_test_enable(false)
+        .depth_write_enable(false);
+    let blend_attachments = [blend];
+    let color_blend =
+        vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
+    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let dynamic_info =
+        vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+    let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(desc.color_formats)
+        .depth_attachment_format(desc.depth_format.unwrap_or(vk::Format::UNDEFINED));
+    let info = vk::GraphicsPipelineCreateInfo::default()
+        .stages(stages)
+        .vertex_input_state(vertex_input)
+        .input_assembly_state(&input_assembly)
+        .viewport_state(&viewport_state)
+        .rasterization_state(&rasterization)
+        .multisample_state(&multisample)
+        .depth_stencil_state(&depth_stencil)
+        .color_blend_state(&color_blend)
+        .dynamic_state(&dynamic_info)
+        .layout(layout)
+        .push_next(&mut rendering_info);
+    let pipeline = create_graphics_pipeline(&ctx.device, &info)?;
+    Ok(PipelineHandle::named(ctx, desc, layout, pipeline))
+}
+
 /// 一条已建成的图形管线及其 layout（独占所有权，Drop 销毁两者）。
 pub struct PipelineHandle {
     device: Device,

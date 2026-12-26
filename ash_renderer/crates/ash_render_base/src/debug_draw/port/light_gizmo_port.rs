@@ -2,13 +2,11 @@
 
 use bevy::prelude::World;
 
-use ash_render_core::core::port_error::PortError;
+use ash_render_core::core::port_error::{port_res, port_res_mut, PortError};
 
-use super::super::config::{
-    LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats, OutlineSettings, OutlineStats,
-};
+use super::super::config::{LightGizmoScreenHits, LightGizmoSettings, LightGizmoStats};
 
-/// BRP `light_gizmo_set` 的部分更新载荷。
+/// BRP `light_gizmo_set` 的部分更新载荷（全缺省时拒绝写入）。
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 pub struct LightGizmoPatch {
     pub enabled: Option<bool>,
@@ -24,6 +22,22 @@ pub struct LightGizmoPatch {
     pub reset: Option<bool>,
 }
 
+impl LightGizmoPatch {
+    fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+            && self.show_directional.is_none()
+            && self.show_point.is_none()
+            && self.show_spot.is_none()
+            && self.show_emissive.is_none()
+            && self.show_range.is_none()
+            && self.show_badges.is_none()
+            && self.occluded_alpha.is_none()
+            && self.emissive_power_threshold_ratio.is_none()
+            && self.emissive_min_power.is_none()
+            && self.reset.is_none()
+    }
+}
+
 /// BRP 读回快照：配置 + 最近帧统计。
 #[derive(Clone, Copy, Debug)]
 pub struct LightGizmoSnapshot {
@@ -32,11 +46,18 @@ pub struct LightGizmoSnapshot {
     pub badges_drawn: u32,
 }
 
+fn check_finite(name: &str, value: Option<f32>) -> Result<(), PortError> {
+    if let Some(v) = value
+        && !v.is_finite()
+    {
+        return Err(PortError::invalid_params(format!("{name} 须为有限数值")));
+    }
+    Ok(())
+}
+
 /// 读取当前光源 Gizmo 配置与统计快照。
 pub fn read_light_gizmo_snapshot(world: &World) -> Result<LightGizmoSnapshot, PortError> {
-    let settings = *world
-        .get_resource::<LightGizmoSettings>()
-        .ok_or_else(|| PortError::internal("LightGizmoSettings 资源缺失"))?;
+    let settings = *port_res::<LightGizmoSettings>(world)?;
     let stats = world
         .get_resource::<LightGizmoStats>()
         .copied()
@@ -51,15 +72,28 @@ pub fn read_light_gizmo_snapshot(world: &World) -> Result<LightGizmoSnapshot, Po
     })
 }
 
-/// 应用部分补丁并夹取合法范围，返回更新后的配置快照。
+/// 原子校验并应用光源 Gizmo 部分补丁，返回更新后的配置快照。
+///
+/// # Errors
+/// 补丁全空、存在非有限浮点字段或配置资源缺失。
 pub fn apply_light_gizmo_patch(
     patch: LightGizmoPatch,
     world: &mut World,
 ) -> Result<LightGizmoSnapshot, PortError> {
+    if patch.is_empty() {
+        return Err(PortError::invalid_params(
+            "params 缺失：请至少提供一个可更新字段或 reset",
+        ));
+    }
+    check_finite("occluded_alpha", patch.occluded_alpha)?;
+    check_finite(
+        "emissive_power_threshold_ratio",
+        patch.emissive_power_threshold_ratio,
+    )?;
+    check_finite("emissive_min_power", patch.emissive_min_power)?;
+
     let settings = {
-        let mut s = world
-            .get_resource_mut::<LightGizmoSettings>()
-            .ok_or_else(|| PortError::internal("LightGizmoSettings 资源缺失"))?;
+        let mut s = port_res_mut::<LightGizmoSettings>(world)?;
         if patch.reset == Some(true) {
             *s = LightGizmoSettings::default();
         }
@@ -110,65 +144,32 @@ pub fn apply_light_gizmo_patch(
     })
 }
 
-/// BRP `outline_set` 的部分更新载荷。
-#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
-pub struct OutlinePatch {
-    pub enabled: Option<bool>,
-    pub width_px: Option<f32>,
-    pub color_srgb: Option<[f32; 3]>,
-    pub occluded_alpha: Option<f32>,
-    pub reset: Option<bool>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// BRP 选中描边读回快照：配置 + 每帧只读统计。
-#[derive(Clone, Copy, Debug)]
-pub struct OutlineSnapshot {
-    pub settings: OutlineSettings,
-    pub stats: OutlineStats,
-}
+    #[test]
+    fn light_gizmo_port_rejects_empty_and_non_finite_patch() {
+        let mut world = World::new();
+        let initial = LightGizmoSettings::default();
+        world.insert_resource(initial);
 
-/// 读取当前选中描边配置与每帧统计。
-pub fn read_outline_snapshot(world: &World) -> Result<OutlineSnapshot, PortError> {
-    let settings = *world
-        .get_resource::<OutlineSettings>()
-        .ok_or_else(|| PortError::internal("OutlineSettings 资源缺失"))?;
-    let stats = world
-        .get_resource::<OutlineStats>()
-        .copied()
-        .unwrap_or_default();
-    Ok(OutlineSnapshot { settings, stats })
-}
-
-/// 应用选中描边配置补丁并夹取合法范围，返回更新后的快照。
-pub fn apply_outline_patch(
-    patch: OutlinePatch,
-    world: &mut World,
-) -> Result<OutlineSnapshot, PortError> {
-    let settings = {
-        let mut s = world
-            .get_resource_mut::<OutlineSettings>()
-            .ok_or_else(|| PortError::internal("OutlineSettings 资源缺失"))?;
-        if patch.reset == Some(true) {
-            *s = OutlineSettings::default();
-        }
-        if let Some(v) = patch.enabled {
-            s.enabled = v;
-        }
-        if let Some(v) = patch.width_px {
-            s.width_px = v;
-        }
-        if let Some(v) = patch.color_srgb {
-            s.color_srgb = v;
-        }
-        if let Some(v) = patch.occluded_alpha {
-            s.occluded_alpha = v;
-        }
-        s.clamp_all();
-        *s
-    };
-    let stats = world
-        .get_resource::<OutlineStats>()
-        .copied()
-        .unwrap_or_default();
-    Ok(OutlineSnapshot { settings, stats })
+        assert!(matches!(
+            apply_light_gizmo_patch(LightGizmoPatch::default(), &mut world),
+            Err(PortError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            apply_light_gizmo_patch(
+                LightGizmoPatch {
+                    enabled: Some(true),
+                    occluded_alpha: Some(f32::NAN),
+                    ..Default::default()
+                },
+                &mut world,
+            ),
+            Err(PortError::InvalidParams(_))
+        ));
+        // 校验失败时不得半改已有配置。
+        assert_eq!(*world.resource::<LightGizmoSettings>(), initial);
+    }
 }

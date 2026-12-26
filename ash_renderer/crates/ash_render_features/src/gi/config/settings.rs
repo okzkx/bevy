@@ -1,13 +1,13 @@
 //! 表面缓存设置真源（[`GiSettings`]）与唯一参数范围表（[`GI_PARAM_RANGES`]）。
 //!
-//! BRP `gi_set` 校验与 egui 面板滑杆共用本文件定义的范围常量，消除跨层漂移。
+//! BRP `gi_set` 与外部编辑器校验共用本文件定义的范围常量，消除跨层漂移。
 
 use std::ops::RangeInclusive;
 
 use super::quality::GiQuality;
 use super::volume::SurfaceCacheConfig;
 
-/// 全部可调 GI 参数的唯一合法范围真源（BRP 校验与 egui 控件共用）。
+/// 全部可调 GI 参数的唯一合法范围真源（供控制面校验读取）。
 #[derive(Clone, Debug)]
 pub struct GiParamRanges {
     pub view_max: u32,
@@ -18,11 +18,8 @@ pub struct GiParamRanges {
     pub warmup_tiers: [u32; 4],
     pub short_hysteresis: RangeInclusive<f32>,
     pub budget_min: u32,
-    pub budget_ui_wan: RangeInclusive<f32>,
     pub emissive_intensity_min: f32,
-    pub emissive_intensity_ui: RangeInclusive<f32>,
     pub light_samples: RangeInclusive<u32>,
-    pub light_samples_ui: RangeInclusive<u32>,
     pub spatial_radius: RangeInclusive<f32>,
     pub temporal_smoothing: RangeInclusive<f32>,
     pub rotation_stride: RangeInclusive<u32>,
@@ -43,11 +40,8 @@ pub const GI_PARAM_RANGES: GiParamRanges = GiParamRanges {
     warmup_tiers: [1, 2, 4, 8],
     short_hysteresis: 0.5..=0.99,
     budget_min: 1,
-    budget_ui_wan: 0.1..=200.0,
     emissive_intensity_min: 0.0,
-    emissive_intensity_ui: 0.0..=8.0,
     light_samples: 1..=1024,
-    light_samples_ui: 0..=256,
     spatial_radius: 0.0..=8.0,
     temporal_smoothing: 0.0..=1.0,
     rotation_stride: 1..=8,
@@ -58,7 +52,7 @@ pub const GI_PARAM_RANGES: GiParamRanges = GiParamRanges {
     voxel_wire_shrink: 0.0..=0.5,
 };
 
-/// 表面缓存设置（宿主真源；egui 面板与 BRP `gi_set` 共写同一资源）。
+/// 表面缓存设置（宿主真源，由 BRP `gi_set` 读写）。
 #[derive(Clone, Copy, bevy::prelude::Resource)]
 pub struct GiSettings {
     /// 总开关：关 = 不录 dispatch、不建视图（画面与关 GI 时逐位一致）。

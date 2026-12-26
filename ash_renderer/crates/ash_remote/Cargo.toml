@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
 
-# BRP 远程直控通道包（106 个 ash_renderer/* JSON-RPC 方法）：
-# 严格零底层 Vulkan 依赖（不依赖 ash、ash_render_extensions、ash_overlay 或 bevy_render）。
+# BRP 远程直控通道包（116 个 ash_renderer/* JSON-RPC 方法）：
+# 零底层 Vulkan 依赖（不依赖 ash、ash_render_extensions、ash_overlay 或 bevy_render）。
 # 叶节点包，改远程接口 1 行只重编本包 + 链接主程序。
 
 [dependencies]

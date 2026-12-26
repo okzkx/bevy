@@ -97,6 +97,33 @@ fn config_size_and_cell_count() {
     }
     .problems()
     .is_empty());
+    // 规格上下界守卫：防越界配置引起显存溢出或极小网格失效。
+    assert!(!SurfaceCacheConfig { res: 4, ..CONFIG }.problems().is_empty());
+    assert!(!SurfaceCacheConfig { res: 128, ..CONFIG }.problems().is_empty());
+    assert!(!SurfaceCacheConfig {
+        capacity: 512,
+        ..CONFIG
+    }
+    .problems()
+    .is_empty());
+    assert!(!SurfaceCacheConfig {
+        capacity: 524_288,
+        ..CONFIG
+    }
+    .problems()
+    .is_empty());
+    assert!(!SurfaceCacheConfig {
+        voxel_min: 0.01,
+        ..CONFIG
+    }
+    .problems()
+    .is_empty());
+    // 倒置 AABB 不得触发 clamp panic，直接回退相机位置。
+    let cam = Vec3::new(1.0, 2.0, 3.0);
+    assert_eq!(
+        resolve_volume_focus(cam, Some((Vec3::splat(10.0), Vec3::splat(-10.0))), &CONFIG),
+        cam
+    );
 }
 
 #[test]
@@ -127,11 +154,12 @@ fn walkthrough_sample_matches_contract() {
 
 #[test]
 fn depth_edge_relative_and_auto_volume_match_contracts() {
-    let wgsl = include_str!("../../../../../shaders/common/gi/cell.wgsl");
-    assert!(wgsl.contains("const DEPTH_EDGE_RELATIVE: f32 = 0.015;"));
-    assert!(wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
-    assert!(wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));
-    assert!(wgsl.contains("const GI_INV_PRE_EXPOSURE: f32 = 100.0;"));
+    let cell_wgsl = include_str!("../../../../../shaders/common/gi/cell.wgsl");
+    let math_wgsl = include_str!("../../../../../shaders/common/core/math.wgsl");
+    assert!(cell_wgsl.contains("const DEPTH_EDGE_RELATIVE: f32 = 0.015;"));
+    assert!(cell_wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
+    assert!(math_wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));
+    assert!(math_wgsl.contains("const GI_INV_PRE_EXPOSURE: f32 = 100.0;"));
     assert!((GI_PRE_EXPOSURE * GI_INV_PRE_EXPOSURE - 1.0).abs() < 1e-6);
     assert_eq!(auto_config_for_diagonal(CONFIG, 45.0).cascades, 4);
     assert_eq!(auto_config_for_diagonal(CONFIG, 180.0).cascades, 5);

@@ -20,6 +20,5 @@ pub use scene_tree::SceneLightKind;
 pub use scene_tree::{EntityRow, SceneTreeIndex, SceneTreeNode, TREE_MAX_DEPTH};
 pub use scene_tree_cache::{add_scene_tree_cache, SceneTreeCache, SceneTreeFilter};
 pub use texture_thumbnail::{TextureThumbData, TextureThumbOutcome, TextureThumbnailCache};
-pub use transform_edit::{apply_transform_edit, TransformEdit, TransformEditQueue};
-pub use transform_edit::{apply_transform_edits, euler_deg_yxz};
+pub use transform_edit::{apply_transform_edit, euler_deg_yxz, TransformEdit};
 pub use unload_world_summary::UnloadWorldSummary;

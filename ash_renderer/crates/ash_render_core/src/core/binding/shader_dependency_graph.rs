@@ -196,7 +196,7 @@ impl ShaderDependencyGraph {
             if let Some(runtime) = compiled.get(desc.shader)
                 && let Err(err) = desc.check_with(runtime)
             {
-                errors.push(format!("{err}（第一版热重载不支持修改绑定/入口/push 接口，请重启程序生效）"));
+                errors.push(format!("{err}（热重载不支持修改绑定/入口/push 接口，请重启程序生效）"));
             }
         }
         if errors.is_empty() {
@@ -225,10 +225,9 @@ impl ShaderDependencyGraph {
 fn common_fragment_key(path: &Path, common_dir: &Path) -> Option<String> {
     let rel = if let Ok(r) = path.strip_prefix(common_dir) {
         r.to_path_buf()
-    } else if let (Ok(p), Ok(c)) = (std::fs::canonicalize(path), std::fs::canonicalize(common_dir))
-        && let Ok(r) = p.strip_prefix(&c)
-    {
-        r.to_path_buf()
+    } else if let (Ok(p), Ok(c)) = (std::fs::canonicalize(path), std::fs::canonicalize(common_dir)) {
+        // 两者均已规范化仍不共享 `common_dir` 前缀：明确不是公共片段，禁止回退扫组件误判
+        p.strip_prefix(&c).ok()?.to_path_buf()
     } else {
         // 兜底：当路径尚未在磁盘规范化时，查找路径组件中的 `common` 目录
         let mut seen_common = false;
@@ -293,6 +292,14 @@ mod tests {
         let stem_set: HashSet<String> = affected.into_iter().collect();
         let pipelines = ShaderDependencyGraph::affected_pipelines(&[&TEST_TONEMAP_DESC], &stem_set);
         assert!(pipelines.iter().any(|p| p.label == "present_tonemap"));
+
+        // 真实存在于磁盘但不在 common_dir 下的文件即使祖先目录含 "common" 也绝不误判为公共片段
+        let tmp_root = std::env::temp_dir().join("ash_dep_graph_common_test");
+        let fake_common = tmp_root.join("common").join("entry.wgsl");
+        let _ = std::fs::create_dir_all(fake_common.parent().unwrap());
+        std::fs::write(&fake_common, "// dummy").expect("写临时测试文件");
+        assert_eq!(common_fragment_key(&fake_common, graph.common_dir()), None);
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 
     static TEST_TONEMAP_DESC: PipelineDesc = PipelineDesc {
@@ -323,6 +330,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             "present_tonemap.wgsl",
             "present_tonemap",
             None,
+            &[],
             None,
         )
         .expect("编译测试着色器");
@@ -355,6 +363,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             "present_tonemap.wgsl",
             "present_tonemap",
             None,
+            &[],
             None,
         )
         .expect("语法本身合法");
@@ -387,6 +396,7 @@ fn fs_wrong() -> @location(0) vec4<f32> {
             "present_tonemap.wgsl",
             "present_tonemap",
             None,
+            &[],
             None,
         )
         .expect("语法合法");

@@ -72,26 +72,26 @@ impl BcnEncoder {
 impl TextureRole {
     /// 角色 → `(vk::Format, BcnEncoder)`（sRGB 语义随角色定：颜色类 sRGB、数据类线性）。
     #[must_use]
-    fn target_spec(self, has_alpha: bool) -> Option<(vk::Format, BcnEncoder)> {
+    fn target_spec(self, has_alpha: bool) -> (vk::Format, BcnEncoder) {
         match self {
-            Self::Normal => Some((vk::Format::BC5_UNORM_BLOCK, BcnEncoder::Bc5)),
-            Self::Occlusion => Some((vk::Format::BC4_UNORM_BLOCK, BcnEncoder::Bc4)),
+            Self::Normal => (vk::Format::BC5_UNORM_BLOCK, BcnEncoder::Bc5),
+            Self::Occlusion => (vk::Format::BC4_UNORM_BLOCK, BcnEncoder::Bc4),
             // roughness/metallic 是线性数据，必须 UNORM 而非 SRGB 变体
-            Self::MetallicRoughness => Some((vk::Format::BC7_UNORM_BLOCK, BcnEncoder::Bc7)),
-            Self::BaseColor | Self::Emissive => Some(if has_alpha {
-                (vk::Format::BC3_SRGB_BLOCK, BcnEncoder::Bc3)
-            } else {
-                (vk::Format::BC1_RGB_SRGB_BLOCK, BcnEncoder::Bc1)
-            }),
+            Self::MetallicRoughness => (vk::Format::BC7_UNORM_BLOCK, BcnEncoder::Bc7),
+            Self::BaseColor | Self::Emissive => {
+                if has_alpha {
+                    (vk::Format::BC3_SRGB_BLOCK, BcnEncoder::Bc3)
+                } else {
+                    (vk::Format::BC1_RGB_SRGB_BLOCK, BcnEncoder::Bc1)
+                }
+            }
         }
     }
 }
 
-/// 烘焙拒绝：不影响帧循环，调用方 warn 后按 RGBA8 现行路径兜底。
+/// 烘焙拒绝：不影响帧循环，调用方 warn 后将该贴图移出重试队列，渲染侧按兜底贴图继续采样。
 #[derive(Debug, Error)]
 pub(in crate::driver) enum BakeError {
-    #[error("角色 {0:?} 不压缩，不应进烘焙")]
-    NotCompressible(TextureRole),
     #[error("贴图维度非法（不得为 0）：{width}×{height}")]
     ZeroDimensions { width: u32, height: u32 },
     #[error("贴图像素数据不足：需要 {need}B，实际 {got}B")]
@@ -217,7 +217,7 @@ pub(in crate::driver) fn has_alpha(rgba: &[u8]) -> bool {
 /// box-filter 逐级减半并逐级编码。
 ///
 /// # Errors
-/// 角色不压缩、像素数据不足或 BC7 编码失败。
+/// 维度为 0、像素数据不足或 BC7 编码失败。
 pub(in crate::driver) fn bake_with_alpha(
     role: TextureRole,
     rgba: &[u8],
@@ -229,9 +229,7 @@ pub(in crate::driver) fn bake_with_alpha(
     if width == 0 || height == 0 {
         return Err(BakeError::ZeroDimensions { width, height });
     }
-    let Some((format, encoder)) = role.target_spec(alpha) else {
-        return Err(BakeError::NotCompressible(role));
-    };
+    let (format, encoder) = role.target_spec(alpha);
     let need = usize::checked_mul(width as usize, height as usize)
         .and_then(|px| px.checked_mul(4))
         .ok_or(BakeError::NotEnoughPixels {
@@ -303,7 +301,7 @@ pub(in crate::driver) fn bake_with_alpha(
 /// 烘焙便捷入口：内部探测 `has_alpha(rgba)` 后委派给 [`bake_with_alpha`]。
 ///
 /// # Errors
-/// 角色不压缩、维度为 0、像素数据不足或 BC7 编码失败。
+/// 维度为 0、像素数据不足或 BC7 编码失败。
 #[cfg(test)]
 pub(in crate::driver) fn bake(
     role: TextureRole,

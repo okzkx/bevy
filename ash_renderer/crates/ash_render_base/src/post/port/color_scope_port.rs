@@ -3,7 +3,8 @@
 use bevy::prelude::World;
 use serde::Deserialize;
 
-use ash_render_core::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use ash_render_core::core::device::context::MAX_FRAMES_IN_FLIGHT;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::port_error::{port_internal, port_res, port_res_mut, PortError};
 
 use super::super::config::{
@@ -125,29 +126,35 @@ pub fn apply_color_scope_settings(
     })
 }
 
-/// `ash_renderer/color_scope_get`：校验 `slot` 后读回 bins 快照并解析为强类型结构。
+/// `ash_renderer/color_scope_get`：校验 `slot` 并等待对应帧槽 fence，读回主机镜像 bins 快照。
 ///
 /// # Errors
-/// `slot` 越界、资源缺席或 bins 回读失败。
+/// `slot` 越界、资源缺席、fence 等待或镜像缓冲读回失败。
 pub fn read_color_scope_snapshot(
     p: ColorScopeGetParams,
     world: &mut World,
 ) -> Result<ColorScopeReadSnapshot, PortError> {
     let slot = {
         let targets = port_res::<PostGpu>(world)?.color_scope();
-        resolve_slot(p.slot, targets.last_slot())?
+        resolve_slot(p.slot, targets.last_submitted_slot().unwrap_or(0))?
     };
     let requested = p.force.unwrap_or(false);
     if requested {
         port_res_mut::<ColorScopeSettings>(world)?.once = true;
     }
-    let ctx = port_res::<Context>(world)?;
+    let frames = port_res::<FramePool>(world)?;
     let targets = port_res::<PostGpu>(world)?.color_scope();
     let settings = port_res::<ColorScopeSettings>(world)?;
+    frames
+        .wait_slot_fence(slot)
+        .map_err(port_internal("等待颜色校验帧槽 fence 失败"))?;
     let snapshot = targets
-        .read_bins(ctx, slot)
+        .read_readback_slot(slot)
         .map_err(port_internal("颜色校验 bins 读失败"))?;
-    let frame_age = targets.frame_index().saturating_sub(snapshot.frame_index());
+    // 使用最近已提交采样帧号计算帧龄，最新采样槽帧龄精确为 0。
+    let frame_age = targets
+        .last_submitted_frame()
+        .map_or(0, |latest| latest.saturating_sub(snapshot.frame_index()));
     let (width, height) = snapshot.extent();
     let include_cbcr = p.cbcr.unwrap_or(true);
     Ok(ColorScopeReadSnapshot {

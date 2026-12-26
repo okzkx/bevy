@@ -2,12 +2,10 @@
 //! 没有深度、不混合、单颜色附件、动态 viewport/scissor。合成、tonemap、Bloom、
 //! SMAA 各自传入布局配方复用它；录全屏 pass 见 `record::fullscreen`。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::log::info;
 
-use crate::error::Result;
+use crate::error::{Result, VulkanError};
 use crate::core::binding::pipeline_layout::PipelineDesc;
 use crate::core::binding::set_layout::SetLayouts;
 use crate::core::binding::shader_library::ShaderLibrary;
@@ -37,23 +35,6 @@ impl FullscreenPipeline {
         })
     }
 
-    /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
-    pub fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        desc: &PipelineDesc,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        if dirty.contains(desc.shader) {
-            *self = Self::new(ctx, desc, layouts, shaders)?;
-            rebuilt.push(desc.label);
-        }
-        Ok(())
-    }
-
     /// 管线状态装配。
     ///
     /// # Safety
@@ -64,6 +45,14 @@ impl FullscreenPipeline {
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
+        if desc.color_formats.len() != 1 || desc.depth_format.is_some() {
+            return Err(VulkanError::Init(format!(
+                "全屏管线 {} 仅支持单颜色附件且无深度附件（实际 color={}，depth={:?}）",
+                desc.label,
+                desc.color_formats.len(),
+                desc.depth_format
+            )));
+        }
         let device = &ctx.device;
         // 无顶点输入：pVertexInputState 不能为 NULL（VUID-pStages-02097），
         // 空绑定/空属性的全顶点输入状态即"无顶点"的合法表达

@@ -25,6 +25,11 @@
 //! 环写入是 driver 层的用例，写成接收 `&mut InstanceTable` 的自由函数而非该类型的固有
 //! 方法：`InstanceTable` 的类型与其方法表留在 `render` 层，依赖方向保持 `driver → render`。
 
+use bevy::{asset::AssetId, prelude::*};
+
+use crate::render::{MeshPool, MeshSlot};
+use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
+
 mod assemble;
 mod blas_addresses;
 mod drawability_sources;
@@ -40,3 +45,18 @@ pub(crate) use self::instance_rings::{
     write_lod_table_ring, write_material_ring, write_model_ring, write_presence_ring,
 };
 pub(crate) use self::parity_dirty::ParityDirty;
+
+/// 返回账本行及其已分配的实例槽；行已移除或槽尚未分配时返回 `None`。
+pub(super) fn row_with_slot(ledger: &InstanceLedger, entity: Entity) -> Option<(&InstanceRow, u32)> {
+    let row = ledger.row(entity)?;
+    Some((row, row.instance_slot?))
+}
+
+/// 优先查询基准网格（LOD 0）的驻留槽；基准档被保底锚淘汰时回退到已驻留变体槽。
+pub(in crate::driver) fn resident_mesh_slot<'a>(
+    pool: &'a MeshPool,
+    lod_groups: &LodGroups,
+    mesh_id: AssetId<Mesh>,
+) -> Option<&'a MeshSlot> {
+    lod_groups.resident_mesh_slot(pool, mesh_id)
+}

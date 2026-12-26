@@ -1,9 +1,9 @@
 //! 官方对照参照进程：FlightHelmet 场景交给**官方 bevy_render/wgpu** 渲染，供与
 //! ash_renderer 主程序（自研 ash 管线）并排截图对照。
 //!
-//! 用独立进程而非同进程双渲染器：避免让自研进程初始化 wgpu。本 crate 的 bevy
-//! 依赖默认 feature 全开（主程序只是运行时 disable 渲染族插件），所以一个普通
-//! example 就是完整的官方渲染宿主，零额外依赖。
+//! 用独立进程而非同进程双渲染器：主程序默认关闭 `bevy` 渲染族特性（`default-features = false`），
+//! 本示例通过 `--features official-reference` 显式拉入官方 `bevy_render`/`bevy_pbr`/`wgpu`，
+//! 避免默认构建主程序时编译官方渲染器。
 //!
 //! **本例对照条件**：
 //!
@@ -19,12 +19,11 @@
 //!
 //! 坑：主程序现状已与本例不同源——默认场景 Sponza（`--scene` 可换回头盔）、相机为
 //! Sponza 中庭机位、环境光 800、输出链 HDR + Bloom + ACES + SMAA；只有方向光照度与
-//! 朝向仍一致（`src/scene/content/lights.rs`）。并排对照前须先对齐这些条件，否则差异
+//! 朝向仍一致（`crates/ash_scene/src/content/lights.rs`）。并排对照前须先对齐这些条件，否则差异
 //! 不可归因。
 //!
-//! 跑法：`cargo run -p ash_renderer --example official_reference`；进程 6s 自动
-//! 退出，供并排截图脚本定时抓图（坑：按窗口标题 PrintWindow 抓，全屏截图会被
-//! 前台应用遮挡）。
+//! 跑法：`cargo run -p ash_renderer --example official_reference --features official-reference`；
+//! 进程 6s 自动退出，供并排截图脚本按窗口句柄 `PrintWindow` 抓图。
 
 use std::f32::consts::PI;
 

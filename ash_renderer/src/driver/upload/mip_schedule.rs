@@ -47,9 +47,9 @@ pub(super) fn build_bcn_ready_image(
         id,
         spec,
         replace,
-        bcn: Some(baked),
+        bcn: baked,
         mip_info,
-        bcn_meta: Some(meta),
+        bcn_meta: meta,
         transition,
     }
 }
@@ -124,19 +124,25 @@ pub(super) fn schedule_mip_transitions(
             MipTransitionKind::Upgrade
         };
 
-        // 检查后台池是否已把目标 Mip 区间读好
-        let has_matching = state.ready_bcn.get(&id).is_some_and(|entry| {
-            entry.image_epoch == meta.image_epoch
+        // 检查后台池是否已把目标 Mip 区间读好；若条目已过期、目标级不符或报错则立即移除释放内存。
+        let matching_ready = if let Some(entry) = state.ready_bcn.get(&id) {
+            let matches = entry.image_epoch == meta.image_epoch
                 && match &entry.outcome {
                     Ok(BcnWorkOutcome::CacheHit(b) | BcnWorkOutcome::Baked(b)) => {
                         b.base_mip == desired_mip
                     }
                     Ok(BcnWorkOutcome::CacheMiss) => true,
                     Err(_) => false,
-                }
-        });
+                };
+            if !matches {
+                state.ready_bcn.remove(&id);
+            }
+            matches
+        } else {
+            false
+        };
 
-        if has_matching {
+        if matching_ready {
             // 降级只占几 KB 却能立刻省下几 MB 显存，不受单帧字节上限拦截，但受张数上限控制
             let allowed = if is_downgrade {
                 tracker.can_take_downgrade()

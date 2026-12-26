@@ -1,12 +1,14 @@
 //! 环境光照设置端口：`apply_ibl_settings`（先全量校验、后原子提交）。
 
 use bevy::prelude::*;
+use serde::Deserialize;
 
 use ash_render_core::core::port_error::{port_res_mut as res_mut, PortError};
 use crate::ibl::config::{IblSettings, IBL_MODE_PROBE16, IBL_MODE_SH_L2};
 
 /// `ash_renderer/ibl_set` 的强类型入参（字段全部可省，缺省不动）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct IblSetParams {
     pub enabled: Option<bool>,
     pub intensity: Option<f32>,

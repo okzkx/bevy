@@ -31,9 +31,10 @@ impl ResidentInstanceSnapshot {
     }
 }
 
-/// 采集全部“已获实例槽且 mesh 在 `MeshPool` 常驻”的账本行。
+/// 采集全部“已获实例槽且网格已常驻”的账本行。
 ///
-/// 统一替代 `cull`/`lod`/`shadow`/`cluster` 多处重复的 `InstanceLedger` + `MeshPool` 遍历。
+/// 优先按 `row.bound` 绑定的实际锚档查驻留槽（与 GPU 对象表同源），再回退基准 `row.mesh.id()`，
+/// 返回结构保留基准 `mesh_id` 供 `lod_census` 识别 `LodGroups` 组归属。
 pub fn collect_resident_instances(
     ledger: &InstanceLedger,
     pool: &MeshPool,
@@ -44,7 +45,11 @@ pub fn collect_resident_instances(
             continue;
         };
         let mesh_id = row.mesh.id();
-        let Some(mesh_slot) = pool.resident(mesh_id) else {
+        let Some(mesh_slot) = row
+            .bound
+            .and_then(|(bound_id, _, _)| pool.resident(bound_id))
+            .or_else(|| pool.resident(mesh_id))
+        else {
             continue;
         };
         out.push(ResidentInstanceSnapshot {

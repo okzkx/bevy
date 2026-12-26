@@ -13,7 +13,6 @@ use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::buffer::BufferHandle;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::{RenderPackLifecycle, RenderPackTier};
 use ash_render_core::resident::tables::frame_uniform_table::FrameUniformTable;
 
 use super::config::bake_plan::{BakeState, MIN_CAPTURE_INTERVAL_SECS};
@@ -92,16 +91,9 @@ pub struct IblGpu {
     state: BakeState,
 }
 
-impl RenderPackLifecycle for IblGpu {
-    fn pack_name(&self) -> &'static str {
-        "IblGpu"
-    }
-
-    fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Feature
-    }
-
-    fn reload_pipelines_idle(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+impl IblGpu {
+    /// 热重载受影响的 IBL 计算管线；任一管线重建后清除捕获缓存触发重烘。
+    pub(super) fn reload_pipelines_idle(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
         let internal = self._layouts.internal_set_layouts()?;
         let before = reloader.rebuilt_len();
         let rebuild_dfg = reloader.is_shader_dirty("brdf_lut");
@@ -112,9 +104,6 @@ impl RenderPackLifecycle for IblGpu {
         }
         Ok(())
     }
-}
-
-impl IblGpu {
 
     /// 合成/透明前向/反射/GI 绑定的 IBL 集（group 4）。
     #[must_use]
@@ -140,10 +129,22 @@ impl IblGpu {
         self.targets.probe_buffer()
     }
 
-    /// 首帧布局初始化是否已提交到 GPU（`ibl_census` 读回前的安全守卫）。
+    /// 首帧布局初始化是否已提交到 GPU（`ibl_stats`/`ibl_census` 读回前的安全守卫）。
     #[must_use]
     pub fn is_initialized(&self) -> bool {
         self.state.initialized
+    }
+
+    /// DFG LUT 是否已完成首次烘焙。
+    #[must_use]
+    pub fn is_dfg_baked(&self) -> bool {
+        self.state.dfg_baked
+    }
+
+    /// 已提交的环境捕获次数（大于 0 表示 cubemap/SH/GlobalProbe 已写入有效数据）。
+    #[must_use]
+    pub fn capture_count(&self) -> u64 {
+        self.state.capture_count
     }
 
     /// 捕获计数与最近一次已提交捕获的 hash（`ibl_stats` 回显）。

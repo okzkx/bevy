@@ -5,6 +5,7 @@
 
 use bevy::{
     camera::{Camera, Projection},
+    ecs::system::SystemParam,
     light::DirectionalLight,
     mesh::{Mesh, Mesh3d, VertexAttributeValues},
     prelude::*,
@@ -59,8 +60,7 @@ const OUTDOOR_EXPOSURE_KEY: f32 = 0.028;
 /// "无渲染图的 Camera 会报错"出自渲染侧系统，禁渲染后不触发。
 #[system]
 pub(super) fn spawn_camera(mut commands: Commands, windows: Query<&Window, With<PrimaryWindow>>) {
-    // 宽高比初值：渲染族禁用后官方不再维护，Startup 先按主窗口写一次，resize 由
-    // 机制侧宽高比同步接管。宽高比错了，VP 矩阵的横向视野就错。
+    // 宽高比初值：Startup 按主窗口写一次，后续窗口缩放由机制侧宽高比同步系统维持。
     let mut projection = Projection::default();
     if let Projection::Perspective(ref mut persp) = projection {
         // 远平面放宽：默认 1000 不够俯瞰 256+ 单位的常驻大场景。坑：resize 补位只改宽高比，
@@ -142,48 +142,48 @@ impl SceneAutoFrame {
     }
 }
 
+/// 自动取景系统只读数据源（将相关资源与查询收拢为单一 `SystemParam`，保持系统签名紧凑）。
+#[derive(SystemParam)]
+pub(super) struct AutoFrameSources<'w, 's> {
+    reset_epoch: Option<Res<'w, SceneResetEpoch>>,
+    meshes: Res<'w, Assets<Mesh>>,
+    stream_progress: Option<Res<'w, crate::mechanism::StreamingLoadProgress>>,
+    primitives: Query<'w, 's, (&'static GlobalTransform, &'static Mesh3d)>,
+}
+
 /// 测试场景自动机位（Update）：等 primitive 数量稳定后按世界包围盒摆轨道机位。
 ///
-/// 取景口径：中心 = 包围盒中心；距离 = 包围球半径 / tan(fov_y/2) × 1.25 余量；
-/// 俯角 30°、yaw 0（与官方材质测试场景的阅读方向一致）。Sponza 默认机位不走这里。
-///
-/// 顺带按场景尺度换光照口径：对角线 ≥ [`OUTDOOR_DIAGONAL_M`] 的户外大场景，把太阳
-/// 换成白天位姿（[`OUTDOOR_SUN`]）、自动曝光中灰换成 [`OUTDOOR_EXPOSURE_KEY`]。理由
-/// 见两个常量的注释——默认口径是为 Sponza 中庭挑的，直接套到城市尺度会得到"发黑"的
-/// 白天街景（emerald 场景实测）。室内场景（对角线 < 阈值）一个字节都不动。
+/// 户外大场景（对角线 >= `OUTDOOR_DIAGONAL_M`）同步切换日光位姿与可选自动曝光中灰。
 #[system]
 pub(super) fn auto_frame_scene(
     mut state: ResMut<SceneAutoFrame>,
-    reset_epoch: Option<Res<SceneResetEpoch>>,
-    meshes: Res<Assets<Mesh>>,
-    stream_progress: Option<Res<crate::mechanism::StreamingLoadProgress>>,
-    primitives: Query<(&GlobalTransform, &Mesh3d)>,
+    sources: AutoFrameSources,
     mut cameras: Query<(&mut Transform, &mut CameraOrbit, &Camera, &Projection)>,
     mut suns: Query<(&mut SunOrbit, &mut Transform, &mut DirectionalLight), Without<Camera>>,
-    mut exposure: ResMut<ExposureSettings>,
+    exposure: Option<ResMut<ExposureSettings>>,
 ) {
     if !state.pending {
         return;
     }
     // 卸载场景后立刻撤销启动期自动框景请求，避免抢占外部 Remote 编排设好的机位与日光。
-    if reset_epoch.as_deref().is_some_and(|e| e.epoch() > 0) {
+    if sources.reset_epoch.as_deref().is_some_and(|e| e.epoch() > 0) {
         state.pending = false;
         return;
     }
     // 流式模式首帧即由 JSON POSITION min/max 算出精确世界包围盒，无需等全部网格到齐就能立刻摆正相机与日光
-    let json_aabb = stream_progress.as_deref().and_then(|p| p.scene_aabb);
+    let json_aabb = sources.stream_progress.as_deref().and_then(|p| p.scene_aabb);
     let (min, max) = if let Some(aabb) = json_aabb {
         aabb
     } else {
-        let count = primitives.iter().count();
+        let count = sources.primitives.iter().count();
         if count == 0 || count != state.last_count {
             state.last_count = count;
             return;
         }
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for (tf, mesh3d) in &primitives {
-            let Some(mesh) = meshes.get(&mesh3d.0) else {
+        for (tf, mesh3d) in &sources.primitives {
+            let Some(mesh) = sources.meshes.get(&mesh3d.0) else {
                 continue;
             };
             let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -215,7 +215,6 @@ pub(super) fn auto_frame_scene(
         Projection::Perspective(persp) => persp.fov,
         _ => 45.0_f32.to_radians(),
     };
-    // `f32::tan` 被 clippy.toml 的 disallowed-methods 拦下（libm 确定性），统一走 bevy_math::ops。
     let radius = (0.5 * diagonal / bevy::math::ops::tan(fov_y * 0.5)).max(0.05) * 1.25;
     let cmd = CameraOrbitCommand {
         target: Some(center),
@@ -225,13 +224,12 @@ pub(super) fn auto_frame_scene(
         zoom: None,
     };
     apply_orbit_command(&mut transform, &mut orbit, &cmd);
-    // 户外大场景连太阳一起换：默认 27° 仰角是为 Sponza 中庭的光柱挑的，
-    // 城市尺度下会让街面全落在楼影里（观感"发黑"）。
     if diagonal >= OUTDOOR_DIAGONAL_M {
         apply_outdoor_sun(&mut suns);
-        // 曝光中灰也要跟着换：室内口径的 key 会把户外街景压成黑块（见常量注释）。
-        exposure.key = OUTDOOR_EXPOSURE_KEY;
-        info!("户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）");
+        if let Some(mut exposure) = exposure {
+            exposure.key = OUTDOOR_EXPOSURE_KEY;
+            info!("户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）");
+        }
     }
     state.pending = false;
     info!(

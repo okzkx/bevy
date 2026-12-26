@@ -1,25 +1,22 @@
 //! 级联阴影运行时自治包：收拢 `ShadowPipeline` + `ShadowBuildPass` + `ScreenShadowPass` + `ShadowTargets`，
-//! 统一两阶段初始化、拆除顺序与 UI 诊断快照。
+//! 统一两阶段初始化、拆除顺序、提交后缓存落账与只读诊断快照。
 
 use ash::vk;
 
-use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::{SetLayout, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::{
-    RenderPackLifecycle, RenderPackTier, ResizeContext,
-};
+use ash_render_core::error::Result;
 
 use super::config::SHADOW_CASCADES;
 use super::passes::{
-    ScreenShadowPass, ShadowBuildPass, ShadowCacheState, ShadowCacheStats, ShadowPipeline,
-    ShadowScheduleDecision, ShadowScheduleInput,
+    ScreenShadowPass, ShadowBuildPass, ShadowCacheCommit, ShadowCacheState, ShadowCacheStats,
+    ShadowPipeline, ShadowScheduleDecision, ShadowScheduleInput,
 };
 use super::resources::ShadowTargets;
 
-/// egui「阴影」页消费的只读运行时诊断快照（零 GPU 句柄，与 BRP `shadow_stats` 同源）。
+/// 供外置编辑器与 BRP `shadow_stats` 消费的只读运行时诊断快照（零 GPU 句柄）。
 #[derive(Clone, Copy, Debug)]
 pub struct ShadowUiSnapshot {
     pub map_size: u32,
@@ -89,40 +86,29 @@ pub struct ShadowGpu {
     last_rt_active: bool,
 }
 
-impl RenderPackLifecycle for ShadowGpu {
-    fn pack_name(&self) -> &'static str {
-        "ShadowGpu"
-    }
-
-    fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Feature
-    }
-
-    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
-        self.targets.ensure_screen_extent_idle(rc.ctx, rc.extent)
-    }
-
-    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let depth_rebuilt = self
-            .pipeline
-            .reload_if_affected(r, self.targets.depth_format())?;
-        self.build_pass.reload_if_affected(r)?;
-        self.screen_pass.reload_if_affected(r)?;
-        if depth_rebuilt {
-            self.cache.invalidate();
-        }
-        Ok(())
-    }
-}
-
 impl ShadowGpu {
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建屏幕阴影遮罩目标族（幂等）。
-    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
+    pub(super) fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
         self.targets.ensure_screen_extent_idle(ctx, extent)
     }
 
+    /// 按脏着色器集合热重载受影响的阴影管线；深度写或命令组装重建时同步清空级联缓存。
+    pub(super) fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let depth_rebuilt = self
+            .pipeline
+            .reload_if_affected(r, self.targets.depth_format())?;
+        let before_build = r.rebuilt_len();
+        self.build_pass.reload_if_affected(r)?;
+        let build_rebuilt = r.rebuilt_len() > before_build;
+        self.screen_pass.reload_if_affected(r)?;
+        if depth_rebuilt || build_rebuilt {
+            self.invalidate_cache();
+        }
+        Ok(())
+    }
+
     /// 确保深度数组分辨率与屏幕遮罩尺寸对齐当前质量档位与窗口尺寸；深度数组重建时自动清空级联缓存。
-    pub fn ensure_targets(
+    pub(super) fn ensure_targets(
         &mut self,
         ctx: &Context,
         extent: vk::Extent2D,
@@ -135,38 +121,58 @@ impl ShadowGpu {
         Ok(())
     }
 
-    /// 推进阴影缓存调度状态机，返回本帧脏级联掩码与有效级联拟合。
-    pub fn schedule(&mut self, input: &ShadowScheduleInput<'_>) -> ShadowScheduleDecision {
+    /// 纯规划本帧级联缓存调度，不提前修改状态机（提交成功后由 [`Self::commit_submitted`] 落账）。
+    #[must_use]
+    pub(super) fn plan_schedule(
+        &self,
+        input: &ShadowScheduleInput<'_>,
+    ) -> (ShadowScheduleDecision, ShadowCacheCommit) {
+        self.cache.plan(input)
+    }
+
+    /// 仅在 `queue_submit` 成功后推进帧号、缓存状态机、深度数组布局/c0 层与各帧槽已建级联掩码。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_submitted(
+        &mut self,
+        slot: usize,
+        cache_commit: ShadowCacheCommit,
+        splits: [f32; SHADOW_CASCADES],
+        texel_world: [f32; SHADOW_CASCADES],
+        init_mask: u8,
+        c0_layer: u32,
+        dirty_mask: u8,
+        clear_built: bool,
+        rt_active: bool,
+    ) {
         self.frame_index = self.frame_index.wrapping_add(1);
-        let decision = self.cache.schedule(input);
-        self.last_splits = decision.splits;
-        self.last_texel_world = std::array::from_fn(|c| decision.effective[c].texel_world);
-        decision
+        self.cache.commit(cache_commit);
+        self.targets
+            .commit_submitted(slot, init_mask, c0_layer, dirty_mask, clear_built);
+        self.last_splits = splits;
+        self.last_texel_world = texel_world;
+        self.last_rt_active = rt_active;
     }
 
     #[must_use]
-    pub fn frame_index(&self) -> u32 {
+    pub(super) fn frame_index(&self) -> u32 {
         self.frame_index
     }
 
-    /// 主动清空级联缓存。
-    pub fn invalidate_cache(&mut self) {
+    /// 主动清空级联缓存与各帧槽已建级联标记。
+    pub(crate) fn invalidate_cache(&mut self) {
         self.cache.invalidate();
+        self.targets.clear_built_cascades();
     }
 
     /// 当前设备是否已建成可选 RT 太阳阴影管线。
     #[must_use]
-    pub fn rt_supported(&self) -> bool {
+    pub(super) fn rt_supported(&self) -> bool {
         self.screen_pass.rt_eval_rec().is_some()
     }
 
-    pub(crate) fn set_rt_active(&mut self, active: bool) {
-        self.last_rt_active = active;
-    }
-
-    /// egui 面板与 BRP 共用的轻量化运行期快照。
+    /// 供快照接口与 `shadow_stats` 共用的轻量化运行期快照。
     #[must_use]
-    pub fn ui_snapshot(&self) -> ShadowUiSnapshot {
+    pub(super) fn ui_snapshot(&self) -> ShadowUiSnapshot {
         ShadowUiSnapshot {
             map_size: self.targets.map_size(),
             depth_format: self.targets.depth_format_label(),
@@ -180,7 +186,7 @@ impl ShadowGpu {
     }
 
     /// 帧备料期内部拆字段可变借用。
-    pub(crate) fn prepare_parts_mut(
+    pub(super) fn prepare_parts_mut(
         &mut self,
     ) -> (
         &mut ShadowTargets,

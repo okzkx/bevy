@@ -1,4 +1,4 @@
-//! 着色器编译与反射管线的类型化错误（构建期可转 panic 阻断编译，运行期转清晰提示保留旧管线）。
+//! 着色器编译与反射管线的类型化错误（启动期加载失败冒泡优雅退出，运行期热重载失败保留旧管线）。
 
 use std::fmt;
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ pub enum ShaderCompileError {
     WgslParse { stem: String, message: String },
     /// WGSL 结构体跨端布局与宿主守卫不一致。
     HostLayoutViolation { stem: String, message: String },
-    /// 全量构建后发现悬空的布局守卫条目。
+    /// 全量加载或热重载复检发现悬空的布局守卫条目。
     UnusedHostLayoutGate {
         name: &'static str,
         stem: Option<&'static str>,

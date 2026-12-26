@@ -1,15 +1,8 @@
-//! overlay 绘制段：图集 CPU 镜像 → 委托 [`OverlayGpu`] 整传新槽、镶嵌并缓存 [`UiStream`]、
+//! overlay 绘制段：字体图集 CPU 镜像 → 委托 [`OverlayGpu`] 整传新槽、镶嵌并缓存 [`UiStream`]、
 //! 写 UI 顶点环，`paint_overlay` 把 [`EguiFrame`] 变成 [`UiPaint`]。本模块零 Vulkan 句柄依赖。
 //!
-//! 图集路线：epaint 图集增量是 dirty-rect 局部补丁，故先折进 CPU 镜像再整传至 [`OverlayGpu`]
-//!（新槽发布、旧代入 graveyard）；用户贴图（`Managed(n > 0)`）走独立整传与延迟释放接口。
-//!
-//! 增量顺序契约：
-//! 1. `AtlasMirror::fold` 对跨帧积压的 `user_sets` 去重，若同一 id 在未绘制前被 free 则直接抵消
-//!    待传记录并保留去重后的 free（防止最小化/跳过帧期间先 set 后 free 永久泄漏槽位）；
-//! 2. 绘制段先消化 `user_sets` 与字体图集上传，再组装本帧 `UiStream`，最后执行 `user_frees`
-//!    （遵循 egui `TexturesDelta` 契约：本帧 shapes 可能仍引用 `free` 列表中的贴图），并推进
-//!    `slot_gen` 使下一帧重建流缓存。
+//! 图集路线：epaint 字体图集增量是 dirty-rect 局部补丁，先折入 CPU 镜像再整传至 [`OverlayGpu`]
+//!（新槽发布、旧代入 graveyard）。
 
 use std::sync::Arc;
 
@@ -27,34 +20,19 @@ use super::ui::{EguiFrame, EguiLayer, EguiState};
 pub struct AtlasMirror {
     image: Option<egui::epaint::ColorImage>,
     generation: u64,
-    user_sets: Vec<(egui::TextureId, egui::epaint::ColorImage)>,
-    user_frees: Vec<egui::TextureId>,
     warned_orphan: OnceLog,
-    warned_user_patch: OnceLog,
+    warned_non_atlas: OnceLog,
 }
 
 impl AtlasMirror {
-    /// 折入一帧的纹理增量（pass 出口调用，纯 CPU）。
+    /// 折入一帧的字体图集增量（pass 出口调用，纯 CPU）。
     pub fn fold(&mut self, delta: &mut egui::TexturesDelta) {
         for (id, deltas) in &delta.set {
             for d in deltas {
                 let egui::epaint::ImageData::Color(patch) = &d.image;
                 if *id != egui::TextureId::Managed(0) {
-                    match d.pos {
-                        None => {
-                            self.user_frees.retain(|f| f != id);
-                            if let Some((_, existing)) =
-                                self.user_sets.iter_mut().find(|(k, _)| k == id)
-                            {
-                                *existing = (**patch).clone();
-                            } else {
-                                self.user_sets.push((*id, (**patch).clone()));
-                            }
-                        }
-                        Some(_) => self
-                            .warned_user_patch
-                            .log(|| warn!("egui 用户贴图 {id:?} 局部补丁不实现，增量跳过")),
-                    }
+                    self.warned_non_atlas
+                        .log(|| warn!("视口 HUD 仅支持字体图集 Managed(0)，跳过纹理增量 {id:?}"));
                     continue;
                 }
                 match d.pos {
@@ -77,29 +55,7 @@ impl AtlasMirror {
                 }
             }
         }
-        for id in delta.free.drain() {
-            if id == egui::TextureId::Managed(0) {
-                continue;
-            }
-            // 未曾上传过的待传记录直接抵消，同时保留去重后的 free 回收此前帧已上传槽位。
-            self.user_sets.retain(|(k, _)| *k != id);
-            if !self.user_frees.contains(&id) {
-                self.user_frees.push(id);
-            }
-        }
         delta.clear();
-    }
-
-    pub fn take_user_deltas(
-        &mut self,
-    ) -> (
-        Vec<(egui::TextureId, egui::epaint::ColorImage)>,
-        Vec<egui::TextureId>,
-    ) {
-        (
-            std::mem::take(&mut self.user_sets),
-            std::mem::take(&mut self.user_frees),
-        )
     }
 
     pub fn snapshot(&self) -> (Option<&egui::epaint::ColorImage>, u64) {
@@ -152,11 +108,10 @@ pub struct OverlayLogState {
     warned_overflow: OnceLog,
     warned_callback: OnceLog,
     warned_no_atlas: OnceLog,
-    warned_user_tex: OnceLog,
-    user_uploaded: OnceLog,
+    warned_non_atlas: OnceLog,
     painted_logged: OnceLog,
     panel_meshes: (u64, Vec<egui::epaint::ClippedPrimitive>),
-    /// 贴图槽代数（图集或用户贴图上传/释放后 +1，使 `UiStream` 缓存失效）。
+    /// 字体图集槽代数（图集换代后 +1，使 `UiStream` 缓存失效）。
     slot_gen: u64,
     /// 最近一次摊平的键：`(panel_generation, slot_gen, screen_px, ppp_bits)`。
     stream_key: Option<(u64, u64, [u32; 2], u32)>,
@@ -173,8 +128,7 @@ impl Default for OverlayLogState {
             warned_overflow: OnceLog::default(),
             warned_callback: OnceLog::default(),
             warned_no_atlas: OnceLog::default(),
-            warned_user_tex: OnceLog::default(),
-            user_uploaded: OnceLog::default(),
+            warned_non_atlas: OnceLog::default(),
             painted_logged: OnceLog::default(),
             panel_meshes: (0, Vec::new()),
             slot_gen: 0,
@@ -201,7 +155,7 @@ pub struct PaintOverlayCtx<'a> {
     pub log: &'a mut OverlayLogState,
 }
 
-/// overlay 绘制段：用户贴图上传 → 图集整传 → 镶嵌 → 缓存流摊平 → 写顶点环 → 延迟释放旧用户贴图。
+/// overlay 绘制段：字体图集整传 → 镶嵌 → 缓存流摊平 → 写顶点环。
 pub fn paint_overlay(args: PaintOverlayCtx<'_>) -> Result<Option<UiPaint>, BevyError> {
     paint_overlay_steps(args).or_fatal("overlay 绘制段失败，渲染链无法继续")
 }
@@ -220,21 +174,14 @@ fn paint_overlay_steps(args: PaintOverlayCtx<'_>) -> Result<Option<UiPaint>> {
         log,
     } = args;
 
-    // —— 0) 用户贴图上传（先于本帧绘制，free 推迟到流组装完成之后）——
-    let (user_sets, user_frees) = mirror.take_user_deltas();
-    for (id, image) in user_sets {
-        let Some(key) = managed_key(id, &mut log.warned_user_tex) else {
-            continue;
-        };
-        let (bytes, extent) = color_image_rgba8(&image);
-        let (ticket, slots) = gpu.upload_user_texture(ctx, tables, uploader, key, bytes, extent)?;
-        log.slot_gen = log.slot_gen.wrapping_add(1);
-        log.user_uploaded.log(|| {
-            debug!(
-                "用户贴图整传 #{ticket}：{}×{}，纹理槽 {}/{}",
-                extent[0], extent[1], slots.texture, slots.sampler
-            );
-        });
+    let ppp = frame.pixels_per_point;
+    if screen_px[0] == 0
+        || screen_px[1] == 0
+        || !ppp.is_finite()
+        || ppp <= 0.0
+        || slot >= MAX_FRAMES_IN_FLIGHT
+    {
+        return Ok(None);
     }
 
     // —— 1) 字体图集整传（镜像代数领先已传代数时）——
@@ -258,7 +205,6 @@ fn paint_overlay_steps(args: PaintOverlayCtx<'_>) -> Result<Option<UiPaint>> {
     }
 
     // —— 2) 镶嵌（按代数命中缓存）——
-    let ppp = frame.pixels_per_point;
     tessellate_layer(&egui.ctx, &mut frame.panel, &mut log.panel_meshes, ppp);
 
     // —— 3) 摊平并解析每 clip 纹理槽位（静止帧按键命中缓存，零堆分配）——
@@ -276,10 +222,9 @@ fn paint_overlay_steps(args: PaintOverlayCtx<'_>) -> Result<Option<UiPaint>> {
                 ppp,
                 screen_px,
                 atlas,
-                gpu,
             },
             &mut log.warned_callback,
-            &mut log.warned_user_tex,
+            &mut log.warned_non_atlas,
         );
         log.cached_draws = Arc::from(log.cached_stream.draws.as_slice());
         log.stream_key = Some(key);
@@ -329,17 +274,6 @@ fn paint_overlay_steps(args: PaintOverlayCtx<'_>) -> Result<Option<UiPaint>> {
         })
     };
 
-    // —— 5) 本帧流组装完成后再执行 user_frees（遵循 egui TexturesDelta 延迟释放语义）——
-    if !user_frees.is_empty() {
-        for id in user_frees {
-            if let Some(key) = managed_key(id, &mut log.warned_user_tex) {
-                gpu.free_user_texture(tables, key);
-            }
-        }
-        // 推进 slot_gen，确保下一帧不再复用可能引用已释放槽位的缓存流。
-        log.slot_gen = log.slot_gen.wrapping_add(1);
-    }
-
     Ok(paint_result)
 }
 
@@ -355,11 +289,10 @@ fn tessellate_layer(
     }
 }
 
-struct StreamResolveCtx<'a> {
+struct StreamResolveCtx {
     ppp: f32,
     screen_px: [u32; 2],
     atlas: Option<SlotBinding>,
-    gpu: &'a OverlayGpu,
 }
 
 #[derive(Default)]
@@ -379,9 +312,9 @@ impl UiStream {
     fn append(
         &mut self,
         meshes: &[egui::epaint::ClippedPrimitive],
-        resolve: StreamResolveCtx<'_>,
+        resolve: StreamResolveCtx,
         warned_callback: &mut OnceLog,
-        warned_user_tex: &mut OnceLog,
+        warned_non_atlas: &mut OnceLog,
     ) {
         for clip in meshes {
             let mesh = match &clip.primitive {
@@ -394,15 +327,9 @@ impl UiStream {
             };
             let slots = match mesh.texture_id {
                 egui::TextureId::Managed(0) => resolve.atlas,
-                egui::TextureId::Managed(n) => {
-                    let slots = resolve.gpu.user_slots(n);
-                    if slots.is_none() {
-                        warned_user_tex.log(|| warn!("用户贴图槽 {n} 未就绪，该 clip 本帧跳过"));
-                    }
-                    slots
-                }
-                egui::TextureId::User(_) => {
-                    warned_user_tex.log(|| warn!("egui User 纹理 id 不实现，该 clip 跳过"));
+                other => {
+                    warned_non_atlas
+                        .log(|| warn!("视口 HUD 仅支持字体图集 Managed(0)，跳过 clip {other:?}"));
                     None
                 }
             };
@@ -430,16 +357,6 @@ impl UiStream {
     }
 }
 
-fn managed_key(id: egui::TextureId, warned_user_tex: &mut OnceLog) -> Option<u64> {
-    match id {
-        egui::TextureId::Managed(n) => Some(n),
-        egui::TextureId::User(_) => {
-            warned_user_tex.log(|| warn!("egui User 纹理 id 不实现，增量拒绝"));
-            None
-        }
-    }
-}
-
 /// clip 矩形（points，左上原点）→ scissor（物理像素），裁剪到屏幕内。
 fn scissor_pixels(clip: egui::Rect, ppp: f32, screen_px: [u32; 2]) -> [u32; 4] {
     let sx = screen_px[0] as f32;
@@ -455,63 +372,31 @@ fn scissor_pixels(clip: egui::Rect, ppp: f32, screen_px: [u32; 2]) -> [u32; 4] {
 mod tests {
     use super::AtlasMirror;
 
-    fn solid_image(color: egui::Color32) -> egui::epaint::ImageDelta {
-        egui::epaint::ImageDelta::full(
-            egui::epaint::ColorImage::filled([2, 2], color),
-            egui::TextureOptions::NEAREST,
-        )
-    }
-
     #[test]
-    fn fold_deduplicates_user_sets_keeping_latest() {
+    fn fold_updates_font_atlas_and_ignores_non_atlas_textures() {
         let mut mirror = AtlasMirror::default();
-        let id = egui::TextureId::Managed(7);
-        let mut d1 = egui::TexturesDelta::default();
-        d1.set.insert(id, vec![solid_image(egui::Color32::RED)].into());
-        mirror.fold(&mut d1);
+        let mut delta = egui::TexturesDelta::default();
+        delta.set.insert(
+            egui::TextureId::Managed(0),
+            vec![egui::epaint::ImageDelta::full(
+                egui::epaint::ColorImage::filled([2, 2], egui::Color32::WHITE),
+                egui::TextureOptions::NEAREST,
+            )]
+            .into(),
+        );
+        delta.set.insert(
+            egui::TextureId::Managed(7),
+            vec![egui::epaint::ImageDelta::full(
+                egui::epaint::ColorImage::filled([2, 2], egui::Color32::RED),
+                egui::TextureOptions::NEAREST,
+            )]
+            .into(),
+        );
+        mirror.fold(&mut delta);
 
-        let mut d2 = egui::TexturesDelta::default();
-        d2.set.insert(id, vec![solid_image(egui::Color32::GREEN)].into());
-        mirror.fold(&mut d2);
-
-        let (sets, frees) = mirror.take_user_deltas();
-        assert_eq!(sets.len(), 1);
-        assert_eq!(sets[0].0, id);
-        assert_eq!(sets[0].1.pixels[0], egui::Color32::GREEN);
-        assert!(frees.is_empty());
-    }
-
-    #[test]
-    fn fold_cancels_pending_set_when_freed_during_skipped_frames() {
-        let mut mirror = AtlasMirror::default();
-        let id = egui::TextureId::Managed(9);
-        let mut d1 = egui::TexturesDelta::default();
-        d1.set.insert(id, vec![solid_image(egui::Color32::BLUE)].into());
-        mirror.fold(&mut d1);
-
-        let mut d2 = egui::TexturesDelta::default();
-        d2.free.insert(id);
-        mirror.fold(&mut d2);
-
-        let (sets, frees) = mirror.take_user_deltas();
-        assert!(sets.is_empty(), "先 set 后 free 不应再上传废弃用户贴图");
-        assert_eq!(frees, vec![id]);
-    }
-
-    #[test]
-    fn fold_re_set_after_free_cancels_stale_free() {
-        let mut mirror = AtlasMirror::default();
-        let id = egui::TextureId::Managed(11);
-        let mut d1 = egui::TexturesDelta::default();
-        d1.free.insert(id);
-        mirror.fold(&mut d1);
-
-        let mut d2 = egui::TexturesDelta::default();
-        d2.set.insert(id, vec![solid_image(egui::Color32::WHITE)].into());
-        mirror.fold(&mut d2);
-
-        let (sets, frees) = mirror.take_user_deltas();
-        assert_eq!(sets.len(), 1);
-        assert!(frees.is_empty());
+        let (img, generation) = mirror.snapshot();
+        assert_eq!(generation, 1);
+        assert!(img.is_some());
+        assert_eq!(img.unwrap().size, [2, 2]);
     }
 }
