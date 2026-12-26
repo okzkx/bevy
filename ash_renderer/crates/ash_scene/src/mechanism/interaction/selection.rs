@@ -149,7 +149,7 @@ impl SelectedEntity {
 pub struct PickClickSettings {
     /// 左键按下到抬起的最大允许位移（逻辑像素），超出判定为相机拖拽而不触发拾取。
     pub max_click_drag_px: f32,
-    /// 在 3D 视口点选物体时，若工具窗口隐藏或停在其他页，是否自动切到实体树页（D4 默认关）。
+    /// 在 3D 视口点选物体时是否请求外置编辑器切到实体树页（默认关闭）。
     pub auto_switch_entity_tree: bool,
 }
 
@@ -163,10 +163,17 @@ impl Default for PickClickSettings {
 }
 
 impl PickClickSettings {
+    /// 夹紧点击阈值至合法范围，非有限值回退默认阈值。
     pub fn clamp_all(&mut self) {
-        self.max_click_drag_px = self
-            .max_click_drag_px
-            .clamp(*CLICK_DRAG_THRESHOLD_RANGE.start(), *CLICK_DRAG_THRESHOLD_RANGE.end());
+        let base = if self.max_click_drag_px.is_finite() {
+            self.max_click_drag_px
+        } else {
+            DEFAULT_MAX_CLICK_DRAG_PX
+        };
+        self.max_click_drag_px = base.clamp(
+            *CLICK_DRAG_THRESHOLD_RANGE.start(),
+            *CLICK_DRAG_THRESHOLD_RANGE.end(),
+        );
     }
 }
 

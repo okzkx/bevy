@@ -1,7 +1,7 @@
 //! glTF JSON 头部骨架展开器：不触碰数百 MB BIN 主体，首帧立刻生成完整节点层级、
 //! `StandardMaterial`、预占位 `Handle<Mesh>` / `Handle<Image>` 与保守世界包围盒。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use bevy::{
@@ -13,6 +13,9 @@ use bevy::{
 };
 
 use ash_common::material::{AshMaterial, AshMeshMaterial};
+use ash_render_core::instance_abi::conservative_world_aabb;
+
+use crate::mechanism::editing::TREE_MAX_DEPTH;
 
 use super::{
     gltf_header::{percent_decode_uri, BufferSource, ParsedGltfHeader},
@@ -94,10 +97,9 @@ pub(super) fn build_scene_skeleton(
         }
     }
 
-    // 3. 立即生成全部 AshMaterial（首帧即带正确基色/自发光/粗糙度与占位贴图柄）
+    // 3. 立即生成全部 AshMaterial（首帧即带正确基色/自发光/粗糙度与占位贴图柄）；默认兜底材质按需懒建。
     let mut material_handles: Vec<Handle<AshMaterial>> =
         Vec::with_capacity(doc.materials().len());
-    let default_material: Handle<AshMaterial>;
     {
         let mut mats_res = world
             .get_resource_mut::<Assets<AshMaterial>>()
@@ -105,7 +107,6 @@ pub(super) fn build_scene_skeleton(
         for mat in doc.materials() {
             material_handles.push(mats_res.add(build_ash_material(&mat, &texture_handles)));
         }
-        default_material = mats_res.add(AshMaterial::default());
     }
 
     // 4. 预分配唯一 (mesh_idx, prim_idx) 的 Handle<Mesh> 与几何读取任务
@@ -160,11 +161,13 @@ pub(super) fn build_scene_skeleton(
         .map(|mat| collect_material_image_ids(&mat, &texture_handles))
         .collect();
 
+    let mut default_material: Option<Handle<AshMaterial>> = None;
+    let mut visited_nodes: HashSet<usize> = HashSet::new();
     let mut spawn_ctx = SpawnCtx {
         prim_handles: &prim_handles,
         prim_local_aabbs: &prim_local_aabbs,
         material_handles: &material_handles,
-        default_material: &default_material,
+        default_material: &mut default_material,
         mat_image_ids: &mat_image_ids,
         total_nodes: &mut total_nodes,
         total_primitives: &mut total_primitives,
@@ -174,7 +177,20 @@ pub(super) fn build_scene_skeleton(
         image_centers: &mut image_centers,
     };
     for node in scene.nodes() {
-        spawn_node_recursive(world, &node, root_entity, Mat4::IDENTITY, &mut spawn_ctx);
+        if let Err(e) = spawn_node_recursive(
+            world,
+            &node,
+            root_entity,
+            Mat4::IDENTITY,
+            0,
+            &mut visited_nodes,
+            &mut spawn_ctx,
+        ) {
+            if world.get_entity(root_entity).is_ok() {
+                world.despawn(root_entity);
+            }
+            return Err(e);
+        }
     }
 
     let scene_aabb = (world_min.is_finite() && world_max.is_finite())
@@ -210,7 +226,7 @@ struct SpawnCtx<'a> {
     prim_handles: &'a HashMap<(usize, usize), Handle<Mesh>>,
     prim_local_aabbs: &'a HashMap<(usize, usize), (Vec3, Vec3)>,
     material_handles: &'a [Handle<AshMaterial>],
-    default_material: &'a Handle<AshMaterial>,
+    default_material: &'a mut Option<Handle<AshMaterial>>,
     mat_image_ids: &'a [Vec<AssetId<Image>>],
     total_nodes: &'a mut usize,
     total_primitives: &'a mut usize,
@@ -225,8 +241,17 @@ fn spawn_node_recursive(
     node: &gltf::Node<'_>,
     parent: Entity,
     parent_world: Mat4,
+    depth: usize,
+    visited: &mut HashSet<usize>,
     ctx: &mut SpawnCtx<'_>,
-) {
+) -> Result<(), String> {
+    if depth > TREE_MAX_DEPTH {
+        return Err(format!("glTF 节点层级超过上限 {TREE_MAX_DEPTH}"));
+    }
+    if !visited.insert(node.index()) {
+        return Err(format!("glTF 节点 #{} 存在循环引用", node.index()));
+    }
+
     *ctx.total_nodes += 1;
     let local_tf = node_transform(node);
     let node_world = parent_world * local_tf.to_matrix();
@@ -245,16 +270,26 @@ fn spawn_node_recursive(
                 continue;
             };
             let mat_idx = prim.material().index();
-            let mat_handle = mat_idx
-                .and_then(|i| ctx.material_handles.get(i))
-                .unwrap_or(ctx.default_material);
+            let mat_handle = if let Some(h) = mat_idx.and_then(|i| ctx.material_handles.get(i)) {
+                h.clone()
+            } else {
+                if ctx.default_material.is_none() {
+                    let mut mats_res = world
+                        .get_resource_mut::<Assets<AshMaterial>>()
+                        .ok_or_else(|| "Assets<AshMaterial> 资源缺席".to_string())?;
+                    *ctx.default_material = Some(mats_res.add(AshMaterial::default()));
+                }
+                ctx.default_material
+                    .clone()
+                    .ok_or_else(|| "默认兜底材质创建失败".to_string())?
+            };
             let prim_name = mesh
                 .name()
                 .map(|n| format!("{n}.{}", prim.index()))
                 .unwrap_or_else(|| format!("Mesh{}.Prim{}", mesh.index(), prim.index()));
             world.spawn((
                 Mesh3d(mesh_handle.clone()),
-                AshMeshMaterial(mat_handle.clone()),
+                AshMeshMaterial(mat_handle),
                 Transform::IDENTITY,
                 Name::new(prim_name),
                 ChildOf(node_entity),
@@ -262,10 +297,13 @@ fn spawn_node_recursive(
             *ctx.total_primitives += 1;
 
             let center = if let Some(&(lmin, lmax)) = ctx.prim_local_aabbs.get(&key) {
-                let (wmin, wmax) = transform_aabb(node_world, lmin, lmax);
-                *ctx.world_min = ctx.world_min.min(wmin);
-                *ctx.world_max = ctx.world_max.max(wmax);
-                (wmin + wmax) * 0.5
+                let (wmin, wmax) =
+                    conservative_world_aabb(&node_world, lmin.to_array(), lmax.to_array());
+                let wmin_v = Vec3::from_array(wmin);
+                let wmax_v = Vec3::from_array(wmax);
+                *ctx.world_min = ctx.world_min.min(wmin_v);
+                *ctx.world_max = ctx.world_max.max(wmax_v);
+                (wmin_v + wmax_v) * 0.5
             } else {
                 node_world.w_axis.truncate()
             };
@@ -284,8 +322,10 @@ fn spawn_node_recursive(
     }
 
     for child in node.children() {
-        spawn_node_recursive(world, &child, node_entity, node_world, ctx);
+        spawn_node_recursive(world, &child, node_entity, node_world, depth + 1, visited, ctx)?;
     }
+    visited.remove(&node.index());
+    Ok(())
 }
 
 fn node_transform(node: &gltf::Node<'_>) -> Transform {
@@ -317,22 +357,6 @@ fn primitive_json_aabb(prim: &gltf::Primitive<'_>) -> Option<(Vec3, Vec3)> {
         max_arr[2].as_f64()? as f32,
     );
     Some((min, max))
-}
-
-/// 将局部包围盒的 8 个角点经世界矩阵变换后包成保守世界包围盒。
-fn transform_aabb(m: Mat4, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
-    let mut out_min = Vec3::splat(f32::INFINITY);
-    let mut out_max = Vec3::splat(f32::NEG_INFINITY);
-    for dx in [min.x, max.x] {
-        for dy in [min.y, max.y] {
-            for dz in [min.z, max.z] {
-                let p = m.transform_point3(Vec3::new(dx, dy, dz));
-                out_min = out_min.min(p);
-                out_max = out_max.max(p);
-            }
-        }
-    }
-    (out_min, out_max)
 }
 
 fn resolve_image_source(

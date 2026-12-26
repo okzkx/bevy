@@ -164,13 +164,17 @@ pub(super) fn extract_primitive_task(
     })
 }
 
-/// 在后台线程上按偏移随机读取并组装一份 `bevy::mesh::Mesh`。
+/// 在后台线程上按偏移随机读取并组装一份 `bevy::mesh::Mesh`（含属性长度与索引越界前置校验）。
 pub(super) fn read_primitive_mesh(
     task: &PrimitiveTask,
     files: &mut HashMap<PathBuf, File>,
 ) -> Result<Mesh, String> {
     let pos_bytes = read_slice(&task.positions, files)?;
     let positions = decode_vec3_f32(&task.positions, &pos_bytes)?;
+    let vertex_count = positions.len();
+    if vertex_count == 0 {
+        return Err("primitive 顶点数为 0".to_string());
+    }
 
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -181,6 +185,13 @@ pub(super) fn read_primitive_mesh(
     let has_normals = if let Some(norm_slice) = &task.normals {
         let bytes = read_slice(norm_slice, files)?;
         let normals = decode_vec3_f32(norm_slice, &bytes)?;
+        if normals.len() != vertex_count {
+            return Err(format!(
+                "NORMAL 数量({}) 与 POSITION({}) 不一致",
+                normals.len(),
+                vertex_count
+            ));
+        }
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         true
     } else {
@@ -190,26 +201,57 @@ pub(super) fn read_primitive_mesh(
     if let Some(uv_slice) = &task.uvs {
         let bytes = read_slice(uv_slice, files)?;
         let uvs = decode_vec2_f32(uv_slice, &bytes)?;
+        if uvs.len() != vertex_count {
+            return Err(format!(
+                "UV_0 数量({}) 与 POSITION({}) 不一致",
+                uvs.len(),
+                vertex_count
+            ));
+        }
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     }
 
     if let Some(color_slice) = &task.colors {
         let bytes = read_slice(color_slice, files)?;
         let colors = decode_color_f32x4(color_slice, &bytes)?;
+        if colors.len() != vertex_count {
+            return Err(format!(
+                "COLOR_0 数量({}) 与 POSITION({}) 不一致",
+                colors.len(),
+                vertex_count
+            ));
+        }
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     }
 
     if let Some(idx_slice) = &task.indices {
         let bytes = read_slice(idx_slice, files)?;
         let indices = decode_indices(idx_slice, &bytes)?;
+        // 后台补算法线前必须校验索引范围，防止畸形 glTF 触发后台工作线程越界 panic。
+        if let Some(bad) = indices.iter().find(|&idx| idx >= vertex_count) {
+            return Err(format!(
+                "索引值 {bad} 越界（顶点数 {vertex_count}）"
+            ));
+        }
+        if !has_normals && !indices.len().is_multiple_of(3) {
+            return Err(format!(
+                "缺法线的索引网格顶点数({}) 不是 3 的倍数",
+                indices.len()
+            ));
+        }
         mesh.insert_indices(indices);
     }
 
-    // 源模型缺法线时自动补算（有索引算平滑法线，无索引算面法线）
+    // 源模型缺法线时自动补算（有索引算平滑法线，无索引校验 3 倍数后算面法线）。
     if !has_normals {
         if mesh.indices().is_some() {
             mesh.compute_smooth_normals();
         } else {
+            if !vertex_count.is_multiple_of(3) {
+                return Err(format!(
+                    "缺法线的非索引网格顶点数({vertex_count}) 不是 3 的倍数"
+                ));
+            }
             mesh.compute_flat_normals();
         }
     }

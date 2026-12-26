@@ -20,9 +20,7 @@ use crate::{
     edit::scene_tree_query::handle_scene_tree,
 };
 
-/// `ash_renderer/scene_tree`：场景层级树（只读）。无参调用严格保留旧版全树返回语义，
-/// 带参数时支持版本缓存（`if_none_match_gen`）、单层懒展开（`parent`/`lazy`）、
-/// 服务端搜索与分类筛选（`query`/`filter`/`offset`/`limit`）及祖先链查询（`ancestors_of`）。
+/// `ash_renderer/scene_tree`：场景层级树只读查询，支持全树返回、版本缓存、懒展开、搜索筛选与祖先链查询。
 #[system]
 pub(crate) fn scene_tree(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     handle_scene_tree(params, world)
@@ -62,6 +60,7 @@ pub(crate) fn set_transform(In(params): In<Option<Value>>, world: &mut World) ->
         TransformEditError::TransformMissing => {
             BrpError::component_not_present("Transform", p.entity)
         }
+        TransformEditError::InvalidParams(msg) => invalid_params(msg),
     })?;
     // 刚写入成功，组件必在；查无 = 内部矛盾，回协议错误不 panic
     let t = world
@@ -102,10 +101,15 @@ struct SetCameraParams {
 }
 
 fn camera_error_to_brp(e: CameraCommandError) -> BrpError {
-    BrpError::component_error(match e {
-        CameraCommandError::NoCamera => "World 里没有带 CameraOrbit 的相机",
-        CameraCommandError::AmbiguousCamera => "World 里带 CameraOrbit 的相机不止一台,机位目标不明确",
-    })
+    match e {
+        CameraCommandError::NoCamera => {
+            BrpError::component_error("World 里没有带 CameraOrbit 的相机")
+        }
+        CameraCommandError::AmbiguousCamera => {
+            BrpError::component_error("World 里带 CameraOrbit 的相机不止一台，机位目标不明确")
+        }
+        CameraCommandError::InvalidParams(msg) => invalid_params(msg),
+    }
 }
 
 fn orbit_json(orbit: &CameraOrbit) -> Value {

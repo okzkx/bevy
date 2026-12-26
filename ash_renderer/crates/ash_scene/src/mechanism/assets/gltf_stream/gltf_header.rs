@@ -78,7 +78,9 @@ pub(super) fn parse_header_only(file_path: &Path) -> Result<ParsedGltfHeader, He
 
     let root = gltf::json::Root::from_slice(&json_bytes)
         .map_err(|e| HeaderReject::IoOrParse(format!("JSON 解析失败: {e}")))?;
-    let document = gltf::Document::from_json_without_validation(root);
+    // 校验 JSON 内全部数组下标与引用合法性（纯内存校验，不读取 BIN），防畸形 glTF 越界 panic。
+    let document = gltf::Document::from_json(root)
+        .map_err(|e| HeaderReject::IoOrParse(format!("glTF JSON 结构校验失败: {e}")))?;
 
     check_compatibility(&document)?;
     let buffers = resolve_buffers(&document, file_path, &base_dir, glb_bin_slice)?;

@@ -11,6 +11,7 @@ use ash_render_core::{ImageCache, ImageMipInfo};
 
 use crate::mechanism::assets::{
     asset_events::{material_texture_slots, AssetRetirements},
+    asset_readiness::AssetReadiness,
     instance_ledger::InstanceLedger,
 };
 
@@ -42,6 +43,7 @@ impl ImageBudgetPass<'_> {
         &mut self,
         image_cache: &ImageCache,
         std_materials: &Assets<AshMaterial>,
+        readiness: Option<&AssetReadiness>,
         cam_pos: Vec3,
         requested_rows: &HashSet<Entity>,
         used_image: u64,
@@ -74,20 +76,21 @@ impl ImageBudgetPass<'_> {
         let mut over_budget_image = false;
         let mut image_request: Vec<Entity> = Vec::new();
         if effective_used > budget {
-            // 第一阶段：优先把远处可流送 BCn 贴图降级到低清尾部 Mip，消灭白图回退
-            let mut stream_candidates: Vec<(AssetId<Image>, f32, u64, ImageMipInfo)> = image_groups
-                .iter()
-                .filter_map(|(id, (dist, _))| {
-                    let gpu = image_cache.image(*id)?;
-                    let info = image_cache.mip_info(*id)?;
+            // 第一阶段：遍历全部常驻贴图（无在场引用者视作距离无穷大，最优先降级/淘汰）
+            let mut stream_candidates: Vec<(AssetId<Image>, f32, u64, ImageMipInfo)> = image_cache
+                .iter_resident()
+                .filter_map(|(id, gpu, info)| {
                     if !info.streamable() {
                         return None;
                     }
-                    let pinned = self.mip_demand.pinned_base_mip(*id).unwrap_or(0);
+                    let pinned = self.mip_demand.pinned_base_mip(id).unwrap_or(0);
                     if pinned >= info.tail_base_mip {
                         return None;
                     }
-                    Some((*id, *dist, gpu.alloc_bytes(), info))
+                    let dist = image_groups
+                        .get(&id)
+                        .map_or(f32::INFINITY, |(d, _)| *d);
+                    Some((id, dist, gpu.alloc_bytes(), info))
                 })
                 .collect();
             stream_candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -98,7 +101,11 @@ impl ImageBudgetPass<'_> {
                 if self.cooldown.images.contains_key(&id) {
                     continue;
                 }
-                let prev_target = self.mip_demand.pinned_base_mip(id).unwrap_or(0);
+                let prev_target = self
+                    .mip_demand
+                    .pinned_base_mip(id)
+                    .unwrap_or(0)
+                    .min(info.tail_base_mip);
                 let prev_est = estimated_mip_bytes(cur_bytes, info.resident_base_mip, prev_target);
                 let next_est =
                     estimated_mip_bytes(cur_bytes, info.resident_base_mip, info.tail_base_mip);
@@ -110,17 +117,19 @@ impl ImageBudgetPass<'_> {
                 }
             }
 
-            // 第二阶段（兜底）：仅在不可流送贴图或极小预算连低清尾部都超支时才淘汰非流送图
+            // 第二阶段（兜底）：不可流送贴图与孤立常驻贴图按距离倒序淘汰
             if effective_used > budget {
-                let mut fallback_candidates: Vec<(AssetId<Image>, f32, u64)> = image_groups
-                    .iter()
-                    .filter_map(|(id, (dist, _))| {
-                        let gpu = image_cache.image(*id)?;
-                        let info = image_cache.mip_info(*id)?;
-                        if info.streamable() {
+                let mut fallback_candidates: Vec<(AssetId<Image>, f32, u64)> = image_cache
+                    .iter_resident()
+                    .filter_map(|(id, gpu, info)| {
+                        let is_orphan = !image_groups.contains_key(&id);
+                        if info.streamable() && !is_orphan {
                             return None;
                         }
-                        Some((*id, *dist, gpu.alloc_bytes()))
+                        let dist = image_groups
+                            .get(&id)
+                            .map_or(f32::INFINITY, |(d, _)| *d);
+                        Some((id, dist, gpu.alloc_bytes()))
                     })
                     .collect();
                 fallback_candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -131,10 +140,9 @@ impl ImageBudgetPass<'_> {
                     if self.cooldown.images.contains_key(&id) {
                         continue;
                     }
-                    if image_groups[&id]
-                        .1
-                        .iter()
-                        .any(|r| requested_rows.contains(r))
+                    if image_groups
+                        .get(&id)
+                        .is_some_and(|(_, rows)| rows.iter().any(|r| requested_rows.contains(r)))
                     {
                         continue;
                     }
@@ -166,7 +174,11 @@ impl ImageBudgetPass<'_> {
                 if self.cooldown.images.contains_key(&id) {
                     continue;
                 }
-                let pinned = self.mip_demand.pinned_base_mip(id).unwrap_or(0);
+                let pinned = self
+                    .mip_demand
+                    .pinned_base_mip(id)
+                    .unwrap_or(0)
+                    .min(info.tail_base_mip);
                 let cur_est = estimated_mip_bytes(cur_bytes, info.resident_base_mip, pinned);
                 let full_est = estimated_mip_bytes(cur_bytes, info.resident_base_mip, 0);
                 let delta = full_est.saturating_sub(cur_est);
@@ -181,18 +193,16 @@ impl ImageBudgetPass<'_> {
             // 紧预算漫游以远换近：如果新靠近的低清贴图明显近于当前最远的高清贴图，
             // 先把远处高清贴图降回低清尾部腾出额度，再把近处贴图升回全高清，带迟滞防来回抖动。
             if !remaining_upgrades.is_empty() {
-                let mut evictable_hd: Vec<(AssetId<Image>, f32, u64, u32)> = image_groups
-                    .iter()
-                    .filter_map(|(id, (dist, _))| {
-                        if self.cooldown.images.contains_key(id) {
+                let mut evictable_hd: Vec<(AssetId<Image>, f32, u64, u32)> = image_cache
+                    .iter_resident()
+                    .filter_map(|(id, gpu, info)| {
+                        if self.cooldown.images.contains_key(&id) {
                             return None;
                         }
-                        let gpu = image_cache.image(*id)?;
-                        let info = image_cache.mip_info(*id)?;
                         if !info.streamable() {
                             return None;
                         }
-                        let pinned = self.mip_demand.pinned_base_mip(*id).unwrap_or(0);
+                        let pinned = self.mip_demand.pinned_base_mip(id).unwrap_or(0);
                         if pinned > 0 {
                             return None;
                         }
@@ -201,7 +211,10 @@ impl ImageBudgetPass<'_> {
                         let tail_est =
                             estimated_mip_bytes(cur_bytes, info.resident_base_mip, info.tail_base_mip);
                         let freed = cur_est.saturating_sub(tail_est);
-                        (freed > 0).then_some((*id, *dist, freed, info.tail_base_mip))
+                        let dist = image_groups
+                            .get(&id)
+                            .map_or(f32::INFINITY, |(d, _)| *d);
+                        (freed > 0).then_some((id, dist, freed, info.tail_base_mip))
                     })
                     .collect();
                 evictable_hd.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -230,11 +243,12 @@ impl ImageBudgetPass<'_> {
                 }
             }
 
-            // 仍缺席的非流送/被淘汰贴图按原半径规则重请求
+            // 仍缺席的非流送/被淘汰贴图按原半径规则重请求（跳过已失败贴图身份防死循环置脏）
             for (id, (dist, rows)) in &image_groups {
                 if *dist <= self.settings.request_radius
                     && image_cache.resident(*id).is_none()
                     && !self.cooldown.images.contains_key(id)
+                    && !readiness.is_some_and(|r| r.image_failed(*id))
                 {
                     image_request.extend(rows.iter().copied());
                 }
