@@ -1,18 +1,19 @@
 // 1/4 屏幕目标全彩 L1 编解码与几何引导权重公共片段。
 //
-// 本工程已折基常数的系数满足 |L1| <= 2 L0（非负辐亮度投影后 A1·Y1²/(A0·Y0²)=2）。
+// 已折基常数的系数满足 |L1| <= 2 L0（非负辐亮度投影后 A1·Y1²/(A0·Y0²)=2）。
 // 每轴三通道按 L0 归一化后比值落于 [-2, 2]，编码 e = ratio/4 + 0.5 存入 3×RGBA8_UNORM；
 // L0 趋零通道按 0.5（零向量）兜底防除零。
+// #import core/math
+// #import gi/cell
 
 const L1_ENCODE_SCALE: f32 = 0.25;
 
+// 将法线安全归一化并翻转到面向相机侧，阻断零法线退化产生 NaN。
 fn scgi_face_normal(n: vec3f, p: vec3f, camera: vec3f) -> vec3f {
-    let unit = normalize(n);
-    return select(unit, -unit, dot(unit, camera - p) < 0.0);
+    return face_forward(safe_normalize(n, vec3f(0.0, 1.0, 0.0)), camera - p);
 }
 
-// 几何引导使用深度差分平面法线，不能拿 normal map 的微法线构造表面的真实切平面。
-// 调用入口已导入 gi_cell；纹理/帧参数显式传入，不依赖公共片段内的 binding。
+// 几何引导使用深度差分平面法线，避免法线贴图高频微凹凸破坏切平面连续性。
 fn scgi_stable_guide_normal(
     depths: texture_2d<f32>, pixel: vec2i, full: vec2u, p: vec3f, depth: f32,
     fallback: vec3f, inv_view_proj: mat4x4f, camera: vec3f,
@@ -43,11 +44,6 @@ fn scgi_geometry_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale
     let delta = q - p;
     let plane_distance = max(abs(dot(delta, n)), abs(dot(delta, m)));
     return normal_weight * exp(-plane_distance * inv_scale);
-}
-
-fn scgi_geometry_weight(p: vec3f, n: vec3f, q: vec3f, m: vec3f, camera: vec3f) -> f32 {
-    let inv_scale = 1.0 / max(length(camera - p) * 0.01, 0.01);
-    return scgi_geometry_weight_scaled(p, n, q, m, inv_scale);
 }
 
 // L0 判零门限：比它小的通道按"没有方向性"编码（避免除零放大噪声）。

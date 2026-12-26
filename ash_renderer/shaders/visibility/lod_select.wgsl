@@ -3,7 +3,7 @@
 // 绘制引脚组装命令（indexCount/firstIndex/vertexOffset 随档位变，instanceCount 语义
 // 不变）。
 //
-// 判据与迟滞（CPU 参照 = src/render/passes/visibility/lod.rs 的纯函数，逐位同式）：
+// 判据与迟滞（CPU 参照见 `ash_render_base::visibility::config::lod` 纯函数，逐位同式）：
 // - 投屏与 occlusion.wgsl 同款 8 角点推导，像素矩形 clamp 进屏（离屏部分不渲染），
 //   尺寸度量 s = clamp 后矩形最大边；
 // - 自然档位 raw = floor(log2(threshold / s))：s ≥ 阈值 → 0（最细），s 每减半升一档，
@@ -44,24 +44,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let rec = objects[slot];
     let mvp = push.view_proj * models[slot];
-    // 8 角点直乘 MVP：任一 w ≤ 0 恒判最细档 0
-    var px_min = vec2f(1e30);
-    var px_max = vec2f(-1e30);
-    for (var k = 0u; k < 8u; k = k + 1u) {
-        let clip = mvp * vec4f(aabb_corner(rec, k), 1.0);
-        if (clip.w <= 0.0) {
-            lod_levels[slot] = 0u;
-            return;
-        }
-        let ndc = clip.xy / clip.w;
-        let px = (ndc * vec2f(0.5, -0.5) + vec2f(0.5)) * push.screen;
-        px_min = min(px_min, px);
-        px_max = max(px_max, px);
+    let rect = project_aabb_screen_rect(rec, mvp, push.screen);
+    if (!rect.valid) {
+        lod_levels[slot] = 0u;
+        return;
     }
-    // —— 矩形 clamp 进屏：完全离屏 → 0 → 最粗档，反正不画
-    px_min = clamp(px_min, vec2f(0.0), push.screen);
-    px_max = clamp(px_max, vec2f(0.0), push.screen);
-    let s = max(px_max.x - px_min.x, px_max.y - px_min.y);
+    let s = max(rect.px_max.x - rect.px_min.x, rect.px_max.y - rect.px_min.y);
     // —— 自然档位 + 迟滞
     let prev = lod_levels[slot];
     let raw = u32(clamp(

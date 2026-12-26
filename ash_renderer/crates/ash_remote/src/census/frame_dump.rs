@@ -1,5 +1,7 @@
 //! `ash_renderer/frame_dump`：委托 [`ash_render_base::post_port::readback_ldr_frame`] 读回
-//! LDR 后链目标并经 [`ash_common::ppm::encode_rgba8_ppm`] 写 P6 PPM，零 GPU 句柄穿透与 `.expect()`。
+//! LDR 后链目标并经 [`ash_common::ppm::write_rgba8_ppm`] 写 P6 PPM，零 GPU 句柄穿透与 `.expect()`。
+
+use std::path::Path;
 
 use bevy::prelude::*;
 use bevy_remote::BrpResult;
@@ -7,7 +9,7 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use ash_common::ppm::encode_rgba8_ppm;
+use ash_common::ppm::write_rgba8_ppm;
 use crate::common::params::{internal_err, invalid_params, parse_params, port_err};
 use ash_render_base::post_port::readback_ldr_frame;
 use ash_render_core::MAX_FRAMES_IN_FLIGHT;
@@ -40,15 +42,14 @@ pub(crate) fn check_slot(slot: usize) -> Result<usize, bevy_remote::BrpError> {
 /// 读回 LDR 后链目标并写 PPM（`frame_dump` 与 `gi_dump` 共用同一条读回通道）。
 pub(crate) fn dump_ldr_frame(world: &mut World, path: &str, slot: usize) -> BrpResult {
     let frame = readback_ldr_frame(world, slot).map_err(port_err)?;
-    let ppm = encode_rgba8_ppm(frame.width, frame.height, &frame.rgba)
-        .map_err(internal_err("编码 PPM 失败"))?;
-    std::fs::write(path, &ppm).map_err(internal_err("写 PPM 失败"))?;
+    let bytes = write_rgba8_ppm(Path::new(path), frame.width, frame.height, &frame.rgba)
+        .map_err(internal_err("写 PPM 失败"))?;
     Ok(json!({
         "path": path,
         "width": frame.width as usize,
         "height": frame.height as usize,
         "slot": slot,
-        "bytes": ppm.len(),
+        "bytes": bytes,
         "color_space": "srgb",
         "display_encoding": "srgb",
         "includes_smaa": false,

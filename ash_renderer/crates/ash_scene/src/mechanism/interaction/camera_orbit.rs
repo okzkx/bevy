@@ -70,13 +70,15 @@ pub struct CameraOrbitCommand {
     pub zoom: Option<f32>,
 }
 
-/// 相机命令被拒的原因（多相机与无相机分开报，机位目标不明确与无机位可区分）。
+/// 相机命令被拒的原因（多相机、无相机与非法参数分开报）。
 #[derive(Debug)]
 pub enum CameraCommandError {
     /// World 里没有带 [`CameraOrbit`] 的相机。
     NoCamera,
     /// 带相机实体不止一台（single_mut 拒绝），机位目标不明确。
     AmbiguousCamera,
+    /// 命令参数含非有限值或非正 `radius` / `zoom`。
+    InvalidParams(&'static str),
 }
 
 /// 读取当前主相机的轨道参数（只读，供 BRP `camera_get` 与本地优先避让回显共用）。
@@ -91,12 +93,26 @@ pub fn read_camera_orbit(world: &mut World) -> Result<CameraOrbit, CameraCommand
     }
 }
 
-/// 应用一次 CLI 相机给值：鼠标输入与 BRP 输入汇入同一套球坐标状态——
-/// 限位常量、target+offset 加 look_at 的 Transform 写路径全部复用，无两套机位。
+/// 应用一次 CLI/BRP 相机给值：先校验全部给定参数为有限合法数，再汇入统一球坐标写路径。
 pub fn apply_camera_command(
     world: &mut World,
     cmd: CameraOrbitCommand,
 ) -> Result<CameraOrbit, CameraCommandError> {
+    if cmd.target.is_some_and(|t| !t.is_finite()) {
+        return Err(CameraCommandError::InvalidParams("target 必须为有限三维向量"));
+    }
+    if cmd.yaw_deg.is_some_and(|v| !v.is_finite()) {
+        return Err(CameraCommandError::InvalidParams("yaw_deg 必须为有限数"));
+    }
+    if cmd.pitch_deg.is_some_and(|v| !v.is_finite()) {
+        return Err(CameraCommandError::InvalidParams("pitch_deg 必须为有限数"));
+    }
+    if cmd.radius.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        return Err(CameraCommandError::InvalidParams("radius 必须为正有限数"));
+    }
+    if cmd.zoom.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        return Err(CameraCommandError::InvalidParams("zoom 必须为正有限数"));
+    }
     let mut query = world.query::<(&mut Transform, &mut CameraOrbit, &Camera)>();
     match query.single_mut(world) {
         Ok((mut transform, mut orbit, _)) => {

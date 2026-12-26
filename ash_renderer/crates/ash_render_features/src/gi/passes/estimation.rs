@@ -23,21 +23,23 @@ pub struct GiEstimationDraw {
 
 impl GiEstimationDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record_indirect(
-            device,
-            cb,
-            &[
-                self.frame_set,
-                self.gi_set,
-                self.instance_set,
-                self.ray_set,
-                self.ibl_set,
-                self.texture_set,
-            ],
-            &[],
-            IndirectSlice::new(self.dispatch_args_buf, 0),
-            Handoff::ComputeReadWrite,
-        );
+        unsafe {
+            self.pass.record_indirect(
+                device,
+                cb,
+                &[
+                    self.frame_set,
+                    self.gi_set,
+                    self.instance_set,
+                    self.ray_set,
+                    self.ibl_set,
+                    self.texture_set,
+                ],
+                &[],
+                IndirectSlice::new(self.dispatch_args_buf, 0),
+                Handoff::ComputeReadWrite,
+            );
+        }
     }
 }
 
@@ -51,14 +53,16 @@ pub struct GiBounceAllocDraw {
 
 impl GiBounceAllocDraw {
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.pass.record(
-            device,
-            cb,
-            &[self.gi_set],
-            &[],
-            self.groups,
-            Handoff::ComputeIndirectReadWrite,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                cb,
+                &[self.gi_set],
+                &[],
+                self.groups,
+                Handoff::ComputeIndirectReadWrite,
+            );
+        }
     }
 }
 

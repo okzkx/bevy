@@ -14,5 +14,5 @@ pub use commands::{apply_gi_settings, GiSetParams};
 pub use estimate_probe::{read_gi_estimate_probe, GiEstimateProbeParams};
 pub use stats::{
     camera_sky_openness, read_gi_stats, read_scgi_low_probe, read_scgi_stats, ui_snapshot,
-    ScgiLowProbeParams, ScgiStatsParams,
+    GiUiSnapshot, ScgiLowProbeParams, ScgiStatsParams,
 };

@@ -1,7 +1,7 @@
 //! G-buffer 写入管线：不透明物体写 albedo / normal / matparam / emissive 四个颜色附件和深度。
 //!
-//! - 布局配方 [`GBUFFER_WRITE_PIPELINE`]：set0 是 [`crate::render::BindlessTextureTable`] 的常驻集，
-//!   set1 是 [`crate::render::FrameUniformTable`] 的每帧集，set2 是 [`crate::render::InstanceTable`] 的实例表，不另建。没有 push：
+//! - 布局配方 [`GBUFFER_WRITE_PIPELINE`]：set0 是常驻贴图集（`BindlessTextureTable`），
+//!   set1 是每帧集（`FrameUniformTable`），set2 是实例表（`InstanceTable`），不另建。没有 push：
 //!   实例槽号走 firstInstance，VS 用 `instance_index` 读。
 //! - 顶点 36B 交错（位置 12 + 法线 12 + UV 8 + 顶点色 4），复用共享 36B 顶点模板。
 //! - reverse-Z：深度清 0、比较用 `GREATER`。

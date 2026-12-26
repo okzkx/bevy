@@ -104,14 +104,18 @@ pub(super) fn run_scene_stage(
     watch.rings_view_light_done();
     watch.rings_ibl_done();
 
-    let scene_aabb = core.scratch.scene_aabb_cache.get_or_update(
-        ledger,
-        &core.scene.pool,
-        assembly.slots.len(),
-        geometry_clean,
-        stream_aabb,
-        streaming_geometry_pending,
-    );
+    let scene_aabb = core
+        .scratch
+        .scene_aabb_cache
+        .get_or_update(crate::driver::view::SceneAabbUpdate {
+            ledger,
+            pool: &core.scene.pool,
+            lod_groups: &core.scene.lod_groups,
+            live_count: assembly.slots.len(),
+            geometry_clean,
+            stream_aabb,
+            merge_stream_aabb: streaming_geometry_pending,
+        });
     watch.rings_aabb_done();
     watch.rings_shadow_ubo_done();
     core.shading.cluster.write_slot(slot, &view, extent)?;

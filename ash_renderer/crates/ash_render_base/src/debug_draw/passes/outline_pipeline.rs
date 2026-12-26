@@ -20,7 +20,7 @@ use ash_render_core::core::device::buffer::BufferHandle;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
 use ash_render_core::core::pipeline::graphics::{
-    create_graphics_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
+    create_depthless_dynamic_pipeline, scene_vertex_input_attributes, scene_vertex_input_binding,
     PipelineHandle,
 };
 use ash_render_core::core::record::graphics::{bind_graphics, set_viewport_scissor, PipelineRef};
@@ -127,7 +127,7 @@ pub fn compute_outline_scissor(
         offset: vk::Offset2D { x: 0, y: 0 },
         extent,
     };
-    if world_aabbs.is_empty() || extent.width == 0 || extent.height == 0 {
+    if world_aabbs.is_empty() || extent.width == 0 || extent.height == 0 || !pad_px.is_finite() {
         return full;
     }
     let w = extent.width as f32;
@@ -138,6 +138,9 @@ pub fn compute_outline_scissor(
     let mut max_y = f32::NEG_INFINITY;
 
     for &(bmin, bmax) in world_aabbs {
+        if !(bmin.iter().all(|v| v.is_finite()) && bmax.iter().all(|v| v.is_finite())) {
+            return full;
+        }
         for xi in 0..2 {
             let x = if xi == 0 { bmin[0] } else { bmax[0] };
             for yi in 0..2 {
@@ -163,6 +166,10 @@ pub fn compute_outline_scissor(
                 }
             }
         }
+    }
+
+    if !(min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite()) {
+        return full;
     }
 
     let pad = pad_px.clamp(1.0, 6.0).ceil() + 4.0;
@@ -295,14 +302,14 @@ impl OutlineMaskPipeline {
         shaders: &ShaderLibrary,
     ) -> Result<Self> {
         OUTLINE_MASK_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
+            Self::create_pipeline(ctx, layout, stages)
         })
     }
 
     /// # Safety
     /// `layout` 与 `stages` 中的着色器模块句柄须合法且存活至管线创建结束。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
@@ -311,23 +318,8 @@ impl OutlineMaskPipeline {
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&vertex_binding)
             .vertex_attribute_descriptions(&vertex_attributes);
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-            .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-            .viewport_count(1)
-            .scissor_count(1);
-        let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-            .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
-            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-            .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(false)
-            .depth_write_enable(false);
         // MAX 混合：前景可见（1.0）恒压过背面被挡（0.5），零绘制顺序闪烁。
-        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+        let blend = vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::ONE)
             .dst_color_blend_factor(vk::BlendFactor::ONE)
@@ -335,32 +327,20 @@ impl OutlineMaskPipeline {
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE)
             .alpha_blend_op(vk::BlendOp::MAX)
-            .color_write_mask(vk::ColorComponentFlags::R)];
-        let color_blend =
-            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic_info =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(OUTLINE_MASK_PIPELINE.color_formats)
-            .depth_attachment_format(vk::Format::UNDEFINED);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&input_assembly)
-            .viewport_state(&viewport_state)
-            .rasterization_state(&rasterization)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth_stencil)
-            .color_blend_state(&color_blend)
-            .dynamic_state(&dynamic_info)
-            .layout(layout)
-            .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
+            .color_write_mask(vk::ColorComponentFlags::R);
+        let handle = unsafe {
+            create_depthless_dynamic_pipeline(
+                ctx,
+                &OUTLINE_MASK_PIPELINE,
+                layout,
+                stages,
+                &vertex_input,
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                blend,
+            )?
+        };
         info!("选中描边剪影管线就绪: R8_UNORM + MAX 混合（双面 + MASK 裁切 + 反 Z 深度对比）");
-        Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, OUTLINE_MASK_PIPELINE.sets),
-        })
+        Ok(Self { handle })
     }
 
     #[must_use]
@@ -381,34 +361,19 @@ impl OutlineCompositePipeline {
         shaders: &ShaderLibrary,
     ) -> Result<Self> {
         OUTLINE_COMPOSITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
+            Self::create_pipeline(ctx, layout, stages)
         })
     }
 
     /// # Safety
     /// `layout` 与 `stages` 中的着色器模块句柄须合法且存活至管线创建结束。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-            .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-            .viewport_count(1)
-            .scissor_count(1);
-        let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-            .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
-            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-            .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(false)
-            .depth_write_enable(false);
-        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+        let blend = vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -416,35 +381,23 @@ impl OutlineCompositePipeline {
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .alpha_blend_op(vk::BlendOp::ADD)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let color_blend =
-            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic_info =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(OUTLINE_COMPOSITE_PIPELINE.color_formats)
-            .depth_attachment_format(vk::Format::UNDEFINED);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&input_assembly)
-            .viewport_state(&viewport_state)
-            .rasterization_state(&rasterization)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth_stencil)
-            .color_blend_state(&color_blend)
-            .dynamic_state(&dynamic_info)
-            .layout(layout)
-            .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let handle = unsafe {
+            create_depthless_dynamic_pipeline(
+                ctx,
+                &OUTLINE_COMPOSITE_PIPELINE,
+                layout,
+                stages,
+                &vertex_input,
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                blend,
+            )?
+        };
         info!(
             "选中描边合成管线就绪: 全屏外轮廓提取（color {:?}，前景实亮 + 被挡半透，push 32B）",
             OUTLINE_COMPOSITE_PIPELINE.color_formats
         );
-        Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, OUTLINE_COMPOSITE_PIPELINE.sets),
-        })
+        Ok(Self { handle })
     }
 
     #[must_use]
@@ -456,25 +409,23 @@ impl OutlineCompositePipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::{
-        camera::{CameraProjection, PerspectiveProjection},
-        math::Vec3,
-        transform::components::Transform,
-    };
+    use bevy::{math::Vec3, transform::components::Transform};
 
     #[test]
-    fn compute_outline_scissor_tightens_centered_object_and_falls_back_near_camera() {
+    fn compute_outline_scissor_tightens_centered_object_and_falls_back_on_near_or_nan() {
         let extent = vk::Extent2D {
             width: 1600,
             height: 900,
         };
-        let proj = PerspectiveProjection {
-            fov: std::f32::consts::FRAC_PI_4,
-            aspect_ratio: 1600.0 / 900.0,
-            near: 0.1,
-            ..Default::default()
-        }
-        .get_clip_from_view();
+        let f = 1.0 / bevy::math::ops::tan(std::f32::consts::FRAC_PI_4 * 0.5);
+        let aspect = 1600.0 / 900.0;
+        let near = 0.1_f32;
+        let proj = Mat4::from_cols(
+            Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, f, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 0.0, -1.0),
+            Vec4::new(0.0, 0.0, near, 0.0),
+        );
         let view = Transform::from_xyz(0.0, 0.0, 10.0)
             .looking_at(Vec3::ZERO, Vec3::Y)
             .compute_affine()
@@ -495,5 +446,21 @@ mod tests {
             compute_outline_scissor(&[([-2.0, -2.0, -2.0], [2.0, 2.0, 12.0])], vp, extent, 2.5);
         assert_eq!(near_cross.offset, vk::Offset2D { x: 0, y: 0 });
         assert_eq!(near_cross.extent, extent);
+
+        // 非有限包围盒或 pad_px：必须保守回退全屏
+        let nan_pad = compute_outline_scissor(
+            &[([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5])],
+            vp,
+            extent,
+            f32::NAN,
+        );
+        assert_eq!(nan_pad.extent, extent);
+        let nan_box = compute_outline_scissor(
+            &[([f32::NAN, -0.5, -0.5], [0.5, 0.5, 0.5])],
+            vp,
+            extent,
+            2.5,
+        );
+        assert_eq!(nan_box.extent, extent);
     }
 }

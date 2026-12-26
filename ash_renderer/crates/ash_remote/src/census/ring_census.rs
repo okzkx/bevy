@@ -32,10 +32,14 @@ pub(crate) fn ring_census(In(params): In<Option<Value>>, world: &mut World) -> B
         if p.slot.is_some_and(|s| s != slot) {
             continue;
         }
+        // 开启保底锚时 GPU 对象表绑定的是锚档（row.bound 首元素），对账须按同一锚档网格身份比对。
+        let mesh_id = row
+            .bound
+            .map_or_else(|| row.mesh.id(), |(bound_id, _, _)| bound_id);
         input_rows.push(RingCensusInputRow {
             entity,
             slot,
-            mesh_id: row.mesh.id(),
+            mesh_id,
             material_id: row.material.id(),
             model: row.model,
         });

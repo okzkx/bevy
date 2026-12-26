@@ -1,4 +1,4 @@
-//! 级联方向光阴影（Shadow v2）：四层分层架构（配置 → 资源 → 执行 → 控制面）。
+//! 级联方向光阴影（CSM / RT 太阳阴影）：四层分层架构（配置 → 资源 → 执行 → 控制面）。
 //!
 //! - **三层归属**：层 2 · 特性层（核心基础直接光软阴影与屏幕阴影遮罩）。
 //! - **帧阶段位置**：② `shadow_build`（组装阴影间接命令）；③ 阴影深度 `shadow_depth`（按脏级联渲染深度图）；
@@ -15,16 +15,17 @@
 //! | `shadow_gpu.rs` | `ShadowStage` / `ShadowGpu` 两阶段目标与管线装配 |
 //! | `shadow_feature.rs` | `ShadowFeature`（`FeatureTier::Feature` 三通道独立渲染功能管家） |
 
-pub mod config;
-pub mod passes;
+pub(crate) mod config;
+pub(crate) mod passes;
 pub mod port;
-pub mod resources;
+pub(crate) mod resources;
 mod shadow_feature;
-pub mod shadow_gpu;
+pub(crate) mod shadow_gpu;
 
 pub use self::config::{
     ShadowBackend, ShadowDebugMode, ShadowQuality, ShadowSettings, SHADOW_PARAM_RANGES,
 };
+pub use self::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 pub use self::shadow_feature::{ShadowFeature, SHADOW_FEATURE_ID};
 pub use self::shadow_gpu::{ShadowStage, ShadowUiSnapshot};
 

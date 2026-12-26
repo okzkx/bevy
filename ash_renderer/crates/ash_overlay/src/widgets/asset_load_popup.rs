@@ -59,13 +59,15 @@ pub(crate) fn load_activity_tick(
     let expanding = !unexpanded_roots.is_empty();
     let busy = expanding || stream_active || pending > 0 || bcn_in_flight > 0 || !tickets_idle;
 
-    activity.status_text = format_load_popup_text(
-        stream_progress.as_deref(),
-        mip_stats.as_deref(),
-        pending_meshes,
-        pending_images,
-        expanding,
-    );
+    if activity.active || busy {
+        activity.status_text = format_load_popup_text(
+            stream_progress.as_deref(),
+            mip_stats.as_deref(),
+            pending_meshes,
+            pending_images,
+            expanding,
+        );
+    }
 
     if activity.active {
         if !busy {
@@ -133,7 +135,7 @@ fn format_load_popup_text(
     "加载资产中…".to_string()
 }
 
-/// 加载弹窗：画在 `Order::Background` 层——不拦相机控制与面板交互。
+/// 加载弹窗：画在 `Order::Background` 层，不拦截视口交互。
 pub(crate) struct AssetLoadPopup<'a> {
     pub(crate) ctx: &'a egui::Context,
     pub(crate) text: &'a str,

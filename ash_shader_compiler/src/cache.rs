@@ -1,6 +1,6 @@
 //! 着色器本地内容哈希磁盘缓存与多核并行目录加载器。
 //!
-//! 缓存键覆盖「格式版本 + naga 版本 + 全量 `HOST_LAYOUT_GATE` 指纹 + `spirv-val` 开关 +
+//! 缓存键覆盖「格式版本 + naga 版本 + 传入布局守卫表指纹 + `spirv-val` 开关 +
 //! 入口 `stem` + 展开公共片段后的完整 WGSL 源码」，按 `<stem>.ashspv` 原子落盘覆写（不堆积旧文件），
 //! 任何损坏、截断或版本漂移均静默退回重编并覆盖刷新。
 
@@ -13,13 +13,13 @@ use crate::abi::{
     ShaderStageKind,
 };
 use crate::error::ShaderCompileError;
-use crate::host_layout::{check_all_gates_hit, HOST_LAYOUT_GATE};
+use crate::host_layout::{check_all_gates_hit, HostLayoutGate};
 use crate::imports::{discover_shader_entries, expand_imports};
 use crate::sha256::{sha256_bytes, Sha256, DIGEST_LEN};
 use crate::spirv::{compile_wgsl, CompiledShader, PatchOutcome};
 
 const CACHE_MAGIC: &[u8; 8] = b"ASHSPV01";
-const CACHE_SCHEMA_TAG: &str = "ash_shader_cache_v1|naga=30.0.1|adjust_coord=1";
+const CACHE_SCHEMA_TAG: &str = "ash_shader_cache_v2|naga=30.0.1|adjust_coord=1";
 const HEADER_LEN: usize = 8 + DIGEST_LEN + DIGEST_LEN;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -35,7 +35,7 @@ pub struct LoadedShader {
     pub gate_hits: Vec<bool>,
 }
 
-/// 目录加载统计（供启动日志与 BRP/界面展示冷热缓存效果）。
+/// 目录加载统计（供启动日志与 BRP 展示冷热缓存效果）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoadDirStats {
     pub total: usize,
@@ -51,19 +51,70 @@ pub struct LoadedShaderDir {
     pub stats: LoadDirStats,
 }
 
+/// 通用无 panic 多核并行索引调度器（供启动目录加载与运行期批量热重载共用）：
+/// 工作线程若意外中止则丢弃该线程未完结的局部产物，对应槽位返回 `None`，由调用方转类型化错误。
+pub fn compile_entries_parallel<T, R, F>(items: &[T], work: F) -> Vec<Option<R>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    let total = items.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let worker_count = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, 16)
+        .min(total);
+    if worker_count <= 1 {
+        return items.iter().map(|item| Some(work(item))).collect();
+    }
+
+    let next_idx = AtomicUsize::new(0);
+    let mut slots: Vec<Option<R>> = (0..total).map(|_| None).collect();
+    let chunks: Vec<Vec<(usize, R)>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    local.push((idx, work(&items[idx])));
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    for chunk in chunks {
+        for (idx, res) in chunk {
+            slots[idx] = Some(res);
+        }
+    }
+    slots
+}
+
 /// 计算单入口着色器的内容哈希键（覆盖展开后完整源码、跨端布局守卫全表与校验模式）。
 #[must_use]
 pub fn compute_cache_key(
     stem: &str,
     expanded_source: &str,
     spirv_val_enabled: bool,
+    gates: &[HostLayoutGate],
 ) -> [u8; DIGEST_LEN] {
     let mut h = Sha256::new();
     h.update_str(CACHE_SCHEMA_TAG);
     h.update_str(env!("CARGO_PKG_VERSION"));
     h.update(&[u8::from(spirv_val_enabled)]);
-    h.update_u32(HOST_LAYOUT_GATE.len() as u32);
-    for gate in HOST_LAYOUT_GATE {
+    h.update_u32(gates.len() as u32);
+    for gate in gates {
         match gate.stem {
             Some(s) => {
                 h.update(&[1]);
@@ -98,8 +149,9 @@ pub fn load_or_compile_entry(
     stem: &str,
     cache_dir: Option<&Path>,
     val_exe: Option<&Path>,
+    gates: &[HostLayoutGate],
 ) -> Result<LoadedShader, ShaderCompileError> {
-    load_entry_inner(entry_path, common_dir, stem, cache_dir, val_exe, true)
+    load_entry_inner(entry_path, common_dir, stem, cache_dir, val_exe, gates, true)
 }
 
 /// 强制现编单个入口（跳过读缓存，但编译通过后会刷新磁盘缓存），供手动全量重载使用。
@@ -109,8 +161,9 @@ pub fn compile_entry_and_cache(
     stem: &str,
     cache_dir: Option<&Path>,
     val_exe: Option<&Path>,
+    gates: &[HostLayoutGate],
 ) -> Result<LoadedShader, ShaderCompileError> {
-    load_entry_inner(entry_path, common_dir, stem, cache_dir, val_exe, false)
+    load_entry_inner(entry_path, common_dir, stem, cache_dir, val_exe, gates, false)
 }
 
 fn load_entry_inner(
@@ -119,14 +172,16 @@ fn load_entry_inner(
     stem: &str,
     cache_dir: Option<&Path>,
     val_exe: Option<&Path>,
+    gates: &[HostLayoutGate],
     allow_cache_read: bool,
 ) -> Result<LoadedShader, ShaderCompileError> {
     let expanded = expand_imports(entry_path, common_dir)?;
-    let key = compute_cache_key(stem, &expanded.source, val_exe.is_some());
+    let key = compute_cache_key(stem, &expanded.source, val_exe.is_some(), gates);
 
     if allow_cache_read
         && let Some(dir) = cache_dir
-        && let Some((compiled, gate_hits)) = read_cache_file(&cache_file_path(dir, stem), &key, stem)
+        && let Some((compiled, gate_hits)) =
+            read_cache_file(&cache_file_path(dir, stem), &key, stem, gates.len())
     {
         return Ok(LoadedShader {
             stem: stem.to_owned(),
@@ -138,13 +193,14 @@ fn load_entry_inner(
         });
     }
 
-    let mut gate_hits = vec![false; HOST_LAYOUT_GATE.len()];
+    let mut gate_hits = vec![false; gates.len()];
     let display_name = entry_path.display().to_string();
     let compiled = compile_wgsl(
         &expanded.source,
         &display_name,
         stem,
         val_exe,
+        gates,
         Some(&mut gate_hits),
     )?;
 
@@ -168,6 +224,7 @@ pub fn load_shaders_from_dir(
     shaders_dir: &Path,
     cache_dir: Option<&Path>,
     val_exe: Option<&Path>,
+    gates: &[HostLayoutGate],
 ) -> Result<LoadedShaderDir, ShaderCompileError> {
     let started = Instant::now();
     let common_dir = shaders_dir.join("common");
@@ -177,81 +234,32 @@ pub fn load_shaders_from_dir(
     }
 
     let total = entries.len();
-    let worker_count = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .clamp(1, 16)
-        .min(total.max(1));
-
-    let next_idx = AtomicUsize::new(0);
-    let mut slots: Vec<Option<Result<LoadedShader, ShaderCompileError>>> =
-        (0..total).map(|_| None).collect();
-
-    if worker_count <= 1 {
-        for (i, entry) in entries.iter().enumerate() {
-            slots[i] = Some(load_or_compile_entry(
-                &entry.path,
-                &common_dir,
-                &entry.stem,
-                cache_dir,
-                val_exe,
-            ));
-        }
-    } else {
-        let entries_ref = &entries;
-        let common_ref = common_dir.as_path();
-        let mut results: Vec<Vec<(usize, Result<LoadedShader, ShaderCompileError>)>> =
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(worker_count);
-                for _ in 0..worker_count {
-                    handles.push(scope.spawn(|| {
-                        let mut local = Vec::new();
-                        loop {
-                            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                            if idx >= total {
-                                break;
-                            }
-                            let entry = &entries_ref[idx];
-                            let res = load_or_compile_entry(
-                                &entry.path,
-                                common_ref,
-                                &entry.stem,
-                                cache_dir,
-                                val_exe,
-                            );
-                            local.push((idx, res));
-                        }
-                        local
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            vec![(
-                                0,
-                                Err(ShaderCompileError::SpvWrite {
-                                    stem: "<worker>".to_owned(),
-                                    message: "着色器并行编译工作线程意外中止".to_owned(),
-                                }),
-                            )]
-                        })
-                    })
-                    .collect()
-            });
-        for chunk in results.drain(..) {
-            for (idx, res) in chunk {
-                slots[idx] = Some(res);
-            }
-        }
-    }
+    let slots = compile_entries_parallel(&entries, |entry| {
+        load_or_compile_entry(
+            &entry.path,
+            common_dir.as_path(),
+            &entry.stem,
+            cache_dir,
+            val_exe,
+            gates,
+        )
+    });
 
     let mut shaders = Vec::with_capacity(total);
-    let mut total_gate_hits = vec![false; HOST_LAYOUT_GATE.len()];
+    let mut total_gate_hits = vec![false; gates.len()];
     let mut cache_hits = 0usize;
     let mut compiled_count = 0usize;
 
-    for slot in slots {
-        let loaded = slot.expect("并行槽位必须已填满")?;
+    for (idx, slot) in slots.into_iter().enumerate() {
+        let loaded = match slot {
+            Some(res) => res?,
+            None => {
+                return Err(ShaderCompileError::SpvWrite {
+                    stem: entries[idx].stem.clone(),
+                    message: "着色器并行编译工作线程意外中止".to_owned(),
+                });
+            }
+        };
         if loaded.cache_hit {
             cache_hits += 1;
         } else {
@@ -263,7 +271,7 @@ pub fn load_shaders_from_dir(
         shaders.push(loaded);
     }
 
-    check_all_gates_hit(&total_gate_hits)?;
+    check_all_gates_hit(gates, &total_gate_hits)?;
 
     Ok(LoadedShaderDir {
         shaders,
@@ -315,6 +323,7 @@ fn read_cache_file(
     path: &Path,
     expected_key: &[u8; DIGEST_LEN],
     expected_stem: &str,
+    expected_gate_len: usize,
 ) -> Option<(CompiledShader, Vec<bool>)> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() < HEADER_LEN {
@@ -331,7 +340,7 @@ fn read_cache_file(
     if sha256_bytes(payload).as_slice() != stored_payload_hash {
         return None;
     }
-    decode_payload(payload, expected_stem)
+    decode_payload(payload, expected_stem, expected_gate_len)
 }
 
 fn encode_payload(compiled: &CompiledShader, gate_hits: &[bool]) -> Vec<u8> {
@@ -381,7 +390,11 @@ fn encode_payload(compiled: &CompiledShader, gate_hits: &[bool]) -> Vec<u8> {
     out
 }
 
-fn decode_payload(mut data: &[u8], expected_stem: &str) -> Option<(CompiledShader, Vec<bool>)> {
+fn decode_payload(
+    mut data: &[u8],
+    expected_stem: &str,
+    expected_gate_len: usize,
+) -> Option<(CompiledShader, Vec<bool>)> {
     let patch = match take_u8(&mut data)? {
         0 => PatchOutcome::NativePassed,
         1 => PatchOutcome::PatchedAndPassed,
@@ -389,7 +402,7 @@ fn decode_payload(mut data: &[u8], expected_stem: &str) -> Option<(CompiledShade
         _ => return None,
     };
     let gate_len = take_u32(&mut data)? as usize;
-    if gate_len != HOST_LAYOUT_GATE.len() {
+    if gate_len != expected_gate_len {
         return None;
     }
     let mut gate_hits = Vec::with_capacity(gate_len);

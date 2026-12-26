@@ -15,18 +15,20 @@
 //! | `gi_gpu.rs` | `GiStage` / `GiGpu` 两阶段目标与管线装配 |
 //! | `gi_feature.rs` | `GiFeature`（`FeatureTier::Feature` 两通道独立渲染功能管家） |
 
-pub mod config;
+pub(crate) mod config;
 #[cfg(test)]
 mod contract_tests;
 mod gi_feature;
-pub mod gi_gpu;
-pub mod passes;
+pub(crate) mod gi_gpu;
+pub(crate) mod passes;
 pub mod port;
-pub mod resources;
+pub(crate) mod resources;
 
 pub use self::config::{GiQuality, GiSettings, GI_PARAM_RANGES};
 pub use self::gi_feature::{GiFeature, GI_FEATURE_ID};
-pub use self::gi_gpu::{GiStage, GiUiSnapshot};
+pub use self::gi_gpu::GiStage;
+pub use self::port::GiUiSnapshot;
+pub use self::resources::SurfaceCacheTable;
 
 use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::SetLayoutDesc;

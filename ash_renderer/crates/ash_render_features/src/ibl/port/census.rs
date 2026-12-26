@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::readback_buffer;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::math::octahedral::bucket_to_direction;
 use ash_render_core::core::port_error::{port_internal as internal_err, PortError};
 use ash_render_core::feature_pass::RenderFeatureHost;
@@ -78,11 +79,31 @@ pub enum IblCensusSnapshot {
     },
 }
 
-/// 守卫 IBL 图像是否已完成首帧布局初始化，防止在首帧提交前对 `UNDEFINED` 布局转 `TRANSFER_SRC` 触发 VUID。
+/// 守卫 IBL 图像是否已完成首帧布局初始化，防止在首帧提交前对 `UNDEFINED` 布局转 `TRANSFER_SRC`。
 fn ensure_census_ready(initialized: bool) -> Result<(), PortError> {
     if !initialized {
         return Err(PortError::internal(
             "IBL 尚未完成首帧布局初始化，暂不可读回（请等待首帧提交后重试）",
+        ));
+    }
+    Ok(())
+}
+
+/// 守卫 DFG LUT 是否已完成首次烘焙，防止开启前读回未写入数据。
+fn ensure_dfg_ready(dfg_baked: bool) -> Result<(), PortError> {
+    if !dfg_baked {
+        return Err(PortError::internal(
+            "IBL DFG LUT 尚未完成烘焙，暂不可读回（请开启 IBL 并等待首帧烘焙后重试）",
+        ));
+    }
+    Ok(())
+}
+
+/// 守卫环境 cubemap 与 GlobalProbe 是否已完成至少一次捕获。
+fn ensure_capture_ready(capture_count: u64) -> Result<(), PortError> {
+    if capture_count == 0 {
+        return Err(PortError::internal(
+            "IBL 尚未完成环境捕获，暂不可读回 cubemap 或 GlobalProbe（请开启 IBL 后重试）",
         ));
     }
     Ok(())
@@ -115,6 +136,15 @@ pub fn read_ibl_census(
         return Err(PortError::invalid_params("Vulkan 资源缺席——IBL 未初始化"));
     };
     ensure_census_ready(gpu.is_initialized())?;
+    if p.lut {
+        ensure_dfg_ready(gpu.is_dfg_baked())?;
+    } else {
+        ensure_capture_ready(gpu.capture_count())?;
+    }
+    if let Some(pool) = world.get_resource::<FramePool>() {
+        pool.wait_all_inflight()
+            .map_err(internal_err("等待在飞帧完成失败"))?;
+    }
 
     if p.probe {
         let mut bytes = vec![0u8; IBL_PROBE_BUFFER_SIZE as usize];
@@ -307,6 +337,16 @@ mod tests {
             Err(PortError::Internal(_))
         ));
         assert!(ensure_census_ready(true).is_ok());
+        assert!(matches!(
+            ensure_dfg_ready(false),
+            Err(PortError::Internal(_))
+        ));
+        assert!(ensure_dfg_ready(true).is_ok());
+        assert!(matches!(
+            ensure_capture_ready(0),
+            Err(PortError::Internal(_))
+        ));
+        assert!(ensure_capture_ready(1).is_ok());
 
         // 无 Vulkan 上下文时同样安全返回错而非 panic
         let mut world = World::new();

@@ -1,5 +1,5 @@
-// 实例表记录族：与 src/render/resident/tables/instance_records.rs 的打包逐字节同序，
-// 记录尺寸由 HOST_LAYOUT_GATE 编译期与运行期共同互证。
+// 实例表记录族：与 `ash_render_core::resident::tables::instance_records` 的打包逐字节同序，
+// 记录尺寸由 `HOST_LAYOUT_GATE` 编译期与运行期共同互证。
 
 // 对象表记录（48B）：基准 mesh 引脚 + 材质索引 + 局部包围盒。
 struct ObjectRecord {
@@ -68,20 +68,72 @@ struct IndirectCommand {
     first_instance: u32,
 }
 
-// 贴图槽缺席哨兵（Rust 侧 NO_TEXTURE_INDEX）。
+// 贴图槽缺席哨兵（宿主 NO_TEXTURE_INDEX）。
 const NO_TEXTURE: u32 = 0xFFFFFFFFu;
 // 每实例 LOD 条目数（宿主 MAX_LOD_LEVELS；LOD 表按它直址）。
 const MAX_LOD_LEVELS: u32 = 4u;
 // 交错顶点池单顶点步长的 f32 数量（宿主 VERTEX_STRIDE = 36B：pos 3 + norm 3 + uv 2 + color 1）。
 const RAY_VERTEX_STRIDE_F32: u32 = 9u;
+// 透明命令环容量（与宿主 `ash_render_base::transparent::config::TRANSPARENT_CAPACITY` 同源）。
+const TRANSPARENT_CAPACITY: u32 = 16384u;
 
 // 局部包围盒第 k 个角点（k ∈ 0..8，bit2/bit1/bit0 = x/y/z 取 max）。世界保守盒
-// 与投屏都按 8 角点逐个变换，与 Rust conservative_world_aabb 逐位可比。
+// 与投屏都按 8 角点逐个变换，与宿主 `conservative_world_aabb` 逐位可比。
 fn aabb_corner(rec: ObjectRecord, k: u32) -> vec3f {
     return vec3f(
         select(rec.aabb_min.x, rec.aabb_max.x, (k & 4u) != 0u),
         select(rec.aabb_min.y, rec.aabb_max.y, (k & 2u) != 0u),
         select(rec.aabb_min.z, rec.aabb_max.z, (k & 1u) != 0u),
+    );
+}
+
+// 经模型矩阵变换后的世界保守包围盒。
+struct WorldAabb {
+    min: vec3f,
+    max: vec3f,
+}
+
+// 8 角点逐个变换推导世界保守包围盒（视锥剔除与阴影命令构建共用）。
+fn transform_world_aabb(rec: ObjectRecord, model: mat4x4f) -> WorldAabb {
+    var wmin = vec3f(1e30);
+    var wmax = vec3f(-1e30);
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let p = (model * vec4f(aabb_corner(rec, k), 1.0)).xyz;
+        wmin = min(wmin, p);
+        wmax = max(wmax, p);
+    }
+    return WorldAabb(wmin, wmax);
+}
+
+// 8 角点投屏裁剪矩形：任一角点 w <= 0 时 valid = false（跨越或位于相机平面背后）。
+struct ScreenRect {
+    valid: bool,
+    px_min: vec2f,
+    px_max: vec2f,
+    depth_max: f32,
+}
+
+// 8 角点直乘 MVP 并钳制进屏幕范围（Hi-Z 遮挡与 LOD 选档共用，Y 翻转与金字塔像素网格同源）。
+fn project_aabb_screen_rect(rec: ObjectRecord, mvp: mat4x4f, screen: vec2f) -> ScreenRect {
+    var px_min = vec2f(1e30);
+    var px_max = vec2f(-1e30);
+    var depth_max = -1e30;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let clip = mvp * vec4f(aabb_corner(rec, k), 1.0);
+        if (clip.w <= 0.0) {
+            return ScreenRect(false, vec2f(0.0), vec2f(0.0), 1.0);
+        }
+        let ndc = clip.xy / clip.w;
+        let px = (ndc * vec2f(0.5, -0.5) + vec2f(0.5)) * screen;
+        px_min = min(px_min, px);
+        px_max = max(px_max, px);
+        depth_max = max(depth_max, clip.z / clip.w);
+    }
+    return ScreenRect(
+        true,
+        clamp(px_min, vec2f(0.0), screen),
+        clamp(px_max, vec2f(0.0), screen),
+        depth_max,
     );
 }
 

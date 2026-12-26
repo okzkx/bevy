@@ -34,12 +34,15 @@ pub(crate) fn prepare_ssao_draw(
             targets.dummy_sample_set(),
         );
     }
-    let sample_set = targets.sample_set(input.slot);
     let full = targets.full_extent();
     let half = targets.half_extent();
     if full.width == 0 || full.height == 0 || half.width == 0 || half.height == 0 {
-        return (Prepared::skipped("目标未就绪（尺寸为零）"), sample_set);
+        return (
+            Prepared::skipped("目标未就绪（尺寸为零）"),
+            targets.dummy_sample_set(),
+        );
     }
+    let sample_set = targets.sample_set(input.slot);
     let storage_set = if input.settings.full_res {
         targets.full_res_storage_set(input.slot)
     } else {

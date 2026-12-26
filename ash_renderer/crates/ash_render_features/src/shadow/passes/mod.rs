@@ -14,7 +14,8 @@ pub use self::depth_pass::{ShadowPipeline, ShadowWriteDraw};
 pub use self::depth_pass::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 pub(crate) use self::scheduler::ShadowDepthDraw;
 pub use self::scheduler::{
-    ShadowCacheState, ShadowCacheStats, ShadowScheduleDecision, ShadowScheduleInput,
+    ShadowCacheCommit, ShadowCacheState, ShadowCacheStats, ShadowScheduleDecision,
+    ShadowScheduleInput,
 };
 pub use self::screen_shadow::{ScreenShadowDraw, ScreenShadowPass, ScreenShadowRtBindings};
 pub(crate) use self::screen_shadow::{

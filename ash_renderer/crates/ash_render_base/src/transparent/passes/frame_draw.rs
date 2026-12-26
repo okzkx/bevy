@@ -1,5 +1,5 @@
-//! 透明层整帧录制束 [`TransparentFrame`]：收拢 `record_frame.rs` 中原本分散的四段内联录制
-//!（① 键/计数 GPU 填充 → ② `collect → sort → gather` → ⑤.5 前向混合渲染 → ⑥ 前深度转回只读）。
+//! 透明层整帧录制束 [`TransparentFrame`]：收拢帧首键/计数清零、`collect → sort → gather`、
+//! ⑦ 透明前向混合渲染与深度归还只读四段录制逻辑。
 
 use std::slice;
 
@@ -33,11 +33,11 @@ pub struct TransparentFrame<'a> {
     pub t_keys: BufferHandle,
     /// 本帧槽透明行计数缓冲（`DEVICE_LOCAL`，帧首 GPU 填 `0`）。
     pub t_count: BufferHandle,
-    /// 命令条数上界 = 在场行数（非透明行 `instanceCount = 0`）。
+    /// 命令条数上界 = `min(在场行数, TRANSPARENT_CAPACITY)`（非透明行 `instanceCount = 0`）。
     pub command_count: u32,
 }
 
-/// ⑤.5 透明前向绘制所需的目标附件、几何缓冲与 6 套描述符集。
+/// ⑦ 透明前向绘制所需的目标附件、几何缓冲与 6 套描述符集。
 pub(crate) struct TransparentForwardTargets {
     pub(crate) extent: vk::Extent2D,
     pub(crate) hdr_view: vk::ImageView,
@@ -88,7 +88,7 @@ impl TransparentFrame<'_> {
             .record(device, cb, instance_set, self.transparent_set);
     }
 
-    /// ⑤.5 透明前向混合：合成写 HDR → 透明读写内存屏障 + 深度转附件（合并为单次 barrier），
+    /// ⑦ 透明前向混合：合成写 HDR → 透明读写内存屏障 + 深度转附件（合并为单次 barrier），
     /// 随后 LOAD HDR + 只测不写深度执行一次 `cmd_draw_indexed_indirect`。
     ///
     /// # Safety
@@ -144,7 +144,7 @@ impl TransparentFrame<'_> {
         }
     }
 
-    /// ⑥ Hi-Z 归约前深度出场：将透明前向重绑过的深度附件转回 `DEPTH_STENCIL_READ_ONLY_OPTIMAL`。
+    /// ⑧ Hi-Z 归约前深度出场：透明前向仅做只读深度测试，将重绑过的深度附件转回 `DEPTH_STENCIL_READ_ONLY_OPTIMAL`。
     ///
     /// # Safety
     /// `cb` 须处于录制态，且仅在本帧录制过 [`Self::record_forward`] 时调用。
@@ -155,10 +155,7 @@ impl TransparentFrame<'_> {
     ) {
         unsafe {
             ImageBarrier {
-                src_access: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
-                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-                dst_stage: vk::PipelineStageFlags::COMPUTE_SHADER
-                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                src_access: vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
                 ..ImageBarrier::depth_attachment_to_read_only(depth_image)
             }
             .record(device, cb);

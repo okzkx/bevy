@@ -1,4 +1,4 @@
-// 标准 PBR BRDF 模型（沿用 Filament 命名与公式）。
+// 标准微表面 PBR BRDF 模型（GGX 镜面 + Lambert 漫反射）。
 // 不透明延迟光照（gbuffer_composite）与透明前向（transparent_forward）共用：
 // - 镜面：D_GGX × V_SmithGGXCorrelated × F_Schlick，f90 = saturate(16.5·Σf0)
 // - 漫反射：Lambert
@@ -50,13 +50,6 @@ fn getSquareFalloffAttenuation(distanceSquare: f32, falloff: f32) -> f32 {
     let factor = distanceSquare * falloff;
     let smoothFactor = saturate(1.0 - factor * factor);
     return smoothFactor * smoothFactor;
-}
-
-// 距离衰减：平滑窗口 × 1/d²；d² 下限 1e-4（1cm）防除零
-fn getDistanceAttenuation(posToLight: vec3f, falloff: f32) -> f32 {
-    let distanceSquare = dot(posToLight, posToLight);
-    let attenuation = getSquareFalloffAttenuation(distanceSquare, falloff);
-    return attenuation / max(distanceSquare, 1e-4);
 }
 
 struct PixelParams {

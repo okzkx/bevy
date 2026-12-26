@@ -1,7 +1,7 @@
 // bounce 分配（compute）：消费同帧 estimation 写下的分配请求，为"命中点所在
 // cell 还没有 patch"的地方补一条 patch（rank = 1）。
 //
-// 与屏幕播种的关系（照 Unity `PatchAllocationRequest` 的形状）：
+// 与屏幕播种的协作规则：
 // - 两者共用 `CellAllocationMarks` 的帧号纪元标签仲裁，同帧同 cell 只有一个入口拿到
 //   分配权——不能另开一条绕过 marks 的分配路径（否则同 cell 双分配、池被冲）。
 // - 播种先录（本帧的屏幕覆盖优先），本 pass 在其后：screen 已经覆盖的 cell 这里一律跳过。

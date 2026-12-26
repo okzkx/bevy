@@ -3,10 +3,12 @@
 use ash::vk;
 use bevy::prelude::World;
 
-use ash_render_core::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::readback_image_region;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::port_error::{port_internal, port_res, PortError};
 use ash_render_core::feature_pass::RenderFeatureHost;
+use crate::{clamp_stats_region, resolve_frame_slot};
 use crate::ssao::config::SsaoSettings;
 use crate::ssao::ssao_feature::SsaoFeature;
 use ash_render_core::stats::perf_ledger::PerfLedger;
@@ -43,33 +45,17 @@ pub struct SsaoDumpData {
     pub written: Option<usize>,
 }
 
-/// 校验并解析帧槽号：越界 `slot` 返回 `PortError::InvalidParams`，绝不越界 panic。
-fn resolve_slot(requested: Option<u32>, written: Option<usize>) -> Result<usize, PortError> {
-    match requested {
-        Some(s) => {
-            let slot = s as usize;
-            if slot >= MAX_FRAMES_IN_FLIGHT {
-                return Err(PortError::invalid_params(format!(
-                    "slot {s} 越界（有效范围 0..{MAX_FRAMES_IN_FLIGHT}）"
-                )));
-            }
-            Ok(slot)
-        }
-        None => Ok(written.unwrap_or(0)),
-    }
-}
-
-/// 导出前守卫：若从未有有效 SSAO 帧提交（`written == None`），拒绝回读未初始化显存。
-fn ensure_dump_ready(written: Option<usize>) -> Result<(), PortError> {
-    if written.is_none() {
+/// 导出前守卫：所选槽位尚未完成有效 SSAO 写入时拒绝回读未初始化显存。
+fn ensure_dump_ready(slot_valid: bool) -> Result<(), PortError> {
+    if !slot_valid {
         return Err(PortError::internal(
-            "SSAO 尚未完成任何有效帧写入，暂不可导出（请等待首帧开启渲染后重试）",
+            "所选 SSAO 帧槽尚未完成有效帧写入，暂不可导出（请等待开启渲染后重试）",
         ));
     }
     Ok(())
 }
 
-/// 读取 SSAO 参数、`ssao_ms` 与全分辨率 AO 图抽样统计；关档、尺寸为零或尚未写入时不触发 GPU 回读。
+/// 读取 SSAO 参数、`ssao_ms` 与全分辨率 AO 图抽样统计；关档、尺寸为零或该槽尚未写入时不触发 GPU 回读。
 ///
 /// # Errors
 /// `slot` 越界、资源缺席或回读失败。
@@ -85,14 +71,18 @@ pub fn read_ssao_stats(
         .targets();
     let extent = targets.full_extent();
     let written = targets.written_slot();
-    let slot = resolve_slot(slot, written)?;
+    let slot = resolve_frame_slot(slot, written)?;
     let ssao_ms = port_res::<PerfLedger>(world)?
         .percentile(0.5, |s| s.gpu_ssao_ms)
         .map(f64::from);
-    let (rx, ry, rw, rh) = stats_region(rect, extent);
+    let (rx, ry, rw, rh) = clamp_stats_region(rect, extent);
 
-    // 关档、尺寸为零或尚未有任何有效写入时不触发回读，杜绝读回未初始化垃圾
-    if !settings.enabled || extent.width == 0 || extent.height == 0 || written.is_none() {
+    // 关档、尺寸为零或目标帧槽尚未完成有效写入时不触发回读，杜绝读回未初始化显存。
+    if !settings.enabled
+        || extent.width == 0
+        || extent.height == 0
+        || !targets.is_slot_valid(slot)
+    {
         return Ok(SsaoStatsSnapshot {
             settings,
             ssao_ms,
@@ -112,6 +102,10 @@ pub fn read_ssao_stats(
     let bytes = if rw == 0 || rh == 0 {
         Vec::new()
     } else {
+        if let Some(pool) = world.get_resource::<FramePool>() {
+            pool.wait_slot_fence(slot)
+                .map_err(port_internal("等待 SSAO 帧槽 fence 失败"))?;
+        }
         let ctx = port_res::<Context>(world)?;
         let image = targets
             .full_image_checked(slot)
@@ -176,8 +170,12 @@ pub fn read_ssao_dump(world: &World, slot: Option<u32>) -> Result<SsaoDumpData, 
         return Err(port_internal("SSAO 目标尚未建立")("extent 为 0"));
     }
     let written = targets.written_slot();
-    let slot = resolve_slot(slot, written)?;
-    ensure_dump_ready(written)?;
+    let slot = resolve_frame_slot(slot, written)?;
+    ensure_dump_ready(targets.is_slot_valid(slot))?;
+    if let Some(pool) = world.get_resource::<FramePool>() {
+        pool.wait_slot_fence(slot)
+            .map_err(port_internal("等待 SSAO 帧槽 fence 失败"))?;
+    }
     let image = targets
         .full_image_checked(slot)
         .ok_or_else(|| PortError::internal(format!("SSAO 帧槽 {slot} AO 图尚未建立")))?;
@@ -198,19 +196,6 @@ pub fn read_ssao_dump(world: &World, slot: Option<u32>) -> Result<SsaoDumpData, 
         slot,
         written,
     })
-}
-
-/// 解析并裁剪 `ssao_stats` 的统计矩形：缺省整帧，越界部分裁到画面内。
-fn stats_region(rect: Option<[u32; 4]>, extent: vk::Extent2D) -> (u32, u32, u32, u32) {
-    let (x, y, w, h) = match rect {
-        Some([x, y, w, h]) => (x, y, w, h),
-        None => (0, 0, extent.width, extent.height),
-    };
-    let x = x.min(extent.width);
-    let y = y.min(extent.height);
-    let w = w.min(extent.width - x);
-    let h = h.min(extent.height - y);
-    (x, y, w, h)
 }
 
 /// 按 [`READBACK_STRIDE`] 2D 4×4 抽行/抽纹素统计 AO：返回（和、暗部数、样本数、最小、最大）。
@@ -252,18 +237,19 @@ mod tests {
 
     #[test]
     fn resolve_slot_and_dump_guard_reject_invalid_states() {
-        assert_eq!(resolve_slot(None, None).unwrap(), 0);
-        assert_eq!(resolve_slot(None, Some(1)).unwrap(), 1);
-        assert_eq!(resolve_slot(Some(0), None).unwrap(), 0);
+        use ash_render_core::core::device::context::MAX_FRAMES_IN_FLIGHT;
+        assert_eq!(resolve_frame_slot(None, None).unwrap(), 0);
+        assert_eq!(resolve_frame_slot(None, Some(1)).unwrap(), 1);
+        assert_eq!(resolve_frame_slot(Some(0), None).unwrap(), 0);
         assert!(matches!(
-            resolve_slot(Some(MAX_FRAMES_IN_FLIGHT as u32), Some(0)),
+            resolve_frame_slot(Some(MAX_FRAMES_IN_FLIGHT as u32), Some(0)),
             Err(PortError::InvalidParams(_))
         ));
         assert!(matches!(
-            ensure_dump_ready(None),
+            ensure_dump_ready(false),
             Err(PortError::Internal(_))
         ));
-        assert!(ensure_dump_ready(Some(0)).is_ok());
+        assert!(ensure_dump_ready(true).is_ok());
     }
 
     #[test]
@@ -324,14 +310,17 @@ mod tests {
             width: 100,
             height: 50,
         };
-        assert_eq!(stats_region(None, extent), (0, 0, 100, 50));
-        assert_eq!(stats_region(Some([10, 5, 20, 10]), extent), (10, 5, 20, 10));
+        assert_eq!(clamp_stats_region(None, extent), (0, 0, 100, 50));
         assert_eq!(
-            stats_region(Some([90, 45, 20, 10]), extent),
+            clamp_stats_region(Some([10, 5, 20, 10]), extent),
+            (10, 5, 20, 10)
+        );
+        assert_eq!(
+            clamp_stats_region(Some([90, 45, 20, 10]), extent),
             (90, 45, 10, 5)
         );
         assert_eq!(
-            stats_region(Some([200, 100, 10, 10]), extent),
+            clamp_stats_region(Some([200, 100, 10, 10]), extent),
             (100, 50, 0, 0)
         );
     }

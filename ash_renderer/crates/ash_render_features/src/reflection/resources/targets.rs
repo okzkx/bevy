@@ -6,10 +6,11 @@
 //! 切换 `scale` 时的永久 VRAM 泄漏与旧尺寸越界写风险；首次/重建图像转布局与历史清零合并进
 //! 单次 [`init_images_from_undefined`] 提交。
 
-use ash::{vk, Device};
+use ash::vk;
 
-use ash_render_core::error::{Result, VulkanError};
+use ash_render_core::error::Result;
 use ash_render_core::core::binding::descriptor_writer::DescriptorWriter;
+use ash_render_core::core::binding::owned_set_group::OwnedSetGroup;
 use ash_render_core::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
@@ -66,63 +67,6 @@ pub(crate) fn resolution_extent(extent: vk::Extent2D, scale: u32) -> vk::Extent2
     vk::Extent2D {
         width: extent.width.max(1).div_ceil(d),
         height: extent.height.max(1).div_ceil(d),
-    }
-}
-
-/// 单组描述符集布局 + 池 + 已分配集（RAII，Drop 先毁池再毁布局，建期任一步失败零泄漏）。
-struct OwnedSetGroup {
-    device: Device,
-    pool: vk::DescriptorPool,
-    layout: vk::DescriptorSetLayout,
-    sets: Vec<vk::DescriptorSet>,
-}
-
-impl OwnedSetGroup {
-    fn new(device: &Device, desc: &SetLayoutDesc, count: u32) -> Result<Self> {
-        let layout = desc.create(device)?;
-        let sizes = desc.pool_sizes_vec(count);
-        let pool = match unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(count)
-                    .pool_sizes(&sizes),
-                None,
-            )
-        } {
-            Ok(p) => p,
-            Err(e) => {
-                unsafe { device.destroy_descriptor_set_layout(layout, None) };
-                return Err(VulkanError::from(e));
-            }
-        };
-        let mut group = Self {
-            device: device.clone(),
-            pool,
-            layout,
-            sets: Vec::new(),
-        };
-        let layouts = vec![layout; count as usize];
-        group.sets = unsafe {
-            device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(pool)
-                    .set_layouts(&layouts),
-            )
-        }?;
-        Ok(group)
-    }
-
-    fn layout(&self, desc: &'static SetLayoutDesc) -> SetLayout {
-        SetLayout::new(desc, self.layout)
-    }
-}
-
-impl Drop for OwnedSetGroup {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_descriptor_pool(self.pool, None);
-            self.device.destroy_descriptor_set_layout(self.layout, None);
-        }
     }
 }
 
@@ -188,11 +132,10 @@ impl ReflectionTargets {
         })
     }
 
-    /// 尺寸或 `scale` 变化时重建全部反射图与历史图并重写描述符集；相同时空操作。
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随尺寸或 `scale` 重建反射目标；相同时空操作。
     ///
     /// # Errors
-    /// 图像创建、一次性转布局清零或描述符更新失败；失败时已清空旧图且缓存尺寸归零，
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下重建反射目标；同尺寸与 scale 空操作。
+    /// 图像创建、一次性转布局清零或描述符更新失败；失败时清空旧图且缓存尺寸归零，不留半建脏态。
     pub(crate) fn ensure_idle(
         &mut self,
         ctx: &Context,
@@ -217,7 +160,10 @@ impl ReflectionTargets {
         self.rebuild_targets_inner(ctx, full_size, scale)
     }
 
-    /// 下次 `ensure` 会干净重试，不留半建脏态或泄漏旧历史纹理。
+    /// 尺寸或 `scale` 变化时等待设备空闲并重建全部反射图与历史图；相同时空操作。
+    ///
+    /// # Errors
+    /// 等待空闲、图像创建、转布局清零或描述符更新失败；失败后缓存尺寸归零，下次调用可干净重试。
     pub(crate) fn ensure(&mut self, ctx: &Context, extent: vk::Extent2D, scale: u32) -> Result<()> {
         let full_size = vk::Extent2D {
             width: extent.width.max(1),
@@ -246,7 +192,7 @@ impl ReflectionTargets {
     ) -> Result<()> {
         let device = &ctx.device;
 
-        // 先完整释放全部五组旧图像并将尺寸置零（P0 修复：history_color/history_depth 必须一并清空！）
+        // 先释放全部五组旧图像并置零缓存尺寸，保证重建中途失败也不残留旧历史纹理。
         self.half.clear();
         self.copy.clear();
         self.key.clear();
@@ -335,7 +281,8 @@ impl ReflectionTargets {
         init_images_from_undefined(ctx, &init_ops)?;
 
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut march = DescriptorWriter::new(&MARCH_SET_DESC, self.march_group.sets[slot]);
+            let mut march =
+                DescriptorWriter::new(&MARCH_SET_DESC, self.march_group.raw_set(slot));
             march
                 .image(0, self.half[slot].view(), vk::ImageLayout::GENERAL)
                 .image(1, self.key[slot].view(), vk::ImageLayout::GENERAL);
@@ -345,7 +292,7 @@ impl ReflectionTargets {
                 let other = 1 - parity;
                 let idx = slot * 2 + parity;
                 let mut resolve =
-                    DescriptorWriter::new(&RESOLVE_SET_DESC, self.resolve_group.sets[idx]);
+                    DescriptorWriter::new(&RESOLVE_SET_DESC, self.resolve_group.raw_set(idx));
                 resolve
                     .image(0, self.half[slot].view(), vk::ImageLayout::GENERAL)
                     .image(1, self.key[slot].view(), vk::ImageLayout::GENERAL)
@@ -373,7 +320,7 @@ impl ReflectionTargets {
 
                 let mut sample = DescriptorWriter::new(
                     &REFLECTION_SAMPLE_SET_DESC,
-                    self.sample_group.sets[idx],
+                    self.sample_group.raw_set(idx),
                 );
                 sample
                     .image(
@@ -399,28 +346,25 @@ impl ReflectionTargets {
     #[must_use]
     pub(crate) fn layouts(&self) -> [SetLayout; 3] {
         [
-            self.march_group.layout(&MARCH_SET_DESC),
-            self.resolve_group.layout(&RESOLVE_SET_DESC),
-            self.sample_group.layout(&REFLECTION_SAMPLE_SET_DESC),
+            self.march_group.layout(),
+            self.resolve_group.layout(),
+            self.sample_group.layout(),
         ]
     }
 
     #[must_use]
     pub(crate) fn march_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&MARCH_SET_DESC, self.march_group.sets[slot])
+        self.march_group.set(slot)
     }
 
     #[must_use]
     pub(crate) fn resolve_set(&self, slot: usize, parity: usize) -> DescSet {
-        DescSet::new(&RESOLVE_SET_DESC, self.resolve_group.sets[slot * 2 + parity])
+        self.resolve_group.set(slot * 2 + parity)
     }
 
     #[must_use]
     pub(crate) fn sample_set(&self, slot: usize, parity: usize) -> DescSet {
-        DescSet::new(
-            &REFLECTION_SAMPLE_SET_DESC,
-            self.sample_group.sets[slot * 2 + parity],
-        )
+        self.sample_group.set(slot * 2 + parity)
     }
 
     #[must_use]

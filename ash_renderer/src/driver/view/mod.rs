@@ -10,5 +10,5 @@ pub(in crate::driver) use self::grade::{
 };
 pub(in crate::driver) use self::lighting::{FrameLight, LightQuery};
 pub(in crate::driver) use self::scene::{
-    write_frame_ubo, FrameUboWriteArgs, FrameView, SceneAabbCache, SceneInput,
+    write_frame_ubo, FrameUboWriteArgs, FrameView, SceneAabbCache, SceneAabbUpdate, SceneInput,
 };

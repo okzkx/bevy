@@ -2,8 +2,7 @@
 //! Device → 图形队列 + transfer 队列。
 //!
 //! 只管进程级对象和窗口 Surface；Swapchain 在 `swapchain` 模块，帧级命令缓冲、fence、
-//! 信号量在 `frame::frame_pool`。各字段释义与生命周期分层见
-//! `.agents/docs/开发步骤/2-宿主壳/材料/VulkanContext字段释义：从Entry到Swapchain.md` §12。
+//! 信号量在 `core::frame_pool`。
 //!
 //! 拆分：本文件放 `Context` 结构、访问器与 `Drop`；`instance` 管实例/调试扩展/Win32 Surface，
 //! `physical_device` 管物理设备选型与特性探测，`init` 管逻辑设备与队列装配，`debug` 管验证回调。
@@ -180,10 +179,13 @@ impl Context {
         self.ray_tracing_properties
     }
 
-    /// 取 buffer 设备地址（BDA 未启用时是非法调用，调用方须先过 `ray_tracing_support`）。
+    /// 取 buffer 设备地址。
+    ///
+    /// # Safety
+    /// 调用方须保证已通过 [`Self::ray_tracing_support`] 确认设备启用了 Buffer Device Address，
+    /// 且 `buffer` 句柄合法存活、创建时携带 `SHADER_DEVICE_ADDRESS` 用途。
     #[must_use]
-    pub fn buffer_address(&self, buffer: BufferHandle) -> vk::DeviceAddress {
-        // Safety：buffer 由调用方保证存活且创建时带 SHADER_DEVICE_ADDRESS；BDA 启用由能力门保证
+    pub unsafe fn buffer_address(&self, buffer: BufferHandle) -> vk::DeviceAddress {
         unsafe {
             self.device.get_buffer_device_address(
                 &vk::BufferDeviceAddressInfo::default().buffer(buffer.raw()),

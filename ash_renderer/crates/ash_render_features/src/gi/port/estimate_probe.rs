@@ -473,8 +473,8 @@ pub fn read_gi_estimate_probe(
     }
     let geo = PatchGeometryRecord::decode(&geo_raw);
     let stat = PatchStatisticsRecord::decode(&stat_raw);
-    let irradiance_json = |rec: PatchIrradianceRecord, include_diagnostics: bool| -> Value {
-        let mut value = json!({
+    let irradiance_json = |rec: PatchIrradianceRecord| -> Value {
+        json!({
             "l0": rec.l0,
             "l1x": rec.l1x,
             "l1y": rec.l1y,
@@ -482,16 +482,7 @@ pub fn read_gi_estimate_probe(
             "evaluated": rec.evaluate(geo.normal),
             "evaluated_normal": geo.normal,
             "reserved": rec.w,
-        });
-        if include_diagnostics {
-            value["diag"] = json!({
-                "sky_e": rec.w[0],
-                "hit_e": rec.w[1],
-                "sky_frac": rec.w[2],
-                "sun_visibility": rec.w[3],
-            });
-        }
-        value
+        })
     };
     Ok(json!({
         "enabled": true,
@@ -501,6 +492,7 @@ pub fn read_gi_estimate_probe(
         "geometry": { "position": geo.position, "normal": geo.normal },
         "statistics": {
             "mean": stat.mean,
+            "sun_exposure": stat.sun_exposure,
             "variance": stat.variance,
             "state": stat.state,
             "rank": stat.rank(),
@@ -514,11 +506,10 @@ pub fn read_gi_estimate_probe(
         "input": input,
         "submission": submission,
         "raw_current": submitted.has_estimation,
-        "raw_diagnostic_layout": "sky_hit_fraction_sun_v2",
         "parity_hint": frame_index & 1,
-        "irradiance_a": irradiance_json(irr0, true),
-        "irradiance_b": irradiance_json(irr1, true),
-        "irradiance_spatial": irradiance_json(spatial, false),
-        "irradiance_temporal": irradiance_json(temporal, false),
+        "irradiance_a": irradiance_json(irr0),
+        "irradiance_b": irradiance_json(irr1),
+        "irradiance_spatial": irradiance_json(spatial),
+        "irradiance_temporal": irradiance_json(temporal),
     }))
 }

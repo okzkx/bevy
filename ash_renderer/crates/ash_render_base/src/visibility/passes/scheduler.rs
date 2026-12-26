@@ -103,7 +103,7 @@ pub(crate) fn prepare_visibility_passes(
                 bound.div_ceil(64),
             )
         });
-        cull_pass.draw(&frustum_planes(&input.view_proj), bound, true)
+        cull_pass.draw(&frustum_planes(&input.view_proj), bound)
     });
     let cull_outcome = SegmentOutcome::gate(
         input.cull.enabled,

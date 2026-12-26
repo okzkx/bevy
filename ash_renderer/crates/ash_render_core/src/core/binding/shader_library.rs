@@ -7,8 +7,9 @@ use std::path::Path;
 
 use ash::{vk, Device};
 use ash_shader_compiler::{
-    load_shaders_from_dir, CompiledShader, LoadDirStats, LoadedShaderDir, ReflectedEntry,
-    ReflectedResource, ShaderArrayShape, ShaderCompileError, ShaderDescKind, ShaderStageKind,
+    check_all_gates_hit as check_compiler_gates_hit, load_shaders_from_dir, CompiledShader,
+    HostLayoutGate, LoadDirStats, LoadedShaderDir, ReflectedEntry, ReflectedResource,
+    ShaderArrayShape, ShaderCompileError, ShaderDescKind, ShaderStageKind,
 };
 
 use crate::error::{Result, VulkanError};
@@ -27,18 +28,25 @@ pub struct RuntimeEntryAbi {
     pub resources: Vec<ResourceUse>,
 }
 
-/// 单个已编译并完成反射的着色器模块（SPIR-V 32 位词流 + 逐入口 ABI 表）。
+/// 单个已编译并完成反射的着色器模块（SPIR-V 32 位词流 + 逐入口 ABI 表 + 布局守卫命中位图）。
 #[derive(Clone, Debug)]
 pub struct RuntimeShader {
     pub name: String,
     pub spv_words: Vec<u32>,
     pub entries: Vec<RuntimeEntryAbi>,
+    pub gate_hits: Vec<bool>,
 }
 
 impl RuntimeShader {
-    /// 从共享编译器 [`CompiledShader`] 转换成渲染器内部运行期着色器结构。
+    /// 从共享编译器 [`CompiledShader`] 与可选守卫命中位图转换成渲染器内部运行期着色器结构。
     #[must_use]
     pub fn from_compiled(compiled: CompiledShader) -> Self {
+        Self::from_compiled_with_gates(compiled, Vec::new())
+    }
+
+    /// 从共享编译器 [`CompiledShader`] 与布局守卫命中位图转换（供目录加载与热重载全量复检使用）。
+    #[must_use]
+    pub fn from_compiled_with_gates(compiled: CompiledShader, gate_hits: Vec<bool>) -> Self {
         let entries = compiled
             .abi
             .entries
@@ -49,6 +57,7 @@ impl RuntimeShader {
             name: compiled.abi.name,
             spv_words: compiled.spv_words,
             entries,
+            gate_hits,
         }
     }
 
@@ -96,20 +105,28 @@ impl ShaderLibrary {
         shaders_dir: &Path,
         cache_dir: Option<&Path>,
         val_exe: Option<&Path>,
+        gates: &[HostLayoutGate],
     ) -> std::result::Result<(Self, ShaderDependencyGraph), ShaderCompileError> {
-        let loaded = load_shaders_from_dir(shaders_dir, cache_dir, val_exe)?;
+        let loaded = load_shaders_from_dir(shaders_dir, cache_dir, val_exe, gates)?;
         Ok(Self::from_loaded_dir(shaders_dir, loaded))
     }
 
-    /// 离线测试辅助：加载本仓库 `ash_renderer/shaders/`（复用本地 `.temp/shader_cache` 与 `spirv-val`），
-    /// 返回 `Result` 供各 crate `#[cfg(test)]` 缓存进进程内 `OnceLock`（零生产 panic）。
-    pub fn load_repo_shaders() -> std::result::Result<Self, ShaderCompileError> {
+    /// 离线测试辅助：按指定跨端布局守卫加载本仓库 `ash_renderer/shaders/`。
+    pub fn load_repo_shaders_with_gates(
+        gates: &[HostLayoutGate],
+    ) -> std::result::Result<Self, ShaderCompileError> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let shaders_dir = root.join("shaders");
         let cache_dir = root.join(".temp").join("shader_cache");
         let val_exe = ash_shader_compiler::locate_spirv_val();
-        let (lib, _) = Self::load_from_dir(&shaders_dir, Some(&cache_dir), val_exe.as_deref())?;
+        let (lib, _) =
+            Self::load_from_dir(&shaders_dir, Some(&cache_dir), val_exe.as_deref(), gates)?;
         Ok(lib)
+    }
+
+    /// 离线测试辅助：加载本仓库 `ash_renderer/shaders/`（不传跨包布局守卫，供单包 ABI 测试缓存）。
+    pub fn load_repo_shaders() -> std::result::Result<Self, ShaderCompileError> {
+        Self::load_repo_shaders_with_gates(&[])
     }
 
     /// 从已完成加载的 [`LoadedShaderDir`] 组装着色器库与反向依赖图。
@@ -122,7 +139,10 @@ impl ShaderLibrary {
         let stats = loaded.stats;
         let mut entries = HashMap::with_capacity(loaded.shaders.len());
         for item in loaded.shaders {
-            entries.insert(item.stem, RuntimeShader::from_compiled(item.compiled));
+            entries.insert(
+                item.stem,
+                RuntimeShader::from_compiled_with_gates(item.compiled, item.gate_hits),
+            );
         }
         (
             Self {
@@ -131,6 +151,21 @@ impl ShaderLibrary {
             },
             graph,
         )
+    }
+
+    /// 汇总当前着色器库中所有模块的 `gate_hits` 并核对全部 `gates` 均至少命中一次
+    /// （供运行期热重载在候选库上复检公共结构体未被改名绕过）。
+    pub fn check_all_gates_hit(
+        &self,
+        gates: &[HostLayoutGate],
+    ) -> std::result::Result<(), ShaderCompileError> {
+        let mut combined = vec![false; gates.len()];
+        for shader in self.entries.values() {
+            for (dst, &hit) in combined.iter_mut().zip(shader.gate_hits.iter()) {
+                *dst |= hit;
+            }
+        }
+        check_compiler_gates_hit(gates, &combined)
     }
 
     /// 按逻辑名查询着色器模块；缺失时返回明确初始化错误。
@@ -242,7 +277,7 @@ mod tests {
 
         // 冷缓存并行加载（不依赖外部 spirv-val，仅测库加载与缓存命中逻辑）
         let (cold_lib, cold_graph) =
-            ShaderLibrary::load_from_dir(&shaders_dir, Some(&cache_dir), None)
+            ShaderLibrary::load_from_dir(&shaders_dir, Some(&cache_dir), None, &[])
                 .expect("冷缓存加载仓库着色器目录");
         assert!(cold_lib.len() >= 60);
         assert_eq!(cold_lib.len(), cold_graph.entry_count());
@@ -253,7 +288,7 @@ mod tests {
 
         // 二次热缓存加载：100% 命中磁盘缓存，零重编
         let (warm_lib, warm_graph) =
-            ShaderLibrary::load_from_dir(&shaders_dir, Some(&cache_dir), None)
+            ShaderLibrary::load_from_dir(&shaders_dir, Some(&cache_dir), None, &[])
                 .expect("热缓存加载仓库着色器目录");
         assert_eq!(warm_lib.len(), cold_lib.len());
         assert_eq!(warm_graph.entry_count(), cold_graph.entry_count());

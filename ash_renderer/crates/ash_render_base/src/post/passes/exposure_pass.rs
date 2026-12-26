@@ -20,21 +20,23 @@ impl ExposureDraw {
     ///
     /// 交接屏障：测光写 → 适应读（compute→compute），适应写 → tonemap/scope 读（compute→compute|fragment）。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
-        self.measure.record(
-            device,
-            cb,
-            &[self.set],
-            &[],
-            measure_groups(),
-            Handoff::ComputeRead,
-        );
-        self.adapt.record(
-            device,
-            cb,
-            &[self.set],
-            &[],
-            1,
-            Handoff::ComputeFragmentRead,
-        );
+        unsafe {
+            self.measure.record(
+                device,
+                cb,
+                &[self.set],
+                &[],
+                measure_groups(),
+                Handoff::ComputeRead,
+            );
+            self.adapt.record(
+                device,
+                cb,
+                &[self.set],
+                &[],
+                1,
+                Handoff::ComputeFragmentRead,
+            );
+        }
     }
 }

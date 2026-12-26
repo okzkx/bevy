@@ -41,6 +41,11 @@ pub fn read_hiz_census(
         .ok_or_else(|| PortError::Internal("VisibilityGpu 资源缺席".into()))?
         .hiz();
     let levels = hiz.levels();
+    if !hiz.is_slot_initialized(slot) {
+        return Err(PortError::InvalidParams(format!(
+            "Hi-Z 帧槽 {slot} 尚未完成归约初始化，请等待提交后再查询"
+        )));
+    }
     if let Some(level) = level.filter(|l| *l >= levels) {
         return Err(PortError::InvalidParams(format!(
             "level {level} 越界（金字塔 {levels} 级）"
@@ -113,14 +118,14 @@ where
         }
         let (lw, lh, data) = &mip_cache[&level];
         let (lw, lh) = (*lw, *lh);
-        let dims = Vec2::new(lw as f32, lh as f32);
-        let scale = dims / Vec2::from_array(screen);
-        let clamp_max = (dims - Vec2::splat(1.0)).max(Vec2::ZERO);
-        let tile = (px_min * scale).clamp(Vec2::ZERO, clamp_max).as_uvec2();
-        let (x1, y1) = (
-            (tile.x + 1).min(lw.saturating_sub(1)),
-            (tile.y + 1).min(lh.saturating_sub(1)),
-        );
+        // 与 occlusion.wgsl 同源：Hi-Z 逐级按 coord * 2 归约并折入奇尾，
+        // 像素 (x, y) 精确落入 (x >> (level + 1), y >> (level + 1)) 并钳至末纹素。
+        let shift = level + 1;
+        let max_x = lw.saturating_sub(1);
+        let max_y = lh.saturating_sub(1);
+        let tile_x = ((px_min.x.max(0.0) as u32) >> shift).min(max_x);
+        let tile_y = ((px_min.y.max(0.0) as u32) >> shift).min(max_y);
+        let (x1, y1) = ((tile_x + 1).min(max_x), (tile_y + 1).min(max_y));
         let at = |x: u32, y: u32| -> Result<f32, PortError> {
             data.get((y as usize) * (lw as usize) + (x as usize))
                 .copied()
@@ -131,9 +136,9 @@ where
                 })
         };
         let taps = [
-            at(tile.x, tile.y)?,
-            at(x1, tile.y)?,
-            at(tile.x, y1)?,
+            at(tile_x, tile_y)?,
+            at(x1, tile_y)?,
+            at(tile_x, y1)?,
             at(x1, y1)?,
         ];
         let occluder = taps.iter().copied().fold(f32::INFINITY, f32::min);
@@ -167,6 +172,11 @@ pub fn probe_occlusion_entries(
         .get_resource::<VisibilityGpu>()
         .ok_or_else(|| PortError::Internal("VisibilityGpu 资源缺席".into()))?
         .hiz();
+    if !hiz.is_slot_initialized(slot) {
+        return Err(PortError::InvalidParams(format!(
+            "Hi-Z 帧槽 {slot} 尚未完成归约初始化，请等待提交后再执行遮挡探针"
+        )));
+    }
     let levels = hiz.levels();
     let ext = hiz.screen_extent();
     let screen = [ext.width as f32, ext.height as f32];
@@ -211,5 +221,47 @@ mod tests {
             results[0],
             OcclusionProbeOutput::Probed { occluded: true, .. }
         ));
+    }
+
+    /// 非 2 幂分辨率（1920×1080）跨越 y=512/768 边界时，精确移位寻址必须覆盖最底行奇尾纹素而不误剔可见物体。
+    #[test]
+    fn non_power_of_two_1080p_exact_shift_covers_bottom_tail_texel() {
+        let screen = [1920.0_f32, 1080.0];
+        let x0 = 0.0 / screen[0] * 2.0 - 1.0;
+        let x1 = 256.0 / screen[0] * 2.0 - 1.0;
+        let y_top = 1.0 - 2.0 * 515.0 / screen[1];
+        let y_bot = 1.0 - 2.0 * 771.0 / screen[1];
+        let entry = OcclusionProbeInput {
+            model: Mat4::IDENTITY,
+            local_aabb: ([x0, y_bot, 0.2], [x1, y_top, 0.5]),
+        };
+        let results = probe_entries_with_loader(&Mat4::IDENTITY, screen, 10, &[entry], |level| {
+            let w = ((1920u32 / 2) >> level).max(1);
+            let h = ((1080u32 / 2) >> level).max(1);
+            let mut data = vec![0.9_f32; (w * h) as usize];
+            if level == 7 {
+                for x in 0..w as usize {
+                    data[3 * w as usize + x] = 0.1;
+                }
+            }
+            Ok((w, h, data))
+        })
+        .expect("1080p 探针必须成功");
+        assert_eq!(results.len(), 1);
+        match results[0] {
+            OcclusionProbeOutput::Probed {
+                level,
+                occluder,
+                occluded,
+                ..
+            } => {
+                assert_eq!(level, 7);
+                assert!(
+                    (occluder - 0.1).abs() < 1e-6 && !occluded,
+                    "精确移位应采到 y=3 背景纹素 (0.1) 并判可见，实际 occluder={occluder} occluded={occluded}"
+                );
+            }
+            OcclusionProbeOutput::BehindCamera => panic!("不应判为相机后方"),
+        }
     }
 }

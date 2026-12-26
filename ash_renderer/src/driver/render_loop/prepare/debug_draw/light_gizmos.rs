@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use crate::{
     common::material::AshMaterial,
-    driver::view::LightQuery,
+    driver::{drawlist::resident_mesh_slot, view::LightQuery},
     render::{
         debug_draw_prep::{
             estimate_emissive_power, filter_emissive_by_power, light_tint_srgb,
@@ -15,11 +15,10 @@ use crate::{
         },
         instance_abi::conservative_world_aabb,
         LightClusterTable, LightGizmoKind, LightGizmoMarker, LightGizmoSettings, MeshPool,
+        LIGHT_TYPE_SPOT,
     },
-    scene::InstanceLedger,
+    scene::{InstanceLedger, LodGroups},
 };
-
-const LIGHT_TYPE_SPOT: u32 = 1;
 
 /// 自发光面光源聚合缓存：静态帧且材质容器未变更时复用已排序结果，避免每帧扫描数千账本行。
 #[derive(Default)]
@@ -43,6 +42,7 @@ impl EmissiveGizmoCache {
         &mut self,
         ledger: &InstanceLedger,
         pool: &MeshPool,
+        lod_groups: &LodGroups,
         std_materials: &Assets<AshMaterial>,
         scene_clean: bool,
         materials_changed: bool,
@@ -66,7 +66,7 @@ impl EmissiveGizmoCache {
             if em_rgb[0].max(em_rgb[1]).max(em_rgb[2]) <= 1e-4 {
                 continue;
             }
-            let Some(mesh_slot) = pool.resident(row.mesh.id()) else {
+            let Some(mesh_slot) = resident_mesh_slot(pool, lod_groups, row.mesh.id()) else {
                 continue;
             };
             let (wmin_arr, wmax_arr) =
@@ -112,6 +112,7 @@ pub(super) struct LightGizmoCollectArgs<'a, 'w, 's> {
     pub(super) scene_clean: bool,
     pub(super) ledger: &'a InstanceLedger,
     pub(super) pool: &'a MeshPool,
+    pub(super) lod_groups: &'a LodGroups,
     pub(super) std_materials: &'a Res<'w, Assets<AshMaterial>>,
     pub(super) directional_lights: &'a LightQuery<'w, 's>,
     pub(super) clusters: &'a LightClusterTable,
@@ -147,6 +148,7 @@ pub(super) fn collect_light_gizmos(
         scene_clean,
         ledger,
         pool,
+        lod_groups,
         std_materials,
         directional_lights,
         clusters,
@@ -256,6 +258,7 @@ pub(super) fn collect_light_gizmos(
         let all_emissive = emissive_cache.get_or_update(
             ledger,
             pool,
+            lod_groups,
             std_materials.as_ref(),
             scene_clean,
             std_materials.is_changed(),
@@ -271,17 +274,19 @@ pub(super) fn collect_light_gizmos(
         for item in shown {
             let is_selected = selected_entity == Some(item.entity);
             builder.push_emissive_area(item.wmin, item.wmax, item.color_linear, is_selected);
-            let tint = light_tint_srgb(item.color_linear, [255, 200, 120], 255);
-            markers.push(LightGizmoMarker {
-                kind: LightGizmoKind::Emissive,
-                world_pos: item.center,
-                color_srgb: [tint[0], tint[1], tint[2]],
-                entity: Some(item.entity),
-                light_slot: None,
-                importance: item.power,
-                range_hint: item.extents.length().max(0.5),
-                highlighted: is_selected,
-            });
+            if (gizmo_master && settings.show_badges) || is_selected {
+                let tint = light_tint_srgb(item.color_linear, [255, 200, 120], 255);
+                markers.push(LightGizmoMarker {
+                    kind: LightGizmoKind::Emissive,
+                    world_pos: item.center,
+                    color_srgb: [tint[0], tint[1], tint[2]],
+                    entity: Some(item.entity),
+                    light_slot: None,
+                    importance: item.power,
+                    range_hint: item.extents.length().max(0.5),
+                    highlighted: is_selected,
+                });
+            }
         }
     }
 

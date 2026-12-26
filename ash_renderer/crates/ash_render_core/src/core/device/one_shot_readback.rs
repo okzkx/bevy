@@ -152,8 +152,9 @@ pub fn readback_buffer_range(
     unsafe {
         let device = &ctx.device;
         let readback = OneShotReadback::begin(ctx, byte_size)?;
-        // 源 buffer 的写者在前序提交（compute 写标记/索引、transfer 上传等）：
-        // 全局内存屏障按提交序把它们纳入第一同步域，拷贝读才见得到写入
+        // 源 buffer 的写者若在同一图形队列 `ctx.queue` 的前序提交中（compute 写标记/索引等），
+        // 全局内存屏障按同队列提交序将其纳入第一同步域；若源 buffer 由独立 transfer 队列
+        // （`Uploader`）写入，调用方须先 `uploader.wait_all_uploads()` 建立跨队列同步。
         MemoryBarrierDesc {
             src_stage: vk::PipelineStageFlags::ALL_COMMANDS,
             src_access: vk::AccessFlags::MEMORY_WRITE,
@@ -359,7 +360,7 @@ impl<'a> OneShotReadback<'a> {
     ///
     /// # Safety
     /// `cb` 已由 [`Self::begin`] 开录，录入命令引用的资源在等待返回前有效。
-    pub unsafe fn finish_and_read(mut self, ctx: &Context, out: &mut [u8]) -> Result<()> {
+    pub unsafe fn finish_and_read(self, ctx: &Context, out: &mut [u8]) -> Result<()> {
         if out.len() as u64 > self.byte_size {
             return Err(VulkanError::Capacity(format!(
                 "OneShotReadback 读回长度 {}B 超出 staging 容量 {}B",

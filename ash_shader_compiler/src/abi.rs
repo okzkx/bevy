@@ -99,7 +99,7 @@ pub fn reflect_abi(
             });
         }
         resources.sort_by_key(|r| (r.set, r.binding));
-        let color_outputs = fragment_color_outputs(module, entry);
+        let color_outputs = fragment_color_outputs(module, entry, stem)?;
         entries.push(ReflectedEntry {
             name: entry.name.clone(),
             stage,
@@ -114,23 +114,56 @@ pub fn reflect_abi(
     })
 }
 
-/// 片段着色器入口实际输出的 `@location(N)` 颜色目标数量（无 FS 输出或非片段阶段返回 0）。
-fn fragment_color_outputs(module: &naga::Module, entry: &naga::EntryPoint) -> u32 {
+/// 片段着色器入口实际输出的 `@location(N)` 颜色目标数量（无 FS 输出或非片段阶段返回 0），
+/// 并严格校验输出 `@location` 为从 `0` 开始的连续区间 `0..count`。
+fn fragment_color_outputs(
+    module: &naga::Module,
+    entry: &naga::EntryPoint,
+    stem: &str,
+) -> Result<u32, ShaderCompileError> {
     if entry.stage != naga::ShaderStage::Fragment {
-        return 0;
+        return Ok(0);
     }
     let Some(res) = &entry.function.result else {
-        return 0;
+        return Ok(0);
     };
-    if matches!(res.binding, Some(naga::Binding::Location { .. })) {
-        return 1;
+    if let Some(naga::Binding::Location { location, .. }) = res.binding {
+        if location != 0 {
+            return Err(ShaderCompileError::UnsupportedAbi {
+                stem: stem.to_owned(),
+                message: format!(
+                    "片段入口 {} 单颜色输出 @location({location}) 必须从 0 开始连续编号",
+                    entry.name
+                ),
+            });
+        }
+        return Ok(1);
     }
     match &module.types[res.ty].inner {
-        naga::TypeInner::Struct { members, .. } => members
-            .iter()
-            .filter(|m| matches!(m.binding, Some(naga::Binding::Location { .. })))
-            .count() as u32,
-        _ => 0,
+        naga::TypeInner::Struct { members, .. } => {
+            let mut locations: Vec<u32> = members
+                .iter()
+                .filter_map(|m| match m.binding {
+                    Some(naga::Binding::Location { location, .. }) => Some(location),
+                    _ => None,
+                })
+                .collect();
+            locations.sort_unstable();
+            for (expected, &actual) in locations.iter().enumerate() {
+                if actual != expected as u32 {
+                    return Err(ShaderCompileError::UnsupportedAbi {
+                        stem: stem.to_owned(),
+                        message: format!(
+                            "片段入口 {} 颜色输出 @location 列表 {locations:?} 非 0..{} 连续区间",
+                            entry.name,
+                            locations.len()
+                        ),
+                    });
+                }
+            }
+            Ok(locations.len() as u32)
+        }
+        _ => Ok(0),
     }
 }
 

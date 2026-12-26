@@ -214,7 +214,10 @@ impl MeshPool {
                     .ok_or_else(|| {
                         VulkanError::Contract("内部矛盾:迁移批含拷贝却未产生提交".into())
                     })?;
-                uploader.wait_until(ticket)?;
+                // 等待超时或报错退出前先排空设备，防止局部变量 new_vertex/new_index 析构仍在拷贝中的在飞缓冲
+                uploader.wait_until(ticket).inspect_err(|_| unsafe {
+                    let _ = self.device.device_wait_idle();
+                })?;
             }
             // 等全部帧槽 fence：没有在飞 draw 还在读旧池，之后才能销毁旧池
             wait_draws()?;

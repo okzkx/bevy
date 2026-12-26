@@ -20,7 +20,9 @@ use ash_render_core::core::binding::set_layout::{stages, DescSet, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::buffer::BufferHandle;
 use ash_render_core::core::device::context::Context;
-use ash_render_core::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
+use ash_render_core::core::pipeline::graphics::{
+    create_depthless_dynamic_pipeline, PipelineHandle,
+};
 use ash_render_core::core::record::graphics::{
     bind_graphics, bind_vertex_index, set_viewport, PipelineRef,
 };
@@ -111,17 +113,27 @@ impl UiPaint {
             set_viewport(device, cb, extent);
             bind_vertex_index(device, cb, buffers.0.raw(), buffers.1.raw());
             for call in self.draws.iter() {
+                // 裁剪矩形钳位至当前帧缓冲边界与 i32 范围，零面积裁剪直接跳过。
+                let max_x = extent.width.min(i32::MAX as u32);
+                let max_y = extent.height.min(i32::MAX as u32);
+                let x0 = call.scissor[0].min(max_x);
+                let y0 = call.scissor[1].min(max_y);
+                let w = call.scissor[2].min(max_x - x0);
+                let h = call.scissor[3].min(max_y - y0);
+                if w == 0 || h == 0 || call.index_count == 0 {
+                    continue;
+                }
                 device.cmd_set_scissor(
                     cb,
                     0,
                     &[vk::Rect2D {
                         offset: vk::Offset2D {
-                            x: call.scissor[0] as i32,
-                            y: call.scissor[1] as i32,
+                            x: x0 as i32,
+                            y: y0 as i32,
                         },
                         extent: vk::Extent2D {
-                            width: call.scissor[2],
-                            height: call.scissor[3],
+                            width: w,
+                            height: h,
                         },
                     }],
                 );
@@ -183,14 +195,14 @@ impl OverlayPipeline {
         shaders: &ShaderLibrary,
     ) -> Result<Self> {
         OVERLAY_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
+            Self::create_pipeline(ctx, layout, stages)
         })
     }
 
     /// # Safety
     /// `layout` 与 `stages` 里的 module 须为合法句柄。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
@@ -218,24 +230,7 @@ impl OverlayPipeline {
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&vertex_binding)
             .vertex_attribute_descriptions(&vertex_attributes);
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-            .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
-        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-            .viewport_count(1)
-            .scissor_count(1);
-        let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-            .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
-            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-            .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        // 深度读写全关且 `depth_format: None`（即 `vk::Format::UNDEFINED`，满足 VUID-08913：
-        // neighborhood 渲染实例不挂深度附件）。
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(false)
-            .depth_write_enable(false);
-        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+        let blend = vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::ONE)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -243,40 +238,24 @@ impl OverlayPipeline {
             .src_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_DST_ALPHA)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE)
             .alpha_blend_op(vk::BlendOp::ADD)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let color_blend =
-            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic_info =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(OVERLAY_PIPELINE.color_formats)
-            .depth_attachment_format(
-                OVERLAY_PIPELINE
-                    .depth_format
-                    .unwrap_or(vk::Format::UNDEFINED),
-            );
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&input_assembly)
-            .viewport_state(&viewport_state)
-            .rasterization_state(&rasterization)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth_stencil)
-            .color_blend_state(&color_blend)
-            .dynamic_state(&dynamic_info)
-            .layout(layout)
-            .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let handle = unsafe {
+            create_depthless_dynamic_pipeline(
+                ctx,
+                &OVERLAY_PIPELINE,
+                layout,
+                stages,
+                &vertex_input,
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                blend,
+            )?
+        };
         info!(
-            "overlay 管线就绪: dynamic rendering（color {:?}，depth {:?} 无深度附件），\
-             顶点输入 20B（pos/uv/color @ 0/8/16），blend 开，剔除关，set0 共享常驻表，push 16B",
-            OVERLAY_PIPELINE.color_formats, OVERLAY_PIPELINE.depth_format
+            "overlay 管线就绪: dynamic rendering（color {:?}，无深度附件），\
+             顶点输入 20B（pos/uv/color @ 0/8/16），预乘 alpha 混合，push 16B",
+            OVERLAY_PIPELINE.color_formats
         );
-        Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, OVERLAY_PIPELINE.sets),
-        })
+        Ok(Self { handle })
     }
 
     #[must_use]

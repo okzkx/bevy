@@ -175,7 +175,6 @@ pub(super) fn run_feature_stage<'rt, 't>(
         .feature_host
         .prepare_features(&core.gpu.ctx)
         .or_fatal("特性独立通道备料失败，渲染链无法继续")?;
-    watch.rings_prepare_gi_done();
 
     // 3. 消费黑板发布的极简 IBL/SCGI 摘要写入 352B 主帧 UBO（保持跨端布局零改动）。
     let (ibl_summary, scgi_pack, display_mode) = {
@@ -265,6 +264,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             scene_clean: sc.scene_clean,
             ledger: &core.scene.ledger,
             pool: &core.scene.pool,
+            lod_groups: &core.scene.lod_groups,
             std_materials: &core.scene.std_materials,
             directional_lights: &core.scene.lights,
             clusters: core.shading.cluster.gpu.clusters(),
@@ -276,19 +276,20 @@ pub(super) fn run_feature_stage<'rt, 't>(
     let post_prepared = core
         .shading
         .post
-        .prepare(slot, display_mode, sc.streaming_active)?;
+        .prepare(&core.gpu.ctx, slot, display_mode, sc.streaming_active)?;
     {
         let feature_out = &mut core.aux.feature_host.blackboard_mut().feature;
         feature_out.exposure_set = Some(post_prepared.draw.exposure_state_set());
         feature_out.bloom_set = Some(post_prepared.draw.bloom_params_set());
     }
 
-    // 5. 备料全部扩展层通道并锁定本帧有序队列索引（空扩展时零开销）。
+    // 5. 备料全部扩展层通道并锁定本帧有序队列索引，再统一收口 CPU 备料计时。
     core.aux
         .feature_host
         .prepare_extensions(&core.gpu.ctx)
         .or_fatal("扩展独立通道备料失败，渲染链无法继续")?;
     core.aux.feature_host.finalize_queue();
+    watch.rings_prepare_gi_done();
 
     let debug_overlay = SegmentOutcome::from_active(
         debug_prepared.outline.is_some() || debug_prepared.lines.is_some() || ui.is_some(),

@@ -1,32 +1,25 @@
 //! GPU LOD 选档 compute 管线与录制输入（`INSTANCE_SET_DESC` 单集 + 96B push）。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::math::Mat4;
 
 use ash_common::bytes::{put_f32, put_f32s, put_mat4, put_u32};
 use ash_render_core::error::Result;
-use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::{DescSet, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
 use ash_render_core::resident::tables::instance_table::INSTANCE_SET_DESC;
 
-pub(crate) static LOD_SELECT_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "lod_select",
-    shader: "lod_select",
-    entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC],
-    push: Some(PushRange {
-        stages: vk::ShaderStageFlags::COMPUTE,
-        size: LOD_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static LOD_SELECT_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "lod_select",
+    "lod_select",
+    &[&INSTANCE_SET_DESC],
+    LOD_PUSH_SIZE,
+);
 
 /// compute push 总长（layout 声明 + WGSL `PushLod` 同源）：
 /// mat4（64B）+ screen（8B @64）+ bound（u32 @72）+ threshold（f32 @76）+ hysteresis（f32 @80）+ 12B 垫 = 96B。
@@ -93,22 +86,9 @@ impl LodPass {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.pipeline.reload_if_affected(
-            ctx,
-            &LOD_SELECT_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+        reloader.compute(&mut self.pipeline, &LOD_SELECT_PIPELINE)?;
+        Ok(())
     }
 
     #[must_use]
@@ -137,14 +117,16 @@ impl LodDraw {
         command_buffer: vk::CommandBuffer,
         instance_set: DescSet,
     ) {
-        self.pass.record(
-            device,
-            command_buffer,
-            &[instance_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeRead,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[instance_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeRead,
+            );
+        }
     }
 }
 

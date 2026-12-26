@@ -198,7 +198,8 @@ impl ShadowPipeline {
         } else {
             0.0
         };
-        if depth_dirty {
+        // 先将所有受影响变体全部建入局部临时变量，全部成功后再原子替换，避免半重载态。
+        let rebuilt_depth = if depth_dirty {
             let back = SHADOW_WRITE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
                 Self::create_pipeline(
                     &ctx.device,
@@ -229,12 +230,13 @@ impl ShadowPipeline {
                     },
                 )
             })?;
-            self.depth_cull_back = back;
-            self.depth_cull_none = none;
-            r.record_rebuilt(&SHADOW_WRITE_PIPELINE);
-        }
-        if mask_dirty {
-            self.mask = SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
+            Some((back, none))
+        } else {
+            None
+        };
+        let rebuilt_mask = if mask_dirty {
+            Some(
+                SHADOW_WRITE_MASK_PIPELINE.build(ctx, layouts, shaders, |layout, stages| {
                     Self::create_pipeline(
                         &ctx.device,
                         layout,
@@ -248,8 +250,18 @@ impl ShadowPipeline {
                             depth_format,
                         },
                     )
-                },
-            )?;
+                })?,
+            )
+        } else {
+            None
+        };
+        if let Some((back, none)) = rebuilt_depth {
+            self.depth_cull_back = back;
+            self.depth_cull_none = none;
+            r.record_rebuilt(&SHADOW_WRITE_PIPELINE);
+        }
+        if let Some(mask) = rebuilt_mask {
+            self.mask = mask;
             r.record_rebuilt(&SHADOW_WRITE_MASK_PIPELINE);
         }
         Ok(true)
@@ -275,8 +287,13 @@ impl ShadowPipeline {
             .binding(0)
             .format(vk::Format::R32G32_SFLOAT)
             .offset(24);
+        let color = vk::VertexInputAttributeDescription::default()
+            .location(3)
+            .binding(0)
+            .format(vk::Format::R8G8B8A8_UNORM)
+            .offset(32);
         let vertex_attributes: Vec<_> = if spec.with_uv {
-            vec![position, uv]
+            vec![position, uv, color]
         } else {
             vec![position]
         };
@@ -466,7 +483,7 @@ impl ShadowWriteDraw {
                     );
                 }
             }
-            if c < MAX_MASK_CASCADES && (!self.compact || (c as u32) < self.mask_cascades) {
+            if (c as u32) < self.mask_cascades && c < MAX_MASK_CASCADES {
                 bind_graphics(
                     device,
                     cb,

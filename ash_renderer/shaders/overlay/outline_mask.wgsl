@@ -41,17 +41,17 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
-    let pixel = vec2i(i32(in.clip.x), i32(in.clip.y));
-    if (pixel.x < 0 || pixel.y < 0 || pixel.x >= i32(push.width) || pixel.y >= i32(push.height)) {
-        discard;
-    }
     let mat = materials[in.material];
-    // 贴图隐式 LOD 采样必须在非一致分支之前或同材质内执行；仅 MASK 材质按 base_color alpha 裁切。
+    // 贴图隐式 LOD 采样必须在非一致越界 discard 之前完成，保证奇数视口边缘 2×2 quad 偏导有效。
     let base_alpha = textureSample(
         textures[mat.tex_base_color],
         samplers[mat.sampler_index],
         in.uv,
     ).a * mat.base_color.a * in.color.a;
+    let pixel = vec2i(i32(in.clip.x), i32(in.clip.y));
+    if (pixel.x < 0 || pixel.y < 0 || pixel.x >= i32(push.width) || pixel.y >= i32(push.height)) {
+        discard;
+    }
     if (mat.alpha_mode == ALPHA_MODE_MASK && base_alpha < mat.alpha_cutoff) {
         discard;
     }

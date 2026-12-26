@@ -1,16 +1,16 @@
 // 阴影硬件比较采样与物理 PCSS 公共片段：
 // - 单张 5 层 texture_depth_2d_array（layer 0/1 为双缓冲 c0，layer 2/3/4 为持久缓存 c1..c3）
 // - 硬件 sampler_comparison（CompareOp::GREATER_OR_EQUAL，2×2 硬件双线性 PCF）
-// - 世界角半径物理 PCSS + 全亮/全遮挡双端早退 + RPDB 接收面斜率偏置 + IGN 蓝噪声旋转
-// - IGN 抖动单采样级联过渡 / 双级平滑混合 + 末级远距平滑淡出
+// - 世界角半径物理 PCSS + 全亮/全遮挡双端早退 + RPDB 接收面斜率偏置 + 8×8 蓝噪声旋转
+// - 蓝噪声抖动单采样级联过渡 / 双级平滑混合 + 末级远距平滑淡出
 //
 // 调用入口须声明全局：
 //   shadow: ShadowUniforms
 //   shadow_map_array: texture_depth_2d_array
 //   shadow_cmp_sampler: sampler_comparison
 // #import core/math
+// #import lighting/shadow_ubo
 
-const SHADOW_GOLDEN_ANGLE: f32 = GOLDEN_ANGLE;
 // 预计算黄金角旋转矩阵分量（cos/sin(GOLDEN_ANGLE)），省去每像素每级联的三角函数开销。
 const SHADOW_STEP_C: f32 = -0.73736888;
 const SHADOW_STEP_S: f32 = 0.67549029;
@@ -19,14 +19,11 @@ const SHADOW_FAR_FADE_FRACTION: f32 = 0.12;
 const SHADOW_FLAG_PCSS: u32 = 1u;
 const SHADOW_FLAG_SMOOTH_BLEND: u32 = 2u;
 const SHADOW_FLAG_TRANSPARENT: u32 = 4u;
+const SHADOW_FLAG_RT_BACKEND: u32 = 8u;
 
 fn shadow_layer(ci: u32) -> i32 {
     let c0_layer = i32(shadow.map_size.z + 0.5);
     return select(i32(ci + 1u), c0_layer, ci == 0u);
-}
-
-fn shadow_ign(pixel: vec2f) -> f32 {
-    return ign_noise(pixel);
 }
 
 struct ShadowCascadePick {
@@ -69,7 +66,7 @@ fn shadow_rpdb_analytic(ci: u32, n: vec3f, no_l: f32, texel_world: f32, inv_span
     return slope_texel * (texel_world * inv_span * map_size);
 }
 
-// 单级联硬件 PCF / 物理 PCSS v2：配合 D32_SFLOAT 与深度重建几何平面法线，
+// 单级联硬件 PCF / 物理 PCSS：配合 D32_SFLOAT 与深度重建几何平面法线，
 // 仅需轻量法线抬升（抑制薄壳穿缝白线与 Peter-Panning）+ Blocker/PCF 双向解析 RPDB。
 fn shadow_eval_cascade(
     ci: u32,
@@ -195,7 +192,7 @@ fn shadow_eval_cascade(
     return lit * inv_pcf_taps;
 }
 
-// 全屏 ScreenShadow 入口调用：选级 + IGN 抖动/双级平滑过渡（闭环 F30）+ 远距平滑淡出。
+// 全屏 ScreenShadow 入口调用：选级 + 蓝噪声抖动/双级平滑过渡 + 远距平滑淡出。
 fn shadow_eval_screen(
     world_pos: vec3f,
     n: vec3f,
@@ -261,13 +258,13 @@ fn shadow_eval_screen(
     return mix(vis, 1.0, far_fade);
 }
 
-// 透明层轻量 4-tap 硬件 PCF（供 transparent_forward.wgsl 接影，遵循同一开关与远距淡出）。
+// 透明层轻量 4-tap 硬件 PCF（遵循同一开关与远距淡出；光追阴影后端未写 CSM 深度阵列时安全旁路）。
 fn shadow_visibility_fast(world_pos: vec3f, n: vec3f, light_dir: vec3f, pixel: vec2f) -> f32 {
     if (shadow.map_size.y < 0.5) {
         return 1.0;
     }
     let flags = u32(shadow.pcss_params.w + 0.5);
-    if ((flags & SHADOW_FLAG_TRANSPARENT) == 0u) {
+    if ((flags & SHADOW_FLAG_TRANSPARENT) == 0u || (flags & SHADOW_FLAG_RT_BACKEND) != 0u) {
         return 1.0;
     }
     let pick = shadow_pick_cascade(world_pos);

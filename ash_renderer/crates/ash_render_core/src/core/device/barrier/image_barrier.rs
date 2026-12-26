@@ -168,9 +168,9 @@ impl ImageBarrier {
         }
     }
 
-    /// 深度只读转回附件（透明层 LOAD 测深）。src 含 SHADER_READ（合成采样读过）与
-    /// LATE_FRAGMENT_TESTS（前序深度写入完成）；附带颜色内存依赖由 `record_with_memory`
-    /// 自动并入对应 `MemoryBarrierDesc` 的阶段掩码。
+    /// 深度只读转回附件（透明层 LOAD 测深）。src 覆盖 `FRAGMENT_SHADER`（合成采样）、
+    /// `COMPUTE_SHADER`（SCGI/SSAO/SSR 计算采样）与 `LATE_FRAGMENT_TESTS`（前序深度写入完成）；
+    /// 附带颜色内存依赖由 `record_with_memory` 自动并入对应 `MemoryBarrierDesc` 的阶段掩码。
     pub fn depth_read_only_to_attachment(image: vk::Image) -> Self {
         Self {
             image,
@@ -178,6 +178,7 @@ impl ImageBarrier {
             old_layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             new_layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             src_stage: vk::PipelineStageFlags::FRAGMENT_SHADER
+                | vk::PipelineStageFlags::COMPUTE_SHADER
                 | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             src_access: vk::AccessFlags::SHADER_READ
                 | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,

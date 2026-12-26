@@ -1,5 +1,6 @@
 // GI 调试视图调色公共片段：供覆盖图（patch_view）与体素线框（voxel_wire）共用。
 // 只包含调试色阶、视图路由与显示域编码，不引入任何运行时业务管线开销。
+// #import core/color_space
 // #import gi/cell
 
 // 位置偏离阈值（体素倍数，离面垂直距离）：视图 7 以此为绿/黄/红分界。
@@ -169,7 +170,7 @@ fn view_color(
     }
 }
 
-// LDR 目标按线性值直存，写 swapchain 时 SRGB 视图做一次编码；调色板按显示域给值，这里预补偿到线性域。
-fn display_encode(c: vec3f) -> vec3f {
-    return pow(clamp(c, vec3f(0.0), vec3f(1.0)), vec3f(2.2));
+// 将显示域调试调色板精确解码至线性域（由交换链 SRGB 视图在写出时统一编码一次）。
+fn display_to_linear(c: vec3f) -> vec3f {
+    return srgb_decode(clamp(c, vec3f(0.0), vec3f(1.0)));
 }

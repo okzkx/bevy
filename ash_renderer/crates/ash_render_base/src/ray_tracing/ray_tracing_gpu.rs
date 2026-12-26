@@ -22,11 +22,12 @@ use ash_render_core::resident::tables::instance_table::InstanceTable;
 use ash_render_core::stats::prepared::SegmentOutcome;
 
 use super::config::RayTracingSettings;
+use super::frame_state::{debug_segment_outcome, RayTracingFrameState, TlasDecisionInput};
 use super::passes::{ray_debug_draw, tlas_build_draw, RayTracingFrameDraw};
 use super::port::{GpuRayPickHit, GpuRayPickOutcome};
 use super::resources::{
-    RayDebugTargets, RayPickTarget, RayScene, RaySceneSet, RayTracingPipelines, TlasBuildMode,
-    RAY_PICK_PUSH_SIZE, RAY_PICK_RESULT_SIZE,
+    RayDebugTargets, RayPickTarget, RayScene, RaySceneSet, RayTracingPipelines, RAY_PICK_PUSH_SIZE,
+    RAY_PICK_RESULT_SIZE,
 };
 
 /// 单射线拾取查询参数。
@@ -67,113 +68,6 @@ pub struct RayTracingPrepared<'a> {
     pub ready_set: Option<DescSet>,
     pub tlas_outcome: SegmentOutcome,
     pub debug_outcome: SegmentOutcome,
-}
-
-/// 跨帧 TLAS 构建状态机（每帧槽独立跟踪已构建版本，静态场景零重复构建）。
-struct RayTracingFrameState {
-    /// 每帧槽已同步至 BLAS 地址表的 `(blas_generation, lod_generation)`；
-    /// 逐槽独立追踪，仅更新当前被 fence 确认空闲的槽位，消除跨帧写读竞态。
-    slot_blas_addr_version: [(u64, u64); MAX_FRAMES_IN_FLIGHT],
-    /// 场景或变换发生变化时递增的全局代际；`full_epoch` 记录必须全量 `BUILD` 的代际。
-    scene_epoch: u64,
-    full_epoch: u64,
-    slot_built: [bool; MAX_FRAMES_IN_FLIGHT],
-    slot_scene_epoch: [u64; MAX_FRAMES_IN_FLIGHT],
-    slot_full_epoch: [u64; MAX_FRAMES_IN_FLIGHT],
-    slot_blas_generation: [u64; MAX_FRAMES_IN_FLIGHT],
-    slot_tlas_generation: [u64; MAX_FRAMES_IN_FLIGHT],
-    slot_instance_count: [u32; MAX_FRAMES_IN_FLIGHT],
-    slot_mask_alpha_test: [bool; MAX_FRAMES_IN_FLIGHT],
-}
-
-impl Default for RayTracingFrameState {
-    fn default() -> Self {
-        Self {
-            slot_blas_addr_version: [(u64::MAX, u64::MAX); MAX_FRAMES_IN_FLIGHT],
-            scene_epoch: 1,
-            full_epoch: 1,
-            slot_built: [false; MAX_FRAMES_IN_FLIGHT],
-            slot_scene_epoch: [0; MAX_FRAMES_IN_FLIGHT],
-            slot_full_epoch: [0; MAX_FRAMES_IN_FLIGHT],
-            slot_blas_generation: [u64::MAX; MAX_FRAMES_IN_FLIGHT],
-            slot_tlas_generation: [u64::MAX; MAX_FRAMES_IN_FLIGHT],
-            slot_instance_count: [0; MAX_FRAMES_IN_FLIGHT],
-            slot_mask_alpha_test: [false; MAX_FRAMES_IN_FLIGHT],
-        }
-    }
-}
-
-/// `RayTracingFrameState::decide_tlas_mode` 的输入快照。
-#[derive(Clone, Copy)]
-struct TlasDecisionInput {
-    slot: usize,
-    instance_count: u32,
-    blas_pending: usize,
-    blas_generation: u64,
-    tlas_generation: u64,
-    dirty_hint: TlasDirtyHint,
-    dirty_models_empty: bool,
-}
-
-impl RayTracingFrameState {
-    /// 指定帧槽的 BLAS 地址表是否相对 `(blas_generation, lod_generation)` 过期。
-    #[must_use]
-    fn blas_addresses_stale(&self, slot: usize, blas_generation: u64, lod_generation: u64) -> bool {
-        self.slot_blas_addr_version[slot] != (blas_generation, lod_generation)
-    }
-
-    /// 标记指定帧槽的 BLAS 地址表已同步至 `(blas_generation, lod_generation)`。
-    fn mark_blas_addresses_synced(&mut self, slot: usize, blas_generation: u64, lod_generation: u64) {
-        self.slot_blas_addr_version[slot] = (blas_generation, lod_generation);
-    }
-
-    /// 推进场景代际并裁决本槽 TLAS 构建模式（`None` = 静态复用 / 空场，`Build` / `Update`）。
-    fn decide_tlas_mode(&mut self, query: TlasDecisionInput) -> Option<TlasBuildMode> {
-        let changed = !query.dirty_hint.scene_clean || !query.dirty_models_empty;
-        if changed {
-            self.scene_epoch = self.scene_epoch.wrapping_add(1);
-            if !query.dirty_hint.model_only || query.dirty_hint.lod_pending {
-                self.full_epoch = self.scene_epoch;
-            }
-        }
-        if query.instance_count == 0 {
-            return None;
-        }
-        let slot = query.slot;
-        let need_full_build = !self.slot_built[slot]
-            || query.blas_pending > 0
-            || query.blas_generation != self.slot_blas_generation[slot]
-            || query.tlas_generation != self.slot_tlas_generation[slot]
-            || query.instance_count != self.slot_instance_count[slot]
-            || query.dirty_hint.mask_alpha_test != self.slot_mask_alpha_test[slot]
-            || self.slot_full_epoch[slot] != self.full_epoch;
-        if need_full_build {
-            self.slot_built[slot] = true;
-            self.slot_scene_epoch[slot] = self.scene_epoch;
-            self.slot_full_epoch[slot] = self.full_epoch;
-            self.slot_blas_generation[slot] = query.blas_generation;
-            self.slot_tlas_generation[slot] = query.tlas_generation;
-            self.slot_instance_count[slot] = query.instance_count;
-            self.slot_mask_alpha_test[slot] = query.dirty_hint.mask_alpha_test;
-            return Some(TlasBuildMode::Build);
-        }
-        if self.slot_scene_epoch[slot] != self.scene_epoch {
-            self.slot_scene_epoch[slot] = self.scene_epoch;
-            return Some(TlasBuildMode::Update);
-        }
-        None
-    }
-}
-
-/// 调试视图段的追踪结果裁决（空场或未分配时不得误报 `Recorded`）。
-fn debug_segment_outcome(debug_enabled: bool, debug_recorded: bool) -> SegmentOutcome {
-    if !debug_enabled {
-        SegmentOutcome::Disabled("RayTracingSettings.debug=false")
-    } else if debug_recorded {
-        SegmentOutcome::Recorded
-    } else {
-        SegmentOutcome::AutoSkipped("空场")
-    }
 }
 
 /// 光线求交初始化阶段 A 产物（设备支持时才存在）。
@@ -266,24 +160,11 @@ impl RenderPackLifecycle for RayTracingGpu {
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
-        self.pipelines
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
+        self.pipelines.reload_if_affected(r)
     }
 }
 
 impl RayTracingGpu {
-
-    /// 窗口 resize 时按需重建调试图（默认 `debug=false` 零开销）；`scene_set` 与分辨率无关。
-    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.debug_targets.resize_idle(ctx, extent)
-    }
-
-    /// 窗口 resize 兼容入口（内部转 `resize_idle`）。
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.debug_targets.resize(ctx, extent)
-    }
-
     /// 供 GI `estimation`/`light_sampling`/`emissive_build` 与 RT 阴影取当前槽场景求交集
     ///（`RAY_SCENE_SET_DESC`；未绑定时返回 `None`，resize 期间持续保持 `Some`）。
     #[must_use]
@@ -329,6 +210,8 @@ impl RayTracingGpu {
         wait: &mut dyn FnMut() -> Result<()>,
     ) -> Result<RayTracingPrepared<'a>> {
         if !input.settings.enabled {
+            // 关闭时整体复位跨帧 TLAS/BLAS 地址状态机，保证后续重开必刷新地址表并全量 BUILD
+            self.state = RayTracingFrameState::default();
             self.last_instances = 0;
             self.last_tlas_slot = None;
             self.debug_targets
@@ -352,6 +235,7 @@ impl RayTracingGpu {
         let ready = self.scene_set.ensure_bindings(handles, input.pool)?;
         let debug_skip = debug_segment_outcome(input.settings.debug, false);
         if !ready {
+            self.state.invalidate_slots();
             self.last_instances = 0;
             self.last_tlas_slot = None;
             return Ok(RayTracingPrepared {
@@ -372,6 +256,8 @@ impl RayTracingGpu {
         }
 
         let Some(instance_buffer) = input.instance_table.tlas_instance_buffer(input.slot) else {
+            self.state.invalidate_slots();
+            self.last_tlas_slot = None;
             return Ok(RayTracingPrepared {
                 draw: None,
                 ready_set,
@@ -379,10 +265,13 @@ impl RayTracingGpu {
                 debug_outcome: debug_skip,
             });
         };
-        let instance_address = input.ctx.buffer_address(instance_buffer);
+        // Safety：本实例仅在 ray_tracing_support 启用 BDA 时构建，instance_buffer 携带 BDA 用途且存活。
+        let instance_address = unsafe { input.ctx.buffer_address(instance_buffer) };
         let (Some(vertex_base), Some(index_base)) =
             (input.pool.vertex_address(), input.pool.index_address())
         else {
+            self.state.invalidate_slots();
+            self.last_tlas_slot = None;
             return Ok(RayTracingPrepared {
                 draw: None,
                 ready_set,
@@ -459,20 +348,20 @@ impl RayTracingGpu {
         }
         if self.last_instances > 0
             && self.scene_set.bindings_ready()
-            && self.state.slot_built[slot]
+            && self.state.is_slot_built(slot)
         {
             self.last_tlas_slot = Some(slot);
         }
     }
 
-    /// 返回当前可用于单射线精确拾取的最近已提交 TLAS 帧槽；未就绪或空场时为 `None`。
+    /// 返回当前可用于单射线精确拾取或统计对账的最近已提交 TLAS 帧槽；未就绪或空场时为 `None`。
     #[must_use]
     pub(crate) fn pickable_tlas_slot(&self) -> Option<usize> {
         if self.last_instances == 0 || !self.scene_set.bindings_ready() {
             return None;
         }
         self.last_tlas_slot
-            .filter(|&slot| self.state.slot_built[slot])
+            .filter(|&slot| self.state.is_slot_built(slot))
     }
 
     /// 在调用方已排空在飞帧的前提下，派发 1 条 compute 线程执行硬件 TLAS 单射线拾取并读回 32B 结果。
@@ -489,7 +378,7 @@ impl RayTracingGpu {
     ) -> Result<GpuRayPickOutcome> {
         if self.last_instances == 0
             || !self.scene_set.bindings_ready()
-            || !self.state.slot_built[tlas_slot]
+            || !self.state.is_slot_built(tlas_slot)
         {
             return Ok(GpuRayPickOutcome::Unavailable);
         }
@@ -572,121 +461,5 @@ impl RayTracingGpu {
 
     pub(super) fn debug_targets_mut(&mut self) -> &mut RayDebugTargets {
         &mut self.debug_targets
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{debug_segment_outcome, RayTracingFrameState, TlasDecisionInput, TlasDirtyHint};
-    use crate::ray_tracing::resources::TlasBuildMode;
-    use ash_render_core::stats::prepared::SegmentOutcome;
-
-    fn query(
-        slot: usize,
-        instance_count: u32,
-        blas_generation: u64,
-        dirty_hint: TlasDirtyHint,
-        dirty_models_empty: bool,
-    ) -> TlasDecisionInput {
-        TlasDecisionInput {
-            slot,
-            instance_count,
-            blas_pending: 0,
-            blas_generation,
-            tlas_generation: 0,
-            dirty_hint,
-            dirty_models_empty,
-        }
-    }
-
-    #[test]
-    fn empty_scene_with_debug_enabled_reports_auto_skipped_not_recorded() {
-        assert_eq!(
-            debug_segment_outcome(false, false),
-            SegmentOutcome::Disabled("RayTracingSettings.debug=false")
-        );
-        assert_eq!(
-            debug_segment_outcome(true, false),
-            SegmentOutcome::AutoSkipped("空场")
-        );
-        assert_eq!(debug_segment_outcome(true, true), SegmentOutcome::Recorded);
-    }
-
-    #[test]
-    fn tlas_state_reuses_static_scene_and_refits_model_only_changes() {
-        let mut state = RayTracingFrameState::default();
-        let clean = TlasDirtyHint {
-            scene_clean: true,
-            model_only: false,
-            lod_pending: false,
-            mask_alpha_test: true,
-        };
-        // 空场不建 TLAS
-        assert_eq!(state.decide_tlas_mode(query(0, 0, 0, clean, true)), None);
-        // 首帧两槽均全量 Build
-        assert_eq!(
-            state.decide_tlas_mode(query(0, 10, 1, clean, true)),
-            Some(TlasBuildMode::Build)
-        );
-        assert_eq!(
-            state.decide_tlas_mode(query(1, 10, 1, clean, true)),
-            Some(TlasBuildMode::Build)
-        );
-        // 静态场景后续复用跳过
-        assert_eq!(state.decide_tlas_mode(query(0, 10, 1, clean, true)), None);
-        // 仅变换变化走 Update（两槽各一次）
-        let moved = TlasDirtyHint {
-            scene_clean: false,
-            model_only: true,
-            lod_pending: false,
-            mask_alpha_test: true,
-        };
-        assert_eq!(
-            state.decide_tlas_mode(query(0, 10, 1, moved, false)),
-            Some(TlasBuildMode::Update)
-        );
-        assert_eq!(
-            state.decide_tlas_mode(query(1, 10, 1, clean, true)),
-            Some(TlasBuildMode::Update)
-        );
-        // 拓扑/遮罩标志变化必须回退全量 Build
-        let mask_flipped = TlasDirtyHint {
-            mask_alpha_test: false,
-            ..clean
-        };
-        assert_eq!(
-            state.decide_tlas_mode(query(0, 10, 1, mask_flipped, true)),
-            Some(TlasBuildMode::Build)
-        );
-    }
-
-    #[test]
-    fn blas_address_sync_tracks_each_flight_slot_independently() {
-        let mut state = RayTracingFrameState::default();
-        // 初始两槽均过期
-        assert!(state.blas_addresses_stale(0, 0, 0));
-        assert!(state.blas_addresses_stale(1, 0, 0));
-
-        // 仅同步槽 0：槽 1 必须仍保持过期（绝不可被跨槽标记为已同步）
-        state.mark_blas_addresses_synced(0, 0, 0);
-        assert!(!state.blas_addresses_stale(0, 0, 0));
-        assert!(state.blas_addresses_stale(1, 0, 0));
-
-        // 同步槽 1 后双槽均新鲜
-        state.mark_blas_addresses_synced(1, 0, 0);
-        assert!(!state.blas_addresses_stale(0, 0, 0));
-        assert!(!state.blas_addresses_stale(1, 0, 0));
-
-        // BLAS 代际递增：两槽同时过期，后续逐槽各自同步
-        assert!(state.blas_addresses_stale(0, 1, 0));
-        assert!(state.blas_addresses_stale(1, 1, 0));
-        state.mark_blas_addresses_synced(0, 1, 0);
-        assert!(!state.blas_addresses_stale(0, 1, 0));
-        assert!(state.blas_addresses_stale(1, 1, 0));
-
-        // LOD 组代际递增同样触发双槽逐槽刷新
-        state.mark_blas_addresses_synced(1, 1, 0);
-        assert!(state.blas_addresses_stale(0, 1, 1));
-        assert!(state.blas_addresses_stale(1, 1, 1));
     }
 }

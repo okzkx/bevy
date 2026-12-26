@@ -7,8 +7,6 @@
 
 use ash::vk;
 
-pub use ash_common::error::{fatal_gate, fatal_pending, tier_handler};
-
 #[derive(Debug, thiserror::Error)]
 pub enum VulkanError {
     /// swapchain 与 surface 不再兼容（典型：窗口 resize/最小化）——重建后下一帧重试即可

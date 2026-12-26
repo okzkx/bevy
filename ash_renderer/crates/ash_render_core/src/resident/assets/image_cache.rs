@@ -84,20 +84,6 @@ impl ImageCache {
         self.graveyard.push((image, ticket));
     }
 
-    /// 同身份内容替换（非流送默认元信息）：旧图进待销毁账，旧槽位交回表。
-    #[allow(dead_code)]
-    pub fn swap_commit(
-        &mut self,
-        id: AssetId<BevyImage>,
-        image: GpuImage,
-        ticket: Ticket,
-        slots: SlotBinding,
-        tables: &mut BindlessTextureTable,
-    ) {
-        let info = ImageMipInfo::full_static(&image);
-        self.swap_commit_with_mip(id, image, ticket, slots, info, tables);
-    }
-
     /// 同身份内容或 Mip 级别替换：旧图进待销毁账，旧槽位交回表（未驻留的身份直接登记）。
     /// **必须在 [`BindlessTextureTable::publish`] 之后调用**：先发布再交回，同参数采样器的
     /// 引用数才不会中途归零。

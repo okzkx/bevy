@@ -1,8 +1,8 @@
-//! Vulkan 渲染层顶层聚合门面：汇总 4 个渲染子包出口与全仓 `registry` 契约总表（70 管线 / 38 集）。
+//! Vulkan 渲染层顶层聚合门面：汇总 4 个渲染子包出口与全仓 `registry` 契约总表（71 管线 / 38 集 / 51 布局守卫）。
 
 mod registry;
 
-pub(crate) use self::registry::{ALL_PIPELINES, ALL_SETS};
+pub(crate) use self::registry::{ALL_LAYOUT_GATES, ALL_PIPELINES, ALL_SETS};
 
 pub use ash_render_core::{
     aabb_visible, convert_mesh, decode_lod_gap_bits, frame_uniform_abi, frustum_planes, image_abi,

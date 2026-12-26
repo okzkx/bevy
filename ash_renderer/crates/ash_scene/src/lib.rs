@@ -31,15 +31,13 @@ pub use mechanism::{
 };
 
 // mechanism/editing
-pub use mechanism::SceneLightKind;
 pub use mechanism::{
-    apply_transform_edit, apply_transform_edits, load_image_slot, load_mesh_rebind,
-    load_world_scene_with_mode, mutate_asset, reload_asset_path, replace_handles,
-    resolve_primitive_source, spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes,
-    AssetOpError, EntityRow, HandleSwapReadback, MutateAsset, ObjectOpError, SceneTreeCache,
+    apply_transform_edit, load_image_slot, load_mesh_rebind, load_world_scene_with_mode,
+    mutate_asset, reload_asset_path, replace_handles, resolve_primitive_source,
+    spawn_primitive_clone, spawn_with_loaded_mesh, unload_world_scenes, AssetOpError, EntityRow,
+    HandleSwapReadback, MutateAsset, ObjectOpError, SceneLightKind, SceneTreeCache,
     SceneTreeFilter, SceneTreeIndex, SceneTreeNode, TextureThumbData, TextureThumbOutcome,
-    TextureThumbnailCache, TransformEdit, TransformEditError, TransformEditQueue,
-    UnloadWorldSummary, TREE_MAX_DEPTH,
+    TextureThumbnailCache, TransformEdit, TransformEditError, UnloadWorldSummary, TREE_MAX_DEPTH,
 };
 
 // mechanism/generation

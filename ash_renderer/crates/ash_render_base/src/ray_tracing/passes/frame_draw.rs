@@ -95,9 +95,11 @@ impl RayTracingFrameDraw<'_> {
         if let Some(build) = &self.tlas_build {
             // 无附加屏障：紧随其后的 tlas.record_build 前置屏障已同时覆盖
             // COMPUTE_SHADER|AS_BUILD → AS_BUILD，避免重复发两道计算屏障。
-            build
-                .pass
-                .record_no_barrier(device, cb, &[instance_set], &build.push, build.groups);
+            unsafe {
+                build
+                    .pass
+                    .record_no_barrier(device, cb, &[instance_set], &build.push, build.groups);
+            }
             self.tlas.record_build(
                 cb,
                 slot,
@@ -132,14 +134,14 @@ impl RayTracingFrameDraw<'_> {
                 (vk::AccessFlags::empty(), vk::AccessFlags::SHADER_WRITE),
             )
             .record(device, cb);
+            debug.pass.record_no_barrier(
+                device,
+                cb,
+                &[instance_set, frame_set, debug.scene_set, debug.debug_set],
+                &debug.push,
+                debug.groups,
+            );
         }
-        debug.pass.record_no_barrier(
-            device,
-            cb,
-            &[instance_set, frame_set, debug.scene_set, debug.debug_set],
-            &debug.push,
-            debug.groups,
-        );
     }
 }
 

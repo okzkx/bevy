@@ -3,10 +3,11 @@
 //! 复用 [`ColorTarget::new_storage_sampled`] 与 [`init_images_from_undefined`]，
 //! 全部句柄由 RAII 子结构管理，零手写 `Drop`、零半建泄漏。
 
-use ash::{vk, Device};
+use ash::vk;
 
-use ash_render_core::error::{Result, VulkanError};
+use ash_render_core::error::Result;
 use ash_render_core::core::binding::descriptor_writer::DescriptorWriter;
+use ash_render_core::core::binding::owned_set_group::OwnedSetGroup;
 use ash_render_core::core::binding::set_layout::{
     BindingDesc, DescKind, DescSet, SetLayout, SetLayoutDesc,
 };
@@ -40,63 +41,6 @@ pub(crate) fn half_extent(extent: vk::Extent2D) -> vk::Extent2D {
     }
 }
 
-/// 单组描述符集布局 + 池 + 已分配集（RAII，Drop 先毁池再毁布局，建期任一步失败零泄漏）。
-struct OwnedSetGroup {
-    device: Device,
-    pool: vk::DescriptorPool,
-    layout: vk::DescriptorSetLayout,
-    sets: Vec<vk::DescriptorSet>,
-}
-
-impl OwnedSetGroup {
-    fn new(device: &Device, desc: &SetLayoutDesc, count: u32) -> Result<Self> {
-        let layout = desc.create(device)?;
-        let sizes = desc.pool_sizes_vec(count);
-        let pool = match unsafe {
-            device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(count)
-                    .pool_sizes(&sizes),
-                None,
-            )
-        } {
-            Ok(p) => p,
-            Err(e) => {
-                unsafe { device.destroy_descriptor_set_layout(layout, None) };
-                return Err(VulkanError::from(e));
-            }
-        };
-        let mut group = Self {
-            device: device.clone(),
-            pool,
-            layout,
-            sets: Vec::new(),
-        };
-        let layouts = vec![layout; count as usize];
-        group.sets = unsafe {
-            device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(pool)
-                    .set_layouts(&layouts),
-            )
-        }?;
-        Ok(group)
-    }
-
-    fn layout(&self, desc: &'static SetLayoutDesc) -> SetLayout {
-        SetLayout::new(desc, self.layout)
-    }
-}
-
-impl Drop for OwnedSetGroup {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_descriptor_pool(self.pool, None);
-            self.device.destroy_descriptor_set_layout(self.layout, None);
-        }
-    }
-}
-
 /// 每帧槽半/全分辨率 AO 目标 + 1×1 白 dummy（字段声明序即析构序：池/布局先于图像）。
 pub(crate) struct SsaoTargets {
     storage_group: OwnedSetGroup,
@@ -108,6 +52,8 @@ pub(crate) struct SsaoTargets {
     #[expect(dead_code, reason = "RAII 持有即保活：1×1 白 dummy 供关档采样集长期引用")]
     dummy: ColorTarget,
     written_slot: Option<usize>,
+    /// 已完成有效 AO 写入的帧槽位图（第 `slot` 位为 1 表示该槽可直接回读）。
+    valid_mask: u32,
 }
 
 impl SsaoTargets {
@@ -140,7 +86,7 @@ impl SsaoTargets {
         )?;
         let mut writer = DescriptorWriter::new(
             &SSAO_SAMPLE_SET_DESC,
-            sample_group.sets[MAX_FRAMES_IN_FLIGHT],
+            sample_group.raw_set(MAX_FRAMES_IN_FLIGHT),
         );
         writer.image(0, dummy.view(), vk::ImageLayout::GENERAL);
         writer.submit(device)?;
@@ -160,6 +106,7 @@ impl SsaoTargets {
             full: Vec::new(),
             dummy,
             written_slot: None,
+            valid_mask: 0,
         })
     }
 
@@ -198,6 +145,7 @@ impl SsaoTargets {
         self.half_size = vk::Extent2D::default();
         self.full_size = vk::Extent2D::default();
         self.written_slot = None;
+        self.valid_mask = 0;
 
         let half_size = half_extent(full_size);
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
@@ -230,7 +178,7 @@ impl SsaoTargets {
 
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
             let mut writer =
-                DescriptorWriter::new(&SSAO_STORAGE_SET_DESC, self.storage_group.sets[slot]);
+                DescriptorWriter::new(&SSAO_STORAGE_SET_DESC, self.storage_group.raw_set(slot));
             writer
                 .image(0, self.half[slot].view(), vk::ImageLayout::GENERAL)
                 .image(1, self.full[slot].view(), vk::ImageLayout::GENERAL);
@@ -238,7 +186,7 @@ impl SsaoTargets {
 
             let mut full_res = DescriptorWriter::new(
                 &SSAO_STORAGE_SET_DESC,
-                self.storage_group.sets[MAX_FRAMES_IN_FLIGHT + slot],
+                self.storage_group.raw_set(MAX_FRAMES_IN_FLIGHT + slot),
             );
             full_res
                 .image(0, self.full[slot].view(), vk::ImageLayout::GENERAL)
@@ -246,7 +194,7 @@ impl SsaoTargets {
             full_res.submit(device)?;
 
             let mut sample =
-                DescriptorWriter::new(&SSAO_SAMPLE_SET_DESC, self.sample_group.sets[slot]);
+                DescriptorWriter::new(&SSAO_SAMPLE_SET_DESC, self.sample_group.raw_set(slot));
             sample.image(0, self.full[slot].view(), vk::ImageLayout::GENERAL);
             sample.submit(device)?;
         }
@@ -258,36 +206,27 @@ impl SsaoTargets {
 
     #[must_use]
     pub(crate) fn layouts(&self) -> [SetLayout; 2] {
-        [
-            self.storage_group.layout(&SSAO_STORAGE_SET_DESC),
-            self.sample_group.layout(&SSAO_SAMPLE_SET_DESC),
-        ]
+        [self.storage_group.layout(), self.sample_group.layout()]
     }
 
     #[must_use]
     pub(crate) fn storage_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&SSAO_STORAGE_SET_DESC, self.storage_group.sets[slot])
+        self.storage_group.set(slot)
     }
 
     #[must_use]
     pub(crate) fn full_res_storage_set(&self, slot: usize) -> DescSet {
-        DescSet::new(
-            &SSAO_STORAGE_SET_DESC,
-            self.storage_group.sets[MAX_FRAMES_IN_FLIGHT + slot],
-        )
+        self.storage_group.set(MAX_FRAMES_IN_FLIGHT + slot)
     }
 
     #[must_use]
     pub(crate) fn sample_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&SSAO_SAMPLE_SET_DESC, self.sample_group.sets[slot])
+        self.sample_group.set(slot)
     }
 
     #[must_use]
     pub(crate) fn dummy_sample_set(&self) -> DescSet {
-        DescSet::new(
-            &SSAO_SAMPLE_SET_DESC,
-            self.sample_group.sets[MAX_FRAMES_IN_FLIGHT],
-        )
+        self.sample_group.set(MAX_FRAMES_IN_FLIGHT)
     }
 
     pub(crate) fn half_extent(&self) -> vk::Extent2D {
@@ -305,7 +244,33 @@ impl SsaoTargets {
     }
 
     pub(crate) fn mark_written(&mut self, slot: usize) {
-        self.written_slot = Some(slot);
+        if slot < MAX_FRAMES_IN_FLIGHT {
+            self.written_slot = Some(slot);
+            self.valid_mask |= 1u32 << slot;
+        }
+    }
+
+    /// 本帧未执行 SSAO 时使该槽失效，避免统计接口回读过期画面。
+    pub(crate) fn clear_slot(&mut self, slot: usize) {
+        if slot >= MAX_FRAMES_IN_FLIGHT {
+            return;
+        }
+        self.valid_mask &= !(1u32 << slot);
+        if self.written_slot == Some(slot) {
+            self.written_slot = (0..MAX_FRAMES_IN_FLIGHT).find(|&s| self.is_slot_valid(s));
+        }
+    }
+
+    /// 场景卸载时清空全部槽位的写入新鲜度标记。
+    pub(crate) fn reset_written(&mut self) {
+        self.written_slot = None;
+        self.valid_mask = 0;
+    }
+
+    /// 指定帧槽是否已完成有效 AO 写入。
+    #[must_use]
+    pub(crate) fn is_slot_valid(&self, slot: usize) -> bool {
+        slot < MAX_FRAMES_IN_FLIGHT && (self.valid_mask & (1u32 << slot)) != 0
     }
 
     #[must_use]

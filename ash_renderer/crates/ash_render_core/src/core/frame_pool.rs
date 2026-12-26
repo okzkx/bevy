@@ -7,7 +7,7 @@
 //!   `MAX_FRAMES_IN_FLIGHT` 帧，且 fence 保证上一轮提交已执行完（提交失败一律报错退出，不会留下
 //!   signal 了没人等的信号量）；
 //! - render_finished：GPU → present engine，**按 swapchain image 分配**，住在
-//!   [`crate::render::Swapchain`]。fence 只证明提交执行完，不证明 present engine 已消费完；
+//!   [`crate::core::device::swapchain::Swapchain`]。fence 只证明提交执行完，不证明 present engine 已消费完；
 //!   同一 image 被再次 acquire 才证明它上一轮 present 已完成。
 //! - 深度附件按帧槽各一份（本体见 [`crate::core::target::depth`]）。同步证据：在飞的两帧
 //!   各用各的深度图；同槽两次使用之间隔着 `wait_for_slot` 的 fence。尺寸随 swapchain 重建
@@ -105,13 +105,13 @@ impl Drop for FramePoolBuildGuard<'_> {
 
 #[derive(bevy::prelude::Resource)]
 pub struct FramePool {
-    pub(super) device: Device,
+    device: Device,
     /// 图形队列（本池提交帧用；全程不变，与 device 同为出生一次的固定物）。
-    pub(super) queue: vk::Queue,
+    queue: vk::Queue,
     command_pool: vk::CommandPool,
-    pub(super) frames: Vec<Frame>,
+    frames: Vec<Frame>,
     /// 当前帧槽号，与 swapchain 的 image index 无关。
-    pub(super) current: usize,
+    current: usize,
     /// 深度附件当前尺寸（rebuild_depth 据此判断是否需要重建）。
     depth_extent: vk::Extent2D,
 }
@@ -243,8 +243,12 @@ impl FramePool {
         if self.depth_extent == extent {
             return Ok(());
         }
-        for frame in &mut self.frames {
-            frame.depth = DepthTarget::new(ctx, extent)?;
+        // 全部新深度附件创建成功后再原子替换，避免中途失败导致各帧槽尺寸不一致
+        let new_depths = (0..self.frames.len())
+            .map(|_| DepthTarget::new(ctx, extent))
+            .collect::<Result<Vec<_>>>()?;
+        for (frame, depth) in self.frames.iter_mut().zip(new_depths) {
+            frame.depth = depth;
         }
         self.depth_extent = extent;
         debug!(
@@ -295,7 +299,7 @@ impl FramePool {
 
     /// 帧首：等本槽上一轮提交完成，重置命令缓冲（fence 的重置在提交前一刻）。
     ///
-    /// 坑：这里只等不重置 fence，重置挪到 [`Self::record_frame`] 提交前一刻。若在帧首重置，
+    /// 坑：这里只等不重置 fence，重置挪到帧录制提交前一刻。若在帧首重置，
     /// 之后任何提前 return（acquire OUT_OF_DATE / acquire 失败 / 重建失败）都会留下一个永远
     /// 没人 signal 的 fence，下一帧 `wait_for_fences(u64::MAX)` 永久卡死主线程和消息泵。
     ///

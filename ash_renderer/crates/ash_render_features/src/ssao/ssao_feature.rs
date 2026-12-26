@@ -12,7 +12,6 @@ use ash_render_core::core::binding::set_layout::SetLayouts;
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
 use ash_render_core::feature_pass::{
     FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, FeatureTier, RenderFeature,
     RenderPass, RenderPassQueue,
@@ -147,6 +146,12 @@ impl RenderFeature for SsaoFeature {
         let recorded = self.recorded_this_frame;
         self.recorded_this_frame = false;
         self.gpu.on_submitted(slot, recorded);
+    }
+
+    fn on_scene_unloaded(&mut self) {
+        self.recorded_this_frame = false;
+        self.pass.set_draw(None);
+        self.gpu.reset_written();
     }
 
     fn write_segment_trace(&self, trace: &mut FrameTrace) {

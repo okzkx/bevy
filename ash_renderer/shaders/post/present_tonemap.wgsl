@@ -2,25 +2,81 @@
 //（再交给 SMAA）。shader 输出线性值，硬件 ROP 写 LDR SRGB 时编码、SMAA 采样时解码回线性，
 // 最后写 swapchain 的 SRGB view 时编码一次，避免 8-bit 线性 UNORM 的暗部量化断层。
 //
-// 曲线（bloom_params.curve，BRP bloom_set / 管线控制窗口可切）：
+// 曲线（bloom_params.curve，BRP bloom_set 可切）：
 // curve=0 Narkowicz 2015 逐通道拟合（对照用）；
-// curve=1 完整 ACES，函数名沿用 Filament 原名（出处见 .agents/docs/笔记/渲染/
-//   Filament 源码参考：色调映射与 Color Grading（8.6 对照基准）.md）。它的输入输出是
-//   linear Rec.2020，本 shader 的 HDR 是 linear sRGB，进曲线前后各转一次色域。
-// gain = 亮度增益（tonemap 前 AP1 颜色乘它；1.0 = 纯 ACES，1.667 = ACES_LEGACY
-// 观感），与曝光锚点（common/brdf.wgsl 的 EXPOSURE）分开调。
+// curve=1 完整 ACES（编译期合并矩阵直进直出 linear sRGB，内部走 AP0/AP1）。
+// gain = 亮度增益（tonemap 前 AP1 颜色乘它；1.0 = 纯 ACES，1.667 = ACES_LEGACY 观感），
+// 与曝光锚点（`common/lighting/brdf.wgsl` 的 EXPOSURE）独立调节。
 //
 // 接口：set0 = 帧 UBO（读 mode）；set1 = G-buffer 采样集（b2 hdr）；set2 =
 // bloom 参数集（b0 up0 / b1 闲置 / b2 采样器 / b3 参数 UBO）；set3 = 自动曝光的
 // 适应状态（b0 storage：x = 适应后的 log2 亮度，y = 全帧曝光倍数）；set4 = 显示域
-// 校色参数（common/color_grading.wgsl，默认关时整段旁路）。
-// 曝光是独立模块（shaders/post/exposure.wgsl），手动模式下倍数恒 1，本 shader
-// 与没有它时逐像素相同。
-// 调试显示模式（mode != 0）时 HDR 里是直出的可视化，跳过 bloom 与色调映射，免得失真。
+// 校色参数（默认关时整段旁路）。
+// 曝光是独立模块（`post/exposure.wgsl`），手动模式下倍数恒 1。
+// 调试显示模式（mode != 0）时 HDR 为直出可视化，跳过 bloom 与色调映射。
+// #import core/color_space
 // #import core/frame
 // #import core/fullscreen
 // #import post/tonemap_shared
-// #import post/color_grading
+
+// 显示域校色参数 UBO（96B，std140；字段序与 `ash_render_base::post::config::color_grading` 一致）。
+struct ColorGradingParams {
+    active_mix: f32,
+    strength: f32,
+    contrast: f32,
+    pivot: f32,
+    saturation: f32,
+    // 曝光偏移 EV：乘在 tonemap_input_color 的曝光倍数上（曲线前线性域）。
+    ev_log2: f32,
+    // Lift/Gamma/Gain 是否非中性：0 时跳过幂函数。
+    lgg_active: f32,
+    pad: f32,
+    lift: vec4f,
+    gamma: vec4f,
+    gain: vec4f,
+    wb_gain: vec4f,
+}
+
+// 保 0/1 端点的对称幂次对比度（在 pivot 处 C1 连续且斜率恒等于 contrast）。
+fn contrast_scurve(c_in: vec3f, pivot: f32, contrast: f32) -> vec3f {
+    let x = clamp(c_in, vec3f(0.0), vec3f(1.0));
+    let p = clamp(pivot, 1e-4, 1.0 - 1e-4);
+    let q = 1.0 - p;
+    let k = vec3f(max(contrast, 1e-4));
+    let lo = p * pow(max(x / p, vec3f(1e-7)), k);
+    let hi = vec3f(1.0) - q * pow(max((vec3f(1.0) - x) / q, vec3f(1e-7)), k);
+    let curved = select(hi, lo, x <= vec3f(p));
+    return select(curved, x, (x <= vec3f(0.0)) | (x >= vec3f(1.0)));
+}
+
+// 显示域校色：白平衡 → 对比 → 饱和 → Lift/Gamma/Gain；默认关闭时原样旁路。
+fn apply_color_grading(px: vec3f, g: ColorGradingParams) -> vec3f {
+    if (g.active_mix <= 0.5) {
+        return px;
+    }
+    var c = srgb_encode(clamp(px, vec3f(0.0), vec3f(1.0)));
+    c = c * g.wb_gain.rgb;
+    if (abs(g.contrast - 1.0) > 1e-6) {
+        c = contrast_scurve(c, g.pivot, g.contrast);
+    }
+    if (abs(g.saturation - 1.0) > 1e-6) {
+        let y = luma_rec709(c);
+        c = vec3f(y) + (c - vec3f(y)) * g.saturation;
+    }
+    if (g.lgg_active > 0.5) {
+        let base = max(c * g.gain.rgb + g.lift.rgb, vec3f(0.0));
+        let inv_gamma = 1.0 / max(g.gamma.rgb, vec3f(1e-4));
+        c = pow(base, inv_gamma);
+    }
+    c = clamp(c, vec3f(0.0), vec3f(1.0));
+    let s = clamp(g.strength, 0.0, 1.0);
+    var graded = srgb_decode(c);
+    if (s >= 1.0) {
+        return graded;
+    }
+    graded = mix(px, graded, s);
+    return graded;
+}
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(2) var hdr_tex: texture_2d<f32>;
@@ -41,11 +97,11 @@ fn aces_narkowicz(x: vec3f) -> vec3f {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3f(0.0), vec3f(1.0));
 }
 
-// —— 完整 ACES（输入输出 linear Rec.2020）——————————————————————————————————
+// —— 完整 ACES（直进直出 linear sRGB，编译期合并色域变换矩阵）————————————
 
 const RAD_TO_DEG: f32 = 57.29577951308232;
 
-// 色域基底矩阵（列主序，每行一列）；下方四个合成矩阵由它们相乘得出
+// 色域基底矩阵（列主序，每行一列）；下方两个合成矩阵由它们编译期相乘得出。
 const XYZ_TO_SRGB: mat3x3f = mat3x3f(
     3.2404542, -0.9692660, 0.0556434,
     -1.5371385, 1.8760108, -0.2040259,
@@ -55,16 +111,6 @@ const SRGB_TO_XYZ: mat3x3f = mat3x3f(
     0.4124560, 0.2126730, 0.0193339,
     0.3575760, 0.7151520, 0.1191920,
     0.1804380, 0.0721750, 0.9503040,
-);
-const XYZ_TO_REC2020: mat3x3f = mat3x3f(
-    1.7166634, -0.6666738, 0.0176425,
-    -0.3556733, 1.6164557, -0.0427770,
-    -0.2533681, 0.0157683, 0.9422433,
-);
-const REC2020_TO_XYZ: mat3x3f = mat3x3f(
-    0.6369530, 0.2626983, 0.0000000,
-    0.1446169, 0.6780088, 0.0280731,
-    0.1688558, 0.0592929, 1.0608272,
 );
 const AP1_TO_AP0: mat3x3f = mat3x3f(
     0.6954522414, 0.0447945634, -0.0055258826,
@@ -147,8 +193,9 @@ fn darkSurround_to_dimSurround(linearCV: vec3f) -> vec3f {
     let sum = XYZ.x + XYZ.y + XYZ.z;
     // XYZ_to_xyY：xy 分量归一，Y 原样（分母下限 1e-5）
     var xyY = vec3f(XYZ.xy / max(sum, 1e-5), XYZ.y);
-    xyY.z = clamp(xyY.z, 0.0, 65504.0);  // half 上界
-    xyY.z = pow(xyY.z, DIM_SURROUND_GAMMA);
+    xyY.z = clamp(xyY.z, 0.0, 65504.0);
+    // 避开纯黑像素上 pow(0.0, y) 退化路径。
+    xyY.z = select(0.0, pow(max(xyY.z, 1e-7), DIM_SURROUND_GAMMA), xyY.z > 0.0);
     // xyY_to_XYZ
     let a = xyY.z / max(xyY.y, 1e-5);
     let XYZ2 = vec3f(xyY.x * a, xyY.z, (1.0 - xyY.x - xyY.y) * a);
@@ -215,7 +262,7 @@ fn ACES(color: vec3f, brightness: f32) -> vec3f {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
-    let hdr = textureSampleLevel(hdr_tex, blit_sampler, in.uv, 0.0).rgb;
+    let hdr = sanitize_hdr(textureSampleLevel(hdr_tex, blit_sampler, in.uv, 0.0).rgb);
     if (frame.mode != 0u || bloom_params.tonemap < 0.5) {
         // 调试显示或 tonemap 关：HDR 原样输出
         return vec4f(hdr, 1.0);
@@ -223,18 +270,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     var bloom = vec3f(0.0);
     if (bloom_params.enabled > 0.5) {
         // 只取采样值：乘强度、加 hdr 的次序由 tonemap_shared 统一
-        bloom = textureSampleLevel(bloom_tex, bloom_sampler, in.uv, 0.0).rgb;
+        bloom = sanitize_hdr(textureSampleLevel(bloom_tex, bloom_sampler, in.uv, 0.0).rgb);
     }
     // 曝光偏移 EV 只在校色开启时生效（关时恒 0，exp2(0)=1 逐位恒等）
     let ev = select(0.0, grade.ev_log2, grade.active_mix > 0.5);
-    // 自动曝光倍数 + Bloom 叠加 + EV 都走公共片段：颜色校验面板的 B 域与这里同式
-    let color = tonemap_input_color(
+    // 自动曝光倍数 + Bloom 叠加 + EV 走公共片段，并与 color_scope B 域同式；再次清洗防极端 EV 溢出。
+    let color = sanitize_hdr(tonemap_input_color(
         hdr,
         bloom,
         bloom_params,
         exposure_scale_of(exposure_state[0]),
         ev,
-    );
+    ));
     var mapped: vec3f;
     if (bloom_params.curve < 0.5) {
         mapped = aces_narkowicz(color);

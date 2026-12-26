@@ -161,6 +161,43 @@ impl ColorTarget {
             view: a.view,
         })
     }
+
+    /// 建可清零的采样图目标（`SAMPLED | TRANSFER_DST`），供 1×1 兜底白图等一次性清零采样目标复用。
+    ///
+    /// # Errors
+    /// 格式不支持采样/传输清零或 Vulkan 创建/分配/绑定失败。
+    pub fn new_sampled_clearable(
+        ctx: &Context,
+        extent: vk::Extent2D,
+        format: vk::Format,
+        role: &str,
+    ) -> Result<Self> {
+        let features = unsafe {
+            ctx.instance
+                .get_physical_device_format_properties(ctx.physical_device, format)
+        }
+        .optimal_tiling_features;
+        let required =
+            vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::TRANSFER_DST;
+        if !features.contains(required) {
+            return Err(VulkanError::Init(format!(
+                "{role} 格式 {format:?} 的 optimal tiling features 不含 {required:?}"
+            )));
+        }
+        let a = attachment::create(
+            ctx,
+            extent,
+            format,
+            vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+            vk::ImageAspectFlags::COLOR,
+        )?;
+        Ok(Self {
+            device: ctx.device.clone(),
+            image: a.image,
+            memory: a.memory,
+            view: a.view,
+        })
+    }
 }
 
 impl Drop for ColorTarget {

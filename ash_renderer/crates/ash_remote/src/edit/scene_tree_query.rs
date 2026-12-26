@@ -1,6 +1,6 @@
-//! 升级版 `ash_renderer/scene_tree` 查询处理：
-//! - 无参或空对象 `{}` 严格保持旧版全树返回语义 `{ relevant, total, roots }`，100% 兼容既有脚本；
-//! - 带参数时启用增量缓存版本号（`if_none_match_gen`）、按父懒展开（`parent` / `lazy`）、
+//! `ash_renderer/scene_tree` 查询处理：
+//! - 无参或空对象 `{}` 返回完整嵌套树 `{ generation, relevant, total, roots }`；
+//! - 带参数时启用版本缓存（`if_none_match_gen`）、按父懒展开（`parent` / `lazy`）、
 //!   服务端名称与分类筛选（`query` / `filter` / `offset` / `limit`）以及 3D 点选祖先链（`ancestors_of`）。
 
 use bevy::prelude::*;
@@ -108,11 +108,11 @@ fn is_empty_params(params: &Option<Value>) -> bool {
     }
 }
 
-/// 统一执行 `ash_renderer/scene_tree`（兼容无参旧全树 + 增量/懒展开/搜索/祖先链新协议）。
+/// 执行 `ash_renderer/scene_tree` 查询（支持全树、版本缓存、懒展开、搜索筛选与祖先链）。
 pub(crate) fn handle_scene_tree(params: Option<Value>, world: &mut World) -> BrpResult {
     SceneTreeCache::ensure_fresh(world);
 
-    // 无参或空对象：100% 保持旧版全树格式，保证既有脚本零破坏。
+    // 无参或空对象：返回完整嵌套树结构。
     if is_empty_params(&params) {
         let cache = world.resource::<SceneTreeCache>();
         let index = cache.index();
@@ -144,6 +144,7 @@ pub(crate) fn handle_scene_tree(params: Option<Value>, world: &mut World) -> Brp
     if p.if_none_match_gen == Some(generation)
         && p.parent.is_none()
         && p.ancestors_of.is_none()
+        && p.offset.unwrap_or(0) == 0
         && p.query.as_deref().unwrap_or("").trim().is_empty()
         && filter == SceneTreeFilter::All
     {
@@ -214,33 +215,13 @@ pub(crate) fn handle_scene_tree(params: Option<Value>, world: &mut World) -> Brp
         }));
     }
 
-    // 3. 按父节点单层懒展开（parent=None 时返回顶层根节点列表）
-    if p.lazy || p.parent.is_some() || p.offset.is_some() || p.limit.is_some() {
-        let children = cache.children_of(p.parent);
-        let total_children = children.len();
-        let page: Vec<Value> = children
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .filter_map(|e| flat_node_json(e, cache, false))
-            .collect();
-        return Ok(json!({
-            "mode": "children",
-            "generation": generation,
-            "relevant": relevant,
-            "total": total,
-            "parent": p.parent.map(|e| e.to_string()),
-            "parent_bits": p.parent.map(Entity::to_bits),
-            "children_total": total_children,
-            "offset": offset,
-            "limit": limit,
-            "has_more": offset.saturating_add(page.len()) < total_children,
-            "items": page,
-        }));
-    }
-
-    // 4. 仅传了未命中的 if_none_match_gen：返回顶层根节点懒列表避免大场景意外炸包
-    let children = cache.children_of(None);
+    // 3. 按父节点单层懒展开（parent=None 时返回顶层根节点列表，覆盖仅传未命中 if_none_match_gen 的场景）
+    let target_parent = if p.lazy || p.parent.is_some() || p.offset.is_some() || p.limit.is_some() {
+        p.parent
+    } else {
+        None
+    };
+    let children = cache.children_of(target_parent);
     let total_children = children.len();
     let page: Vec<Value> = children
         .into_iter()
@@ -254,7 +235,8 @@ pub(crate) fn handle_scene_tree(params: Option<Value>, world: &mut World) -> Brp
         "generation": generation,
         "relevant": relevant,
         "total": total,
-        "parent": Value::Null,
+        "parent": target_parent.map(|e| e.to_string()),
+        "parent_bits": target_parent.map(Entity::to_bits),
         "children_total": total_children,
         "offset": offset,
         "limit": limit,
@@ -280,13 +262,29 @@ mod tests {
         assert_eq!(legacy["roots"][0]["children"].as_array().unwrap().len(), 1);
         let tree_gen = legacy["generation"].as_u64().unwrap();
 
-        let not_mod = handle_scene_tree(Some(json!({ "if_none_match_gen": tree_gen })), &mut world).unwrap();
+        let not_mod =
+            handle_scene_tree(Some(json!({ "if_none_match_gen": tree_gen })), &mut world).unwrap();
         assert_eq!(not_mod["unchanged"], true);
+
+        // offset > 0 翻页请求不得被 if_none_match_gen 短路吞掉。
+        let _root2 = world.spawn(Name::new("SecondRoot")).id();
+        world.resource_mut::<SceneTreeCache>().mark_dirty();
+        let fresh =
+            handle_scene_tree(Some(json!({ "lazy": true, "limit": 1 })), &mut world).unwrap();
+        let cur_gen = fresh["generation"].as_u64().unwrap();
+        let page2 = handle_scene_tree(
+            Some(json!({ "lazy": true, "offset": 1, "limit": 1, "if_none_match_gen": cur_gen })),
+            &mut world,
+        )
+        .unwrap();
+        assert_eq!(page2["mode"], "children");
+        assert_eq!(page2["unchanged"], false);
+        assert_eq!(page2["items"].as_array().unwrap().len(), 1);
+        assert!(page2.get("parent_bits").is_some());
 
         let lazy_roots = handle_scene_tree(Some(json!({ "lazy": true })), &mut world).unwrap();
         assert_eq!(lazy_roots["mode"], "children");
-        assert_eq!(lazy_roots["items"].as_array().unwrap().len(), 1);
-        assert_eq!(lazy_roots["items"][0]["child_count"], 1);
+        assert_eq!(lazy_roots["items"].as_array().unwrap().len(), 2);
 
         let search = handle_scene_tree(
             Some(json!({ "query": "hero", "filter": "light" })),

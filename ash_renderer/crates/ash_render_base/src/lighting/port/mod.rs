@@ -6,7 +6,7 @@ pub mod light_commands;
 
 pub use self::cluster_census::{read_cluster_census, ClusterCensusSnapshot, ClusterMismatch};
 pub use self::light_commands::{
-    read_light_stats, remove_light_port, spawn_light_port, update_light_port, LightEntrySnapshot,
-    LightParams, LightRemoveResult, LightSpawnResult, LightStatsSnapshot, LightUpdateParams,
-    LightUpdateResult,
+    local_light_sphere, read_light_stats, remove_light_port, spawn_light_port, update_light_port,
+    LightEntrySnapshot, LightParams, LightRemoveResult, LightSpawnResult, LightStatsSnapshot,
+    LightUpdateParams, LightUpdateResult,
 };

@@ -1,34 +1,27 @@
 //! Hi-Z 遮挡测试 compute 管线与录制输入（`[instance_set, hiz_occlusion]` 双集 + 80B push）。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::math::Mat4;
 
 use ash_common::bytes::{put_f32s, put_mat4, put_u32};
 use ash_render_core::error::Result;
-use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
+use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::{DescSet, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
 use ash_render_core::resident::tables::instance_table::INSTANCE_SET_DESC;
 
 use super::super::resources::HIZ_OCCLUSION_SET_DESC;
 
-pub(crate) static OCCLUSION_PIPELINE: PipelineDesc = PipelineDesc {
-    label: "occlusion",
-    shader: "occlusion",
-    entries: &[c"cs_main"],
-    sets: &[&INSTANCE_SET_DESC, &HIZ_OCCLUSION_SET_DESC],
-    push: Some(PushRange {
-        stages: vk::ShaderStageFlags::COMPUTE,
-        size: OCCLUSION_PUSH_SIZE,
-    }),
-    color_formats: &[],
-    depth_format: None,
-};
+pub(crate) static OCCLUSION_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "occlusion",
+    "occlusion",
+    &[&INSTANCE_SET_DESC, &HIZ_OCCLUSION_SET_DESC],
+    OCCLUSION_PUSH_SIZE,
+);
 
 /// compute push 总长（layout 声明 + WGSL `PushOcclusion` 同源）：
 /// mat4（64B）+ screen（8B @64）+ bound（u32 @72）+ 4B 垫 = 80B。
@@ -89,22 +82,9 @@ impl OcclusionPass {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.pipeline.reload_if_affected(
-            ctx,
-            &OCCLUSION_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    pub(crate) fn reload_if_affected(&mut self, reloader: &mut PipelineReloader<'_>) -> Result<()> {
+        reloader.compute(&mut self.pipeline, &OCCLUSION_PIPELINE)?;
+        Ok(())
     }
 
     #[must_use]
@@ -133,14 +113,16 @@ impl OcclusionDraw {
         command_buffer: vk::CommandBuffer,
         instance_set: DescSet,
     ) {
-        self.pass.record(
-            device,
-            command_buffer,
-            &[instance_set, self.hiz_set],
-            &self.push,
-            self.groups,
-            Handoff::ComputeRead,
-        );
+        unsafe {
+            self.pass.record(
+                device,
+                command_buffer,
+                &[instance_set, self.hiz_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeRead,
+            );
+        }
     }
 }
 

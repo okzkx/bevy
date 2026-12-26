@@ -264,24 +264,6 @@ impl GBufferTargets {
         Ok(())
     }
 
-    /// 随 swapchain 尺寸重建（extent 没变直接返回）：仅重建附件并 `reset_descriptor_pool`
-    /// 重写采样集，`set_layout`、`sampler` 与常规 `pool` 句柄全程保持不变。
-    ///
-    /// # Errors
-    /// 等待排空、池重置或新附件创建失败。
-    pub fn rebuild(
-        &mut self,
-        ctx: &Context,
-        extent: vk::Extent2D,
-        depth_views: &[vk::ImageView],
-    ) -> Result<()> {
-        if self.extent == extent {
-            return Ok(());
-        }
-        unsafe { ctx.device.device_wait_idle() }?;
-        self.rebuild_idle(ctx, extent, depth_views)
-    }
-
     fn rebuild_slot_targets(
         &mut self,
         ctx: &Context,

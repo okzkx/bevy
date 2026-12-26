@@ -36,6 +36,66 @@ pub struct LightParams {
 }
 
 impl LightParams {
+    /// 校验全部给定字段为有限值且落在物理/枚举合法区间。
+    fn validate(&self) -> Result<(), PortError> {
+        if let Some(pos) = self.pos
+            && !pos.iter().all(|v| v.is_finite())
+        {
+            return Err(PortError::invalid_params("pos 必须全为有限浮点数"));
+        }
+        if let Some(radius) = self.radius
+            && (!radius.is_finite() || radius <= 0.0)
+        {
+            return Err(PortError::invalid_params(format!(
+                "radius {radius} 非法——作用半径必须为有限正数"
+            )));
+        }
+        if let Some(color) = self.color
+            && !color.iter().all(|v| v.is_finite() && *v >= 0.0)
+        {
+            return Err(PortError::invalid_params("color 必须为非负有限 RGB"));
+        }
+        if let Some(intensity) = self.intensity
+            && (!intensity.is_finite() || intensity < 0.0)
+        {
+            return Err(PortError::invalid_params(format!(
+                "intensity {intensity} 非法——光照强度必须为非负有限数"
+            )));
+        }
+        if let Some(kind) = self.kind.as_deref()
+            && !kind.eq_ignore_ascii_case("point")
+            && !kind.eq_ignore_ascii_case("spot")
+        {
+            return Err(PortError::invalid_params(format!(
+                "type `{kind}` 非法（仅支持 \"point\" 或 \"spot\"）"
+            )));
+        }
+        if let Some(dir) = self.dir
+            && !dir.iter().all(|v| v.is_finite())
+        {
+            return Err(PortError::invalid_params("dir 必须全为有限浮点数"));
+        }
+        if let Some(inner) = self.inner_angle_deg
+            && (!inner.is_finite() || !(0.0..90.0).contains(&inner))
+        {
+            return Err(PortError::invalid_params(format!(
+                "inner_angle_deg {inner} 非法（须在 [0, 90) 度内）"
+            )));
+        }
+        if let Some(outer) = self.outer_angle_deg
+            && (!outer.is_finite() || !(0.0..90.0).contains(&outer))
+        {
+            return Err(PortError::invalid_params(format!(
+                "outer_angle_deg {outer} 非法（须在 [0, 90) 度内）"
+            )));
+        }
+        Ok(())
+    }
+
+/// 聚光灯默认内/外半角（度），新建与点光切聚光共用同一基准。
+const DEFAULT_SPOT_INNER_DEG: f32 = 20.0;
+const DEFAULT_SPOT_OUTER_DEG: f32 = 35.0;
+
     fn merge_onto(self, record: &mut LightRecord) {
         if let Some(pos) = self.pos {
             record.pos_radius[..3].copy_from_slice(&pos);
@@ -60,6 +120,12 @@ impl LightParams {
             } else {
                 LIGHT_TYPE_POINT
             };
+            // 点光首次切为聚光时补齐默认朝向与内外锥角，避免遗留零向量导致聚光熄灭。
+            if code == LIGHT_TYPE_SPOT && record.light_type() != LIGHT_TYPE_SPOT {
+                record.dir = [0.0, -1.0, 0.0, 0.0];
+                record.cos_inner = bevy::math::ops::cos(Self::DEFAULT_SPOT_INNER_DEG.to_radians());
+                record.cos_outer = bevy::math::ops::cos(Self::DEFAULT_SPOT_OUTER_DEG.to_radians());
+            }
             record.flags = (record.flags & !(0xFF << LIGHT_TYPE_SHIFT)) | (code << LIGHT_TYPE_SHIFT);
         }
         if let Some(d) = self.dir {
@@ -140,8 +206,7 @@ pub struct LightStatsSnapshot {
 /// # Errors
 /// 参数缺失 / 半径非正 / 容量耗尽。
 pub fn spawn_light_port(p: LightParams, world: &mut World) -> Result<LightSpawnResult, PortError> {
-    let mut lighting = res_mut::<LightingGpu>(world)?;
-    let table = lighting.clusters_mut();
+    p.validate()?;
     let pos = p
         .pos
         .ok_or_else(|| PortError::invalid_params("params 缺失：需要 pos（光源世界位置）"))?;
@@ -150,36 +215,27 @@ pub fn spawn_light_port(p: LightParams, world: &mut World) -> Result<LightSpawnR
         .ok_or_else(|| PortError::invalid_params("params 缺失：需要 color（线性 RGB）"))?;
     let radius = p.radius.unwrap_or(10.0);
     let intensity = p.intensity.unwrap_or(10.0);
-    if !radius.is_finite() || radius <= 0.0 {
-        return Err(PortError::invalid_params(format!(
-            "radius {radius} 非正——作用半径必须为有限正数"
-        )));
-    }
     let mut record = if p
         .kind
         .as_deref()
         .is_some_and(|k| k.eq_ignore_ascii_case("spot"))
     {
-        let dir = p
-            .dir
-            .map(|d| Vec3::from_array(d).normalize_or(Vec3::NEG_Y))
-            .unwrap_or(Vec3::NEG_Y);
-        let outer = p.outer_angle_deg.unwrap_or(35.0).to_radians();
-        let inner = p.inner_angle_deg.unwrap_or(20.0).to_radians();
         LightRecord::spot(SpotLightDesc {
             pos,
             radius,
             color,
             intensity,
-            dir: dir.to_array(),
-            inner_angle: inner,
-            outer_angle: outer,
+            dir: Vec3::NEG_Y.to_array(),
+            inner_angle: LightParams::DEFAULT_SPOT_INNER_DEG.to_radians(),
+            outer_angle: LightParams::DEFAULT_SPOT_OUTER_DEG.to_radians(),
             shadow: false,
         })
     } else {
         LightRecord::point(pos, radius, color, intensity, false)
     };
     p.merge_onto(&mut record);
+    let mut lighting = res_mut::<LightingGpu>(world)?;
+    let table = lighting.clusters_mut();
     let slot = table
         .spawn_light(record)
         .map_err(internal_err("光源 spawn 失败"))?;
@@ -193,18 +249,12 @@ pub fn spawn_light_port(p: LightParams, world: &mut World) -> Result<LightSpawnR
 /// 原位更新已注入光源的参数（槽号不变，下帧脏行生效）。
 ///
 /// # Errors
-/// 槽号不在场 / 半径非正 / 更新失败。
+/// 槽号不在场 / 参数非法 / 更新失败。
 pub fn update_light_port(
     p: LightUpdateParams,
     world: &mut World,
 ) -> Result<LightUpdateResult, PortError> {
-    if let Some(radius) = p.changes.radius
-        && (!radius.is_finite() || radius <= 0.0)
-    {
-        return Err(PortError::invalid_params(format!(
-            "radius {radius} 非正——作用半径必须为有限正数"
-        )));
-    }
+    p.changes.validate()?;
     let mut lighting = res_mut::<LightingGpu>(world)?;
     let table = lighting.clusters_mut();
     let mut record = table
@@ -267,4 +317,88 @@ pub fn read_light_stats(world: &World) -> Result<LightStatsSnapshot, PortError> 
         dirty_writes_total: table.light_dirty_writes_total(),
         lights,
     })
+}
+
+/// 查询指定槽位活跃局部光源的世界坐标与作用半径（供宿主视角聚焦回调使用）。
+#[must_use]
+pub fn local_light_sphere(world: &World, slot: u32) -> Option<(Vec3, f32)> {
+    let record = world
+        .get_resource::<LightingGpu>()?
+        .clusters()
+        .light_record(slot)?;
+    let pos = Vec3::new(
+        record.pos_radius[0],
+        record.pos_radius[1],
+        record.pos_radius[2],
+    );
+    Some((pos, record.pos_radius[3]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LightParams;
+
+    fn default_params() -> LightParams {
+        LightParams {
+            pos: Some([1.0, 2.0, 3.0]),
+            radius: Some(5.0),
+            color: Some([1.0, 0.8, 0.6]),
+            intensity: Some(12.0),
+            shadow: Some(false),
+            kind: Some("point".to_owned()),
+            dir: None,
+            inner_angle_deg: None,
+            outer_angle_deg: None,
+        }
+    }
+
+    #[test]
+    fn light_params_validate_rejects_nan_negative_and_unknown_kind() {
+        assert!(default_params().validate().is_ok());
+        assert!(LightParams {
+            pos: Some([f32::NAN, 0.0, 0.0]),
+            ..default_params()
+        }
+        .validate()
+        .is_err());
+        assert!(LightParams {
+            color: Some([-0.1, 1.0, 1.0]),
+            ..default_params()
+        }
+        .validate()
+        .is_err());
+        assert!(LightParams {
+            intensity: Some(-1.0),
+            ..default_params()
+        }
+        .validate()
+        .is_err());
+        assert!(LightParams {
+            kind: Some("area".to_owned()),
+            ..default_params()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn merge_onto_initializes_default_spot_direction_and_cone_on_point_to_spot() {
+        let mut record = super::LightRecord::point([0.0, 2.0, 0.0], 8.0, [1.0, 1.0, 1.0], 10.0, false);
+        assert_eq!(record.dir, [0.0; 4]);
+        let patch = LightParams {
+            pos: None,
+            radius: None,
+            color: None,
+            intensity: None,
+            shadow: None,
+            kind: Some("spot".to_owned()),
+            dir: None,
+            inner_angle_deg: None,
+            outer_angle_deg: None,
+        };
+        patch.merge_onto(&mut record);
+        assert_eq!(record.light_type(), super::LIGHT_TYPE_SPOT);
+        assert_eq!(record.dir, [0.0, -1.0, 0.0, 0.0]);
+        assert!(record.cos_inner > record.cos_outer && record.cos_outer > 0.0);
+    }
 }

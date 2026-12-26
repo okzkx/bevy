@@ -1,15 +1,13 @@
-// 校色链的"曲线输入"公共片段：Bloom 叠加 + 自动曝光倍数 + 曝光偏移 EV。
+// 校色链的曲线输入公共片段：Bloom 叠加 + 自动曝光倍数 + 曝光偏移 EV。
 //
-// present_tonemap（真正出图）与 color_scope（颜色校验面板采样）必须共用同一条式子，
-// 否则面板里的 B 域就不是 tonemap 真正吃到的颜色。本文件只放结构/常量/纯函数，
-// @group/@binding 留在各入口——`build.rs` 的 `// #import` 在入口处的指令位置文本展开。
+// present_tonemap 与 color_scope 共用同一条式子，保证颜色校验面板 B 域与主色调映射一致。
+// 本文件只放结构与纯函数，@group/@binding 留在各入口，由 `ash_shader_compiler` 展开 `// #import`。
 //
-// 口径（与 src/render/passes/post/config/color_scope.rs 的 bins 说明一致）：
+// 口径（与 `ash_render_base::post::config::color_scope` 常量定义一致）：
 //   B 域 = (hdr + bloom * strength) * exposure_scale * exp2(ev)
-// 乘法顺序固定为先乘 bloom 强度、再加 hdr、再乘曝光倍数，保证 B 域与 present 逐位一致；
-// `ev = 0` 时 `* exp2(0) = * 1.0` 为 IEEE 精确恒等。不含曲线与调试直出分支。
+// 乘法顺序固定为先乘 bloom 强度、再加 hdr、再乘曝光倍数；`ev = 0` 时逐位恒等。
 
-// Bloom 参数 UBO（32B，前 6 个 f32 有效；字段序见 passes/post/config/bloom.rs）。
+// Bloom 参数 UBO（32B，前 6 个 f32 有效；字段序见 `ash_render_base::post::config::bloom`）。
 struct BloomParams {
     strength: f32,
     enabled: f32,

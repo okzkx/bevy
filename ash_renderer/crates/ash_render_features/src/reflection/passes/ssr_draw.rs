@@ -96,22 +96,24 @@ impl SsrFrameDraw {
 
         // 步进写 → 解析读：Handoff::ComputeRead 全局内存屏障已完整覆盖 GENERAL 布局工作图 RAW，无需二次屏障。
         let groups = groups_of(self.half);
-        self.march.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.march_set],
-            &self.push,
-            groups,
-            Handoff::ComputeRead,
-        );
-        self.resolve.record_grid(
-            device,
-            cb,
-            &[self.frame_set, self.gbuffer_set, self.resolve_set],
-            &self.push,
-            groups,
-            Handoff::ComputeFragmentRead,
-        );
+        unsafe {
+            self.march.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.march_set],
+                &self.push,
+                groups,
+                Handoff::ComputeRead,
+            );
+            self.resolve.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.resolve_set],
+                &self.push,
+                groups,
+                Handoff::ComputeFragmentRead,
+            );
+        }
     }
 }
 

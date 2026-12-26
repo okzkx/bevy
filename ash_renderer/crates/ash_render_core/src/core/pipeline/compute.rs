@@ -1,8 +1,6 @@
 //! compute 管线：按布局配方建单入口 compute 管线并持有，录制用的句柄见
 //! `record::compute`。
 
-use std::collections::HashSet;
-
 use ash::{vk, Device};
 
 use crate::error::{Result, VulkanError};
@@ -71,23 +69,6 @@ impl ComputePipeline {
                 }
             }
         })
-    }
-
-    /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
-    pub fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        desc: &PipelineDesc,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        if dirty.contains(desc.shader) {
-            *self = Self::new(ctx, desc, layouts, shaders)?;
-            rebuilt.push(desc.label);
-        }
-        Ok(())
     }
 
     /// 录制句柄（Draw 输入束的素材）。

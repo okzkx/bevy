@@ -12,7 +12,7 @@ use bevy::{ecs::system::NonSendMarker, prelude::*};
 
 use ash_macros::system;
 
-use crate::common::error_syntax::{fatal, ResultTierExt};
+use crate::common::error_syntax::{fatal, warning, ResultTierExt};
 use crate::driver::{diagnostics::FrameStopwatch, resize::rebuild_size_dependent};
 
 use super::feature_stage::run_feature_stage;
@@ -59,11 +59,15 @@ pub(crate) fn draw_frame(
         .on_slot_ready_all(slot)
         .or_fatal("独立通道帧槽就绪回调失败，渲染链无法继续")?;
 
-    let index = input
+    let Some(index) = input
         .core
         .gpu
         .swapchain
-        .acquire_index(input.core.gpu.frames.current().image_available)?;
+        .acquire_index(input.core.gpu.frames.current().image_available)
+        .or_fatal("acquire 失败，渲染链无法继续")?
+    else {
+        return Err(warning("swapchain 过时，本帧作废让路，下个帧首重建"));
+    };
     watch.acquire_done();
     let extent = input.core.gpu.swapchain.extent;
     input.core.timing.frame_trace.begin_frame();

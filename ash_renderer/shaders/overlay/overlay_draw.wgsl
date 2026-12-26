@@ -1,22 +1,17 @@
-// overlay 绘制着色器（vertex + fragment 双入口）：egui 镶嵌顶点直出调试 UI。
+// overlay 绘制着色器（vertex + fragment 双入口）：egui 镶嵌顶点直出视口 HUD 叠加层。
 //
 // 接口 = 常驻表 set0 + overlay 专用 16B push（UI 无 UBO，没有 set1）：
-// - set0 b0/b1：纹理数组 + sampler 数组，runtime array（build.rs 补丁器补
-//   capability），与 gbuffer_write.wgsl 同一布局。
-// - push constant：整帧 UI 一次的 16B，偏移 0/8/12，须与
-//   src/render/passes/overlay/passes/overlay_pipeline.rs 的 UiPushLayout 与管线 push 范围一致。
+// - set0 b0/b1：纹理数组 + sampler 数组，runtime array（由 `ash_shader_compiler` 按需补 capability）。
+// - push constant：整帧 UI 一次的 16B，偏移 0/8/12，与 `ash_render_base::overlay::passes::overlay_pipeline` 对齐。
 //
-// 色彩（与 egui 官方 wgpu 后端一致，目标是视觉相同而非理论最优）：
-// - 顶点色与图集采样值都在 gamma 域且已预乘，直接相乘。
+// 色彩（与 egui wgpu 后端一致）：
+// - 顶点色与图集采样值均在 gamma 域且已预乘，直接相乘。
 // - rgb 做 sRGB 解码、alpha 原样输出：写 SRGB view 时编码一次，混合落在线性域。
-//   图集是 R8G8B8A8_UNORM，采样拿到的就是 gamma 值。
-// - 不做 dithering；mip 固定 level 0。
 //
-// 坐标：pos 与 screen_size 都是 points（左上原点、y 向下），按 Y-up NDC 写 clip；
-// Vulkan 侧的 Y 翻转由 naga ADJUST_COORDINATE_SPACE 注入（与场景管线同一路径，
-// 只翻一次）。
+// 坐标：pos 与 screen_size 均为 points（左上原点、y 向下），按 Y-up NDC 写 clip；
+// Vulkan 侧 Y 翻转由 naga `ADJUST_COORDINATE_SPACE` 统一注入。
 enable wgpu_binding_array;
-// #import post/color_space
+// #import core/color_space
 
 struct PushParams {
     screen_size: vec2f,

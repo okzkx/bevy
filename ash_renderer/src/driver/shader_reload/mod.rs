@@ -4,4 +4,5 @@ mod shader_dir;
 mod shader_reloader;
 mod shader_watcher;
 
+pub(in crate::driver) use shader_dir::is_dev_instance;
 pub(crate) use shader_reloader::{load_startup_shaders, reload_shaders, ShaderHotReloader};

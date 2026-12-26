@@ -15,6 +15,7 @@ enable wgpu_ray_query;
 enable wgpu_binding_array;
 // #import core/instance
 // #import ray_tracing/raytracing
+// #import ray_tracing/raytracing_alpha
 
 @group(0) @binding(0) var<storage, read> objects: array<ObjectRecord>;
 @group(0) @binding(2) var<storage, read> materials: array<MaterialRecord>;
@@ -24,9 +25,6 @@ enable wgpu_binding_array;
 @group(2) @binding(1) var<storage, read> vertices: array<f32>;
 @group(2) @binding(2) var<storage, read> indices: array<u32>;
 @group(3) @binding(0) var<storage, read_write> pick_out: array<u32, 8>;
-
-const PICK_RAY_FLAG_NONE: u32 = 0u;
-const PICK_RAY_INTERSECTION_TRIANGLE: u32 = 1u;
 
 struct PushRayPick {
     origin_tmin: vec4f,
@@ -42,30 +40,8 @@ fn cs_main() {
     let dir = push.dir_tmax.xyz;
     let tmax = push.dir_tmax.w;
 
-    var q: ray_query;
-    rayQueryInitialize(&q, scene_tlas, RayDesc(PICK_RAY_FLAG_NONE, RAY_MASK, tmin, tmax, origin, dir));
-    while (rayQueryProceed(&q)) {
-        let cand = rayQueryGetCandidateIntersection(&q);
-        if (cand.kind == PICK_RAY_INTERSECTION_TRIANGLE) {
-            let sample = hit_alpha_sample(cand.instance_custom_data, cand.primitive_index, cand.barycentrics);
-            let mat = materials[sample.material_index];
-            var alpha = mat.base_color.a * sample.alpha;
-            if (mat.tex_base_color != NO_TEXTURE) {
-                alpha = alpha * textureSampleLevel(
-                    textures[mat.tex_base_color],
-                    samplers[mat.sampler_index],
-                    sample.uv,
-                    0.0,
-                ).a;
-            }
-            if (alpha >= mat.alpha_cutoff) {
-                rayQueryConfirmIntersection(&q);
-            }
-        }
-    }
-    let inter = rayQueryGetCommittedIntersection(&q);
-    rayQueryTerminate(&q);
-    let hit = unpack_scene_hit(inter);
+    // 复用公共 candidate alpha test 射线求交，拾取按 mip 0 精确裁切镂空贴图。
+    let hit = trace_scene_masked_lod(origin, dir, tmin, tmax, RAY_MASK, RAY_FLAG_NONE, 0.0);
 
     if (hit.hit) {
         let pos = origin + dir * hit.t;

@@ -9,10 +9,14 @@ pub mod resident;
 pub mod stats;
 
 pub use self::error::{Result, VulkanError};
+pub use ash_shader_compiler::HostLayoutGate;
 
 /// 常驻表自声明的描述符集布局切片（供顶层 `registry` 编译期扁平汇总）。
 pub const SET_LAYOUTS: &[&self::core::binding::set_layout::SetLayoutDesc] =
     self::resident::tables::SET_LAYOUTS;
+
+/// 常驻表与全帧 UBO 自声明的跨端布局守卫切片（供顶层 `registry` 编译期扁平汇总）。
+pub const LAYOUT_GATES: &[HostLayoutGate] = self::resident::tables::layout_gates::LAYOUT_GATES;
 
 // ==== 顶层稳定门面出口（供上层 scene / overlay / remote / driver 按包名直取） ====
 pub use self::core::asset::image_spec as image_abi;
@@ -26,7 +30,7 @@ pub use self::core::contracts::light_gizmo_markers::{
     project_world_to_logical, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,
     LightGizmoMarkerList, LightGizmoScreenHits,
 };
-pub use self::core::contracts::lod::{lod_raw_level, LodSettings};
+pub use self::core::contracts::lod::{decode_lod_gap_bits, lod_raw_level, LodSettings};
 pub use self::core::contracts::scene_bridge::{
     GpuRayPickHit, GpuRayPickHook, GpuRayPickOutcome, LayoutContractRegistry, LocalLightLookupHook,
     ProbeGBufferTargets,
@@ -38,9 +42,7 @@ pub use self::core::device::swapchain::Swapchain;
 pub use self::core::device::transfer as transfer_abi;
 pub use self::core::device::transfer::Uploader;
 pub use self::core::frame_pool::{FramePool, UploadWait};
-pub use self::core::math::frustum::{
-    aabb_screen_rect, aabb_visible, decode_lod_gap_bits, frustum_planes,
-};
+pub use self::core::math::frustum::{aabb_screen_rect, aabb_visible, frustum_planes};
 pub use self::core::pipeline::pipeline_reloader::PipelineReloader;
 pub use self::core::pipeline::render_pack_lifecycle::{
     RenderPackLifecycle, RenderPackTier, ResizeContext,

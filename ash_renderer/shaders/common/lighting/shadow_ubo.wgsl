@@ -1,5 +1,4 @@
-// shadow UBO（800B）：字段序与 src/render/passes/shadow/resources/uniforms.rs 的
-// ShadowUniformsLayout 逐字节同源，尺寸以 SHADOW_UBO_SIZE 为准。
+// shadow UBO（800B）：字段序与 `ash_render_features::shadow::resources::uniforms` 逐字节同源。
 struct ShadowUniforms {
     cascade_view_proj: array<mat4x4f, 4>,
     // 4 cascade × 6 视锥平面（供独立 shadow_build 单趟剔除）

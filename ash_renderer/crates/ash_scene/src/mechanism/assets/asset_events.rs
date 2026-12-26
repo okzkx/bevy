@@ -18,6 +18,8 @@ use ash_macros::system;
 
 use ash_common::material::AshMaterial;
 
+use crate::mechanism::editing::{SceneTreeCache, TextureThumbnailCache};
+
 use super::{instance_ledger::InstanceLedger, lod_groups::LodGroups};
 
 /// 待换内容的 mesh/image 身份；flush 成功提交新内容后清除，失败时保留供重试。
@@ -154,19 +156,30 @@ struct AssetEventReaders<'w, 's> {
     image_failures: MessageReader<'w, 's, AssetLoadFailedEvent<Image>>,
 }
 
-/// 事件读侧本体（单一入口）：三类资产的 `Modified` 进失效集、复活
-/// 并引用行重挂脏标；`Removed` 进卸载回收账 + 失败记录出清；`Unused`
-/// 计数 + 失败记录出清；`Added` 无条件参与复活/重挂；三类
-/// `AssetLoadFailedEvent` 进 failed 集 + 计量 + 一次可见告警。无引用者的失败也计数。
+/// 资产失效、卸载回收、就绪态与实例账本四项写侧资源。
+#[derive(SystemParam)]
+struct AssetEventState<'w> {
+    invalidations: ResMut<'w, AssetInvalidations>,
+    retirements: ResMut<'w, AssetRetirements>,
+    readiness: ResMut<'w, super::asset_readiness::AssetReadiness>,
+    ledger: ResMut<'w, InstanceLedger>,
+}
+
+/// 资产变更联动失效的可选读侧缓存资源。
+#[derive(SystemParam)]
+struct AssetEventCaches<'w> {
+    tree_cache: Option<ResMut<'w, SceneTreeCache>>,
+    thumb_cache: Option<ResMut<'w, TextureThumbnailCache>>,
+}
+
+/// 资产事件读侧入口：处理三类资产的新增、修改、卸载与加载失败，并同步标脏受影响的账本行与缓存。
 #[system]
 fn propagate_asset_changes(
     mut readers: AssetEventReaders,
-    mut invalidations: ResMut<AssetInvalidations>,
-    mut retirements: ResMut<AssetRetirements>,
-    mut readiness: ResMut<super::asset_readiness::AssetReadiness>,
-    mut ledger: ResMut<InstanceLedger>,
+    mut state: AssetEventState,
     std_materials: Res<Assets<AshMaterial>>,
     lod_groups: Option<Res<LodGroups>>,
+    mut caches: AssetEventCaches,
 ) {
     let AssetEventReaders {
         ref mut mesh_events,
@@ -176,6 +189,16 @@ fn propagate_asset_changes(
         ref mut material_failures,
         ref mut image_failures,
     } = readers;
+    let AssetEventState {
+        ref mut invalidations,
+        ref mut retirements,
+        ref mut readiness,
+        ref mut ledger,
+    } = state;
+    let AssetEventCaches {
+        ref mut tree_cache,
+        ref mut thumb_cache,
+    } = caches;
     // 先记失败，再处理复活事件；每帧重置窗口计数。
     readiness.stats.failures_frame = 0;
     let mut failures = 0usize;
@@ -254,10 +277,16 @@ fn propagate_asset_changes(
                 modified_count += 1;
                 readiness.revive_material(*id);
                 modified_materials.insert(*id);
+                if let Some(cache) = tree_cache.as_deref_mut() {
+                    cache.mark_dirty();
+                }
             }
             AssetEvent::Removed { id } => {
                 material_active_events += 1;
                 readiness.clear_failure_material(*id);
+                if let Some(cache) = tree_cache.as_deref_mut() {
+                    cache.mark_dirty();
+                }
                 // 材质离开容器后引用行不可绘，标记重估以移除缓存中的旧项。
                 for entity in ledger.rows_with_material(*id) {
                     ledger.mark_assembly_stale(entity);
@@ -271,6 +300,9 @@ fn propagate_asset_changes(
                 material_active_events += 1;
                 readiness.revive_material(*id);
                 modified_materials.insert(*id); // 材质复活也重挂引用行
+                if let Some(cache) = tree_cache.as_deref_mut() {
+                    cache.mark_dirty();
+                }
             }
             AssetEvent::LoadedWithDependencies { .. } => ignored_count += 1,
         }
@@ -284,11 +316,18 @@ fn propagate_asset_changes(
                 invalidations.images.insert(*id);
                 *invalidations.image_epochs.entry(*id).or_insert(0) += 1;
                 readiness.revive_image(*id);
+                if let Some(thumbs) = thumb_cache.as_deref_mut() {
+                    thumbs.invalidate(*id);
+                }
             }
             AssetEvent::Removed { id } => {
                 image_active_events += 1;
                 retirements.retire_image(*id);
+                invalidations.image_epochs.remove(id);
                 readiness.clear_failure_image(*id);
+                if let Some(thumbs) = thumb_cache.as_deref_mut() {
+                    thumbs.invalidate(*id);
+                }
             }
             AssetEvent::Unused { id } => {
                 retirements.note_unused();
@@ -298,6 +337,9 @@ fn propagate_asset_changes(
                 image_active_events += 1;
                 readiness.revive_image(*id);
                 revived_images.insert(*id); // 与 mesh 同口径
+                if let Some(thumbs) = thumb_cache.as_deref_mut() {
+                    thumbs.invalidate(*id);
+                }
             }
             AssetEvent::LoadedWithDependencies { .. } => ignored_count += 1,
         }

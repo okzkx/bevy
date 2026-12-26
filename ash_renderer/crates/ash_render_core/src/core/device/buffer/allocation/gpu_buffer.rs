@@ -253,7 +253,7 @@ impl GpuBuffer {
     ///
     /// # Errors
     /// buffer 非宿主可见，或读取范围越出分配整体。
-    pub fn read(&mut self, offset: u64, out: &mut [u8]) -> Result<()> {
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<()> {
         self.check_host_access(offset, out.len() as u64, "读")?;
         if out.is_empty() {
             return Ok(());

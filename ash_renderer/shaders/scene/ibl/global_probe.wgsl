@@ -2,9 +2,7 @@
 // 方向，累积辐射度的 L1 投影，乘反权重 + 余弦卷积 + 基函数常数，写 16×4 vec4
 //（每条 RGBL1：l0 / l1x / l1y / l1z，w 未用）。
 //
-// 与 Unity `GlobalProbe.compute` 同算法（SAMPLE_COUNT 32、2π/32 反权重、A0=π、
-// A1=2π/3）；线程形状简化为"一桶一线程、桶内 32 样本串行"（512 次 cubemap 采样，
-// 成本可忽略，省掉 workgroup 归约）。
+// 每桶固定 32 样本串行投影（2π/32 反权重、A0=π、A1=2π/3），16 线程一桶一线程免 workgroup 归约。
 //
 // 存储约定：基函数常数折进系数，求值式只剩
 // `E(n) = l0 + l1x·n.x + l1y·n.y + l1z·n.z`。推导：
@@ -20,8 +18,6 @@
 const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKET_COUNT: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 const SAMPLE_COUNT: u32 = 32u;
-const Y00: f32 = 0.28209479;
-const Y1: f32 = 0.48860251;
 
 @group(0) @binding(0) var env_src: texture_cube<f32>;
 @group(0) @binding(1) var env_samp: sampler;
@@ -58,10 +54,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         l1y += radiance * dir.y;
         l1z += radiance * dir.z;
     }
-    // 反权重 × 余弦卷积 × 基函数常数（投影端一次 Y、求值端一次 Y 都已折进来）
-    let integration = 2.0 * PI / f32(SAMPLE_COUNT);
-    let weight0 = integration * PI * Y00 * Y00;
-    let weight1 = integration * (2.0 * PI / 3.0) * Y1 * Y1;
+    // 反权重 × 余弦卷积 × 基函数常数（复用 `core/math.wgsl` 的 SH_Y00 / SH_Y1）。
+    let integration = TWO_PI / f32(SAMPLE_COUNT);
+    let weight0 = integration * PI * SH_Y00 * SH_Y00;
+    let weight1 = integration * (TWO_PI / 3.0) * SH_Y1 * SH_Y1;
     let base = bucket * 4u;
     probe[base + 0u] = vec4f(l0 * weight0, 0.0);
     probe[base + 1u] = vec4f(l1x * weight1, 0.0);

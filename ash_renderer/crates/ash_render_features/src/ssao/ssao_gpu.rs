@@ -7,9 +7,6 @@ use ash_render_core::core::binding::set_layout::{DescSet, SetLayout, SetLayouts}
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::{
-    RenderPackLifecycle, RenderPackTier, ResizeContext,
-};
 use ash_render_core::stats::prepared::Prepared;
 
 use super::passes::frame_draw::SsaoFrameDraw;
@@ -65,27 +62,16 @@ pub struct SsaoGpu {
     frame_index: u32,
 }
 
-impl RenderPackLifecycle for SsaoGpu {
-    fn pack_name(&self) -> &'static str {
-        "SsaoGpu"
-    }
-
-    fn tier(&self) -> RenderPackTier {
-        RenderPackTier::Feature
-    }
-
-    fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
-        self.targets.ensure_idle(rc.ctx, rc.extent)
-    }
-
-    fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        let (ctx, layouts, shaders, dirty) = (r.ctx(), r.layouts(), r.shaders(), r.dirty());
-        self.pipelines
-            .reload_if_affected(ctx, layouts, shaders, dirty, r.rebuilt_mut())
-    }
-}
-
 impl SsaoGpu {
+    /// 热重载受影响的 SSAO 计算管线。
+    pub(super) fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        self.pipelines.reload_if_affected(r)
+    }
+
+    /// 场景卸载时清空各槽位 AO 写入新鲜度，防止跨场景误读旧 AO。
+    pub(super) fn reset_written(&mut self) {
+        self.targets.reset_written();
+    }
 
     /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建尺寸相关 AO 目标。
     ///
@@ -115,10 +101,12 @@ impl SsaoGpu {
         ))
     }
 
-    /// `queue_submit` 成功后发布本槽 AO 新鲜度（供 `ssao_stats`/`ssao_dump` 判有效槽）。
+    /// `queue_submit` 成功后同步本槽 AO 新鲜度（未录制时清除该槽有效位）。
     pub fn on_submitted(&mut self, slot: usize, recorded: bool) {
         if recorded {
             self.targets.mark_written(slot);
+        } else {
+            self.targets.clear_slot(slot);
         }
     }
 

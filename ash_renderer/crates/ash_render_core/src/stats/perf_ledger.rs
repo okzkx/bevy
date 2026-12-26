@@ -1,6 +1,6 @@
-//! 帧样本环形账：[`FrameSample`] 记录每帧 CPU 分段（含 F32 `rings_scene_prep` 五子段拆分）、
+//! 帧样本环形账：[`FrameSample`] 记录每帧 CPU 分段（含 `rings_scene_prep` 五子段拆分）、
 //! GPU 非重叠区间与规模读数，[`PerfLedger`] 固定容量环形缓存并按需计算分位数。
-//! BRP `perf_stats`/`perf_samples` 与 egui 面板共用本账，读数只进观测不参与渲染决策。
+//! BRP `perf_stats`/`perf_samples` 与外置编辑器共用本账，读数只进观测不参与渲染决策。
 
 use std::collections::VecDeque;
 
@@ -15,7 +15,7 @@ pub struct FrameSample {
     pub assemble_ms: f32,
     /// 帧准备 `rings` 四段总计：`rings_scene_prep_ms + rings_cluster_ms + rings_prepare_gi_ms + rings_tables_ms`。
     pub rings_ms: f32,
-    /// F32 场景准备子段总计（以下五子段之和，不含 cluster / 四环写入 / GI 准备）：
+    /// 场景准备子段总计（以下五子段之和，不含 cluster / 四环写入 / GI 准备）：
     /// `rings_dirty_log_ms + rings_view_light_ms + rings_ibl_ms + rings_aabb_ms + rings_shadow_ubo_ms`。
     pub rings_scene_prep_ms: f32,
     /// 场景准备子段 1：组装核验（`verify_assembly`）、`ParityDirty::take`、自发光脏槽收集与装配日志。
@@ -55,33 +55,33 @@ pub struct FrameSample {
     pub gpu_shadow_c2_ms: f32,
     /// ③ shadow 级联 3 深度光栅化。
     pub gpu_shadow_c3_ms: f32,
-    /// ④.65 屏幕阴影遮罩求值（ScreenShadow Pass）。
+    /// ⑤ 屏幕阴影遮罩求值（ScreenShadow Pass）。
     pub gpu_shadow_eval_ms: f32,
     /// ④ G-buffer pass。
     pub gpu_gbuffer_ms: f32,
-    /// ⑤ 延迟光照合成纯耗时（`ShadowEval → Composite`，不含 GI/SSAO/SSR/透明层）。
+    /// ⑥ 延迟光照合成纯耗时（`ShadowEval → Composite`，不含 GI/SSAO/SSR/透明层）。
     pub gpu_composite_ms: f32,
-    /// ⑤.2 透明前向 + HDR 转只读纯耗时（`Ssr → Lighting`）。
+    /// ⑦ 透明前向 + HDR 转只读纯耗时（`Ssr → Lighting`）。
     pub gpu_transparent_ms: f32,
     /// 合成 + 透明层兼容汇总（`gpu_composite_ms + gpu_transparent_ms`）。
     pub gpu_lighting_ms: f32,
-    /// ⑥ Hi-Z 金字塔构建。
+    /// ⑧ Hi-Z 金字塔构建。
     pub gpu_hiz_ms: f32,
-    /// ④.5 表面缓存总计（`GBuffer → SurfaceCache`）；GI 关/冻结 ≈ 0。
+    /// ⑤ 表面缓存总计（`GBuffer → SurfaceCache`）；GI 关/冻结 ≈ 0。
     pub gpu_gi_ms: f32,
-    /// ④.5 GI 世界侧准备。
+    /// ⑤ GI 世界侧准备。
     pub gpu_gi_world_prep_ms: f32,
-    /// ④.5 GI 辐射估计 + bounce 申请。
+    /// ⑤ GI 辐射估计 + bounce 申请。
     pub gpu_gi_estimate_ms: f32,
-    /// ④.5 GI 世界侧空间/时域滤波。
+    /// ⑤ GI 世界侧空间/时域滤波。
     pub gpu_gi_world_filter_ms: f32,
-    /// ④.5 GI 屏幕消费链（gather/去噪/上采样）。
+    /// ⑤ GI 屏幕消费链（gather/去噪/上采样）。
     pub gpu_gi_screen_ms: f32,
     /// ② TLAS 更新耗时（GI 侧独立归因，与 `gpu_ray_tracing_tlas_ms` 同源）。
     pub gpu_gi_tlas_ms: f32,
-    /// ④.6 屏幕空间环境光遮蔽（SSAO）。
+    /// ⑤ 屏幕空间环境光遮蔽（SSAO）。
     pub gpu_ssao_ms: f32,
-    /// ⑤.1 屏幕空间反射（SSR）。
+    /// ⑥ 屏幕空间反射（SSR）。
     pub gpu_ssr_ms: f32,
     /// ② IBL 烘焙（捕获 + SH + 预滤波）。
     pub gpu_ibl_capture_ms: f32,
@@ -89,9 +89,9 @@ pub struct FrameSample {
     pub gpu_ray_tracing_tlas_ms: f32,
     /// ② 光线求交调试图主射线。
     pub gpu_ray_tracing_rays_ms: f32,
-    /// ⑦⑧ 后处理 + UI（Bloom/tonemap/SMAA/neighborhood + UI）。
+    /// ⑨⑩ 后处理 + 调试叠层 + 界面（Bloom/tonemap/SMAA/neighborhood + UI）。
     pub gpu_present_ms: f32,
-    /// T0→T9 全帧。
+    /// T0→T23 全帧。
     pub gpu_total_ms: f32,
     /// 在场行数（= GPU 命令条数）与剔除后可见数。
     pub instance_rows: u32,

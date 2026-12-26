@@ -112,10 +112,9 @@ struct UploadState {
     last_lod_generation: u64,
     /// 上次消费的场景卸载复位代数（推进时取消后台 BCn 积压并清掉旧场过渡状态）。
     last_scene_reset_epoch: u64,
-    /// BCn 路由计数（首次清账汇总日志读取：缓存命中 / 现烤 / RGBA8 直通）。
+    /// BCn 路由计数（首次清账汇总日志读取：缓存命中 / 现烤）。
     bcn_cache_hits: usize,
     bcn_baked: usize,
-    bcn_passthrough: usize,
     /// 上传批次累计计数（首次清账汇总日志读取）。
     batches_uploaded: usize,
     meshes_uploaded: usize,
@@ -259,11 +258,7 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
         prep_ms,
     );
     if data.ledger.dirty_count() == 0 && !data.ledger.is_empty() {
-        let (bcn_hits, bcn_baked, bcn_pass) = (
-            state.bcn_cache_hits,
-            state.bcn_baked,
-            state.bcn_passthrough,
-        );
+        let (bcn_hits, bcn_baked) = (state.bcn_cache_hits, state.bcn_baked);
         let (batches, meshes, images, records, last_ticket) = (
             state.batches_uploaded,
             state.meshes_uploaded,
@@ -279,7 +274,7 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
                 data.ledger.len()
             );
             info!(
-                "[asset] 资产驻留就绪：网格 {} 份（顶点 {:.2} MiB / 索引 {:.2} MiB）、贴图 {} 张（设备 {:.2} MiB；BCn 缓存命中 {} / 现烤 {} / 直通 {}）、账本 {} 行",
+                "[asset] 资产驻留就绪：网格 {} 份（顶点 {:.2} MiB / 索引 {:.2} MiB）、贴图 {} 张（设备 {:.2} MiB；BCn 缓存命中 {} / 现烤 {}）、账本 {} 行",
                 data.pool.resident_count(),
                 recycle.resident_vertex_bytes as f64 / (1024.0 * 1024.0),
                 recycle.resident_index_bytes as f64 / (1024.0 * 1024.0),
@@ -287,7 +282,6 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
                 data.image_cache.resident_bytes() as f64 / (1024.0 * 1024.0),
                 bcn_hits,
                 bcn_baked,
-                bcn_pass,
                 data.ledger.len(),
             );
             info!(

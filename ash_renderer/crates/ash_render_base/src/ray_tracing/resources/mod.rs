@@ -1,5 +1,6 @@
 //! 光线求交资源层：BLAS 注册表、每帧 TLAS、场景求交描述符集、懒分配调试目标、单射线拾取目标与管线。
 
+mod as_guard;
 pub mod blas_registry;
 pub mod debug_targets;
 pub mod pick_target;

@@ -8,8 +8,8 @@
 // 接口：
 // - set0（OUTLINE_MASK_SET_DESC）：b0 outline_mask（R8_UNORM）
 // - push（32B，FRAGMENT）：width / height / radius_px / occluded_alpha / color_rgb / pad
+// #import core/color_space
 // #import core/fullscreen
-// #import post/color_space
 
 @group(0) @binding(0) var outline_mask: texture_2d<f32>;
 

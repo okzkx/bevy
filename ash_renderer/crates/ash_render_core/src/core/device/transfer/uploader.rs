@@ -252,23 +252,27 @@ impl Uploader {
             self.staging_reuse_count += 1;
             debug!("staging 槽位 {index} 复用:等上批票据 {p} 完成后重录(按完成票据复用)");
         }
-        let need_new = self.slots[index]
-            .staging
-            .as_ref()
-            .is_none_or(|s| s.allocation_size() < staging_len);
-        if need_new {
-            let grown = GpuBuffer::create(
-                &self.device,
-                &self.contract,
-                staging_len.max(self.staging_capacity),
-                BufferRole::Staging,
-            )?;
-            self.staging_grow_count += 1;
-            debug!(
-                "staging 槽位 {index} 扩到 {}B(请求 {staging_len}B,上批票据已完成)",
-                grown.allocation_size()
-            );
-            self.slots[index].staging = Some(grown);
+        let needs_staging =
+            staging_len > 0 || !batch.uploads.is_empty() || !batch.image_uploads.is_empty();
+        if needs_staging {
+            let need_new = self.slots[index]
+                .staging
+                .as_ref()
+                .is_none_or(|s| s.allocation_size() < staging_len);
+            if need_new {
+                let grown = GpuBuffer::create(
+                    &self.device,
+                    &self.contract,
+                    staging_len.max(self.staging_capacity),
+                    BufferRole::Staging,
+                )?;
+                self.staging_grow_count += 1;
+                debug!(
+                    "staging 槽位 {index} 扩到 {}B(请求 {staging_len}B,上批票据已完成)",
+                    grown.allocation_size()
+                );
+                self.slots[index].staging = Some(grown);
+            }
         }
         let ticket = self.next_ticket;
         // 上一次续批还没完成就等它，保证票据按值单调兑现（已完成则不挂等待）。
@@ -277,11 +281,18 @@ impl Uploader {
         let semaphore = self.ticket_semaphore;
         let device = &self.device;
         let slot = &mut self.slots[index];
-        // 先写入 staging，再录制读取该映射内存的拷贝。
-        let staging_buffer = slot.staging.as_mut().ok_or_else(|| {
-            VulkanError::Contract("内部矛盾:扩容判定后 staging 槽位仍缺席".into())
-        })?;
-        staging_buffer.write(0, &batch.staging)?;
+        // 仅含纯 device_copies 的迁移批无需触碰或分配 staging 缓冲。
+        let staging_raw = if needs_staging {
+            let staging_buffer = slot.staging.as_mut().ok_or_else(|| {
+                VulkanError::Contract("内部矛盾:扩容判定后 staging 槽位仍缺席".into())
+            })?;
+            if staging_len > 0 {
+                staging_buffer.write(0, &batch.staging)?;
+            }
+            Some(staging_buffer.buffer().raw())
+        } else {
+            None
+        };
         unsafe {
             device
                 .reset_command_buffer(slot.command_buffer, vk::CommandBufferResetFlags::empty())?;
@@ -290,26 +301,28 @@ impl Uploader {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            for region in &batch.uploads {
-                // 调用方保证偏移与长度按 4 字节对齐，且缓冲区具备传输用途。
-                device.cmd_copy_buffer(
-                    slot.command_buffer,
-                    staging_buffer.buffer().raw(),
-                    region.dst,
-                    &[vk::BufferCopy {
-                        src_offset: region.src_offset,
-                        dst_offset: region.dst_offset,
-                        size: region.size,
-                    }],
-                );
-            }
-            if !batch.image_uploads.is_empty() {
-                image_upload::record_image_uploads(
-                    device,
-                    slot.command_buffer,
-                    staging_buffer.buffer().raw(),
-                    &batch,
-                );
+            if let Some(staging_raw) = staging_raw {
+                for region in &batch.uploads {
+                    // 调用方保证偏移与长度按 4 字节对齐，且缓冲区具备传输用途。
+                    device.cmd_copy_buffer(
+                        slot.command_buffer,
+                        staging_raw,
+                        region.dst,
+                        &[vk::BufferCopy {
+                            src_offset: region.src_offset,
+                            dst_offset: region.dst_offset,
+                            size: region.size,
+                        }],
+                    );
+                }
+                if !batch.image_uploads.is_empty() {
+                    image_upload::record_image_uploads(
+                        device,
+                        slot.command_buffer,
+                        staging_raw,
+                        &batch,
+                    );
+                }
             }
             if !batch.device_copies.is_empty() {
                 // 屏障覆盖本批 transfer 写入；后续 transfer 读取在此建立可见性。

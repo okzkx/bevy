@@ -8,7 +8,7 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 
 use crate::abi::{reflect_abi, ReflectedShader};
 use crate::error::ShaderCompileError;
-use crate::host_layout::check_host_layout;
+use crate::host_layout::{check_host_layout, HostLayoutGate};
 
 // SPIR-V 规范固定常量。
 const OP_CAPABILITY: u16 = 17;
@@ -19,7 +19,7 @@ const EXT_DESCRIPTOR_INDEXING: &str = "SPV_EXT_descriptor_indexing";
 
 static VAL_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// `gate_and_patch` 的补丁决策轨迹（供构建日志与运行期诊断使用）。
+/// `gate_and_patch` 的补丁决策轨迹（供运行期加载日志与热重载诊断使用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchOutcome {
     /// `spirv-val` 判定原生输出已合法，未打补丁。
@@ -46,13 +46,14 @@ pub fn compile_wgsl_raw(
     source: &str,
     display_name: &str,
     stem: &str,
+    gates: &[HostLayoutGate],
     gate_hits: Option<&mut [bool]>,
 ) -> Result<(Vec<u32>, ReflectedShader), ShaderCompileError> {
     let module = naga::front::wgsl::parse_str(source).map_err(|e| ShaderCompileError::WgslParse {
         stem: stem.to_owned(),
         message: e.emit_to_string_with_path(source, display_name),
     })?;
-    check_host_layout(&module, stem, gate_hits)?;
+    check_host_layout(&module, stem, gates, gate_hits)?;
     // 能力面与 bindless + inline ray query 一致；naga 能力是上限，未用到时多开不报错。
     let caps = Capabilities::IMMEDIATES
         | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
@@ -86,9 +87,10 @@ pub fn compile_wgsl(
     display_name: &str,
     stem: &str,
     val_exe: Option<&Path>,
+    gates: &[HostLayoutGate],
     gate_hits: Option<&mut [bool]>,
 ) -> Result<CompiledShader, ShaderCompileError> {
-    let (raw_words, abi) = compile_wgsl_raw(source, display_name, stem, gate_hits)?;
+    let (raw_words, abi) = compile_wgsl_raw(source, display_name, stem, gates, gate_hits)?;
     let (spv_words, patch) = gate_and_patch(raw_words, stem, val_exe)?;
     Ok(CompiledShader {
         spv_words,
@@ -132,7 +134,7 @@ pub fn gate_and_patch(
     }
 }
 
-/// 定位 Vulkan SDK 的 `spirv-val`：优先 `VULKAN_SDK` 环境变量，回退本机默认安装路径。
+/// 定位 Vulkan SDK 的 `spirv-val`：按 `VULKAN_SDK` 环境变量 → `PATH` → Windows `C:/VulkanSDK/*` 最高版本依次探测。
 #[must_use]
 pub fn locate_spirv_val() -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
@@ -147,9 +149,29 @@ pub fn locate_spirv_val() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if cfg!(windows) {
-        let fallback = PathBuf::from("C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe");
-        return fallback.is_file().then_some(fallback);
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if cfg!(windows)
+        && let Ok(entries) = std::fs::read_dir("C:/VulkanSDK")
+    {
+        let mut candidates: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path().join("Bin").join(exe_name);
+                p.is_file()
+                    .then(|| (e.file_name().to_string_lossy().into_owned(), p))
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some((_, best)) = candidates.into_iter().next() {
+            return Some(best);
+        }
     }
     None
 }
@@ -196,8 +218,8 @@ pub fn patch_descriptor_indexing(words: &[u32]) -> Vec<u32> {
     let mut pos = 5usize; // 跳过 5 字 SPIR-V 头
     while pos < words.len() {
         let word0 = words[pos];
-        let wc = ((word0 >> 16) as usize).max(1);
-        if (word0 & 0xFFFF) as u16 == OP_CAPABILITY && pos + 1 < words.len() {
+        let wc = (word0 >> 16) as usize;
+        if (word0 & 0xFFFF) as u16 == OP_CAPABILITY && wc >= 2 && pos + wc <= words.len() {
             caps_present.push(words[pos + 1]);
             pos += wc;
         } else {
@@ -208,8 +230,8 @@ pub fn patch_descriptor_indexing(words: &[u32]) -> Vec<u32> {
     let mut ext_insert = cap_insert;
     while ext_insert < words.len() {
         let word0 = words[ext_insert];
-        let wc = ((word0 >> 16) as usize).max(1);
-        if (word0 & 0xFFFF) as u16 == OP_EXTENSION && ext_insert + wc <= words.len() {
+        let wc = (word0 >> 16) as usize;
+        if (word0 & 0xFFFF) as u16 == OP_EXTENSION && wc >= 2 && ext_insert + wc <= words.len() {
             exts_present.push(decode_spv_string(&words[ext_insert + 1..ext_insert + wc]));
             ext_insert += wc;
         } else {

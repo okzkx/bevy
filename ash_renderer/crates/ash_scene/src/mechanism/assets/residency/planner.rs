@@ -10,7 +10,8 @@ use ash_render_core::{
 };
 
 use crate::mechanism::assets::{
-    asset_events::AssetRetirements, instance_ledger::InstanceLedger, lod_groups::LodGroups,
+    asset_events::AssetRetirements, asset_readiness::AssetReadiness,
+    instance_ledger::InstanceLedger, lod_groups::LodGroups,
 };
 
 use super::{
@@ -75,6 +76,7 @@ pub(super) struct FullPass<'a> {
     pub settings: &'a ResidencySettings,
     pub pool: &'a MeshPool,
     pub lod_groups: &'a LodGroups,
+    pub readiness: Option<&'a AssetReadiness>,
     pub stats: &'a mut ResidencyStats,
     pub cooldown: &'a mut EjectCooldown,
     pub ledger: &'a mut InstanceLedger,
@@ -82,6 +84,10 @@ pub(super) struct FullPass<'a> {
 }
 
 impl FullPass<'_> {
+    fn is_mesh_blocked(&self, id: AssetId<Mesh>) -> bool {
+        self.cooldown.meshes.contains_key(&id)
+            || self.readiness.is_some_and(|r| r.mesh_failed(id))
+    }
     /// GPU 缺口合并：快照逐槽位图经账本反查行并聚合到基准身份；陈旧缺口如实计数丢弃。
     pub(super) fn collect_gaps(&mut self, snapshot: &GapSnapshot) -> HashMap<AssetId<Mesh>, u32> {
         let mut gap_by_base: HashMap<AssetId<Mesh>, u32> = HashMap::new();
@@ -127,7 +133,7 @@ impl FullPass<'_> {
                 levels,
                 *base_id,
                 |id| self.pool.resident(id).is_some(),
-                |id| self.cooldown.meshes.contains_key(&id),
+                |id| self.is_mesh_blocked(id),
             ) {
                 self.stats.gap_assets_last += 1;
                 gap_rows.extend(g.rows.iter().copied());
@@ -144,7 +150,7 @@ impl FullPass<'_> {
             if g.resident || g.min_dist > self.settings.request_radius {
                 continue;
             }
-            if self.cooldown.meshes.contains_key(id) {
+            if self.is_mesh_blocked(*id) {
                 continue;
             }
             if self.settings.floor_anchor && self.lod_groups.levels_of(*id).is_some() {
@@ -253,7 +259,7 @@ impl FullPass<'_> {
                 &needed,
                 group_levels,
                 |id| pool.resident(id).is_some(),
-                |id| self.cooldown.meshes.contains_key(&id),
+                |id| self.is_mesh_blocked(id),
             );
             lod_levels_resident += resident_variants;
             if fine

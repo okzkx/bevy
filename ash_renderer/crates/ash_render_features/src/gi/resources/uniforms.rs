@@ -3,7 +3,7 @@
 use bevy::math::{IVec3, Mat4, Vec3};
 
 use ash_common::bytes::{put_f32, put_mat4, put_u32, put_vec4};
-use crate::gi::config::volume::MAX_CASCADES;
+use crate::gi::config::volume::{SurfaceCacheConfig, MAX_CASCADES};
 
 /// 每帧 GI UBO 字节数。
 pub const GI_UBO_SIZE: u64 = 320;
@@ -205,16 +205,16 @@ pub fn unpack_surface_cache_uniforms(bytes: &[u8]) -> Option<SurfaceCacheUniform
     })
 }
 
-/// 默认种子 UBO（首帧写入前被读到也是确定值）。
+/// 按当前表面缓存规格构造确定性初值 UBO（避免建表规格与种子 UBO 脱节）。
 #[must_use]
-pub fn identity_uniforms() -> SurfaceCacheUniformsData {
+pub fn initial_uniforms_for(config: SurfaceCacheConfig) -> SurfaceCacheUniformsData {
     SurfaceCacheUniformsData {
         prev_view_proj: Mat4::IDENTITY,
         target_pos: Vec3::ZERO,
-        voxel_min: 0.5,
-        res: 32,
-        cascades: 4,
-        capacity: 65_536,
+        voxel_min: config.voxel_min,
+        res: config.res,
+        cascades: config.cascades,
+        capacity: config.capacity,
         cascade_offsets: [IVec3::ZERO; MAX_CASCADES],
         defrag_waves: 2,
         normal_source: 0,
@@ -258,10 +258,11 @@ impl PatchGeometryRecord {
     }
 }
 
-/// 类型化解码：`PatchStatistics`（48B）。
+/// 类型化解码：`PatchStatistics`（48B，`mean.w` 存放直射太阳暴露权重 `sun_exposure`）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PatchStatisticsRecord {
     pub mean: [f32; 3],
+    pub sun_exposure: f32,
     pub variance: [f32; 3],
     pub state: u32,
     pub request: u32,
@@ -276,6 +277,7 @@ impl PatchStatisticsRecord {
         let f = |off: usize| f32::from_bits(u(off));
         Self {
             mean: [f(0), f(4), f(8)],
+            sun_exposure: f(12),
             variance: [f(16), f(20), f(24)],
             state: u(32),
             request: u(36),
@@ -331,7 +333,7 @@ mod tests {
 
     #[test]
     fn uniforms_pack_and_unpack_roundtrip_at_documented_offsets() {
-        let mut data = identity_uniforms();
+        let mut data = initial_uniforms_for(SurfaceCacheConfig::default());
         data.cascade_offsets[0] = IVec3::new(-3, 4, 5);
         data.cascade_offsets[3] = IVec3::new(7, -8, 9);
         data.defrag_waves = 2;

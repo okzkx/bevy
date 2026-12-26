@@ -50,7 +50,7 @@ impl ResidentBuffer {
     ///
     /// # Errors
     /// 同 [`GpuBuffer::read`]。
-    pub fn read(&mut self, offset: u64, out: &mut [u8]) -> Result<()> {
+    pub fn read(&self, offset: u64, out: &mut [u8]) -> Result<()> {
         self.buffer.read(offset, out)
     }
 }

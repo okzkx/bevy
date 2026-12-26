@@ -1,5 +1,5 @@
-//! 帧秒表：CPU 分段 Instant 计时（含 F32 `rings_scene_prep` 五子段细分）+ GPU 单次查池取回 +
-//! 帧样本入账。现场用法：帧起一行 `start`，各段结束点各一行收口，帧末 `push` 入账。
+//! 帧秒表：CPU 分段 Instant 计时（场景备料细分 + 特性与功能备料 + 录制提交 + 呈现）+
+//! GPU 单次查池取回 + 帧样本入账。现场用法：帧起 `start`，各段结束点收口，帧末 `push` 入账。
 
 use std::time::Instant;
 
@@ -92,7 +92,7 @@ impl FrameStopwatch {
         self.rings_view_light_ms = self.lap();
     }
 
-    /// 场景准备子段 3（IBL 烘焙计划判定）收口。
+    /// 场景准备子段 3 兼容占位（IBL 备料由独立特性托管统一计入特性备料段，本子段保留恒 ~0）。
     pub(in crate::driver) fn rings_ibl_done(&mut self) {
         self.rings_ibl_ms = self.lap();
     }
@@ -102,7 +102,7 @@ impl FrameStopwatch {
         self.rings_aabb_ms = self.lap();
     }
 
-    /// 场景准备子段 5（级联阴影拟合/缓存调度/UBO 写入）收口，并汇总 `rings_scene_prep_ms`。
+    /// 场景准备子段 5 兼容占位（阴影备料由独立特性托管统一计入特性备料段），并汇总 `rings_scene_prep_ms`。
     pub(in crate::driver) fn rings_shadow_ubo_done(&mut self) {
         self.rings_shadow_ubo_ms = self.lap();
         self.rings_scene_prep_ms = self.rings_dirty_log_ms
@@ -122,7 +122,7 @@ impl FrameStopwatch {
         self.rings_tables_ms = self.lap();
     }
 
-    /// `rings` 收口（RT/SSAO/SSR/GI 备料与主帧 UBO）并汇总四段 `rings_ms`。
+    /// `rings` 收口（光追/托管特性/主帧 UBO/可见性/调试叠层/后处理/扩展全套 CPU 备料）并汇总 `rings_ms`。
     pub(in crate::driver) fn rings_prepare_gi_done(&mut self) {
         self.rings_prepare_gi_ms = self.lap();
         self.rings_ms = self.rings_scene_prep_ms

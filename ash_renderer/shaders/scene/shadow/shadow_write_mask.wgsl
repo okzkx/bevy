@@ -18,12 +18,14 @@ struct ShadowOut {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) material: u32,
+    @location(2) color: vec4f,
 }
 
 @vertex
 fn vs_main(
     @location(0) position: vec3f,
     @location(2) uv: vec2f,
+    @location(3) color: vec4f,
     @builtin(instance_index) instance_index: u32,
 ) -> ShadowOut {
     let world = models[instance_index] * vec4f(position, 1.0);
@@ -31,19 +33,20 @@ fn vs_main(
     out.clip = shadow.cascade_view_proj[push.cascade] * world;
     out.uv = uv;
     out.material = objects[instance_index].material_index;
+    out.color = color;
     return out;
 }
 
 @fragment
 fn fs_main(in: ShadowOut) {
     let mat = materials[in.material];
-    // 必须在一致控制流内做隐式导数采样：本管线仅承接 MASK 图元，-0.5 mip bias 兼顾锐利与抗闪烁。
+    // 在一致控制流内做隐式导数采样，并叠乘顶点 alpha 与材质 alpha。
     let alpha = textureSampleBias(
         textures[mat.tex_base_color],
         samplers[mat.sampler_index],
         in.uv,
         -0.5,
-    ).a * mat.base_color.a;
+    ).a * mat.base_color.a * in.color.a;
     if (mat.alpha_mode == ALPHA_MODE_MASK && alpha < mat.alpha_cutoff) {
         discard;
     }

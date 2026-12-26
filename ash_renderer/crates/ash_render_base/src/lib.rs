@@ -6,6 +6,7 @@
 pub mod debug_draw;
 pub mod frame;
 pub mod gbuffer;
+mod layout_gates;
 pub mod lighting;
 pub mod overlay;
 pub mod post;
@@ -75,6 +76,9 @@ pub const PIPELINES: &[&PipelineDesc] = &PIPELINES_FLAT;
 
 /// 本包全部基础层与调试壳描述符集布局清单。
 pub const SET_LAYOUTS: &[&SetLayoutDesc] = &SETS_FLAT;
+
+/// 本包全部基础层与调试壳跨端布局守卫清单。
+pub use self::layout_gates::LAYOUT_GATES;
 
 // ==== 顶层稳定门面出口（供上层 overlay / remote / driver 按包名直取） ====
 pub use self::debug_draw as debug_draw_prep;

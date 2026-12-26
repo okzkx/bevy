@@ -56,10 +56,12 @@ pub(crate) struct BloomTargets {
     ubos: FrameRings,
     extents: Vec<vk::Extent2D>,
     sampler: vk::Sampler,
+    /// `up[0]` 是否已离开 `UNDEFINED` 进入 `SHADER_READ_ONLY_OPTIMAL`（供 Bloom 关闭时首帧安全采样）。
+    up0_initialized: bool,
 }
 
 impl BloomTargets {
-    /// 建资源链：布局 + 采样器 + pool（尺寸无关，只建一次）→ mip 目标 → UBO → 描述符集。
+    /// 建资源链：布局 + 采样器 + pool（尺寸无关，只建一次）→ mip 目标 → UBO → 固定描述符集。
     ///
     /// # Errors
     /// 附件/描述符创建失败。
@@ -85,37 +87,34 @@ impl BloomTargets {
             ubos,
             extents: Vec::new(),
             sampler: vk::Sampler::null(),
+            up0_initialized: false,
         };
         this.build_static(ctx)?;
+        this.allocate_descriptors()?;
         this.build_targets(ctx, extent)?;
-        this.build_descriptors()?;
+        this.update_descriptors()?;
         info!(
-            "Bloom 资源就绪: {BLOOM_LEVELS} 级 dual-Kawase（半分辨率起）× {} 帧槽参数 UBO，\
-             阈值 1.0 + soft knee（线性叠加系数随 BRP bloom_set）",
+            "Bloom 资源就绪: {BLOOM_LEVELS} 级 dual-Kawase（半分辨率起）× {} 帧槽参数 UBO",
             MAX_FRAMES_IN_FLIGHT,
         );
         Ok(this)
     }
 
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下随新尺寸重建 Bloom 链（尺寸没变跳过）。
+    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下按新尺寸重建 Bloom 链并原地覆写描述符。
     pub(crate) fn rebuild_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        if self.extents.first()
-            == Some(&vk::Extent2D {
-                width: (extent.width / 2).max(1),
-                height: (extent.height / 2).max(1),
-            })
-        {
+        if extent.width == 0 || extent.height == 0 {
             return Ok(());
         }
-        unsafe {
-            self.device
-                .reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty())
-        }?;
-        self.sets_down.clear();
-        self.sets_up.clear();
-        self.sets_params.clear();
+        let target_level0 = vk::Extent2D {
+            width: (extent.width / 2).max(1),
+            height: (extent.height / 2).max(1),
+        };
+        if self.extents.first() == Some(&target_level0) {
+            return Ok(());
+        }
+        self.up0_initialized = false;
         self.build_targets(ctx, extent)?;
-        self.build_descriptors()?;
+        self.update_descriptors()?;
         debug!(
             "Bloom 链随 swapchain 重建: 级 0 = {}×{}",
             self.extents[0].width, self.extents[0].height,
@@ -123,27 +122,21 @@ impl BloomTargets {
         Ok(())
     }
 
-    /// 随 swapchain 重建（尺寸没变直接返回）。
-    ///
-    /// # Errors
-    /// 附件/描述符重建失败。
-    pub(crate) fn rebuild(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        if self.extents.first()
-            == Some(&vk::Extent2D {
-                width: (extent.width / 2).max(1),
-                height: (extent.height / 2).max(1),
-            })
-        {
-            return Ok(());
-        }
-        unsafe { ctx.device.device_wait_idle() }?;
-        self.rebuild_idle(ctx, extent)
+    /// `up[0]` 是否已迁移到 `SHADER_READ_ONLY_OPTIMAL`。
+    #[must_use]
+    pub(crate) fn is_up0_initialized(&self) -> bool {
+        self.up0_initialized
+    }
+
+    /// 提交成功后标记 `up[0]` 已完成初始布局迁移。
+    pub(crate) fn mark_up0_initialized(&mut self) {
+        self.up0_initialized = true;
     }
 
     fn build_targets(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.down.clear();
-        self.up.clear();
-        self.extents.clear();
+        let mut down = Vec::with_capacity(BLOOM_LEVELS);
+        let mut up = Vec::with_capacity(BLOOM_LEVELS - 1);
+        let mut extents = Vec::with_capacity(BLOOM_LEVELS);
         let mut w = extent.width;
         let mut h = extent.height;
         for k in 0..BLOOM_LEVELS {
@@ -153,8 +146,8 @@ impl BloomTargets {
                 width: w,
                 height: h,
             };
-            self.extents.push(level);
-            self.down.push(ColorTarget::new(
+            extents.push(level);
+            down.push(ColorTarget::new(
                 ctx,
                 level,
                 HDR_FORMAT,
@@ -162,10 +155,18 @@ impl BloomTargets {
                 "bloom down",
             )?);
             if k < BLOOM_LEVELS - 1 {
-                self.up
-                    .push(ColorTarget::new(ctx, level, HDR_FORMAT, false, "bloom up")?);
+                up.push(ColorTarget::new(
+                    ctx,
+                    level,
+                    HDR_FORMAT,
+                    false,
+                    "bloom up",
+                )?);
             }
         }
+        self.down = down;
+        self.up = up;
+        self.extents = extents;
         Ok(())
     }
 
@@ -195,62 +196,72 @@ impl BloomTargets {
         }
     }
 
-    fn build_descriptors(&mut self) -> Result<()> {
-        unsafe {
-            let device = &self.device;
-            let sampler = self.sampler;
-            let n = self.down.len();
-            let slots = MAX_FRAMES_IN_FLIGHT;
-            let alloc =
-                |layout: vk::DescriptorSetLayout, count: usize| -> Result<Vec<vk::DescriptorSet>> {
-                    Ok(device.allocate_descriptor_sets(
+    /// 一次性分配固定数量的 Bloom 描述符集，resize 时仅原地覆写图像绑定。
+    fn allocate_descriptors(&mut self) -> Result<()> {
+        let device = &self.device;
+        let n = BLOOM_LEVELS;
+        let slots = MAX_FRAMES_IN_FLIGHT;
+        let alloc =
+            |layout: vk::DescriptorSetLayout, count: usize| -> Result<Vec<vk::DescriptorSet>> {
+                let layouts = vec![layout; count];
+                Ok(unsafe {
+                    device.allocate_descriptor_sets(
                         &vk::DescriptorSetAllocateInfo::default()
                             .descriptor_pool(self.pool)
-                            .set_layouts(&std::iter::repeat_n(layout, count).collect::<Vec<_>>()),
-                    )?)
-                };
-            self.sets_down = alloc(self.set_layout_tex, (n - 1) * slots)?;
-            self.sets_up = alloc(self.set_layout_up, (n - 1) * slots)?;
-            self.sets_params = alloc(self.set_layout_up, slots)?;
-            let ro = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-            for i in 1..n {
-                for slot in 0..slots {
-                    let set_i = (i - 1) * slots + slot;
-                    let mut writer =
-                        DescriptorWriter::new(&BLOOM_TEX_SET_DESC, self.sets_down[set_i]);
-                    writer.image(BLOOM_BINDING_TEX0, self.down[i - 1].view(), ro);
-                    writer.sampler(BLOOM_BINDING_SAMPLER, sampler);
-                    writer.submit(device)?;
-                }
-            }
-            for i in 0..n - 1 {
-                for slot in 0..slots {
-                    let set_i = i * slots + slot;
-                    let up_src = if i + 1 == n - 1 {
-                        self.down[n - 1].view()
-                    } else {
-                        self.up[i + 1].view()
-                    };
-                    let mut writer = DescriptorWriter::new(&BLOOM_UP_SET_DESC, self.sets_up[set_i]);
-                    writer
-                        .image(BLOOM_BINDING_TEX0, up_src, ro)
-                        .image(BLOOM_BINDING_TEX1, self.down[i].view(), ro)
-                        .sampler(BLOOM_BINDING_SAMPLER, sampler)
-                        .buffer(BLOOM_BINDING_PARAMS, self.ubos.raw(slot), 0, vk::WHOLE_SIZE);
-                    writer.submit(device)?;
-                }
-            }
+                            .set_layouts(&layouts),
+                    )?
+                })
+            };
+        self.sets_down = alloc(self.set_layout_tex, (n - 1) * slots)?;
+        self.sets_up = alloc(self.set_layout_up, (n - 1) * slots)?;
+        self.sets_params = alloc(self.set_layout_up, slots)?;
+        Ok(())
+    }
+
+    /// 按当前 mip 视图原地更新全部 Bloom 描述符集（不重置描述符池）。
+    fn update_descriptors(&self) -> Result<()> {
+        let device = &self.device;
+        let sampler = self.sampler;
+        let n = self.down.len();
+        let slots = MAX_FRAMES_IN_FLIGHT;
+        let ro = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        for i in 1..n {
             for slot in 0..slots {
-                let mut writer = DescriptorWriter::new(&BLOOM_UP_SET_DESC, self.sets_params[slot]);
+                let set_i = (i - 1) * slots + slot;
+                let mut writer =
+                    DescriptorWriter::new(&BLOOM_TEX_SET_DESC, self.sets_down[set_i]);
+                writer.image(BLOOM_BINDING_TEX0, self.down[i - 1].view(), ro);
+                writer.sampler(BLOOM_BINDING_SAMPLER, sampler);
+                writer.submit(device)?;
+            }
+        }
+        for i in 0..n - 1 {
+            for slot in 0..slots {
+                let set_i = i * slots + slot;
+                let up_src = if i + 1 == n - 1 {
+                    self.down[n - 1].view()
+                } else {
+                    self.up[i + 1].view()
+                };
+                let mut writer = DescriptorWriter::new(&BLOOM_UP_SET_DESC, self.sets_up[set_i]);
                 writer
-                    .image(BLOOM_BINDING_TEX0, self.up[0].view(), ro)
-                    .image(BLOOM_BINDING_TEX1, self.up[0].view(), ro)
+                    .image(BLOOM_BINDING_TEX0, up_src, ro)
+                    .image(BLOOM_BINDING_TEX1, self.down[i].view(), ro)
                     .sampler(BLOOM_BINDING_SAMPLER, sampler)
                     .buffer(BLOOM_BINDING_PARAMS, self.ubos.raw(slot), 0, vk::WHOLE_SIZE);
                 writer.submit(device)?;
             }
-            Ok(())
         }
+        for slot in 0..slots {
+            let mut writer = DescriptorWriter::new(&BLOOM_UP_SET_DESC, self.sets_params[slot]);
+            writer
+                .image(BLOOM_BINDING_TEX0, self.up[0].view(), ro)
+                .image(BLOOM_BINDING_TEX1, self.up[0].view(), ro)
+                .sampler(BLOOM_BINDING_SAMPLER, sampler)
+                .buffer(BLOOM_BINDING_PARAMS, self.ubos.raw(slot), 0, vk::WHOLE_SIZE);
+            writer.submit(device)?;
+        }
+        Ok(())
     }
 
     #[must_use]

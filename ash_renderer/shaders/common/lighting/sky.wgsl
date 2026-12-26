@@ -1,49 +1,31 @@
 // 物理天空（单次散射 + 零 LUT 解析多次散射）：沿视线积分大气散射，返回辐亮度
-// （线性、pre-exposure 域）。口径照 Unity HDRP Physically Based Sky：三介质
-// （瑞利/米氏/臭氧）+ Chapman 解析透射率 + 受光地面（直射 + 天空半球漫射）+
-// 空中透视与低海拔地平线平滑过渡带（避免低空几何切线 1px 硬切）。
+// （线性、pre-exposure 域）。三介质（瑞利/米氏/臭氧）+ Chapman 解析透射率 +
+// 受光地面（直射 + 天空半球漫射）+ 空中透视与低海拔地平线平滑过渡带。
 //
 // 不声明绑定：导入方须声明全局 `frame: FrameUniforms`（参数全在帧 UBO）。
-// include_sun：可见天空传 true；环境 cubemap 捕获传 false——只排除太阳圆盘，
-// 太阳附近的米氏前向散射仍留在捕获里（HDRP 的 cubemap 烘焙同口径）。
+// include_sun：可见天空传 true；环境 cubemap 捕获传 false（排除太阳圆盘，保留米氏前向散射）。
 // #import core/frame
 // #import lighting/brdf
 
-// 主视线积分步数（HDRP 的 SkyView LUT 也用 16 步）。
+// 主视线积分步数。
 const SKY_STEPS: u32 = 16u;
-// 高空地面射线的空中透视步数（低空近距 < 5 km 走 1 步解析积分，省去无谓步进）
+// 高空地面射线的空中透视步数（低空近距 < 5 km 走 1 步解析积分，省去无谓步进）。
 const SKY_GROUND_STEPS_FAR: u32 = 4u;
-// 臭氧光学深度的沿线样本数（HDRP 的 2 样本近似）
+// 臭氧光学深度的沿线样本数。
 const SKY_OZONE_SAMPLES: u32 = 2u;
 
-// 某高度处三种介质的系数（全按"纯散射"处理：散射 = 消光；臭氧只吸收）。
-struct MediumSample {
-    rayleigh: vec3f,
-    mie: vec3f,
-    ozone: vec3f,
-    extinction: vec3f,
-}
-
-// 三角臭氧剖面：中心最厚，两侧 width/2 处为 0（与 HDRP 的 OzoneDensity 同形状）。
+// 三角臭氧剖面：中心最厚，两侧 width/2 处为 0。
 fn sky_ozone_density(height: f32) -> f32 {
     let center = frame.sky_geo.z;
     let half_width = max(frame.sky_geo.w * 0.5, 1.0);
     return max(0.0, 1.0 - abs(height - center) / half_width);
 }
 
-fn sky_sample_medium(height: f32) -> MediumSample {
-    let r = frame.sky_rayleigh.rgb * exp(-height / max(frame.sky_rayleigh.w, 1.0));
-    let m = vec3f(frame.sky_mie.x * exp(-height / max(frame.sky_mie.y, 1.0)));
-    let o = frame.sky_ozone.rgb * sky_ozone_density(height);
-    return MediumSample(r, m, o, r + m + o);
-}
-
 fn sky_rayleigh_phase(cos_theta: f32) -> f32 {
     return (3.0 / (16.0 * PI)) * (1.0 + cos_theta * cos_theta);
 }
 
-// Cornette-Shanks 米氏相函数（正本：render-pipelines.core 的 VolumeRendering.hlsl）。
-// g>0 时在 cos_theta=1（正对太阳）出前向峰——这是太阳周围亮区的来源。
+// Cornette-Shanks 米氏相函数：g > 0 时在 cos_theta = 1（正对太阳）形成前向散射亮峰。
 fn sky_mie_phase(g: f32, cos_theta: f32) -> f32 {
     let gg = g * g;
     let k = (3.0 / (8.0 * PI)) * (1.0 - gg) / (2.0 + gg);
@@ -77,7 +59,7 @@ fn sky_intersect_k(cos_chi: f32, r: f32, k: f32) -> vec2f {
     return r * vec2f(-cos_chi - s, -cos_chi + s);
 }
 
-// Chapman 近似（HDRP 同式）：z = r / 标高。
+// Chapman 光学深度近似：z = r / 标高。
 fn sky_chapman_upper(z: f32, cos_theta: f32) -> f32 {
     let c = cos_theta;
     let n = 0.761643 * ((1.0 + 2.0 * z) - (c * c * z));
@@ -91,8 +73,7 @@ fn sky_chapman_horizontal(z: f32) -> f32 {
     return 0.626657 * (r + 2.0 * s);
 }
 
-// 沿射线的臭氧光学深度：把射线裁到臭氧层的两个球壳之间取 2 个样本，
-// 乘 0.6 修正（HDRP 的 ComputeOzoneOpticalDepth 同式）。
+// 沿射线的臭氧光学深度：把射线裁到臭氧层的两个球壳之间取 2 个样本并乘 0.6 修正。
 fn sky_ozone_optical_depth(r: f32, cos_theta: f32, dist_along_ray: f32) -> f32 {
     let planet_r = frame.sky_geo.x;
     let center = frame.sky_geo.z;
@@ -154,10 +135,10 @@ fn sky_optical_depth_preexp(r: f32, cos_theta: f32, exp_r: f32, exp_m: f32) -> v
         sky_chapman_upper(z.y, abs(cos_theta)) * exp_m,
     );
     if (cos_theta < 0.0) {
-        // 太阳在该点地平线附近/以下：走下半球公式
+        // 太阳在该点地平线附近/以下：钳制指数入参防 exp 溢出 +Inf 乘零散射系数出 NaN。
         let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
         let zc = z * sin_theta;
-        let b = exp(z0 - zc);
+        let b = exp(min(z0 - zc, vec2f(80.0)));
         let a = 2.0 * vec2f(sky_chapman_horizontal(zc.x), sky_chapman_horizontal(zc.y));
         ch = a * b - ch;
     }

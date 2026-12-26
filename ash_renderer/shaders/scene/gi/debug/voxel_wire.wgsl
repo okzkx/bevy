@@ -39,7 +39,7 @@ var<immediate> push: PushWire;
 // 级联亮度台阶（显示域）：细级亮、粗级暗，叠在一起也能分出来。
 const WIRE_ALPHA: f32 = 0.55;
 
-// 级联调色复用 gi_cell 的 cascade_color（显示域），这里再乘一个随级联递减的亮度。
+// 级联调色复用 `common/gi/debug.wgsl` 的 `cascade_color`（显示域），再乘随级联递减的亮度。
 fn cascade_line_color(cascade: u32) -> vec3f {
     let c = cascade_color(cascade);
     let fade = 1.0 - 0.18 * f32(cascade);
@@ -141,5 +141,5 @@ fn fs_wire(in: WireOut) -> @location(0) vec4f {
     if (scene_depth > 0.0 && in.clip.z < scene_depth) {
         discard;
     }
-    return vec4f(display_encode(in.color), WIRE_ALPHA);
+    return vec4f(display_to_linear(in.color), WIRE_ALPHA);
 }

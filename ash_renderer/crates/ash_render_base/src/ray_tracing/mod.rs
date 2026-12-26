@@ -21,6 +21,7 @@
 //! | `port/` | 对外类型化控制面（`ray_tracing_set` / `stats` / `census` / `dump`） |
 
 pub mod config;
+mod frame_state;
 pub mod passes;
 pub mod port;
 pub mod ray_tracing_gpu;

@@ -323,10 +323,12 @@ impl GpuTimer {
         } else {
             Vec::new()
         };
-        bevy::log::info!(
-            "GPU 计时就绪：每帧槽 {QUERIES_PER_FRAME} 位递增 timestamp（{valid_bits} 有效位，period {period_ns} ns）——\
-             单次查池解码全帧非重叠分段"
-        );
+        if enabled {
+            bevy::log::info!(
+                "GPU 计时就绪：每帧槽 {QUERIES_PER_FRAME} 位递增 timestamp（{valid_bits} 有效位，period {period_ns} ns）——\
+                 单次查池解码全帧非重叠分段"
+            );
+        }
         Ok(Self {
             device: ctx.device.clone(),
             pools,

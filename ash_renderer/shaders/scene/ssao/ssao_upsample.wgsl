@@ -55,12 +55,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     );
     let inv_full_2 = vec2f(2.0 / f32(push.full_w), 2.0 / f32(push.full_h));
     let center_vd = view_depth(inv_row3, inv_full_2, vec2f(p) + vec2f(0.5), center_depth);
-    // 该像素中心落在半分辨率网格的哪个 2×2 象限（低分辨率像素中心 + 小数部分）。
-    let low_center = (vec2f(p) + vec2f(0.5)) * 0.5 - vec2f(0.5);
+    // 半分辨率 SSAO 采样锚点在 2×2 块左上角像素（coord * 2），按 p * 0.5 对齐可消除 0.5px 偏移。
+    let low_center = vec2f(p) * 0.5;
     let low_floor = floor(low_center);
     let base = vec2i(low_floor);
     let frac = low_center - low_floor;
-    let inv_sigma2 = 1.0 / (2.0 * push.sigma * push.sigma);
+    let sigma = max(push.sigma, 1e-4);
+    let inv_sigma2 = 1.0 / (2.0 * sigma * sigma);
 
     var sum = 0.0;
     var weight_sum = 0.0;
@@ -83,10 +84,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var ao = 1.0;
     if (weight_sum > 1e-6) {
         ao = sum / weight_sum;
-    } else {
-        // 4 个邻居都跨到别的表面或天空（细柱/边缘）：退回最近的半分辨率纹素。
-        let nearest = clamp(vec2i(low_center + vec2f(0.5)), vec2i(0), half_max);
-        ao = textureLoad(ao_half_tex, nearest).r;
     }
     textureStore(ao_full, p, vec4f(ao, 0.0, 0.0, 0.0));
 }

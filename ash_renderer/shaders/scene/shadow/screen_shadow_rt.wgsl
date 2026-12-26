@@ -6,6 +6,7 @@ enable wgpu_binding_array;
 // #import core/fullscreen
 // #import core/frame
 // #import core/math
+// #import lighting/brdf
 // #import lighting/shadow_ubo
 // #import lighting/shadow_geom
 // #import core/instance
@@ -33,10 +34,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     if (depth <= 0.0) {
         return vec4f(1.0, 0.0, 0.0, 1.0);
     }
-    let n_raw = textureLoad(normal_tex, pixel_i, 0).xyz;
-    let n_len = length(n_raw);
-    let shading_n = select(vec3f(0.0, 1.0, 0.0), n_raw / max(n_len, 1e-6), n_len > 1e-5);
-    let l = normalize(select(vec3f(0.0, 1.0, 0.0), frame.dir_to_light.xyz, length(frame.dir_to_light.xyz) > 1e-5));
+    let shading_n = safe_normalize(textureLoad(normal_tex, pixel_i, 0).xyz, vec3f(0.0, 1.0, 0.0));
+    let l = safe_light_dir(frame.dir_to_light.xyz);
     let world_pos = world_from_depth(in.uv, depth, frame.inv_view_proj);
     let dims = vec2<i32>(vec2u(textureDimensions(depth_tex)));
     let geom_n = shadow_geom_normal(
@@ -68,9 +67,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let pcf_taps = u32(shadow.pcss_params.z + 0.5);
     let spp = select(2u, 4u, pcf_taps >= 16u);
 
-    let up_ref = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(l.y) > 0.99);
-    let tangent = normalize(cross(up_ref, l));
-    let bitangent = cross(l, tangent);
+    let basis = orthonormal_basis(l);
+    let tangent = basis[0];
+    let bitangent = basis[1];
 
     var lit = 0.0;
     let base_angle = blue_noise_8x8(pixel_i, vec2<i32>(1, 4)) * TWO_PI;

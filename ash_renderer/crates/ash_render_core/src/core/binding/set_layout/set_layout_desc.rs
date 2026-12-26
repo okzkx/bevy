@@ -82,9 +82,9 @@ impl SetLayoutDesc {
     /// 分配即按布局全 binding 扣，与是否写入无关（Vulkan 的 pool 记账口径）。
     pub fn add_pool_sizes(&self, out: &mut Vec<vk::DescriptorPoolSize>, set_count: u32) {
         for b in self.bindings {
-            let total = b.count * set_count;
+            let total = b.count.saturating_mul(set_count);
             if let Some(slot) = out.iter_mut().find(|s| s.ty == b.kind.vk()) {
-                slot.descriptor_count += total;
+                slot.descriptor_count = slot.descriptor_count.saturating_add(total);
             } else {
                 out.push(
                     vk::DescriptorPoolSize::default()

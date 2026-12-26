@@ -2,6 +2,7 @@
 // 用相邻像素最小深度差单侧导数重建当前像素的干净几何平面法线，剥离法线贴图高频凹凸，
 // 供 screen_shadow、screen_shadow_rt 与 shadow_denoise 共用，消除平地自遮蔽条纹并守住锐边。
 // #import core/frame
+// #import core/math
 
 fn shadow_geom_normal(
     depth_tex: texture_2d<f32>,
@@ -53,10 +54,7 @@ fn shadow_geom_normal(
     if (!(len2 > 1e-18)) {
         return fallback_n;
     }
-    var gn = raw_n * inverseSqrt(len2);
-    if (dot(gn, cam_pos - center_pos) < 0.0) {
-        gn = -gn;
-    }
+    let gn = face_forward(raw_n * inverseSqrt(len2), cam_pos - center_pos);
     if (dot(gn, fallback_n) < 0.25) {
         return fallback_n;
     }

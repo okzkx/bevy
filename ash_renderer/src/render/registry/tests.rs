@@ -4,7 +4,7 @@
 
 use ash::vk::{self, Handle};
 
-use super::{ALL_PIPELINES, ALL_SETS};
+use super::{ALL_LAYOUT_GATES, ALL_PIPELINES, ALL_SETS};
 use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use ash_render_core::core::binding::set_layout::{
     BindingDesc, DescKind, SetLayout, SetLayoutDesc, SetLayouts,
@@ -29,8 +29,8 @@ use ash_render_base::overlay::OVERLAY_PIPELINE;
 use ash_render_base::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELINE};
 use ash_render_base::transparent::TRANSPARENT_SET_DESC;
 use ash_render_base::visibility::CULL_PIPELINE;
-use ash_render_features::gi::resources::SurfaceCacheTable;
-use ash_render_features::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
+use ash_render_features::gi::SurfaceCacheTable;
+use ash_render_features::shadow::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 
@@ -45,7 +45,8 @@ macro_rules! sets {
 fn test_shaders() -> &'static ShaderLibrary {
     static LIB: std::sync::OnceLock<ShaderLibrary> = std::sync::OnceLock::new();
     LIB.get_or_init(|| {
-        ShaderLibrary::load_repo_shaders().expect("加载仓库 shaders/ 目录构建测试着色器库失败")
+        ShaderLibrary::load_repo_shaders_with_gates(ALL_LAYOUT_GATES)
+            .expect("加载仓库 shaders/ 目录构建测试着色器库失败")
     })
 }
 
@@ -129,9 +130,13 @@ fn external_shader_dir_hits_all_host_layout_gates_and_covers_all_pipelines() {
         "加载统计总数应与着色器库条目数一致"
     );
     assert!(
-        ash_shader_compiler::HOST_LAYOUT_GATE.len() >= 34,
-        "跨端结构体布局守卫表不应意外缩水"
+        ALL_LAYOUT_GATES.len() >= 50,
+        "跨端结构体布局守卫表不应意外缩水（当前 {} 条）",
+        ALL_LAYOUT_GATES.len()
     );
+    shaders
+        .check_all_gates_hit(ALL_LAYOUT_GATES)
+        .expect("全量着色器库必须命中每一条跨端布局守卫");
 }
 
 #[test]
@@ -666,7 +671,7 @@ fn shader_dependency_graph_validates_all_pipelines_reload_abi() {
     let mut compiled = HashMap::new();
     compiled.insert("present_tonemap".to_owned(), runtime.clone());
     let labels = ShaderDependencyGraph::validate_reloaded_abi(ALL_PIPELINES, &compiled)
-        .expect("一致的 present_tonemap 重载应通过全部 70 条管线对账");
+        .expect("一致的 present_tonemap 重载应通过全部 71 条管线对账");
     assert!(
         labels.contains(&PRESENT_TONEMAP_PIPELINE.label),
         "受影响管线必须命中 PRESENT_TONEMAP_PIPELINE: {labels:?}"
