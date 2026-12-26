@@ -117,7 +117,7 @@ pub struct ColorScopeSnapshot {
     pub header: [u32; COLOR_SCOPE_HEADER_U32 as usize],
     /// 全量 bins（长度 [`COLOR_SCOPE_BINS_U32`]）。
     pub bins: Vec<u32>,
-    /// 暴露给调用方的 CPU 侧帧号（回绕成 64 位，避免每 49 天跳变）。
+    /// GPU 写入的 32 位采样帧号（提升为 `u64` 供主机侧计算帧龄）。
     frame_index: u64,
 }
 

@@ -94,7 +94,14 @@ fn upload_rgba8_texture(
     let ticket = uploader
         .submit_batch(batch)?
         .ok_or_else(|| VulkanError::Init(format!("{role} 批未产生提交（staging 非空）")))?;
-    let slots = tables.publish(gpu_image.view(), &sampler_key(&spec.sampler))?;
+    // 槽位发布失败时先等上传完成再释放 GpuImage，避免在飞传输命令访问已销毁图像。
+    let slots = match tables.publish(gpu_image.view(), &sampler_key(&spec.sampler)) {
+        Ok(slots) => slots,
+        Err(err) => {
+            let _ = uploader.wait_until(ticket);
+            return Err(err);
+        }
+    };
     Ok((gpu_image, ticket, slots))
 }
 

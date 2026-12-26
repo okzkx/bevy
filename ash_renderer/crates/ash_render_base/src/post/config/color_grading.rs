@@ -206,13 +206,15 @@ pub fn build_params(
     } else {
         0.0
     };
+    let strength = settings.strength.clamp(0.0, 1.0);
     ColorGradingParamsData {
         active,
-        strength: settings.strength.clamp(0.0, 1.0),
+        strength,
         contrast: effective.contrast,
         pivot: settings.contrast_pivot,
         saturation: effective.saturation,
-        ev_log2: effective.ev,
+        // 按 strength 等比缩放曝光偏移，确保 strength=0 时与 active=0 连续平滑归零。
+        ev_log2: effective.ev * strength,
         lgg_active: if lgg_active { 1.0 } else { 0.0 },
         pad: 0.0,
         lift: [settings.lift[0], settings.lift[1], settings.lift[2], 0.0],
@@ -440,5 +442,32 @@ mod tests {
         assert_eq!(e.temperature_k, REFERENCE_WHITE_KELVIN - 5800.0);
         assert!(s.take_manual_control() && !s.tod.enabled);
         assert_eq!(resolve_effective(&s, &tod).temperature_k, -100.0);
+    }
+
+    #[test]
+    fn ev_log2_scales_continuously_with_strength() {
+        let mut s = ColorGradingSettings {
+            tod: TodGradeSettings {
+                enabled: false,
+                ..ColorGradingSettings::default().tod
+            },
+            ev_offset: 1.0,
+            ..ColorGradingSettings::default()
+        };
+        let e = resolve_effective(&s, &TodGradeState::default());
+
+        s.strength = 0.0;
+        let p0 = build_params(&s, &e, [1.0; 3]);
+        assert_eq!(p0.active, 0.0);
+        assert_eq!(p0.ev_log2, 0.0);
+
+        s.strength = 0.5;
+        let p_half = build_params(&s, &e, [1.0; 3]);
+        assert_eq!(p_half.active, 1.0);
+        assert!((p_half.ev_log2 - 0.5).abs() < 1e-6);
+
+        s.strength = 1.0;
+        let p1 = build_params(&s, &e, [1.0; 3]);
+        assert!((p1.ev_log2 - 1.0).abs() < 1e-6);
     }
 }

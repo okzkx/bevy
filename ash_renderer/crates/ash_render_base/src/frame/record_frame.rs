@@ -1,5 +1,5 @@
-//! 整帧录制编排：[`record_frame`] 按规范 ①～⑪ 阶段自顶向下录完「基础 → 特性」
-//! 全部着色步骤，并在 10 个有序 [`RenderPassEvent`] 注入点按需派发独立托管的特性与扩展通道。
+//! 整帧录制编排：[`record_frame`] 自顶向下录完「基础 → 特性 → 调试叠加」全部渲染阶段，
+//! 并在 10 个有序 [`RenderPassEvent`] 注入点按需派发独立托管的特性与扩展通道。
 //!
 //! 全程使用 Vulkan 1.3 动态渲染（无 RenderPass / Framebuffer）。核心附件的进场、转只读与出场
 //! 布局契约统一收拢在 [`super::frame_targets`]，本模块主入口只保留清晰的顶层阶段目录与各段录制函数。
@@ -114,16 +114,16 @@ pub fn record_frame(
     // ---- [注入点 · BeforePostLdr] ----
     dispatch_feature_event(device, cb, feature, RenderPassEvent::BeforePostLdr, Some(&mark));
 
-    // ---- 后处理前半（基础呈现出口 + 零拷贝润色）：Exposure / Bloom / Tonemap / ColorScope / SMAA edge+blend ----
+    // ---- 后处理前半（基础呈现出口）：Exposure / Bloom / Tonemap / ColorScope ----
     feature
         .post
         .record_to_ldr(device, cb, res.frame_set, res.gbuffer.sampled_set(slot));
 
-    // ---- [注入点 · AfterPostLdr / PostTonemap]（含 GI 调试视图与后处理后扩展） ----
+    // ---- [注入点 · AfterPostLdr]（含 GI 调试视图与后处理后扩展） ----
     dispatch_feature_event(device, cb, feature, RenderPassEvent::AfterPostLdr, Some(&mark));
 
-    // ---- 呈现出口与调试叠层（基础+调试工具壳）：neighborhood + 描边 + 调试线 + UI ----
-    record_present_and_overlay(device, cb, slot, extent, target, feature, res, &mark);
+    // ---- 呈现出口与调试叠层（基础+调试工具壳）：SMAA + neighborhood + 描边 + 调试线 + UI ----
+    record_present_and_overlay(device, cb, slot, extent, target, feature, res, &mark)?;
 
     // ---- 出场屏障与队列提交（基础） ----
     unsafe { finish_and_submit_frame(frames, cb, slot, target, feature, &mark) }
@@ -388,7 +388,7 @@ unsafe fn record_transparent_forward(
     Ok(())
 }
 
-/// 呈现出口与调试叠层：按需录制选中物体剪影掩码，随后闭环录制 neighborhood + 选中外轮廓 + 3D 调试线 + UI。
+/// 呈现出口与调试叠层：按需录制选中物体剪影掩码，随后闭环录制 SMAA + neighborhood + 选中外轮廓 + 3D 调试线 + UI。
 #[allow(clippy::too_many_arguments)]
 fn record_present_and_overlay(
     device: &ash::Device,
@@ -399,11 +399,10 @@ fn record_present_and_overlay(
     feature: &RenderFeatures<'_>,
     res: &SceneResources<'_>,
     mark: &FrameMark<'_>,
-) {
+) -> Result<()> {
     let gbuffer_sampled = res.gbuffer.sampled_set(slot);
-    if let Some(outline) = &feature.selection_outline
-        && let Ok(pool_buffers) = res.pool_buffers()
-    {
+    if let Some(outline) = &feature.selection_outline {
+        let pool_buffers = res.pool_buffers()?;
         outline.record_mask(
             device,
             cb,
@@ -432,6 +431,7 @@ fn record_present_and_overlay(
             }
         });
     mark.mark(TimestampPoint::PostUi);
+    Ok(())
 }
 
 /// 出场提交：交换链转 `PRESENT_SRC_KHR` → 落帧尾时间戳 → 结束命令缓冲 → 重置 fence → 零分配提交。

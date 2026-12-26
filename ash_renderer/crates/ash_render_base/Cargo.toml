@@ -14,7 +14,6 @@ ash_common = { path = "../ash_common" }
 ash_render_core = { path = "../ash_render_core" }
 ash = "0.38.0"
 serde = { version = "1", features = ["derive"] }
-egui = { version = "0.36.2", default-features = false }
 bevy = { path = "../../..", default-features = false, features = [
     "default_app",
     "std",

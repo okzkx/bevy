@@ -160,26 +160,23 @@ pub fn apply_exposure_settings(
 /// 读回最近已完成曝光提交帧槽的适应状态（`[adapted_log2, scale, avg_log2, initialized]`）。
 ///
 /// 先按 `FramePool::wait_slot_fence(slot)` 等该槽 GPU 写完再读，消除主机与在飞提交的竞争。
-pub fn read_exposure_state(world: &mut World) -> Result<[f32; 4], PortError> {
-    let slot = {
-        let submitted = port_res::<PostGpu>(world)?
-            .exposure()
-            .last_submitted_slot();
-        let frames = port_res::<FramePool>(world)?;
-        let slot = submitted.unwrap_or_else(|| frames.current_index());
-        frames
-            .wait_slot_fence(slot)
-            .map_err(port_internal("等待曝光帧槽 fence 失败"))?;
-        slot
-    };
-    port_res_mut::<PostGpu>(world)?
-        .exposure_mut()
+pub fn read_exposure_state(world: &World) -> Result<[f32; 4], PortError> {
+    let post = port_res::<PostGpu>(world)?;
+    let frames = port_res::<FramePool>(world)?;
+    let slot = post
+        .exposure()
+        .last_submitted_slot()
+        .unwrap_or_else(|| frames.current_index());
+    frames
+        .wait_slot_fence(slot)
+        .map_err(port_internal("等待曝光帧槽 fence 失败"))?;
+    post.exposure()
         .read_state(slot)
         .map_err(port_internal("曝光状态读失败"))
 }
 
 /// 读取曝光设置与同步后的适应状态快照。
-pub fn read_exposure_snapshot(world: &mut World) -> Result<ExposureSnapshot, PortError> {
+pub fn read_exposure_snapshot(world: &World) -> Result<ExposureSnapshot, PortError> {
     let raw = read_exposure_state(world)?;
     let settings = *port_res::<ExposureSettings>(world)?;
     Ok(ExposureSnapshot {

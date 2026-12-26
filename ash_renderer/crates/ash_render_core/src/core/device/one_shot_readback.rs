@@ -360,7 +360,7 @@ impl<'a> OneShotReadback<'a> {
     ///
     /// # Safety
     /// `cb` 已由 [`Self::begin`] 开录，录入命令引用的资源在等待返回前有效。
-    pub unsafe fn finish_and_read(mut self, ctx: &Context, out: &mut [u8]) -> Result<()> {
+    pub unsafe fn finish_and_read(self, ctx: &Context, out: &mut [u8]) -> Result<()> {
         if out.len() as u64 > self.byte_size {
             return Err(VulkanError::Capacity(format!(
                 "OneShotReadback 读回长度 {}B 超出 staging 容量 {}B",

@@ -16,7 +16,9 @@ use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::buffer::BufferHandle;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::swapchain::SWAPCHAIN_COLOR_FORMAT;
-use ash_render_core::core::pipeline::graphics::{create_graphics_pipeline, PipelineHandle};
+use ash_render_core::core::pipeline::graphics::{
+    create_depthless_dynamic_pipeline, PipelineHandle,
+};
 use ash_render_core::core::record::graphics::{bind_graphics, set_viewport_scissor, PipelineRef};
 use ash_render_core::core::binding::shared_layouts::GBUFFER_SAMPLED_SET_DESC;
 use ash_render_core::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DESC;
@@ -122,14 +124,14 @@ impl DebugLinePipeline {
         shaders: &ShaderLibrary,
     ) -> Result<Self> {
         DEBUG_LINE_PIPELINE.build(ctx, layouts, shaders, |layout, stages| unsafe {
-            Self::create_pipeline(&ctx.device, layout, stages)
+            Self::create_pipeline(ctx, layout, stages)
         })
     }
 
     /// # Safety
     /// `layout` 与 `stages` 中的着色器模块句柄须合法且存活至管线创建结束。
     unsafe fn create_pipeline(
-        device: &Device,
+        ctx: &Context,
         layout: vk::PipelineLayout,
         stages: &[vk::PipelineShaderStageCreateInfo<'_>],
     ) -> Result<Self> {
@@ -152,22 +154,7 @@ impl DebugLinePipeline {
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&vertex_binding)
             .vertex_attribute_descriptions(&vertex_attributes);
-        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
-            .topology(vk::PrimitiveTopology::LINE_LIST);
-        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
-            .viewport_count(1)
-            .scissor_count(1);
-        let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
-            .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
-            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-            .line_width(1.0);
-        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(false)
-            .depth_write_enable(false);
-        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+        let blend = vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(true)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
@@ -175,35 +162,23 @@ impl DebugLinePipeline {
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
             .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .alpha_blend_op(vk::BlendOp::ADD)
-            .color_write_mask(vk::ColorComponentFlags::RGBA)];
-        let color_blend =
-            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
-        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-        let dynamic_info =
-            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-        let mut rendering_info = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(DEBUG_LINE_PIPELINE.color_formats)
-            .depth_attachment_format(vk::Format::UNDEFINED);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(stages)
-            .vertex_input_state(&vertex_input)
-            .input_assembly_state(&input_assembly)
-            .viewport_state(&viewport_state)
-            .rasterization_state(&rasterization)
-            .multisample_state(&multisample)
-            .depth_stencil_state(&depth_stencil)
-            .color_blend_state(&color_blend)
-            .dynamic_state(&dynamic_info)
-            .layout(layout)
-            .push_next(&mut rendering_info);
-        let pipeline = create_graphics_pipeline(device, &info)?;
+            .color_write_mask(vk::ColorComponentFlags::RGBA);
+        let handle = unsafe {
+            create_depthless_dynamic_pipeline(
+                ctx,
+                &DEBUG_LINE_PIPELINE,
+                layout,
+                stages,
+                &vertex_input,
+                vk::PrimitiveTopology::LINE_LIST,
+                blend,
+            )?
+        };
         info!(
-            "3D 调试线框管线就绪: LINE_LIST（color {:?}，人工反 Z 深度对比 + 遮挡半透，16B 顶点，push 16B）",
+            "3D 调试线框管线就绪: LINE_LIST（color {:?}，反 Z 深度对比 + 遮挡半透，16B 顶点，push 16B）",
             DEBUG_LINE_PIPELINE.color_formats
         );
-        Ok(Self {
-            handle: PipelineHandle::new(device, layout, pipeline, DEBUG_LINE_PIPELINE.sets),
-        })
+        Ok(Self { handle })
     }
 
     #[must_use]

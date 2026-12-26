@@ -114,15 +114,6 @@ impl RenderPackLifecycle for DebugDrawGpu {
 }
 
 impl DebugDrawGpu {
-
-    /// 窗口 resize 回调（调用方已 `device_wait_idle`）：未分配零开销，已分配同步重建剪影掩码。
-    ///
-    /// # Errors
-    /// 剪影掩码重建失败。
-    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.outline_targets.resize_idle(ctx, extent)
-    }
-
     /// 写入本帧槽线框顶点并产出录制束；无有效线段时返回 `None` 且不触发懒分配。
     ///
     /// # Errors

@@ -4,15 +4,16 @@
 use ash::vk;
 use bevy::prelude::Resource;
 
-use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::{DescSet, SetLayout, SetLayouts};
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::transfer::Uploader;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::pipeline::render_pack_lifecycle::{
     RenderPackLifecycle, RenderPackTier, ResizeContext,
 };
+use ash_render_core::error::Result;
 use ash_render_core::resident::render_mode::RenderMode;
 use ash_render_core::stats::prepared::SegmentOutcome;
 
@@ -152,15 +153,17 @@ impl RenderPackLifecycle for PostGpu {
     }
 
     fn tier(&self) -> RenderPackTier {
-        // D4 架构定界：PostGpu 承担零拷贝 HDR→LDR→Swapchain 基础呈现出口（Tonemap / ColorScope /
-        // SMAA 及未来 17.6 TAA 接管点），ColorScope 与 Tonemap 直接共享 Bloom/Exposure 原始句柄；
-        // 保留为紧耦合基础呈现壳并向 FrameBlackboard 公布 exposure_set / bloom_set，不强拆引入全屏拷贝。
+        // 零拷贝 HDR→LDR→Swapchain 基础呈现出口，直接共享 Bloom/Exposure 句柄并向黑板公布采样集。
         RenderPackTier::Base
     }
 
     fn resize_idle(&mut self, rc: &ResizeContext<'_>) -> Result<()> {
         self.bloom.rebuild_idle(rc.ctx, rc.extent)?;
-        self.smaa.rebuild_idle(rc.ctx, rc.extent)
+        self.smaa.rebuild_idle(rc.ctx, rc.extent)?;
+        // 失效缓存视图引用，防止窗口重建后驱动复用同数值 ImageView 句柄跳过重写。
+        self.exposure.invalidate_bindings();
+        self.color_scope.invalidate_bindings();
+        Ok(())
     }
 
     fn reload_pipelines_idle(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
@@ -173,20 +176,6 @@ impl RenderPackLifecycle for PostGpu {
 }
 
 impl PostGpu {
-
-    /// 在调用方已排空 GPU（`device_wait_idle`）的前提下幂等重建 Bloom 与 SMAA 目标。
-    pub fn resize_idle(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.bloom.rebuild_idle(ctx, extent)?;
-        self.smaa.rebuild_idle(ctx, extent)
-    }
-
-    /// 窗口 resize 时幂等重建 Bloom 与 SMAA 尺寸相关目标。
-    #[allow(dead_code)]
-    pub fn resize(&mut self, ctx: &Context, extent: vk::Extent2D) -> Result<()> {
-        self.bloom.rebuild(ctx, extent)?;
-        self.smaa.rebuild(ctx, extent)
-    }
-
     /// 整场景卸载后复位自动曝光时域历史，避免上一场景的明暗适应惯性串味到新场景。
     pub fn on_scene_unloaded(&mut self) {
         self.exposure.reset_history();
@@ -304,6 +293,11 @@ impl PostGpu {
             SegmentOutcome::Disabled("tonemap 关（线性钳位）")
         };
 
+        let bloom_up0_init =
+            (bloom.is_none() && !self.bloom.is_up0_initialized()).then(|| self.bloom.up_image(0));
+        let smaa_blend_init = (smaa_edge_blend.is_none() && !self.smaa.is_blend_initialized(slot))
+            .then(|| self.smaa.blend_image(slot));
+
         Ok(PostPrepared {
             draw: PostChainDraw {
                 tonemap: self.tonemap.rec(),
@@ -312,7 +306,9 @@ impl PostGpu {
                 grading_set: self.grading.set(slot),
                 exposure,
                 bloom,
+                bloom_up0_init,
                 smaa_edge_blend,
+                smaa_blend_init,
                 smaa_nb,
                 color_scope,
             },
@@ -347,7 +343,7 @@ impl PostGpu {
             input.color_scope.once = false;
         }
         let slot = input.slot;
-        let frame_index = self.color_scope.begin_frame(slot)?;
+        let frame_index = self.color_scope.peek_frame_index(slot)?;
         let bindings = ColorScopeBindings {
             hdr: input.hdr_view,
             blit_sampler: input.gbuffer_sampler,
@@ -366,6 +362,7 @@ impl PostGpu {
                 frame_index as u32,
                 ev,
                 self.color_scope.bins(slot).buffer(),
+                self.color_scope.readback_buffer(slot),
             )),
             SegmentOutcome::Recorded,
         ))
@@ -386,39 +383,40 @@ impl PostGpu {
         &self.smaa
     }
 
-    /// 颜色校验当前写帧序号（供面板计算 `frame_age`）。
+    /// 颜色校验已正式提交的采样计数（尚无采样时为 0）。
     #[must_use]
     pub fn color_scope_frame_index(&self) -> u64 {
-        self.color_scope.frame_index()
+        self.color_scope.submitted_count()
     }
 
-    /// 颜色校验节流回读入口（面板与自动白平衡系统复用，无需暴露内部 `ColorScopeTargets`）。
+    /// 颜色校验异步帧槽回读入口（经 `FramePool` fence 同步，零一次性回读分配）。
     ///
     /// # Errors
-    /// bins 拷贝/映射失败。
+    /// fence 等待或镜像缓冲读失败。
     pub fn refresh_color_scope(
         &self,
-        ctx: &Context,
+        frames: &FramePool,
         reader: &mut ColorScopeReader,
         force: bool,
     ) -> Result<bool> {
-        reader.refresh(ctx, &self.color_scope, self.color_scope.last_slot(), force)
+        reader.refresh(frames, &self.color_scope, force)
     }
 
-    /// 仅在 `queue_submit` 成功后发布本槽曝光提交账本。
-    pub fn on_submitted(&mut self, slot: usize, ran_exposure: bool) {
+    /// 仅在 `queue_submit` 成功后发布本槽后处理账本（Bloom/SMAA 布局、LDR 已提交、曝光与颜色校验）。
+    pub fn on_submitted(&mut self, slot: usize, ran_exposure: bool, ran_color_scope: bool) {
+        self.bloom.mark_up0_initialized();
+        self.smaa.mark_slot_submitted(slot);
         if ran_exposure {
             self.exposure.mark_submitted(slot);
+        }
+        if ran_color_scope {
+            self.color_scope.mark_submitted(slot);
         }
     }
 
     #[must_use]
     pub(crate) fn exposure(&self) -> &ExposureTargets {
         &self.exposure
-    }
-
-    pub(crate) fn exposure_mut(&mut self) -> &mut ExposureTargets {
-        &mut self.exposure
     }
 
     #[must_use]
