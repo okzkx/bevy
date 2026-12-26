@@ -32,6 +32,34 @@ impl FullscreenPass<'_> {
             device.cmd_end_rendering(cb);
         }
     }
+
+    /// 录一个带 push constant 的完整全屏 pass（在 draw 之前推送指定阶段 push 字节）。
+    ///
+    /// # Safety
+    /// 同 [`Self::record`]，且 `stages`/`push` 须匹配管线布局的 push range。
+    pub unsafe fn record_with_push(
+        &self,
+        device: &Device,
+        cb: vk::CommandBuffer,
+        stages: vk::ShaderStageFlags,
+        push: &[u8],
+    ) {
+        let attachment = color_attachment(self.view, self.clear);
+        unsafe {
+            device.cmd_begin_rendering(
+                cb,
+                &vk::RenderingInfo::default()
+                    .render_area(full_rect(self.extent))
+                    .layer_count(1)
+                    .color_attachments(slice::from_ref(&attachment)),
+            );
+            bind_graphics(device, cb, &self.pipeline, self.sets);
+            set_viewport_scissor(device, cb, self.extent);
+            device.cmd_push_constants(cb, self.pipeline.layout, stages, 0, push);
+            device.cmd_draw(cb, 3, 1, 0, 1);
+            device.cmd_end_rendering(cb);
+        }
+    }
 }
 
 /// 开始渲染、绑定、设 viewport/scissor、画全屏三角形，但**不结束**渲染：

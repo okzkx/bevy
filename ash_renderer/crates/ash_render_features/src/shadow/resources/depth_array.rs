@@ -93,8 +93,8 @@ impl ShadowDepthArray {
             )
         }?;
 
-        for layer in 0..SHADOW_ARRAY_LAYERS {
-            this.layer_views[layer] = unsafe {
+        for (layer, view_slot) in this.layer_views.iter_mut().enumerate() {
+            *view_slot = unsafe {
                 device.create_image_view(
                     &vk::ImageViewCreateInfo::default()
                         .image(image)

@@ -30,7 +30,7 @@ use ash_render_base::post::resources::{BLOOM_UP_SET_DESC, PRESENT_TONEMAP_PIPELI
 use ash_render_base::transparent::TRANSPARENT_SET_DESC;
 use ash_render_base::visibility::CULL_PIPELINE;
 use ash_render_features::gi::SurfaceCacheTable;
-use ash_render_features::shadow::passes::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
+use ash_render_features::shadow::{SHADOW_WRITE_MASK_PIPELINE, SHADOW_WRITE_PIPELINE};
 
 const ALL_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::ALL;
 

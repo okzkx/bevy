@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::device::one_shot_readback::readback_buffer;
+use ash_render_core::core::frame_pool::FramePool;
 use ash_render_core::core::math::octahedral::{
     bucket_to_direction, direction_to_bucket, eval_probe_bucket,
 };
@@ -90,6 +91,17 @@ pub fn read_ibl_stats(world: &mut World) -> Result<IblStatsSnapshot, PortError> 
             gpu: None,
         });
     };
+    // 首帧初始化提交前缓冲仍为未清零显存，仅返回设置避免回读垃圾数据。
+    if !gpu.is_initialized() {
+        return Ok(IblStatsSnapshot {
+            settings,
+            gpu: None,
+        });
+    }
+    if let Some(pool) = world.get_resource::<FramePool>() {
+        pool.wait_all_inflight()
+            .map_err(internal_err("等待在飞帧完成失败"))?;
+    }
 
     // SH 系数：9 行 vec4（xyz = RGB，w 未用）
     let mut sh_bytes = vec![0u8; IBL_SH_BUFFER_SIZE as usize];

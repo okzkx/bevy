@@ -158,6 +158,13 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
         ],
     },
     HostLayoutGate {
+        stem: Some("reflection_composite"),
+        name: "PushReflectionComposite",
+        wgsl_span: 4,
+        host_size: 4,
+        fields: &[("roughness_cutoff", 0)],
+    },
+    HostLayoutGate {
         stem: Some("prefilter"),
         name: "PushPrefilter",
         wgsl_span: 8,

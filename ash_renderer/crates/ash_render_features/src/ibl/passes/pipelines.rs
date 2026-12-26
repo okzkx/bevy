@@ -96,14 +96,50 @@ impl IblPipelines {
         })
     }
 
+    /// 原子热重载受脏着色器影响的 IBL 管线：全部新管线构建成功后再统一替换。
     pub(crate) fn reload_if_affected(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
-        r.compute(&mut self.capture, &SKY_CAPTURE_PIPELINE)?;
-        r.compute(&mut self.sh_project, &SH_PROJECT_PIPELINE)?;
-        r.compute(&mut self.sh_reduce, &SH_REDUCE_PIPELINE)?;
-        r.compute(&mut self.sh_check, &SH_CHECK_PIPELINE)?;
-        r.compute(&mut self.global_probe, &GLOBAL_PROBE_PIPELINE)?;
-        r.compute(&mut self.prefilter, &PREFILTER_PIPELINE)?;
-        r.compute(&mut self.brdf_lut, &BRDF_LUT_PIPELINE)?;
+        let (ctx, layouts, shaders) = (r.ctx(), r.layouts(), r.shaders());
+        let build = |desc| {
+            r.is_dirty(desc)
+                .then(|| ComputePipeline::new(ctx, desc, layouts, shaders))
+                .transpose()
+        };
+        let new_capture = build(&SKY_CAPTURE_PIPELINE)?;
+        let new_sh_project = build(&SH_PROJECT_PIPELINE)?;
+        let new_sh_reduce = build(&SH_REDUCE_PIPELINE)?;
+        let new_sh_check = build(&SH_CHECK_PIPELINE)?;
+        let new_global_probe = build(&GLOBAL_PROBE_PIPELINE)?;
+        let new_prefilter = build(&PREFILTER_PIPELINE)?;
+        let new_brdf_lut = build(&BRDF_LUT_PIPELINE)?;
+
+        if let Some(p) = new_capture {
+            self.capture = p;
+            r.record_rebuilt(&SKY_CAPTURE_PIPELINE);
+        }
+        if let Some(p) = new_sh_project {
+            self.sh_project = p;
+            r.record_rebuilt(&SH_PROJECT_PIPELINE);
+        }
+        if let Some(p) = new_sh_reduce {
+            self.sh_reduce = p;
+            r.record_rebuilt(&SH_REDUCE_PIPELINE);
+        }
+        if let Some(p) = new_sh_check {
+            self.sh_check = p;
+            r.record_rebuilt(&SH_CHECK_PIPELINE);
+        }
+        if let Some(p) = new_global_probe {
+            self.global_probe = p;
+            r.record_rebuilt(&GLOBAL_PROBE_PIPELINE);
+        }
+        if let Some(p) = new_prefilter {
+            self.prefilter = p;
+            r.record_rebuilt(&PREFILTER_PIPELINE);
+        }
+        if let Some(p) = new_brdf_lut {
+            self.brdf_lut = p;
+            r.record_rebuilt(&BRDF_LUT_PIPELINE);
+        }
         Ok(())
     }
 }

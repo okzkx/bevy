@@ -1,7 +1,5 @@
 //! 屏幕空间反射四条管线（HDR 拷贝、半分辨率步进、时域解析、全分辨率合成）的配方与封装。
 
-use std::collections::HashSet;
-
 use ash::vk;
 
 use ash_render_core::error::Result;
@@ -11,6 +9,7 @@ use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::compute::ComputePipeline;
 use ash_render_core::core::pipeline::fullscreen::FullscreenPipeline;
+use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
 use ash_render_core::core::record::compute::ComputeHandles;
 use ash_render_core::core::record::graphics::PipelineRef;
 use ash_render_core::core::binding::shared_layouts::{
@@ -22,6 +21,10 @@ use ash_render_core::resident::tables::frame_uniform_table::FRAME_UNIFORM_SET_DE
 use super::targets::{MARCH_SET_DESC, REFLECTION_SAMPLE_SET_DESC, RESOLVE_SET_DESC};
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
+const FRAGMENT: vk::ShaderStageFlags = vk::ShaderStageFlags::FRAGMENT;
+
+/// 反射合成片元 push 字节数（`PushReflectionComposite`：roughness_cutoff f32）。
+pub(crate) const REFLECTION_COMPOSITE_PUSH_BYTES: u32 = 4;
 
 /// 步进与解析 compute 共用的 push 字节数（与 shader `PushSsr` 逐字节对应）：
 /// 0..24 = 4×u32 尺寸 + u32 步数 + u32 填充；
@@ -93,7 +96,10 @@ pub(crate) static REFLECTION_COMPOSITE_PIPELINE: PipelineDesc = PipelineDesc {
         &SCGI_SAMPLE_SET_DESC,
         &SSAO_SAMPLE_SET_DESC,
     ],
-    push: None,
+    push: Some(PushRange {
+        stages: FRAGMENT,
+        size: REFLECTION_COMPOSITE_PUSH_BYTES,
+    }),
     color_formats: &[HDR_FORMAT],
     depth_format: None,
 };
@@ -123,40 +129,43 @@ impl ReflectionPipelines {
         })
     }
 
-    pub(crate) fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        self.copy.reload_if_affected(
-            ctx,
-            &REFLECTION_COPY_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )?;
-        self.march
-            .reload_if_affected(ctx, &SSR_PIPELINE, layouts, shaders, dirty, rebuilt)?;
-        self.resolve.reload_if_affected(
-            ctx,
-            &SSR_RESOLVE_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )?;
-        self.composite.reload_if_affected(
-            ctx,
-            &REFLECTION_COMPOSITE_PIPELINE,
-            layouts,
-            shaders,
-            dirty,
-            rebuilt,
-        )
+    /// 原子热重载受脏着色器影响的反射管线：全部新管线构建成功后再统一替换。
+    pub(crate) fn reload_if_affected(&mut self, r: &mut PipelineReloader<'_>) -> Result<()> {
+        let (ctx, layouts, shaders) = (r.ctx(), r.layouts(), r.shaders());
+        let new_copy = r
+            .is_dirty(&REFLECTION_COPY_PIPELINE)
+            .then(|| FullscreenPipeline::new(ctx, &REFLECTION_COPY_PIPELINE, layouts, shaders))
+            .transpose()?;
+        let new_march = r
+            .is_dirty(&SSR_PIPELINE)
+            .then(|| ComputePipeline::new(ctx, &SSR_PIPELINE, layouts, shaders))
+            .transpose()?;
+        let new_resolve = r
+            .is_dirty(&SSR_RESOLVE_PIPELINE)
+            .then(|| ComputePipeline::new(ctx, &SSR_RESOLVE_PIPELINE, layouts, shaders))
+            .transpose()?;
+        let new_composite = r
+            .is_dirty(&REFLECTION_COMPOSITE_PIPELINE)
+            .then(|| FullscreenPipeline::new(ctx, &REFLECTION_COMPOSITE_PIPELINE, layouts, shaders))
+            .transpose()?;
+
+        if let Some(p) = new_copy {
+            self.copy = p;
+            r.record_rebuilt(&REFLECTION_COPY_PIPELINE);
+        }
+        if let Some(p) = new_march {
+            self.march = p;
+            r.record_rebuilt(&SSR_PIPELINE);
+        }
+        if let Some(p) = new_resolve {
+            self.resolve = p;
+            r.record_rebuilt(&SSR_RESOLVE_PIPELINE);
+        }
+        if let Some(p) = new_composite {
+            self.composite = p;
+            r.record_rebuilt(&REFLECTION_COMPOSITE_PIPELINE);
+        }
+        Ok(())
     }
 
     #[must_use]

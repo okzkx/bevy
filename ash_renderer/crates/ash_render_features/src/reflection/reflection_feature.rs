@@ -11,7 +11,6 @@ use ash_render_core::core::binding::set_layout::SetLayouts;
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
 use ash_render_core::feature_pass::{
     FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, FeatureTier, RenderFeature,
     RenderPass, RenderPassQueue,
@@ -160,6 +159,12 @@ impl RenderFeature for ReflectionFeature {
     fn on_submitted(&mut self, slot: usize) {
         let submitted = self.pending_submitted.take();
         self.gpu.on_submitted(slot, submitted);
+    }
+
+    fn on_scene_unloaded(&mut self) {
+        self.pending_submitted = None;
+        self.pass.set_draw(None);
+        self.gpu.reset_history();
     }
 
     fn write_segment_trace(&self, trace: &mut FrameTrace) {

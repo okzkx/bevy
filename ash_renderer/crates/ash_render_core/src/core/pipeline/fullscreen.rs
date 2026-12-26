@@ -2,8 +2,6 @@
 //! 没有深度、不混合、单颜色附件、动态 viewport/scissor。合成、tonemap、Bloom、
 //! SMAA 各自传入布局配方复用它；录全屏 pass 见 `record::fullscreen`。
 
-use std::collections::HashSet;
-
 use ash::vk;
 use bevy::log::info;
 
@@ -35,23 +33,6 @@ impl FullscreenPipeline {
         desc.build(ctx, layouts, shaders, |layout, stages| unsafe {
             Self::create_pipeline(ctx, desc, layout, stages)
         })
-    }
-
-    /// 命中脏集合时在已排空 GPU 的前提下原位重建管线并登记标签。
-    pub fn reload_if_affected(
-        &mut self,
-        ctx: &Context,
-        desc: &PipelineDesc,
-        layouts: &SetLayouts,
-        shaders: &ShaderLibrary,
-        dirty: &HashSet<String>,
-        rebuilt: &mut Vec<&'static str>,
-    ) -> Result<()> {
-        if dirty.contains(desc.shader) {
-            *self = Self::new(ctx, desc, layouts, shaders)?;
-            rebuilt.push(desc.label);
-        }
-        Ok(())
     }
 
     /// 管线状态装配。

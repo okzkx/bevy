@@ -79,21 +79,10 @@ impl<'a> PipelineReloader<'a> {
         self.dirty.contains(shader_name)
     }
 
-    /// 原始脏着色器集合（供尚未切换的嵌套管线组过渡转发）。
-    #[must_use]
-    pub fn dirty(&self) -> &'a HashSet<String> {
-        self.dirty
-    }
-
     /// 已重建标签列表的当前长度（供模块在调用前后判断本包是否有管线重建）。
     #[must_use]
     pub fn rebuilt_len(&self) -> usize {
         self.rebuilt.len()
-    }
-
-    /// 已重建标签列表可变引用（供嵌套管线组写入重建标签）。
-    pub fn rebuilt_mut(&mut self) -> &mut Vec<&'static str> {
-        self.rebuilt
     }
 
     /// 记录一条已通过自定义流程重建完成的管线标签。

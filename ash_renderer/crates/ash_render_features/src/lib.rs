@@ -16,8 +16,46 @@ pub mod ssao;
 pub use self::feature_stages::FeatureStages;
 pub use self::feature_settings::register_feature_settings;
 
+use ash::vk;
 use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::SetLayoutDesc;
+use ash_render_core::core::device::context::MAX_FRAMES_IN_FLIGHT;
+use ash_render_core::core::port_error::PortError;
+
+/// 校验并解析帧槽号：显式槽位越界时返回参数错误，缺省时回退最近写入槽（或 0）。
+pub(crate) fn resolve_frame_slot(
+    requested: Option<u32>,
+    written: Option<usize>,
+) -> Result<usize, PortError> {
+    match requested {
+        Some(s) => {
+            let slot = s as usize;
+            if slot >= MAX_FRAMES_IN_FLIGHT {
+                return Err(PortError::invalid_params(format!(
+                    "slot {s} 越界（有效范围 0..{MAX_FRAMES_IN_FLIGHT}）"
+                )));
+            }
+            Ok(slot)
+        }
+        None => Ok(written.unwrap_or(0)),
+    }
+}
+
+/// 解析并裁剪统计矩形：缺省覆盖整幅目标，越界部分裁剪至目标尺寸内。
+pub(crate) fn clamp_stats_region(
+    rect: Option<[u32; 4]>,
+    extent: vk::Extent2D,
+) -> (u32, u32, u32, u32) {
+    let (x, y, w, h) = match rect {
+        Some([x, y, w, h]) => (x, y, w, h),
+        None => (0, 0, extent.width, extent.height),
+    };
+    let x = x.min(extent.width);
+    let y = y.min(extent.height);
+    let w = w.min(extent.width - x);
+    let h = h.min(extent.height - y);
+    (x, y, w, h)
+}
 
 const fn count_slices<T>(groups: &[&[T]]) -> usize {
     let mut total = 0usize;

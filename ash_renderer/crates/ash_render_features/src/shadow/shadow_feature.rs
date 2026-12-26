@@ -5,7 +5,7 @@
 //! - `pass_index = 2`：[`ShadowScreenRenderPass`]（`PreLighting`，全屏屏幕阴影遮罩与双边去噪）。
 //!
 //! 无论算法开/关或空场，每帧必向 `FrameBlackboard` 稳定发布 `shadow_set` 与 `shadow_mask_set`
-//!（关档自动交出恒亮 1×1 白图兜底集），并收口设置同步、UBO 写入、缩窗重建与热重载；核心常驻不可卸载。
+//!（关档自动交出恒亮 1×1 白图兜底集），所有跨帧缓存/层号/初始化状态均延后至 `on_submitted` 落账。
 
 use std::any::Any;
 
@@ -13,12 +13,11 @@ use bevy::math::ops::tan;
 use bevy::math::Vec3;
 use bevy::prelude::World;
 
-use ash_render_core::error::{Result, VulkanError};
 use ash_render_core::core::binding::set_layout::SetLayouts;
 use ash_render_core::core::binding::shader_library::ShaderLibrary;
 use ash_render_core::core::device::context::Context;
 use ash_render_core::core::pipeline::pipeline_reloader::PipelineReloader;
-use ash_render_core::core::pipeline::render_pack_lifecycle::RenderPackLifecycle;
+use ash_render_core::error::{Result, VulkanError};
 use ash_render_core::feature_pass::{
     FeaturePrepareCtx, FeaturePrepareOutcome, FeatureResizeCtx, FeatureTier, RenderFeature,
     RenderPass, RenderPassQueue,
@@ -29,11 +28,12 @@ use ash_render_core::stats::prepared::SegmentOutcome;
 
 use super::config::{
     cascade_matrices, ShadowBackend, ShadowCascadeInput, ShadowCascades, ShadowDebugMode,
-    ShadowSettings,
+    ShadowSettings, SHADOW_CASCADES,
 };
 use super::passes::{
-    ScreenShadowDraw, ScreenShadowRtBindings, ShadowBuildParams, ShadowCommandPass,
-    ShadowDepthDraw, ShadowDepthPass, ShadowScheduleInput, ShadowScreenRenderPass, ShadowWriteDraw,
+    ScreenShadowDraw, ScreenShadowRtBindings, ShadowBuildParams, ShadowCacheCommit,
+    ShadowCommandPass, ShadowDepthDraw, ShadowDepthPass, ShadowScheduleInput,
+    ShadowScreenRenderPass, ShadowWriteDraw,
 };
 use super::resources::{
     pack_shadow_uniforms, ShadowUniformsData, MAX_MASK_CASCADES, SHADOW_FLAG_PCSS,
@@ -44,6 +44,18 @@ use super::shadow_gpu::{ShadowGpu, ShadowStage, ShadowUiSnapshot};
 /// 托管器中级联阴影功能包的稳定标识。
 pub const SHADOW_FEATURE_ID: &str = "shadow";
 
+/// 仅在 `queue_submit` 成功后提交给 [`ShadowGpu`] 的跨帧状态票据。
+#[derive(Clone, Copy)]
+struct PendingShadowSubmitted {
+    cache_commit: ShadowCacheCommit,
+    splits: [f32; SHADOW_CASCADES],
+    texel_world: [f32; SHADOW_CASCADES],
+    init_mask: u8,
+    c0_layer: u32,
+    dirty_mask: u8,
+    rt_active: bool,
+}
+
 /// 级联阴影特性 `RenderFeature`（持有 [`ShadowGpu`] 与三枚独立通道，退出严格先管线后目标析构）。
 pub struct ShadowFeature {
     gpu: ShadowGpu,
@@ -51,6 +63,7 @@ pub struct ShadowFeature {
     command_pass: ShadowCommandPass,
     depth_pass: ShadowDepthPass,
     screen_pass: ShadowScreenRenderPass,
+    pending_submitted: Option<PendingShadowSubmitted>,
     last_depth_outcome: SegmentOutcome,
     last_screen_outcome: SegmentOutcome,
 }
@@ -74,15 +87,20 @@ impl ShadowFeature {
             command_pass: ShadowCommandPass::default(),
             depth_pass: ShadowDepthPass::default(),
             screen_pass: ShadowScreenRenderPass::default(),
+            pending_submitted: None,
             last_depth_outcome: SegmentOutcome::NotReady("尚未备料"),
             last_screen_outcome: SegmentOutcome::NotReady("尚未备料"),
         })
     }
 
-    /// 供 egui 面板与 BRP `shadow_stats` 消费的轻量化运行期只读快照。
+    /// 供快照接口与 BRP `shadow_stats` 消费的轻量化运行期只读快照。
     #[must_use]
     pub fn ui_snapshot(&self) -> ShadowUiSnapshot {
         self.gpu.ui_snapshot()
+    }
+
+    pub(crate) fn gpu(&self) -> &ShadowGpu {
+        &self.gpu
     }
 
     pub(crate) fn gpu_mut(&mut self) -> &mut ShadowGpu {
@@ -117,8 +135,17 @@ impl RenderFeature for ShadowFeature {
         }
     }
 
+    fn on_frame_begin(&mut self) {
+        self.pending_submitted = None;
+    }
+
     fn on_scene_unloaded(&mut self) {
+        self.pending_submitted = None;
         self.gpu.invalidate_cache();
+    }
+
+    fn wants_rt_mask_alpha_test(&self) -> bool {
+        self.settings.enabled && self.settings.backend == ShadowBackend::RayTraced
     }
 
     fn resize_idle(&mut self, rc: &FeatureResizeCtx<'_>) -> Result<()> {
@@ -137,6 +164,7 @@ impl RenderFeature for ShadowFeature {
         self.command_pass.set_draw(None);
         self.depth_pass.set_draw(None);
         self.screen_pass.set_draw(None);
+        self.pending_submitted = None;
 
         // 阴影调试视图激活时覆写显示模式为 Unlit，通知后续 SSR 与后处理跳过曝光/反射干扰灰度观察。
         if self.settings.debug_mode != ShadowDebugMode::Off {
@@ -166,7 +194,13 @@ impl RenderFeature for ShadowFeature {
         let mesh_vertex_buffer = ctx.blackboard.core_targets.mesh_vertex_buffer;
         let mesh_index_buffer = ctx.blackboard.core_targets.mesh_index_buffer;
 
-        // 1. 确保目标尺寸、计算稳定级联拟合、推进缓存调度并写入本槽 800B 阴影 UBO
+        // 1. 先判定 RT 后端是否实际激活（驱动标志位、CSM 缓存调度与通道选择共享同一真值）。
+        let want_rt = self.settings.enabled
+            && count > 0
+            && self.settings.backend == ShadowBackend::RayTraced;
+        let rt_active = want_rt && self.gpu.rt_supported() && ray_set.is_some();
+
+        // 2. 确保目标尺寸、计算稳定级联拟合、纯规划缓存调度并写入本槽 800B 阴影 UBO。
         let preset = self.settings.preset();
         self.gpu.ensure_targets(dev_ctx, extent, preset.map_size)?;
         let map_size = self.gpu.targets().map_size();
@@ -200,8 +234,9 @@ impl RenderFeature for ShadowFeature {
         } else {
             (Vec3::ZERO, Vec3::NEG_Z, 1.0, 16.0 / 9.0, 0.1)
         };
-        let decision = self.gpu.schedule(&ShadowScheduleInput {
-            enabled: self.settings.enabled,
+        // RT 接管期间视为 CSM 非活跃，防止切回 CSM 时误沿用陈旧缓存深度图。
+        let (decision, cache_commit) = self.gpu.plan_schedule(&ShadowScheduleInput {
+            enabled: self.settings.enabled && !rt_active,
             force_update: self.settings.force_update,
             scene_clean,
             count,
@@ -217,8 +252,8 @@ impl RenderFeature for ShadowFeature {
 
         let c0_layer = self
             .gpu
-            .targets_mut()
-            .advance_c0_layer((decision.dirty_mask & 1) != 0);
+            .targets()
+            .peek_c0_layer((decision.dirty_mask & 1) != 0);
         let mut flags = 0u32;
         if preset.pcss_enabled {
             flags |= SHADOW_FLAG_PCSS;
@@ -229,7 +264,7 @@ impl RenderFeature for ShadowFeature {
         if self.settings.transparent_receive {
             flags |= SHADOW_FLAG_TRANSPARENT;
         }
-        if self.settings.backend == ShadowBackend::RayTraced {
+        if rt_active {
             flags |= SHADOW_FLAG_RT_BACKEND;
         }
         let tan_sun = tan(self.settings.sun_angular_radius_deg.to_radians());
@@ -239,6 +274,7 @@ impl RenderFeature for ShadowFeature {
             8
         };
         let eff = decision.effective;
+        let texel_world = std::array::from_fn(|c| eff[c].texel_world);
         let uniform = ShadowUniformsData {
             cascade_view_proj: std::array::from_fn(|c| eff[c].view_proj),
             planes: std::array::from_fn(|i| eff[i / 6].cull_planes[i % 6]),
@@ -257,7 +293,7 @@ impl RenderFeature for ShadowFeature {
             enabled: f32::from(self.settings.enabled),
             c0_layer: c0_layer as f32,
             shadow_distance: decision.splits[3],
-            texel_world: std::array::from_fn(|c| eff[c].texel_world),
+            texel_world,
             inv_span: std::array::from_fn(|c| eff[c].inv_span),
             pcss_params: [
                 tan_sun,
@@ -274,7 +310,7 @@ impl RenderFeature for ShadowFeature {
             debug_params: [
                 self.settings.debug_mode as u32 as f32,
                 self.settings.debug_slice.min(3) as f32,
-                (self.gpu.frame_index() & 0xFFFF) as f32,
+                (self.gpu.frame_index().wrapping_add(1) & 0xFFFF) as f32,
                 0.0,
             ],
             screen_params: [extent.width as f32, extent.height as f32, near, 0.0],
@@ -284,19 +320,17 @@ impl RenderFeature for ShadowFeature {
             .ubo(slot)
             .write(0, &pack_shadow_uniforms(&uniform))?;
 
-        // 2. 判定 RT 后端与三枚通道的录制束
-        let want_rt = self.settings.enabled
-            && count > 0
-            && self.settings.backend == ShadowBackend::RayTraced;
-        let rt_active = want_rt && self.gpu.rt_supported() && ray_set.is_some();
-        self.gpu.set_rt_active(rt_active);
-
+        // 3. 组装三枚通道的录制束（首次初始化掩码与缓存状态均待提交后落账）。
         let (targets, pipeline, build_pass, screen_pass) = self.gpu.prepare_parts_mut();
-        let init_mask = targets.take_uninitialized_mask();
+        let init_mask = targets.peek_uninitialized_mask();
         let shadow_set = targets.frame_set(slot);
 
         let (build_draw, write_draw, depth_outcome) = if !self.settings.enabled {
-            (None, None, SegmentOutcome::Disabled("ShadowSettings.enabled=false"))
+            (
+                None,
+                None,
+                SegmentOutcome::Disabled("ShadowSettings.enabled=false"),
+            )
         } else if count == 0 {
             (None, None, SegmentOutcome::AutoSkipped("空场"))
         } else if rt_active {
@@ -363,7 +397,7 @@ impl RenderFeature for ShadowFeature {
         let (screen_draw, composite_mask_set) = if screen_outcome != SegmentOutcome::Recorded {
             (None, mask_targets.dummy_set())
         } else {
-            // D8：RT 软阴影共享两遍分离式双边去噪；0° 硬阴影真值模式自动免去噪保持逐像素硬边真值。
+            // RT 软阴影共享两遍分离式双边去噪；0° 硬阴影免去噪以保留逐像素锐利硬边。
             let denoise = self.settings.denoise
                 && !(rt_active && self.settings.sun_angular_radius_deg <= 0.05);
             let rt = if rt_active {
@@ -396,15 +430,19 @@ impl RenderFeature for ShadowFeature {
                 final_set: mask_targets.final_set(slot),
                 denoise,
             };
-            // 两遍去噪（raw → final → raw）末段回写 raw，无论开/关去噪合成端恒绑 raw_set，零额外显存。
+            // 两遍去噪（raw → final → raw）末段回写 raw，无论开/关去噪合成端恒绑 raw_set。
             (Some(draw), mask_targets.raw_set(slot))
         };
 
-        // 3. 稳定向帧资源板发布阴影集与屏幕遮罩集（关档为恒亮兜底集）
+        // 4. 稳定向帧资源板发布阴影集与屏幕遮罩集，并按实际工作投递三枚通道。
         ctx.blackboard.feature.shadow_set = Some(shadow_set);
         ctx.blackboard.feature.shadow_mask_set = Some(composite_mask_set);
 
-        // 4. 按本帧实际工作向三枚跨阶段注入点投递通道
+        let recorded_dirty = if build_draw.is_some() {
+            decision.dirty_mask
+        } else {
+            0
+        };
         if let Some(build) = build_draw {
             self.command_pass
                 .set_draw(Some((build, instance_set, shadow_set)));
@@ -425,6 +463,15 @@ impl RenderFeature for ShadowFeature {
             queue.enqueue(2, &self.screen_pass);
         }
 
+        self.pending_submitted = Some(PendingShadowSubmitted {
+            cache_commit,
+            splits: decision.splits,
+            texel_world,
+            init_mask,
+            c0_layer,
+            dirty_mask: recorded_dirty,
+            rt_active,
+        });
         self.last_depth_outcome = depth_outcome;
         self.last_screen_outcome = screen_outcome;
         let summary = if depth_outcome == SegmentOutcome::Recorded
@@ -443,6 +490,21 @@ impl RenderFeature for ShadowFeature {
             1 => Some(&self.depth_pass),
             2 => Some(&self.screen_pass),
             _ => None,
+        }
+    }
+
+    fn on_submitted(&mut self, slot: usize) {
+        if let Some(p) = self.pending_submitted.take() {
+            self.gpu.commit_submitted(
+                slot,
+                p.cache_commit,
+                p.splits,
+                p.texel_world,
+                p.init_mask,
+                p.c0_layer,
+                p.dirty_mask,
+                p.rt_active,
+            );
         }
     }
 

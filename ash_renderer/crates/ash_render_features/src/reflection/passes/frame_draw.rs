@@ -23,6 +23,8 @@ pub struct ReflectionFrameDraw {
     pub(crate) composite_pipeline: PipelineRef,
     pub(crate) copy_set: DescSet,
     pub(crate) composite_sets: [DescSet; 6],
+    /// 合成端与步进端共享的粗糙度截断阈值。
+    pub(crate) roughness_cutoff: f32,
 }
 
 impl ReflectionFrameDraw {
@@ -60,7 +62,12 @@ impl ReflectionFrameDraw {
                 pipeline: self.composite_pipeline,
                 sets: &self.composite_sets,
             }
-            .record(device, cb);
+            .record_with_push(
+                device,
+                cb,
+                vk::ShaderStageFlags::FRAGMENT,
+                &self.roughness_cutoff.to_ne_bytes(),
+            );
         }
     }
 }

@@ -3,11 +3,12 @@
 use ash::{vk, Device};
 use bevy::log::info;
 
-use ash_render_core::error::Result;
 use ash_render_core::core::binding::descriptor_writer::DescriptorWriter;
+use ash_render_core::core::binding::owned_set_group::OwnedSetGroup;
 use ash_render_core::core::binding::set_layout::{DescSet, SetLayout};
 use ash_render_core::core::device::buffer::{BufferHandle, GpuBuffer};
-use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
+use ash_render_core::core::device::context::{Context, MAX_FRAMES_IN_FLIGHT};
+use ash_render_core::error::Result;
 
 use super::super::config::{ShadowQuality, ShadowQualityPreset, SHADOW_CASCADES};
 use super::buffers::{ShadowBuffers, MAX_MASK_CASCADES, SHADOW_COUNTS_SIZE};
@@ -26,20 +27,19 @@ const _: () = assert!(
     "SHADOW_SET_DESC 固定 5 层深度数组 + 4 级单面不透明 + 4 级双面不透明 + 3 级 MASK"
 );
 
-/// shadow 资源族（5 层深度数组 + 缓冲族 + 屏幕遮罩目标族 + 描述符集）。
+/// shadow 资源族（字段声明序即析构序：描述符组先于深度图/遮罩/缓冲释放，零手写 Drop）。
 pub struct ShadowTargets {
-    device: Device,
-    set_layout: vk::DescriptorSetLayout,
-    pool: vk::DescriptorPool,
-    sets: Vec<vk::DescriptorSet>,
+    set_group: OwnedSetGroup,
     depth_array: ShadowDepthArray,
     mask_targets: ShadowMaskTargets,
     buffers: ShadowBuffers,
     compact: bool,
-    /// 各深度数组层是否已完成首次布局迁移（进入 `SHADER_READ_ONLY_OPTIMAL`）。
+    /// 各深度数组层是否已完成首次布局迁移（仅在 `on_submitted` 落账）。
     initialized: [bool; SHADOW_ARRAY_LAYERS],
-    /// 当前可读 c0 层号（0 或 1），仅当 c0 实际重绘时 ping-pong 翻转，防静态帧读错层与跨帧 WAR。
+    /// 当前可读 c0 层号（0 或 1），仅当 c0 实际提交重绘后 ping-pong 翻转。
     active_c0_layer: u32,
+    /// 各帧槽已经成功提交过 `shadow_build` 的级联掩码（bit c = 1 表示该槽级联 c 标记已写）。
+    built_cascades_mask: [u8; MAX_FRAMES_IN_FLIGHT],
 }
 
 impl ShadowTargets {
@@ -49,20 +49,20 @@ impl ShadowTargets {
         let depth_array = ShadowDepthArray::new(ctx, initial_map_size)?;
         let mask_targets = ShadowMaskTargets::new(ctx, screen_extent)?;
         let buffers = ShadowBuffers::new(ctx)?;
-        let mut this = Self {
-            device: ctx.device.clone(),
-            set_layout: vk::DescriptorSetLayout::null(),
-            pool: vk::DescriptorPool::null(),
-            sets: Vec::new(),
+        let set_group =
+            OwnedSetGroup::new(&ctx.device, &SHADOW_SET_DESC, MAX_FRAMES_IN_FLIGHT as u32)?;
+        let this = Self {
+            set_group,
             depth_array,
             mask_targets,
             buffers,
             compact: ctx.draw_indirect_count_supported(),
             initialized: [false; SHADOW_ARRAY_LAYERS],
-            // 初值 1，首次绘制 c0 翻转至层 0
+            // 初值 1，首次提交绘制 c0 后翻转至层 0
             active_c0_layer: 1,
+            built_cascades_mask: [0; MAX_FRAMES_IN_FLIGHT],
         };
-        this.build_descriptors(ctx)?;
+        this.write_all_sets(&ctx.device)?;
         info!(
             "shadow 资源就绪: 5 层 {:?} 深度数组 {}²（{:.1} MiB，layer 0/1 双缓冲 c0 + layer 2..4 持久 c1..c3）\
              + 全屏 R8_UNORM ShadowMask {}×{} × {} 帧槽（UBO {SHADOW_UBO_SIZE}B / drawIndirectCount={} / 计数 {SHADOW_COUNTS_SIZE}B）",
@@ -77,31 +77,9 @@ impl ShadowTargets {
         Ok(this)
     }
 
-    fn build_descriptors(&mut self, ctx: &Context) -> Result<()> {
-        let slots = MAX_FRAMES_IN_FLIGHT;
-        let device = &ctx.device;
-        self.set_layout = SHADOW_SET_DESC.create(device)?;
-        let pool_sizes = SHADOW_SET_DESC.pool_sizes_vec(slots as u32);
-        let set_layouts = vec![self.set_layout; slots];
-        unsafe {
-            self.pool = device.create_descriptor_pool(
-                &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(slots as u32)
-                    .pool_sizes(&pool_sizes),
-                None,
-            )?;
-            self.sets = device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(self.pool)
-                    .set_layouts(&set_layouts),
-            )?;
-        }
-        self.write_all_sets(device)
-    }
-
     fn write_all_sets(&self, device: &Device) -> Result<()> {
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
-            let mut writer = DescriptorWriter::new(&SHADOW_SET_DESC, self.sets[slot]);
+            let mut writer = DescriptorWriter::new(&SHADOW_SET_DESC, self.set_group.raw_set(slot));
             writer.buffer(
                 SHADOW_BINDING_UNIFORM,
                 self.buffers.ubos.raw(slot),
@@ -140,10 +118,10 @@ impl ShadowTargets {
                     vk::WHOLE_SIZE,
                 );
             }
-            for c in 0..MAX_MASK_CASCADES {
+            for (c, ring) in self.buffers.mask_commands.iter().enumerate() {
                 writer.buffer(
                     SHADOW_BINDING_MASK_CMD0 + c as u32,
-                    self.buffers.mask_commands[c].raw(slot),
+                    ring.raw(slot),
                     0,
                     vk::WHOLE_SIZE,
                 );
@@ -164,6 +142,7 @@ impl ShadowTargets {
         self.depth_array = rebuilt;
         self.initialized = [false; SHADOW_ARRAY_LAYERS];
         self.active_c0_layer = 1;
+        self.built_cascades_mask = [0; MAX_FRAMES_IN_FLIGHT];
         self.write_all_sets(&ctx.device)?;
         info!(
             "shadow 深度数组热切至 {}² {:?}（{:.1} MiB）",
@@ -184,9 +163,19 @@ impl ShadowTargets {
         self.mask_targets.ensure(ctx, extent)
     }
 
+    /// 清空各帧槽已建级联掩码（场景卸载/缓存失效时防旧标记误判）。
+    pub fn clear_built_cascades(&mut self) {
+        self.built_cascades_mask = [0; MAX_FRAMES_IN_FLIGHT];
+    }
+
+    #[must_use]
+    pub fn built_cascades_mask(&self, slot: usize) -> u8 {
+        self.built_cascades_mask.get(slot).copied().unwrap_or(0)
+    }
+
     #[must_use]
     pub fn set_layout(&self) -> SetLayout {
-        SetLayout::new(&SHADOW_SET_DESC, self.set_layout)
+        self.set_group.layout()
     }
 
     #[must_use]
@@ -196,7 +185,7 @@ impl ShadowTargets {
 
     #[must_use]
     pub fn frame_set(&self, slot: usize) -> DescSet {
-        DescSet::new(&SHADOW_SET_DESC, self.sets[slot])
+        self.set_group.set(slot)
     }
 
     #[must_use]
@@ -206,6 +195,11 @@ impl ShadowTargets {
 
     pub fn ubo(&mut self, slot: usize) -> &mut GpuBuffer {
         self.buffers.ubo(slot)
+    }
+
+    #[must_use]
+    pub fn ubo_ref(&self, slot: usize) -> &GpuBuffer {
+        self.buffers.ubo_ref(slot)
     }
 
     #[must_use]
@@ -223,8 +217,9 @@ impl ShadowTargets {
         self.buffers.counts_readback(slot)
     }
 
-    pub fn counts_readback_mut(&mut self, slot: usize) -> &mut GpuBuffer {
-        self.buffers.counts_readback_mut(slot)
+    #[must_use]
+    pub fn counts_readback_ref(&self, slot: usize) -> &GpuBuffer {
+        self.buffers.counts_readback_ref(slot)
     }
 
     #[must_use]
@@ -280,12 +275,14 @@ impl ShadowTargets {
         self.depth_array.map_size()
     }
 
-    /// 按本帧 `c0_dirty` 决定是否翻转双缓冲 c0 层号，并返回本帧应写/应读的 c0 层（0 或 1）。
-    pub fn advance_c0_layer(&mut self, c0_dirty: bool) -> u32 {
+    /// 预计算本帧应写/应读的 c0 层号（0 或 1），不提前修改状态，提交成功后由 [`Self::commit_submitted`] 落账。
+    #[must_use]
+    pub fn peek_c0_layer(&self, c0_dirty: bool) -> u32 {
         if c0_dirty {
-            self.active_c0_layer ^= 1;
+            self.active_c0_layer ^ 1
+        } else {
+            self.active_c0_layer
         }
-        self.active_c0_layer
     }
 
     /// 取四个级联本帧对应的单层深度附件视图（c0 走 `c0_layer`，c1..c3 走 layer 2..4）。
@@ -299,25 +296,28 @@ impl ShadowTargets {
         ]
     }
 
-    /// 取出 5 层中尚需首次布局迁移的层掩码（bit 0..4），并标记为已初始化。
-    pub fn take_uninitialized_mask(&mut self) -> u8 {
+    /// 预读取 5 层中尚需首次布局迁移的层掩码（bit 0..4），不提前置位。
+    #[must_use]
+    pub fn peek_uninitialized_mask(&self) -> u8 {
         let mut mask = 0u8;
-        for (layer, init) in self.initialized.iter_mut().enumerate() {
-            if !*init {
+        for (layer, &init) in self.initialized.iter().enumerate() {
+            if !init {
                 mask |= 1u8 << layer;
-                *init = true;
             }
         }
         mask
     }
-}
 
-impl Drop for ShadowTargets {
-    fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_descriptor_pool(self.pool, None);
-            self.device
-                .destroy_descriptor_set_layout(self.set_layout, None);
+    /// 仅在 `queue_submit` 成功后落账首次初始化掩码、双缓冲 c0 层号与本槽已建级联掩码。
+    pub fn commit_submitted(&mut self, slot: usize, init_mask: u8, c0_layer: u32, dirty_mask: u8) {
+        for (layer, init) in self.initialized.iter_mut().enumerate() {
+            if (init_mask & (1u8 << layer)) != 0 {
+                *init = true;
+            }
+        }
+        self.active_c0_layer = c0_layer;
+        if slot < MAX_FRAMES_IN_FLIGHT && dirty_mask != 0 {
+            self.built_cascades_mask[slot] |= dirty_mask;
         }
     }
 }
