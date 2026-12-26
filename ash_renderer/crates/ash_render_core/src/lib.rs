@@ -9,10 +9,14 @@ pub mod resident;
 pub mod stats;
 
 pub use self::error::{Result, VulkanError};
+pub use ash_shader_compiler::HostLayoutGate;
 
 /// 常驻表自声明的描述符集布局切片（供顶层 `registry` 编译期扁平汇总）。
 pub const SET_LAYOUTS: &[&self::core::binding::set_layout::SetLayoutDesc] =
     self::resident::tables::SET_LAYOUTS;
+
+/// 常驻表与全帧 UBO 自声明的跨端布局守卫切片（供顶层 `registry` 编译期扁平汇总）。
+pub const LAYOUT_GATES: &[HostLayoutGate] = self::resident::tables::layout_gates::LAYOUT_GATES;
 
 // ==== 顶层稳定门面出口（供上层 scene / overlay / remote / driver 按包名直取） ====
 pub use self::core::asset::image_spec as image_abi;

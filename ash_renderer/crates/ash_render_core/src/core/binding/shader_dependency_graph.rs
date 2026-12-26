@@ -323,6 +323,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             "present_tonemap.wgsl",
             "present_tonemap",
             None,
+            &[],
             None,
         )
         .expect("编译测试着色器");
@@ -355,6 +356,7 @@ fn fs_main() -> @location(0) vec4<f32> {
             "present_tonemap.wgsl",
             "present_tonemap",
             None,
+            &[],
             None,
         )
         .expect("语法本身合法");
@@ -387,6 +389,7 @@ fn fs_wrong() -> @location(0) vec4<f32> {
             "present_tonemap.wgsl",
             "present_tonemap",
             None,
+            &[],
             None,
         )
         .expect("语法合法");

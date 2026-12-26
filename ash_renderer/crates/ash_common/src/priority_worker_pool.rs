@@ -4,10 +4,10 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use bevy::log::warn;
+use bevy::log::{error, warn};
 
 /// 优先级队列条目：数值越小越先出队，同优先级按 `seq` FIFO。
 struct PriorityJob<J> {
@@ -43,6 +43,11 @@ impl<J> Ord for PriorityJob<J> {
 struct SharedQueue<J> {
     jobs: BinaryHeap<PriorityJob<J>>,
     shutdown: bool,
+    live_workers: usize,
+}
+
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 最小堆优先级后台工作线程池（`Send + Sync`，可直接内嵌于 Bevy `Resource`）。
@@ -51,6 +56,28 @@ pub struct PriorityWorkerPool<J: Send + 'static, O: Send + 'static> {
     rx: Mutex<mpsc::Receiver<O>>,
     workers: Vec<JoinHandle<()>>,
     next_seq: u64,
+    dead_warned: bool,
+}
+
+struct WorkerExitGuard<J> {
+    shared: Arc<(Mutex<SharedQueue<J>>, Condvar)>,
+    thread_name: String,
+}
+
+impl<J> Drop for WorkerExitGuard<J> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            error!("后台工作线程 {} 发生异常并提前退出", self.thread_name);
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock_recover(lock);
+        guard.live_workers = guard.live_workers.saturating_sub(1);
+        if guard.live_workers == 0 {
+            guard.shutdown = true;
+            guard.jobs.clear();
+            cvar.notify_all();
+        }
+    }
 }
 
 impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
@@ -73,6 +100,7 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
             Mutex::new(SharedQueue {
                 jobs: BinaryHeap::new(),
                 shutdown: false,
+                live_workers: 0,
             }),
             Condvar::new(),
         ));
@@ -87,13 +115,34 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
             let init_ref = Arc::clone(&init_state);
             let work_ref = Arc::clone(&work);
             let thread_name = format!("{name_prefix}-{idx}");
+            {
+                let (lock, _) = &*shared;
+                lock_recover(lock).live_workers += 1;
+            }
             match thread::Builder::new().name(thread_name.clone()).spawn(move || {
+                let _exit_guard = WorkerExitGuard {
+                    shared: Arc::clone(&shared_ref),
+                    thread_name,
+                };
                 let mut state = init_ref(idx);
                 worker_loop(&shared_ref, &tx_clone, &mut state, &*work_ref);
             }) {
                 Ok(handle) => workers.push(handle),
-                Err(e) => warn!("后台工作线程 {thread_name} 启动失败({e})"),
+                Err(e) => {
+                    let (lock, _) = &*shared;
+                    let mut guard = lock_recover(lock);
+                    guard.live_workers = guard.live_workers.saturating_sub(1);
+                    warn!("后台工作线程 {name_prefix}-{idx} 启动失败({e})");
+                }
             }
+        }
+
+        if workers.is_empty() {
+            let (lock, _) = &*shared;
+            let mut guard = lock_recover(lock);
+            guard.shutdown = true;
+            guard.jobs.clear();
+            error!("后台工作池 {name_prefix} 全部线程启动失败，已停用入队");
         }
 
         Self {
@@ -101,7 +150,15 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
             rx: Mutex::new(rx),
             workers,
             next_seq: 1,
+            dead_warned: false,
         }
+    }
+
+    /// 当前仍存活的工作线程数量。
+    #[must_use]
+    pub fn live_worker_count(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        lock_recover(lock).live_workers
     }
 
     /// 按优先级入队一个任务，返回单调递增入队序号（`seq` 从 1 起）。
@@ -110,36 +167,42 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
     }
 
     /// 分配单调序号 `seq` 并用其构造任务载荷后入队（便于调用方将 `seq` 用作请求代号）。
+    /// 若全部工作线程均已退出或池已关闭，则拒绝入队以防无界内存积压。
     pub fn enqueue_with_seq(&mut self, priority: u32, build: impl FnOnce(u64) -> J) -> u64 {
         let seq = self.next_seq;
         self.next_seq += 1;
-        let payload = build(seq);
         let (lock, cvar) = &*self.shared;
-        if let Ok(mut guard) = lock.lock() {
-            guard.jobs.push(PriorityJob {
-                priority,
-                seq,
-                payload,
-            });
-            cvar.notify_one();
+        let mut guard = lock_recover(lock);
+        if guard.shutdown || guard.live_workers == 0 {
+            if !self.dead_warned {
+                self.dead_warned = true;
+                warn!("后台工作池已无存活线程或已关闭，拒绝后续任务入队以防内存积压");
+            }
+            return seq;
         }
+        let payload = build(seq);
+        guard.jobs.push(PriorityJob {
+            priority,
+            seq,
+            payload,
+        });
+        cvar.notify_one();
         seq
     }
 
     /// 非阻塞弹出单条已完成结果（适合主线程按每帧时间/条数预算分批收割）。
     #[must_use]
     pub fn try_recv(&self) -> Option<O> {
-        self.rx.lock().ok().and_then(|rx| rx.try_recv().ok())
+        lock_recover(&self.rx).try_recv().ok()
     }
 
     /// 非阻塞收割当前通道内全部已完成结果。
     #[must_use]
     pub fn drain_ready(&self) -> Vec<O> {
         let mut out = Vec::new();
-        if let Ok(rx) = self.rx.lock() {
-            while let Ok(item) = rx.try_recv() {
-                out.push(item);
-            }
+        let rx = lock_recover(&self.rx);
+        while let Ok(item) = rx.try_recv() {
+            out.push(item);
         }
         out
     }
@@ -147,22 +210,18 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
     /// 清空尚未出队的排队任务，返回被丢弃的排队条数；已在工作线程中执行的任务由调用方按代次拦截。
     pub fn clear_pending(&self) -> usize {
         let (lock, _) = &*self.shared;
-        if let Ok(mut guard) = lock.lock() {
-            let dropped = guard.jobs.len();
-            guard.jobs.clear();
-            dropped
-        } else {
-            0
-        }
+        let mut guard = lock_recover(lock);
+        let dropped = guard.jobs.len();
+        guard.jobs.clear();
+        dropped
     }
 
     /// 丢弃输出通道中尚未收割的积压结果，返回被丢弃条数。
     pub fn clear_ready(&self) -> usize {
         let mut dropped = 0usize;
-        if let Ok(rx) = self.rx.lock() {
-            while rx.try_recv().is_ok() {
-                dropped += 1;
-            }
+        let rx = lock_recover(&self.rx);
+        while rx.try_recv().is_ok() {
+            dropped += 1;
         }
         dropped
     }
@@ -171,7 +230,9 @@ impl<J: Send + 'static, O: Send + 'static> PriorityWorkerPool<J, O> {
 impl<J: Send + 'static, O: Send + 'static> Drop for PriorityWorkerPool<J, O> {
     fn drop(&mut self) {
         let (lock, cvar) = &*self.shared;
-        if let Ok(mut guard) = lock.lock() {
+        {
+            // 坑：即使队列锁曾中毒也必须置 shutdown 并 notify_all，否则空闲工作线程永远阻塞在 cvar.wait 导致 join 死锁。
+            let mut guard = lock_recover(lock);
             guard.shutdown = true;
             guard.jobs.clear();
             cvar.notify_all();
@@ -193,9 +254,7 @@ fn worker_loop<J, O, S, F>(
     let (lock, cvar) = shared;
     loop {
         let payload = {
-            let Ok(mut guard) = lock.lock() else {
-                return;
-            };
+            let mut guard = lock_recover(lock);
             loop {
                 if guard.shutdown {
                     return;
@@ -203,10 +262,7 @@ fn worker_loop<J, O, S, F>(
                 if let Some(job) = guard.jobs.pop() {
                     break job.payload;
                 }
-                let Ok(next) = cvar.wait(guard) else {
-                    return;
-                };
-                guard = next;
+                guard = cvar.wait(guard).unwrap_or_else(PoisonError::into_inner);
             }
         };
         let out = work(state, payload);
@@ -321,5 +377,48 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(got, Some(2));
+    }
+
+    #[test]
+    fn pool_refuses_enqueue_after_all_workers_panic_and_drops_without_deadlock() {
+        let mut pool = PriorityWorkerPool::spawn_with_state(
+            "test-panic",
+            1,
+            |_| (),
+            |_, should_panic: bool| {
+                if should_panic {
+                    panic!("simulated worker panic");
+                }
+                1u32
+            },
+        );
+        pool.enqueue(0, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pool.live_worker_count() > 0 {
+            assert!(Instant::now() < deadline, "等待异常工作线程退出超时");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // 工作线程全部退出后，后续入队必须拒绝并零积压
+        let mut built = false;
+        pool.enqueue_with_seq(0, |_| {
+            built = true;
+            false
+        });
+        assert!(!built, "零存活线程时不应构造或积压新任务");
+        assert_eq!(pool.clear_pending(), 0);
+        drop(pool);
+    }
+
+    #[test]
+    fn drop_does_not_deadlock_when_queue_mutex_is_poisoned() {
+        let pool = PriorityWorkerPool::spawn_with_state("test-poison", 2, |_| (), |_, x: u32| x);
+        let shared = Arc::clone(&pool.shared);
+        let _ = thread::spawn(move || {
+            let _guard = shared.0.lock().unwrap();
+            panic!("poison queue mutex");
+        })
+        .join();
+        // 即使队列锁已中毒，Drop 仍应正常唤醒工作线程并迅速返回，不死锁
+        drop(pool);
     }
 }

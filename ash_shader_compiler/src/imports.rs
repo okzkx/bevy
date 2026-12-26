@@ -121,10 +121,12 @@ fn expand_into(
     done: &mut Vec<String>,
     stack: &mut Vec<String>,
 ) -> Result<(), ShaderCompileError> {
-    let source = std::fs::read_to_string(path).map_err(|source| ShaderCompileError::Io {
+    let raw_source = std::fs::read_to_string(path).map_err(|source| ShaderCompileError::Io {
         path: path.to_path_buf(),
         source,
     })?;
+    // 兼容 Windows 编辑器可能带入的 UTF-8 BOM，避免首行 `// #import` 被当普通注释静默跳过
+    let source = raw_source.strip_prefix('\u{feff}').unwrap_or(&raw_source);
     for line in source.lines() {
         let Some(name) = line.trim_start().strip_prefix(IMPORT_DIRECTIVE) else {
             out.push_str(line);

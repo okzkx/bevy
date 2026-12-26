@@ -7,6 +7,7 @@ pub mod feature_packs;
 pub mod feature_settings;
 pub mod gi;
 pub mod ibl;
+mod layout_gates;
 pub mod reflection;
 pub mod shadow;
 pub mod sky;
@@ -72,6 +73,9 @@ pub const PIPELINES: &[&PipelineDesc] = &PIPELINES_FLAT;
 
 /// 本包全部特性层描述符集布局清单。
 pub const SET_LAYOUTS: &[&SetLayoutDesc] = &SETS_FLAT;
+
+/// 本包全部特性层跨端布局守卫清单。
+pub use self::layout_gates::LAYOUT_GATES;
 
 // ==== 顶层稳定门面出口（供上层 overlay / remote / driver 按包名直取） ====
 pub use self::gi::{

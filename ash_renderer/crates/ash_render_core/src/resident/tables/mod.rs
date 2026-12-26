@@ -1,5 +1,5 @@
 //! shader 直接读的常驻表（`light_record` 是与 WGSL 对齐的局部光源记录契约，存储本体在
-//! `passes/lighting/resources/light_store`）。
+//! `ash_render_base::lighting::resources::light_store`）。
 //!
 //! **表（Table）= 一个描述符集里那组 binding 的整体**：一个集 ↔ 一张表。类型自己持有那份
 //! `SetLayoutDesc`（layout / pool / set 都归它），负责把全部 binding 建出来、写满；记录
@@ -18,6 +18,7 @@ pub mod frame_uniform_table;
 pub mod frame_uniforms;
 pub mod instance_records;
 pub mod instance_table;
+pub mod layout_gates;
 pub mod light_record;
 pub mod ring_census_port;
 pub mod visibility_ring_ops;

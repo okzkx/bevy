@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ash_shader_compiler::{
-    compile_entry_and_cache, load_or_compile_entry, locate_spirv_val, LoadedShader,
-    ShaderCompileError,
+    compile_entries_parallel, compile_entry_and_cache, load_or_compile_entry, locate_spirv_val,
+    LoadedShader, ShaderCompileError,
 };
 use bevy::prelude::*;
 
@@ -18,7 +18,8 @@ use ash_macros::system;
 use crate::common::error::{Result, VulkanError};
 use crate::render::{
     Context, CoreRenderPacksMut, PipelineReloader, RenderFeatureHost, RuntimeShader, SetLayouts,
-    ShaderDependencyGraph, ShaderLibrary, ShaderReloadState, ShaderReloadTrigger, ALL_PIPELINES,
+    ShaderDependencyGraph, ShaderLibrary, ShaderReloadState, ShaderReloadTrigger, ALL_LAYOUT_GATES,
+    ALL_PIPELINES,
 };
 
 use super::shader_dir::{resolve_shader_cache_dir, resolve_shaders_dir};
@@ -56,8 +57,12 @@ pub(crate) fn load_startup_shaders(state: &mut ShaderReloadState) -> Result<Shad
     let cache_dir = resolve_shader_cache_dir();
     let val_exe = locate_spirv_val();
 
-    let (library, graph) =
-        match ShaderLibrary::load_from_dir(&dir, cache_dir.as_deref(), val_exe.as_deref()) {
+    let (library, graph) = match ShaderLibrary::load_from_dir(
+        &dir,
+        cache_dir.as_deref(),
+        val_exe.as_deref(),
+        ALL_LAYOUT_GATES,
+    ) {
             Ok(pair) => pair,
             Err(err) => {
                 let reason = format!("启动加载外部着色器目录 {} 失败：{err}", dir.display());
@@ -254,7 +259,10 @@ fn execute_reload_batch(
         match res {
             Ok(loaded) => {
                 updated_imports.push((stem.clone(), loaded.imports));
-                compiled_map.insert(stem, RuntimeShader::from_compiled(loaded.compiled));
+                compiled_map.insert(
+                    stem,
+                    RuntimeShader::from_compiled_with_gates(loaded.compiled, loaded.gate_hits),
+                );
             }
             Err(err) => {
                 let requires_restart =
@@ -295,19 +303,29 @@ fn execute_reload_batch(
         return;
     }
 
-    // 3. 准备候选着色器库并同步刷新公共片段反向依赖边
-    for (stem, imports) in updated_imports {
-        reloader.graph.refresh_entry_imports(&stem, imports);
-    }
+    // 3. 准备候选着色器库并复检全仓跨端布局守卫（拦截公共结构体改名绕过）
     let dirty_set: HashSet<String> = compiled_map.keys().cloned().collect();
     let mut candidate_library = reloader.library.clone();
     candidate_library.extend_from(compiled_map.into_values());
+    if let Err(err) = candidate_library.check_all_gates_hit(ALL_LAYOUT_GATES) {
+        let msg = format!("{err}（公共结构体布局守卫未全量命中，已保留旧管线）");
+        warn!("[shader-reload] {msg}");
+        state.record_failure(
+            trigger,
+            elapsed_ms(started),
+            stems,
+            changed_files,
+            msg,
+            true,
+        );
+        return;
+    }
 
     // 4. 帧边界唯一一次全设备排空：确保在飞帧已退出，旧管线句柄随后可安全销毁
     // # Safety: `ctx.device` 在主线程存活期内有效。
     if let Err(err) = unsafe { ctx.device.device_wait_idle() } {
         let msg = format!("热重载排空 GPU 失败（{err}），已保留旧管线");
-        error!("[shader-reload] {msg}");
+        warn!("[shader-reload] {msg}");
         state.record_failure(
             trigger,
             elapsed_ms(started),
@@ -331,6 +349,9 @@ fn execute_reload_batch(
     };
     match reload_result {
         Ok(()) => {
+            for (stem, imports) in updated_imports {
+                reloader.graph.refresh_entry_imports(&stem, imports);
+            }
             reloader.library = candidate_library;
             reloader.overridden.extend(dirty_set);
             let rebuilt: Vec<String> = rebuilt_labels.into_iter().map(str::to_owned).collect();
@@ -363,7 +384,7 @@ fn execute_reload_batch(
 
 type ReloadCompileItem = (String, std::result::Result<LoadedShader, ShaderCompileError>);
 
-/// 批量重编多个入口（>1 个时自动走多核并行，提升全量手动重载与公共片段重载速度）。
+/// 批量重编多个入口（复用 `ash_shader_compiler::compile_entries_parallel` 无 panic 多核调度）。
 fn compile_reload_targets(
     targets: &[(String, PathBuf)],
     common_dir: &std::path::Path,
@@ -371,48 +392,28 @@ fn compile_reload_targets(
     val_exe: Option<&std::path::Path>,
     force_recompile: bool,
 ) -> Vec<ReloadCompileItem> {
-    let compile_one = |(stem, path): &(String, PathBuf)| {
+    let slots = compile_entries_parallel(targets, |(stem, path)| {
         let res = if force_recompile {
-            compile_entry_and_cache(path, common_dir, stem, cache_dir, val_exe)
+            compile_entry_and_cache(
+                path,
+                common_dir,
+                stem,
+                cache_dir,
+                val_exe,
+                ALL_LAYOUT_GATES,
+            )
         } else {
-            load_or_compile_entry(path, common_dir, stem, cache_dir, val_exe)
+            load_or_compile_entry(
+                path,
+                common_dir,
+                stem,
+                cache_dir,
+                val_exe,
+                ALL_LAYOUT_GATES,
+            )
         };
         (stem.clone(), res)
-    };
-    if targets.len() <= 1 {
-        return targets.iter().map(compile_one).collect();
-    }
-    let worker_count = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .clamp(1, 16)
-        .min(targets.len());
-    let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let mut slots: Vec<Option<ReloadCompileItem>> = (0..targets.len()).map(|_| None).collect();
-    let chunks: Vec<Vec<(usize, ReloadCompileItem)>> = std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(worker_count);
-            for _ in 0..worker_count {
-                handles.push(scope.spawn(|| {
-                    let mut local = Vec::new();
-                    loop {
-                        let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if idx >= targets.len() {
-                            break;
-                        }
-                        local.push((idx, compile_one(&targets[idx])));
-                    }
-                    local
-                }));
-            }
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_default())
-                .collect()
-        });
-    for chunk in chunks {
-        for (idx, item) in chunk {
-            slots[idx] = Some(item);
-        }
-    }
+    });
     slots
         .into_iter()
         .enumerate()

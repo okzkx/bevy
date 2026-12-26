@@ -44,22 +44,24 @@ pub fn encode_rgba8_ppm(width: u32, height: u32, rgba: &[u8]) -> io::Result<Vec<
     Ok(out)
 }
 
-/// 编码 RGB8 并写入目标路径（必要时自动建父目录）。
+/// 编码 RGB8 并写入目标路径（必要时自动建父目录），返回写入字节数。
 ///
 /// # Errors
 /// 编码校验失败、父目录创建失败或写文件失败。
-pub fn write_rgb8_ppm(path: &Path, width: u32, height: u32, rgb: &[u8]) -> io::Result<()> {
+pub fn write_rgb8_ppm(path: &Path, width: u32, height: u32, rgb: &[u8]) -> io::Result<usize> {
     let bytes = encode_rgb8_ppm(width, height, rgb)?;
-    write_ppm_bytes(path, &bytes)
+    write_ppm_bytes(path, &bytes)?;
+    Ok(bytes.len())
 }
 
-/// 编码 RGBA8（去 alpha）并写入目标路径（必要时自动建父目录）。
+/// 编码 RGBA8（去 alpha）并写入目标路径（必要时自动建父目录），返回写入字节数。
 ///
 /// # Errors
 /// 编码校验失败、父目录创建失败或写文件失败。
-pub fn write_rgba8_ppm(path: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Result<()> {
+pub fn write_rgba8_ppm(path: &Path, width: u32, height: u32, rgba: &[u8]) -> io::Result<usize> {
     let bytes = encode_rgba8_ppm(width, height, rgba)?;
-    write_ppm_bytes(path, &bytes)
+    write_ppm_bytes(path, &bytes)?;
+    Ok(bytes.len())
 }
 
 fn write_ppm_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -103,5 +105,22 @@ mod tests {
         assert!(encode_rgb8_ppm(0, 1, &[]).is_err());
         assert!(encode_rgb8_ppm(2, 1, &[0; 3]).is_err());
         assert!(encode_rgba8_ppm(2, 1, &[0; 6]).is_err());
+    }
+
+    #[test]
+    fn write_ppm_creates_missing_parent_dirs_and_returns_written_len() {
+        let dir = std::env::temp_dir().join(format!("ash_ppm_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rgb_path = dir.join("nested/a.ppm");
+        let rgba_path = dir.join("nested/b.ppm");
+
+        let rgb = [10u8, 20, 30, 40, 50, 60];
+        let rgba = [10u8, 20, 30, 255, 40, 50, 60, 128];
+        let n1 = write_rgb8_ppm(&rgb_path, 2, 1, &rgb).unwrap();
+        let n2 = write_rgba8_ppm(&rgba_path, 2, 1, &rgba).unwrap();
+        assert_eq!(n1, n2);
+        assert_eq!(std::fs::read(&rgb_path).unwrap(), std::fs::read(&rgba_path).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
