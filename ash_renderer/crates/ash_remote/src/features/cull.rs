@@ -20,10 +20,7 @@ use ash_scene::{collect_resident_instances, InstanceLedger};
 
 use crate::common::{
     cpu_reference::brp_view_proj,
-    params::{
-        invalid_params, parse_enabled, parse_params, parse_params_or_default, port_err, res,
-        res_mut,
-    },
+    params::{invalid_params, parse_enabled, parse_params, port_err, res, res_mut},
 };
 
 /// `ash_renderer/cull_stats`：剔除读数对照（只读）。返回开关状态、dispatch
@@ -211,11 +208,12 @@ struct DiagGateSetParams {
     lease_secs: Option<f32>,
 }
 
-/// `ash_renderer/diag_gate_set`：远程门控 `CullDiagnostics` 的 10 秒心跳租约，
-/// 防止外置编辑器异常断开后渲染器永久白跑 GPU 可见性回读。
+/// `ash_renderer/diag_gate_set`：远程门控 `CullDiagnostics` 的心跳租约，
+/// 防止外置编辑器断开后渲染器持续执行无消费的 GPU 可见性回读。
 #[system]
 pub(crate) fn diag_gate_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let p: DiagGateSetParams = parse_params_or_default(params)?;
+    let p: DiagGateSetParams =
+        parse_params(params, "params 缺失：需要 enabled（可选 lease_secs）")?;
     if p.lease_secs.is_some_and(|v| !v.is_finite() || v <= 0.0) {
         return Err(invalid_params("lease_secs 必须是正有限秒数"));
     }

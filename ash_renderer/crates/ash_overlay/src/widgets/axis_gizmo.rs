@@ -3,8 +3,8 @@
 //! 拉丁字形（零纹理增量）。
 //!
 //! 并列两盘：右侧「相机盘」（世界轴在相机视空间），左侧「光方向盘」（灯
-//! 局部轴在相机视空间，+Z = `sun_dir` 指向太阳）。两盘同一投影与排序口径，光方向盘
-//! 可在面板里关掉（[`AxisGizmoSettings`]）。
+//! 局部轴在相机视空间，+Z = `sun_dir` 指向太阳）。两盘同一投影与排序口径，显隐由
+//! [`AxisGizmoSettings`] 控制。
 
 use bevy::prelude::*;
 
@@ -17,9 +17,9 @@ pub(crate) struct AxisGizmo<'a> {
     pub(crate) cam_rotation: Option<Quat>,
     /// 灯实体姿态（`+Z` = `sun_dir`）；`None` = 无方向光或多于一盏，灯盘不画。
     pub(crate) light_rotation: Option<Quat>,
-    /// 相机盘显示开关（面板勾选；内存态）。
+    /// 相机盘显示开关（由 `AxisGizmoSettings` 驱动）。
     pub(crate) show_camera: bool,
-    /// 灯盘显示开关（面板勾选；内存态）。
+    /// 灯盘显示开关（由 `AxisGizmoSettings` 驱动）。
     pub(crate) show_light: bool,
 }
 

@@ -33,11 +33,16 @@ use crate::{
     },
     common::params::parse_params_or_default,
     edit::{
+        mouse::virtual_cursor_json,
         scene::{camera_snapshot_json, sun_snapshot_json},
         selection::selection_snapshot_json,
     },
     features::{
-        render_settings_snapshot::render_settings_json, streaming::streaming_snapshot_json,
+        grading::{auto_wb_json, tod_grade_snapshot_json},
+        light_gizmo::axis_gizmo_json,
+        render_settings::exposure_json,
+        render_settings_snapshot::render_settings_json,
+        streaming::streaming_snapshot_json,
     },
 };
 
@@ -67,9 +72,9 @@ fn build_versions(world: &World) -> Value {
     let tree_gen = world
         .get_resource::<SceneTreeCache>()
         .map_or(0, SceneTreeCache::generation);
-    let history_len = world
+    let (history_len, history_seq) = world
         .get_resource::<MonitorHistory>()
-        .map_or(0, |h| h.samples().len());
+        .map_or((0, 0), |h| (h.samples().len(), h.sample_seq()));
     json!({
         "frame_no": frame_no,
         "selection_gen": selection_gen,
@@ -78,6 +83,7 @@ fn build_versions(world: &World) -> Value {
         "shader_reload_gen": shader_reload_gen,
         "tree_gen": tree_gen,
         "history_len": history_len,
+        "history_seq": history_seq,
     })
 }
 
@@ -292,80 +298,31 @@ fn collect_section(name: &str, world: &mut World) -> Value {
             })
             .unwrap_or(Value::Null),
         "exposure" => read_exposure_snapshot(world)
-            .map(|snap| {
-                json!({
-                    "mode": format!("{:?}", snap.settings.mode).to_lowercase(),
-                    "key": snap.settings.key,
-                    "min_scale": snap.settings.min_scale,
-                    "max_scale": snap.settings.max_scale,
-                    "rate_brighten": snap.settings.rate_brighten,
-                    "rate_darken": snap.settings.rate_darken,
-                    "adapted_log2": snap.state.adapted_log2,
-                    "scale": snap.state.scale,
-                    "avg_log2": snap.state.avg_log2,
-                    "initialized": snap.state.initialized,
-                })
-            })
+            .map(|snap| exposure_json(&snap.settings, Some(snap.state)))
             .unwrap_or(Value::Null),
         "tod_grade" => read_tod_grade_snapshot(world)
-            .map(|snap| {
-                json!({
-                    "enabled": snap.enabled,
-                    "elevation_deg": snap.elevation_deg,
-                    "outdoor_factor": snap.outdoor_factor,
-                    "interpolated": {
-                        "temperature_k": snap.interpolated.temperature_k,
-                        "ev": snap.interpolated.ev,
-                        "contrast": snap.interpolated.contrast,
-                        "saturation": snap.interpolated.saturation,
-                    },
-                })
-            })
+            .map(|snap| tod_grade_snapshot_json(&snap, false))
             .unwrap_or(Value::Null),
         "auto_wb" => read_auto_wb_snapshot(world)
-            .map(|snap| {
-                json!({
-                    "enabled": snap.enabled,
-                    "strength": snap.strength,
-                    "limit": snap.limit,
-                    "rate": snap.rate,
-                    "gain": snap.gain,
-                    "primed": snap.primed,
-                    "mean_cb": snap.mean_cb,
-                    "mean_cr": snap.mean_cr,
-                })
-            })
+            .map(auto_wb_json)
             .unwrap_or(Value::Null),
         "axis_gizmo" => {
             let s = world
                 .get_resource::<AxisGizmoSettings>()
                 .copied()
                 .unwrap_or_default();
-            json!({
-                "show_camera": s.show_camera,
-                "show_light": s.show_light,
-            })
+            axis_gizmo_json(s)
         }
         "virtual_cursor" => {
             let s = world
                 .get_resource::<VirtualCursorSettings>()
                 .copied()
                 .unwrap_or_default();
-            let st = world.get_resource::<VirtualCursorState>();
-            json!({
-                "enabled": s.enabled,
-                "scale": s.scale,
-                "idle_timeout_secs": s.idle_timeout_secs,
-                "visible": st.is_some_and(|v| v.visible),
-                "in_bounds": st.is_some_and(|v| v.in_bounds),
-                "alpha": st.map_or(0.0, |v| v.alpha),
-                "logical_pos": st.and_then(|v| v.logical_pos).map(|p| [p.x, p.y]),
-                "physical_pos": st.and_then(|v| v.physical_pos).map(|p| [p.x, p.y]),
-                "scale_factor": st.map_or(1.0, |v| v.scale_factor),
-                "held": st.map_or([false; 3], |v| v.held),
-                "idle_secs": st.map_or(0.0, |v| v.idle_secs),
-                "activity_seq": st.map_or(0, |v| v.activity_seq),
-            })
+            let st = world
+                .get_resource::<VirtualCursorState>()
+                .cloned()
+                .unwrap_or_default();
+            virtual_cursor_json(&s, &st)
         }
         _ => Value::Null,
     }
@@ -417,10 +374,13 @@ mod tests {
 
         let versions = build_versions(&world);
         assert_eq!(versions["frame_no"], 1);
+        assert_eq!(versions["history_seq"], 0);
         let summary = build_summary(&world);
         assert_eq!(summary["render_mode"], "unlit");
         let pipe = collect_section("pipeline", &mut world);
         assert_eq!(pipe["frame_no"], 1);
+        let vc = collect_section("virtual_cursor", &mut world);
+        assert_eq!(vc["held"], json!([]));
         let unknown = collect_section("nonexistent", &mut world);
         assert!(unknown.is_null());
     }

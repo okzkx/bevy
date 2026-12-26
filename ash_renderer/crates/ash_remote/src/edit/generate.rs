@@ -3,9 +3,8 @@
 //! `chunk_despawn` 是 chunk 身份与整块增删——"资产复用/块边界可观察"与"整块
 //! 增删走账"的驱动面与证据通道。
 //!
-//! 操作本体在 [`ash_scene::generate_chunks`] 等（BRP 与 egui 共用），本模块
-//! 只是协议薄壳。写操作是场景编辑意图（与 set_transform/spawn 同类），不涉及读数
-//! 回灌绘制决策。
+//! 操作本体在 [`ash_scene::generate_chunks`] 等机制层封装，本模块只做协议参数校验与序列化。
+//! 写操作是场景编辑意图，不涉及读数回灌绘制决策。
 
 use bevy::prelude::*;
 use bevy_remote::BrpResult;
@@ -13,13 +12,14 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
+use ash_render_core::instance_abi::OBJECT_TABLE_CAPACITY;
 use ash_scene::{
     chunk_census as chunk_census_rows, despawn_chunk, generate_chunks, generate_instances,
     resolve_primitive_source, ChunkGenParams, SceneGenParams,
 };
 
 use super::objects::object_op_error;
-use crate::common::params::parse_params;
+use crate::common::params::{invalid_params, parse_params};
 
 /// `ash_renderer/generate_scene` 的请求参数：源实体缺省 = 场景里第一个
 /// 可渲染 primitive（省去先查再铺的两步）；其余全显式——复现的前提是
@@ -43,6 +43,12 @@ struct GenerateSceneParams {
 pub(crate) fn generate_scene(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: GenerateSceneParams =
         parse_params(params, "params 缺失：需要 count/columns/spacing/seed")?;
+    if p.count > OBJECT_TABLE_CAPACITY {
+        return Err(invalid_params(format!(
+            "单次生成 count={} 超出对象表上限 {}",
+            p.count, OBJECT_TABLE_CAPACITY
+        )));
+    }
     let source = resolve_primitive_source(world, p.source).map_err(object_op_error)?;
     let readback = generate_instances(
         world,
@@ -88,6 +94,15 @@ pub(crate) fn generate_chunks_cmd(In(params): In<Option<Value>>, world: &mut Wor
         params,
         "params 缺失：需要 chunk_grid/instances_per_chunk/spacing/seed",
     )?;
+    let total_instances = u64::from(p.chunk_grid)
+        .saturating_mul(u64::from(p.chunk_grid))
+        .saturating_mul(u64::from(p.instances_per_chunk));
+    if total_instances > u64::from(OBJECT_TABLE_CAPACITY) {
+        return Err(invalid_params(format!(
+            "单次 chunk 总实例数 {total_instances} 超出对象表上限 {}",
+            OBJECT_TABLE_CAPACITY
+        )));
+    }
     let source = resolve_primitive_source(world, p.source).map_err(object_op_error)?;
     let readback = generate_chunks(
         world,

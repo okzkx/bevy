@@ -1,7 +1,7 @@
-//! BRP 场景编辑写通道方法族：场景直控（[`scene`]）、对象生命周期（[`objects`]）、
-//! 测试实体（[`shapes`]）、大场景生成（[`generate`]）、资产内容变更与运行期动态
-//! 加载（[`assets`]）、虚拟鼠标输入（[`mouse`]）。操作本体在 scene 机制层封装
-//! （BRP 与 egui 面板共用），本目录各文件只是协议薄壳。
+//! BRP 场景编辑与查询方法族：场景直控（[`scene`]）、层级树查询（[`scene_tree_query`]）、
+//! 实体属性与缩略图（[`entity_details`] / [`texture_thumbnail`]）、精确点选与选区（[`selection`]）、
+//! 对象生命周期（[`objects`]）、测试实体（[`shapes`]）、大场景生成（[`generate`]）、
+//! 资产内容变更与动态加载（[`assets`]）以及虚拟鼠标输入（[`mouse`]）。
 
 pub(crate) mod assets;
 pub(crate) mod entity_details;

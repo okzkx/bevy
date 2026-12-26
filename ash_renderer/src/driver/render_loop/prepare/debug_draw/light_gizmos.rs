@@ -271,17 +271,19 @@ pub(super) fn collect_light_gizmos(
         for item in shown {
             let is_selected = selected_entity == Some(item.entity);
             builder.push_emissive_area(item.wmin, item.wmax, item.color_linear, is_selected);
-            let tint = light_tint_srgb(item.color_linear, [255, 200, 120], 255);
-            markers.push(LightGizmoMarker {
-                kind: LightGizmoKind::Emissive,
-                world_pos: item.center,
-                color_srgb: [tint[0], tint[1], tint[2]],
-                entity: Some(item.entity),
-                light_slot: None,
-                importance: item.power,
-                range_hint: item.extents.length().max(0.5),
-                highlighted: is_selected,
-            });
+            if (gizmo_master && settings.show_badges) || is_selected {
+                let tint = light_tint_srgb(item.color_linear, [255, 200, 120], 255);
+                markers.push(LightGizmoMarker {
+                    kind: LightGizmoKind::Emissive,
+                    world_pos: item.center,
+                    color_srgb: [tint[0], tint[1], tint[2]],
+                    entity: Some(item.entity),
+                    light_slot: None,
+                    importance: item.power,
+                    range_hint: item.extents.length().max(0.5),
+                    highlighted: is_selected,
+                });
+            }
         }
     }
 

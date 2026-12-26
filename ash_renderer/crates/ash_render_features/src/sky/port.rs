@@ -1,13 +1,15 @@
 //! 程序化天空控制面：强类型端口结构 + `PortError`（零 `serde_json`、全量校验后原子写入）。
 
 use bevy::prelude::*;
+use serde::Deserialize;
 
 use ash_render_core::core::port_error::{port_res as res, port_res_mut as res_mut, PortError};
 
 use super::config::{SkySettings, SKY_PARAM_RANGES};
 
 /// `ash_renderer/sky_set` 的强类型入参（全部可省，缺省不动）。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct SkySetParams {
     pub enabled: Option<bool>,
     pub intensity: Option<f32>,
@@ -101,7 +103,8 @@ pub struct SkySetResult {
 }
 
 /// `ash_renderer/sky_uniform` 的强类型入参。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct SkyUniformParams {
     pub enabled: Option<bool>,
     pub color: Option<[f32; 3]>,

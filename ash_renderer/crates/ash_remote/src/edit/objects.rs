@@ -6,9 +6,8 @@
 //! 既有资产的柄"。`increment_stats` 自研：账本是普通 Rust 结构，反射不可读，定制
 //! JSON 才能按验收口径报数。
 //!
-//! 写操作下一帧生效（handler 跑在 `RemoteLast`）；操作本体在
-//! [`ash_scene::spawn_primitive_clone`] 等封装（egui 面板共用），
-//! 本模块只是协议薄壳。
+//! 写操作下一帧生效（handler 跑在 `RemoteLast`）；操作本体收在 `ash_scene` 机制层，
+//! 本模块只负责协议参数解析与结果序列化。
 
 use bevy::{
     ecs::system::SystemParam,
@@ -23,7 +22,7 @@ use ash_render_core::{
 };
 use ash_scene::{
     replace_handles as apply_handle_swap, spawn_primitive_clone, AssetReadiness, AssetRetirements,
-    HandleSwapReadback, InstanceLedger, ObjectOpError,
+    HandleSwapReadback, InstanceLedger, ObjectOpError, SceneTreeCache,
 };
 
 use crate::common::params::{invalid_params, parse_params};
@@ -123,6 +122,9 @@ pub(crate) fn replace_handles(In(params): In<Option<Value>>, world: &mut World) 
     let HandleSwapReadback { mesh, material } =
         apply_handle_swap(world, p.entity, p.mesh_from, p.material_from)
             .map_err(object_op_error)?;
+    if let Some(mut cache) = world.get_resource_mut::<SceneTreeCache>() {
+        cache.mark_dirty();
+    }
     Ok(json!({
         "entity": p.entity.to_string(),
         "mesh": mesh.map(|id| id.to_string()),

@@ -1,7 +1,6 @@
 //! BRP 资产内容变更与运行期动态加载方法族。官方 BRP 没有资产内容写通道（反射
 //! `world.mutate_component` 只改组件值，够不着 `Assets<T>` 里的资产本体），故自研；
-//! 操作本体在 scene 机制层（[`mutate_asset`] 与对象操作的加载封装，egui 面板
-//! 共用），本模块只是协议薄壳。
+//! 操作本体在 `ash_scene` 机制层（[`mutate_asset`] 与动态加载封装），本模块只负责协议适配。
 //!
 //! 时序：`Assets::get_mut` 触发的 `AssetEvent::Modified` 下一帧才被资产事件读侧
 //! 看见，同帧完成失效与重传，画面次帧生效。加载方法受理即返回加载中柄、不等
@@ -15,6 +14,7 @@ use serde_json::{json, Value};
 use ash_scene::{
     load_image_slot, load_mesh_rebind, load_world_scene_with_mode, mutate_asset, reload_asset_path,
     spawn_with_loaded_mesh, unload_world_scenes, AssetOpError, MutateAsset, SceneLoaderMode,
+    SceneTreeCache, TextureThumbnailCache,
 };
 
 use super::objects::{material_id_string, object_op_error};
@@ -65,6 +65,16 @@ pub(crate) fn mutate_asset_cmd(In(params): In<Option<Value>>, world: &mut World)
         image_tint: p.image_tint,
     };
     let readback = mutate_asset(world, p.entity, req).map_err(asset_op_error)?;
+    if readback.material.is_some()
+        && let Some(mut cache) = world.get_resource_mut::<SceneTreeCache>()
+    {
+        cache.mark_dirty();
+    }
+    if let Some(img_id) = readback.image
+        && let Some(mut thumbs) = world.get_resource_mut::<TextureThumbnailCache>()
+    {
+        thumbs.invalidate(img_id);
+    }
     Ok(json!({
         "entity": p.entity.to_string(),
         "mutated": {
@@ -97,13 +107,17 @@ struct LoadMeshParams {
 #[system]
 pub(crate) fn load_mesh_cmd(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: LoadMeshParams = parse_params(params, "params 缺失：需要 path 与 entity|source 二选一")?;
+    let offset = p.offset.map(Vec3::from_array).unwrap_or(Vec3::ZERO);
+    if !offset.is_finite() {
+        return Err(invalid_params("offset 必须是有限三维向量"));
+    }
     let readback = match (p.entity, p.source) {
         (Some(entity), None) => load_mesh_rebind(world, entity, &p.path),
         (None, Some(source)) => spawn_with_loaded_mesh(
             world,
             source,
             &p.path,
-            p.offset.map(Vec3::from_array).unwrap_or(Vec3::ZERO),
+            offset,
             p.name_suffix.as_deref().unwrap_or("（异步）"),
         ),
         _ => return Err(invalid_params("entity 与 source 恰好给一个")),

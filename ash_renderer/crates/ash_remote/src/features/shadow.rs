@@ -50,7 +50,7 @@ struct ShadowSetRequest {
     backend: Option<String>,
 }
 
-fn settings_json(s: &ShadowSettings) -> Value {
+pub(crate) fn shadow_settings_json(s: &ShadowSettings) -> Value {
     json!({
         "enabled": s.enabled,
         "quality": s.quality.as_str(),
@@ -150,7 +150,7 @@ pub(crate) fn shadow_set(In(params): In<Option<Value>>, world: &mut World) -> Br
         "force_update": res.force_update,
         "previous_force_update": res.previous_force_update,
         "quality": res.settings.quality.as_str(),
-        "settings": settings_json(&res.settings),
+        "settings": shadow_settings_json(&res.settings),
     }))
 }
 
@@ -218,7 +218,7 @@ pub(crate) fn shadow_stats(In(_params): In<Option<Value>>, world: &mut World) ->
         "backend": snapshot.settings.backend.as_str(),
         "rt_supported": snapshot.rt_supported,
         "rt_active": snapshot.rt_active,
-        "settings": settings_json(&snapshot.settings),
+        "settings": shadow_settings_json(&snapshot.settings),
         "bound": snapshot.bound,
         "timings_ms": {
             "build": t.build_ms,

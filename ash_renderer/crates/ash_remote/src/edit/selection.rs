@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use bevy::{
-    asset::AssetId,
+    asset::{AssetId, UntypedAssetId},
     material::AlphaMode,
     prelude::*,
     window::{PrimaryWindow, Window},
@@ -18,8 +18,8 @@ use ash_macros::system;
 use ash_common::material::{AshMaterial, AshMeshMaterial};
 
 use crate::common::params::{invalid_params, parse_params, res, res_mut};
+use ash_render_base::{LightingGpu, RayTracingGpu, RayTracingSettings, VisibilityGpu};
 use ash_render_core::{ImageCache, InstanceTable, MeshPool};
-use ash_render_base::{RayTracingGpu, RayTracingSettings, VisibilityGpu};
 use ash_scene::{
     execute_scene_pick, focus_camera_on_selection, InstanceLedger, LastScenePick, LodGroups,
     PickClickSettings, ScenePickOutcome, ScenePickRequest, SelectedEntity, SelectionSource,
@@ -36,6 +36,101 @@ const GPU_TEXTURE_SLOTS: &[(&str, TextureSlotGetter)] = &[
     ("occlusion", |m| &m.occlusion_texture),
 ];
 
+/// 单槽贴图元数据中间行（供 `selection_get` 与 `entity_details` 单次扫描共享，避免重复查 `ImageCache`）。
+pub(crate) struct MaterialTextureRow {
+    slot: &'static str,
+    id: AssetId<Image>,
+    asset_id: String,
+    resident: bool,
+    tex_slot: Option<u32>,
+    sampler_slot: Option<u32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    full_width: Option<u32>,
+    full_height: Option<u32>,
+    format: Option<&'static str>,
+    mip_levels: Option<u32>,
+    resident_base_mip: Option<u32>,
+    bytes: u64,
+}
+
+impl MaterialTextureRow {
+    pub(crate) fn to_json(&self, world: Option<&World>) -> Value {
+        let mut obj = json!({
+            "slot": self.slot,
+            "asset_id": self.asset_id,
+            "resident": self.resident,
+            "tex_slot": self.tex_slot,
+            "sampler_slot": self.sampler_slot,
+            "width": self.width,
+            "height": self.height,
+            "full_width": self.full_width,
+            "full_height": self.full_height,
+            "format": self.format,
+            "mip_levels": self.mip_levels,
+            "resident_base_mip": self.resident_base_mip,
+            "bytes": self.bytes,
+        });
+        if let Some(w) = world {
+            obj["name"] = json!(asset_display_name(w, self.id));
+        }
+        obj
+    }
+}
+
+pub(crate) fn asset_display_name(world: &World, id: impl Into<UntypedAssetId>) -> Option<String> {
+    let server = world.get_resource::<AssetServer>()?;
+    let path = server.get_path(id)?;
+    match path.label() {
+        Some(label) => Some(label.to_owned()),
+        None => path
+            .path()
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned()),
+    }
+}
+
+/// 查询材质五槽贴图驻留态并统计去重后的显存占用字节数。
+pub(crate) fn collect_material_texture_rows(
+    world: &World,
+    mat: &AshMaterial,
+) -> (Vec<MaterialTextureRow>, u64) {
+    let image_cache = world.get_resource::<ImageCache>();
+    let mut rows = Vec::new();
+    let mut seen_tex: HashSet<AssetId<Image>> = HashSet::new();
+    let mut unique_texture_bytes = 0u64;
+    for &(slot_label, getter) in GPU_TEXTURE_SLOTS {
+        let Some(handle) = getter(mat).as_ref() else {
+            continue;
+        };
+        let id = handle.id();
+        let img = image_cache.and_then(|c| c.image(id));
+        let binding = image_cache.and_then(|c| c.slots(id));
+        let mip = image_cache.and_then(|c| c.mip_info(id));
+        let bytes = img.map_or(0, |g| g.alloc_bytes());
+        if seen_tex.insert(id) {
+            unique_texture_bytes = unique_texture_bytes.saturating_add(bytes);
+        }
+        rows.push(MaterialTextureRow {
+            slot: slot_label,
+            id,
+            asset_id: id.to_string(),
+            resident: img.is_some(),
+            tex_slot: binding.map(|b| b.texture),
+            sampler_slot: binding.map(|b| b.sampler),
+            width: img.map(|g| g.width()),
+            height: img.map(|g| g.height()),
+            full_width: mip.map(|m| m.full_width),
+            full_height: mip.map(|m| m.full_height),
+            format: img.map(|g| g.format_label()),
+            mip_levels: img.map(|g| g.mip_levels()),
+            resident_base_mip: mip.map(|m| m.resident_base_mip),
+            bytes,
+        });
+    }
+    (rows, unique_texture_bytes)
+}
+
 fn entity_name(world: &World, entity: Entity) -> Option<String> {
     world
         .get_entity(entity)
@@ -44,6 +139,14 @@ fn entity_name(world: &World, entity: Entity) -> Option<String> {
 }
 
 pub(crate) fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option<Value> {
+    entity_gpu_resources_json_with_textures(world, entity, None)
+}
+
+pub(crate) fn entity_gpu_resources_json_with_textures(
+    world: &World,
+    entity: Entity,
+    precomputed: Option<(&[MaterialTextureRow], u64)>,
+) -> Option<Value> {
     let er = world.get_entity(entity).ok()?;
     let ledger = world.get_resource::<InstanceLedger>();
     let row = ledger.and_then(|l| l.row(entity));
@@ -118,40 +221,20 @@ pub(crate) fn entity_gpu_resources_json(world: &World, entity: Entity) -> Option
         "pending"
     };
 
-    let image_cache = world.get_resource::<ImageCache>();
-    let mut textures = Vec::new();
-    let mut seen_tex: HashSet<AssetId<Image>> = HashSet::new();
-    let mut unique_texture_bytes = 0u64;
-    if let Some(mat) = mat {
-        for &(slot_label, getter) in GPU_TEXTURE_SLOTS {
-            let Some(handle) = getter(mat).as_ref() else {
-                continue;
-            };
-            let id = handle.id();
-            let img = image_cache.and_then(|c| c.image(id));
-            let binding = image_cache.and_then(|c| c.slots(id));
-            let mip = image_cache.and_then(|c| c.mip_info(id));
-            let bytes = img.map_or(0, |g| g.alloc_bytes());
-            if seen_tex.insert(id) {
-                unique_texture_bytes = unique_texture_bytes.saturating_add(bytes);
-            }
-            textures.push(json!({
-                "slot": slot_label,
-                "asset_id": id.to_string(),
-                "resident": img.is_some(),
-                "tex_slot": binding.map(|b| b.texture),
-                "sampler_slot": binding.map(|b| b.sampler),
-                "width": img.map(|g| g.width()),
-                "height": img.map(|g| g.height()),
-                "full_width": mip.map(|m| m.full_width),
-                "full_height": mip.map(|m| m.full_height),
-                "format": img.map(|g| g.format_label()),
-                "mip_levels": img.map(|g| g.mip_levels()),
-                "resident_base_mip": mip.map(|m| m.resident_base_mip),
-                "bytes": bytes,
-            }));
-        }
-    }
+    let (textures, unique_texture_bytes) = if let Some((rows, unique_bytes)) = precomputed {
+        (
+            rows.iter().map(|r| r.to_json(None)).collect::<Vec<_>>(),
+            unique_bytes,
+        )
+    } else if let Some(mat) = mat {
+        let (rows, unique_bytes) = collect_material_texture_rows(world, mat);
+        (
+            rows.iter().map(|r| r.to_json(None)).collect::<Vec<_>>(),
+            unique_bytes,
+        )
+    } else {
+        (Vec::new(), 0)
+    };
 
     let vis_diag = instance_slot
         .zip(world.get_resource::<VisibilityGpu>())
@@ -335,6 +418,15 @@ pub(crate) fn selection_set(In(params): In<Option<Value>>, world: &mut World) ->
         Some(v) => parse_params(Some(v), "params 格式无效")?,
         None => return Err(invalid_params("至少需要提供一项操作或设置字段")),
     };
+    if !p.clear
+        && !p.focus
+        && p.entity.is_none()
+        && p.light_slot.is_none()
+        && p.max_click_drag_px.is_none()
+        && p.auto_switch_entity_tree.is_none()
+    {
+        return Err(invalid_params("至少需要提供一项操作或设置字段"));
+    }
     if p.clear && (p.entity.is_some() || p.light_slot.is_some()) {
         return Err(invalid_params("clear=true 不得与 entity / light_slot 同时指定"));
     }
@@ -356,6 +448,11 @@ pub(crate) fn selection_set(In(params): In<Option<Value>>, world: &mut World) ->
             SelectionSource::Remote,
         );
     } else if let Some(slot) = p.light_slot {
+        if let Some(lighting) = world.get_resource::<LightingGpu>()
+            && lighting.clusters().light_record(slot).is_none()
+        {
+            return Err(invalid_params(format!("局部光源槽 #{slot} 不在场")));
+        }
         res_mut::<SelectedEntity>(world)?.select_light_slot(slot, SelectionSource::Remote);
     } else if p.clear {
         res_mut::<SelectedEntity>(world)?.clear(SelectionSource::Remote);

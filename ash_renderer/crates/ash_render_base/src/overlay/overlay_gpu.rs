@@ -76,26 +76,7 @@ impl OverlayGpu {
             .upload_font_atlas(ctx, tables, uploader, rgba8, extent, generation)
     }
 
-    /// 整传并安装一张用户贴图（`egui::TextureId::Managed(id)`）。
-    pub fn upload_user_texture(
-        &mut self,
-        ctx: &Context,
-        tables: &mut BindlessTextureTable,
-        uploader: &mut Uploader,
-        id: u64,
-        rgba8: &[u8],
-        extent: [u32; 2],
-    ) -> Result<(Ticket, SlotBinding)> {
-        self.atlas
-            .upload_user_texture(ctx, tables, uploader, id, rgba8, extent)
-    }
-
-    /// 释放指定用户贴图（幂等；旧资源进 graveyard 等双条件排空）。
-    pub fn free_user_texture(&mut self, tables: &mut BindlessTextureTable, id: u64) {
-        self.atlas.free_user(tables, id);
-    }
-
-    /// 排空图集/用户贴图 graveyard（双条件：在飞图形帧 + 上传票据）。
+    /// 排空图集 graveyard（双条件：在飞图形帧 + 上传票据）。
     pub fn drain_graveyard(
         &mut self,
         uploader: &Uploader,
@@ -137,11 +118,6 @@ impl OverlayGpu {
     #[must_use]
     pub fn current_slots(&self) -> Option<SlotBinding> {
         self.atlas.current_slots()
-    }
-
-    #[must_use]
-    pub fn user_slots(&self, id: u64) -> Option<SlotBinding> {
-        self.atlas.user_slots(id)
     }
 
     /// 取走自上次汇总以来的图集换代与排空统计。

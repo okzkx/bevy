@@ -2,8 +2,7 @@
 //! （坐标盘、光源 2D 徽标、远程虚拟光标、资产加载提示）状态变化时跑一次轻 pass，
 //! 产出 [`EguiFrame`] 交给 `draw_frame` 的 [`super::paint::paint_overlay`] 渲染。
 //!
-//! 全部工具窗口已迁出至独立外置编辑器（Ash Editor），本层无任何可交互面板或文本框，
-//! [`PointerCapture`] 恒为空闲态（绝不抢占 3D 视口鼠标/键盘输入）。
+//! 本层无交互式面板或文本框，[`PointerCapture`] 恒为空闲态，不抢占 3D 视口键鼠输入。
 
 use std::sync::Arc;
 
@@ -57,14 +56,24 @@ pub struct EguiState {
 }
 
 /// 一帧视口 HUD 输出（Update 产，`draw_frame` 内绘制段消费）。
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct EguiFrame {
     /// 视口 HUD 层（4 项空间叠加件同一 pass 产出，按视觉签名变更门控）。
     pub panel: EguiLayer,
-    /// 本帧 pixels_per_point（= 窗口 scale_factor）。
+    /// 本帧 pixels_per_point（= 窗口 scale_factor，默认 1.0 防首帧除零）。
     pub pixels_per_point: f32,
     /// 屏幕 points 尺寸（scissor 换算的分母域）。
     pub screen_points: Vec2,
+}
+
+impl Default for EguiFrame {
+    fn default() -> Self {
+        Self {
+            panel: EguiLayer::default(),
+            pixels_per_point: 1.0,
+            screen_points: Vec2::ZERO,
+        }
+    }
 }
 
 /// 一层 egui 产出：跳过帧不重跑 pass，绘制段按 `generation` 命中镶嵌缓存。
@@ -74,10 +83,12 @@ pub struct EguiLayer {
     pub generation: u64,
 }
 
-/// 视口内已无工具窗口，每帧恒发布空闲仲裁（零抢占）。
+/// 保持输入仲裁处于空闲态；仅在存在非空占位标志时写回，避免每帧触发无效变更。
 #[system]
 fn publish_pointer_capture(mut capture: ResMut<PointerCapture>) {
-    *capture = PointerCapture::default();
+    if capture.over_ui || capture.wants_keyboard {
+        *capture = PointerCapture::default();
+    }
 }
 
 /// Startup：建 egui Context + 装字体 + 插极简 HUD 状态资源。
@@ -92,7 +103,7 @@ fn init_egui(mut commands: Commands) {
     commands.insert_resource(EguiPassTiming::default());
     commands.insert_resource(LoadActivity::default());
     commands.insert_resource(AtlasMirror::default());
-    info!("[startup] 极薄视口 HUD 就绪（坐标盘 / 光源徽标 / 虚拟光标 / 加载提示），工具窗口已迁出至外置编辑器");
+    info!("[startup] 视口 HUD 就绪（坐标盘 / 光源徽标 / 虚拟光标 / 加载提示）");
 }
 
 /// 默认字体 + 微软雅黑 CJK 回退（供加载提示与光源徽标中文显示）。
@@ -179,17 +190,30 @@ fn run_egui_pass(
     let pass_clock = std::time::Instant::now();
     let ppp = window.scale_factor();
     let screen_points = Vec2::new(window.width(), window.height());
+    // 窗口最小化或 DPI 异常时跳过本帧 pass，避免产生零尺寸退化几何与除零风险。
+    if !screen_points.x.is_finite()
+        || !screen_points.y.is_finite()
+        || screen_points.x <= 0.0
+        || screen_points.y <= 0.0
+        || !ppp.is_finite()
+        || ppp <= 0.0
+    {
+        hud.timing.record(0.0);
+        return;
+    }
     let size = [window.width(), window.height(), ppp];
     let size_changed = *gate.last_size != size;
 
     let cam_view = hud.cameras.iter().next().map(|(tf, proj)| {
+        let clip_from_view = proj.get_clip_from_view();
         (
             tf.translation(),
             tf.rotation(),
-            proj.get_clip_from_view() * tf.affine().inverse(),
+            clip_from_view,
+            clip_from_view * tf.affine().inverse(),
         )
     });
-    let cam_rot = cam_view.map(|(_, rot, _)| rot);
+    let cam_rot = cam_view.map(|(_, rot, _, _)| rot);
     let cam_show = hud.axis_gizmo.show_camera;
     let light_rot = hud.light_rotation();
     let light_show = hud.axis_gizmo.show_light;
@@ -214,12 +238,20 @@ fn run_egui_pass(
     let cursor_changed = *gate.last_virtual_cursor != cursor_sig;
 
     let light_gizmo_cfg = *hud.light_gizmo_3d;
+    let show_all_badges = light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges;
     let has_highlighted_marker = hud.light_markers.markers.iter().any(|m| m.highlighted);
-    let badges_active = !hud.light_markers.markers.is_empty()
-        && ((light_gizmo_cfg.enabled && light_gizmo_cfg.show_badges) || has_highlighted_marker);
+    let badges_active =
+        !hud.light_markers.markers.is_empty() && (show_all_badges || has_highlighted_marker);
     let light_badges_sig = if badges_active {
-        cam_view.map(|(pos, rot, _)| {
-            LightBadgesVisualKey::new(hud.light_markers.generation, pos, rot, size)
+        cam_view.map(|(pos, rot, clip_from_view, _)| {
+            LightBadgesVisualKey::new(
+                hud.light_markers.generation,
+                pos,
+                rot,
+                clip_from_view,
+                size,
+                show_all_badges,
+            )
         })
     } else {
         None
@@ -250,11 +282,12 @@ fn run_egui_pass(
 
         // 1. 光源 2D 徽标与屏幕点选命中区（Background 层）
         if badges_active
-            && let Some((cam_pos, _, view_proj)) = cam_view
+            && let Some((cam_pos, _, _, view_proj)) = cam_view
         {
             LightBadges {
                 ctx: &state.ctx,
                 markers: &hud.light_markers.markers,
+                only_highlighted: !show_all_badges,
                 cam_pos,
                 view_proj,
                 screen_points,

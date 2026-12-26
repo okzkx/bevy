@@ -1,19 +1,19 @@
 //! 环境光照（IBL）协议壳：`ibl_set` / `ibl_stats` / `ibl_census`。
 //!
-//! 仅负责 JSON 参数解包与强类型控制面快照序列化，核心校验与回读逻辑全部在 `render::passes::ibl::port`。
+//! 负责 JSON 参数解析与控制面快照序列化，核心校验与回读逻辑全部在 `ash_render_features::ibl_port`。
 
 use ash_macros::system;
 use bevy::prelude::*;
 use bevy_remote::BrpResult;
 use serde_json::{json, Value};
 
-use crate::common::params::{invalid_params, parse_params, port_err};
+use crate::common::params::{parse_params, port_err};
 use ash_render_features::ibl_port::{
     apply_ibl_settings, read_ibl_census, read_ibl_stats, IblCensusParams, IblCensusSnapshot,
     IblSetParams, IblSettingsSnapshot,
 };
 
-fn settings_json(s: IblSettingsSnapshot) -> Value {
+pub(crate) fn ibl_settings_json(s: IblSettingsSnapshot) -> Value {
     json!({
         "enabled": s.enabled,
         "intensity": s.intensity,
@@ -24,39 +24,11 @@ fn settings_json(s: IblSettingsSnapshot) -> Value {
 
 #[system]
 pub(crate) fn ibl_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let p: serde_json::Map<String, Value> = parse_params(
+    let req: IblSetParams = parse_params(
         params,
         "params 缺失：需要 enabled/intensity/diffuse_mode 之一",
     )?;
-    let enabled = match p.get("enabled") {
-        Some(v) => Some(v.as_bool().ok_or_else(|| invalid_params("enabled 非布尔"))?),
-        None => None,
-    };
-    let intensity = match p.get("intensity") {
-        Some(v) => Some(
-            v.as_f64()
-                .ok_or_else(|| invalid_params("intensity 非数值"))? as f32,
-        ),
-        None => None,
-    };
-    let diffuse_mode = match p.get("diffuse_mode") {
-        Some(v) => Some(
-            v.as_str()
-                .ok_or_else(|| invalid_params("diffuse_mode 非字符串"))?
-                .to_owned(),
-        ),
-        None => None,
-    };
-
-    let result = apply_ibl_settings(
-        IblSetParams {
-            enabled,
-            intensity,
-            diffuse_mode,
-        },
-        world,
-    )
-    .map_err(port_err)?;
+    let result = apply_ibl_settings(req, world).map_err(port_err)?;
 
     let mut applied = serde_json::Map::new();
     if let Some(v) = result.applied_enabled {
@@ -70,14 +42,14 @@ pub(crate) fn ibl_set(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
     }
     Ok(json!({
         "applied": Value::Object(applied),
-        "current": settings_json(result.current),
+        "current": ibl_settings_json(result.current),
     }))
 }
 
 #[system]
 pub(crate) fn ibl_stats(In(_params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let snap = read_ibl_stats(world).map_err(port_err)?;
-    let settings = settings_json(snap.settings);
+    let settings = ibl_settings_json(snap.settings);
     let Some(gpu) = snap.gpu else {
         return Ok(json!({ "settings": settings, "gpu": "Vulkan 资源缺席" }));
     };

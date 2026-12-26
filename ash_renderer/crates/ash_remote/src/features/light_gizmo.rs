@@ -1,5 +1,6 @@
-//! 光源 3D Gizmo 与选中物体描边远程读写协议壳：
-//! `light_gizmo_get` / `light_gizmo_set`、`outline_get` / `outline_set`。
+//! 光源 3D Gizmo、选中物体描边与视口坐标盘远程读写协议壳：
+//! `light_gizmo_get` / `light_gizmo_set`、`outline_get` / `outline_set`、
+//! `axis_gizmo_get` / `axis_gizmo_set`。
 
 use ash_macros::system;
 use bevy::prelude::*;
@@ -50,7 +51,7 @@ pub(crate) fn light_gizmo_get(In(_params): In<Option<Value>>, world: &mut World)
     Ok(snapshot_to_json(snap))
 }
 
-/// `ash_renderer/light_gizmo_set`：部分修改光源 3D Gizmo 配置（与调试面板同源）。
+/// `ash_renderer/light_gizmo_set`：部分修改光源 3D Gizmo 配置。
 #[system]
 pub(crate) fn light_gizmo_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let patch: LightGizmoPatch = match params {
@@ -101,7 +102,7 @@ struct AxisGizmoPatch {
     show_light: Option<bool>,
 }
 
-fn axis_gizmo_json(s: AxisGizmoSettings) -> Value {
+pub(crate) fn axis_gizmo_json(s: AxisGizmoSettings) -> Value {
     json!({
         "show_camera": s.show_camera,
         "show_light": s.show_light,

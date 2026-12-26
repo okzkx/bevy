@@ -1,5 +1,5 @@
-//! 持续监控读数方法族：`monitor_stats` 与 `frame_sync`。
-//! `monitor_stats` 通过 [`PerfLedger::latest`] O(1) 读取最近一帧墙钟耗时，避免全窗口克隆。
+//! 持续监控与时间序列查询方法族：`monitor_stats`、`monitor_history` 与 `frame_sync`。
+//! 通过 [`PerfLedger::latest`] O(1) 读取最近一帧墙钟耗时，避免全窗口克隆。
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_remote::BrpResult;
@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 
 use ash_macros::system;
 
-use ash_render_core::{Context, EguiPassTiming, ImageCache, MeshPool, MonitorHistory, PerfLedger};
 use ash_render_base::FrameSyncSettings;
+use ash_render_core::{Context, EguiPassTiming, ImageCache, MeshPool, MonitorHistory, PerfLedger};
 
 use crate::common::params::{invalid_params, parse_params_or_default};
 
@@ -23,47 +23,76 @@ pub(crate) struct MonitorSources<'w> {
     frame_sync: Res<'w, FrameSyncSettings>,
 }
 
-/// `ash_renderer/monitor_stats`：持续监控快照（只读）。
-#[system]
-pub(crate) fn monitor_stats(In(_params): In<Option<Value>>, src: MonitorSources) -> BrpResult {
-    let last = src.history.samples().back().copied();
-    let frame_wall = src.perf.latest().map(|s| s.frame_wall_ms);
-    let vram = src
-        .ctx
-        .as_deref()
-        .and_then(Context::memory_budget)
-        .map(|heaps| {
-            heaps
-                .iter()
-                .filter(|h| h.device_local)
-                .fold((0u64, 0u64), |(u, b), h| (u + h.usage, b + h.budget))
-        });
-    let ((v_used, v_cap), (i_used, i_cap)) = src.mesh_pool.usage();
-    Ok(json!({
+fn internal_memory_json(mesh_pool: Option<&MeshPool>, image_cache: Option<&ImageCache>) -> Value {
+    let ((v_used, v_cap), (i_used, i_cap)) =
+        mesh_pool.map(MeshPool::usage).unwrap_or(((0, 0), (0, 0)));
+    let (img_cnt, img_bytes, img_grave) = image_cache.map_or((0, 0, 0), |c| {
+        (c.resident_count(), c.resident_bytes(), c.graveyard_len())
+    });
+    json!({
+        "mesh_vertex_used": v_used,
+        "mesh_vertex_capacity": v_cap,
+        "mesh_index_used": i_used,
+        "mesh_index_capacity": i_cap,
+        "image_resident_count": img_cnt,
+        "image_resident_bytes": img_bytes,
+        "image_graveyard": img_grave,
+    })
+}
+
+fn device_local_vram(ctx: Option<&Context>) -> Option<(u64, u64)> {
+    ctx.and_then(Context::memory_budget).map(|heaps| {
+        heaps
+            .iter()
+            .filter(|h| h.device_local)
+            .fold((0u64, 0u64), |(u, b), h| (u + h.usage, b + h.budget))
+    })
+}
+
+fn build_monitor_summary_json(
+    history: Option<&MonitorHistory>,
+    ctx: Option<&Context>,
+    mesh_pool: Option<&MeshPool>,
+    image_cache: Option<&ImageCache>,
+    perf: Option<&PerfLedger>,
+    egui_timing: Option<&EguiPassTiming>,
+    frame_sync: Option<&FrameSyncSettings>,
+) -> Value {
+    let last = history.and_then(|h| h.samples().back().copied());
+    let frame_wall = perf.and_then(|p| p.latest()).map(|s| s.frame_wall_ms);
+    let vram = device_local_vram(ctx);
+    json!({
         "fps": last.map(|s| s.fps),
         "frame_wall_ms": frame_wall,
-        "egui_pass_ms": src.egui_timing.last_ms,
-        "egui_pass_p50_ms": src.egui_timing.p50(),
-        "egui_pass_samples": src.egui_timing.sample_count(),
+        "egui_pass_ms": egui_timing.map(|e| e.last_ms),
+        "egui_pass_p50_ms": egui_timing.and_then(|e| e.p50()),
+        "egui_pass_samples": egui_timing.map_or(0, |e| e.sample_count()),
         "ms": last.map(|s| s.ms),
         "elapsed_secs": last.map(|s| s.elapsed),
-        "history_len": src.history.samples().len(),
-        "refresh_millihertz": src.frame_sync.refresh_millihertz,
-        "frame_sync_enabled": src.frame_sync.enabled,
+        "history_len": history.map_or(0, |h| h.samples().len()),
+        "history_seq": history.map_or(0, MonitorHistory::sample_seq),
+        "refresh_millihertz": frame_sync.and_then(|f| f.refresh_millihertz),
+        "frame_sync_enabled": frame_sync.is_some_and(|f| f.enabled),
         "proc_working_set": last.and_then(|s| s.proc_working_set),
         "sys_total": last.and_then(|s| s.sys).map(|(t, _)| t),
         "sys_avail": last.and_then(|s| s.sys).map(|(_, a)| a),
         "vram_device_local": vram.map(|(u, b)| json!({"usage": u, "budget": b})),
-        "internal": {
-            "mesh_vertex_used": v_used,
-            "mesh_vertex_capacity": v_cap,
-            "mesh_index_used": i_used,
-            "mesh_index_capacity": i_cap,
-            "image_resident_count": src.image_cache.resident_count(),
-            "image_resident_bytes": src.image_cache.resident_bytes(),
-            "image_graveyard": src.image_cache.graveyard_len(),
-        },
-    }))
+        "internal": internal_memory_json(mesh_pool, image_cache),
+    })
+}
+
+/// `ash_renderer/monitor_stats`：持续监控快照（只读）。
+#[system]
+pub(crate) fn monitor_stats(In(_params): In<Option<Value>>, src: MonitorSources) -> BrpResult {
+    Ok(build_monitor_summary_json(
+        Some(&src.history),
+        src.ctx.as_deref(),
+        Some(&src.mesh_pool),
+        Some(&src.image_cache),
+        Some(&src.perf),
+        Some(&src.egui_timing),
+        Some(&src.frame_sync),
+    ))
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -90,55 +119,15 @@ pub(crate) fn frame_sync_cmd(
 
 /// 供 `editor_snapshot` 复用的监控摘要快照（只读，零拷贝全历史）。
 pub(crate) fn monitor_summary_json(world: &World) -> Value {
-    let history = world.get_resource::<MonitorHistory>();
-    let last = history.and_then(|h| h.samples().back().copied());
-    let frame_wall = world
-        .get_resource::<PerfLedger>()
-        .and_then(|p| p.latest())
-        .map(|s| s.frame_wall_ms);
-    let egui_timing = world.get_resource::<EguiPassTiming>();
-    let frame_sync = world.get_resource::<FrameSyncSettings>();
-    let vram = world
-        .get_resource::<Context>()
-        .and_then(Context::memory_budget)
-        .map(|heaps| {
-            heaps
-                .iter()
-                .filter(|h| h.device_local)
-                .fold((0u64, 0u64), |(u, b), h| (u + h.usage, b + h.budget))
-        });
-    let ((v_used, v_cap), (i_used, i_cap)) = world
-        .get_resource::<MeshPool>()
-        .map(MeshPool::usage)
-        .unwrap_or(((0, 0), (0, 0)));
-    let (img_cnt, img_bytes, img_grave) = world.get_resource::<ImageCache>().map_or((0, 0, 0), |c| {
-        (c.resident_count(), c.resident_bytes(), c.graveyard_len())
-    });
-    json!({
-        "fps": last.map(|s| s.fps),
-        "frame_wall_ms": frame_wall,
-        "egui_pass_ms": egui_timing.map(|e| e.last_ms),
-        "egui_pass_p50_ms": egui_timing.and_then(|e| e.p50()),
-        "egui_pass_samples": egui_timing.map_or(0, |e| e.sample_count()),
-        "ms": last.map(|s| s.ms),
-        "elapsed_secs": last.map(|s| s.elapsed),
-        "history_len": history.map_or(0, |h| h.samples().len()),
-        "refresh_millihertz": frame_sync.and_then(|f| f.refresh_millihertz),
-        "frame_sync_enabled": frame_sync.is_some_and(|f| f.enabled),
-        "proc_working_set": last.and_then(|s| s.proc_working_set),
-        "sys_total": last.and_then(|s| s.sys).map(|(t, _)| t),
-        "sys_avail": last.and_then(|s| s.sys).map(|(_, a)| a),
-        "vram_device_local": vram.map(|(u, b)| json!({"usage": u, "budget": b})),
-        "internal": {
-            "mesh_vertex_used": v_used,
-            "mesh_vertex_capacity": v_cap,
-            "mesh_index_used": i_used,
-            "mesh_index_capacity": i_cap,
-            "image_resident_count": img_cnt,
-            "image_resident_bytes": img_bytes,
-            "image_graveyard": img_grave,
-        },
-    })
+    build_monitor_summary_json(
+        world.get_resource::<MonitorHistory>(),
+        world.get_resource::<Context>(),
+        world.get_resource::<MeshPool>(),
+        world.get_resource::<ImageCache>(),
+        world.get_resource::<PerfLedger>(),
+        world.get_resource::<EguiPassTiming>(),
+        world.get_resource::<FrameSyncSettings>(),
+    )
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -173,7 +162,8 @@ pub(crate) fn monitor_history(In(params): In<Option<Value>>, src: MonitorSources
         latest_elapsed.map_or(0.0, |t| (t - span).max(0.0))
     };
 
-    let mut matched: Vec<Value> = src
+    // 先筛选采样点引用并按尾部上限截断，再序列化 JSON，避免长窗口多点堆分配浪费。
+    let matched_refs: Vec<_> = src
         .history
         .samples()
         .iter()
@@ -184,6 +174,11 @@ pub(crate) fn monitor_history(In(params): In<Option<Value>>, src: MonitorSources
                 s.elapsed >= min_elapsed
             }
         })
+        .collect();
+    let truncated = matched_refs.len() > max_points;
+    let start = matched_refs.len().saturating_sub(max_points);
+    let samples: Vec<Value> = matched_refs[start..]
+        .iter()
         .map(|s| {
             json!({
                 "elapsed": s.elapsed,
@@ -197,26 +192,13 @@ pub(crate) fn monitor_history(In(params): In<Option<Value>>, src: MonitorSources
             })
         })
         .collect();
-    let truncated = matched.len() > max_points;
-    if truncated {
-        let drop_n = matched.len() - max_points;
-        matched.drain(0..drop_n);
-    }
 
-    let ((v_used, v_cap), (i_used, i_cap)) = src.mesh_pool.usage();
     Ok(json!({
         "history_len": src.history.samples().len(),
+        "history_seq": src.history.sample_seq(),
         "latest_elapsed": latest_elapsed,
         "truncated": truncated,
-        "samples": matched,
-        "internal": {
-            "mesh_vertex_used": v_used,
-            "mesh_vertex_capacity": v_cap,
-            "mesh_index_used": i_used,
-            "mesh_index_capacity": i_cap,
-            "image_resident_count": src.image_cache.resident_count(),
-            "image_resident_bytes": src.image_cache.resident_bytes(),
-            "image_graveyard": src.image_cache.graveyard_len(),
-        },
+        "samples": samples,
+        "internal": internal_memory_json(Some(&src.mesh_pool), Some(&src.image_cache)),
     }))
 }

@@ -12,11 +12,12 @@ use ash_render_base::post_config::{TodGradeSettings, TodKeyframe};
 use ash_render_base::post_port::{
     apply_auto_wb_settings, apply_color_grading_settings, apply_tod_grade_settings,
     list_grading_presets, read_auto_wb_snapshot, read_color_grading_settings,
-    read_tod_grade_snapshot, AutoWbPatch, AutoWbSnapshot, ColorGradingSetParams, TodPatch,
+    read_tod_grade_snapshot, AutoWbPatch, AutoWbSnapshot, ColorGradingSetParams, TodGradeSnapshot,
+    TodPatch,
 };
 use ash_render_base::ColorGradingSettings;
 
-fn settings_json(s: &ColorGradingSettings) -> Value {
+pub(crate) fn grading_settings_json(s: &ColorGradingSettings) -> Value {
     json!({
         "enabled": s.enabled,
         "strength": s.strength,
@@ -58,7 +59,25 @@ fn keyframe_json(k: &TodKeyframe) -> Value {
     })
 }
 
-fn auto_wb_json(snap: AutoWbSnapshot) -> Value {
+pub(crate) fn tod_grade_snapshot_json(snap: &TodGradeSnapshot, include_keyframes: bool) -> Value {
+    let mut out = json!({
+        "enabled": snap.enabled,
+        "elevation_deg": snap.elevation_deg,
+        "outdoor_factor": snap.outdoor_factor,
+        "interpolated": {
+            "temperature_k": snap.interpolated.temperature_k,
+            "ev": snap.interpolated.ev,
+            "contrast": snap.interpolated.contrast,
+            "saturation": snap.interpolated.saturation,
+        },
+    });
+    if include_keyframes {
+        out["keyframes"] = json!(snap.keyframes.iter().map(keyframe_json).collect::<Vec<_>>());
+    }
+    out
+}
+
+pub(crate) fn auto_wb_json(snap: AutoWbSnapshot) -> Value {
     json!({
         "enabled": snap.enabled,
         "strength": snap.strength,
@@ -73,10 +92,9 @@ fn auto_wb_json(snap: AutoWbSnapshot) -> Value {
 
 /// `ash_renderer/color_grading_get`：读当前设置（含 TOD 与自动白平衡）。
 #[system]
-pub(crate) fn color_grading_get(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let _: ColorGradingSetParams = parse_params_or_default(params)?;
+pub(crate) fn color_grading_get(In(_params): In<Option<Value>>, world: &World) -> BrpResult {
     let s = read_color_grading_settings(world).map_err(port_err)?;
-    Ok(settings_json(&s))
+    Ok(grading_settings_json(&s))
 }
 
 /// `ash_renderer/color_grading_set`：全量原子校验后部分更新设置。
@@ -84,26 +102,14 @@ pub(crate) fn color_grading_get(In(params): In<Option<Value>>, world: &mut World
 pub(crate) fn color_grading_set(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let p: ColorGradingSetParams = parse_params_or_default(params)?;
     let s = apply_color_grading_settings(p, world).map_err(port_err)?;
-    Ok(settings_json(&s))
+    Ok(grading_settings_json(&s))
 }
 
 /// `ash_renderer/tod_grade_get`：太阳仰角 + 当前插值输出 + 关键帧表。
 #[system]
-pub(crate) fn tod_grade_get(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let _: ColorGradingSetParams = parse_params_or_default(params)?;
+pub(crate) fn tod_grade_get(In(_params): In<Option<Value>>, world: &World) -> BrpResult {
     let snap = read_tod_grade_snapshot(world).map_err(port_err)?;
-    Ok(json!({
-        "enabled": snap.enabled,
-        "elevation_deg": snap.elevation_deg,
-        "outdoor_factor": snap.outdoor_factor,
-        "interpolated": {
-            "temperature_k": snap.interpolated.temperature_k,
-            "ev": snap.interpolated.ev,
-            "contrast": snap.interpolated.contrast,
-            "saturation": snap.interpolated.saturation,
-        },
-        "keyframes": snap.keyframes.iter().map(keyframe_json).collect::<Vec<_>>(),
-    }))
+    Ok(tod_grade_snapshot_json(&snap, true))
 }
 
 /// `ash_renderer/tod_grade_set`：原子校验并仅更新 TOD（开关 / 5 条关键帧）。
@@ -116,8 +122,7 @@ pub(crate) fn tod_grade_set(In(params): In<Option<Value>>, world: &mut World) ->
 
 /// `ash_renderer/auto_wb_get`：自动白平衡设置 + 当前增益 + 最近 CbCr 均值。
 #[system]
-pub(crate) fn auto_wb_get(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let _: ColorGradingSetParams = parse_params_or_default(params)?;
+pub(crate) fn auto_wb_get(In(_params): In<Option<Value>>, world: &World) -> BrpResult {
     let snap = read_auto_wb_snapshot(world).map_err(port_err)?;
     Ok(auto_wb_json(snap))
 }
@@ -132,8 +137,7 @@ pub(crate) fn auto_wb_set(In(params): In<Option<Value>>, world: &mut World) -> B
 
 /// `ash_renderer/grading_presets_list`：预设清单（名称/中文名/参数）。
 #[system]
-pub(crate) fn grading_presets_list(In(params): In<Option<Value>>, _world: &mut World) -> BrpResult {
-    let _: ColorGradingSetParams = parse_params_or_default(params)?;
+pub(crate) fn grading_presets_list(In(_params): In<Option<Value>>, _world: &World) -> BrpResult {
     Ok(json!({
         "presets": list_grading_presets().iter().map(|p| json!({
             "name": p.name,
