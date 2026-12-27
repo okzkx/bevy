@@ -97,6 +97,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let nb_norm = textureLoad(guide_norm_in, low).xyz;
         let sample_l0 = textureLoad(scgi_l0_in, low, 0);
         let cov = clamp(sample_l0.w, 0.0, 1.0);
+        // 内部未命中空洞（cov == 0）直接跳过不计入 attempted_weight，只向覆盖率传递 outer_volume_fade。
+        if (cov <= 0.0) {
+            continue;
+        }
         var geom_w = 1.0;
         if (push.mode == 0u) {
             geom_w = scgi_geometry_weight_scaled(position, guide_normal, nb_gpos.xyz, nb_norm, inv_geom_scale);

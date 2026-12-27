@@ -36,10 +36,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let low = vec2i(gid.xy);
     let center_gpos = textureLoad(guide_pos_in, low);
     let center_gnorm = textureLoad(guide_norm_in, low);
-    let guide_phase = center_gnorm.w;
     if (!(center_gpos.w > 0.0)) {
         textureStore(scgi_l0_out, low, vec4f(0.0));
-        textureStore(scgi_l1x_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, guide_phase));
+        textureStore(scgi_l1x_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         textureStore(scgi_l1y_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         textureStore(scgi_l1z_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
@@ -81,9 +80,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     inv_geom_scale,
                 );
             }
-            attempted_weight = attempted_weight + geometry_weight;
+            // 内部未命中空洞（sample_l0.w == 0）直接跳过不计入 attempted_weight，
+            // 仅将 outer_volume_fade 传递给覆盖率通道，杜绝室内空邻域把 cov 拖低漏进露天晴空。
             let sample_l0 = textureLoad(scgi_l0_in, coord, 0);
-            let weight = geometry_weight * clamp(sample_l0.w, 0.0, 1.0);
+            let sample_cov = clamp(sample_l0.w, 0.0, 1.0);
+            if (sample_cov <= 0.0) {
+                continue;
+            }
+            attempted_weight = attempted_weight + geometry_weight;
+            let weight = geometry_weight * sample_cov;
             if (weight <= 0.0) {
                 continue;
             }
@@ -111,7 +116,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
     }
     textureStore(scgi_l0_out, low, vec4f(out_l0, coverage));
-    textureStore(scgi_l1x_out, low, vec4f(out_l1x, guide_phase));
+    textureStore(scgi_l1x_out, low, vec4f(out_l1x, 0.0));
     textureStore(scgi_l1y_out, low, vec4f(out_l1y, 0.0));
     textureStore(scgi_l1z_out, low, vec4f(out_l1z, 0.0));
 }

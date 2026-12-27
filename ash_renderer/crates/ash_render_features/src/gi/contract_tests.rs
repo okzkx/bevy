@@ -155,13 +155,14 @@ fn screen_guide_identity_is_independent_of_sample_phase() {
 }
 
 #[test]
-fn screen_gather_color_does_not_depend_on_sample_phase() {
+fn screen_gather_uses_jittered_rank0_lookup_and_center_floor() {
     let source = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
-    assert!(source.contains("var out_l0 = reference.l0;"));
-    assert!(source.contains("if (weight_sum > 1e-4)"));
-    assert!(source.contains("fn lookup_coplanar_corner("));
-    assert!(!source.contains("gi_tangent_basis("));
-    assert!(source.contains("let coverage = select(0.0, edge_fade, reference.usable);"));
+    assert!(source.contains("GATHER_CENTER_FLOOR_WEIGHT: f32 = 0.01;"));
+    assert!(source.contains("GATHER_NORMAL_CONE_COS: f32 = 0.92;"));
+    assert!(source.contains("fn lookup_jittered_sample("));
+    assert!(source.contains("(st.state & 0xFFu) == 0u"));
+    assert!(source.contains("gi_tangent_basis("));
+    assert!(source.contains("for (var i = 0u; i < n_samples; i = i + 1u)"));
     assert!(source.contains("l1_encode_rgb("));
     assert!(!source.contains("let coverage = 1.0;"));
 }

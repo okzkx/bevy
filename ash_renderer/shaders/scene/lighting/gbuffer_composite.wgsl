@@ -165,32 +165,39 @@ fn apply_scgi(
         let cov = clamp(irr.a, 0.0, 1.0);
         let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
         let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+        // 室外门控提前至 cov > 0 之外：极少数内部空洞（cov == 0）在封闭室内不倒灌露天晴空漫反射/高光。
+        let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
         // 烘焙材质 AO 100% 保留体素解析不到的微腔体，屏幕 SSAO 以高权重压实墙根与家具接触影。
         let micro_ao = occlusion * mix(1.0, ao, 0.90);
         let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
         let replacement = pixel.diffuseColor * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
-        scgi_diffuse = mix(ibl.diffuse * ao * occlusion, replacement, cov);
+        let fallback_diffuse = ibl.diffuse * ao * occlusion * outdoor_sky_gate;
+        scgi_diffuse = mix(fallback_diffuse, replacement, cov);
 
-        if (so_strength > 0.0 && cov > 0.0) {
-            let scgi_luma = luma_rec709(irr_raw);
-            // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面因地面半球偏暗而虚高 gi_vis。
-            let ibl_iso = sh_coeffs[0].rgb * SH_Y00 * frame.ibl_intensity;
-            let ibl_luma = max(max(luma_rec709(ibl.irradiance), luma_rec709(ibl_iso)), 1e-3);
-            let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-            let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
-            // 宏观天空可见度：先乘纯几何相机室外权重（密闭室内=0，根治室内自发光灯被误判为露天
-            // 晴空而倒灌室外天空高光），再结合 SCGI/IBL 遮蔽比保留半室外暗拱廊压暗。
-            let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis) * outdoor_sky_gate;
-            // 局部微表面与屏幕空间高光遮蔽（Lagarde）：同时调制室外残余高光与室内低频高光基底。
-            let local_spec_occ = ibl_local_specular_occlusion(NoV, perceptual_roughness, occlusion, ao);
-            let blend = cov * so_strength;
-            let sky_mix = mix(1.0, sky_macro, blend);
-            let eff_local = mix(1.0, local_spec_occ, blend);
-            spec_occ = sky_mix * eff_local;
-            // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底，保住暗部金属轮廓。
-            let indoor_weight = max(eff_local - spec_occ, 0.0);
-            let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, ibl.f_env, indoor_weight);
-            scgi_specular = ibl.specular * spec_occ + indoor_spec;
+        if (so_strength > 0.0) {
+            let sky_base = mix(1.0, outdoor_sky_gate, so_strength);
+            if (cov > 0.0) {
+                let scgi_luma = luma_rec709(irr_raw);
+                // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面因地面半球偏暗而虚高 gi_vis。
+                let ibl_iso = sh_coeffs[0].rgb * SH_Y00 * frame.ibl_intensity;
+                let ibl_luma = max(max(luma_rec709(ibl.irradiance), luma_rec709(ibl_iso)), 1e-3);
+                let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
+                // 宏观天空可见度：先乘纯几何相机室外权重（密闭室内=0，根治室内自发光灯被误判为露天
+                // 晴空而倒灌室外天空高光），再结合 SCGI/IBL 遮蔽比保留半室外暗拱廊压暗。
+                let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis) * outdoor_sky_gate;
+                // 局部微表面与屏幕空间高光遮蔽（Lagarde）：同时调制室外残余高光与室内低频高光基底。
+                let local_spec_occ = ibl_local_specular_occlusion(NoV, perceptual_roughness, occlusion, ao);
+                let sky_mix = mix(sky_base, mix(1.0, sky_macro, so_strength), cov);
+                let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
+                spec_occ = sky_mix * eff_local;
+                // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底，保住暗部金属轮廓。
+                let indoor_weight = max(eff_local - spec_occ, 0.0);
+                let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, ibl.f_env, indoor_weight);
+                scgi_specular = ibl.specular * spec_occ + indoor_spec;
+            } else {
+                spec_occ = sky_base;
+                scgi_specular = ibl.specular * spec_occ;
+            }
         }
     }
     return ScgiEnv(scgi_diffuse + scgi_specular, spec_occ);
