@@ -49,20 +49,26 @@ fn contrast_scurve(c_in: vec3f, pivot: f32, contrast: f32) -> vec3f {
     return select(curved, x, (x <= vec3f(0.0)) | (x >= vec3f(1.0)));
 }
 
-// 显示域校色：对比 → 饱和 → Lift/Gamma/Gain（白平衡已前置至色调映射前线性域）；默认关闭时原样旁路。
+// 显示域校色：对比 → 饱和 → Lift/Gamma/Gain（白平衡已前置至色调映射前线性域）；全中性时整段旁路。
 fn apply_color_grading(px: vec3f, g: ColorGradingParams) -> vec3f {
     if (g.active_mix <= 0.5) {
         return px;
     }
+    let has_contrast = abs(g.contrast - 1.0) > 1e-6;
+    let has_saturation = abs(g.saturation - 1.0) > 1e-6;
+    let has_lgg = g.lgg_active > 0.5;
+    if (!has_contrast && !has_saturation && !has_lgg) {
+        return px;
+    }
     var c = srgb_encode(clamp(px, vec3f(0.0), vec3f(1.0)));
-    if (abs(g.contrast - 1.0) > 1e-6) {
+    if (has_contrast) {
         c = contrast_scurve(c, g.pivot, g.contrast);
     }
-    if (abs(g.saturation - 1.0) > 1e-6) {
+    if (has_saturation) {
         let y = luma_rec709(c);
         c = vec3f(y) + (c - vec3f(y)) * g.saturation;
     }
-    if (g.lgg_active > 0.5) {
+    if (has_lgg) {
         let base = max(c * g.gain.rgb + g.lift.rgb, vec3f(0.0));
         let inv_gamma = 1.0 / max(g.gamma.rgb, vec3f(1e-4));
         c = pow(base, inv_gamma);

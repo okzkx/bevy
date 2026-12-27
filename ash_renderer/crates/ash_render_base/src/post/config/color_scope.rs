@@ -23,8 +23,8 @@ pub const COLOR_SCOPE_BINS_BYTES: u64 = COLOR_SCOPE_BINS_U32 as u64 * 4;
 /// bins magic（`"CSCP"` 小端）：面板/BRP 据此判断还没采过样。
 pub const COLOR_SCOPE_MAGIC: u32 = u32::from_le_bytes(*b"CSCP");
 
-/// 采样 compute 的 push constant 字节数（u32 采样帧号 + f32 校色 EV）。
-pub const COLOR_SCOPE_PUSH_BYTES: u32 = 8;
+/// 采样 compute 的 push constant 字节数（u32 采样帧号 + f32 校色 EV + 3×f32 线性白平衡增益）。
+pub const COLOR_SCOPE_PUSH_BYTES: u32 = 20;
 
 /// A/B 直方图的 EV 下限（与 `shaders/post/color_scope.wgsl` 的 `AXIS_MIN_EV` 同源）。
 pub const COLOR_SCOPE_AXIS_MIN_EV: f32 = -16.0;
@@ -200,7 +200,7 @@ impl ColorScopeSnapshot {
         &self.bins[base..base + COLOR_SCOPE_CBCR_U32 as usize]
     }
 
-    /// B 域均值的同口径期望（EV）：测光 `avg_log2` + `log2(scale)`。
+    /// B 域亮度中枢的近似参考（EV）：截尾测光 `avg_log2` + `log2(scale)`（未含额外 EV 偏移与非中性白平衡）。
     #[must_use]
     pub fn expected_b_mean(&self) -> Option<f32> {
         let state = self.exposure_state();

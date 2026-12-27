@@ -406,7 +406,7 @@ pub struct GiResponseOutput {
     pub sun_response: f32,
     /// 全局场景/局部光源变化响应强度（`[0.0, 1.0]`），对室内外所有格子生效。
     pub scene_response: f32,
-    /// 1/4 屏幕时域稳像新帧权重（`[0.10, 0.50]`）。
+    /// 1/4 屏幕时域稳像新帧权重（`[0.25, 0.50]`）。
     pub screen_temporal_alpha: f32,
 }
 

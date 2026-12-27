@@ -187,3 +187,58 @@ fn gi_rgbl1_lerp(a: GiRgbl1, b: GiRgbl1, s: vec3f) -> GiRgbl1 {
     out.l1z = mix(a.l1z, b.l1z, s);
     return out;
 }
+
+const GI_CALM_HYSTERESIS: f32 = 0.988;
+
+// 按当前级联体素边长与距相机距离自适应计算射线起点法线抬升（CPU 镜像见 gi/config/volume.rs）：
+// - 兼顾 reverse-Z 深度反投影误差（0.0015·dist）与粗 LOD 几何偏差（0.025·voxel），下限 4 mm；
+// - 硬上限 min(0.08·voxel, 0.06 m)，在 0.25 m 细体素室内 ≤ 2 cm，杜绝穿透薄墙漏光。
+fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
+    let raw = max(0.004, max(patch_voxel * 0.025, cam_dist * 0.0015));
+    return min(raw, min(patch_voxel * 0.08, 0.06));
+}
+
+// 半球主射线最小前进距离（2 mm ～ 15 mm），杜绝刚出射即撞回自家背面产生孤立死黑格。
+fn gi_ray_tmin(patch_voxel: f32) -> f32 {
+    return clamp(patch_voxel * 0.01, 0.002, 0.015);
+}
+
+struct HitRadiance {
+    total: vec3f,
+    sun_luma: f32,
+};
+
+struct NeeSample {
+    radiance: vec3f,
+    direction: vec3f,
+    cos_n: f32,
+    pdf_nee: f32,
+};
+
+// 单层亮度标量时域混合（相对方差局部自适应 + 密闭室内保护）：
+// - 样本累积期（old < update_max）采用精确均值平滑爬坡；
+// - 剧烈跳变期（strong_boost_w > 0）切向 fast_hysteresis 实现快速收敛；
+// - 温和变化期（patch_global_drive > 0）保持高滞后，仅当局部真实漂移超出常规方差时温和加速；
+// - 稳态期与密闭室内无外源驱动（patch_global_drive == 0）锁定 GI_CALM_HYSTERESIS；
+// - RGB 三通道共享同一标量权重，消除逐通道步调错位造成的偏色。
+fn filter_temporally_variance_guided(
+    short_hysteresis: f32,
+    new_sample_count: u32,
+    old_sample_count: u32,
+    new_estimate: GiRgbl1,
+    old_estimate: GiRgbl1,
+    update_max: u32,
+    strong_boost_w: f32,
+    patch_global_drive: f32,
+    local_change: f32,
+) -> GiRgbl1 {
+    let fast_hysteresis = clamp(short_hysteresis - 0.35, 0.30, 0.55);
+    let gentle_hyst = mix(GI_CALM_HYSTERESIS, 0.90, patch_global_drive);
+    let local_hyst = mix(gentle_hyst, 0.78, local_change * saturate(patch_global_drive * 3.0));
+    var update_weight = mix(local_hyst, fast_hysteresis, strong_boost_w);
+    if (old_sample_count < update_max) {
+        let ramp = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
+        update_weight = min(update_weight, ramp);
+    }
+    return gi_rgbl1_lerp(new_estimate, old_estimate, vec3f(update_weight));
+}

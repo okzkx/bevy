@@ -132,9 +132,15 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
     HostLayoutGate {
         stem: Some("color_scope"),
         name: "ColorScopePush",
-        wgsl_span: 8,
-        host_size: 8,
-        fields: &[("frame_index", 0), ("ev_log2", 4)],
+        wgsl_span: 20,
+        host_size: 20,
+        fields: &[
+            ("frame_index", 0),
+            ("ev_log2", 4),
+            ("wb_r", 8),
+            ("wb_g", 12),
+            ("wb_b", 16),
+        ],
     },
     HostLayoutGate {
         stem: Some("overlay_draw"),

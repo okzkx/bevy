@@ -84,8 +84,6 @@ pub(super) struct FrameScratch<'s> {
     pub(super) last_scene_reset_epoch: Local<'s, u64>,
     /// 卸载后在新场景几何流式到齐前持续保持曝光复位，避免空场或半成品天空锁死室内场景首帧曝光。
     pub(super) exposure_reset_until_geometry: Local<'s, bool>,
-    /// 卸载后等待新场景包围盒就绪时按室内/户外尺度自动同步默认曝光中灰（用户手设覆盖时跳过）。
-    pub(super) exposure_key_auto_pending: Local<'s, bool>,
 }
 
 /// 求交器取用束：设置 + 可选自治 GPU 包（设备不支持时 `gpu` 缺席）。

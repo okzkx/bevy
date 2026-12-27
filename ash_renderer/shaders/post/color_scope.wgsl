@@ -29,13 +29,15 @@
 @group(0) @binding(6) var ldr_tex: texture_2d<f32>;
 @group(0) @binding(7) var<storage, read_write> bins: array<atomic<u32>>;
 
-// 宿主每帧压入的采样帧号（写进 bins 头，供 frame_age 对账）与校色 EV（与 present 的
-// grade.ev_log2 同源；关校色时宿主压 0，exp2(0)=1 恒等）。
+// 宿主每帧压入的采样帧号、校色 EV 与线性白平衡增益（与 present 同源；关校色时 EV=0、wb=1）。
 // naga 要求整个推入常量区只有一个 `var<immediate>`，所以打包成结构体；
 // `immediate` 是 WGSL 新语法（同一管线布局里的 push constant）。
 struct ColorScopePush {
     frame_index: u32,
     ev_log2: f32,
+    wb_r: f32,
+    wb_g: f32,
+    wb_b: f32,
 };
 var<immediate> push: ColorScopePush;
 
@@ -161,18 +163,19 @@ fn cs_main(
         let hdr = sanitize_hdr(textureSampleLevel(hdr_tex, blit_sampler, uv, 0.0).rgb);
         add_log2_axis(BASE_A, hdr);
 
-        // B 域：曲线输入色（与 present 同式，含 Bloom 与曝光倍数）
+        // B 域：曲线输入色（与 present 同式，含 Bloom、曝光倍数、EV 与线性白平衡）
         var bloom = vec3f(0.0);
         if (bloom_params.enabled > 0.5) {
             bloom = sanitize_hdr(textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb);
         }
-        let b = sanitize_hdr(tonemap_input_color(
+        let b_pre_wb = sanitize_hdr(tonemap_input_color(
             hdr,
             bloom,
             bloom_params,
             exposure_scale_of(exposure_state[0]),
             push.ev_log2,
         ));
+        let b = sanitize_hdr(b_pre_wb * vec3f(push.wb_r, push.wb_g, push.wb_b));
         add_log2_axis(BASE_B, b);
 
         // C 域：采样 LDR SRGB 自动解码回线性，再编码到 sRGB 感知轴落 bin

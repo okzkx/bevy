@@ -2,10 +2,10 @@
 // 级联/桶/cell → 解析 patch（刷新或新分配）。只负责池槽分配与生命周期初始化。
 //
 // 接口：
-// - set0 b0：每帧 UBO（inv_view_proj 反投影、ibl_enabled/ibl_mode/ibl_intensity 种子）。
+// - set0 b0：每帧 UBO（inv_view_proj 反投影、ibl_enabled/ibl_intensity 种子）。
 // - set1 b1/b3：G-buffer normal（A/B 着色法线）与深度（只 textureLoad，绝不 filter——
 //   D32 线性过滤不可依赖，平均后的深度反投影是错的几何）。
-// - set2 b3/b4：IBL SH-L2 系数 / GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
+// - set2 b4：GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
 // - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 common/gi/cell.wgsl）。
 // - set4 b8..b15：上一帧 1/4 时域稳像辐照度与上一帧几何引导图（历史屏幕种子来源）。
 // - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源 + 历史有效性。
@@ -142,7 +142,7 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
 }
 
 fn select_seed(p: vec3f, n: vec3f) -> HistorySeed {
-    // 优先尝试上一帧屏幕历史种子，命中时直接跳过 IBL SH/16 桶查表。
+    // 优先尝试上一帧屏幕历史种子，命中时直接跳过 GlobalProbe 16 桶查表。
     if ((gi.ring.z & 2u) != 0u) {
         let history = history_seed(p, n);
         if (history.accepted != 0u) {

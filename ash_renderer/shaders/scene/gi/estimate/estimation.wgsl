@@ -62,23 +62,9 @@ const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 const SHADOW_RAY_TMIN: f32 = 0.002;
-
-// 按当前级联体素边长与距相机距离自适应计算射线起点法线抬升（CPU 镜像见 gi/config/volume.rs）：
-// - 兼顾 reverse-Z 深度反投影误差（0.0015·dist）与粗 LOD 几何偏差（0.025·voxel），下限 4 mm；
-// - 硬上限 min(0.08·voxel, 0.06 m)，在 0.25 m 细体素室内 ≤ 2 cm，杜绝穿透薄墙漏光。
-fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
-    let raw = max(0.004, max(patch_voxel * 0.025, cam_dist * 0.0015));
-    return min(raw, min(patch_voxel * 0.08, 0.06));
-}
-
-// 半球主射线最小前进距离（2 mm ～ 15 mm），杜绝刚出射即撞回自家背面产生孤立死黑格。
-fn gi_ray_tmin(patch_voxel: f32) -> f32 {
-    return clamp(patch_voxel * 0.01, 0.002, 0.015);
-}
 // 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
 // 稳态收敛槽按 1/stride 跨帧均匀轮转。
 const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
-const GI_CALM_HYSTERESIS: f32 = 0.988;
 const GI_COUNTER_SKY_OPEN_HITS: u32 = 20u;
 const GI_COUNTER_SKY_OPEN_TOTAL: u32 = 21u;
 const SKY_PROBE_RAYS: u32 = 64u;
@@ -164,11 +150,6 @@ fn cache_evaluate(
     return max(lookup_eval(previous, n), vec3f(0.0));
 }
 
-struct HitRadiance {
-    total: vec3f,
-    sun_luma: f32,
-};
-
 // 命中点向入射方向反射/发出的物理辐亮度：
 // 1. 太阳直接光（1-hit 硬件阴影射线，无 CSM 视锥裁剪漏光）
 // 2. 多跳表面缓存自查询
@@ -176,7 +157,6 @@ struct HitRadiance {
 fn hit_radiance(
     hit: SceneHit,
     incident_dir: vec3f,
-    patch_normal: vec3f,
     light_dir: vec3f,
     emissive_count: u32,
     total_flux: f32,
@@ -272,13 +252,6 @@ fn hit_radiance(
         luma_rec709(min(sun_radiance, vec3f(HIT_RADIANCE_MAX))),
     );
 }
-
-struct NeeSample {
-    radiance: vec3f,
-    direction: vec3f,
-    cos_n: f32,
-    pdf_nee: f32,
-};
 
 // 点光/聚光间接反弹重连接采样。
 fn punctual_bounce_sample(
@@ -391,35 +364,6 @@ fn emissive_area_sample(
     let denom = max(distance_squared, EMISSIVE_MIN_DIST_SQ);
     let pdf_nee = p_tri * denom / max(record.p0.w * cos_triangle, 1e-8);
     return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
-}
-
-// 单层亮度标量时域混合（相对方差局部自适应 + 密闭室内保护）：
-// - 样本累积期（old < update_max）采用精确均值平滑爬坡；
-// - 剧烈跳变期（strong_boost_w > 0）切向 fast_hysteresis 实现快速收敛；
-// - 温和变化期（patch_global_drive > 0）保持高滞后，仅当短时均值相对长期缓存发生超出常规相对方差的
-//   局部真实漂移（local_change）时对受影响格温和加速；
-// - 稳态期与密闭室内无外源驱动（patch_global_drive == 0）锁定 GI_CALM_HYSTERESIS，杜绝单帧火点爆闪；
-// - RGB 三通道共享同一标量权重，消除逐通道步调错位造成的偏色。
-fn filter_temporally_variance_guided(
-    short_hysteresis: f32,
-    new_sample_count: u32,
-    old_sample_count: u32,
-    new_estimate: GiRgbl1,
-    old_estimate: GiRgbl1,
-    update_max: u32,
-    strong_boost_w: f32,
-    patch_global_drive: f32,
-    local_change: f32,
-) -> GiRgbl1 {
-    let fast_hysteresis = clamp(short_hysteresis - 0.35, 0.30, 0.55);
-    let gentle_hyst = mix(GI_CALM_HYSTERESIS, 0.90, patch_global_drive);
-    let local_hyst = mix(gentle_hyst, 0.78, local_change * saturate(patch_global_drive * 3.0));
-    var update_weight = mix(local_hyst, fast_hysteresis, strong_boost_w);
-    if (old_sample_count < update_max) {
-        let ramp = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
-        update_weight = min(update_weight, ramp);
-    }
-    return gi_rgbl1_lerp(new_estimate, old_estimate, vec3f(update_weight));
 }
 
 fn is_near_dirty_box(p: vec3f) -> bool {
@@ -537,7 +481,6 @@ fn estimate_patch(gid_x: u32) {
             let hr = hit_radiance(
                 hit,
                 dir,
-                normal,
                 light_dir,
                 emissive_count,
                 total_flux,

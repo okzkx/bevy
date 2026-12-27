@@ -76,10 +76,10 @@ fn sh_irradiance(n: vec3f, coeffs: array<vec4f, 9>) -> vec3f {
 // ---- GlobalProbe 16 桶 ----
 
 // 一个桶的 RGBL1 求值：存储系数已折 Y00/Y1 基常数（见 `global_probe.wgsl`），
-// 求值式只剩 l0 + l1·n。桶索引由调用方算：`direction_to_bucket_index(n, 4u) * 4u`
-//——storage 数组不能按值传参，这里只收该桶的 4 个 vec4（第 4 个分量 w 不用）。
+// 求值式为 max(l0 + l1·n, 0)，裁去低阶 L1 在桶角方向可能出现的负瓣。桶索引由调用方算：
+// `direction_to_bucket_index(n, 4u) * 4u`——storage 数组不能按值传参，这里只收该桶的 4 个 vec4。
 fn probe16_eval(n: vec3f, l0: vec3f, l1x: vec3f, l1y: vec3f, l1z: vec3f) -> vec3f {
-    return l0 + l1x * n.x + l1y * n.y + l1z * n.z;
+    return max(l0 + l1x * n.x + l1y * n.y + l1z * n.z, vec3f(0.0));
 }
 
 // ---- 采样与预滤波 ----

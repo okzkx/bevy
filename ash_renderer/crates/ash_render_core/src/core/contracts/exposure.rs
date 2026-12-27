@@ -46,6 +46,8 @@ impl ExposureMode {
 pub const DEFAULT_INDOOR_EXPOSURE_KEY: f32 = 0.01305;
 /// 户外大场景默认自动曝光中灰（线性亮度口径）。
 pub const DEFAULT_OUTDOOR_EXPOSURE_KEY: f32 = 0.028;
+/// 判定户外大场景的包围盒对角线阈值（米，场景自动框景与切场曝光同步单一真源）。
+pub const DEFAULT_OUTDOOR_DIAGONAL_M: f32 = 150.0;
 
 /// 自动曝光参数（BRP `exposure_set` 与场景构图共写，`PostGpu::prepare` 读取）。
 #[derive(Clone, Copy, Debug, PartialEq, Resource)]

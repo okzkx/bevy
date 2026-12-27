@@ -73,9 +73,9 @@ fn blackbody_linear_srgb(kelvin: f32) -> [f32; 3] {
 pub struct AutoWhiteBalanceSettings {
     /// 开关（默认开；开启时也要求 `ColorGradingSettings.enabled`）。
     pub enabled: bool,
-    /// 强度（0…1，默认 1.0）：1 = 按 CbCr 均值把偏色完整拉回 0。
+    /// 强度（0…1，默认 0.55）：1 = 按 CbCr 均值把偏色完整拉回 0。
     pub strength: f32,
-    /// 单通道增益偏离 1 的硬限幅（默认 0.30，即最多 ±30%）。
+    /// 单通道增益偏离 1 的硬限幅（默认 0.15，即最多 ±15%）。
     pub limit: f32,
     /// 时域速率（1/s，默认 0.8）：越大跟随越快。
     pub rate: f32,

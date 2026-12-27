@@ -31,7 +31,6 @@ pub(super) fn run_scene_stage(
     if reset_epoch != *core.scratch.last_scene_reset_epoch {
         *core.scratch.last_scene_reset_epoch = reset_epoch;
         *core.scratch.exposure_reset_until_geometry = true;
-        *core.scratch.exposure_key_auto_pending = true;
         if !core.shading.post.exposure_settings.key_user_override {
             core.shading.post.exposure_settings.key = crate::render::DEFAULT_INDOOR_EXPOSURE_KEY;
         }
@@ -120,19 +119,19 @@ pub(super) fn run_scene_stage(
             stream_aabb,
             merge_stream_aabb: streaming_geometry_pending,
         });
-    if *core.scratch.exposure_key_auto_pending
+    if !core.shading.post.exposure_settings.key_user_override
         && volume_aabb_ready
         && let Some((mn, mx)) = scene_aabb
     {
-        if !core.shading.post.exposure_settings.key_user_override {
-            let diagonal = (mx - mn).length();
-            core.shading.post.exposure_settings.key = if diagonal >= 150.0 {
-                crate::render::DEFAULT_OUTDOOR_EXPOSURE_KEY
-            } else {
-                crate::render::DEFAULT_INDOOR_EXPOSURE_KEY
-            };
+        let diagonal = (mx - mn).length();
+        let target_key = if diagonal >= crate::render::DEFAULT_OUTDOOR_DIAGONAL_M {
+            crate::render::DEFAULT_OUTDOOR_EXPOSURE_KEY
+        } else {
+            crate::render::DEFAULT_INDOOR_EXPOSURE_KEY
+        };
+        if (core.shading.post.exposure_settings.key - target_key).abs() > 1e-6 {
+            core.shading.post.exposure_settings.key = target_key;
         }
-        *core.scratch.exposure_key_auto_pending = false;
     }
     watch.rings_aabb_done();
     watch.rings_shadow_ubo_done();

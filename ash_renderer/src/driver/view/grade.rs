@@ -129,12 +129,21 @@ pub(in crate::driver) fn refresh_color_scope_snapshot(
     if gpu_frame == 0 {
         return;
     }
-    let once_captured = !scope.enabled && gpu_frame != state.last_fetched_gpu_frame;
+    // 区分用户显式单帧抓拍（立即等 fence 回读）与 AutoWB 后台 8 Hz 测光（严格非阻塞，待下帧 fence 就绪后再读）。
+    let user_once_pending = post_gpu.color_scope_user_once_count() > state.last_fetched_gpu_frame;
+    let auto_wb_pending =
+        !scope.enabled && !user_once_pending && gpu_frame != state.last_fetched_gpu_frame;
     let chain_active = *render_mode == RenderMode::Lambert && bloom.tonemap;
-    if !(scope.enabled && chain_active) && !once_captured {
+    let result = if user_once_pending {
+        post_gpu.refresh_color_scope(&frames, &mut reader, true)
+    } else if scope.enabled && chain_active {
+        post_gpu.refresh_color_scope(&frames, &mut reader, false)
+    } else if auto_wb_pending {
+        post_gpu.refresh_color_scope_if_ready(&frames, &mut reader)
+    } else {
         return;
-    }
-    match post_gpu.refresh_color_scope(&frames, &mut reader, once_captured) {
+    };
+    match result {
         Ok(true) => state.last_fetched_gpu_frame = gpu_frame,
         Ok(false) => {}
         Err(err) => {

@@ -24,7 +24,8 @@ pub use ash_render_core::{
     SetLayouts, ShaderDependencyGraph, ShaderLibrary, ShaderReloadMode, ShaderReloadRecord,
     ShaderReloadRequest, ShaderReloadState, ShaderReloadTrigger, SlotBinding, SpotLightDesc,
     StageControl, StageDetailPage, StageGroup, StageToggle, Swapchain, TraceState, UploadWait,
-    Uploader, VisibilityRingOps, DEFAULT_INDOOR_EXPOSURE_KEY, DEFAULT_OUTDOOR_EXPOSURE_KEY,
+    Uploader, VisibilityRingOps, DEFAULT_INDOOR_EXPOSURE_KEY, DEFAULT_OUTDOOR_DIAGONAL_M,
+    DEFAULT_OUTDOOR_EXPOSURE_KEY,
     FRAME_STAGES, LIGHT_FLAG_SHADOW, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT, MAX_FRAMES_IN_FLIGHT,
     MAX_LOD_LEVELS, TABLE_CAPACITY,
 };

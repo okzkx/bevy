@@ -26,7 +26,8 @@ pub use self::core::binding::set_layout::{DescSet, SetLayouts};
 pub use self::core::binding::shader_dependency_graph::ShaderDependencyGraph;
 pub use self::core::binding::shader_library::{RuntimeShader, ShaderLibrary};
 pub use self::core::contracts::exposure::{
-    ExposureSettings, DEFAULT_INDOOR_EXPOSURE_KEY, DEFAULT_OUTDOOR_EXPOSURE_KEY,
+    ExposureSettings, DEFAULT_INDOOR_EXPOSURE_KEY, DEFAULT_OUTDOOR_DIAGONAL_M,
+    DEFAULT_OUTDOOR_EXPOSURE_KEY,
 };
 pub use self::core::contracts::light_gizmo_markers::{
     project_world_to_logical, LightBadgeHitTarget, LightGizmoKind, LightGizmoMarker,

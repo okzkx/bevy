@@ -260,29 +260,8 @@ impl IblBakeDraw {
                 device.cmd_dispatch(cb, size.div_ceil(8), size.div_ceil(8), CUBE_LAYERS);
             }
 
-            // 5) mip 2 写 → 读屏障后执行 GlobalProbe 16 组×64 线程归约（采预滤波 mip 2 防闪跳）
-            ImageBarrier::transition(
-                self.cube_image,
-                color,
-                (vk::ImageLayout::GENERAL, vk::ImageLayout::GENERAL),
-                (
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                ),
-                (vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::SHADER_READ),
-            )
-            .with_range(2, 1, 0, CUBE_LAYERS)
-            .record(device, cb);
-            self.global_probe.record(
-                device,
-                cb,
-                &[DescSet::new(&IBL_GLOBAL_PROBE_SET_DESC, self.probe_set)],
-                &[],
-                16,
-                Handoff::ComputeFragmentRead,
-            );
-
-            // 图像全子资源转回 SHADER_READ_ONLY（SH/stats/probe 缓冲读屏障已由上步收口）
+            // 5) 图像全子资源转 SHADER_READ_ONLY 并同步全 mip 链（mip 0..=8），
+            // 再执行 GlobalProbe 16 组×64 线程归约（三线性采 mip 2 零 RAW 且免去冗余二次屏障）。
             ImageBarrier::transition(
                 self.cube_image,
                 color,
@@ -295,6 +274,14 @@ impl IblBakeDraw {
             )
             .with_range(0, IBL_CUBE_MIPS, 0, CUBE_LAYERS)
             .record(device, cb);
+            self.global_probe.record(
+                device,
+                cb,
+                &[DescSet::new(&IBL_GLOBAL_PROBE_SET_DESC, self.probe_set)],
+                &[],
+                16,
+                Handoff::ComputeFragmentRead,
+            );
         }
     }
 }

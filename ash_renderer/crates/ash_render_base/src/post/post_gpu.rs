@@ -23,7 +23,8 @@ use super::config::{
     SmaaSettings, TodGradeState,
 };
 use super::passes::{
-    BloomFrameDraw, ColorScopeDraw, ExposureDraw, PostChainDraw, SmaaEdgeBlendDraw, SmaaNbDraw,
+    BloomFrameDraw, ColorScopeDraw, ColorScopePushParams, ExposureDraw, PostChainDraw,
+    SmaaEdgeBlendDraw, SmaaNbDraw,
 };
 use super::resources::{
     BloomPipelines, BloomTargets, ColorGradingTargets, ColorScopeBindings, ColorScopePipelines,
@@ -95,6 +96,7 @@ impl PostStage {
             grading: self.grading,
             smaa: self.smaa,
             auto_wb_meter_last: None,
+            staged_user_once: false,
         })
     }
 }
@@ -148,6 +150,8 @@ pub struct PostGpu {
     smaa: SmaaTargets,
     /// AutoWB 内部 8 Hz 节流测光时钟（不篡改用户 `ColorScopeSettings.enabled`）。
     auto_wb_meter_last: Option<std::time::Instant>,
+    /// 本帧已编排的颜色校验是否来自用户显式 `once` 请求（供 `on_submitted` 透传，区分后台测光）。
+    staged_user_once: bool,
 }
 
 impl RenderPackLifecycle for PostGpu {
@@ -195,14 +199,22 @@ impl PostGpu {
     ) -> Result<PostPrepared> {
         let slot = input.slot;
 
-        // 1. 单次计算校色参数（UBO 写入与颜色校验 B 域 EV 复用同一份结果）
+        // 1. 单次计算校色参数（UBO 写入与颜色校验 B 域 EV / 线性白平衡复用同一份结果）
         let effective = resolve_effective(input.grading, input.tod);
         let grading_params =
             build_color_grading_params(input.grading, &effective, input.auto_wb.gain);
-        let scope_ev = if grading_params.active > 0.5 {
-            grading_params.ev_log2
+        let (scope_ev, scope_wb) = if grading_params.active > 0.5 {
+            let s = grading_params.strength.clamp(0.0, 1.0);
+            (
+                grading_params.ev_log2,
+                [
+                    1.0 + (grading_params.wb_gain[0] - 1.0) * s,
+                    1.0 + (grading_params.wb_gain[1] - 1.0) * s,
+                    1.0 + (grading_params.wb_gain[2] - 1.0) * s,
+                ],
+            )
         } else {
-            0.0
+            (0.0, [1.0; 3])
         };
 
         // 2. 写入 4 份帧槽 UBO + 更新曝光 HDR 描述符绑定
@@ -290,7 +302,7 @@ impl PostGpu {
         };
 
         let (color_scope, color_scope_outcome) =
-            self.prepare_color_scope(ctx, &mut input, scope_ev)?;
+            self.prepare_color_scope(ctx, &mut input, scope_ev, scope_wb)?;
 
         let tonemap_outcome = if input.bloom.tonemap {
             SegmentOutcome::Recorded
@@ -332,7 +344,9 @@ impl PostGpu {
         ctx: &Context,
         input: &mut PostPrepareInput<'_>,
         ev: f32,
+        wb: [f32; 3],
     ) -> Result<(Option<ColorScopeDraw>, SegmentOutcome)> {
+        self.staged_user_once = false;
         let chain_active = input.display_mode == RenderMode::Lambert && input.bloom.tonemap;
         let request_once = input.color_scope.once;
         // 室外开启 AutoWB 时以内部 8 Hz 节流触发只读测光，绝不改写用户 `ColorScopeSettings.enabled`。
@@ -363,6 +377,7 @@ impl PostGpu {
         }
         if request_once {
             input.color_scope.once = false;
+            self.staged_user_once = true;
         }
         let slot = input.slot;
         let frame_index = self.color_scope.peek_frame_index(slot)?;
@@ -381,8 +396,11 @@ impl PostGpu {
                 self.color_scope_pipelines.handles(),
                 self.color_scope.set(slot),
                 self.smaa.ldr_extent(),
-                frame_index as u32,
-                ev,
+                ColorScopePushParams {
+                    frame_index: frame_index as u32,
+                    ev,
+                    wb,
+                },
                 self.color_scope.bins(slot).buffer(),
                 self.color_scope.readback_buffer(slot),
             )),
@@ -411,6 +429,12 @@ impl PostGpu {
         self.color_scope.submitted_count()
     }
 
+    /// 最近一次由用户显式 `once` 触发的采样计数（0 表示尚无用户 `once` 采样）。
+    #[must_use]
+    pub fn color_scope_user_once_count(&self) -> u64 {
+        self.color_scope.last_user_once_count()
+    }
+
     /// 颜色校验异步帧槽回读入口（经 `FramePool` fence 同步，零一次性回读分配）。
     ///
     /// # Errors
@@ -424,6 +448,18 @@ impl PostGpu {
         reader.refresh(frames, &self.color_scope, force)
     }
 
+    /// 颜色校验非阻塞回读入口（仅在最新采样槽 fence 已 signaled 时拷出，供 AutoWB 后台测光零停顿复用）。
+    ///
+    /// # Errors
+    /// fence 查询或镜像缓冲读失败。
+    pub fn refresh_color_scope_if_ready(
+        &self,
+        frames: &FramePool,
+        reader: &mut ColorScopeReader,
+    ) -> Result<bool> {
+        reader.refresh_if_ready(frames, &self.color_scope)
+    }
+
     /// 仅在 `queue_submit` 成功后发布本槽后处理账本（Bloom/SMAA 布局、LDR 已提交、曝光与颜色校验）。
     pub fn on_submitted(&mut self, slot: usize, ran_exposure: bool, ran_color_scope: bool) {
         self.bloom.mark_up0_initialized();
@@ -432,8 +468,9 @@ impl PostGpu {
             self.exposure.mark_submitted(slot);
         }
         if ran_color_scope {
-            self.color_scope.mark_submitted(slot);
+            self.color_scope.mark_submitted(slot, self.staged_user_once);
         }
+        self.staged_user_once = false;
     }
 
     #[must_use]
