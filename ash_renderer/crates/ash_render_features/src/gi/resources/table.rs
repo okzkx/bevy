@@ -24,7 +24,8 @@ use super::table_schema::{
     SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE,
     GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE, GI_EMISSIVE_CAPACITY,
     GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE,
-    GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
+    GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
     GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS,
     STATS_READBACK_SIZE,
 };
@@ -197,13 +198,15 @@ impl SurfaceCacheTable {
             GI_COUNTERS_SIZE,
             BufferRole::DeviceStorage,
         )?;
-        let light_bytes = u64::from(GI_LIGHT_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
-        let mut gi_lights = FrameRings::new(device, contract, light_bytes, BufferRole::Storage)?;
+        let gi_lights_bytes = u64::from(GI_LIGHT_CAPACITY) * LIGHT_RECORD_SIZE;
+        let mut gi_lights =
+            FrameRings::new(device, contract, gi_lights_bytes, BufferRole::Storage)?;
         for buffer in gi_lights.iter_mut() {
-            buffer.write(0, &vec![0u8; light_bytes as usize])?;
+            buffer.write(0, &vec![0u8; gi_lights_bytes as usize])?;
         }
+        let light_sample_bytes = u64::from(GI_LIGHT_SAMPLE_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
         let light_samples =
-            FrameRings::new(device, contract, light_bytes, BufferRole::DeviceStorage)?;
+            FrameRings::new(device, contract, light_sample_bytes, BufferRole::DeviceStorage)?;
         let emissive_bytes = u64::from(GI_EMISSIVE_CAPACITY) * GI_EMISSIVE_TRIANGLE_SIZE;
         let emissive_triangles = ResidentBuffer::create(
             device,

@@ -190,7 +190,11 @@ fn validate_params(p: &GiSetParams) -> Result<(), PortError> {
     if p.light_samples
         .is_some_and(|v| !r.light_samples.contains(&v))
     {
-        return Err(invalid_params("light_samples 越界（1..=1024）"));
+        return Err(invalid_params(format!(
+            "light_samples 越界（{}..={}）",
+            r.light_samples.start(),
+            r.light_samples.end(),
+        )));
     }
     if p.emissive_intensity
         .is_some_and(|v| !(v.is_finite() && v >= r.emissive_intensity_min))

@@ -378,3 +378,119 @@ fn emissive_power_importance_sampling_conserves_energy_and_eliminates_clamp_loss
     let mc_err = (mc_mean - exact_irradiance).abs() / exact_irradiance;
     assert!(mc_err < 1e-4, "分层二分抽样误差 {mc_err:.3e}");
 }
+
+#[test]
+fn punctual_light_sampling_rotation_and_ris_are_unbiased() {
+    use crate::gi::config::GI_PARAM_RANGES;
+    use crate::gi::resources::GI_LIGHT_SAMPLE_CAPACITY;
+
+    assert_eq!(
+        *GI_PARAM_RANGES.light_samples.end(),
+        GI_LIGHT_SAMPLE_CAPACITY
+    );
+    let ls = include_str!("../../../../shaders/scene/gi/estimate/light_sampling.wgsl");
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    assert!(ls.contains("let base = ((gi.frame.x % light_count) * (sample_count % light_count)) % light_count;"));
+    assert!(ls.contains("let per_light_stride = (sample_count + light_count - 1u) / light_count;"));
+    assert!(est.contains("let to_hit = record.hit_pos.xyz - origin;"));
+    assert!(est.contains("let tmax = win.distance * 0.999 - 0.002;"));
+    assert!(est.contains("let ris_m = min(select(4u, 8u, samples >= 4u), light_sample_count);"));
+
+    // 1. 验证多灯轮转与无偏权重在 sample_count < light_count（128 vs 200）、非整除（128 vs 100）
+    //    与整除（128 vs 4）三种场景下每盏灯期望贡献严格等于 1.0，零丢灯、零取模偏置。
+    let eval_case = |sample_count: u32, light_count: u32, frames: u32| {
+        let mut expected_per_light = vec![0.0f64; light_count as usize];
+        for frame in 0..frames {
+            let base = ((frame % light_count) * (sample_count % light_count)) % light_count;
+            let q = sample_count / light_count;
+            let r = sample_count % light_count;
+            for idx in 0..sample_count {
+                let light_index = ((base + idx) % light_count) as usize;
+                let slots_for_light = if idx % light_count < r { q + 1 } else { q };
+                let light_weight = if sample_count >= light_count {
+                    f64::from(sample_count) / f64::from(slots_for_light)
+                } else {
+                    f64::from(light_count)
+                };
+                // estimation 每帧按 1/sample_count 均匀抽取槽位。
+                expected_per_light[light_index] += light_weight / f64::from(sample_count);
+            }
+        }
+        for (k, &sum) in expected_per_light.iter().enumerate() {
+            let avg = sum / f64::from(frames);
+            assert!(
+                (avg - 1.0).abs() < 1e-9,
+                "N={sample_count} L={light_count} light {k} 均值偏移：{avg}"
+            );
+        }
+    };
+    // 128 vs 200：25 帧构成完整旋转周期，200 盏灯零丢灯且均值严格 1.0。
+    eval_case(128, 200, 25);
+    // 128 vs 100：单帧即严格无偏（无需跨帧平均）。
+    eval_case(128, 100, 1);
+    // 128 vs 4：整除情形单帧严格无偏。
+    eval_case(128, 4, 1);
+
+    // 2. 验证 M=4 RIS 蓄水池在稀疏高对比 VPL 列表上的无偏性与方差显著下降。
+    let mut vpls = vec![0.0f64; 128];
+    for slot in vpls.iter_mut().take(4) {
+        *slot = 50.0;
+    }
+    for slot in vpls.iter_mut().skip(4).take(12) {
+        *slot = 2.0;
+    }
+    let exact: f64 = vpls.iter().sum::<f64>() / vpls.len() as f64;
+    let mut rng_state = 0x1357_9BDFu64;
+    let mut next_f64 = || -> f64 {
+        rng_state = rng_state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((rng_state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    };
+    let trials = 40_000usize;
+    let ris_m = 4usize;
+    let mut uni_sum = 0.0;
+    let mut uni_sq = 0.0;
+    let mut ris_sum = 0.0;
+    let mut ris_sq = 0.0;
+    for _ in 0..trials {
+        let u_pick = (next_f64() * vpls.len() as f64) as usize % vpls.len();
+        let u_val = vpls[u_pick];
+        uni_sum += u_val;
+        uni_sq += u_val * u_val;
+
+        let mut w_sum = 0.0;
+        let mut win_val = 0.0;
+        let mut win_w = 0.0;
+        for _ in 0..ris_m {
+            let pick = (next_f64() * vpls.len() as f64) as usize % vpls.len();
+            let val = vpls[pick];
+            let p_hat = val * 0.75;
+            if p_hat > 0.0 {
+                w_sum += p_hat;
+                if next_f64() * w_sum < p_hat {
+                    win_val = val;
+                    win_w = p_hat;
+                }
+            }
+        }
+        let est_val = if w_sum > 0.0 && win_w > 0.0 {
+            win_val * (w_sum / (ris_m as f64 * win_w))
+        } else {
+            0.0
+        };
+        ris_sum += est_val;
+        ris_sq += est_val * est_val;
+    }
+    let ris_mean = ris_sum / trials as f64;
+    let uni_var = uni_sq / trials as f64 - (uni_sum / trials as f64).powi(2);
+    let ris_var = ris_sq / trials as f64 - ris_mean * ris_mean;
+    assert!(
+        (ris_mean - exact).abs() / exact < 0.03,
+        "RIS 均值偏离精确值：ris={ris_mean:.4}, exact={exact:.4}"
+    );
+    assert!(
+        ris_var < uni_var * 0.35,
+        "RIS 方差应显著低于单样本均匀抽样：ris_var={ris_var:.2}, uni_var={uni_var:.2}"
+    );
+}

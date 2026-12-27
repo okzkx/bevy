@@ -253,32 +253,44 @@ fn hit_radiance(
     );
 }
 
-// 点光/聚光间接反弹重连接采样。
-fn punctual_bounce_sample(
+// 局部光重连接候选（纯算术评估产物，未打可见性射线）。
+struct PunctualCandidate {
+    radiance: vec3f,
+    direction: vec3f,
+    cos_n: f32,
+    distance: f32,
+}
+
+// 点光/聚光间接反弹候选纯算术评估（零射线）：
+// - 方向与距离统一以已抬升的 `origin` 为起点，彻底消除 `ray_offset` 引发的远距/粗级联自遮挡归零；
+// - 把灯窗衰减、受光余弦与重连接余弦剔除全部提到遮挡射线之前，供 RIS 蓄水池筛选出最优 VPL 后仅打 1 条射线。
+fn punctual_bounce_eval(
     sample_index: u32,
-    position: vec3f,
-    normal: vec3f,
     origin: vec3f,
-) -> NeeSample {
-    let empty = NeeSample(vec3f(0.0), vec3f(0.0), 0.0, 0.0);
+    normal: vec3f,
+) -> PunctualCandidate {
+    let empty = PunctualCandidate(vec3f(0.0), vec3f(0.0), 0.0, 0.0);
     let record = light_samples[sample_index];
     if (record.info.y == 0u) {
         return empty;
     }
-    let to_hit = record.hit_pos.xyz - position;
+    let to_hit = record.hit_pos.xyz - origin;
     let plane_distance = dot(normal, to_hit);
-    if (plane_distance <= 0.01) {
+    if (plane_distance <= 0.002) {
         return empty;
     }
     let distance_squared = dot(to_hit, to_hit);
-    let reconnection_distance = sqrt(max(distance_squared, 1e-8));
-    let direction = to_hit / reconnection_distance;
-    let cos_n = dot(normal, direction);
-    if (cos_n <= 0.0 || reconnection_distance <= 0.02) {
+    if (distance_squared <= 1e-4) {
         return empty;
     }
-    atomicAdd(&wg_rays, 1u);
-    if (trace_occluded_masked(origin, direction, SHADOW_RAY_TMIN, reconnection_distance - 0.02, RAY_MASK)) {
+    let reconnection_distance = sqrt(distance_squared);
+    let direction = to_hit / reconnection_distance;
+    let cos_n = dot(normal, direction);
+    if (cos_n <= 0.0 || reconnection_distance <= 0.01) {
+        return empty;
+    }
+    let cos_reconnection = max(dot(-direction, record.hit_normal.xyz), 0.0);
+    if (cos_reconnection <= 0.0) {
         return empty;
     }
     let light = gi_lights[record.info.x];
@@ -300,11 +312,14 @@ fn punctual_bounce_sample(
     }
     let emitted = light.color_intensity.rgb * light.color_intensity.w * window;
     let reflected = record.albedo.rgb * (1.0 / PI) * emitted;
-    let cos_reconnection = max(dot(-direction, record.hit_normal.xyz), 0.0);
     let contribution = reflected
         * (cos_reconnection / max(distance_squared, PUNCTUAL_MIN_DIST_SQ))
         * record.hit_normal.w;
-    return NeeSample(gi_clamp_radiance(contribution, HIT_RADIANCE_MAX), direction, cos_n, 0.0);
+    let clamped = gi_clamp_radiance(contribution, HIT_RADIANCE_MAX);
+    if (all(clamped == vec3f(0.0))) {
+        return empty;
+    }
+    return PunctualCandidate(clamped, direction, cos_n, reconnection_distance);
 }
 
 // 在单调递增包含前缀和 CDF 上二分查找首个 `emissive_cdf[idx] > flux_goal` 的三角形下标。
@@ -510,18 +525,46 @@ fn estimate_patch(gid_x: u32) {
     // 均匀半球路已完成标准 Ramamoorthi 系数折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
     var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(sample_count));
 
-    // 第二路（点光/聚光间接反弹 NEE）。
+    // 第二路（点光/聚光间接反弹 NEE + 纯算术 RIS 蓄水池重采样）：
+    // 每个样本纯算术筛选 M=4（High/Ultra M=8）个 VPL，仅对胜出 1 个高贡献 VPL 发射重连接遮挡射线，
+    // 零额外射线开销且保持数学无偏（W = weight_sum / (M · p_hat_win)）。
     let light_sample_count = gi.estimation_l.y;
     if (light_sample_count > 0u && gi.estimation_l.x > 0u) {
-        var light_rng = gi_r2_init(cell_seed ^ 0x517CC1B7u, sample_offset);
+        let ris_m = min(select(4u, 8u, samples >= 4u), light_sample_count);
+        var light_rng = gi_r2_init(cell_seed ^ 0x517CC1B7u, sample_offset * ris_m);
         var punctual = gi_rgbl1_zero();
         for (var i = 0u; i < sample_count; i = i + 1u) {
-            let u = gi_r2_sample2(light_rng, 0u);
-            gi_r2_next(&light_rng);
-            let pick = min(u32(u.x * f32(light_sample_count)), light_sample_count - 1u);
-            let s = punctual_bounce_sample(pick, position, normal, origin);
-            if (s.cos_n > 0.0 && any(s.radiance > vec3f(0.0))) {
-                gi_project_nee(&punctual, s.radiance, s.direction);
+            var weight_sum = 0.0;
+            var win_p_hat = 0.0;
+            var win = PunctualCandidate(vec3f(0.0), vec3f(0.0), 0.0, 0.0);
+            for (var m = 0u; m < ris_m; m = m + 1u) {
+                let u = gi_r2_sample2(light_rng, 0u);
+                gi_r2_next(&light_rng);
+                let pick = min(u32(u.x * f32(light_sample_count)), light_sample_count - 1u);
+                let cand = punctual_bounce_eval(pick, origin, normal);
+                if (cand.cos_n <= 0.0) {
+                    continue;
+                }
+                // 目标函数与 Ramamoorthi L0+L1 在法向上的能量成正比，且有界避免掠射尖峰。
+                let p_hat = max(luma_rec709(cand.radiance), 1e-6) * (0.25 + 0.50 * cand.cos_n);
+                weight_sum = weight_sum + p_hat;
+                if (u.y * weight_sum < p_hat) {
+                    win = cand;
+                    win_p_hat = p_hat;
+                }
+            }
+            if (weight_sum > 0.0 && win_p_hat > 0.0) {
+                let tmax = win.distance * 0.999 - 0.002;
+                var occluded = false;
+                if (tmax > SHADOW_RAY_TMIN) {
+                    atomicAdd(&wg_rays, 1u);
+                    occluded = trace_occluded_masked(origin, win.direction, SHADOW_RAY_TMIN, tmax, RAY_MASK);
+                }
+                if (!occluded) {
+                    let ris_w = weight_sum / (f32(ris_m) * win_p_hat);
+                    let contrib = gi_clamp_radiance(win.radiance * ris_w, HIT_RADIANCE_MAX);
+                    gi_project_nee(&punctual, contrib, win.direction);
+                }
             }
         }
         gi_rgbl1_add_scaled(&estimate, punctual, 1.0 / f32(sample_count));

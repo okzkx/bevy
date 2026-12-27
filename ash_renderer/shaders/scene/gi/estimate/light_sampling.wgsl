@@ -1,7 +1,11 @@
 // 光源侧采样清单（compute）：按灯类型执行重要采样——点光均匀球面（Ω = 4π），
 // 聚光按外锥角立体角均匀采锥（Ω = 2π(1 - cos θ_outer)），支持 MASK 透明裁切。
 //
-// 1/pdf = Ω · light_count 写入 `hit_normal.w`，供 estimation 重连接取样。
+// 多灯调度与分层：
+// - 每帧旋转起始灯号 `(frame · sample_count) mod light_count`，消除灯数超清单长度时的永久丢灯；
+// - 清单长度 ≥ 灯数时按该灯本帧实际槽数写无偏权重 `Ω · sample_count / slots_for_light`（单帧零取模偏置）；
+// - 清单长度 < 灯数时按跨帧均匀轮转写 `Ω · light_count`；
+// - 同灯内各条样本共享同一灯种子并在 R2 序列取连续下标，实现球面/锥面低差异分层。
 enable wgpu_ray_query;
 enable wgpu_binding_array;
 // #import gi/cell
@@ -34,7 +38,8 @@ const LIGHT_RAY_TMIN: f32 = 0.01;
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let idx = gid.x;
-    if (idx >= push.sample_count) {
+    let sample_count = push.sample_count;
+    if (idx >= sample_count) {
         return;
     }
     var record: LightSample;
@@ -48,14 +53,32 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         light_samples[idx] = record;
         return;
     }
-    let light_index = idx % light_count;
+    // 跨帧旋转起始灯号，防止 light_count > sample_count 时后段光源永久漏采；
+    // 先分别对 light_count 取模再相乘，避免长运行后 u32 乘法溢出破坏周期均匀性。
+    let base = ((gi.frame.x % light_count) * (sample_count % light_count)) % light_count;
+    let light_index = (base + idx) % light_count;
     let light = gi_lights[light_index];
     if (light.pos_radius.w <= 0.0) {
         light_samples[idx] = record;
         return;
     }
 
-    var rng = gi_r2_init(low_bias_hash_32(idx), gi.frame.x);
+    let q = sample_count / light_count;
+    let r = sample_count % light_count;
+    let mod_idx = idx % light_count;
+    let slots_for_light = select(q, q + 1u, mod_idx < r);
+    let local_rank = idx / light_count;
+    // 清单覆盖全部灯时用精确槽比例消除取模亮度偏置；灯数超过清单时依赖跨帧旋转保持无偏。
+    let light_weight = select(
+        f32(light_count),
+        f32(sample_count) / f32(max(slots_for_light, 1u)),
+        sample_count >= light_count,
+    );
+
+    // 同灯共享 Cranley-Patterson 种子并按连续 R2 下标分层，跨帧按单灯最大步进无重叠推进。
+    let per_light_stride = (sample_count + light_count - 1u) / light_count;
+    let qmc_index = (gi.frame.x % GI_R2_PERIOD) * per_light_stride + local_rank;
+    var rng = gi_r2_init(low_bias_hash_32(light_index ^ 0x9E3779B9u), qmc_index);
     let u = gi_r2_sample2(rng, 0u);
     var direction: vec3f;
     var solid_angle: f32;
@@ -75,9 +98,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         solid_angle = TWO_PI * (1.0 - cos_outer);
     } else {
         let z = u.x * 2.0 - 1.0;
-        let r = sqrt(max(0.0, 1.0 - z * z));
+        let r_xy = sqrt(max(0.0, 1.0 - z * z));
         let phi = TWO_PI * u.y;
-        direction = vec3f(r * cos(phi), r * sin(phi), z);
+        direction = vec3f(r_xy * cos(phi), r_xy * sin(phi), z);
         solid_angle = FOUR_PI;
     }
 
@@ -122,7 +145,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     albedo = albedo * (1.0 - clamp(metallic, 0.0, 1.0));
 
     record.hit_pos = vec4f(world_pos, hit.t);
-    record.hit_normal = vec4f(world_normal, solid_angle * f32(light_count));
+    record.hit_normal = vec4f(world_normal, solid_angle * light_weight);
     record.albedo = vec4f(albedo, 0.0);
     record.info = vec4u(light_index, 1u, 0u, 0u);
     light_samples[idx] = record;
