@@ -17,8 +17,8 @@ const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 // 级联数上限（GI UBO 的级联偏移数组长度）。
 const MAX_CASCADES: u32 = 8u;
-// 体素微偏置比例：沿表面法线推出 0.1 个体素边长，消除整数坐标建筑墙/地面的体素 Z-fighting。
-const VOXEL_WARP_SCALE: f32 = 0.1;
+// Gautron 位置准周期微扰振幅：每轴 ±0.01 个体素边长（不依赖法线，避免薄墙两侧互相跨体素推挤）。
+const VOXEL_WARP_AMPLITUDE: f32 = 0.01;
 
 // ---- 跨端记录结构（宿主镜像见 `ash_render_features::gi::resources::table_schema`）----
 
@@ -90,7 +90,7 @@ fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     return voxel_min * exp2(f32(cascade));
 }
 
-// 级联球判据半径：配合 2-体素对齐滚动步长与 0.1 体素法线偏置，留足 1.5 体素安全余量防越界钳位。
+// 级联球判据半径：配合 2-体素对齐滚动步长与体素微扰，留足 1.5 体素安全余量防越界钳位。
 fn cascade_radius(voxel: f32, res: u32) -> f32 {
     return voxel * max(f32(res) * 0.5 - 1.5, 0.5);
 }
@@ -102,9 +102,15 @@ fn is_inside_cascade(center: vec3f, p: vec3f, voxel: f32, res: u32) -> bool {
     return dot(d, d) < radius * radius;
 }
 
-// 表面法线微偏置（GetVoxelWarpOffset）：避免位于整数/半米网格面上的墙/地面在相邻体素间抖动。
-fn voxel_warp_position(p: vec3f, n: vec3f, voxel: f32) -> vec3f {
-    return p + n * (voxel * VOXEL_WARP_SCALE);
+// Gautron 仅依赖位置的准周期正弦微扰（±0.01·voxel）：
+// 错开整数/半米建筑墙面与体素网格边界的重合，且独立于表面法线，防止薄墙正反面互推入对方体素。
+fn voxel_warp_position(p: vec3f, voxel: f32) -> vec3f {
+    let k = 1.0 / max(voxel, 1e-4);
+    let phase_x = p.y * (1.713917 * k) + p.z * (2.371493 * k) + 0.37;
+    let phase_y = p.z * (1.937151 * k) + p.x * (2.617389 * k) + 1.13;
+    let phase_z = p.x * (1.531873 * k) + p.y * (2.839287 * k) + 2.09;
+    let jitter = vec3f(sin(phase_x), sin(phase_y), sin(phase_z));
+    return p + jitter * (voxel * VOXEL_WARP_AMPLITUDE);
 }
 
 // 从最细级起找第一个满足球判据的级联；都不满足返回 INVALID_PATCH。

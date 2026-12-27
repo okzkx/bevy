@@ -26,7 +26,7 @@ fn lookup_cell_key_at_cascade(
     key.cascade = cascade;
     let voxel = voxel_size(voxel_min, cascade);
     let offset = offsets[cascade].xyz;
-    let p_warped = voxel_warp_position(p, n, voxel);
+    let p_warped = voxel_warp_position(p, voxel);
     let pv = volume_position(p_warped, voxel, offset, i32(res));
     let storage = volume_to_storage(pv, offset, i32(res));
     let bucket = direction_to_bucket_index(n, BUCKET_RESOLUTION);

@@ -129,7 +129,7 @@ fn walkthrough_sample_matches_contract() {
     assert_eq!(cascade, 0);
     let voxel = voxel_size(CONFIG.voxel_min, cascade);
     let pv = volume_position(
-        voxel_warp_position(p, n, voxel),
+        voxel_warp_position(p, voxel),
         voxel,
         offsets[0],
         CONFIG.res as i32,
@@ -150,7 +150,8 @@ fn flat_normal_tol_and_auto_volume_match_contracts() {
     let math_wgsl = include_str!("../../../../../shaders/common/core/math.wgsl");
     assert!(fn_wgsl.contains("const FLAT_NORMAL_REL_TOL: f32 = 0.005;"));
     assert!(!cell_wgsl.contains("fn flat_normal("));
-    assert!(cell_wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
+    assert!(cell_wgsl.contains("const VOXEL_WARP_AMPLITUDE: f32 = 0.01;"));
+    assert!(!cell_wgsl.contains("VOXEL_WARP_SCALE"));
     assert!(math_wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));
     assert!(math_wgsl.contains("const GI_INV_PRE_EXPOSURE: f32 = 100.0;"));
     assert!((GI_PRE_EXPOSURE * GI_INV_PRE_EXPOSURE - 1.0).abs() < 1e-6);
@@ -297,7 +298,7 @@ fn inside_samples_map_inside_volume() {
         assert!(cascade.is_some());
         let voxel = voxel_size(CONFIG.voxel_min, cascade.unwrap());
         let pv = volume_position(
-            voxel_warp_position(p, Vec3::Y, voxel),
+            voxel_warp_position(p, voxel),
             voxel,
             offsets[cascade.unwrap() as usize],
             res,
@@ -348,27 +349,45 @@ fn gather_samples_stay_inside_block() {
 }
 
 #[test]
-fn ray_origin_offset_and_tmin_are_monotonic_and_thin_wall_safe() {
-    // 0.25 m 紧凑室内（Zero Day）：起跳抬升 ≥ 6.25 mm 且硬顶 ≤ 20 mm，不穿透薄墙
+fn ray_origin_offset_tmin_and_gautron_warp_are_thin_wall_safe() {
+    // 0.25 m 紧凑室内（Zero Day）：起跳抬升严格在 [1 mm, 10 mm]，薄墙安全不漏光
     let zd_near = gi_ray_origin_offset(0.25, 2.0);
-    let zd_mid = gi_ray_origin_offset(0.25, 5.0);
+    let zd_mid = gi_ray_origin_offset(0.25, 10.0);
     let zd_far = gi_ray_origin_offset(0.25, 100.0);
-    assert!(zd_near >= 0.006 && zd_mid >= zd_near && zd_far <= 0.02 + 1e-6);
+    assert!((zd_near - 0.0015).abs() < 1e-6);
+    assert!((zd_mid - 0.0055).abs() < 1e-6);
+    assert!((zd_far - 0.01).abs() < 1e-6);
 
-    // 0.5 m 与 2.0 m 户外级联：随体素边长与距离单调递增，总上限 ≤ 60 mm
-    let em_c0 = gi_ray_origin_offset(0.5, 15.0);
-    let em_c2 = gi_ray_origin_offset(2.0, 40.0);
-    assert!((0.0125..=0.04 + 1e-6).contains(&em_c0));
-    assert!(em_c2 >= em_c0 && em_c2 <= 0.06 + 1e-6);
+    // 0.5 m 常规场景：近距 1 mm ~ 10 mm 单调递增且硬顶 10 mm
+    let em_near = gi_ray_origin_offset(0.5, 0.0);
+    let em_mid = gi_ray_origin_offset(0.5, 10.0);
+    let em_far = gi_ray_origin_offset(0.5, 40.0);
+    assert!((em_near - 0.001).abs() < 1e-6);
+    assert!((em_mid - 0.006).abs() < 1e-6);
+    assert!((em_far - 0.01).abs() < 1e-6);
 
-    // 半球主射线最小前进距离严格落在 [2 mm, 15 mm] 且单调
-    let t0 = gi_ray_tmin(0.25);
-    let t1 = gi_ray_tmin(0.5);
-    let t2 = gi_ray_tmin(2.0);
-    assert!((t0 - 0.0025).abs() < 1e-6);
-    assert!((t1 - 0.005).abs() < 1e-6);
-    assert!((t2 - 0.015).abs() < 1e-6);
-    assert!(t0 <= t1 && t1 <= t2);
+    // 半球主射线最小前进距离固定 0.5 mm，与 WGSL 常量严格一致
+    assert!((GI_RAY_TMIN - 0.0005).abs() < 1e-7);
+    let sampling_wgsl = include_str!("../../../../../shaders/common/gi/sampling.wgsl");
+    assert!(sampling_wgsl.contains("const GI_RAY_TMIN: f32 = 0.0005;"));
+
+    // Gautron 位置微扰：每轴偏移严格落在 ±0.01·voxel，且对整数网格墙面打破重合
+    for voxel in [0.25f32, 0.5, 2.0] {
+        let limit = voxel * VOXEL_WARP_AMPLITUDE + 1e-6;
+        let mut nonzero = 0u32;
+        for i in 0..32 {
+            let p = Vec3::new(1.0, i as f32 * 0.37, -(i as f32) * 0.53);
+            let delta = voxel_warp_position(p, voxel) - p;
+            assert!(
+                delta.x.abs() <= limit && delta.y.abs() <= limit && delta.z.abs() <= limit,
+                "voxel={voxel} delta={delta:?} 超出 ±0.01·voxel"
+            );
+            if delta.x.abs() > 1e-5 {
+                nonzero += 1;
+            }
+        }
+        assert!(nonzero >= 28, "整数坐标墙面应被准周期波有效错开");
+    }
 }
 
 #[test]

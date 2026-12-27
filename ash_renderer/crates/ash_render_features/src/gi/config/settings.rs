@@ -41,7 +41,7 @@ pub const GI_PARAM_RANGES: GiParamRanges = GiParamRanges {
     short_hysteresis: 0.5..=0.99,
     budget_min: 1,
     emissive_intensity_min: 0.0,
-    light_samples: 1..=1024,
+    light_samples: 1..=256,
     spatial_radius: 0.0..=8.0,
     temporal_smoothing: 0.0..=1.0,
     rotation_stride: 1..=8,

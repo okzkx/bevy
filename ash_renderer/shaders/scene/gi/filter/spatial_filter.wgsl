@@ -127,7 +127,7 @@ fn spatial_filter(
         if (!is_inside_cascade(gi.target_pos.xyz, tap_position, voxel, res)) {
             continue;
         }
-        let p_warped = voxel_warp_position(tap_position, normal, voxel);
+        let p_warped = voxel_warp_position(tap_position, voxel);
         let pv = volume_position(p_warped, voxel, cascade_offset, res_i);
         let storage = volume_to_storage(pv, cascade_offset, res_i);
         let tap_cell = cell_index(cascade, storage, bucket, res);

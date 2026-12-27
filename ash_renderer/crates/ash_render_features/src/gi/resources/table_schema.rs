@@ -9,6 +9,7 @@ use ash_render_core::core::binding::set_layout::{
 use ash_render_core::resident::tables::light_record::LIGHT_RECORD_SIZE;
 use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
+use crate::gi::config::GI_PARAM_RANGES;
 use super::uniforms::{
     GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE,
 };
@@ -68,6 +69,10 @@ const _: () = assert!(
 pub const GI_LIGHT_SAMPLE_CAPACITY: u32 = 256;
 pub const GI_LIGHT_SAMPLE_SIZE: u64 = 64;
 const _: () = assert!(GI_LIGHT_SAMPLE_SIZE == LIGHT_RECORD_SIZE);
+const _: () = assert!(
+    *GI_PARAM_RANGES.light_samples.end() == GI_LIGHT_SAMPLE_CAPACITY,
+    "GI_PARAM_RANGES.light_samples 上限必须与光源采样缓冲容量一致"
+);
 
 pub const GI_EMISSIVE_CAPACITY: u32 = 131_072;
 pub const GI_EMISSIVE_CHUNK_CAPACITY: u32 = 131_072;
@@ -133,7 +138,8 @@ pub(super) const fn misc_table_bytes(capacity: u64) -> u64 {
         + GI_EMISSIVE_CDF_SIZE;
     let per_frame = GI_COUNTERS_SIZE
         + GI_UBO_SIZE
-        + GI_LIGHT_CAPACITY as u64 * GI_LIGHT_SAMPLE_SIZE * 2
+        + GI_LIGHT_CAPACITY as u64 * LIGHT_RECORD_SIZE
+        + GI_LIGHT_SAMPLE_CAPACITY as u64 * GI_LIGHT_SAMPLE_SIZE
         + GI_PATCH_DIRTY_CAPACITY as u64 * GI_PATCH_DIRTY_SIZE
         + GI_BOUNCE_REQUEST_CAPACITY as u64 * GI_BOUNCE_REQUEST_SIZE
         + STATS_READBACK_SIZE;

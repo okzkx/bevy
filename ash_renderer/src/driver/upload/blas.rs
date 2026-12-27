@@ -6,14 +6,15 @@ use crate::{common::error_syntax::ResultTierExt, driver::drawlist::blas_asset_id
 
 use super::UploadData;
 
-/// BLAS 排建重扫：账本行的锚档资产（LOD 组按"最粗已驻留变体"）各排一份，幂等——
-/// 已建成/已排队的直接跳过。驻留出账后新锚变体到货的组也在这里换档。
+/// BLAS 排建重扫：按 `objects[slot]` 同源锚档（`floor_anchor=false` 取最细已驻留 LOD 0，
+/// `floor_anchor=true` 取保底锚档）与当前已绑定网格各排一份，幂等——已建成/已排队的直接跳过。
 pub(super) fn reconcile_blas_builds(data: &mut UploadData) -> Result<(), BevyError> {
     let UploadData {
         ray,
         pool,
         ledger,
         lod_groups,
+        lod_demand,
         ctx,
         ..
     } = data;
@@ -23,9 +24,13 @@ pub(super) fn reconcile_blas_builds(data: &mut UploadData) -> Result<(), BevyErr
     let (Some(vertex), Some(index)) = (pool.vertex_buffer(), pool.index_buffer()) else {
         return Ok(());
     };
+    let floor_anchor = lod_demand.active;
     let mut wanted: HashSet<AssetId<Mesh>> = HashSet::new();
     for (_, row) in ledger.rows() {
-        wanted.insert(blas_asset_id(pool, lod_groups, row.mesh.id()));
+        wanted.insert(blas_asset_id(pool, lod_groups, row.mesh.id(), floor_anchor));
+        if let Some((bound_id, _, _)) = row.bound {
+            wanted.insert(bound_id);
+        }
     }
     let mut built = 0usize;
     for id in wanted {

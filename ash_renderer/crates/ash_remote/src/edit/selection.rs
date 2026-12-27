@@ -208,6 +208,10 @@ pub(crate) fn entity_gpu_resources_json_with_textures(
         }
     });
 
+    let floor_anchor = world
+        .get_resource::<ash_scene::LodDemand>()
+        .is_some_and(|d| d.active);
+    let bound_mesh_id = row.and_then(|r| r.bound).map(|(id, _, _)| id);
     let rt_enabled = world
         .get_resource::<RayTracingSettings>()
         .is_some_and(|s| s.enabled);
@@ -216,9 +220,11 @@ pub(crate) fn entity_gpu_resources_json_with_textures(
     } else if mesh_id
         .zip(world.get_resource::<RayTracingGpu>())
         .is_some_and(|(id, rt)| {
-            let blas_id = lod_groups
-                .zip(mesh_pool)
-                .map_or(id, |(g, p)| g.blas_asset_id(p, id));
+            let blas_id = bound_mesh_id.unwrap_or_else(|| {
+                lod_groups
+                    .zip(mesh_pool)
+                    .map_or(id, |(g, p)| g.blas_asset_id(p, id, floor_anchor))
+            });
             rt.has_blas(blas_id)
         })
     {

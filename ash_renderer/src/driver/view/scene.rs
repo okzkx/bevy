@@ -18,7 +18,7 @@ use crate::{
         SkySettings,
     },
     scene::{
-        DrawListVerify, InstanceLedger, LodGroups, ResidencySettings, SceneResetEpoch,
+        DrawListVerify, InstanceLedger, LodDemand, LodGroups, SceneResetEpoch,
         StreamingLoadProgress,
     },
 };
@@ -50,8 +50,8 @@ pub(in crate::driver) struct SceneInput<'w, 's> {
     pub(in crate::driver) instance_table: ResMut<'w, InstanceTable>,
     /// LOD 组登记处（只读——可绘锚解析与 LOD 表环写入的变体柄来源）。
     pub(in crate::driver) lod_groups: Res<'w, LodGroups>,
-    /// 驻留管理器设置（DrawList 可绘锚解析读 floor_anchor 开关）。
-    pub(in crate::driver) residency_settings: Res<'w, ResidencySettings>,
+    /// 驻留保底锚生效态唯一真源（`residency_tick` 每帧发布，供 DrawList 与光追 BLAS 共用）。
+    pub(in crate::driver) lod_demand: Res<'w, LodDemand>,
     /// 组装对照账面（BRP 开关；关闭时零成本）。
     pub(in crate::driver) verify: ResMut<'w, DrawListVerify>,
     pub(in crate::driver) cameras: CameraQuery<'w, 's>,

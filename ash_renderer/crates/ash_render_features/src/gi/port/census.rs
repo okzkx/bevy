@@ -201,7 +201,7 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
             res_value as i32,
         );
         let pos = Vec3::from_array(geo.position);
-        let warped = voxel_warp_position(pos, Vec3::from_array(geo.normal), voxel);
+        let warped = voxel_warp_position(pos, voxel);
         let distance = (warped - center).length();
         let within = distance <= voxel;
         if within {

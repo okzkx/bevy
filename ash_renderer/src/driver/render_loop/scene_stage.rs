@@ -49,7 +49,7 @@ pub(super) fn run_scene_stage(
         &core.scene.pool,
         &core.scene.std_materials,
         &core.scene.lod_groups,
-        core.scene.residency_settings.floor_anchor,
+        core.scene.lod_demand.active,
     );
     drawlist::assemble_update(&mut core.scene.ledger, sources);
     watch.assemble_done();

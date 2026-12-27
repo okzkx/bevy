@@ -99,11 +99,14 @@ fn cs_main(
                 let clean = max(radiance, vec3f(0.0));
                 let peak = max(clean.r, max(clean.g, clean.b));
                 if (peak > EMISSIVE_MIN_LUMA) {
-                    let physical = min(clean * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
+                    let physical = emissive_clamp_physical(clean);
                     let flux = emissive_triangle_flux(area, physical);
+                    let det = determinant(mat3x3f(model[0].xyz, model[1].xyz, model[2].xyz));
+                    let ds_bit = select(0u, 1u, (material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);
+                    let flip_bit = select(0u, 2u, det < 0.0);
                     record.p0 = vec4f(p0, area);
-                    record.e1 = vec4f(e1, 0.0);
-                    record.e2 = vec4f(e2, 0.0);
+                    record.e1 = vec4f(e1, emissive_pack_u23(object_slot));
+                    record.e2 = vec4f(e2, emissive_pack_u23((tri_idx << 2u) | flip_bit | ds_bit));
                     record.emissive = vec4f(physical, flux);
                     has_record = true;
                     local_idx = atomicAdd(&wg_valid, 1u);

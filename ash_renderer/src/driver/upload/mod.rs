@@ -106,10 +106,12 @@ struct UploadState {
     ready_bcn: HashMap<AssetId<Image>, BcnReadyEntry>,
     /// 已驻留 BCn 贴图的流送元信息（缓存键、角色、采样器、尾部低清级）。
     bcn_meta: HashMap<AssetId<Image>, BcnImageMeta>,
-    /// BLAS 排建待重算：本帧有 mesh 提交/回收或 LOD 组变化时置位，下一轮 flush 开头重扫。
+    /// BLAS 排建待重算：本帧有 mesh 提交/回收、LOD 组变化、保底锚切换或对象记录换绑时置位。
     blas_dirty: bool,
-    /// 上次重扫 BLAS 时的 LOD 组代数（档位到货/退场会改变"最粗已驻留变体"）。
+    /// 上次重扫 BLAS 时的 LOD 组代数（档位到货/退场会改变 BLAS 选档结果）。
     last_lod_generation: u64,
+    /// 上次重扫 BLAS 时的保底锚生效态（`LodDemand.active` 切换会改变已驻留 LOD 组的 BLAS 绑定档）。
+    last_floor_anchor: bool,
     /// 上次消费的场景卸载复位代数（推进时取消后台 BCn 积压并清掉旧场过渡状态）。
     last_scene_reset_epoch: u64,
     /// BCn 路由计数（首次清账汇总日志读取：缓存命中 / 现烤）。
@@ -201,6 +203,11 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
         state.last_lod_generation = lod_generation;
         state.blas_dirty = true;
     }
+    let floor_anchor = data.lod_demand.active;
+    if floor_anchor != state.last_floor_anchor {
+        state.last_floor_anchor = floor_anchor;
+        state.blas_dirty = true;
+    }
     let (drained_slots, cleared_object_slots) = drain_graveyards(&mut data)?;
     if reclaim_retired(&mut data, drained_slots, &mut state) {
         state.blas_dirty = true;
@@ -220,6 +227,10 @@ fn flush_uploads(mut data: UploadData, mut state: Local<UploadState>) -> Result<
     }
     let cam_pos = data.cameras.iter().next().map(GlobalTransform::translation);
     let mut scan = scan_dirty_rows(&mut data, cam_pos)?;
+    // 对象记录首绑或换绑到已驻留的另一 LOD 变体时，即使无新网格上传也须立刻补建目标 BLAS。
+    if !scan.staged_records.is_empty() {
+        state.blas_dirty = true;
+    }
     if !cleared_object_slots.is_empty() {
         let mut staged: Vec<(u32, [u8; OBJECT_RECORD_SIZE as usize])> = cleared_object_slots
             .into_iter()
