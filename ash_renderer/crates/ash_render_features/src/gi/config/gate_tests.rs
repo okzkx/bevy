@@ -523,5 +523,6 @@ fn dynamic_dirty_box_welford_and_drift_eviction_contracts() {
     assert!(est.contains("old_count = min(old_count, 8u);"));
     assert!(est.contains("let high_sig_drift = smoothstep(max(0.35, rel_sigma * 2.5)"));
     assert!(est.contains("let rel_var_sample = clamp(max(delta_old * delta_new"));
-    assert!(ev.contains("if (drift <= 0.15)"));
+    assert!(ev.contains("let drift_limit = max(0.15, rel_sigma * ema_sigma_scale * 2.5);"));
+    assert!(ev.contains("if (drift <= drift_limit)"));
 }

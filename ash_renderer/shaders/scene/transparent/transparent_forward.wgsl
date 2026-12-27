@@ -12,7 +12,6 @@
 //（b0 ClusterParams / b1 lights / b2 cluster 列表）；set4 = IBL 集；set5 = 阴影集；
 // set6 = 只读 GI 表面缓存集（供透明层 O(1) 级联查表获取漫反射 GI 与室内天空高光门控）。
 enable wgpu_binding_array;
-// #import core/color_space
 // #import core/mesh
 // #import core/octahedral
 // #import gi/cell
@@ -113,7 +112,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let no_v_ibl = clampNoV(saturate(dot(n_ibl, V)));
     var ibl_diffuse = vec3f(0.0);
     var ibl_specular = vec3f(0.0);
-    var ibl_irradiance = vec3f(0.0);
     var ibl_f_env = vec3f(0.0);
     var environment = albedo.rgb * frame.ambient_color.rgb * surf.occlusion;
     if (frame.ibl_enabled != 0u) {
@@ -144,7 +142,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         );
         ibl_diffuse = ibl.diffuse * surf.occlusion;
         ibl_specular = ibl.specular;
-        ibl_irradiance = ibl.irradiance;
         ibl_f_env = ibl.f_env;
         let k_d_env = max(vec3f(1.0) - ibl_f_env, vec3f(0.0));
         environment = ibl_diffuse * k_d_env + ibl_specular;
@@ -180,6 +177,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
                 }
             }
         }
+        if (frame.ibl_enabled == 0u) {
+            let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v_ibl, p_ibl);
+            ibl_f_env = pixel.f0 * ab.x + vec3f(ab.y);
+        }
         let k_d_env = max(vec3f(1.0) - ibl_f_env, vec3f(0.0));
         let cam_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
         let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
@@ -195,7 +196,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
             let edge_fade = outer_volume_fade(gi.target_pos.xyz, in.world_pos, gi.volume.x, res, cascades);
             let scgi_diff = pixel.diffuseColor * k_d_env * Fd_Lambert() * (gi_irr * gi_intensity) * surf.occlusion;
             if (frame.ibl_enabled == 0u) {
-                environment = mix(environment, scgi_diff, edge_fade);
+                let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, surf.occlusion, 1.0);
+                let eff_local = mix(1.0, local_spec_occ, edge_fade * so_strength);
+                let indoor_spec = scgi_indoor_specular(gi_irr, gi_intensity, ibl_f_env, edge_fade * eff_local);
+                environment = mix(environment, scgi_diff, edge_fade) + indoor_spec;
             } else {
                 let fallback_diff = ibl_diffuse * k_d_env * cam_sky_gate;
                 let final_diff = mix(fallback_diff, scgi_diff, edge_fade);
@@ -203,12 +207,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
                 if (so_strength > 0.0) {
                     let sky_base = mix(1.0, cam_sky_gate, so_strength);
                     let pixel_sky_open = clamp(patch_statistics[patch_slot].variance.w, 0.0, 1.0);
-                    let pixel_sky_gate = smoothstep(0.01, 0.22, pixel_sky_open);
-                    let scgi_luma = luma_rec709(gi_irr);
-                    let ibl_iso = sh_coeffs[0].rgb * SH_Y00 * frame.ibl_intensity;
-                    let ibl_luma = max(max(luma_rec709(ibl_irradiance), luma_rec709(ibl_iso)), 1e-3);
-                    let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-                    let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis) * pixel_sky_gate;
+                    let sky_macro = smoothstep(0.01, 0.15, pixel_sky_open) * sqrt(pixel_sky_open);
                     let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, surf.occlusion, 1.0);
                     let sky_mix = mix(sky_base, mix(1.0, sky_macro, so_strength), edge_fade);
                     let eff_local = mix(1.0, local_spec_occ, edge_fade * so_strength);

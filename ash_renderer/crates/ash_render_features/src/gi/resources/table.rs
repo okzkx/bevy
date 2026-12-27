@@ -74,6 +74,7 @@ pub struct SurfaceCacheTable {
     cached_counters: [u32; GI_COUNTER_WORDS],
     cached_emissive_meta: [u32; GI_EMISSIVE_META_WORDS],
     submitted_gi: Option<SubmittedGiFrame>,
+    last_uniform_slot: Option<usize>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
     gate: GiGateSnapshot,
     emissive_build: GiEmissiveBuildStat,
@@ -325,6 +326,7 @@ impl SurfaceCacheTable {
             cached_counters: [0; GI_COUNTER_WORDS],
             cached_emissive_meta: [0; GI_EMISSIVE_META_WORDS],
             submitted_gi: None,
+            last_uniform_slot: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
             emissive_build: GiEmissiveBuildStat::default(),
@@ -481,6 +483,7 @@ impl SurfaceCacheTable {
         self.cached_counters = [0; GI_COUNTER_WORDS];
         self.cached_emissive_meta = [0; GI_EMISSIVE_META_WORDS];
         self.submitted_gi = None;
+        self.last_uniform_slot = None;
         self.gate = GiGateSnapshot::default();
         self.emissive_build = GiEmissiveBuildStat::default();
     }
@@ -520,10 +523,22 @@ impl SurfaceCacheTable {
         DescSet::new(Self::DESC, self.sets[frame])
     }
 
+    /// 供只读消费方（如透明前向）获取 GI 表描述符集：冻结态复用最后写入 UBO 的帧槽，消除双槽奇偶闪烁。
+    #[must_use]
+    pub fn read_set(&self, slot: usize, frozen: bool) -> DescSet {
+        let idx = if frozen {
+            self.last_uniform_slot.unwrap_or(slot)
+        } else {
+            slot
+        };
+        self.set(idx)
+    }
+
     pub fn write_uniforms(&mut self, frame: usize, data: &SurfaceCacheUniformsData) -> Result<()> {
         let bytes = pack_surface_cache_uniforms(data);
         self.ubos.slot_mut(frame).write(0, &bytes)?;
         self.prepared_frame_index[frame] = data.frame_index;
+        self.last_uniform_slot = Some(frame);
         Ok(())
     }
 

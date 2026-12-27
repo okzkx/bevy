@@ -1,5 +1,5 @@
 // patch 级空间滤波（compute）：沿活跃 patch 切平面以确定性对称 8 邻核（`SYM_OFFSETS`）
-// 步进 1.0 体素，叠加法线点积、切平面距离、置信度与相对方差权重归一化混合后写 `filtered_irradiance0`（b14）。
+// 按 `voxel * clamp(radius_cells, 0, 2.5)` 等距采样，叠加法线点积、切平面距离、置信度与相对方差权重归一化混合后写 `filtered_irradiance0`（b14）。
 //
 // 三条硬口径：
 // 1. **不原地写**：读 `patch_irradiance{0,1}`（estimation 本帧输出），写独立的 filtered 表，

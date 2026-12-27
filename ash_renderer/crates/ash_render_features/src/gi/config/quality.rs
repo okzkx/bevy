@@ -21,7 +21,7 @@ pub struct QualityPreset {
     pub mask_alpha_test: bool,
 }
 
-/// 画质档位：选档一次性写好九项；任何一项被单独改过就转 [`GiQuality::Custom`]
+/// 画质档位：选档一次性写齐全部画质画像项；任何一项被单独改过就转 [`GiQuality::Custom`]
 /// （[`GiQuality::of`] 反查，避免档位名与实际参数脱节）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GiQuality {

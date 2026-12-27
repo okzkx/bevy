@@ -142,10 +142,11 @@ pub struct GiPrepareContext<'a> {
     pub dirty_model_bounds: &'a [[f32; 4]],
 }
 
-/// 帧准备输出：录制束 + 本帧合成 pass 应绑的辐照度采样集 + 消费开关。
+/// 帧准备输出：录制束 + 合成采样集 + 只读 GI 表集（冻结态锁最后有效 UBO 槽）+ 消费开关。
 pub struct GiPreparedFrame {
     pub prepared: Prepared<GiFrameDraw>,
     pub scgi_set: DescSet,
+    pub gi_set: DescSet,
     pub scgi_consumer: bool,
 }
 
@@ -179,6 +180,7 @@ pub(crate) fn prepare_gi_frame(
         return Ok(GiPreparedFrame {
             prepared: Prepared::disabled("GiSettings.enabled=false"),
             scgi_set: scgi.sample_set(slot, false),
+            gi_set: tables.read_set(slot, false),
             scgi_consumer: false,
         });
     }
@@ -187,6 +189,7 @@ pub(crate) fn prepare_gi_frame(
         return Ok(GiPreparedFrame {
             prepared: Prepared::skipped("无相机"),
             scgi_set: scgi.sample_set(slot, false),
+            gi_set: tables.read_set(slot, false),
             scgi_consumer: false,
         });
     };
@@ -267,6 +270,7 @@ pub(crate) fn prepare_gi_frame(
         return Ok(GiPreparedFrame {
             prepared: Prepared::skipped("静态收敛冻结"),
             scgi_set: scgi.sample_set(slot, true),
+            gi_set: tables.read_set(slot, true),
             scgi_consumer,
         });
     }
@@ -302,9 +306,9 @@ pub(crate) fn prepare_gi_frame(
     let waves = if !defrag_needed || settings.defrag_waves == 0 {
         0
     } else if high_watermark {
-        settings.defrag_waves.clamp(1, 32).max(32)
+        32
     } else if big_scroll_free {
-        settings.defrag_waves.clamp(1, 32).max(16)
+        settings.defrag_waves.clamp(16, 32)
     } else {
         settings.defrag_waves.min(16)
     };
@@ -645,6 +649,7 @@ pub(crate) fn prepare_gi_frame(
     Ok(GiPreparedFrame {
         prepared: Prepared::recorded(draw),
         scgi_set,
+        gi_set,
         scgi_consumer: scgi_consumer_enabled(settings.scgi, has_upsample, false),
     })
 }

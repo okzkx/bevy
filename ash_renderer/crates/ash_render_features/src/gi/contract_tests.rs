@@ -168,7 +168,8 @@ fn screen_gather_uses_jittered_rank0_lookup_and_center_floor() {
     let gbuf = include_str!("../../../../shaders/scene/lighting/gbuffer_composite.wgsl");
     let refl = include_str!("../../../../shaders/scene/reflection/reflection_composite.wgsl");
     assert!(gbuf.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
-    assert!(refl.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
+    assert!(refl.contains("cov * max(eff_local - spec_occ, 0.0),"));
+    assert!(refl.contains("frame.ibl_enabled == 0u,"));
 }
 
 #[test]

@@ -106,6 +106,45 @@ impl SsaoSettingsPatch {
             && self.freeze_rotation.is_none()
             && self.direct_ao_strength.is_none()
     }
+
+    /// 校验补丁非空且全部字段处于合法区间（纯只读，校验失败不触碰资源脏标）。
+    ///
+    /// # Errors
+    /// 字段全缺省或任一字段越界时返回错误说明。
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.is_empty() {
+            return Err(
+                "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation / direct_ao_strength 之一",
+            );
+        }
+        let r = &SSAO_PARAM_RANGES;
+        if let Some(v) = self.radius_m
+            && !(v.is_finite() && v > 0.0 && v <= r.radius_max)
+        {
+            return Err("radius_m 需在 (0, 10] 米内");
+        }
+        if let Some(v) = self.bias
+            && !(v.is_finite() && r.bias_valid.contains(&v))
+        {
+            return Err("bias 需在 [0, 1] 米内");
+        }
+        if let Some(v) = self.intensity
+            && !(v.is_finite() && r.intensity_valid.contains(&v))
+        {
+            return Err("intensity 需在 [0, 4] 内");
+        }
+        if let Some(v) = self.steps
+            && !r.steps.contains(&v)
+        {
+            return Err("steps 需在 [1, 16] 内");
+        }
+        if let Some(v) = self.direct_ao_strength
+            && !(v.is_finite() && r.direct_ao_strength.contains(&v))
+        {
+            return Err("direct_ao_strength 需在 [0, 1] 内");
+        }
+        Ok(())
+    }
 }
 
 impl SsaoSettings {
@@ -114,37 +153,7 @@ impl SsaoSettings {
     /// # Errors
     /// 字段全缺省或任一字段越界时返回错误说明。
     pub fn apply_patch(&mut self, patch: SsaoSettingsPatch) -> Result<(), &'static str> {
-        if patch.is_empty() {
-            return Err(
-                "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation / direct_ao_strength 之一",
-            );
-        }
-        let r = &SSAO_PARAM_RANGES;
-        if let Some(v) = patch.radius_m
-            && !(v.is_finite() && v > 0.0 && v <= r.radius_max)
-        {
-            return Err("radius_m 需在 (0, 10] 米内");
-        }
-        if let Some(v) = patch.bias
-            && !(v.is_finite() && r.bias_valid.contains(&v))
-        {
-            return Err("bias 需在 [0, 1] 米内");
-        }
-        if let Some(v) = patch.intensity
-            && !(v.is_finite() && r.intensity_valid.contains(&v))
-        {
-            return Err("intensity 需在 [0, 4] 内");
-        }
-        if let Some(v) = patch.steps
-            && !r.steps.contains(&v)
-        {
-            return Err("steps 需在 [1, 16] 内");
-        }
-        if let Some(v) = patch.direct_ao_strength
-            && !(v.is_finite() && r.direct_ao_strength.contains(&v))
-        {
-            return Err("direct_ao_strength 需在 [0, 1] 内");
-        }
+        patch.validate()?;
         if let Some(v) = patch.enabled {
             self.enabled = v;
         }

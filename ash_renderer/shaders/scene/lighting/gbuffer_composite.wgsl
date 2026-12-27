@@ -158,7 +158,13 @@ fn apply_scgi(
     ao: f32,
 ) -> ScgiEnv {
     let ibl_on = frame.ibl_enabled != 0u;
-    let k_d_env = max(vec3f(1.0) - ibl.f_env, vec3f(0.0));
+    // 无 IBL 但开启 SCGI 时同样从 DFG LUT 计算 f_env，与开 IBL 室内保持一致的 (1 - f_env) 漫反射能量守恒与室内高光基底。
+    var f_env = ibl.f_env;
+    if (!ibl_on && frame.scgi.x != 0u) {
+        let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v_ibl, p_ibl);
+        f_env = pixel.f0 * ab.x + vec3f(ab.y);
+    }
+    let k_d_env = max(vec3f(1.0) - f_env, vec3f(0.0));
     var scgi_diffuse = select(ambient, ibl.diffuse * k_d_env * ao * occlusion, ibl_on);
     var scgi_specular = select(vec3f(0.0), ibl.specular, ibl_on);
     var spec_occ = 1.0;
@@ -170,11 +176,16 @@ fn apply_scgi(
         let micro_ao = occlusion * mix(1.0, ao, 0.90);
         let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
         let replacement = pixel.diffuseColor * k_d_env * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
+        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
         if (!ibl_on) {
             scgi_diffuse = mix(ambient, replacement, cov);
-            return ScgiEnv(scgi_diffuse, 1.0);
+            if (cov > 0.0) {
+                let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, occlusion, ao);
+                let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
+                scgi_specular = scgi_indoor_specular(irr_raw, gi_intensity, f_env, cov * eff_local);
+            }
+            return ScgiEnv(scgi_diffuse + scgi_specular, 0.0);
         }
-        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
         // 未覆盖退回项按相机级天空开放度兜底，避免封闭室内极少数空洞倒灌晴空漫反射/高光。
         let cam_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
         let fallback_diffuse = ibl.diffuse * k_d_env * ao * occlusion * cam_sky_gate;
@@ -183,16 +194,10 @@ fn apply_scgi(
         if (so_strength > 0.0) {
             let sky_base = mix(1.0, cam_sky_gate, so_strength);
             if (cov > 0.0) {
-                let scgi_luma = luma_rec709(irr_raw);
-                // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面因地面半球偏暗而虚高 gi_vis。
-                let ibl_iso = sh_coeffs[0].rgb * SH_Y00 * frame.ibl_intensity;
-                let ibl_luma = max(max(luma_rec709(ibl.irradiance), luma_rec709(ibl_iso)), 1e-3);
-                let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-                // 逐像素纯几何天空开放度：站在屋檐/拱廊下望向露天中庭时仍保留中庭明亮天空高光，
-                // 同时彻底封死密闭室内自发光附近的晴空高光倒灌。
+                // 逐像素纯几何半球天空开放度直驱宏观高光门控：密闭室内（<=0.01）严封为 0 杜绝晴空倒灌，
+                // 站在拱廊下望向中庭及室外背阴竖直玻璃幕墙按真实可见天空比例保留清晰天光反射。
                 let pixel_sky_open = clamp(textureLoad(scgi_sky_open, px_coord, 0).r, 0.0, 1.0);
-                let pixel_sky_gate = smoothstep(0.01, 0.22, pixel_sky_open);
-                let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis) * pixel_sky_gate;
+                let sky_macro = smoothstep(0.01, 0.15, pixel_sky_open) * sqrt(pixel_sky_open);
                 // 局部微表面与屏幕空间高光遮蔽（Lagarde）：与 reflection_composite 统一使用 (no_v_ibl, p_ibl)。
                 let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, occlusion, ao);
                 let sky_mix = mix(sky_base, mix(1.0, sky_macro, so_strength), cov);
@@ -200,7 +205,7 @@ fn apply_scgi(
                 spec_occ = sky_mix * eff_local;
                 // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底；乘 cov 保证 cov → 0+ C0 连续。
                 let indoor_weight = cov * max(eff_local - spec_occ, 0.0);
-                let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, ibl.f_env, indoor_weight);
+                let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
                 scgi_specular = ibl.specular * spec_occ + indoor_spec;
             } else {
                 spec_occ = sky_base;

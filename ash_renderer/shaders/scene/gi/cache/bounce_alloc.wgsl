@@ -87,7 +87,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     filtered_irradiance1[slot] = empty_irradiance;
     patch_statistics[slot].mean = vec4f(0.0);
     patch_statistics[slot].variance = vec4f(0.0);
-    // rank = 1（一跳离屏）或 2（二跳离屏，受活跃上限约束防自激膨胀）；均不享受屏幕预热
+    // rank = 1（仅接收一跳离屏请求），不享受屏幕预热
     patch_statistics[slot].state = next_rank;
     patch_statistics[slot].request = 0u;
     patch_statistics[slot].update_count = 0u;

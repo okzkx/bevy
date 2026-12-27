@@ -6,7 +6,7 @@
 // - `命中色` 来自 HDR 拷贝，已含曝光；被替换的环境高光包含按 `hdr_copy.a` 遮蔽后的室外 IBL 高光，
 //   以及同口径重建的 SCGI 室内低频高光基底，避免命中处双算偏亮或过度扣减成负值死黑。
 // - `w = 0`（天窗/粗糙面/未命中/边缘淡出到 0）时只是加 0，IEEE 精确恒等。
-// - IBL 关（`frame.ibl_enabled == 0`）时不减任何东西（合成端那时也没有 IBL/室内高光）。
+// - IBL 关（`frame.ibl_enabled == 0`）时，若 SCGI 开启仍按同口径扣减其室内低频高光基底，两者皆关时不扣减。
 // - 不做混合：全屏管线写满每像素，所以 `clear: None` 也不需要读旧 HDR。
 
 // #import core/frame
@@ -131,33 +131,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let f_env = pixel.f0 * ab.x + vec3f(ab.y);
     let ssr_spec = r.rgb * f_env;
     var spec = vec3f(0.0);
+    let spec_occ = clamp(base.a, 0.0, 1.0);
     if (frame.ibl_enabled != 0u) {
-        let spec_occ = clamp(base.a, 0.0, 1.0);
         spec = ibl_prefiltered(env_cube, ibl_sampler, reflect(-v, n), p_ibl, IBL_MAX_MIP)
             * f_env
             * frame.ibl_intensity
             * spec_occ;
-        if (frame.scgi.x != 0u) {
-            let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
-            if (so_strength > 0.0) {
-                let px_coord = vec2i(i32(in.clip.x), i32(in.clip.y));
-                let irr = scgi_at(px_coord);
-                let cov = clamp(irr.a, 0.0, 1.0);
-                if (cov > 0.0) {
-                    let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
-                    let ao = ssao_at(px_coord);
-                    // 与 gbuffer_composite 统一使用翻正面 no_v 与 specular AA 粗糙度 p_ibl，消除局部遮蔽扣减口径偏差。
-                    let local_spec_occ = ibl_local_specular_occlusion(
-                        no_v,
-                        p_ibl,
-                        matparam.g,
-                        ao,
-                    );
-                    let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
-                    let indoor_weight = cov * max(eff_local - spec_occ, 0.0);
-                    let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
-                    spec = spec + scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
-                }
+    }
+    // 无论 IBL 开或关，只要 SCGI 合成写入了室内低频高光基底，SSR 均按同口径扣减防纯叠加过能。
+    if (frame.scgi.x != 0u) {
+        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+        if (frame.ibl_enabled == 0u || so_strength > 0.0) {
+            let px_coord = vec2i(i32(in.clip.x), i32(in.clip.y));
+            let irr = scgi_at(px_coord);
+            let cov = clamp(irr.a, 0.0, 1.0);
+            if (cov > 0.0) {
+                let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
+                let ao = ssao_at(px_coord);
+                // 与 gbuffer_composite 统一使用翻正面 no_v 与 specular AA 粗糙度 p_ibl，消除局部遮蔽扣减口径偏差。
+                let local_spec_occ = ibl_local_specular_occlusion(
+                    no_v,
+                    p_ibl,
+                    matparam.g,
+                    ao,
+                );
+                let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
+                let indoor_weight = select(
+                    cov * max(eff_local - spec_occ, 0.0),
+                    cov * eff_local,
+                    frame.ibl_enabled == 0u,
+                );
+                let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
+                spec = spec + scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
             }
         }
     }

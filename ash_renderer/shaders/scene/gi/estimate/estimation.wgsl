@@ -147,9 +147,14 @@ fn cache_evaluate(
             let coarse_voxel = voxel_size(gi.volume.x, c);
             let delta = c_geo.position.xyz - p;
             let plane_dist = max(abs(dot(delta, n)), abs(dot(delta, c_n)));
-            // 细级联（c0 == 0）严格按 0.5·fine_voxel 阻断薄墙漏光；中远级联相邻回退（c == c0 + 1）
-            // 容忍拱券/曲面的 0.40·coarse_voxel 弦高，同时切向半径按粗体素尺度收口防跨室串光。
-            let plane_limit = select(max_plane, 0.40 * coarse_voxel, c0 >= 1u && c == c0 + 1u);
+            // 细级联严控平面距离防薄墙穿光；高分辨率下 c0==0 回退至次粗级联（coarse_voxel <= 1.0m）
+            // 与中远级联相邻回退适度放宽弦高容差，降低 Ultra/High 离屏多跳未命中掉黑。
+            let fine_next = c0 == 0u && c == 1u && coarse_voxel <= 1.0;
+            let plane_limit = select(
+                select(max_plane, 0.35 * coarse_voxel, fine_next),
+                0.40 * coarse_voxel,
+                c0 >= 1u && c == c0 + 1u,
+            );
             let max_dist = 1.5 * coarse_voxel;
             let coplanar_near = plane_dist <= plane_limit && dot(delta, delta) <= max_dist * max_dist;
             let band_match = in_transition_band

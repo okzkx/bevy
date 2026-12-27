@@ -116,6 +116,13 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
         ],
     },
     HostLayoutGate {
+        stem: Some("ssao_denoise"),
+        name: "PushDenoise",
+        wgsl_span: 16,
+        host_size: 16,
+        fields: &[("full_w", 0), ("full_h", 4), ("sigma", 8)],
+    },
+    HostLayoutGate {
         stem: Some("ssao_upsample"),
         name: "PushUpsample",
         wgsl_span: 16,

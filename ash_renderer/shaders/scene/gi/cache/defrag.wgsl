@@ -1,4 +1,4 @@
-// 表面缓存池保序整理（compute）：使用 256 元 workgroup Blelloch 独占前缀和替代并发原子抢号，
+// 表面缓存池保序整理（compute）：采用 256 元 workgroup Blelloch 独占前缀和，
 // 零空洞区零字节搬移且全程严格保序；翻页后于 ring[3] 落帧标使同帧剩余波次立即早退，
 // 同步更新 `dispatch_args[4]` 供下帧 `eviction` Indirect Dispatch。
 // #import gi/cell

@@ -86,7 +86,8 @@ fn cs_main(
         local_rank = atomicAdd(&wg_active, 1u);
         let stats = patch_statistics[slot];
         if (stats.update_count >= gi.frame.w) {
-            // 同时校验短/长均值一致性（相对偏差 <= 0.15），防止流送残影或未收敛漂移被提前冻死。
+            // 校验短/长均值一致性（按短时 EMA 方差缩减比例随 rel_sigma 自适应放宽，低噪区保持 0.15 下限），
+            // 既防止流送残影/跃变未稳前提前冻结，又确保稳态低样本场景正常达到收敛冻结门槛。
             let prev_irr = select(
                 patch_irradiance0[slot].l0.xyz,
                 patch_irradiance1[slot].l0.xyz,
@@ -95,7 +96,15 @@ fn cs_main(
             let long_luma = luma_rec709(max(prev_irr, vec3f(0.0)));
             let short_luma = luma_rec709(max(stats.mean.xyz, vec3f(0.0)));
             let drift = abs(short_luma - long_luma) / max(max(long_luma, short_luma), 0.25);
-            if (drift <= 0.15) {
+            let short_cap = clamp(gi.estimation_f.x, 0.5, 0.99);
+            let ema_sigma_scale = sqrt((1.0 - short_cap) / max(1.0 + short_cap, 1.0));
+            let rel_sigma = sqrt(clamp(
+                (stats.variance.x + stats.variance.y + stats.variance.z) * (1.0 / 3.0),
+                0.0,
+                16.0,
+            ));
+            let drift_limit = max(0.15, rel_sigma * ema_sigma_scale * 2.5);
+            if (drift <= drift_limit) {
                 atomicAdd(&wg_converged, 1u);
             }
         }

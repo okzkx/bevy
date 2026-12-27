@@ -1,5 +1,5 @@
 //! 1/4 屏幕目标（全彩 3×`RGBA8` L1 + L0 + 双帧 FP32/FP16 几何引导 + 独立持久时域历史）
-//! 与帧槽双缓冲全分辨率目标（`scgi_irradiance` 与 9-tap 几何平法线共享图 `flat_normal`）。
+//! 与帧槽双缓冲全分辨率目标（`scgi_irradiance`、`flat_normal` 与逐像素天空开放度 `sky_open`）。
 //!
 //! 静态预烘焙 16 组描述符集（`2 帧槽 × 2 帧奇偶 × 4 路由`），零运行期描述符写：
 //! - 4 组 1/4 L0+L1x/y/z 缓冲：`hist[0]`, `hist[1]`（独立时域历史，永不被空间去噪污染）+
@@ -54,7 +54,7 @@ pub enum ScgiRoute {
     Tmp0ToTmp1 = 3,
 }
 
-/// 1/4 屏幕目标集（19 个绑定）：
+/// 1/4 屏幕目标集（20 个绑定）：
 /// - `b0..b3`: `in_{l0,l1x,l1y,l1z}`（`SampledImage`，只读）
 /// - `b4..b7`: `out_{l0,l1x,l1y,l1z}`（`StorageImage`，只写）
 /// - `b8..b11`: `hist_{l0,l1x,l1y,l1z}`（`SampledImage`，上一帧持久历史）
@@ -138,7 +138,7 @@ impl GuideBundle {
     }
 }
 
-/// 1/4 全彩屏幕中间目标 + 双帧几何引导 + 帧槽双缓冲全分辨率辐照度与 9-tap 几何平法线目标 + 静态路由集。
+/// 1/4 全彩屏幕中间目标 + 双帧几何引导 + 帧槽双缓冲全分辨率辐照度/平法线/天空开放度目标 + 静态路由集。
 pub struct ScgiTargets {
     device: Device,
     layout: vk::DescriptorSetLayout,
