@@ -210,10 +210,20 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (cascade == INVALID_PATCH) {
         return;
     }
-    // 级联交界窄带 [0.88R, 1.0R] 奇帧兼顾次粗级联播种，保证边界平滑抖动双侧均有缓存。
+    // 级联交界窄带 [0.88R, 1.0R] 按时空蓝噪声叠加 16 帧周期黄金分割相位按线性概率 t 播种次粗级联，
+    // 彻底打破旧 (frame & 1) 与 seed_subsample 的模 2 同相锁死，令全部 16 子像素均能稳定覆盖细/粗双侧。
     let r_fine = cascade_radius(voxel_size(voxel_min, cascade), res);
-    if (cascade + 1u < cascades && (push.frame_index & 1u) == 1u && length(p - center) > r_fine * 0.88) {
-        cascade = cascade + 1u;
+    let band_start = r_fine * 0.88;
+    let dist = length(p - center);
+    if (cascade + 1u < cascades && dist > band_start) {
+        let t = (dist - band_start) / max(r_fine - band_start, 1e-4);
+        let cycle = (push.frame_index >> 4u) & 255u;
+        let dither = fract(
+            gi_ign(vec2f(low_coord), push.frame_index & 15u) + f32(cycle) * 0.61803399,
+        );
+        if (dither < t) {
+            cascade = cascade + 1u;
+        }
     }
     let key = lookup_cell_key_at_cascade(p, n, cascade, voxel_min, res, gi.cascade_offsets);
     let cell = key.cell;

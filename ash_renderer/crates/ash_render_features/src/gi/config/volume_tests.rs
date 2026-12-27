@@ -430,3 +430,45 @@ fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views(
     let zd_center = (zd_aabb.0 + zd_aabb.1) * 0.5;
     assert!(is_inside_cascade(zd_focus, zd_center, zd_outer_voxel, zd_cfg.res));
 }
+
+#[test]
+fn cascade_transition_seeding_covers_both_sides_for_all_16_subpixels() {
+    let alloc_wgsl = include_str!("../../../../../shaders/scene/gi/cache/patch_alloc.wgsl");
+    assert!(!alloc_wgsl.contains("(push.frame_index & 1u) == 1u"));
+    assert!(alloc_wgsl.contains("let cycle = (push.frame_index >> 4u) & 255u;"));
+
+    let ign_noise = |px: f32, py: f32| -> f32 {
+        let d = (px * 0.06711056 + py * 0.00583715).fract();
+        (52.9829189 * d).fract()
+    };
+    let gi_ign = |lx: u32, ly: u32, frame: u32| -> f32 {
+        let shift = (frame & 63) as f32 * 5.588238;
+        ign_noise(lx as f32 + shift, ly as f32 + shift * 0.618034)
+    };
+
+    // 验证过渡带中点（t = 0.5）在任意低分坐标下，全部 16 个子像素（含奇数列 (1,1)）在 16 轮内
+    // 均能稳定命中细/粗双侧级联且比例逼近 t。
+    for low in [(0u32, 0u32), (17, 29), (123, 88)] {
+        let mut fine_hits = [0u32; 16];
+        let mut coarse_hits = [0u32; 16];
+        for frame in 0u32..256 {
+            let (sx, sy) = seed_subsample(frame);
+            let sub = (sy * 4 + sx) as usize;
+            let cycle = (frame >> 4) & 255;
+            let dither = (gi_ign(low.0, low.1, frame & 15) + cycle as f32 * 0.61803399).fract();
+            if dither < 0.5 {
+                coarse_hits[sub] += 1;
+            } else {
+                fine_hits[sub] += 1;
+            }
+        }
+        for sub in 0..16 {
+            assert!(
+                fine_hits[sub] >= 7 && coarse_hits[sub] >= 7,
+                "low={low:?} sub={sub} 细/粗命中失衡：fine={} coarse={}",
+                fine_hits[sub],
+                coarse_hits[sub]
+            );
+        }
+    }
+}
