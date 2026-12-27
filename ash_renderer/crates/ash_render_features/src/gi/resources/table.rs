@@ -20,14 +20,13 @@ use ash_render_core::resident::tables::light_record::{LightRecord, LIGHT_RECORD_
 use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use super::table_schema::{
-    gi_frame_after_submission, misc_table_bytes, patch_table_bytes, GiEmissiveBuildStat,
-    SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE,
-    GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE, GI_EMISSIVE_CAPACITY,
-    GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE,
-    GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
-    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
-    GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS,
-    STATS_READBACK_SIZE,
+    gi_frame_after_submission, misc_table_bytes, patch_table_bytes, resolve_probe_gi_frame,
+    GiEmissiveBuildStat, SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY,
+    GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE,
+    GI_EMISSIVE_CAPACITY, GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY,
+    GI_EMISSIVE_CHUNK_SIZE, GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE,
+    GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS, STATS_READBACK_SIZE,
 };
 use super::uniforms::{
     initial_uniforms_for, pack_surface_cache_uniforms, SurfaceCacheUniformsData, GI_UBO_SIZE,
@@ -74,6 +73,8 @@ pub struct SurfaceCacheTable {
     cached_counters: [u32; GI_COUNTER_WORDS],
     cached_emissive_meta: [u32; GI_EMISSIVE_META_WORDS],
     submitted_gi: Option<SubmittedGiFrame>,
+    /// 最近一次完整提交的 GI 帧（冻结态保活，仅在关档/重建/卸载时清空，供稳态诊断探针复用）。
+    last_full_gi: Option<SubmittedGiFrame>,
     last_uniform_slot: Option<usize>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
     gate: GiGateSnapshot,
@@ -326,6 +327,7 @@ impl SurfaceCacheTable {
             cached_counters: [0; GI_COUNTER_WORDS],
             cached_emissive_meta: [0; GI_EMISSIVE_META_WORDS],
             submitted_gi: None,
+            last_full_gi: None,
             last_uniform_slot: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
@@ -423,8 +425,19 @@ impl SurfaceCacheTable {
         self.submitted_gi
     }
 
+    /// 供诊断探针读取的活跃 GI 帧元数据：活跃帧直返当帧，静态冻结态回退 `last_full_gi` 并标 `frozen = true`。
+    #[must_use]
+    pub fn active_gi_frame(&self) -> Option<(SubmittedGiFrame, bool)> {
+        resolve_probe_gi_frame(self.submitted_gi, self.last_full_gi, self.gate.frozen)
+    }
+
     pub fn invalidate_frame_submission(&mut self) {
         self.submitted_gi = None;
+    }
+
+    /// GI 关档或无相机重置时清空历史完整帧记录，禁止探针在非激活态读旧数据。
+    pub fn clear_last_full_gi(&mut self) {
+        self.last_full_gi = None;
     }
 
     pub fn mark_frame_submitted(
@@ -439,7 +452,7 @@ impl SurfaceCacheTable {
         if has_gi {
             self.stats_recorded[slot] = true;
         }
-        self.submitted_gi = gi_frame_after_submission(
+        let next = gi_frame_after_submission(
             SubmittedGiFrame {
                 slot,
                 frame_index: self.prepared_frame_index[slot],
@@ -450,6 +463,10 @@ impl SurfaceCacheTable {
             },
             has_gi,
         );
+        self.submitted_gi = next;
+        if let Some(full) = next {
+            self.last_full_gi = Some(full);
+        }
     }
 
     /// 帧槽 fence 等完后调用：消费并清位该槽的 160B 异步统计拷贝，防止关态/冻结帧重复收割旧值。
@@ -483,6 +500,7 @@ impl SurfaceCacheTable {
         self.cached_counters = [0; GI_COUNTER_WORDS];
         self.cached_emissive_meta = [0; GI_EMISSIVE_META_WORDS];
         self.submitted_gi = None;
+        self.last_full_gi = None;
         self.last_uniform_slot = None;
         self.gate = GiGateSnapshot::default();
         self.emissive_build = GiEmissiveBuildStat::default();

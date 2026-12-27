@@ -672,6 +672,7 @@ fn reset_inactive_state(
     state.gate.static_frames = 0;
     state.gate.frozen = false;
     scgi.reset_history();
+    tables.clear_last_full_gi();
     tables.publish_gate(GiGateSnapshot::default());
 }
 

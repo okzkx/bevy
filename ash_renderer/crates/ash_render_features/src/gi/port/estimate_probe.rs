@@ -41,6 +41,7 @@ struct PixelInput {
 fn pixel_input(
     world: &mut World,
     slot: usize,
+    frozen: bool,
     pixel: [u32; 2],
     normal_source: u32,
     targets: ProbeGBufferTargets,
@@ -121,11 +122,12 @@ fn pixel_input(
     let material = read_color(targets.matparam, sampled, 4)?;
     let hdr = read_color(targets.hdr, sampled, 8)?;
     let irradiance = if screen_current {
-        Some(read_color(
-            scgi.irradiance_image_for(slot),
-            vk::ImageLayout::GENERAL,
-            8,
-        )?)
+        let irr_img = if frozen {
+            scgi.irradiance_image()
+        } else {
+            scgi.irradiance_image_for(slot)
+        };
+        Some(read_color(irr_img, vk::ImageLayout::GENERAL, 8)?)
     } else {
         None
     };
@@ -290,18 +292,19 @@ pub fn read_gi_estimate_probe(
         let ctx = res::<Context>(world)?;
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("估计对账前排空失败"))?;
     }
-    let Some(submitted) = res::<RenderFeatureHost>(world)?
+    let Some((submitted, frozen)) = res::<RenderFeatureHost>(world)?
         .feature::<GiFeature>()
         .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
         .gpu()
         .tables()
-        .submitted_gi_frame()
+        .active_gi_frame()
     else {
         return Ok(json!({ "enabled": true, "alive": false, "reason": "not_ready" }));
     };
     let slot = submitted.slot;
     let submission = json!({
         "slot": slot,
+        "frozen": frozen,
         "gi_frame_index": submitted.frame_index,
         "normal_source": submitted.normal_source,
         "estimation": submitted.has_estimation,
@@ -326,7 +329,7 @@ pub fn read_gi_estimate_probe(
             }));
         }
         let PixelInput { surface, value } =
-            pixel_input(world, slot, pixel, submitted.normal_source, targets)?;
+            pixel_input(world, slot, frozen, pixel, submitted.normal_source, targets)?;
         input = value;
         input["submission"] = submission.clone();
         let Some((position, normal)) = surface else {
@@ -513,6 +516,7 @@ pub fn read_gi_estimate_probe(
     };
     Ok(json!({
         "enabled": true,
+        "frozen": frozen,
         "patch": patch,
         "alive": cell != INVALID_PATCH,
         "cell": if cell == INVALID_PATCH { json!(null) } else { json!(cell) },

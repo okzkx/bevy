@@ -96,7 +96,8 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         .gpu()
         .tables();
     let slot = tables
-        .submitted_gi_slot()
+        .active_gi_frame()
+        .map(|(f, _)| f.slot)
         .unwrap_or_else(|| frames.current_index());
     // 读取该槽 UBO 与设备侧光源采样前先等对应帧槽 fence 完成，消除在飞竞争。
     frames
@@ -521,17 +522,18 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
             "l1z": [l1z_raw[0], l1z_raw[1], l1z_raw[2], l1z_raw[3]],
         }));
     }
+    let active_gi = res::<RenderFeatureHost>(world)?
+        .feature::<GiFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+        .gpu()
+        .tables()
+        .active_gi_frame();
     Ok(json!({
         "pixel": pixel,
         "block": [block.x, block.y],
         "low_extent": { "width": low.width, "height": low.height },
-        "parity": res::<RenderFeatureHost>(world)?
-            .feature::<GiFeature>()
-            .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
-            .gpu()
-            .tables()
-            .submitted_gi_frame()
-            .map(|f| f.frame_index & 1),
+        "frozen": active_gi.is_some_and(|(_, frozen)| frozen),
+        "parity": active_gi.map(|(f, _)| f.frame_index & 1),
         "buffers": buffers,
     }))
 }

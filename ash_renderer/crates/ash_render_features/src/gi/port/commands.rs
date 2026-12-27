@@ -154,7 +154,7 @@ fn validate_params(p: &GiSetParams) -> Result<(), PortError> {
     if p.view.is_some_and(|v| v > r.view_max) {
         return Err(invalid_params(
             "view 越界（0 关 / 1 覆盖 / 2 级联 / 3 桶 / 4 rank / 5 心跳 / 6 池水位 / 7 位置偏离 / \
-             8 cell 归属 / 9 样本档与稀释 / 10 辐照度 / 11 方差 / 12 更新次数 / 13 rank 分布 / \
+             8 cell 归属 / 9 样本档与稀释 / 10 原始辐照度 / 11 方差 / 12 更新次数 / 13 滤波后世界辐照度 / \
              14 屏幕辐照度 / 15 覆盖率 / 16 cell 分类）",
         ));
     }

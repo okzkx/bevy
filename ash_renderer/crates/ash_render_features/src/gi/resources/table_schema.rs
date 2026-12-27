@@ -128,6 +128,22 @@ pub(super) fn gi_frame_after_submission(
     has_gi.then_some(frame)
 }
 
+/// 解析诊断探针可读取的 GI 帧元数据：活跃帧优先返回当帧，冻结态回退最近一次完整 GI 提交并标 `frozen = true`。
+#[must_use]
+pub fn resolve_probe_gi_frame(
+    submitted: Option<SubmittedGiFrame>,
+    last_full: Option<SubmittedGiFrame>,
+    frozen: bool,
+) -> Option<(SubmittedGiFrame, bool)> {
+    if let Some(frame) = submitted {
+        Some((frame, false))
+    } else if frozen {
+        last_full.map(|frame| (frame, true))
+    } else {
+        None
+    }
+}
+
 /// 显存读数（BRP 出账）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SurfaceCacheMemory {
@@ -212,6 +228,10 @@ mod tests {
         };
         assert_eq!(gi_frame_after_submission(frame, true), Some(frame));
         assert_eq!(gi_frame_after_submission(frame, false), None);
+        assert_eq!(resolve_probe_gi_frame(Some(frame), Some(frame), false), Some((frame, false)));
+        assert_eq!(resolve_probe_gi_frame(None, Some(frame), true), Some((frame, true)));
+        assert_eq!(resolve_probe_gi_frame(None, Some(frame), false), None);
+        assert_eq!(resolve_probe_gi_frame(None, None, true), None);
     }
 
     #[test]
