@@ -130,13 +130,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (dot(direction, world_normal) >= 0.0) {
         world_normal = -world_normal;
     }
+    let mip = clamp(2.0 + log2(max(hit.t, 0.25)), 1.5, 6.0);
     var albedo = material.base_color.rgb * geo.color.rgb;
     if (material.tex_base_color != NO_TEXTURE) {
         albedo = albedo * textureSampleLevel(
             textures[material.tex_base_color],
             samplers[material.sampler_index],
             geo.uv,
-            1.0,
+            mip,
         ).rgb;
     }
     var metallic = material.metallic;
@@ -145,10 +146,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             textures[material.tex_metallic_roughness],
             samplers[material.sampler_index],
             geo.uv,
-            1.0,
+            mip,
         ).b;
     }
-    albedo = albedo * (1.0 - clamp(metallic, 0.0, 1.0));
+    albedo = min(albedo * (1.0 - clamp(metallic, 0.0, 1.0)), vec3f(0.97));
 
     record.hit_pos = vec4f(world_pos, hit.t);
     record.hit_normal = vec4f(world_normal, solid_angle * light_weight);

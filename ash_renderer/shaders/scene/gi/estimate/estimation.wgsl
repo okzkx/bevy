@@ -2,7 +2,7 @@
 // - 半球采样采用均匀半球采样 + 标准 Ramamoorthi L1 辐照度 SH（L0=0.25、L1=0.50）：
 //   无地平线 1/cos 方差爆炸、保掠射反弹能量与法线贴图对比度、常量天空严格守恒 E(n) = πL；
 // - 方向光直接阴影采用 1-hit 硬件阴影射线（独立于 CSM 视锥裁剪与 PCF 漏光）；
-// - 天空未命中直接采样 IBL cubemap mip 1（消除每条 miss 射线的 16 步大气物理积分）；
+// - 天空未命中直接采样纯净 IBL cubemap mip 0（消除每条 miss 射线的 16 步大气物理积分与 GGX 预滤波糊化）；
 // - 命中材质补齐顶点色、金属度漫反射扣减、非均匀缩放余子式法线、距离 mip 与直中自发光 MIS；
 // - 热路径剔除诊断累加与额外阴影射线，计数器经 workgroup 共享内存聚合后统一原子落账；
 // - 仅更新 patch_statistics 的 mean/variance/update_count 字段，避免并发覆写 rank 1 心跳。
@@ -58,7 +58,6 @@ enable wgpu_binding_array;
 
 const RAY_TMAX: f32 = 3.4e38;
 const HIT_RADIANCE_MAX: f32 = 60000.0;
-const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 const SHADOW_RAY_TMIN: f32 = 0.002;
@@ -77,7 +76,7 @@ var<workgroup> wg_bounce_hits: atomic<u32>;
 var<workgroup> wg_bounce_misses: atomic<u32>;
 var<workgroup> wg_sky_open: atomic<u32>;
 
-// 未命中：采样已烘焙环境 cubemap mip 1；常量天空自检直返解析常量 L，零立方体量化误差。
+// 未命中：采样纯净环境 cubemap mip 0；常量天空自检直返解析常量 L，零立方体量化误差。
 fn environment_radiance(dir: vec3f) -> vec3f {
     if (frame.ibl_enabled == 0u) {
         return vec3f(0.0);
@@ -85,7 +84,7 @@ fn environment_radiance(dir: vec3f) -> vec3f {
     if (frame.sky_uniform.w > 0.5) {
         return frame.sky_uniform.rgb * frame.ibl_intensity;
     }
-    let sampled = textureSampleLevel(env_cube, ibl_sampler, dir, 1.0).rgb;
+    let sampled = textureSampleLevel(env_cube, ibl_sampler, dir, 0.0).rgb;
     return max(sampled, vec3f(0.0)) * frame.ibl_intensity;
 }
 
@@ -217,7 +216,7 @@ fn hit_radiance(
         face_normal = -face_normal;
     }
 
-    let mip = clamp(log2(max(hit.t * 0.5, 1.0)), 0.0, 6.0);
+    let mip = clamp(2.0 + log2(max(hit.t, 0.25)), 1.5, 6.0);
     var albedo = material.base_color.rgb * geo.color.rgb;
     if (material.tex_base_color != NO_TEXTURE) {
         albedo = albedo * textureSampleLevel(
@@ -236,12 +235,13 @@ fn hit_radiance(
             mip,
         ).b;
     }
-    let diffuse_albedo = albedo * (1.0 - saturate(metallic));
+    let diffuse_albedo = min(albedo * (1.0 - saturate(metallic)), vec3f(0.97));
 
     var radiance = vec3f(0.0);
     var sun_radiance = vec3f(0.0);
     let no_l = max(dot(world_normal, light_dir), 0.0);
-    if (no_l > 0.0 && any(frame.light_color.rgb > vec3f(0.0))) {
+    // 二跳太阳同步校核几何面法线，防止平滑插值顶点法线在背光斜面穿背打太阳阴影射线。
+    if (no_l > 0.0 && dot(face_normal, light_dir) > 0.0 && any(frame.light_color.rgb > vec3f(0.0))) {
         let shadow_origin = world_pos + face_normal * max(hit.t * 1e-3, 0.005);
         atomicAdd(&wg_rays, 1u);
         if (!trace_occluded_masked(shadow_origin, light_dir, SHADOW_RAY_TMIN, RAY_TMAX, RAY_MASK)) {
@@ -269,16 +269,16 @@ fn hit_radiance(
         }
         let clean_em = max(em, vec3f(0.0));
         if (max(clean_em.r, max(clean_em.g, clean_em.b)) > 1e-4) {
-            let hit_physical = min(clean_em * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
+            let hit_physical = emissive_clamp_physical(clean_em);
             let hit_emissive = hit_physical * emissive_intensity;
             var mis_w = 1.0;
-            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；与均匀半球 pdf = 1/(2π) 严格对齐。
+            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；用真实 d²（仅 1e-4 防除零）消除 <0.5m 近场黑洞。
             if (emissive_count > 0u && total_flux > 1e-6 && tri_area > 1e-6) {
                 let cos_tri = max(abs(dot(face_normal, incident_dir)), 1e-4);
                 let pdf_hemi = 1.0 / TWO_PI;
                 let flux_hit = emissive_triangle_flux(tri_area, hit_physical);
                 let p_tri_hit = flux_hit / total_flux;
-                let pdf_nee = p_tri_hit * max(hit.t * hit.t, EMISSIVE_MIN_DIST_SQ)
+                let pdf_nee = p_tri_hit * max(hit.t * hit.t, EMISSIVE_DIST_SQ_EPS)
                     / max(tri_area * cos_tri, 1e-8);
                 mis_w = power_heuristic(pdf_hemi, pdf_nee);
             }
@@ -377,29 +377,34 @@ fn emissive_cdf_sample(u: f32, emissive_count: u32, total_flux: f32) -> u32 {
     return lo;
 }
 
-// 自发光面积采样（NEE）：按功率概率 p_tri 选中三角形后均匀重心采样 + 硬件阴影射线，带立体角 PDF 供 MIS。
+// 自发光面积采样（NEE）：按功率概率 p_tri 选中三角形后用无 sqrt 低畸变重心采样、
+// 单面背面剔除、真实 d² 立体角 PDF（修复 <0.5m 黑洞）与贴图精确重心 UV 采样。
 fn emissive_area_sample(
     record: EmissiveTriangle,
     p_tri: f32,
-    u_primary: vec2f,
     u_secondary: vec2f,
     origin: vec3f,
     patch_normal: vec3f,
 ) -> NeeSample {
     let empty = NeeSample(vec3f(0.0), vec3f(0.0), 0.0, 0.0);
-    let r1 = sqrt(max(0.0, 1.0 - u_primary.y));
-    let b1 = r1 * (1.0 - u_secondary.x);
-    let b2 = r1 * u_secondary.x;
+    // 无 sqrt 低畸变正方形→三角形均匀映射，保持 R2 二维低差异分层性。
+    var b1 = u_secondary.x;
+    var b2 = u_secondary.y;
+    if (b1 + b2 > 1.0) {
+        b1 = 1.0 - b1;
+        b2 = 1.0 - b2;
+    }
+    let b0 = 1.0 - b1 - b2;
     let point = record.p0.xyz + record.e1.xyz * b1 + record.e2.xyz * b2;
     let to_point = point - origin;
     let distance_squared = dot(to_point, to_point);
-    if (distance_squared < 1e-8) {
+    if (distance_squared <= EMISSIVE_DIST_SQ_EPS) {
         return empty;
     }
     let distance = sqrt(distance_squared);
     let direction = to_point / distance;
     let cos_n = dot(patch_normal, direction);
-    if (cos_n <= 0.0 || distance <= 0.02) {
+    if (cos_n <= 0.0 || distance <= 0.01) {
         return empty;
     }
     let triangle_normal = cross(record.e1.xyz, record.e2.xyz);
@@ -407,17 +412,53 @@ fn emissive_area_sample(
     if (!(normal_length > 0.0)) {
         return empty;
     }
-    let cos_triangle = abs(dot(triangle_normal / normal_length, direction));
+    let object_slot = emissive_unpack_u23(record.e1.w);
+    let packed = emissive_unpack_u23(record.e2.w);
+    let double_sided = (packed & 1u) != 0u;
+    let flip_winding = (packed & 2u) != 0u;
+    let tri_idx = packed >> 2u;
+    var tri_n = triangle_normal / normal_length;
+    if (flip_winding) {
+        tri_n = -tri_n;
+    }
+    // 单面灯板仅朝正面发射（dot(tri_n, -direction) > 0），消除灯板背面穿墙漏光。
+    let cos_signed = dot(tri_n, -direction);
+    let cos_triangle = select(cos_signed, abs(cos_signed), double_sided);
     if (!(cos_triangle > 1e-4)) {
         return empty;
     }
-    atomicAdd(&wg_rays, 1u);
-    if (trace_occluded_masked(origin, direction, SHADOW_RAY_TMIN, distance - 0.02, RAY_MASK)) {
-        return empty;
+    let tmax = distance * 0.999 - 0.002;
+    if (tmax > SHADOW_RAY_TMIN) {
+        atomicAdd(&wg_rays, 1u);
+        if (trace_occluded_masked(origin, direction, SHADOW_RAY_TMIN, tmax, RAY_MASK)) {
+            return empty;
+        }
     }
-    let denom = max(distance_squared, EMISSIVE_MIN_DIST_SQ);
+    // 贴图自发光在遮挡通过后按真实重心 UV 精确采样并保色削顶；纯色自发光直用预计算值。
+    var em_radiance = record.emissive.rgb;
+    let obj = objects[object_slot];
+    let mat = materials[obj.material_index];
+    if (mat.tex_emissive != NO_TEXTURE && tri_idx * 3u + 2u < obj.index_count) {
+        let base = obj.first_index + tri_idx * 3u;
+        let o0 = (indices[base] + obj.vertex_base) * RAY_VERTEX_STRIDE_F32;
+        let o1 = (indices[base + 1u] + obj.vertex_base) * RAY_VERTEX_STRIDE_F32;
+        let o2 = (indices[base + 2u] + obj.vertex_base) * RAY_VERTEX_STRIDE_F32;
+        let uv0 = vec2f(vertices[o0 + 6u], vertices[o0 + 7u]);
+        let uv1 = vec2f(vertices[o1 + 6u], vertices[o1 + 7u]);
+        let uv2 = vec2f(vertices[o2 + 6u], vertices[o2 + 7u]);
+        let uv = uv0 * b0 + uv1 * b1 + uv2 * b2;
+        let em_mip = clamp(2.0 + log2(max(distance, 0.25)), 1.5, 6.0);
+        let tex_em = textureSampleLevel(
+            textures[mat.tex_emissive],
+            samplers[mat.sampler_index],
+            uv,
+            em_mip,
+        ).rgb;
+        em_radiance = emissive_clamp_physical(mat.emissive.rgb * tex_em);
+    }
+    let denom = max(distance_squared, EMISSIVE_DIST_SQ_EPS);
     let pdf_nee = p_tri * denom / max(record.p0.w * cos_triangle, 1e-8);
-    return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
+    return NeeSample(em_radiance * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
 fn is_near_dirty_box(p: vec3f) -> bool {
@@ -574,6 +615,7 @@ fn estimate_patch(gid_x: u32) {
     // 第二路（点光/聚光间接反弹 NEE + 纯算术 RIS 蓄水池重采样）：
     // 每个样本纯算术筛选 M=4（High/Ultra M=8）个 VPL，仅对胜出 1 个高贡献 VPL 发射重连接遮挡射线，
     // 零额外射线开销且保持数学无偏（W = weight_sum / (M · p_hat_win)）。
+    var nee_l0_sum = vec3f(0.0);
     let light_sample_count = gi.estimation_l.y;
     if (light_sample_count > 0u && gi.estimation_l.x > 0u) {
         let ris_m = min(select(4u, 8u, samples >= 4u), light_sample_count);
@@ -613,7 +655,9 @@ fn estimate_patch(gid_x: u32) {
                 }
             }
         }
-        gi_rgbl1_add_scaled(&estimate, punctual, 1.0 / f32(sample_count));
+        let inv_samples = 1.0 / f32(sample_count);
+        gi_rgbl1_add_scaled(&estimate, punctual, inv_samples);
+        nee_l0_sum = nee_l0_sum + punctual.l0 * inv_samples;
     }
 
     // 第三路（自发光功率重要性采样 NEE + Veach MIS）。
@@ -632,7 +676,7 @@ fn estimate_patch(gid_x: u32) {
                 continue;
             }
             let p_tri = flux / total_flux;
-            let s = emissive_area_sample(record, p_tri, primary, secondary, origin, normal);
+            let s = emissive_area_sample(record, p_tri, secondary, origin, normal);
             if (s.cos_n <= 0.0 || all(s.radiance == vec3f(0.0))) {
                 continue;
             }
@@ -642,7 +686,9 @@ fn estimate_patch(gid_x: u32) {
             let contrib = gi_clamp_radiance(s.radiance * weight, EMISSIVE_NEE_MAX_CONTRIB);
             gi_project_nee(&emissive_acc, contrib, s.direction);
         }
-        gi_rgbl1_add_scaled(&estimate, emissive_acc, 1.0 / f32(sample_count));
+        let inv_samples = 1.0 / f32(sample_count);
+        gi_rgbl1_add_scaled(&estimate, emissive_acc, inv_samples);
+        nee_l0_sum = nee_l0_sum + emissive_acc.l0 * inv_samples;
     }
 
     var previous: PatchIrradiance;
@@ -673,7 +719,12 @@ fn estimate_patch(gid_x: u32) {
         );
     }
     let new_l0_short = mix(estimate.l0, old_mean, vec3f(short_weight));
-    let instant_sun_share = clamp(sun_sample_luma / max(total_sample_luma, 1e-3), 0.0, 1.0);
+    // 太阳/天空占比在统一 L0 辐照度口径下纳入局部光与自发光 NEE 亮度，避免室内人造光区误判高太阳权重。
+    let inv_valid = 1.0 / f32(valid_samples);
+    let sun_l0_luma = sun_sample_luma * inv_valid * GI_SH_L0_HEMI;
+    let hemi_l0_luma = total_sample_luma * inv_valid * GI_SH_L0_HEMI;
+    let nee_l0_luma = luma_rec709(max(nee_l0_sum, vec3f(0.0)));
+    let instant_sun_share = clamp(sun_l0_luma / max(hemi_l0_luma + nee_l0_luma, 1e-3), 0.0, 1.0);
     let new_sun_exp = select(
         mix(old_sun_exp, instant_sun_share, 0.15),
         instant_sun_share,

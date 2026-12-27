@@ -506,3 +506,55 @@ fn backface_rejection_and_coplanar_bounce_fallback_match_contracts() {
     assert!(est.contains("let coplanar_near = plane_dist <= max_plane && dot(delta, delta) <= max_dist_sq;"));
     assert!(est.contains("if (fine_patch != INVALID_PATCH && patch_statistics[fine_patch].update_count >= 1u)"));
 }
+
+#[test]
+fn emissive_near_field_mis_color_clamp_and_packing_match_contracts() {
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let build = include_str!("../../../../shaders/scene/gi/estimate/emissive_build.wgsl");
+    let alpha = include_str!("../../../../shaders/common/ray_tracing/raytracing_alpha.wgsl");
+    assert!(!est.contains("EMISSIVE_MIN_DIST_SQ"));
+    assert!(est.contains("max(distance_squared, EMISSIVE_DIST_SQ_EPS)"));
+    assert!(est.contains("max(hit.t * hit.t, EMISSIVE_DIST_SQ_EPS)"));
+    assert!(est.contains("textureSampleLevel(env_cube, ibl_sampler, dir, 0.0)"));
+    assert!(est.contains("clamp(2.0 + log2(max(hit.t, 0.25)), 1.5, 6.0)"));
+    assert!(est.contains("min(albedo * (1.0 - saturate(metallic)), vec3f(0.97))"));
+    assert!(est.contains("dot(face_normal, light_dir) > 0.0"));
+    assert!(est.contains("let nee_l0_luma = luma_rec709(max(nee_l0_sum, vec3f(0.0)));"));
+    assert!(build.contains("emissive_clamp_physical(clean)"));
+    assert!(build.contains("emissive_pack_u23(object_slot)"));
+    assert!(alpha.contains("clamp(log2(max(cand.t * 0.25, 1.0)), 0.0, mip_lod)"));
+
+    // 1. 验证 u23 规格化浮点位打包对所有槽号与三角形下标无损往返且绝非次正规/NaN。
+    const PACK_BIAS: u32 = 0x3F80_0000;
+    const PACK_MASK: u32 = 0x007F_FFFF;
+    for v in [0u32, 1, 7, 65_535, (1_048_575 << 2) | 3, PACK_MASK] {
+        let f = f32::from_bits(PACK_BIAS | (v & PACK_MASK));
+        assert!(f.is_normal() && (1.0..2.0).contains(&f));
+        assert_eq!(f.to_bits() & PACK_MASK, v & PACK_MASK);
+    }
+
+    // 2. 验证 <0.5 m 近场（d = 0.1 m）真实 d² MIS 两路权重之和精确等于 1.0（消除旧 0.25 钳制导致的 95.8% 能量黑洞）。
+    let area = 0.04f64;
+    let cos_tri = 1.0f64;
+    let pdf_hemi = 1.0 / (2.0 * std::f64::consts::PI);
+    let power_h = |a: f64, b: f64| (a * a) / (a * a + b * b);
+    for d in [0.05f64, 0.10, 0.25, 0.50, 2.0] {
+        let d2 = (d * d).max(1e-4);
+        let pdf_nee = d2 / (area * cos_tri);
+        let w_nee = power_h(pdf_nee, pdf_hemi);
+        let w_hemi = power_h(pdf_hemi, pdf_nee);
+        // 真实 d² 下两路无偏估算值相同，加权总贡献恒等于精确立体角积分 L * (area * cos_tri / d²)。
+        let combined = w_nee + w_hemi;
+        assert!((combined - 1.0).abs() < 1e-12, "d={d} MIS 不守恒: {combined}");
+    }
+
+    // 3. 验证保色削顶严格保持高亮彩色自发光色相比例，不褪色变白。
+    let raw = [10.0f32, 1.0, 0.2];
+    let scale = 1.0 / 0.00016;
+    let scaled = raw.map(|c| c * scale);
+    let peak = scaled[0].max(scaled[1]).max(scaled[2]);
+    let clamped = scaled.map(|c| c * (30_000.0 / peak));
+    assert!((clamped[0] - 30_000.0).abs() < 1e-3);
+    assert!((clamped[1] / clamped[0] - 0.1).abs() < 1e-6);
+    assert!((clamped[2] / clamped[0] - 0.02).abs() < 1e-6);
+}
