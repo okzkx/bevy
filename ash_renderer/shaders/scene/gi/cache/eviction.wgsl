@@ -61,8 +61,8 @@ fn cs_main(
                     alive = true;
                 } else {
                     var demoted = false;
-                    // 只有过期的可见 patch 才降为 bounce；近期 rank 0 跨播种相位保持有效。
-                    if ((gi.frame.z & 1u) != 0u) {
+                    // 只有开启离屏 bounce 申请（gi.ring.w != 0）时才将过期可见 patch 降为 rank 1 续命。
+                    if (gi.ring.w != 0u) {
                         let rank = patch_statistics[slot].state & 0xFFu;
                         if (rank == 0u) {
                             patch_statistics[slot].state =

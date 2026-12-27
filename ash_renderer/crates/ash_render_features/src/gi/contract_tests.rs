@@ -89,7 +89,7 @@ fn recent_visible_patches_survive_all_seed_phases() {
     let source = include_str!("../../../../shaders/scene/gi/cache/eviction.wgsl");
     let age_gate = source.find("if (age <= gi.frame.y)").expect("age gate");
     let demotion = source
-        .find("if ((gi.frame.z & 1u) != 0u)")
+        .find("if (gi.ring.w != 0u)")
         .expect("bounce demotion");
     assert!(age_gate < demotion, "rank changes must follow expiration");
     let evict = |frame: u32, heartbeat: u32, rank: u8, bounce: bool| {

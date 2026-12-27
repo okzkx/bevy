@@ -1,5 +1,6 @@
-// 表面缓存池整理（compute）：压缩 ring 区间空洞，Phase 2 彻底清零本波旧槽 `patch_cell[src]`
-// 消除僵尸槽残留，翻页时同步更新 `dispatch_args[4]` 供下帧 `eviction` Indirect Dispatch。
+// 表面缓存池保序整理（compute）：使用 256 元 workgroup Blelloch 独占前缀和替代并发原子抢号，
+// 零空洞区零字节搬移且全程严格保序；翻页后于 ring[3] 落帧标使同帧剩余波次立即早退，
+// 同步更新 `dispatch_args[4]` 供下帧 `eviction` Indirect Dispatch。
 // #import gi/cell
 
 const DEFRAG_WAVE: u32 = 512u;
@@ -17,15 +18,31 @@ const DEFRAG_WAVE: u32 = 512u;
 @group(0) @binding(15) var<storage, read_write> filtered_irradiance1: array<PatchIrradiance>;
 @group(0) @binding(19) var<storage, read_write> dispatch_args: array<atomic<u32>, 16>;
 
+var<workgroup> wg_scan: array<u32, 256>;
+var<workgroup> wg_wave_base: u32;
+var<workgroup> wg_wave_live: u32;
+
 @compute @workgroup_size(256)
 fn cs_main(@builtin(local_invocation_index) lid: u32) {
     let capacity = u32(gi.volume.w);
+    if (capacity == 0u) {
+        return;
+    }
+    // 同帧前序波已完成翻页时剩余波直接早退，杜绝同帧重扫已压紧区间。
+    let flip_epoch = (gi.frame.x & 0x7FFFFFFFu) | 0x80000000u;
+    if (atomicLoad(&ring[3]) == flip_epoch) {
+        return;
+    }
     let flip = atomicLoad(&ring[0]);
     let read_config = 4u + flip * 4u;
     let write_config = 4u + (1u - flip) * 4u;
     let start = atomicLoad(&ring[read_config]);
-    let count = atomicLoad(&ring[read_config + 1u]);
+    let count = min(atomicLoad(&ring[read_config + 1u]), capacity);
     let scan = atomicLoad(&ring[read_config + 2u]);
+    if (count == 0u || scan >= count) {
+        return;
+    }
+    let wave_len = min(count - scan, DEFRAG_WAVE);
 
     // —— Phase 1（读相位）：本波两条源记录完整读入私有寄存器 ——
     let offset0 = scan + lid * 2u;
@@ -80,57 +97,88 @@ fn cs_main(@builtin(local_invocation_index) lid: u32) {
         }
     }
 
-    workgroupBarrier();
-    storageBarrier();
-
-    // —— Phase 2（清源相位）：所有已读取源槽统一清为 INVALID，保证搬空后零僵尸槽 ——
-    // 安全性：本波源区间 [scan, scan+512) 与前序波写区间 [0, write_count_prev) 严格不相交。
-    if (slot0 != INVALID_PATCH) {
-        patch_cell[slot0] = INVALID_PATCH;
-    }
-    if (slot1 != INVALID_PATCH) {
-        patch_cell[slot1] = INVALID_PATCH;
-    }
-
-    workgroupBarrier();
-    storageBarrier();
-
-    // —— Phase 3（写相位）：原子取号紧致回写，仅在 dst != src 时搬移重数据 ——
-    if (live0 == 1u) {
-        let dst_offset = atomicAdd(&ring[write_config + 1u], 1u);
-        let dst = (start + dst_offset) % capacity;
-        patch_cell[dst] = cell0;
-        if (dst != slot0) {
-            patch_geometry[dst] = geometry0;
-            patch_irradiance0[dst] = irradiance0_a;
-            patch_irradiance1[dst] = irradiance1_a;
-            patch_statistics[dst] = statistics0;
-            cell_patch[cell0] = dst;
-            filtered_irradiance0[dst] = filtered0_a;
-            filtered_irradiance1[dst] = filtered1_a;
-            atomicAdd(&counters[3], 1u);
+    // —— Phase 1.5（256 元 Blelloch 独占前缀和）：计算严格保序目标偏移 ——
+    wg_scan[lid] = live0 + live1;
+    for (var stride = 1u; stride < 256u; stride = stride << 1u) {
+        workgroupBarrier();
+        let idx = (lid + 1u) * (stride << 1u) - 1u;
+        if (idx < 256u) {
+            wg_scan[idx] = wg_scan[idx] + wg_scan[idx - stride];
         }
     }
-    if (live1 == 1u) {
-        let dst_offset = atomicAdd(&ring[write_config + 1u], 1u);
-        let dst = (start + dst_offset) % capacity;
-        patch_cell[dst] = cell1;
-        if (dst != slot1) {
-            patch_geometry[dst] = geometry1;
-            patch_irradiance0[dst] = irradiance0_b;
-            patch_irradiance1[dst] = irradiance1_b;
-            patch_statistics[dst] = statistics1;
-            cell_patch[cell1] = dst;
-            filtered_irradiance0[dst] = filtered0_b;
-            filtered_irradiance1[dst] = filtered1_b;
-            atomicAdd(&counters[3], 1u);
+    workgroupBarrier();
+    if (lid == 0u) {
+        let total_live = wg_scan[255u];
+        wg_wave_live = total_live;
+        wg_wave_base = atomicAdd(&ring[write_config + 1u], total_live);
+        wg_scan[255u] = 0u;
+    }
+    for (var stride = 128u; stride >= 1u; stride = stride >> 1u) {
+        workgroupBarrier();
+        let idx = (lid + 1u) * (stride << 1u) - 1u;
+        if (idx < 256u) {
+            let t = wg_scan[idx - stride];
+            wg_scan[idx - stride] = wg_scan[idx];
+            wg_scan[idx] = wg_scan[idx] + t;
+        }
+    }
+    workgroupBarrier();
+    storageBarrier();
+
+    // 零空洞快路径：前序区间与本波均无空洞时每个槽原地不动（dst == src），跳过全部写回实现零字节搬移。
+    let no_moves = wg_wave_base == scan && wg_wave_live == wave_len;
+    if (!no_moves) {
+        // —— Phase 2（清源相位）：清本波旧槽消除搬空后的僵尸槽残留 ——
+        if (slot0 != INVALID_PATCH) {
+            patch_cell[slot0] = INVALID_PATCH;
+        }
+        if (slot1 != INVALID_PATCH) {
+            patch_cell[slot1] = INVALID_PATCH;
+        }
+
+        workgroupBarrier();
+        storageBarrier();
+
+        // —— Phase 3（保序写相位）：按前缀和确定性落槽，仅在 dst != src 时搬移重数据 ——
+        let base_offset = wg_wave_base + wg_scan[lid];
+        var moved = 0u;
+        if (live0 == 1u) {
+            let dst = (start + base_offset) % capacity;
+            patch_cell[dst] = cell0;
+            if (dst != slot0) {
+                patch_geometry[dst] = geometry0;
+                patch_irradiance0[dst] = irradiance0_a;
+                patch_irradiance1[dst] = irradiance1_a;
+                patch_statistics[dst] = statistics0;
+                cell_patch[cell0] = dst;
+                filtered_irradiance0[dst] = filtered0_a;
+                filtered_irradiance1[dst] = filtered1_a;
+                moved = moved + 1u;
+            }
+        }
+        if (live1 == 1u) {
+            let dst = (start + base_offset + live0) % capacity;
+            patch_cell[dst] = cell1;
+            if (dst != slot1) {
+                patch_geometry[dst] = geometry1;
+                patch_irradiance0[dst] = irradiance0_b;
+                patch_irradiance1[dst] = irradiance1_b;
+                patch_statistics[dst] = statistics1;
+                cell_patch[cell1] = dst;
+                filtered_irradiance0[dst] = filtered0_b;
+                filtered_irradiance1[dst] = filtered1_b;
+                moved = moved + 1u;
+            }
+        }
+        if (moved > 0u) {
+            atomicAdd(&counters[3], moved);
         }
     }
 
     workgroupBarrier();
     storageBarrier();
 
-    // —— 游标推进；扫完区间翻转读/写配置并更新 eviction indirect 组数 ——
+    // —— 游标推进；扫完区间翻转读/写配置、记同帧翻页戳并更新 eviction indirect 组数 ——
     if (lid == 0u) {
         let new_scan = min(scan + DEFRAG_WAVE, count);
         atomicStore(&ring[read_config + 2u], new_scan);
@@ -141,6 +189,7 @@ fn cs_main(@builtin(local_invocation_index) lid: u32) {
             atomicStore(&ring[read_config + 1u], 0u);
             atomicStore(&ring[read_config + 2u], 0u);
             atomicStore(&ring[0], 1u - flip);
+            atomicStore(&ring[3], flip_epoch);
             atomicStore(&dispatch_args[4], (compacted + 63u) / 64u);
         }
     }

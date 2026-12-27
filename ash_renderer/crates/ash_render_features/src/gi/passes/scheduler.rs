@@ -16,9 +16,9 @@ use crate::gi::config::{
 };
 use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
-    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
-    COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY, GI_EMISSIVE_CAPACITY,
-    GI_LIGHT_SAMPLE_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
+    COUNTER_ALLOC, COUNTER_FREED, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED,
+    COUNTER_STAT_ESTIMATED, COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY,
+    GI_EMISSIVE_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use ash_render_core::resident::tables::light_record::LightRecord;
 use ash_render_core::stats::prepared::Prepared;
@@ -291,10 +291,23 @@ pub(crate) fn prepare_gi_frame(
     let ring_count = ring_words[RING_CONFIGS + ring_flip * 4 + 1];
     let ring_scan = ring_words[RING_CONFIGS + ring_flip * 4 + 2];
     let holes = ring_count.saturating_sub(active_patches);
+    let capacity_safe = config.capacity.max(1);
     let ring_holey = ring_count > 0
         && (holes * 100 >= ring_count * DEFRAG_HOLE_PERCENT
-            || ring_count * 2 >= config.capacity.max(1));
+            || ring_count * 2 >= capacity_safe);
     let defrag_needed = ring_holey || ring_scan > 0;
+    let high_watermark = ring_count * 4 >= capacity_safe * 3;
+    let big_scroll_free = counter_words[COUNTER_FREED] >= 1024
+        || (offsets_changed && ring_count * 2 >= capacity_safe);
+    let waves = if !defrag_needed || settings.defrag_waves == 0 {
+        0
+    } else if high_watermark {
+        settings.defrag_waves.clamp(1, 32).max(32)
+    } else if big_scroll_free {
+        settings.defrag_waves.clamp(1, 32).max(16)
+    } else {
+        settings.defrag_waves.min(16)
+    };
     let recent_allocs = counter_words[COUNTER_ALLOC];
     let has_sun = luma_rec709(req.light_color) > 1e-3;
     let has_lights = light_sample_count > 0 && light_count > 0;
@@ -373,7 +386,7 @@ pub(crate) fn prepare_gi_frame(
         cascades: config.cascades,
         capacity: config.capacity,
         cascade_offsets: offsets,
-        defrag_waves: settings.defrag_waves.min(16),
+        defrag_waves: waves,
         normal_source: settings.normal_source,
         seed_enabled: u32::from(settings.seed) | (u32::from(settings.patch_seeding) << 1),
         bounce_alloc: u32::from(settings.estimation && settings.bounce_alloc),
@@ -411,11 +424,6 @@ pub(crate) fn prepare_gi_frame(
     let (ring_buf, counters_buf, stats_readback_buf) = tables.stats_copy_handles(slot);
     let dispatch_args_buf = tables.dispatch_args_buf();
     let emissive_cdf_buf = tables.emissive_cdf_buf();
-    let waves = if defrag_needed {
-        settings.defrag_waves.min(16)
-    } else {
-        0
-    };
     let history_set = scgi.route_set(slot, frame_index, ScgiRoute::Tmp0ToHist);
     let history_valid = screen_chain && history_contiguous && scgi.initialized();
     let alloc = settings.seed.then(|| {
@@ -663,35 +671,5 @@ fn reset_inactive_state(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scgi_consumer_requires_current_frame_upsample_or_valid_frozen_history() {
-        assert!(!scgi_consumer_enabled(false, false, false));
-        assert!(!scgi_consumer_enabled(false, true, false));
-        assert!(!scgi_consumer_enabled(true, false, false));
-        assert!(scgi_consumer_enabled(true, true, false));
-        assert!(scgi_consumer_enabled(true, false, true));
-        assert!(scgi_consumer_enabled(true, true, true));
-        assert!(!scgi_consumer_enabled(false, false, true));
-    }
-
-    #[test]
-    fn ensure_runs_before_gate_and_re_enable_clears_history() {
-        let src = include_str!("scheduler.rs");
-        let ensure_pos = src.find("scgi.ensure(req.ctx, req.extent)?;").unwrap();
-        let gate_pos = src.find("step_gi_gate(").unwrap();
-        assert!(ensure_pos < gate_pos, "scgi.ensure 必须早于 step_gi_gate");
-        assert!(src.contains("scgi.reset_history();"));
-        assert!(src.contains("state.gate.world_settled = false;"));
-    }
-
-    #[test]
-    fn freeze_gate_does_not_mask_sun_or_env_changes_when_camera_is_indoors() {
-        let src = include_str!("scheduler.rs");
-        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
-        assert!(!prod.contains("enclosed_indoor"));
-        assert!(prod.contains("let gate_env_bake = req.env_bake;"));
-    }
-}
+#[path = "scheduler_tests.rs"]
+mod tests;

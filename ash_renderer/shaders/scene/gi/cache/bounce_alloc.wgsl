@@ -60,11 +60,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let capacity = u32(gi.volume.w);
-    let next_rank = clamp(request.cell.y, 1u, 2u);
-    if (next_rank >= 2u && atomicLoad(&ring[1]) >= min(capacity / 2u, 24576u)) {
+    // 严格收紧离屏建槽为 rank <= 1（仅接受一跳请求），阻断多跳自激膨胀。
+    if (request.cell.y > 1u) {
         atomicStore(&cell_marks[cell], 0u);
         return;
     }
+    let next_rank = 1u;
     let slot = ring_append(capacity);
     if (slot == INVALID_PATCH) {
         // 池满：归还标签允许后续帧重试，失败计数与播种共用同一个槽位

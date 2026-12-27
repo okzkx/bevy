@@ -586,8 +586,8 @@ fn estimate_patch(gid_x: u32) {
     let ray_tmin = GI_RAY_TMIN;
     let origin = position + normal * ray_offset;
     let light_dir = safe_light_dir(frame.dir_to_light.xyz);
-    let can_allocate = (gi.frame.z & 1u) != 0u && gi.ring.w != 0u && rank <= 1u;
-    let next_rank = min(rank + 1u, 2u);
+    let can_allocate = (gi.frame.z & 1u) != 0u && gi.ring.w != 0u && rank == 0u;
+    let next_rank = 1u;
     let emissive_count = min(dispatch_args[12], GI_EMISSIVE_CAPACITY);
     var total_flux = 0.0;
     if (emissive_count > 0u) {
