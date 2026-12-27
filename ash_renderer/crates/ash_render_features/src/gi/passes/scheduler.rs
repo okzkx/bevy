@@ -7,6 +7,7 @@ use bevy::math::{IVec3, Mat4, Vec3};
 use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::device::context::Context;
+use crate::gi::config::gate::luma_rec709;
 use crate::gi::config::volume::{cascade_offsets, resolve_volume_focus, MAX_CASCADES};
 use crate::gi::config::{
     emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
@@ -16,7 +17,7 @@ use crate::gi::config::{
 use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
     COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
-    COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY,
+    COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY, GI_EMISSIVE_CAPACITY,
     GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use ash_render_core::resident::tables::light_record::LightRecord;
@@ -29,7 +30,8 @@ use super::emissive::{
     GI_EMISSIVE_CHANGED_CAPACITY,
 };
 use super::estimation::{
-    bounce_alloc_groups, plan_estimation_budget, GiBounceAllocDraw, GiEstimationDraw,
+    bounce_alloc_groups, dynamic_rays_per_sample, plan_estimation_budget, GiBounceAllocDraw,
+    GiEstimationDraw,
 };
 use super::frame_draw::GiFrameDraw;
 use super::screen_chain::{build_screen_chain, grid_groups_8x8, ScreenChainDraws};
@@ -288,12 +290,19 @@ pub(crate) fn prepare_gi_frame(
             || ring_count * 2 >= config.capacity.max(1));
     let defrag_needed = ring_holey || ring_scan > 0;
     let recent_allocs = counter_words[COUNTER_ALLOC];
+    let has_sun = luma_rec709(req.light_color) > 1e-3;
+    let has_lights = light_sample_count > 0 && light_count > 0;
+    let emissive_tris = tables.cached_emissive_meta()[0].min(GI_EMISSIVE_CAPACITY);
+    let has_emissive =
+        settings.emissive_intensity > 0.0 && (emissive_tris > 0 || !state.emissive_built);
+    let rays_per_sample = dynamic_rays_per_sample(has_sun, has_lights, has_emissive);
     let budget_plan = plan_estimation_budget(
         active_patches,
         recent_allocs,
         settings.samples.max(1),
         settings.warmup.max(1),
         settings.rotation_stride.max(1),
+        rays_per_sample,
         settings.budget,
     );
 

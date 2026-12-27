@@ -258,7 +258,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // 级联交界窄带 [0.88R, 1.0R] 按时空蓝噪声叠加 16 帧周期黄金分割相位以线性概率 t 播种次粗级联；
     // 坑：不可用 frame & 1 奇偶切换，否则与 seed_subsample 模 2 同相锁死奇数列子像素。
     let r_fine = cascade_radius(voxel_size(voxel_min, cascade), res);
-    let band_start = r_fine * 0.88;
+    let band_start = r_fine * 0.93;
     let dist = length(p - center);
     if (cascade + 1u < cascades && dist > band_start) {
         let t = (dist - band_start) / max(r_fine - band_start, 1e-4);

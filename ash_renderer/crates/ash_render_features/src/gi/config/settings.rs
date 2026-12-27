@@ -150,7 +150,7 @@ impl Default for GiSettings {
             spatial_radius: 1.25,
             temporal_filter: false,
             temporal_smoothing: 0.25,
-            rotation_stride: 3,
+            rotation_stride: 1,
             lookup_samples: 4,
             denoise_passes: 2,
             upsample_bilinear: false,

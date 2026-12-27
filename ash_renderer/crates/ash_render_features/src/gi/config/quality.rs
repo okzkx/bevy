@@ -2,7 +2,7 @@
 
 use super::settings::GiSettings;
 
-/// 一档画质画像的九项参数（采样 / 滤波 / 去噪 / 预算 / bounce 申请一并设定）。
+/// 一档画质画像的核心参数（采样 / 滤波 / 去噪 / 预算 / 体素分辨率 / 多跳与 bounce 申请一并设定）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QualityPreset {
     pub samples: u32,
@@ -14,6 +14,9 @@ pub struct QualityPreset {
     pub spatial_radius: f32,
     pub defrag_waves: u32,
     pub rotation_stride: u32,
+    pub res: u32,
+    pub multi_bounce: bool,
+    pub spatial_filter: bool,
     pub bounce_alloc: bool,
     pub mask_alpha_test: bool,
 }
@@ -45,6 +48,9 @@ impl GiQuality {
             spatial_radius: 1.0,
             defrag_waves: 2,
             rotation_stride: 4,
+            res: 32,
+            multi_bounce: false,
+            spatial_filter: false,
             bounce_alloc: false,
             mask_alpha_test: false,
         };
@@ -57,7 +63,10 @@ impl GiQuality {
             denoise_passes: 2,
             spatial_radius: 1.25,
             defrag_waves: 2,
-            rotation_stride: 3,
+            rotation_stride: 1,
+            res: 32,
+            multi_bounce: true,
+            spatial_filter: true,
             bounce_alloc: true,
             mask_alpha_test: true,
         };
@@ -70,7 +79,10 @@ impl GiQuality {
             denoise_passes: 3,
             spatial_radius: 1.5,
             defrag_waves: 4,
-            rotation_stride: 2,
+            rotation_stride: 1,
+            res: 48,
+            multi_bounce: true,
+            spatial_filter: true,
             bounce_alloc: true,
             mask_alpha_test: true,
         };
@@ -84,6 +96,9 @@ impl GiQuality {
             spatial_radius: 1.5,
             defrag_waves: 8,
             rotation_stride: 1,
+            res: 64,
+            multi_bounce: true,
+            spatial_filter: true,
             bounce_alloc: true,
             mask_alpha_test: true,
         };
@@ -111,12 +126,23 @@ impl GiQuality {
         settings.spatial_radius = p.spatial_radius;
         settings.defrag_waves = p.defrag_waves;
         settings.rotation_stride = p.rotation_stride;
+        if settings.config.res != p.res {
+            let target_size = settings.config.size();
+            settings.config = super::volume::SurfaceCacheConfig::from_size(
+                target_size,
+                p.res,
+                settings.config.cascades,
+                settings.config.capacity,
+            );
+        }
+        settings.multi_bounce = p.multi_bounce;
+        settings.spatial_filter = p.spatial_filter;
         settings.bounce_alloc = p.bounce_alloc;
         settings.mask_alpha_test = p.mask_alpha_test;
         settings.quality = self;
     }
 
-    /// 反查：九项与哪一档完全一致就是哪一档，否则 `Custom`。
+    /// 反查：全部画像项与哪一档完全一致就是哪一档，否则 `Custom`。
     #[must_use]
     pub fn of(settings: &GiSettings) -> Self {
         let fields = |p: QualityPreset| {
@@ -129,6 +155,9 @@ impl GiQuality {
                 && (p.spatial_radius - settings.spatial_radius).abs() < 1e-6
                 && p.defrag_waves == settings.defrag_waves
                 && p.rotation_stride == settings.rotation_stride
+                && p.res == settings.config.res
+                && p.multi_bounce == settings.multi_bounce
+                && p.spatial_filter == settings.spatial_filter
                 && p.bounce_alloc == settings.bounce_alloc
                 && p.mask_alpha_test == settings.mask_alpha_test
         };

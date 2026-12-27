@@ -257,11 +257,17 @@ impl RenderFeature for GiFeature {
         let volume_aabb_ready = bb.scene.volume_aabb_ready;
         let outdoor_factor = bb.scene.outdoor_factor;
 
-        // 场景卸载后的表重建与自适应 Volume 收敛在单次排空内，避免同帧双重建。
+        // 场景卸载后的表重建与自适应 Volume 收敛在单次排空内，避免同帧双重建；保留当前画质档位 res。
         if self.pending_scene_reset {
             self.pending_scene_reset = false;
             let mut cfg = if self.settings.auto_volume {
-                SurfaceCacheConfig::default()
+                let default_cfg = SurfaceCacheConfig::default();
+                SurfaceCacheConfig::from_size(
+                    default_cfg.size(),
+                    self.settings.config.res,
+                    default_cfg.cascades,
+                    self.settings.config.capacity,
+                )
             } else {
                 self.settings.config
             };
@@ -288,7 +294,9 @@ impl RenderFeature for GiFeature {
             volume_aabb_ready,
         )? {
             self.state.on_table_rebuilt();
-            self.pending_adapted_config = Some(self.settings.config);
+            if self.settings.auto_volume {
+                self.pending_adapted_config = Some(self.settings.config);
+            }
         }
 
         let mut prepared = self.gpu.prepare(GiPrepareContext {

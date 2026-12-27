@@ -36,20 +36,60 @@ fn gi_uint_to_float01(x: u32) -> f32 {
     return min(f32(x) * 2.3283064365386963e-10, GI_ONE_MINUS_EPSILON);
 }
 
-// Kronecker 2D 采样器状态（`QrngKronecker2D` 的两个字段）。
+// Kronecker 2D 采样器状态（支持独立 2D Cranley-Patterson 相位平移与空间蓝噪声锁定下标）。
 struct GiR2 {
-    // Cranley-Patterson 旋转种子（= patch 哈希）。
-    cp_seed: u32,
-    // 已按种子平移过的样本下标（模 2^20）。
+    // 偶数维与奇数维独立的 32 位定点数 Cranley-Patterson 相位平移。
+    cp_x: u32,
+    cp_y: u32,
+    // 样本下标（模 2^20）。
     index: u32,
 }
 
-// 初始化：`startIndex` 是本次估计的样本起点（预热期与稳态期不同，见 estimation.wgsl）。
+// 通用初始化：白噪声哈希去相关（供光源/自发光列表等无需空间反相的场景复用）。
 fn gi_r2_init(seed: u32, start_index: u32) -> GiR2 {
     var s: GiR2;
-    s.cp_seed = seed;
+    s.cp_x = seed;
+    s.cp_y = low_bias_hash_32(seed ^ 0x9E3779B9u);
     s.index = (start_index + seed) % GI_R2_PERIOD;
     return s;
+}
+
+// 空间蓝噪声初始化：相邻体素以同一步进下标并行推进，仅通过 2D 蓝噪声相位平移实现误差高频反相。
+fn gi_r2_init_spatial(cp_phase: vec2u, start_index: u32) -> GiR2 {
+    var s: GiR2;
+    s.cp_x = cp_phase.x;
+    s.cp_y = cp_phase.y;
+    s.index = start_index % GI_R2_PERIOD;
+    return s;
+}
+
+// 8×8×8 3D 蓝噪声空间相位：按体素存储坐标逐位交错奇偶校验使正交/对角邻格相位反相，
+// 同 (cascade, bucket) 共用固定平移保持共面反相不变式，低 23 位微抖打破远距周期重复。
+fn gi_spatial_blue_noise_phase(
+    sx: u32,
+    sy: u32,
+    sz: u32,
+    cascade: u32,
+    bucket: u32,
+    cell: u32,
+) -> vec2u {
+    var bx = 0u;
+    var by = 0u;
+    for (var b = 0u; b < 3u; b = b + 1u) {
+        let x = (sx >> b) & 1u;
+        let y = (sy >> b) & 1u;
+        let z = (sz >> b) & 1u;
+        let p = x ^ y ^ z;
+        let shift = 29u - b * 3u;
+        bx = bx | (((p << 2u) | (x << 1u) | z) << shift);
+        by = by | (((p << 2u) | (y << 1u) | x) << shift);
+    }
+    let cb_shift_x = low_bias_hash_32(cascade * 31u + bucket * 0x9E3779B9u + 0x243F6A88u);
+    let cb_shift_y = low_bias_hash_32(cascade * 53u + bucket * 0x85EBCA6Bu + 0xB7E15162u);
+    let fine = low_bias_hash_32(cell);
+    let fine_x = fine & 0x007FFFFFu;
+    let fine_y = low_bias_hash_32(fine ^ 0xA5A5A5A5u) & 0x007FFFFFu;
+    return vec2u(bx + cb_shift_x + fine_x, by + cb_shift_y + fine_y);
 }
 
 // alpha 表（R2 + K21_2，值已乘 2^32）用 switch 取，避免动态下标索引常量数组。
@@ -72,7 +112,8 @@ fn gi_r2_alpha(dimension: u32) -> u32 {
 
 // 取一维样本：Kronecker 序列 `cpRot + alpha·index`（u32 回绕即模 1）。
 fn gi_r2_float(s: GiR2, dimension: u32) -> f32 {
-    let rot = s.cp_seed + 3646589397u * (dimension / 4u);
+    let base_cp = select(s.cp_x, s.cp_y, (dimension & 1u) != 0u);
+    let rot = base_cp + 3646589397u * (dimension / 2u);
     return gi_uint_to_float01(rot + gi_r2_alpha(dimension) * s.index);
 }
 

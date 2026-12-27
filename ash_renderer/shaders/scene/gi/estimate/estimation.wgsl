@@ -553,17 +553,33 @@ fn estimate_patch(gid_x: u32) {
         }
     }
 
+    // 轮转期用连续轮次 `frame / effective_stride` 驱动 R2 下标，防止跳帧采样与 R2 常量发生数论共振塌缩。
+    let turn_index = select(
+        gi.frame.x,
+        gi.frame.x / effective_stride,
+        !is_priority && effective_stride > 1u,
+    );
     let samples = max(gi.estimation.x, 1u);
     let warmup = max(gi.estimation.y, 1u);
     let warm = old_count == 0u && rank == 0u;
     var sample_count = samples;
-    var sample_offset = samples * (gi.frame.x + warmup);
+    var sample_offset = samples * (turn_index + warmup);
     if (warm) {
         sample_count = samples * warmup;
-        sample_offset = (gi.frame.x + 1u) * samples;
+        sample_offset = (turn_index + 1u) * samples;
     }
 
-    var rng = gi_r2_init(cell_seed, sample_offset);
+    let res_u = u32(gi.volume.y);
+    let cells_per_cascade = res_u * res_u * res_u * BUCKETS_PER_CELL;
+    let cell_c = cell / cells_per_cascade;
+    let cell_rem = cell % cells_per_cascade;
+    let cell_plane = cell_rem / BUCKETS_PER_CELL;
+    let cell_b = cell_rem % BUCKETS_PER_CELL;
+    let cell_sx = cell_plane / (res_u * res_u);
+    let cell_sy = (cell_plane / res_u) % res_u;
+    let cell_sz = cell_plane % res_u;
+    let spatial_phase = gi_spatial_blue_noise_phase(cell_sx, cell_sy, cell_sz, cell_c, cell_b, cell);
+    var rng = gi_r2_init_spatial(spatial_phase, sample_offset);
     let normal_basis = gi_tangent_basis(normal);
     let cam_dist = length(frame.camera_pos.xyz - position);
     let ray_offset = gi_ray_origin_offset(gi.volume.x, cam_dist);
@@ -728,7 +744,7 @@ fn estimate_patch(gid_x: u32) {
     old_estimate.l1z = previous.l1z.xyz;
 
     let short_hysteresis = gi.estimation_f.x;
-    let short_cap = min(short_hysteresis, 0.75);
+    let short_cap = clamp(short_hysteresis, 0.5, 0.99);
     let update_max = gi.frame.w;
     let new_estimate_update_count = max((valid_samples + samples - 1u) / samples, 1u);
     let new_count = min(old_count + new_estimate_update_count, update_max);

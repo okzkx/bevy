@@ -107,7 +107,7 @@ impl GiGpu {
         self.tables.reset_cached_stats();
     }
 
-    /// 场景自适应 Volume 规格：场景包围盒就绪后按三轴尺度调整级联与最细体素。
+    /// 场景自适应与档位分辨率表同步：按三轴尺度或画质档位 `res` 变化热重建常驻表。
     pub(super) fn maybe_adapt_volume(
         &mut self,
         ctx: &Context,
@@ -116,35 +116,48 @@ impl GiGpu {
         instance_count: u32,
         aabb_ready: bool,
     ) -> Result<bool> {
-        let scene_diag = scene_extents.length();
-        if !settings.enabled
-            || !settings.auto_volume
-            || instance_count == 0
-            || !aabb_ready
-            || !scene_extents.is_finite()
-            || !(scene_diag.is_finite() && scene_diag > 1.0)
-        {
+        if !settings.enabled {
             return Ok(false);
         }
-        let desired = auto_config_for_bounds(settings.config, scene_extents);
+        let scene_diag = scene_extents.length();
+        let can_adapt = settings.auto_volume
+            && instance_count > 0
+            && aabb_ready
+            && scene_extents.is_finite()
+            && scene_diag.is_finite()
+            && scene_diag > 1.0;
+        let desired = if can_adapt {
+            auto_config_for_bounds(settings.config, scene_extents)
+        } else {
+            settings.config
+        };
+        if !desired.problems().is_empty() {
+            return Ok(false);
+        }
         let current = self.tables.config();
-        if (desired.cascades, desired.voxel_min.to_bits())
-            == (current.cascades, current.voxel_min.to_bits())
-        {
+        if (
+            desired.res,
+            desired.cascades,
+            desired.capacity,
+            desired.voxel_min.to_bits(),
+        ) == (
+            current.res,
+            current.cascades,
+            current.capacity,
+            current.voxel_min.to_bits(),
+        ) {
             return Ok(false);
         }
         unsafe { ctx.device.device_wait_idle()? };
         self.rebuild_table(ctx, desired)?;
         settings.config = desired;
         info!(
-            "GI 自适应 Volume：场景尺寸 ({:.1}×{:.1}×{:.1} m，对角线 {:.1} m) → {} 级联（覆盖 {:.0} m，最细体素 {:.2} m）",
-            scene_extents.x,
-            scene_extents.y,
-            scene_extents.z,
-            scene_diag,
+            "GI 表面缓存表同步：res={} / {} 级联（覆盖 {:.0} m，最细体素 {:.3} m，池容量 {}）",
+            desired.res,
             desired.cascades,
             desired.size(),
             desired.voxel_min,
+            desired.capacity,
         );
         Ok(true)
     }

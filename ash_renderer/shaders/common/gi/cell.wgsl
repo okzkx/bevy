@@ -4,7 +4,7 @@
 //
 // 表面缓存格子/体素定位口径：
 // - 一条 patch 的身份 = (级联, 世界体素, 方向桶)；世界体素 → 存储槽的映射与相机位置无关。
-// - 级联归属用球判据（距离 < voxel·(res/2−1.5)），存储是立方体，角落 cell 判出界不分配。
+// - 级联归属用球判据（距离 < voxel·(res/2−0.55)），存储是立方体，角落 cell 判出界不分配。
 // - 方向桶复用 core/octahedral.wgsl 的 4×4 八面体映射（16 桶），不另写一份。
 // #import core/frame
 // #import core/math
@@ -90,9 +90,9 @@ fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     return voxel_min * exp2(f32(cascade));
 }
 
-// 级联球判据半径：配合 2-体素对齐滚动步长与体素微扰，留足 1.5 体素安全余量防越界钳位。
+// 级联球判据半径：配合 1-体素对齐滚动步长（±0.5·v）与体素微扰（±0.01·v），留足 0.55 体素余量防越界钳位。
 fn cascade_radius(voxel: f32, res: u32) -> f32 {
-    return voxel * max(f32(res) * 0.5 - 1.5, 0.5);
+    return voxel * max(f32(res) * 0.5 - 0.55, 0.5);
 }
 
 // 球判据：位置落在该级内 = 到 Volume 中心距离 < cascade_radius。
