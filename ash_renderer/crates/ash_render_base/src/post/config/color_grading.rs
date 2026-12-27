@@ -264,14 +264,18 @@ mod tests {
         if p.active <= 0.5 {
             return px;
         }
-        let mut c = [
-            srgb_encode(px[0].clamp(0.0, 1.0)),
-            srgb_encode(px[1].clamp(0.0, 1.0)),
-            srgb_encode(px[2].clamp(0.0, 1.0)),
+        // 与 present_tonemap.wgsl 同步：白平衡在线性域施加，再进显示域 sRGB 做对比/饱和/LGG。
+        let s = p.strength.clamp(0.0, 1.0);
+        let linear_wb = [
+            (px[0] * (1.0 + (p.wb_gain[0] - 1.0) * s)).clamp(0.0, 1.0),
+            (px[1] * (1.0 + (p.wb_gain[1] - 1.0) * s)).clamp(0.0, 1.0),
+            (px[2] * (1.0 + (p.wb_gain[2] - 1.0) * s)).clamp(0.0, 1.0),
         ];
-        for (v, g) in c.iter_mut().zip(p.wb_gain) {
-            *v *= g;
-        }
+        let mut c = [
+            srgb_encode(linear_wb[0]),
+            srgb_encode(linear_wb[1]),
+            srgb_encode(linear_wb[2]),
+        ];
         if (p.contrast - 1.0).abs() > 1e-6 {
             for v in &mut c {
                 *v = contrast_scurve_channel(*v, p.pivot, p.contrast);
@@ -297,14 +301,13 @@ mod tests {
             *v = v.clamp(0.0, 1.0);
         }
         let graded = [srgb_decode(c[0]), srgb_decode(c[1]), srgb_decode(c[2])];
-        let s = p.strength.clamp(0.0, 1.0);
         if s >= 1.0 {
             return graded;
         }
         [
-            (px[0] + (graded[0] - px[0]) * s).clamp(0.0, 1.0),
-            (px[1] + (graded[1] - px[1]) * s).clamp(0.0, 1.0),
-            (px[2] + (graded[2] - px[2]) * s).clamp(0.0, 1.0),
+            (linear_wb[0] + (graded[0] - linear_wb[0]) * s).clamp(0.0, 1.0),
+            (linear_wb[1] + (graded[1] - linear_wb[1]) * s).clamp(0.0, 1.0),
+            (linear_wb[2] + (graded[2] - linear_wb[2]) * s).clamp(0.0, 1.0),
         ]
     }
 

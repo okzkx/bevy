@@ -165,7 +165,8 @@ fn apply_scgi(
         let cov = clamp(irr.a, 0.0, 1.0);
         let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
         let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
-        let micro_ao = mix(1.0, min(occlusion, ao), 0.35);
+        // 烘焙材质 AO 100% 保留体素解析不到的微腔体，屏幕 SSAO 以高权重压实墙根与家具接触影。
+        let micro_ao = occlusion * mix(1.0, ao, 0.90);
         let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
         let replacement = pixel.diffuseColor * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
         scgi_diffuse = mix(ibl.diffuse * ao * occlusion, replacement, cov);

@@ -58,7 +58,7 @@ pub(crate) static IBL_SH_CHECK_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     ],
 );
 
-/// GlobalProbe 投影：b0 = mip0 cube 采样、b1 = 采样器、b2 = 16 桶 buffer。
+/// GlobalProbe 投影：b0 = 全链 cube 采样（采预滤波 mip 2.0）、b1 = 采样器、b2 = 16 桶 buffer。
 pub(crate) static IBL_GLOBAL_PROBE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "ibl_global_probe",
     &[
@@ -287,9 +287,14 @@ impl IblDescriptorSets {
             writer.submit(device)?;
         }
         {
+            // 绑定全链 cubemap 视图（prefilter 后全子资源已转 SHADER_READ_ONLY_OPTIMAL，供 global_probe 采 mip 2）。
             let mut writer = DescriptorWriter::new(&IBL_GLOBAL_PROBE_SET_DESC, probe_set);
             writer
-                .image(0, targets.mip0_view(), vk::ImageLayout::GENERAL)
+                .image(
+                    0,
+                    targets.full_view(),
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                )
                 .sampler(1, targets.sampler())
                 .buffer(2, targets.probe_buffer(), 0, IBL_PROBE_BUFFER_SIZE);
             writer.submit(device)?;

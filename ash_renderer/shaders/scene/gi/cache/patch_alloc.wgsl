@@ -2,10 +2,10 @@
 // 级联/桶/cell → 解析 patch（刷新或新分配）。只负责池槽分配与生命周期初始化。
 //
 // 接口：
-// - set0 b0：每帧 UBO（inv_view_proj 反投影、ibl_enabled/ibl_mode/ibl_intensity 种子）。
+// - set0 b0：每帧 UBO（inv_view_proj 反投影、ibl_enabled/ibl_intensity 种子）。
 // - set1 b1/b3：G-buffer normal（A/B 着色法线）与深度（只 textureLoad，绝不 filter——
 //   D32 线性过滤不可依赖，平均后的深度反投影是错的几何）。
-// - set2 b3/b4：IBL SH-L2 系数 / GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
+// - set2 b4：GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
 // - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 common/gi/cell.wgsl）。
 // - set4 b8..b15：上一帧 1/4 时域稳像辐照度与上一帧几何引导图（历史屏幕种子来源）。
 // - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源 + 历史有效性。
@@ -18,7 +18,6 @@
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
-@group(2) @binding(3) var<storage, read> sh_coeffs: array<vec4f, 9>;
 @group(2) @binding(4) var<storage, read> probe_buckets: array<vec4f, 64>;
 @group(3) @binding(0) var<storage, read_write> cell_patch: array<u32>;
 @group(3) @binding(1) var<storage, read_write> cell_marks: array<atomic<u32>>;
@@ -56,7 +55,8 @@ struct PushAlloc {
     pad0: u32,
 }
 
-// 新 patch 的 IBL 漫反射基线种子（两种编码都给出 RGBL1 四系数；IBL 关 = 全 0）。
+// 新 patch 的 IBL 漫反射基线种子：统一读取与估算端同口径的 GlobalProbe 16 桶（Ramamoorthi 半球 L1），
+// 消除截断球面 SH-L2 导致的 67% 能量虚高；IBL 关时返回全 0。
 fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     var out: PatchIrradiance;
     out.l0 = vec4f(0.0);
@@ -68,20 +68,11 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
         return out;
     }
     let intensity = frame.ibl_intensity;
-    if (frame.ibl_mode == 1u) {
-        // 16 桶：直接取该方向桶的 RGBL1（求值式 l0 + l1·n，见 ibl.wgsl 的 probe16_eval）
-        let base = direction_to_bucket_index(n, BUCKET_RESOLUTION) * 4u;
-        out.l0 = probe_buckets[base] * intensity;
-        out.l1x = probe_buckets[base + 1u] * intensity;
-        out.l1y = probe_buckets[base + 2u] * intensity;
-        out.l1z = probe_buckets[base + 3u] * intensity;
-    } else {
-        // SH-L2 只取 l=0/l=1 带，复用 `core/math.wgsl` 的 SH_Y00 / SH_Y1 基常数。
-        out.l0 = vec4f(sh_coeffs[0].rgb * SH_Y00 * intensity, 0.0);
-        out.l1x = vec4f(sh_coeffs[3].rgb * SH_Y1 * intensity, 0.0);
-        out.l1y = vec4f(sh_coeffs[1].rgb * SH_Y1 * intensity, 0.0);
-        out.l1z = vec4f(sh_coeffs[2].rgb * SH_Y1 * intensity, 0.0);
-    }
+    let base = direction_to_bucket_index(n, BUCKET_RESOLUTION) * 4u;
+    out.l0 = probe_buckets[base] * intensity;
+    out.l1x = probe_buckets[base + 1u] * intensity;
+    out.l1y = probe_buckets[base + 2u] * intensity;
+    out.l1z = probe_buckets[base + 3u] * intensity;
     return out;
 }
 
@@ -151,7 +142,7 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
 }
 
 fn select_seed(p: vec3f, n: vec3f) -> HistorySeed {
-    // 优先尝试上一帧屏幕历史种子，命中时直接跳过 IBL SH/16 桶查表。
+    // 优先尝试上一帧屏幕历史种子，命中时直接跳过 GlobalProbe 16 桶查表。
     if ((gi.ring.z & 2u) != 0u) {
         let history = history_seed(p, n);
         if (history.accepted != 0u) {

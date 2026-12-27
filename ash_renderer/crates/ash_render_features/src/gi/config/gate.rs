@@ -309,8 +309,8 @@ pub fn step_gi_gate(
 
 /// 强瞬态加速窗口总帧数（仅开关太阳、大幅角度跳变、局部光源/非流式几何变动触发）。
 pub const STRONG_BOOST_FRAMES: u32 = 16;
-/// 屏幕时域稳像基准新帧权重（稳态与纯贴图流送锁定此值）。
-pub const BASE_SCREEN_TEMPORAL_ALPHA: f32 = 0.10;
+/// 屏幕时域稳像基准新帧权重（稳态与纯贴图流送锁定此值，避免 1/4 屏长期递归糊化）。
+pub const BASE_SCREEN_TEMPORAL_ALPHA: f32 = 0.25;
 /// 剧烈跳变时的屏幕时域稳像新帧权重上限。
 pub const MAX_SCREEN_TEMPORAL_ALPHA: f32 = 0.50;
 /// 连续响应系数每帧指数衰减因子。
@@ -406,7 +406,7 @@ pub struct GiResponseOutput {
     pub sun_response: f32,
     /// 全局场景/局部光源变化响应强度（`[0.0, 1.0]`），对室内外所有格子生效。
     pub scene_response: f32,
-    /// 1/4 屏幕时域稳像新帧权重（`[0.10, 0.50]`）。
+    /// 1/4 屏幕时域稳像新帧权重（`[0.25, 0.50]`）。
     pub screen_temporal_alpha: f32,
 }
 

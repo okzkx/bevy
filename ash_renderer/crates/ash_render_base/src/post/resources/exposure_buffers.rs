@@ -1,4 +1,5 @@
-//! 自动曝光 GPU 缓冲资源族：参数 UBO 环、`DeviceStorage` 测光环、适应状态环与恒定中性状态集。
+//! 自动曝光 GPU 缓冲资源族：参数 UBO 环、`DeviceStorage` 测光环、单份跨帧共享适应状态、
+//! 按帧槽只读回读镜像环与恒定中性状态集。
 
 use ash::{vk, Device};
 
@@ -18,7 +19,7 @@ use super::super::config::{
 
 const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 
-/// 测光 + 适应共用的描述符集：b0 参数 UBO / b1 HDR / b2 tile 均值 / b3 适应状态。
+/// 测光 + 适应共用的描述符集：b0 参数 UBO / b1 HDR / b2 tile 均值 / b3 单份共享适应状态。
 pub(crate) static EXPOSURE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "exposure",
     &[
@@ -39,7 +40,7 @@ pub(crate) static EXPOSURE_STATE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     )],
 );
 
-/// 曝光资源族（由 `PostGpu` 独占）：复用统一描述符池分配助手，零 `.expect()`。
+/// 曝光资源族（由 `PostGpu` 独占）：全帧共享单份显存适应状态消除奇偶闪烁，配帧槽只读镜像供 BRP 零阻塞读。
 pub(crate) struct ExposureTargets {
     device: Device,
     params_layout: vk::DescriptorSetLayout,
@@ -47,15 +48,18 @@ pub(crate) struct ExposureTargets {
     pool: vk::DescriptorPool,
     params: FrameRings,
     measures: FrameRings,
-    states: FrameRings,
+    /// 单份跨帧共享的 GPU 适应状态缓冲（`DeviceStorage`，由命令缓冲内屏障与 `cmd_fill_buffer` 维护）。
+    state_gpu: GpuBuffer,
+    /// 按帧槽异步拷贝落点的主机可读镜像，供 BRP 等槽 fence 后无锁读回。
+    state_readbacks: FrameRings,
     sets: Vec<vk::DescriptorSet>,
     state_sets: Vec<vk::DescriptorSet>,
     neutral: GpuBuffer,
     neutral_set: vk::DescriptorSet,
     bound_hdr: Vec<vk::ImageView>,
     last_submitted_slot: Option<usize>,
-    /// 场景卸载后按位标记各帧槽需清零适应状态（每槽在 fence 就绪后写零并清位，避免旧场亮度惯性）。
-    reset_slots_mask: u32,
+    /// 首次启动或场景卸载后置位：下一次曝光提交前在命令缓冲内清零 `state_gpu`，令新场首帧瞬时对齐亮度。
+    reset_pending: bool,
 }
 
 impl Drop for ExposureTargets {
@@ -77,7 +81,7 @@ impl Drop for ExposureTargets {
 }
 
 impl ExposureTargets {
-    /// 建参数 / `DeviceStorage` 测光 / 状态三类缓冲、两套布局与描述符集。
+    /// 建参数 / 测光 / 单份共享状态 / 帧槽回读镜像缓冲、两套布局与描述符集。
     ///
     /// # Errors
     /// 布局、池、缓冲或描述符写失败。
@@ -106,15 +110,22 @@ impl ExposureTargets {
             BufferRole::DeviceStorage,
             &sharing,
         )?;
-        let mut states = FrameRings::with_families(
+        let state_gpu = GpuBuffer::create_with_families(
             &ctx.device,
             ctx.memory_contract(),
             EXPOSURE_STATE_BYTES,
-            BufferRole::Storage,
+            BufferRole::DeviceStorage,
             &sharing,
         )?;
-        for state in states.iter_mut() {
-            state.write(0, &[0u8; EXPOSURE_STATE_BYTES as usize])?;
+        let mut state_readbacks = FrameRings::with_families(
+            &ctx.device,
+            ctx.memory_contract(),
+            EXPOSURE_STATE_BYTES,
+            BufferRole::Readback,
+            &sharing,
+        )?;
+        for rb in state_readbacks.iter_mut() {
+            rb.write(0, &[0u8; EXPOSURE_STATE_BYTES as usize])?;
         }
         let mut this = Self {
             device: ctx.device.clone(),
@@ -123,14 +134,15 @@ impl ExposureTargets {
             pool: vk::DescriptorPool::null(),
             params,
             measures,
-            states,
+            state_gpu,
+            state_readbacks,
             sets: Vec::new(),
             state_sets: Vec::new(),
             neutral,
             neutral_set: vk::DescriptorSet::null(),
             bound_hdr: vec![vk::ImageView::null(); slots],
             last_submitted_slot: None,
-            reset_slots_mask: 0,
+            reset_pending: true,
         };
         this.params_layout = EXPOSURE_SET_DESC.create(&ctx.device)?;
         this.state_layout = EXPOSURE_STATE_SET_DESC.create(&ctx.device)?;
@@ -157,7 +169,7 @@ impl ExposureTargets {
         for slot in 0..slots {
             let mut state_writer =
                 DescriptorWriter::new(&EXPOSURE_STATE_SET_DESC, this.state_sets[slot]);
-            state_writer.buffer(0, this.states.raw(slot), 0, vk::WHOLE_SIZE);
+            state_writer.buffer(0, this.state_gpu.buffer(), 0, vk::WHOLE_SIZE);
             state_writer.submit(&ctx.device)?;
         }
         let mut neutral_writer = DescriptorWriter::new(&EXPOSURE_STATE_SET_DESC, this.neutral_set);
@@ -189,7 +201,7 @@ impl ExposureTargets {
             .buffer(0, self.params.raw(slot), 0, u64::from(EXPOSURE_PARAMS_SIZE))
             .image(1, view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .buffer(2, self.measures.raw(slot), 0, vk::WHOLE_SIZE)
-            .buffer(3, self.states.raw(slot), 0, vk::WHOLE_SIZE);
+            .buffer(3, self.state_gpu.buffer(), 0, vk::WHOLE_SIZE);
         writer.submit(&ctx.device)?;
         self.bound_hdr[slot] = view;
         Ok(())
@@ -201,22 +213,15 @@ impl ExposureTargets {
             .write(0, &pack_exposure_params(data))
     }
 
-    /// 标记全部帧槽的曝光适应状态在各自下一帧（fence 完成后）清零，让新场景首帧直接瞬时对齐亮度。
+    /// 标记在下次曝光提交前通过 GPU `cmd_fill_buffer` 清零共享适应状态，令新场景首帧直接瞬时对齐亮度。
     pub(crate) fn reset_history(&mut self) {
-        self.reset_slots_mask = (1u32 << MAX_FRAMES_IN_FLIGHT) - 1;
+        self.reset_pending = true;
         self.last_submitted_slot = None;
     }
 
-    /// 若当前帧槽待复位（前提：调用方已完成该槽 fence 等待），将适应状态写零令着色器跳出历史惯性。
-    pub(crate) fn clear_state_if_reset_pending(&mut self, slot: usize) -> Result<()> {
-        let bit = 1u32 << slot;
-        if (self.reset_slots_mask & bit) != 0 {
-            self.states
-                .slot_mut(slot)
-                .write(0, &[0u8; EXPOSURE_STATE_BYTES as usize])?;
-            self.reset_slots_mask &= !bit;
-        }
-        Ok(())
+    #[must_use]
+    pub(crate) fn is_reset_pending(&self) -> bool {
+        self.reset_pending
     }
 
     #[must_use]
@@ -225,11 +230,17 @@ impl ExposureTargets {
     }
 
     #[must_use]
-    pub(crate) fn state_buffer(&self, slot: usize) -> BufferHandle {
-        self.states.raw(slot)
+    pub(crate) fn state_buffer(&self) -> BufferHandle {
+        self.state_gpu.buffer()
+    }
+
+    #[must_use]
+    pub(crate) fn readback_buffer(&self, slot: usize) -> BufferHandle {
+        self.state_readbacks.raw(slot)
     }
 
     pub(crate) fn mark_submitted(&mut self, slot: usize) {
+        self.reset_pending = false;
         self.last_submitted_slot = Some(slot);
     }
 
@@ -238,10 +249,10 @@ impl ExposureTargets {
         self.last_submitted_slot
     }
 
-    /// 读某帧槽的适应状态（调用方须先等该槽 fence 完成）。
+    /// 读某帧槽的只读镜像适应状态（调用方须先等该槽 fence 完成）。
     pub(crate) fn read_state(&self, slot: usize) -> Result<[f32; 4]> {
         let mut raw = [0u8; EXPOSURE_STATE_BYTES as usize];
-        self.states.slot(slot).read(0, &mut raw)?;
+        self.state_readbacks.slot(slot).read(0, &mut raw)?;
         Ok([
             f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]),
             f32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),

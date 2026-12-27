@@ -4,7 +4,7 @@ use bevy::math::ops;
 use bevy::prelude::Resource;
 
 use super::color_grading::ColorGradingSettings;
-use super::color_scope::{ColorScopeSettings, ColorScopeSnapshot};
+use super::color_scope::ColorScopeSnapshot;
 
 /// Rec.709 亮度权重（与 `shaders/common/core/color_space.wgsl` 同源）。
 pub const LUMA_W: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -73,9 +73,9 @@ fn blackbody_linear_srgb(kelvin: f32) -> [f32; 3] {
 pub struct AutoWhiteBalanceSettings {
     /// 开关（默认开；开启时也要求 `ColorGradingSettings.enabled`）。
     pub enabled: bool,
-    /// 强度（0…1，默认 1.0）：1 = 按 CbCr 均值把偏色完整拉回 0。
+    /// 强度（0…1，默认 0.55）：1 = 按 CbCr 均值把偏色完整拉回 0。
     pub strength: f32,
-    /// 单通道增益偏离 1 的硬限幅（默认 0.30，即最多 ±30%）。
+    /// 单通道增益偏离 1 的硬限幅（默认 0.15，即最多 ±15%）。
     pub limit: f32,
     /// 时域速率（1/s，默认 0.8）：越大跟随越快。
     pub rate: f32,
@@ -89,8 +89,8 @@ impl Default for AutoWhiteBalanceSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            strength: 1.0,
-            limit: 0.30,
+            strength: 0.55,
+            limit: 0.15,
             rate: 0.8,
             mood_gate_low_deg: 15.0,
             mood_gate_high_deg: 45.0,
@@ -128,24 +128,30 @@ impl AutoWbState {
         *self = Self::default();
     }
 
-    /// 帧侧一步更新：收敛自原 `driver/view/grade.rs::update_auto_wb`。
+    /// 帧侧一步更新：按太阳仰角与室外天空开放度双门控计算平滑增益，不篡改用户 `ColorScopeSettings`。
     ///
-    /// 总开关或自动开关关时复位；开时单方向确保 `ColorScopeSettings.enabled = true`
-    /// 以便获取 CbCr 测光输入；快照未就绪或 `magic_ok == false` 时保持当前状态不变。
+    /// - 总开关或自动开关关闭时直接复位；
+    /// - 室内（`outdoor_factor` 趋零）目标增益平滑回归中性 `[1, 1, 1]`，避免把 SCGI 暖色反弹洗灰；
+    /// - 室外快照未就绪或 `magic_ok == false` 时保持当前状态不变。
     pub fn update(
         &mut self,
         settings: &ColorGradingSettings,
-        scope: &mut ColorScopeSettings,
         snapshot: Option<&ColorScopeSnapshot>,
         elevation_deg: f32,
+        outdoor_factor: f32,
         dt_secs: f32,
     ) {
         if !(settings.enabled && settings.auto_wb.enabled) {
             self.reset();
             return;
         }
-        if !scope.enabled {
-            scope.enabled = true;
+        let outdoor_gate = indoor_outdoor_gate(outdoor_factor);
+        let dt = dt_secs.clamp(1.0 / 240.0, 0.1);
+        if outdoor_gate <= 0.0 {
+            self.mean_cb = 0.0;
+            self.mean_cr = 0.0;
+            let _ = smooth_gain(self, [1.0; 3], settings.auto_wb.rate, dt);
+            return;
         }
         let Some(snapshot) = snapshot else {
             return;
@@ -158,11 +164,20 @@ impl AutoWbState {
         };
         self.mean_cb = mean_cb;
         self.mean_cr = mean_cr;
-        let gate = mood_gate(elevation_deg, &settings.auto_wb);
+        let gate = mood_gate(elevation_deg, &settings.auto_wb) * outdoor_gate;
         let target = target_wb_gain(mean_cb, mean_cr, &settings.auto_wb, gate);
-        let dt = dt_secs.clamp(1.0 / 240.0, 0.1);
         let _ = smooth_gain(self, target, settings.auto_wb.rate, dt);
     }
+}
+
+/// 室内外白平衡门控（0…1）：封闭室内归零以保留暖色漫反射色渗，半室外至露天平滑升至 1。
+#[must_use]
+pub fn indoor_outdoor_gate(outdoor_factor: f32) -> f32 {
+    if !outdoor_factor.is_finite() {
+        return 1.0;
+    }
+    let t = ((outdoor_factor - 0.05) / 0.30).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// 从 CbCr 直方图（64×64，行 = Cr、列 = Cb，均映射到 0…1）估均值。
@@ -301,5 +316,27 @@ mod tests {
         for v in g {
             assert!(v.is_finite() && v > 0.0);
         }
+    }
+
+    #[test]
+    fn indoor_gate_blocks_wb_washout_and_decays_to_neutral() {
+        assert_eq!(indoor_outdoor_gate(0.0), 0.0);
+        assert_eq!(indoor_outdoor_gate(0.05), 0.0);
+        assert_eq!(indoor_outdoor_gate(0.35), 1.0);
+        assert_eq!(indoor_outdoor_gate(1.0), 1.0);
+        let settings = ColorGradingSettings::default();
+        let mut init_gain = [0.9, 1.0, 1.1];
+        normalize_luma(&mut init_gain);
+        let mut st = AutoWbState {
+            gain: init_gain,
+            primed: true,
+            mean_cb: 0.1,
+            mean_cr: 0.1,
+        };
+        st.update(&settings, None, 60.0, 0.0, 0.1);
+        assert!((st.gain[0] - 1.0).abs() < (init_gain[0] - 1.0).abs());
+        assert!((st.gain[2] - 1.0).abs() < (init_gain[2] - 1.0).abs());
+        assert_eq!(st.mean_cb, 0.0);
+        assert_eq!(st.mean_cr, 0.0);
     }
 }

@@ -8,6 +8,6 @@ pub(crate) mod smaa_pass;
 
 pub(crate) use self::bloom_pass::BloomFrameDraw;
 pub use self::chain_draw::PostChainDraw;
-pub(crate) use self::color_scope_pass::ColorScopeDraw;
+pub(crate) use self::color_scope_pass::{ColorScopeDraw, ColorScopePushParams};
 pub(crate) use self::exposure_pass::ExposureDraw;
 pub(crate) use self::smaa_pass::{SmaaEdgeBlendDraw, SmaaNbDraw};

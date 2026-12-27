@@ -24,10 +24,15 @@ fn low_extent_and_resize_extents_match() {
 #[test]
 fn full_color_l1_and_filtering_contracts_hold() {
     let shader = include_str!("../../../../../shaders/common/gi/compression.wgsl");
+    assert!(shader.contains("const L1_ZERO_CODE: f32 = 128.0 / 255.0;"));
     assert!(shader.contains("fn l1_encode_rgb("));
     assert!(shader.contains("fn l1_decode_rgb("));
-    assert!(shader.contains("ratio * L1_ENCODE_SCALE + vec3f(0.5)"));
-    assert!(shader.contains("(encoded - vec3f(0.5)) / L1_ENCODE_SCALE"));
+    assert!(shader.contains("ratio * L1_ENCODE_SCALE + vec3f(L1_ZERO_CODE)"));
+    assert!(shader.contains("(encoded - vec3f(L1_ZERO_CODE)) / L1_ENCODE_SCALE"));
+    // 校验 128/255 零点经 8-bit UNORM 量化后再解码往返零漂移。
+    let zero_code = 128.0_f32 / 255.0;
+    let q = (zero_code * 255.0).round() / 255.0;
+    assert_eq!(q - zero_code, 0.0);
     for s in FILTER_SHADERS {
         assert!(s.contains("@compute @workgroup_size(8, 8)"));
         assert!(s.contains("l1_decode_rgb(sample_l1x, sample_l0.xyz) * weight"));

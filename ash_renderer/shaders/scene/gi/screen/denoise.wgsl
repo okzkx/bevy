@@ -39,15 +39,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let guide_phase = center_gnorm.w;
     if (!(center_gpos.w > 0.0)) {
         textureStore(scgi_l0_out, low, vec4f(0.0));
-        textureStore(scgi_l1x_out, low, vec4f(0.5, 0.5, 0.5, guide_phase));
-        textureStore(scgi_l1y_out, low, vec4f(0.5, 0.5, 0.5, 0.0));
-        textureStore(scgi_l1z_out, low, vec4f(0.5, 0.5, 0.5, 0.0));
+        textureStore(scgi_l1x_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, guide_phase));
+        textureStore(scgi_l1y_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+        textureStore(scgi_l1z_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
     }
 
     let center_position = center_gpos.xyz;
     let center_normal = center_gnorm.xyz;
-    let inv_geom_scale = 1.0 / max(length(frame.camera_pos.xyz - center_position) * 0.01, 0.01);
+    let inv_geom_scale = 1.0 / max(length(frame.camera_pos.xyz - center_position) * 0.01, 1e-4);
     var acc_l0 = vec3f(0.0);
     var acc_l1x = vec3f(0.0);
     var acc_l1y = vec3f(0.0);
@@ -56,8 +56,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var attempted_weight = 0.0;
     let step = i32(max(push.step, 1u));
     let low_dims = vec2i(i32(push.low_w), i32(push.low_h));
-    // 3×3 高斯核查表：exp(0) / exp(-0.5) / exp(-1.0)，替代循环内每次 exp()。
-    let gauss_lut = array<f32, 3>(1.0, 0.60653066, 0.36787944);
+    // 3×3 紧凑高斯核（1.0 / 0.5 / 0.25），抑制近景建筑细线脚过糊。
+    let gauss_lut = array<f32, 3>(1.0, 0.5, 0.25);
 
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
@@ -99,9 +99,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     var out_l0 = vec3f(0.0);
-    var out_l1x = vec3f(0.5);
-    var out_l1y = vec3f(0.5);
-    var out_l1z = vec3f(0.5);
+    var out_l1x = vec3f(L1_ZERO_CODE);
+    var out_l1y = vec3f(L1_ZERO_CODE);
+    var out_l1z = vec3f(L1_ZERO_CODE);
     var coverage = 0.0;
     if (valid_weight_sum > 0.0) {
         out_l0 = acc_l0 / valid_weight_sum;

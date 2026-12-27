@@ -1,6 +1,6 @@
 // 表面缓存辐射估计核心（compute，vkCmdDispatchIndirect 驱动紧凑活跃表）：
-// - 半球采样采用余弦加权重要采样 + 余弦加权辐照度 SH（a=b=0.6）：无 1/cos 地平线方差爆炸、
-//   无负瓣振铃、常量天空严格守恒 E(n) = πL；
+// - 半球采样采用均匀半球采样 + 标准 Ramamoorthi L1 辐照度 SH（L0=0.25、L1=0.50）：
+//   无地平线 1/cos 方差爆炸、保掠射反弹能量与法线贴图对比度、常量天空严格守恒 E(n) = πL；
 // - 方向光直接阴影采用 1-hit 硬件阴影射线（独立于 CSM 视锥裁剪与 PCF 漏光）；
 // - 天空未命中直接采样 IBL cubemap mip 1（消除每条 miss 射线的 16 步大气物理积分）；
 // - 命中材质补齐顶点色、金属度漫反射扣减、非均匀缩放余子式法线、距离 mip 与直中自发光 MIS；
@@ -42,7 +42,6 @@ enable wgpu_binding_array;
 @group(1) @binding(11) var<storage, read> light_samples: array<LightSample>;
 @group(1) @binding(12) var<storage, read> emissive_triangles: array<EmissiveTriangle>;
 @group(1) @binding(13) var<storage, read_write> bounce_requests: array<BounceRequest>;
-@group(1) @binding(14) var<storage, read> filtered_irradiance0: array<PatchIrradiance>;
 @group(1) @binding(17) var<storage, read> patch_dirty: array<vec4f>;
 @group(1) @binding(18) var<storage, read> active_patches: array<u32>;
 @group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
@@ -63,23 +62,9 @@ const EMISSIVE_MIN_DIST_SQ: f32 = 0.25;
 const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 const SHADOW_RAY_TMIN: f32 = 0.002;
-
-// 按当前级联体素边长与距相机距离自适应计算射线起点法线抬升（CPU 镜像见 gi/config/volume.rs）：
-// - 兼顾 reverse-Z 深度反投影误差（0.0015·dist）与粗 LOD 几何偏差（0.025·voxel），下限 4 mm；
-// - 硬上限 min(0.08·voxel, 0.06 m)，在 0.25 m 细体素室内 ≤ 2 cm，杜绝穿透薄墙漏光。
-fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
-    let raw = max(0.004, max(patch_voxel * 0.025, cam_dist * 0.0015));
-    return min(raw, min(patch_voxel * 0.08, 0.06));
-}
-
-// 半球主射线最小前进距离（2 mm ～ 15 mm），杜绝刚出射即撞回自家背面产生孤立死黑格。
-fn gi_ray_tmin(patch_voxel: f32) -> f32 {
-    return clamp(patch_voxel * 0.01, 0.002, 0.015);
-}
 // 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
 // 稳态收敛槽按 1/stride 跨帧均匀轮转。
 const GI_PRIORITY_WARM_UPDATES: u32 = 8u;
-const GI_CALM_HYSTERESIS: f32 = 0.988;
 const GI_COUNTER_SKY_OPEN_HITS: u32 = 20u;
 const GI_COUNTER_SKY_OPEN_TOTAL: u32 = 21u;
 const SKY_PROBE_RAYS: u32 = 64u;
@@ -155,21 +140,15 @@ fn cache_evaluate(
         && patch_statistics[patch_index].heartbeat != hb) {
         patch_statistics[patch_index].heartbeat = hb;
     }
+    // 多跳严格读取未空间滤波的乒乓主缓冲（b3/b4），阻断世界空间滤波回灌造成的跨跳递归糊化。
     var previous: PatchIrradiance;
-    if ((gi.frame.z & 2u) != 0u && patch_statistics[patch_index].update_count >= 2u) {
-        previous = filtered_irradiance0[patch_index];
-    } else if (write_second) {
+    if (write_second) {
         previous = patch_irradiance0[patch_index];
     } else {
         previous = patch_irradiance1[patch_index];
     }
     return max(lookup_eval(previous, n), vec3f(0.0));
 }
-
-struct HitRadiance {
-    total: vec3f,
-    sun_luma: f32,
-};
 
 // 命中点向入射方向反射/发出的物理辐亮度：
 // 1. 太阳直接光（1-hit 硬件阴影射线，无 CSM 视锥裁剪漏光）
@@ -178,7 +157,6 @@ struct HitRadiance {
 fn hit_radiance(
     hit: SceneHit,
     incident_dir: vec3f,
-    patch_normal: vec3f,
     light_dir: vec3f,
     emissive_count: u32,
     total_flux: f32,
@@ -256,11 +234,10 @@ fn hit_radiance(
             let hit_physical = min(clean_em * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
             let hit_emissive = hit_physical * emissive_intensity;
             var mis_w = 1.0;
-            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；使用与 NEE 同源的功率概率密度。
+            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；与均匀半球 pdf = 1/(2π) 严格对齐。
             if (emissive_count > 0u && total_flux > 1e-6 && tri_area > 1e-6) {
-                let cos_n = max(dot(patch_normal, incident_dir), 1e-4);
                 let cos_tri = max(abs(dot(face_normal, incident_dir)), 1e-4);
-                let pdf_hemi = cos_n / PI;
+                let pdf_hemi = 1.0 / TWO_PI;
                 let flux_hit = emissive_triangle_flux(tri_area, hit_physical);
                 let p_tri_hit = flux_hit / total_flux;
                 let pdf_nee = p_tri_hit * max(hit.t * hit.t, EMISSIVE_MIN_DIST_SQ)
@@ -275,13 +252,6 @@ fn hit_radiance(
         luma_rec709(min(sun_radiance, vec3f(HIT_RADIANCE_MAX))),
     );
 }
-
-struct NeeSample {
-    radiance: vec3f,
-    direction: vec3f,
-    cos_n: f32,
-    pdf_nee: f32,
-};
 
 // 点光/聚光间接反弹重连接采样。
 fn punctual_bounce_sample(
@@ -396,35 +366,6 @@ fn emissive_area_sample(
     return NeeSample(record.emissive.rgb * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
-// 单层亮度标量时域混合（相对方差局部自适应 + 密闭室内保护）：
-// - 样本累积期（old < update_max）采用精确均值平滑爬坡；
-// - 剧烈跳变期（strong_boost_w > 0）切向 fast_hysteresis 实现快速收敛；
-// - 温和变化期（patch_global_drive > 0）保持高滞后，仅当短时均值相对长期缓存发生超出常规相对方差的
-//   局部真实漂移（local_change）时对受影响格温和加速；
-// - 稳态期与密闭室内无外源驱动（patch_global_drive == 0）锁定 GI_CALM_HYSTERESIS，杜绝单帧火点爆闪；
-// - RGB 三通道共享同一标量权重，消除逐通道步调错位造成的偏色。
-fn filter_temporally_variance_guided(
-    short_hysteresis: f32,
-    new_sample_count: u32,
-    old_sample_count: u32,
-    new_estimate: GiRgbl1,
-    old_estimate: GiRgbl1,
-    update_max: u32,
-    strong_boost_w: f32,
-    patch_global_drive: f32,
-    local_change: f32,
-) -> GiRgbl1 {
-    let fast_hysteresis = clamp(short_hysteresis - 0.35, 0.30, 0.55);
-    let gentle_hyst = mix(GI_CALM_HYSTERESIS, 0.90, patch_global_drive);
-    let local_hyst = mix(gentle_hyst, 0.78, local_change * saturate(patch_global_drive * 3.0));
-    var update_weight = mix(local_hyst, fast_hysteresis, strong_boost_w);
-    if (old_sample_count < update_max) {
-        let ramp = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
-        update_weight = min(update_weight, ramp);
-    }
-    return gi_rgbl1_lerp(new_estimate, old_estimate, vec3f(update_weight));
-}
-
 fn is_near_dirty_box(p: vec3f) -> bool {
     let count = min(gi.scene_gate.z, 12u);
     for (var i = 0u; i < count; i = i + 1u) {
@@ -533,14 +474,13 @@ fn estimate_patch(gid_x: u32) {
     var total_sample_luma = 0.0;
     for (var i = 0u; i < sample_count; i = i + 1u) {
         let u = gi_r2_sample2(rng, 0u);
-        let dir = cosine_hemisphere_sample_basis(u, normal_basis);
+        let dir = uniform_hemisphere_sample_basis(u, normal_basis);
         gi_r2_next(&rng);
         let hit = trace_scene_masked(origin, dir, ray_tmin, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
         if (hit.hit) {
             let hr = hit_radiance(
                 hit,
                 dir,
-                normal,
                 light_dir,
                 emissive_count,
                 total_flux,
@@ -548,14 +488,14 @@ fn estimate_patch(gid_x: u32) {
                 can_allocate,
                 next_rank,
             );
-            gi_project_cosine_hemi(&accumulator, hr.total, dir);
+            gi_project_uniform_hemi(&accumulator, hr.total, dir);
             sun_sample_luma = sun_sample_luma + hr.sun_luma;
             total_sample_luma = total_sample_luma + luma_rec709(hr.total);
             local_hits = local_hits + 1u;
         } else {
             let sky = environment_radiance(dir);
             let sky_l = luma_rec709(sky);
-            gi_project_cosine_hemi(&accumulator, sky, dir);
+            gi_project_uniform_hemi(&accumulator, sky, dir);
             sun_sample_luma = sun_sample_luma + sky_l;
             total_sample_luma = total_sample_luma + sky_l;
         }
@@ -567,7 +507,7 @@ fn estimate_patch(gid_x: u32) {
     atomicAdd(&wg_patches, 1u);
     atomicAdd(&wg_samples, sample_count);
 
-    // 余弦加权半球路已完成 0.6·π 折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
+    // 均匀半球路已完成标准 Ramamoorthi 系数折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
     var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(sample_count));
 
     // 第二路（点光/聚光间接反弹 NEE）。
@@ -581,7 +521,7 @@ fn estimate_patch(gid_x: u32) {
             let pick = min(u32(u.x * f32(light_sample_count)), light_sample_count - 1u);
             let s = punctual_bounce_sample(pick, position, normal, origin);
             if (s.cos_n > 0.0 && any(s.radiance > vec3f(0.0))) {
-                gi_project_nee(&punctual, s.radiance, s.direction, s.cos_n);
+                gi_project_nee(&punctual, s.radiance, s.direction);
             }
         }
         gi_rgbl1_add_scaled(&estimate, punctual, 1.0 / f32(sample_count));
@@ -607,11 +547,11 @@ fn estimate_patch(gid_x: u32) {
             if (s.cos_n <= 0.0 || all(s.radiance == vec3f(0.0))) {
                 continue;
             }
-            let pdf_hemi = s.cos_n / PI;
+            let pdf_hemi = 1.0 / TWO_PI;
             let mis_w = power_heuristic(s.pdf_nee, pdf_hemi);
             let weight = (record.p0.w / p_tri) * emissive_intensity * mis_w;
             let contrib = gi_clamp_radiance(s.radiance * weight, EMISSIVE_NEE_MAX_CONTRIB);
-            gi_project_nee(&emissive_acc, contrib, s.direction, s.cos_n);
+            gi_project_nee(&emissive_acc, contrib, s.direction);
         }
         gi_rgbl1_add_scaled(&estimate, emissive_acc, 1.0 / f32(sample_count));
     }

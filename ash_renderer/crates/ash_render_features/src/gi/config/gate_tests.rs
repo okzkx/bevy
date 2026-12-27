@@ -352,7 +352,7 @@ fn sun_angle_response_is_monotonic_gentle_for_small_tweaks_and_fast_on_jumps() {
             out.sun_response
         );
         assert!(
-            out.screen_temporal_alpha < 0.25,
+            out.screen_temporal_alpha < 0.36,
             "{deg}° 屏幕时域 alpha 应保持平滑: {}",
             out.screen_temporal_alpha
         );
@@ -425,7 +425,7 @@ fn streaming_texture_is_zero_boost_and_streaming_geometry_is_gentle() {
     let geo_out = st.step(geo_stream);
     assert_eq!(geo_out.strong_boost_frames, 0);
     assert!((geo_out.scene_response - 0.15).abs() < 1e-6);
-    assert!(geo_out.screen_temporal_alpha < 0.16);
+    assert!(geo_out.screen_temporal_alpha < 0.29);
 }
 
 #[test]

@@ -15,7 +15,10 @@ use bevy::{
 use ash_macros::system;
 
 use super::fmt_vec3;
-use ash_render_core::ExposureSettings;
+use ash_render_core::{
+    ExposureSettings, DEFAULT_INDOOR_EXPOSURE_KEY, DEFAULT_OUTDOOR_DIAGONAL_M,
+    DEFAULT_OUTDOOR_EXPOSURE_KEY,
+};
 use crate::mechanism::{
     apply_orbit_command, apply_sun_rotation, clamp_elevation, CameraOrbit, CameraOrbitCommand,
     SceneResetEpoch, SunOrbit,
@@ -30,29 +33,11 @@ pub(super) const DEFAULT_SPONZA_CAMERA_POS: Vec3 = Vec3::new(4.98, 3.44, 0.0);
 const CAMERA_POS: Vec3 = DEFAULT_SPONZA_CAMERA_POS;
 const CAMERA_TARGET: Vec3 = Vec3::new(0.0, 3.0, 0.0);
 
-/// 判定"户外大场景"的包围盒对角线阈值（米）。
-///
-/// Sponza 中庭约 34 m，Emerald 广场约 344 m。默认太阳（仰角 27°/20000 lx）是为
-/// Sponza 的光柱口径挑的：在那个尺度上斜射进中庭刚好铺满地面。换到城市尺度，
-/// 这个仰角意味着绝大多数立面互相遮蔽、街面全在楼影里，观感就是"发黑"——不是
-/// 光照算错了，是太阳位姿没跟着场景换。
-const OUTDOOR_DIAGONAL_M: f32 = 150.0;
-
 /// 户外大场景的日光预设：仰角、方位角（度）与照度（lx）。
 ///
 /// 55°/135° 是实测能把广场地面与立面同时照亮的口径；
 /// 100 000 lx 是晴朗正午的量级。
 pub const OUTDOOR_SUN: (f32, f32, f32) = (55.0, 135.0, 100_000.0);
-
-/// 户外大场景的曝光中灰（线性亮度口径）。
-///
-/// 默认 `ExposureSettings::key = 0.01305` 按 Sponza 室内机位标定（配合 ACES
-/// `gain = 6.13`，`key × gain = 0.08`）。户外晴天城市场景同时包含大面积楼影与
-/// 直射阳光街面：0.01305 对阴影街区偏暗，0.04 则会把受光人行道与浅色路面顶进
-/// ACES 高光肩部发白；取 0.028（`key × gain ≈ 0.172`）兼顾受光质感与阴影可读性。
-///
-/// 只对户外大场景生效；Sponza 等室内场景仍走 0.01305，室内标定读数不动。
-const OUTDOOR_EXPOSURE_KEY: f32 = 0.028;
 
 /// 相机进场（Startup）：裸 [`Camera`] + [`Projection`] + [`Transform`]。
 ///
@@ -153,7 +138,7 @@ pub(super) struct AutoFrameSources<'w, 's> {
 
 /// 测试场景自动机位（Update）：等 primitive 数量稳定后按世界包围盒摆轨道机位。
 ///
-/// 户外大场景（对角线 >= `OUTDOOR_DIAGONAL_M`）同步切换日光位姿与可选自动曝光中灰。
+/// 户外大场景（对角线 >= `DEFAULT_OUTDOOR_DIAGONAL_M`）同步切换日光位姿与可选自动曝光中灰。
 #[system]
 pub(super) fn auto_frame_scene(
     mut state: ResMut<SceneAutoFrame>,
@@ -224,11 +209,15 @@ pub(super) fn auto_frame_scene(
         zoom: None,
     };
     apply_orbit_command(&mut transform, &mut orbit, &cmd);
-    if diagonal >= OUTDOOR_DIAGONAL_M {
+    if diagonal >= DEFAULT_OUTDOOR_DIAGONAL_M {
         apply_outdoor_sun(&mut suns);
-        if let Some(mut exposure) = exposure {
-            exposure.key = OUTDOOR_EXPOSURE_KEY;
-            info!("户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）");
+        if let Some(mut exposure) = exposure
+            && !exposure.key_user_override
+        {
+            exposure.key = DEFAULT_OUTDOOR_EXPOSURE_KEY;
+            info!(
+                "户外场景曝光预设：自动曝光中灰 key = {DEFAULT_OUTDOOR_EXPOSURE_KEY:.3}（室内默认 {DEFAULT_INDOOR_EXPOSURE_KEY}）"
+            );
         }
     }
     state.pending = false;
@@ -242,8 +231,8 @@ pub(super) fn auto_frame_scene(
 
 /// 户外大场景的太阳位姿：一次设好仰角/方位/照度，与中键拖拽共用 [`apply_sun_rotation`]。
 ///
-/// 为什么不在这里改自动曝光的 key：key 属于显示侧预设（锚点推导见
-/// [`OUTDOOR_EXPOSURE_KEY`]），太阳只是场景摆位；两边分开改才好定位是哪一侧的问题。
+/// 为什么不在这里改自动曝光的 key：key 属于显示侧预设（常量定义见
+/// [`DEFAULT_OUTDOOR_EXPOSURE_KEY`]），太阳只是场景摆位；两边分开改才好定位是哪一侧的问题。
 /// 实测同一机位、key 保持室内默认时，白天太阳能把中位亮度从 0.10 拉到 0.55（sRGB）。
 fn apply_outdoor_sun(
     suns: &mut Query<(&mut SunOrbit, &mut Transform, &mut DirectionalLight), Without<Camera>>,

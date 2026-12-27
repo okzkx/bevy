@@ -13,8 +13,8 @@ use crate::gi::resources::{
     GI_SCREEN_TEMPORAL_PUSH_SIZE, GI_UPSAMPLE_PUSH_SIZE,
 };
 
-/// À-Trous 去噪步长序列（1 / 2 / 4 / 8，补足近场大屏空间跨度）。
-pub const DENOISE_STEPS: [u32; 4] = [1, 2, 4, 8];
+/// À-Trous 去噪防振铃紧凑步长序列（1 / 2 / 2 / 3，避免大跨步糊穿柱墙与线脚）。
+pub const DENOISE_STEPS: [u32; 4] = [1, 2, 2, 3];
 
 #[derive(Clone, Copy)]
 pub struct GiScreenGuideDraw {

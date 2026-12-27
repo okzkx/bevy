@@ -91,7 +91,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var best_cov = 0.0;
     let fallback_plane_limit = max(cam_dist * 0.15, 0.5);
     let fallback_dist_limit = max(cam_dist * 0.35, 1.5);
-    let inv_geom_scale = 1.0 / max(cam_dist * 0.01, 0.01);
+    let inv_geom_scale = 1.0 / max(cam_dist * 0.01, 1e-4);
 
     for (var i = 0u; i < 4u; i = i + 1u) {
         let low = low_texel_coord(base + texel_of[i]);
