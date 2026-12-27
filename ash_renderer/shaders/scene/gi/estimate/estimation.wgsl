@@ -58,7 +58,7 @@ enable wgpu_binding_array;
 
 const RAY_TMAX: f32 = 3.4e38;
 const HIT_RADIANCE_MAX: f32 = 60000.0;
-const EMISSIVE_NEE_MAX_CONTRIB: f32 = 15000.0;
+const EMISSIVE_NEE_MAX_CONTRIB: f32 = HIT_RADIANCE_MAX;
 const PUNCTUAL_MIN_DIST_SQ: f32 = 0.04;
 const SHADOW_RAY_TMIN: f32 = 0.002;
 // 优先级主动相位轮转参数：新分配（update_count < 8）或检测到剧变（request > 0）每帧必估；
@@ -128,7 +128,6 @@ fn cache_evaluate(
         let r0 = cascade_radius(fine_voxel, res);
         let in_transition_band = length(p - gi.target_pos.xyz) >= r0 * 0.88;
         let max_plane = 0.5 * fine_voxel;
-        let max_dist_sq = (1.5 * fine_voxel) * (1.5 * fine_voxel);
         for (var c = c0 + 1u; c < cascades; c = c + 1u) {
             let k = lookup_cell_key_at_cascade(p, n, c, gi.volume.x, res, gi.cascade_offsets);
             let candidate = cell_patch[k.cell];
@@ -145,12 +144,17 @@ fn cache_evaluate(
             if (dot(n, c_n) < 0.72) {
                 continue;
             }
+            let coarse_voxel = voxel_size(gi.volume.x, c);
             let delta = c_geo.position.xyz - p;
             let plane_dist = max(abs(dot(delta, n)), abs(dot(delta, c_n)));
-            let coplanar_near = plane_dist <= max_plane && dot(delta, delta) <= max_dist_sq;
+            // 细级联（c0 == 0）严格按 0.5·fine_voxel 阻断薄墙漏光；中远级联相邻回退（c == c0 + 1）
+            // 容忍拱券/曲面的 0.40·coarse_voxel 弦高，同时切向半径按粗体素尺度收口防跨室串光。
+            let plane_limit = select(max_plane, 0.40 * coarse_voxel, c0 >= 1u && c == c0 + 1u);
+            let max_dist = 1.5 * coarse_voxel;
+            let coplanar_near = plane_dist <= plane_limit && dot(delta, delta) <= max_dist * max_dist;
             let band_match = in_transition_band
                 && c == c0 + 1u
-                && plane_dist <= 0.5 * voxel_size(gi.volume.x, c);
+                && plane_dist <= 0.5 * coarse_voxel;
             if (coplanar_near || band_match) {
                 patch_index = candidate;
                 break;
@@ -240,11 +244,11 @@ fn hit_radiance(
     var radiance = vec3f(0.0);
     var sun_radiance = vec3f(0.0);
     let no_l = max(dot(world_normal, light_dir), 0.0);
-    // 二跳太阳同步校核几何面法线，防止平滑插值顶点法线在背光斜面穿背打太阳阴影射线。
+    // 二跳太阳同步校核几何面法线，并用毫米级阴影偏移防止薄顶/双层吊顶间隙穿背漏入室外强阳光。
     if (no_l > 0.0 && dot(face_normal, light_dir) > 0.0 && any(frame.light_color.rgb > vec3f(0.0))) {
-        let shadow_origin = world_pos + face_normal * max(hit.t * 1e-3, 0.005);
+        let shadow_origin = world_pos + face_normal * clamp(hit.t * 5e-4, 0.0005, 0.005);
         atomicAdd(&wg_rays, 1u);
-        if (!trace_occluded_masked(shadow_origin, light_dir, SHADOW_RAY_TMIN, RAY_TMAX, RAY_MASK)) {
+        if (!trace_occluded_masked(shadow_origin, light_dir, GI_RAY_TMIN, RAY_TMAX, RAY_MASK)) {
             sun_radiance = diffuse_albedo * (1.0 / PI) * frame.light_color.rgb * no_l;
             radiance = sun_radiance;
         }
@@ -260,11 +264,12 @@ fn hit_radiance(
         && (any(material.emissive.rgb > vec3f(0.0)) || material.tex_emissive != NO_TEXTURE)) {
         var em = material.emissive.rgb;
         if (material.tex_emissive != NO_TEXTURE) {
+            // 自发光贴图常含 1~2 纹素细灯带，直中按 mip 0 精确采样防高 mip 将细灯带糊黑。
             em = em * textureSampleLevel(
                 textures[material.tex_emissive],
                 samplers[material.sampler_index],
                 geo.uv,
-                mip,
+                0.0,
             ).rgb;
         }
         let clean_em = max(em, vec3f(0.0));
@@ -378,7 +383,7 @@ fn emissive_cdf_sample(u: f32, emissive_count: u32, total_flux: f32) -> u32 {
 }
 
 // 自发光面积采样（NEE）：按功率概率 p_tri 选中三角形后用无 sqrt 低畸变重心采样、
-// 单面背面剔除、真实 d² 立体角 PDF（修复 <0.5m 黑洞）与贴图精确重心 UV 采样。
+// 单面背面剔除、真实 d² 立体角 PDF（保持 <0.5 m 近场无偏 MIS）与贴图精确重心 UV 采样。
 fn emissive_area_sample(
     record: EmissiveTriangle,
     p_tri: f32,
@@ -447,7 +452,15 @@ fn emissive_area_sample(
         let uv1 = vec2f(vertices[o1 + 6u], vertices[o1 + 7u]);
         let uv2 = vec2f(vertices[o2 + 6u], vertices[o2 + 7u]);
         let uv = uv0 * b0 + uv1 * b1 + uv2 * b2;
-        let em_mip = clamp(2.0 + log2(max(distance, 0.25)), 1.5, 6.0);
+        // 按三角形自身 UV 纹素足迹派生 mip：近场（<1.5m）保留重心局部细节，远场平滑收拢到
+        // 与 emissive_build 同源的预积分足迹 mip，避免大图集内 1~2% 细灯带因单点踩黑丢失能量。
+        let tex_dims = vec2f(textureDimensions(textures[mat.tex_emissive], 0));
+        let duv1 = (uv1 - uv0) * tex_dims;
+        let duv2 = (uv2 - uv0) * tex_dims;
+        let texel_area = 0.5 * abs(duv1.x * duv2.y - duv1.y * duv2.x);
+        let max_mip = f32(max(textureNumLevels(textures[mat.tex_emissive]), 1u) - 1u);
+        let tri_mip = clamp(0.5 * log2(max(texel_area * 0.25, 1.0)), 0.0, max_mip);
+        let em_mip = mix(max(tri_mip - 2.0, 0.0), tri_mip, smoothstep(0.15, 1.5, distance));
         let tex_em = textureSampleLevel(
             textures[mat.tex_emissive],
             samplers[mat.sampler_index],
@@ -457,7 +470,14 @@ fn emissive_area_sample(
         em_radiance = emissive_clamp_physical(mat.emissive.rgb * tex_em);
     }
     let denom = max(distance_squared, EMISSIVE_DIST_SQ_EPS);
-    let pdf_nee = p_tri * denom / max(record.p0.w * cos_triangle, 1e-8);
+    // 贴图自发光在 MIS 权重侧对齐 hit_radiance 的逐点通量代理，保障单位分解 w_nee + w_hemi = 1；
+    // 估计器无偏分母仍在调用侧除以真实抽样概率 p_tri。
+    let p_tri_mis = select(
+        p_tri,
+        p_tri * (emissive_triangle_flux(record.p0.w, em_radiance) / max(record.emissive.w, 1e-12)),
+        mat.tex_emissive != NO_TEXTURE,
+    );
+    let pdf_nee = p_tri_mis * denom / max(record.p0.w * cos_triangle, 1e-8);
     return NeeSample(em_radiance * (cos_triangle / denom), direction, cos_n, pdf_nee);
 }
 
@@ -626,17 +646,21 @@ fn estimate_patch(gid_x: u32) {
             var win_p_hat = 0.0;
             var win = PunctualCandidate(vec3f(0.0), vec3f(0.0), 0.0, 0.0);
             for (var m = 0u; m < ris_m; m = m + 1u) {
-                let u = gi_r2_sample2(light_rng, 0u);
+                let u_pick = gi_r2_float(light_rng, 0u);
                 gi_r2_next(&light_rng);
-                let pick = min(u32(u.x * f32(light_sample_count)), light_sample_count - 1u);
+                let pick = min(u32(u_pick * f32(light_sample_count)), light_sample_count - 1u);
                 let cand = punctual_bounce_eval(pick, origin, normal);
                 if (cand.cos_n <= 0.0) {
                     continue;
                 }
-                // 目标函数与 Ramamoorthi L0+L1 在法向上的能量成正比，且有界避免掠射尖峰。
+                // 目标函数与 Ramamoorthi L0+L1 在法向上的能量成正比，且有界避免掠射尖峰；
+                // 替换阈值使用按 (patch, sample, m) 独立哈希的随机源，避免 R2 跨步相位锁定偏置。
                 let p_hat = max(luma_rec709(cand.radiance), 1e-6) * (0.25 + 0.50 * cand.cos_n);
                 weight_sum = weight_sum + p_hat;
-                if (u.y * weight_sum < p_hat) {
+                let coin_seed = (cell_seed ^ 0x9E3779B9u)
+                    + ((sample_offset + i) * ris_m + m) * 0x85EBCA6Bu;
+                let u_coin = gi_uint_to_float01(low_bias_hash_32(coin_seed));
+                if (u_coin * weight_sum < p_hat) {
                     win = cand;
                     win_p_hat = p_hat;
                 }

@@ -431,68 +431,92 @@ fn punctual_light_sampling_rotation_and_ris_are_unbiased() {
     // 128 vs 4：整除情形单帧严格无偏。
     eval_case(128, 4, 1);
 
-    // 2. 验证 M=4 RIS 蓄水池在稀疏高对比 VPL 列表上的无偏性与方差显著下降。
-    let mut vpls = vec![0.0f64; 128];
-    for slot in vpls.iter_mut().take(4) {
-        *slot = 50.0;
-    }
-    for slot in vpls.iter_mut().skip(4).take(12) {
-        *slot = 2.0;
-    }
-    let exact: f64 = vpls.iter().sum::<f64>() / vpls.len() as f64;
-    let mut rng_state = 0x1357_9BDFu64;
-    let mut next_f64 = || -> f64 {
-        rng_state = rng_state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        ((rng_state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    assert!(est.contains("let u_pick = gi_r2_float(light_rng, 0u);"));
+    assert!(est.contains("let u_coin = gi_uint_to_float01(low_bias_hash_32(coin_seed));"));
+    assert!(est.contains("let p_tri_mis = select("));
+
+    // 2. 用着色器同款「R2 抽候选 + low_bias_hash_32 独立替换阈值」在含被遮挡高权重候选的
+    //    VPL 列表上验证 M=4 / M=8 RIS 蓄水池严格无偏且方差显著低于单样本均匀抽样。
+    let low_bias_hash_32 = |mut x: u32| -> u32 {
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x21F0_AAAD);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0xD35A_2D97);
+        x ^= x >> 15;
+        x
     };
-    let trials = 40_000usize;
-    let ris_m = 4usize;
+    let uint_to_f01 = |x: u32| -> f64 { (f64::from(x) * 2.328_306_436_538_696_3e-10).min(0.999_999_94) };
+    // (p_hat 能量, visible) —— 前 4 条高亮可见，次 4 条高亮被墙遮挡，再 12 条中亮可见。
+    let mut vpls = vec![(0.0f64, true); 128];
+    for slot in vpls.iter_mut().take(4) {
+        *slot = (50.0, true);
+    }
+    for slot in vpls.iter_mut().skip(4).take(4) {
+        *slot = (80.0, false);
+    }
+    for slot in vpls.iter_mut().skip(8).take(12) {
+        *slot = (2.0, true);
+    }
+    let exact: f64 = vpls.iter().map(|&(v, vis)| if vis { v } else { 0.0 }).sum::<f64>() / vpls.len() as f64;
+    let trials = 64_000u32;
     let mut uni_sum = 0.0;
     let mut uni_sq = 0.0;
-    let mut ris_sum = 0.0;
-    let mut ris_sq = 0.0;
-    for _ in 0..trials {
-        let u_pick = (next_f64() * vpls.len() as f64) as usize % vpls.len();
-        let u_val = vpls[u_pick];
+    for t in 0..trials {
+        let pick = ((uint_to_f01(low_bias_hash_32(t.wrapping_mul(0x9E37_79B9))) * vpls.len() as f64) as usize)
+            .min(vpls.len() - 1);
+        let u_val = if vpls[pick].1 { vpls[pick].0 } else { 0.0 };
         uni_sum += u_val;
         uni_sq += u_val * u_val;
+    }
+    let uni_var = uni_sq / f64::from(trials) - (uni_sum / f64::from(trials)).powi(2);
 
-        let mut w_sum = 0.0;
-        let mut win_val = 0.0;
-        let mut win_w = 0.0;
-        for _ in 0..ris_m {
-            let pick = (next_f64() * vpls.len() as f64) as usize % vpls.len();
-            let val = vpls[pick];
-            let p_hat = val * 0.75;
-            if p_hat > 0.0 {
-                w_sum += p_hat;
-                if next_f64() * w_sum < p_hat {
-                    win_val = val;
-                    win_w = p_hat;
+    for ris_m in [4u32, 8u32] {
+        let mut ris_sum = 0.0;
+        let mut ris_sq = 0.0;
+        for t in 0..trials {
+            let cell_seed = low_bias_hash_32(t ^ 0x517C_C1B7);
+            let mut r2_idx = ((t.wrapping_mul(ris_m)).wrapping_add(cell_seed)) % 1_048_576;
+            let mut w_sum = 0.0;
+            let mut win_val = 0.0;
+            let mut win_vis = false;
+            let mut win_w = 0.0;
+            for m in 0..ris_m {
+                let u_pick = uint_to_f01(cell_seed.wrapping_add(3_242_174_889u32.wrapping_mul(r2_idx)));
+                r2_idx = (r2_idx + 1) % 1_048_576;
+                let pick = ((u_pick * vpls.len() as f64) as usize).min(vpls.len() - 1);
+                let (val, vis) = vpls[pick];
+                let p_hat = val * 0.75;
+                if p_hat > 0.0 {
+                    w_sum += p_hat;
+                    let coin_seed = (cell_seed ^ 0x9E37_79B9)
+                        .wrapping_add((t.wrapping_mul(ris_m) + m).wrapping_mul(0x85EB_CA6B));
+                    let u_coin = uint_to_f01(low_bias_hash_32(coin_seed));
+                    if u_coin * w_sum < p_hat {
+                        win_val = val;
+                        win_vis = vis;
+                        win_w = p_hat;
+                    }
                 }
             }
+            let est_val = if w_sum > 0.0 && win_w > 0.0 && win_vis {
+                win_val * (w_sum / (f64::from(ris_m) * win_w))
+            } else {
+                0.0
+            };
+            ris_sum += est_val;
+            ris_sq += est_val * est_val;
         }
-        let est_val = if w_sum > 0.0 && win_w > 0.0 {
-            win_val * (w_sum / (ris_m as f64 * win_w))
-        } else {
-            0.0
-        };
-        ris_sum += est_val;
-        ris_sq += est_val * est_val;
+        let ris_mean = ris_sum / f64::from(trials);
+        let ris_var = ris_sq / f64::from(trials) - ris_mean * ris_mean;
+        assert!(
+            (ris_mean - exact).abs() / exact < 0.02,
+            "M={ris_m} RIS 均值偏离精确值：ris={ris_mean:.4}, exact={exact:.4}"
+        );
+        assert!(
+            ris_var < uni_var * 0.65,
+            "M={ris_m} RIS 方差应显著低于单样本均匀抽样：ris_var={ris_var:.2}, uni_var={uni_var:.2}"
+        );
     }
-    let ris_mean = ris_sum / trials as f64;
-    let uni_var = uni_sq / trials as f64 - (uni_sum / trials as f64).powi(2);
-    let ris_var = ris_sq / trials as f64 - ris_mean * ris_mean;
-    assert!(
-        (ris_mean - exact).abs() / exact < 0.03,
-        "RIS 均值偏离精确值：ris={ris_mean:.4}, exact={exact:.4}"
-    );
-    assert!(
-        ris_var < uni_var * 0.35,
-        "RIS 方差应显著低于单样本均匀抽样：ris_var={ris_var:.2}, uni_var={uni_var:.2}"
-    );
 }
 
 #[test]
@@ -503,7 +527,7 @@ fn backface_rejection_and_coplanar_bounce_fallback_match_contracts() {
     assert!(ls.contains("let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);"));
     assert!(est.contains("if (valid_samples == 0u) {"));
     assert!(est.contains("gi_rgbl1_scale(accumulator, 1.0 / f32(valid_samples))"));
-    assert!(est.contains("let coplanar_near = plane_dist <= max_plane && dot(delta, delta) <= max_dist_sq;"));
+    assert!(est.contains("let coplanar_near = plane_dist <= plane_limit && dot(delta, delta) <= max_dist * max_dist;"));
     assert!(est.contains("if (fine_patch != INVALID_PATCH && patch_statistics[fine_patch].update_count >= 1u)"));
 }
 
@@ -533,7 +557,7 @@ fn emissive_near_field_mis_color_clamp_and_packing_match_contracts() {
         assert_eq!(f.to_bits() & PACK_MASK, v & PACK_MASK);
     }
 
-    // 2. 验证 <0.5 m 近场（d = 0.1 m）真实 d² MIS 两路权重之和精确等于 1.0（消除旧 0.25 钳制导致的 95.8% 能量黑洞）。
+    // 2. 验证 <0.5 m 近场（d = 0.1 m）真实 d² MIS 两路权重之和精确等于 1.0。
     let area = 0.04f64;
     let cos_tri = 1.0f64;
     let pdf_hemi = 1.0 / (2.0 * std::f64::consts::PI);

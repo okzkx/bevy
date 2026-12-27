@@ -286,7 +286,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if (atomicExchange(&cell_marks[cell], epoch) != epoch) {
             let old_pos = patch_geometry[existing].position.xyz;
             let old_norm = patch_geometry[existing].normal.xyz;
-            if (dot(old_norm, old_norm) >= 1e-4) {
+            // 仅在场景/动态几何变动窗口内，沿法线跨层位移 > 0.20·voxel 时回退计数加速重收敛；
+            // 静态场景下仍每帧随机刷新可见面锚点而不重置计数，保障曲面/阶梯体素稳定收敛。
+            let dynamic_move = gi.scene_gate.w != 0u || gi.estimation_f.w > 0.05;
+            if (dynamic_move && dot(old_norm, old_norm) >= 1e-4) {
                 let old_n = normalize(old_norm);
                 let plane_shift = max(abs(dot(p - old_pos, old_n)), abs(dot(p - old_pos, n)));
                 if (plane_shift > voxel * 0.20) {
@@ -295,9 +298,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             }
             patch_geometry[existing].position = vec4f(p, 1.0);
             patch_geometry[existing].normal = vec4f(n, 0.0);
+            patch_statistics[existing].heartbeat = push.frame_index & 0xFFFFu;
+            patch_statistics[existing].state = patch_statistics[existing].state & ~0xFFu;
         }
-        patch_statistics[existing].heartbeat = push.frame_index & 0xFFFFu;
-        patch_statistics[existing].state = patch_statistics[existing].state & ~0xFFu;
         return;
     }
 

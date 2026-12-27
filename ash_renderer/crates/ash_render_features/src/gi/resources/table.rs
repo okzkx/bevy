@@ -537,12 +537,12 @@ impl SurfaceCacheTable {
         if lights.is_empty() {
             return Ok(());
         }
-        let mut bytes = [0u8; (GI_LIGHT_CAPACITY as usize) * (GI_LIGHT_SAMPLE_SIZE as usize)];
+        let mut bytes = [0u8; (GI_LIGHT_CAPACITY as usize) * (LIGHT_RECORD_SIZE as usize)];
         for (i, record) in lights.iter().enumerate() {
-            let base = i * GI_LIGHT_SAMPLE_SIZE as usize;
+            let base = i * LIGHT_RECORD_SIZE as usize;
             bytes[base..base + LIGHT_RECORD_SIZE as usize].copy_from_slice(&record.pack());
         }
-        let active_bytes = lights.len() * GI_LIGHT_SAMPLE_SIZE as usize;
+        let active_bytes = lights.len() * LIGHT_RECORD_SIZE as usize;
         self.gi_lights.slot_mut(slot).write(0, &bytes[..active_bytes])
     }
 

@@ -186,7 +186,7 @@ pub fn auto_config_for_bounds(base: SurfaceCacheConfig, extents: Vec3) -> Surfac
     }
 }
 
-/// 级联球判据半径：配合 2-体素对齐滚动步长与法线微偏置，留足 1.5 体素余量。
+/// 级联球判据半径：配合 2-体素对齐滚动步长与体素微扰，留足 1.5 体素余量。
 #[must_use]
 pub fn cascade_radius(voxel: f32, res: u32) -> f32 {
     voxel * (res as f32 * 0.5 - 1.5).max(0.5)

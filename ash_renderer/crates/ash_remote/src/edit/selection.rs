@@ -211,11 +211,7 @@ pub(crate) fn entity_gpu_resources_json_with_textures(
     let floor_anchor = world
         .get_resource::<ash_scene::LodDemand>()
         .is_some_and(|d| d.active);
-    let bound_mesh_id = world
-        .get_resource::<ash_scene::InstanceLedger>()
-        .and_then(|l| l.row(entity))
-        .and_then(|r| r.bound)
-        .map(|(id, _, _)| id);
+    let bound_mesh_id = row.and_then(|r| r.bound).map(|(id, _, _)| id);
     let rt_enabled = world
         .get_resource::<RayTracingSettings>()
         .is_some_and(|s| s.enabled);

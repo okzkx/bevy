@@ -57,8 +57,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             ledger: &core.scene.ledger,
             pool: &core.scene.pool,
             lod_groups: &core.scene.lod_groups,
-            floor_anchor: core.scene.residency_settings.enabled
-                && core.scene.residency_settings.floor_anchor,
+            floor_anchor: core.scene.lod_demand.active,
             dirty_models: &sc.dirty_models,
             dirty_hint: TlasDirtyHint {
                 scene_clean: sc.geometry_clean,
