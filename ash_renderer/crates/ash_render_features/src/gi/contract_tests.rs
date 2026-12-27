@@ -179,6 +179,54 @@ fn patch_allocation_epoch_is_unique_per_frame() {
     assert!(!bounce.contains("gi.frame.x | 1u"));
     assert!(seed.contains("let epoch = push.frame_index * 2u + 1u;"));
     assert!(bounce.contains("let epoch = gi.frame.x * 2u + 1u;"));
+    assert!(seed.contains("fn random_permute("));
+    assert!(seed.contains("plane_shift > voxel * 0.20"));
+    assert!(seed.contains("plane_dist > voxel * 0.5"));
+    assert!(seed.contains("min(12u, max(u32(gi.frame.w) / 2u, 1u))"));
+    // 校验 Kensler 周期游走 2D 随机置换在任意非 2 的幂网格尺寸上严格双射（无漏点无撞点）。
+    let permute = |idx: u32, len: u32, seed_v: u32| -> u32 {
+        let mut w = len - 1;
+        w |= w >> 1;
+        w |= w >> 2;
+        w |= w >> 4;
+        w |= w >> 8;
+        w |= w >> 16;
+        let seed_mod = seed_v % len;
+        let mut i = idx;
+        for _ in 0..32 {
+            i ^= seed_v;
+            i = i.wrapping_mul(0xe170_893d);
+            i ^= seed_v >> 16;
+            i ^= (i & w) >> 4;
+            i ^= seed_v >> 8;
+            i = i.wrapping_mul(0x0929_eb3f);
+            i ^= seed_v >> 23;
+            i ^= (i & w) >> 1;
+            i = i.wrapping_mul(1 | (seed_v >> 27));
+            i = i.wrapping_mul(0x6935_fa69);
+            i ^= (i & w) >> 11;
+            i = i.wrapping_mul(0x74dc_b303);
+            i ^= (i & w) >> 2;
+            i = i.wrapping_mul(0x9e50_1cc3);
+            i ^= (i & w) >> 2;
+            i = i.wrapping_mul(0xc860_a3df);
+            i &= w;
+            i ^= i >> 5;
+            if i < len {
+                return (i + seed_mod) % len;
+            }
+        }
+        panic!("random_permute 未在 32 步内收敛 (idx={idx}, len={len})");
+    };
+    for len in [17u32, 255, 256, 1023, 400 * 225] {
+        let mut seen = vec![false; len as usize];
+        for idx in 0..len {
+            let out = permute(idx, len, 0x1234_5678);
+            assert!(!seen[out as usize], "len={len} 重复输出 {out}");
+            seen[out as usize] = true;
+        }
+        assert!(seen.into_iter().all(|v| v));
+    }
     let mut previous = 0u32;
     for frame in 0u32..4096 {
         let epoch = frame.wrapping_mul(2).wrapping_add(1);

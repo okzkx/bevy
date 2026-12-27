@@ -14,6 +14,7 @@
 // #import gi/compression
 // #import gi/lookup
 // #import gi/ring
+// #import gi/sampling
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -78,13 +79,13 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
 }
 
 // 上一帧的屏幕辐照度种子：按上一帧 view_proj 重投影至 1/4 历史目标，
-// 并用上一帧 FP32 深度与法线做严格反遮挡检验，通过则直接作为新 patch 种子，否则回退 IBL。
+// 利用 prev_guide_pos.xyz 与 prev_guide_norm 做世界空间对称切平面反遮挡检验，通过则作为新 patch 种子。
 struct HistorySeed {
     irradiance: PatchIrradiance,
     accepted: u32,
 }
 
-fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
+fn history_seed(p: vec3f, n: vec3f, voxel: f32) -> HistorySeed {
     var out: HistorySeed;
     out.irradiance.l0 = vec4f(0.0);
     out.irradiance.l1x = vec4f(0.0);
@@ -108,21 +109,23 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
         min(i32(uv.x * f32(push.low_w)), i32(push.low_w) - 1),
         min(i32(uv.y * f32(push.low_h)), i32(push.low_h) - 1),
     );
-    // 1/4 FP32 深度 + 法线一致性反遮挡检验：前景移开露出背景时立刻拒收旧前景亮色，彻底消除拖影。
     let prev_guide_pos = textureLoad(scgi_prev_guide_pos, low, 0);
-    let prev_depth = prev_guide_pos.w;
-    if (!(prev_depth > 0.0)) {
-        return out;
-    }
-    if (abs(ndc.z - prev_depth) > 0.05 * max(ndc.z, prev_depth)) {
+    if (!(prev_guide_pos.w > 0.0)) {
         return out;
     }
     let prev_norm = textureLoad(scgi_prev_guide_norm, low, 0).xyz;
-    if (dot(prev_norm, n) < 0.7) {
+    if (dot(prev_norm, n) < 0.72) {
+        return out;
+    }
+    // 世界空间对称切平面距离（<= 0.5·voxel）+ 欧氏距离（<= 2.0·voxel）反遮挡检验，避免远近景 NDC 深度尺度失真。
+    let delta = p - prev_guide_pos.xyz;
+    let plane_dist = max(abs(dot(delta, n)), abs(dot(delta, prev_norm)));
+    let max_dist = voxel * 2.0;
+    if (plane_dist > voxel * 0.5 || dot(delta, delta) > max_dist * max_dist) {
         return out;
     }
     let hist = textureLoad(scgi_l0_hist, low, 0);
-    // 覆盖率 = 该格上一帧有可用缓存；0 表示"缓存空、合成端退回 IBL"，这种值不能当种子。
+    // 覆盖率 <= 0 表示天空/体积外或查表未命中，不能作为历史种子。
     if (!(hist.a > 0.0)) {
         return out;
     }
@@ -142,10 +145,10 @@ fn history_seed(p: vec3f, n: vec3f) -> HistorySeed {
     return out;
 }
 
-fn select_seed(p: vec3f, n: vec3f) -> HistorySeed {
+fn select_seed(p: vec3f, n: vec3f, voxel: f32) -> HistorySeed {
     // 优先尝试上一帧屏幕历史种子，命中时直接跳过 GlobalProbe 16 桶查表。
     if ((gi.ring.z & 2u) != 0u) {
-        let history = history_seed(p, n);
+        let history = history_seed(p, n, voxel);
         if (history.accepted != 0u) {
             atomicAdd(&counters[7], 1u);
             return history;
@@ -157,16 +160,55 @@ fn select_seed(p: vec3f, n: vec3f) -> HistorySeed {
     return out;
 }
 
+// Kensler 周期游走无死循环伪随机双射置换（严格 1-to-1 覆盖 0..len-1）：
+// 将同 workgroup 64 线程均匀打散到全屏 2D 网格，消除 cell_marks 写竞争与满池水平条带空洞。
+fn random_permute(idx: u32, len: u32, seed: u32) -> u32 {
+    if (len <= 1u) {
+        return 0u;
+    }
+    var w = len - 1u;
+    w = w | (w >> 1u);
+    w = w | (w >> 2u);
+    w = w | (w >> 4u);
+    w = w | (w >> 8u);
+    w = w | (w >> 16u);
+    let seed_mod = seed % len;
+    var i = idx;
+    for (var iter = 0u; iter < 32u; iter = iter + 1u) {
+        i = i ^ seed;
+        i = i * 0xe170893du;
+        i = i ^ (seed >> 16u);
+        i = i ^ ((i & w) >> 4u);
+        i = i ^ (seed >> 8u);
+        i = i * 0x0929eb3fu;
+        i = i ^ (seed >> 23u);
+        i = i ^ ((i & w) >> 1u);
+        i = i * (1u | (seed >> 27u));
+        i = i * 0x6935fa69u;
+        i = i ^ ((i & w) >> 11u);
+        i = i * 0x74dcb303u;
+        i = i ^ ((i & w) >> 2u);
+        i = i * 0x9e501cc3u;
+        i = i ^ ((i & w) >> 2u);
+        i = i * 0xc860a3dfu;
+        i = i & w;
+        i = i ^ (i >> 5u);
+        if (i < len) {
+            return (i + seed_mod) % len;
+        }
+    }
+    return (idx + seed_mod) % len;
+}
+
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let total = push.low_w * push.low_h;
     if (gid.x >= total) {
         return;
     }
-    // 处理序轮转：先对帧偏移取模再相加，避免 u32 溢出回绕破坏低分辨率全屏双射。
-    let shift = (push.frame_index * 2654435761u) % total;
-    let rotated = (gid.x + shift) % total;
-    let low_coord = vec2u(rotated % push.low_w, rotated / push.low_w);
+    let perm_seed = low_bias_hash_32(push.frame_index ^ 0x9e3779b9u);
+    let shuffled = random_permute(gid.x, total, perm_seed);
+    let low_coord = vec2u(shuffled % push.low_w, shuffled / push.low_w);
     let full_coord = low_to_full(low_coord, seed_subsample(push.frame_index));
     let full_x = full_coord.x;
     let full_y = full_coord.y;
@@ -230,38 +272,29 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let key = lookup_cell_key_at_cascade(p, n, cascade, voxel_min, res, gi.cascade_offsets);
     let cell = key.cell;
+    let voxel = voxel_size(voxel_min, cascade);
+    // 纪元标签必须每帧唯一且非 0（`frame * 2 + 1`），供已有槽单写者刷新与新槽分配共用仲裁。
+    let epoch = push.frame_index * 2u + 1u;
 
-    // —— 已有 patch：锁稳 patch_geometry（防每帧多线程竞写抖动射线起点），仅大漂移时修正 ——
+    // —— 已有 patch：每帧经单写者纪元锁刷新为当帧随机获胜可见面，消除坏锚点锁死与动态残留 ——
     var existing = cell_patch[cell];
     if (existing != INVALID_PATCH && patch_cell[existing] != cell) {
         cell_patch[cell] = INVALID_PATCH;
         existing = INVALID_PATCH;
     }
     if (existing != INVALID_PATCH) {
-        // 已分配槽：法线退化立即修复；初期未稳定前（update_count < 8）若同平面新像素明显更接近体素中心，
-        // 经单写者纪元锁温和拉向中心，消除初扫落在路沿倒角/接缝处的坏锚点永久锁死。
-        let old_norm = patch_geometry[existing].normal.xyz;
-        if (dot(old_norm, old_norm) < 1e-4) {
-            patch_geometry[existing].position = vec4f(p, 1.0);
-            patch_geometry[existing].normal = vec4f(n, 0.0);
-        } else if (patch_statistics[existing].update_count < 8u) {
+        if (atomicExchange(&cell_marks[cell], epoch) != epoch) {
             let old_pos = patch_geometry[existing].position.xyz;
-            let old_n = normalize(old_norm);
-            let voxel = voxel_size(voxel_min, cascade);
-            if (dot(old_n, n) >= 0.92 && abs(dot(p - old_pos, old_n)) <= voxel * 0.15) {
-                let offset = gi.cascade_offsets[cascade].xyz;
-                let pv = volume_position(voxel_warp_position(p, n, voxel), voxel, offset, i32(res));
-                let v_center = volume_world_center(pv, offset, voxel, i32(res));
-                let new_d2 = dot(p - v_center, p - v_center);
-                let old_d2 = dot(old_pos - v_center, old_pos - v_center);
-                if (new_d2 + voxel * voxel * 0.04 < old_d2) {
-                    let epoch = push.frame_index * 2u + 1u;
-                    if (atomicExchange(&cell_marks[cell], epoch) != epoch) {
-                        patch_geometry[existing].position = vec4f(mix(old_pos, p, 0.5), 1.0);
-                        patch_geometry[existing].normal = vec4f(normalize(mix(old_n, n, 0.25)), 0.0);
-                    }
+            let old_norm = patch_geometry[existing].normal.xyz;
+            if (dot(old_norm, old_norm) >= 1e-4) {
+                let old_n = normalize(old_norm);
+                let plane_shift = max(abs(dot(p - old_pos, old_n)), abs(dot(p - old_pos, n)));
+                if (plane_shift > voxel * 0.20) {
+                    patch_statistics[existing].update_count = min(patch_statistics[existing].update_count, 4u);
                 }
             }
+            patch_geometry[existing].position = vec4f(p, 1.0);
+            patch_geometry[existing].normal = vec4f(n, 0.0);
         }
         patch_statistics[existing].heartbeat = push.frame_index & 0xFFFFu;
         patch_statistics[existing].state = patch_statistics[existing].state & ~0xFFu;
@@ -269,11 +302,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     // —— 新 cell：同帧同 cell 只有一个线程拿到分配权（纪元标签仲裁）——
-    // 标签必须是"每帧唯一且非 0"：`帧号 | 1` 会让相邻的偶数帧与奇数帧算出同一个标签，
-    // 于是奇数帧的分配全部被判成"已有人抢到"而直接 return，新 cell 只能隔帧建立。
-    // 静态场景里被回收的 cell 因此隔帧缺一次映射，屏幕 gather 的 1/4 块就在
-    // "有缓存 E"与"空"之间整块跳（实测 0 ↔ 600）。
-    let epoch = push.frame_index * 2u + 1u;
     let previous = atomicExchange(&cell_marks[cell], epoch);
     if (previous == epoch) {
         return;
@@ -285,7 +313,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         atomicAdd(&counters[1], 1u);
         return;
     }
-    let seed = select_seed(p, n);
+    let seed = select_seed(p, n, voxel);
     let seeded_from_history = seed.accepted;
     let irradiance = seed.irradiance;
     let heartbeat = push.frame_index & 0xFFFFu;
@@ -301,8 +329,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     patch_statistics[slot].variance = vec4f(0.0);
     patch_statistics[slot].state = 0u;
     patch_statistics[slot].request = 0u;
-    // 历史种子通过反遮挡后只赋低初始计数（3），既免首帧闪黑又可在 15~30 帧内快速收敛到真值。
-    patch_statistics[slot].update_count = select(0u, min(3u, u32(gi.frame.w)), seeded_from_history != 0u);
+    // 历史种子通过世界空间切平面反遮挡校验后赋中等初始计数（min(12, update_max/2)），防首帧 2 根裸射线冲翻新槽。
+    let seed_count = min(12u, max(u32(gi.frame.w) / 2u, 1u));
+    patch_statistics[slot].update_count = select(0u, seed_count, seeded_from_history != 0u);
     patch_statistics[slot].heartbeat = heartbeat;
     patch_cell[slot] = cell;
     cell_patch[cell] = slot;
