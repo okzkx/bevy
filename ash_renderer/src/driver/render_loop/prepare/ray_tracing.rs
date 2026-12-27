@@ -18,6 +18,7 @@ pub(in crate::driver) struct RayTracingFrameArgs<'a> {
     pub(in crate::driver) ledger: &'a InstanceLedger,
     pub(in crate::driver) pool: &'a MeshPool,
     pub(in crate::driver) lod_groups: &'a LodGroups,
+    pub(in crate::driver) floor_anchor: bool,
     pub(in crate::driver) dirty_models: &'a [Entity],
     pub(in crate::driver) dirty_hint: TlasDirtyHint,
     pub(in crate::driver) slot: usize,
@@ -71,6 +72,7 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
                 args.lod_groups,
                 gpu.ray_scene(),
                 args.slot,
+                args.floor_anchor,
             )?;
             gpu.mark_blas_addresses_synced(args.slot, lod_gen);
         } else {
@@ -82,6 +84,7 @@ pub(in crate::driver) fn prepare_ray_tracing<'a>(
                 gpu.ray_scene(),
                 args.dirty_models,
                 args.slot,
+                args.floor_anchor,
             )?;
         }
     }

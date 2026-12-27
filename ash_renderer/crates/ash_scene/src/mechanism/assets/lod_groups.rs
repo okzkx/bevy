@@ -145,20 +145,42 @@ impl LodGroups {
         None
     }
 
-    /// 解析 LOD 组中“最粗的已驻留变体”身份（无组或全未驻留时返回基准自身），与光追 BLAS 排建口径同源。
+    /// 解析 LOD 组的光追 BLAS 资产身份（与 `objects[slot]` 所绑定的 `anchor_id` 保持同源）：
+    /// - `floor_anchor = false`（默认）：优先选最细已驻留档（LOD 0，按由细到粗 `0..MAX_LOD_LEVELS` 回退），
+    ///   与 `ensure_object_record` 写入 `objects[slot]` 的 LOD 0 索引/顶点区间严格一致；
+    /// - `floor_anchor = true`：优先选保底锚档（LOD 3，与 `objects[slot]` 一致），未驻留时按由细到粗回退。
     #[must_use]
-    pub fn blas_asset_id(&self, pool: &MeshPool, mesh_id: AssetId<Mesh>) -> AssetId<Mesh> {
+    pub fn blas_asset_id_with(
+        &self,
+        is_resident: impl Fn(AssetId<Mesh>) -> bool,
+        mesh_id: AssetId<Mesh>,
+        floor_anchor: bool,
+    ) -> AssetId<Mesh> {
+        let anchor_id = self.anchor_id_of(mesh_id, floor_anchor);
+        if is_resident(anchor_id) {
+            return anchor_id;
+        }
         let Some(levels) = self.by_base.get(&mesh_id) else {
-            return mesh_id;
+            return anchor_id;
         };
-        for level in (1..MAX_LOD_LEVELS).rev() {
-            if let Some(handle) = &levels[level as usize]
-                && pool.resident(handle.id()).is_some()
-            {
-                return handle.id();
+        for handle in levels.iter().flatten() {
+            let id = handle.id();
+            if is_resident(id) {
+                return id;
             }
         }
-        mesh_id
+        anchor_id
+    }
+
+    /// 委托 [`Self::blas_asset_id_with`] 按 [`MeshPool`] 驻留态解析光追 BLAS 资产身份。
+    #[must_use]
+    pub fn blas_asset_id(
+        &self,
+        pool: &MeshPool,
+        mesh_id: AssetId<Mesh>,
+        floor_anchor: bool,
+    ) -> AssetId<Mesh> {
+        self.blas_asset_id_with(|id| pool.resident(id).is_some(), mesh_id, floor_anchor)
     }
 }
 
@@ -252,5 +274,50 @@ mod tests {
         assert_eq!(groups.anchor_id_of(base.id(), false), base.id());
         assert_eq!(groups.anchor_of(base, true).0, floor.id());
         assert_eq!(groups.anchor_id_of(base.id(), true), floor.id());
+    }
+
+    #[test]
+    fn blas_asset_id_matches_object_record_anchor_under_both_floor_modes() {
+        let mut meshes = Assets::<Mesh>::default();
+        let sphere = || Sphere::new(0.5).mesh().ico(1).expect("细分上限内不失败");
+        let handles: Vec<Handle<Mesh>> =
+            (0..MAX_LOD_LEVELS).map(|_| meshes.add(sphere())).collect();
+        let mut arr: [Option<Handle<Mesh>>; MAX_LOD_LEVELS as usize] = Default::default();
+        for (i, h) in handles.iter().enumerate() {
+            arr[i] = Some(h.clone());
+        }
+        let mut groups = LodGroups::default();
+        groups.register(arr);
+
+        let lod0 = handles[0].id();
+        let lod1 = handles[1].id();
+        let lod3 = handles[(MAX_LOD_LEVELS - 1) as usize].id();
+
+        // 默认 floor_anchor = false：全部已驻留时必须选 LOD 0（与 objects[slot] 严格同源，不得选 LOD 3）。
+        assert_eq!(
+            groups.blas_asset_id_with(|_| true, lod0, false),
+            lod0,
+            "floor_anchor=false 下 BLAS 必须与 objects[slot] 同取 LOD 0"
+        );
+        // LOD 0 尚未驻留时按由细到粗回退到首个已驻留档（LOD 1，而非最粗 LOD 3）。
+        assert_eq!(
+            groups.blas_asset_id_with(|id| id == lod1 || id == lod3, lod0, false),
+            lod1
+        );
+        // floor_anchor = true：优先选保底锚档 LOD 3（与 objects[slot] 同源）。
+        assert_eq!(
+            groups.blas_asset_id_with(|_| true, lod0, true),
+            lod3,
+            "floor_anchor=true 下 BLAS 必须与 objects[slot] 同取保底锚 LOD 3"
+        );
+        // floor_anchor = true 且 LOD 3 暂未驻留时按由细到粗回退到已驻留档。
+        assert_eq!(
+            groups.blas_asset_id_with(|id| id == lod0, lod0, true),
+            lod0
+        );
+        // 未登记 LOD 组的普通网格恒返回自身。
+        let plain = meshes.add(sphere()).id();
+        assert_eq!(groups.blas_asset_id_with(|_| true, plain, false), plain);
+        assert_eq!(groups.blas_asset_id_with(|_| true, plain, true), plain);
     }
 }
