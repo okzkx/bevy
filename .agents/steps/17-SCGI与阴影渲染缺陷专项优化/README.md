@@ -4,7 +4,7 @@ kind: step
 id: 17
 title: SCGI与阴影渲染缺陷专项优化
 status: in_progress
-status_label: 追加段待开工
+status_label: 施工中
 summary: 集中治理 SCGI 与 CSM 四类光影硬伤（17.1～17.3 已收官），并于 2026-12-27 对照 Unity 6000.7.0f1 URP 逐行源码审计追加 17.4～17.8 五段深度优化，全面补齐 AO 细节立体感、L1 球谐、9-tap 几何平法线、屏幕查表/上采样、路径追踪/局部光 RIS/自发光/BLAS、高档位体素精度与诊断收口
 updated_at: "2026-12-27"
 docs:
