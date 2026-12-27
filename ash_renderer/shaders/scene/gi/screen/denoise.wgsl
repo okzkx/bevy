@@ -39,9 +39,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let guide_phase = center_gnorm.w;
     if (!(center_gpos.w > 0.0)) {
         textureStore(scgi_l0_out, low, vec4f(0.0));
-        textureStore(scgi_l1x_out, low, vec4f(0.5, 0.5, 0.5, guide_phase));
-        textureStore(scgi_l1y_out, low, vec4f(0.5, 0.5, 0.5, 0.0));
-        textureStore(scgi_l1z_out, low, vec4f(0.5, 0.5, 0.5, 0.0));
+        textureStore(scgi_l1x_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, guide_phase));
+        textureStore(scgi_l1y_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+        textureStore(scgi_l1z_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
     }
 
@@ -99,9 +99,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     var out_l0 = vec3f(0.0);
-    var out_l1x = vec3f(0.5);
-    var out_l1y = vec3f(0.5);
-    var out_l1z = vec3f(0.5);
+    var out_l1x = vec3f(L1_ZERO_CODE);
+    var out_l1y = vec3f(L1_ZERO_CODE);
+    var out_l1z = vec3f(L1_ZERO_CODE);
     var coverage = 0.0;
     if (valid_weight_sum > 0.0) {
         out_l0 = acc_l0 / valid_weight_sum;

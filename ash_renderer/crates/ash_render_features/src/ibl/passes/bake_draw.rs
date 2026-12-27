@@ -2,8 +2,8 @@
 //!
 //! 烘焙链（脏帧才录，`ibl_enabled=false` 整段不录）：
 //! `sky_capture`（mip0）→ `sh_project`（1024 方向）→ `sh_reduce`（9 系数）→
-//! `sh_check`（两条自检）→ `global_probe`（16 桶 L1）→ `prefilter`（mip1..8，逐级
-//! dispatch）；`brdf_lut` 只在首次生成一次。
+//! `sh_check`（两条自检）→ `prefilter`（mip1..8，逐级 dispatch）→ `global_probe`
+//! （16 组×64 线程采 mip 2 归约写 16 桶 L1）；`brdf_lut` 只在首次生成一次。
 
 use ash::{vk, Device};
 
@@ -208,7 +208,7 @@ impl IblBakeDraw {
             .with_range(0, 1, 0, CUBE_LAYERS)
             .record(device, cb);
 
-            // 3) SH 投影 → 归约 → 自检 → GlobalProbe 16 桶
+            // 3) SH 投影 → 归约 → 自检
             self.sh_project.record(
                 device,
                 cb,
@@ -232,14 +232,6 @@ impl IblBakeDraw {
                 &[],
                 1,
                 Handoff::ComputeFragmentRead,
-            );
-            self.global_probe.record(
-                device,
-                cb,
-                &[DescSet::new(&IBL_GLOBAL_PROBE_SET_DESC, self.probe_set)],
-                &[],
-                1,
-                Handoff::ComputeRead,
             );
 
             // 4) GGX 预滤波 mip1..8
@@ -268,8 +260,29 @@ impl IblBakeDraw {
                 device.cmd_dispatch(cb, size.div_ceil(8), size.div_ceil(8), CUBE_LAYERS);
             }
 
-            // 缓冲写（SH/stats/probe）→ 采样读收口；图像全子资源转回 SHADER_READ_ONLY
-            Handoff::ComputeFragmentRead.barrier().record(device, cb);
+            // 5) mip 2 写 → 读屏障后执行 GlobalProbe 16 组×64 线程归约（采预滤波 mip 2 防闪跳）
+            ImageBarrier::transition(
+                self.cube_image,
+                color,
+                (vk::ImageLayout::GENERAL, vk::ImageLayout::GENERAL),
+                (
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                ),
+                (vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::SHADER_READ),
+            )
+            .with_range(2, 1, 0, CUBE_LAYERS)
+            .record(device, cb);
+            self.global_probe.record(
+                device,
+                cb,
+                &[DescSet::new(&IBL_GLOBAL_PROBE_SET_DESC, self.probe_set)],
+                &[],
+                16,
+                Handoff::ComputeFragmentRead,
+            );
+
+            // 图像全子资源转回 SHADER_READ_ONLY（SH/stats/probe 缓冲读屏障已由上步收口）
             ImageBarrier::transition(
                 self.cube_image,
                 color,

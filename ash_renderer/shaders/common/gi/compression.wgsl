@@ -1,12 +1,14 @@
 // 1/4 屏幕目标全彩 L1 编解码与几何引导权重公共片段。
 //
 // 已折基常数的系数满足 |L1| <= 2 L0（非负辐亮度投影后 A1·Y1²/(A0·Y0²)=2）。
-// 每轴三通道按 L0 归一化后比值落于 [-2, 2]，编码 e = ratio/4 + 0.5 存入 3×RGBA8_UNORM；
-// L0 趋零通道按 0.5（零向量）兜底防除零。
+// 每轴三通道按 L0 归一化后比值落于 [-2, 2]，编码 e = ratio/4 + 128/255 存入 3×RGBA8_UNORM；
+// 使用精确可表示码点 128/255 作零点，消除 0.5 量化偏置在时域 IIR 环中的正向漂移。
 // #import core/math
 // #import gi/cell
 
 const L1_ENCODE_SCALE: f32 = 0.25;
+// 8-bit UNORM 精确可表示零点（128/255），保证零方向编解码往返零误差。
+const L1_ZERO_CODE: f32 = 128.0 / 255.0;
 
 // 将法线安全归一化并翻转到面向相机侧，阻断零法线退化产生 NaN。
 fn scgi_face_normal(n: vec3f, p: vec3f, camera: vec3f) -> vec3f {
@@ -58,11 +60,11 @@ fn l1_encode_rgb(l1_axis: vec3f, l0: vec3f) -> vec3f {
         select(0.0, 1.0, l0.b > L1_ZERO_EPSILON),
     );
     let ratio = (l1_axis / safe_l0) * valid;
-    return clamp(ratio * L1_ENCODE_SCALE + vec3f(0.5), vec3f(0.0), vec3f(1.0));
+    return clamp(ratio * L1_ENCODE_SCALE + vec3f(L1_ZERO_CODE), vec3f(0.0), vec3f(1.0));
 }
 
 fn l1_decode_rgb(encoded: vec3f, l0: vec3f) -> vec3f {
-    return l0 * ((encoded - vec3f(0.5)) / L1_ENCODE_SCALE);
+    return l0 * ((encoded - vec3f(L1_ZERO_CODE)) / L1_ENCODE_SCALE);
 }
 
 // SH 求值已折基常数和余弦卷积；反射 BRDF 的 albedo/π 仍由最终着色端另乘。

@@ -80,13 +80,16 @@ fn outer_volume_fade(center: vec3f, p: vec3f, voxel_min: f32, res: u32, cascades
     return 1.0 - smoothstep(outer_r * 0.90, outer_r, dist);
 }
 
-// 查到的 patch 辐照度按法线求值：E(n) = l0 + l1·n。
-// 基常数与余弦卷积已折入存储值，反射端仅另乘 `albedo / π`。
+// 查到的 patch 辐照度按法线求值：E(n) = max(l0 + l1·n, 0)。
+// 基常数与余弦卷积已折入存储值，求值后裁负阻断低阶 SH 负瓣，反射端仅另乘 `albedo / π`。
 fn lookup_eval(irr: PatchIrradiance, n: vec3f) -> vec3f {
-    return irr.l0.xyz
-        + irr.l1x.xyz * n.x
-        + irr.l1y.xyz * n.y
-        + irr.l1z.xyz * n.z;
+    return max(
+        irr.l0.xyz
+            + irr.l1x.xyz * n.x
+            + irr.l1y.xyz * n.y
+            + irr.l1z.xyz * n.z,
+        vec3f(0.0),
+    );
 }
 
 // ---- 1/4 屏幕网格映射（播种与屏幕引导共享同一子像素双射）----

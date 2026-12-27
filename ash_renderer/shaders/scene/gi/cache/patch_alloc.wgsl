@@ -18,7 +18,6 @@
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
-@group(2) @binding(3) var<storage, read> sh_coeffs: array<vec4f, 9>;
 @group(2) @binding(4) var<storage, read> probe_buckets: array<vec4f, 64>;
 @group(3) @binding(0) var<storage, read_write> cell_patch: array<u32>;
 @group(3) @binding(1) var<storage, read_write> cell_marks: array<atomic<u32>>;
@@ -56,7 +55,8 @@ struct PushAlloc {
     pad0: u32,
 }
 
-// 新 patch 的 IBL 漫反射基线种子（两种编码都给出 RGBL1 四系数；IBL 关 = 全 0）。
+// 新 patch 的 IBL 漫反射基线种子：统一读取与估算端同口径的 GlobalProbe 16 桶（Ramamoorthi 半球 L1），
+// 消除截断球面 SH-L2 导致的 67% 能量虚高；IBL 关时返回全 0。
 fn seed_irradiance(n: vec3f) -> PatchIrradiance {
     var out: PatchIrradiance;
     out.l0 = vec4f(0.0);
@@ -68,20 +68,11 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
         return out;
     }
     let intensity = frame.ibl_intensity;
-    if (frame.ibl_mode == 1u) {
-        // 16 桶：直接取该方向桶的 RGBL1（求值式 l0 + l1·n，见 ibl.wgsl 的 probe16_eval）
-        let base = direction_to_bucket_index(n, BUCKET_RESOLUTION) * 4u;
-        out.l0 = probe_buckets[base] * intensity;
-        out.l1x = probe_buckets[base + 1u] * intensity;
-        out.l1y = probe_buckets[base + 2u] * intensity;
-        out.l1z = probe_buckets[base + 3u] * intensity;
-    } else {
-        // SH-L2 只取 l=0/l=1 带，复用 `core/math.wgsl` 的 SH_Y00 / SH_Y1 基常数。
-        out.l0 = vec4f(sh_coeffs[0].rgb * SH_Y00 * intensity, 0.0);
-        out.l1x = vec4f(sh_coeffs[3].rgb * SH_Y1 * intensity, 0.0);
-        out.l1y = vec4f(sh_coeffs[1].rgb * SH_Y1 * intensity, 0.0);
-        out.l1z = vec4f(sh_coeffs[2].rgb * SH_Y1 * intensity, 0.0);
-    }
+    let base = direction_to_bucket_index(n, BUCKET_RESOLUTION) * 4u;
+    out.l0 = probe_buckets[base] * intensity;
+    out.l1x = probe_buckets[base + 1u] * intensity;
+    out.l1y = probe_buckets[base + 2u] * intensity;
+    out.l1z = probe_buckets[base + 3u] * intensity;
     return out;
 }
 

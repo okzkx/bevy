@@ -186,9 +186,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let guide_phase = g_norm.w;
     if (!(g_pos.w > 0.0)) {
         textureStore(scgi_l0_out, coord, vec4f(0.0));
-        textureStore(scgi_l1x_out, coord, vec4f(0.5, 0.5, 0.5, guide_phase));
-        textureStore(scgi_l1y_out, coord, vec4f(0.5, 0.5, 0.5, 0.0));
-        textureStore(scgi_l1z_out, coord, vec4f(0.5, 0.5, 0.5, 0.0));
+        textureStore(scgi_l1x_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, guide_phase));
+        textureStore(scgi_l1y_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+        textureStore(scgi_l1z_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
     }
 
@@ -200,9 +200,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let c0 = resolve_cascade_dithered(gi.target_pos.xyz, ref_pos, gi.volume.x, res, cascades, dither);
     if (c0 == INVALID_PATCH) {
         textureStore(scgi_l0_out, coord, vec4f(0.0));
-        textureStore(scgi_l1x_out, coord, vec4f(0.5, 0.5, 0.5, guide_phase));
-        textureStore(scgi_l1y_out, coord, vec4f(0.5, 0.5, 0.5, 0.0));
-        textureStore(scgi_l1z_out, coord, vec4f(0.5, 0.5, 0.5, 0.0));
+        textureStore(scgi_l1x_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, guide_phase));
+        textureStore(scgi_l1y_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+        textureStore(scgi_l1z_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
     }
 
@@ -211,9 +211,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let coverage = select(0.0, edge_fade, reference.usable);
     if (!reference.usable) {
         textureStore(scgi_l0_out, coord, vec4f(0.0));
-        textureStore(scgi_l1x_out, coord, vec4f(0.5, 0.5, 0.5, guide_phase));
-        textureStore(scgi_l1y_out, coord, vec4f(0.5, 0.5, 0.5, 0.0));
-        textureStore(scgi_l1z_out, coord, vec4f(0.5, 0.5, 0.5, 0.0));
+        textureStore(scgi_l1x_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, guide_phase));
+        textureStore(scgi_l1y_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+        textureStore(scgi_l1z_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
     }
 

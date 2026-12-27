@@ -287,9 +287,10 @@ impl IblDescriptorSets {
             writer.submit(device)?;
         }
         {
+            // 绑定全链 cubemap 视图（供 global_probe 采 prefilter 生成的 mip 2 抑制太阳移动闪跳）。
             let mut writer = DescriptorWriter::new(&IBL_GLOBAL_PROBE_SET_DESC, probe_set);
             writer
-                .image(0, targets.mip0_view(), vk::ImageLayout::GENERAL)
+                .image(0, targets.full_view(), vk::ImageLayout::GENERAL)
                 .sampler(1, targets.sampler())
                 .buffer(2, targets.probe_buffer(), 0, IBL_PROBE_BUFFER_SIZE);
             writer.submit(device)?;

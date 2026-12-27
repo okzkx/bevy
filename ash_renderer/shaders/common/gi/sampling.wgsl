@@ -1,27 +1,30 @@
 // 表面缓存采样基座与 RGBL1 投影公共片段：逐 patch Kronecker 2D 低差异序列、
-// low-bias hash、余弦加权半球采样、MIS 平衡启发式与已折叠辐照度 SH 投影。
+// low-bias hash、均匀半球采样、MIS 平衡启发式与标准 Ramamoorthi 辐照度 SH 投影。
 // 只放纯函数与常量，不声明任何 @group/@binding。
 //
-// 系数口径：投影后写进 `PatchIrradiance` 的系数已折余弦卷积与 Y 基常数，
-// 求值式 `E(n) = l0 + l1x·n.x + l1y·n.y + l1z·n.z`，消费端仅另乘 `albedo/π`。
+// 系数口径：投影后写进 `PatchIrradiance` 的系数已折余弦卷积与 Y 基常数
+// （A0·Y00² = 0.25、A1·Y1² = 0.50），求值式 `E(n) = max(l0 + l1·n, 0)`，
+// 与 GlobalProbe 16 桶及压缩编码 [-2, 2] 全仓统一，消费端仅另乘 `albedo/π`。
 // #import core/math
 
-// 余弦加权辐照度 SH 投影系数（a = b = 0.6）：
-// - 常量天空 L=1 下 E[l0] = 0.6π、E[l1] = 0.4π·n，E(n) = l0 + l1·n = πL 严格守恒；
-// - 任意方向满足 |l1| ≤ l0，零负瓣振铃；
-// - 余弦加权采样 pdf = cosθ/π 与被积 cosθ 精确相消，零地平线 1/cos 方差爆炸。
-const GI_COS_SH_WEIGHT: f32 = 0.6;
-const GI_COS_HEMI_SCALE: f32 = GI_COS_SH_WEIGHT * PI;
+// 标准 Ramamoorthi 辐照度 SH 投影系数（A0·Y00² = 0.25，A1·Y1² = 0.50）：
+// - 均匀半球采样 pdf = 1/(2π) 乘被积核得 L0 权 0.5π、L1 权 π，零地平线 1/cos 爆炸；
+// - 常量天空 L=1 下 E[l0] = 0.5π、E[l1] = 0.5π·n，E(n) = πL 严格能量守恒；
+// - NEE 显式光源与半球路共用同一被积核（L0 权 0.25、L1 权 0.50），保证 MIS 无偏。
+const GI_SH_L0_NEE: f32 = 0.25;
+const GI_SH_L1_NEE: f32 = 0.50;
+const GI_SH_L0_HEMI: f32 = 0.5 * PI;
+const GI_SH_L1_HEMI: f32 = PI;
 // Kronecker 序列下标周期：超过后浮点精度下降。
 const GI_R2_PERIOD: u32 = 1048576u;
 // 浮点 1 − ε（1 − 2⁻²⁴）。
 const GI_ONE_MINUS_EPSILON: f32 = 0.99999994;
 
-// 32 位 low-bias hash（Jarzynski–Olano）。
+// 32 位 low-bias hash（Skeeto lowbias32）。
 fn low_bias_hash_32(value: u32) -> u32 {
     var x = value;
     x = x ^ (x >> 16u);
-    x = x * 0x21F0AADu;
+    x = x * 0x21F0AAADu;
     x = x ^ (x >> 15u);
     x = x * 0xD35A2D97u;
     x = x ^ (x >> 15u);
@@ -89,17 +92,18 @@ fn gi_tangent_basis(n: vec3f) -> mat3x3f {
     return orthonormal_basis(n);
 }
 
-// 余弦加权半球采样（预置正交基版，循环外算一次 gi_tangent_basis，pdf = cosθ / π）。
-fn cosine_hemisphere_sample_basis(u: vec2f, basis: mat3x3f) -> vec3f {
-    let a = sqrt(u.x);
+// 均匀半球采样（预置正交基版，循环外算一次 gi_tangent_basis，pdf = 1 / (2π)）。
+fn uniform_hemisphere_sample_basis(u: vec2f, basis: mat3x3f) -> vec3f {
+    let cos_theta = u.x;
+    let sin_theta = sqrt(max(0.0, 1.0 - cos_theta * cos_theta));
     let phi = TWO_PI * u.y;
-    let local = vec3f(a * cos(phi), a * sin(phi), sqrt(max(0.0, 1.0 - u.x)));
+    let local = vec3f(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
     return basis * local;
 }
 
-// 余弦加权半球采样（pdf = cosθ / π）。
-fn cosine_hemisphere_sample(u: vec2f, n: vec3f) -> vec3f {
-    return cosine_hemisphere_sample_basis(u, gi_tangent_basis(n));
+// 均匀半球采样（pdf = 1 / (2π)）。
+fn uniform_hemisphere_sample(u: vec2f, n: vec3f) -> vec3f {
+    return uniform_hemisphere_sample_basis(u, gi_tangent_basis(n));
 }
 
 // 平衡启发式（`PowerHeuristic`）：MIS 的两路概率权重。
@@ -125,22 +129,22 @@ fn gi_rgbl1_zero() -> GiRgbl1 {
     return out;
 }
 
-// 余弦加权半球样本直接投影进已折叠辐照度 SH（cosθ 与 pdf = cosθ/π 精确相消）。
-fn gi_project_cosine_hemi(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f) {
-    let w = radiance * GI_COS_HEMI_SCALE;
-    (*acc).l0 += w;
-    (*acc).l1x += w * direction.x;
-    (*acc).l1y += w * direction.y;
-    (*acc).l1z += w * direction.z;
+// 均匀半球样本投影进标准 Ramamoorthi 辐照度 SH（pdf = 1/(2π) 与核相乘得 L0=0.5π、L1=π）。
+fn gi_project_uniform_hemi(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f) {
+    (*acc).l0 += radiance * GI_SH_L0_HEMI;
+    let l1 = radiance * GI_SH_L1_HEMI;
+    (*acc).l1x += l1 * direction.x;
+    (*acc).l1y += l1 * direction.y;
+    (*acc).l1z += l1 * direction.z;
 }
 
-// 显式光源/自发光 NEE 样本投影进同一辐照度 SH（与半球路共享同一被积函数，保证 MIS 无偏）。
-fn gi_project_nee(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f, cos_n: f32) {
-    let w = radiance * (GI_COS_SH_WEIGHT * cos_n);
-    (*acc).l0 += w;
-    (*acc).l1x += w * direction.x;
-    (*acc).l1y += w * direction.y;
-    (*acc).l1z += w * direction.z;
+// 显式光源/自发光 NEE 样本投影进同一 Ramamoorthi 辐照度 SH（L0=0.25、L1=0.50，保证 MIS 无偏）。
+fn gi_project_nee(acc: ptr<function, GiRgbl1>, radiance: vec3f, direction: vec3f) {
+    (*acc).l0 += radiance * GI_SH_L0_NEE;
+    let l1 = radiance * GI_SH_L1_NEE;
+    (*acc).l1x += l1 * direction.x;
+    (*acc).l1y += l1 * direction.y;
+    (*acc).l1z += l1 * direction.z;
 }
 
 // 保色萤火虫上限：抑制单样本极端尖峰并拦截 NaN/+Inf，防止 (+Inf)*(max_peak/+Inf)=NaN 污染缓存。

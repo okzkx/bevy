@@ -1,6 +1,6 @@
 // 表面缓存辐射估计核心（compute，vkCmdDispatchIndirect 驱动紧凑活跃表）：
-// - 半球采样采用余弦加权重要采样 + 余弦加权辐照度 SH（a=b=0.6）：无 1/cos 地平线方差爆炸、
-//   无负瓣振铃、常量天空严格守恒 E(n) = πL；
+// - 半球采样采用均匀半球采样 + 标准 Ramamoorthi L1 辐照度 SH（L0=0.25、L1=0.50）：
+//   无地平线 1/cos 方差爆炸、保掠射反弹能量与法线贴图对比度、常量天空严格守恒 E(n) = πL；
 // - 方向光直接阴影采用 1-hit 硬件阴影射线（独立于 CSM 视锥裁剪与 PCF 漏光）；
 // - 天空未命中直接采样 IBL cubemap mip 1（消除每条 miss 射线的 16 步大气物理积分）；
 // - 命中材质补齐顶点色、金属度漫反射扣减、非均匀缩放余子式法线、距离 mip 与直中自发光 MIS；
@@ -256,11 +256,10 @@ fn hit_radiance(
             let hit_physical = min(clean_em * EMISSIVE_TO_PHYSICAL, vec3f(EMISSIVE_MAX_RADIANCE));
             let hit_emissive = hit_physical * emissive_intensity;
             var mis_w = 1.0;
-            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；使用与 NEE 同源的功率概率密度。
+            // 仅对未被 emissive_build 面积剔除的三角形做 MIS；与均匀半球 pdf = 1/(2π) 严格对齐。
             if (emissive_count > 0u && total_flux > 1e-6 && tri_area > 1e-6) {
-                let cos_n = max(dot(patch_normal, incident_dir), 1e-4);
                 let cos_tri = max(abs(dot(face_normal, incident_dir)), 1e-4);
-                let pdf_hemi = cos_n / PI;
+                let pdf_hemi = 1.0 / TWO_PI;
                 let flux_hit = emissive_triangle_flux(tri_area, hit_physical);
                 let p_tri_hit = flux_hit / total_flux;
                 let pdf_nee = p_tri_hit * max(hit.t * hit.t, EMISSIVE_MIN_DIST_SQ)
@@ -533,7 +532,7 @@ fn estimate_patch(gid_x: u32) {
     var total_sample_luma = 0.0;
     for (var i = 0u; i < sample_count; i = i + 1u) {
         let u = gi_r2_sample2(rng, 0u);
-        let dir = cosine_hemisphere_sample_basis(u, normal_basis);
+        let dir = uniform_hemisphere_sample_basis(u, normal_basis);
         gi_r2_next(&rng);
         let hit = trace_scene_masked(origin, dir, ray_tmin, RAY_TMAX, RAY_MASK, RAY_FLAG_NONE);
         if (hit.hit) {
@@ -548,14 +547,14 @@ fn estimate_patch(gid_x: u32) {
                 can_allocate,
                 next_rank,
             );
-            gi_project_cosine_hemi(&accumulator, hr.total, dir);
+            gi_project_uniform_hemi(&accumulator, hr.total, dir);
             sun_sample_luma = sun_sample_luma + hr.sun_luma;
             total_sample_luma = total_sample_luma + luma_rec709(hr.total);
             local_hits = local_hits + 1u;
         } else {
             let sky = environment_radiance(dir);
             let sky_l = luma_rec709(sky);
-            gi_project_cosine_hemi(&accumulator, sky, dir);
+            gi_project_uniform_hemi(&accumulator, sky, dir);
             sun_sample_luma = sun_sample_luma + sky_l;
             total_sample_luma = total_sample_luma + sky_l;
         }
@@ -567,7 +566,7 @@ fn estimate_patch(gid_x: u32) {
     atomicAdd(&wg_patches, 1u);
     atomicAdd(&wg_samples, sample_count);
 
-    // 余弦加权半球路已完成 0.6·π 折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
+    // 均匀半球路已完成标准 Ramamoorthi 系数折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
     var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(sample_count));
 
     // 第二路（点光/聚光间接反弹 NEE）。
@@ -581,7 +580,7 @@ fn estimate_patch(gid_x: u32) {
             let pick = min(u32(u.x * f32(light_sample_count)), light_sample_count - 1u);
             let s = punctual_bounce_sample(pick, position, normal, origin);
             if (s.cos_n > 0.0 && any(s.radiance > vec3f(0.0))) {
-                gi_project_nee(&punctual, s.radiance, s.direction, s.cos_n);
+                gi_project_nee(&punctual, s.radiance, s.direction);
             }
         }
         gi_rgbl1_add_scaled(&estimate, punctual, 1.0 / f32(sample_count));
@@ -607,11 +606,11 @@ fn estimate_patch(gid_x: u32) {
             if (s.cos_n <= 0.0 || all(s.radiance == vec3f(0.0))) {
                 continue;
             }
-            let pdf_hemi = s.cos_n / PI;
+            let pdf_hemi = 1.0 / TWO_PI;
             let mis_w = power_heuristic(s.pdf_nee, pdf_hemi);
             let weight = (record.p0.w / p_tri) * emissive_intensity * mis_w;
             let contrib = gi_clamp_radiance(s.radiance * weight, EMISSIVE_NEE_MAX_CONTRIB);
-            gi_project_nee(&emissive_acc, contrib, s.direction, s.cos_n);
+            gi_project_nee(&emissive_acc, contrib, s.direction);
         }
         gi_rgbl1_add_scaled(&estimate, emissive_acc, 1.0 / f32(sample_count));
     }
