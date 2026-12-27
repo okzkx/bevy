@@ -30,9 +30,7 @@ struct PushScreenTemporal {
     low_w: u32,
     low_h: u32,
     history_valid: u32,
-    frame_index: u32,
     alpha: f32,
-    reserved: u32,
 }
 var<immediate> push: PushScreenTemporal;
 

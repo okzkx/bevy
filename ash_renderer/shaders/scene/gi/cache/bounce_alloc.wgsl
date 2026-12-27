@@ -37,8 +37,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (index >= GI_BOUNCE_REQUEST_CAPACITY) {
         return;
     }
-    let cap = min(GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_FRAME_CAP);
-    let count = min(atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]), cap);
+    let count = min(atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]), GI_BOUNCE_REQUEST_CAPACITY);
     if (index >= count) {
         return;
     }

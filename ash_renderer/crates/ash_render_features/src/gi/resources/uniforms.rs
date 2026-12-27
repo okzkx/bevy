@@ -4,6 +4,7 @@ use bevy::math::{IVec3, Mat4, Vec3};
 
 use ash_common::bytes::{put_f32, put_mat4, put_u32, put_vec4};
 use crate::gi::config::volume::{SurfaceCacheConfig, MAX_CASCADES};
+use crate::gi::config::{EVICT_AGE, UPDATE_MAX};
 
 /// 每帧 GI UBO 字节数。
 pub const GI_UBO_SIZE: u64 = 320;
@@ -35,7 +36,6 @@ pub struct SurfaceCacheUniformsData {
     pub samples: u32,
     pub warmup: u32,
     pub multi_bounce: u32,
-    pub light_samples: u32,
     pub short_hysteresis: f32,
     pub emissive_intensity: f32,
     /// 室外太阳变化平滑响应强度（`[0.0, 1.0]`，打包入 `estimation_f.z`）。
@@ -126,7 +126,7 @@ pub fn pack_surface_cache_uniforms(d: &SurfaceCacheUniformsData) -> [u8; GI_UBO_
     put_u32(&mut out, OFF_ESTIMATION, d.samples);
     put_u32(&mut out, OFF_ESTIMATION + 4, d.warmup);
     put_u32(&mut out, OFF_ESTIMATION + 8, d.multi_bounce);
-    put_u32(&mut out, OFF_ESTIMATION + 12, d.light_samples);
+    put_u32(&mut out, OFF_ESTIMATION + 12, 0);
     put_f32(&mut out, OFF_ESTIMATION_F, d.short_hysteresis);
     put_f32(&mut out, OFF_ESTIMATION_F + 4, d.emissive_intensity);
     put_f32(&mut out, OFF_ESTIMATION_F + 8, d.sun_response);
@@ -187,7 +187,6 @@ pub fn unpack_surface_cache_uniforms(bytes: &[u8]) -> Option<SurfaceCacheUniform
         samples: u32_at(OFF_ESTIMATION),
         warmup: u32_at(OFF_ESTIMATION + 4),
         multi_bounce: u32_at(OFF_ESTIMATION + 8),
-        light_samples: u32_at(OFF_ESTIMATION + 12),
         short_hysteresis: f32_at(OFF_ESTIMATION_F),
         emissive_intensity: f32_at(OFF_ESTIMATION_F + 4),
         sun_response: f32_at(OFF_ESTIMATION_F + 8),
@@ -221,13 +220,12 @@ pub fn initial_uniforms_for(config: SurfaceCacheConfig) -> SurfaceCacheUniformsD
         seed_enabled: 3,
         bounce_alloc: 0,
         frame_index: 0,
-        evict_age: 240,
+        evict_age: EVICT_AGE,
         bounce_enabled: 0,
-        update_max: 32,
+        update_max: UPDATE_MAX,
         samples: 2,
         warmup: 4,
         multi_bounce: 1,
-        light_samples: 128,
         short_hysteresis: 0.85,
         emissive_intensity: 1.0,
         sun_response: 0.0,
@@ -334,6 +332,8 @@ mod tests {
     #[test]
     fn uniforms_pack_and_unpack_roundtrip_at_documented_offsets() {
         let mut data = initial_uniforms_for(SurfaceCacheConfig::default());
+        assert_eq!(data.evict_age, EVICT_AGE);
+        assert_eq!(data.update_max, UPDATE_MAX);
         data.cascade_offsets[0] = IVec3::new(-3, 4, 5);
         data.cascade_offsets[3] = IVec3::new(7, -8, 9);
         data.defrag_waves = 2;
@@ -341,17 +341,18 @@ mod tests {
         data.seed_enabled = 3;
         data.bounce_alloc = 1;
         data.frame_index = 123;
-        data.evict_age = 240;
+        data.evict_age = EVICT_AGE;
         data.bounce_enabled = 1;
-        data.update_max = 32;
+        data.update_max = UPDATE_MAX;
         data.sun_response = 0.25;
         data.scene_response = 0.15;
-        data.scene_gate = [1, 32, 5, 0];
+        data.scene_gate = [1, UPDATE_MAX, 5, 0];
         let bytes = pack_surface_cache_uniforms(&data);
         let decoded = unpack_surface_cache_uniforms(&bytes).expect("320B 应能完整解码");
         assert_eq!(decoded, data);
         let word = |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
         assert_eq!(word(OFF_RING + 12), 1);
         assert_eq!(word(OFF_FRAME), 123);
+        assert_eq!(word(OFF_ESTIMATION + 12), 0);
     }
 }

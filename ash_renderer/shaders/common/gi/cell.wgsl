@@ -54,7 +54,7 @@ struct PatchStatistics {
 struct GiUniforms {
     // 上一帧 view_proj（历史种子重投影用）。
     prev_view_proj: mat4x4f,
-    // xyz = Volume 焦点（= 主相机世界位置）。
+    // xyz = Volume 焦点（常规为相机位置，高空远距时平滑收向场景包围盒）。
     target_pos: vec4f,
     // x = 最细级体素边长（米）；y = res；z = 级联数；w = patch 池容量。
     volume: vec4f,
@@ -66,11 +66,11 @@ struct GiUniforms {
     ring: vec4u,
     // x = 帧号；y = 淘汰年龄门限（帧）；z = bounce 开关；w = updateMax。
     frame: vec4u,
-    // 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w = 光源清单长度。
+    // 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w 保留。
     estimation: vec4u,
     // 估计参数（f32 组）：x = 短时滞后；y = 自发光强度倍数；z = 太阳变化响应 [0..1]；w = 场景变化响应 [0..1]。
     estimation_f: vec4f,
-    // 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；z = 轮转步长；w 保留。
+    // 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；z = 轮转步长；w = 预算参考活跃槽数（供诊断回读）。
     estimation_l: vec4u,
     // 场景增量重估与光照响应门控：x = 脏球邻域开关（1 = 脏球内温和回退计数并每帧优先估）；y = 收敛门限；
     // z = 本帧脏球条数（读 `patch_dirty[0..z]`，最多 24 条）；w = 强瞬态加速剩余帧数。
@@ -141,7 +141,7 @@ fn volume_to_storage(pos_volume: vec3i, offset: vec3i, res: i32) -> vec3i {
 }
 
 // 存储槽 + 当前偏移 → 该槽代表的体积坐标：pv = (storage − offset) mod res。
-// 滚动用它把槽换回世界位置做球判据。
+// 体素线框调试视图与普查工具用它把环形存储槽还原为体积坐标。
 fn storage_to_volume(storage: vec3i, offset: vec3i, res: i32) -> vec3i {
     return vec3i(
         pos_mod(storage.x - offset.x, res),

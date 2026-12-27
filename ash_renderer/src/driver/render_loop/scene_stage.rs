@@ -63,7 +63,14 @@ pub(super) fn run_scene_stage(
         && core.scene.ledger.stats.frame_uploaded_textures == 0;
     let geometry_clean = core.scene.ledger.geometry_clean() && !parity_dirty;
     let shadow_scene_clean = core.scene.ledger.shadow_scene_clean() && !parity_dirty;
-    let emissive_scene_clean = core.scene.ledger.emissive_scene_clean() && !parity_dirty;
+    let emissive_scene_clean = core.scene.ledger.emissive_scene_clean_for(|id| {
+        core.scene.std_materials.get(id).is_none_or(|m| {
+            m.emissive.red > 0.0
+                || m.emissive.green > 0.0
+                || m.emissive.blue > 0.0
+                || m.emissive_texture.is_some()
+        })
+    });
     let model_only = core.scene.ledger.model_only_change();
     let lod_pending = core.scene.ledger.parity_dirty_pending_lod();
     let dirty = ParityDirty::take(&mut core.scene.ledger, slot);

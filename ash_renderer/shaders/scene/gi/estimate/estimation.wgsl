@@ -113,10 +113,9 @@ fn cache_evaluate(
         patch_index = fine_patch;
     } else {
         if (fine_patch == INVALID_PATCH && can_allocate) {
-            let cap = min(GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_FRAME_CAP);
-            if (atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]) < cap) {
+            if (atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]) < GI_BOUNCE_REQUEST_CAPACITY) {
                 let request_slot = atomicAdd(&counters[GI_COUNTER_BOUNCE_REQUESTS], 1u);
-                if (request_slot < cap) {
+                if (request_slot < GI_BOUNCE_REQUEST_CAPACITY) {
                     var request: BounceRequest;
                     request.cell = vec4u(cell, next_rank, 0u, 0u);
                     request.position = vec4f(p, 1.0);

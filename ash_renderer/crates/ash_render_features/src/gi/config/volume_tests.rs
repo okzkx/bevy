@@ -88,8 +88,10 @@ fn config_size_and_cell_count() {
     }
     .problems()
     .is_empty());
-    // 规格上下界守卫：防越界配置引起显存溢出或极小网格失效。
+    // 规格上下界与偶数 res 守卫：防越界配置引起显存溢出或奇 res 半体素不对称。
     assert!(!SurfaceCacheConfig { res: 4, ..CONFIG }.problems().is_empty());
+    assert!(!SurfaceCacheConfig { res: 33, ..CONFIG }.problems().is_empty());
+    assert!(SurfaceCacheConfig { res: 48, ..CONFIG }.problems().is_empty());
     assert!(!SurfaceCacheConfig { res: 128, ..CONFIG }.problems().is_empty());
     assert!(!SurfaceCacheConfig {
         capacity: 512,

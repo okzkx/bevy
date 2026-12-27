@@ -79,6 +79,8 @@ pub struct SurfaceCacheTable {
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
     gate: GiGateSnapshot,
     emissive_build: GiEmissiveBuildStat,
+    /// 复用的光源打包暂存字节缓冲（按当帧活跃灯数增长，消除每帧 16 KiB 固定栈清零）。
+    light_upload_scratch: Vec<u8>,
     memory: SurfaceCacheMemory,
 }
 
@@ -332,6 +334,7 @@ impl SurfaceCacheTable {
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
             emissive_build: GiEmissiveBuildStat::default(),
+            light_upload_scratch: Vec::new(),
             memory: SurfaceCacheMemory {
                 cell_bytes: cell_bytes * 2,
                 patch_bytes,
@@ -560,7 +563,7 @@ impl SurfaceCacheTable {
         Ok(())
     }
 
-    /// 按当帧活跃光源数量零堆分配写入紧凑光源表（着色器仅按 `light_count` 读取前缀）。
+    /// 按当帧活跃光源数量复用暂存缓冲写入紧凑光源表（着色器仅按 `light_count` 读取前缀，免去每帧 16 KiB 栈清零）。
     pub fn write_gi_lights(&mut self, slot: usize, lights: &[LightRecord]) -> Result<()> {
         if lights.len() > GI_LIGHT_CAPACITY as usize {
             return Err(VulkanError::Init(format!(
@@ -572,13 +575,15 @@ impl SurfaceCacheTable {
         if lights.is_empty() {
             return Ok(());
         }
-        let mut bytes = [0u8; (GI_LIGHT_CAPACITY as usize) * (LIGHT_RECORD_SIZE as usize)];
-        for (i, record) in lights.iter().enumerate() {
-            let base = i * LIGHT_RECORD_SIZE as usize;
-            bytes[base..base + LIGHT_RECORD_SIZE as usize].copy_from_slice(&record.pack());
-        }
         let active_bytes = lights.len() * LIGHT_RECORD_SIZE as usize;
-        self.gi_lights.slot_mut(slot).write(0, &bytes[..active_bytes])
+        self.light_upload_scratch.clear();
+        self.light_upload_scratch.reserve(active_bytes);
+        for record in lights {
+            self.light_upload_scratch.extend_from_slice(&record.pack());
+        }
+        self.gi_lights
+            .slot_mut(slot)
+            .write(0, &self.light_upload_scratch)
     }
 
     /// 写入本帧移动物体新旧两态世界包围球（加体素安全边距），供 estimation 温和回退邻域计数。

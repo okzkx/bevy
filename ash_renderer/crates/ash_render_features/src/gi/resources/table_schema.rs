@@ -58,7 +58,7 @@ pub const GI_EMISSIVE_CDF_SIZE: u64 =
 pub const GI_PATCH_DIRTY_CAPACITY: u32 = 24;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
-pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096;
+pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 1024;
 pub const GI_BOUNCE_REQUEST_SIZE: u64 = 48;
 
 pub const RING_FLIP: usize = 0;
@@ -168,14 +168,12 @@ pub struct GiEmissiveBuildStat {
 }
 
 impl GiEmissiveBuildStat {
+    /// 记录一次自发光三角形全表重排构建：`emissive_plan.wgsl` 恒扫全部在场实例并重算两级 CDF，
+    /// `changed` 仅保留触发本次重建的模型脏槽数供诊断，`full_frames` 如实累加。
     pub fn note(&mut self, changed: u32) {
-        self.incremental = changed > 0;
+        self.incremental = false;
         self.changed = changed;
-        if changed > 0 {
-            self.incremental_frames += 1;
-        } else {
-            self.full_frames += 1;
-        }
+        self.full_frames += 1;
     }
 }
 

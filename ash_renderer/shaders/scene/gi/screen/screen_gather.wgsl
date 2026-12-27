@@ -30,10 +30,7 @@
 struct PushScreenGather {
     low_w: u32,
     low_h: u32,
-    full_w: u32,
-    full_h: u32,
     frame_index: u32,
-    normal_source: u32,
     samples: u32,
     irradiance_source: u32,
 }

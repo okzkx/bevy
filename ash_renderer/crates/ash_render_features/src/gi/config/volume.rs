@@ -1,9 +1,8 @@
 //! 格子系统 CPU 镜像：与 `shaders/common/gi/cell.wgsl` 同一组公式——体素尺寸、
-//! 球判据、级联归属、体积坐标、存储槽、cell 线性化与心跳距离。宿主侧只做两件事：
-//! 每帧算各级整数体素偏移（决定滚动是否触发）、给单元测试与 BRP 对账当参照。
+//! 球判据、级联归属、体积坐标、存储槽、cell 线性化与 9-tap 几何平法线。宿主侧只做两件事：
+//! 每帧算各级整数体素偏移（决定滚动是否触发）、给单元测试与 BRP 普查对账当参照。
 //!
 //! 两份实现必须逐式一致（同一取整语义、同一有符号正模）；改一处必须同步另一处。
-//! 口径推导见讲解《patch 池与格子系统讲解》。
 
 use bevy::math::{IVec3, Mat4, Vec2, Vec3, Vec4};
 
@@ -87,8 +86,8 @@ impl SurfaceCacheConfig {
         if !(self.voxel_min.is_finite() && (0.05..=64.0).contains(&self.voxel_min)) {
             out.push("voxel_min 须为有限值且落在 0.05..=64.0".to_owned());
         }
-        if !(8..=64).contains(&self.res) {
-            out.push("res 须落在 8..=64".to_owned());
+        if !(8..=64).contains(&self.res) || !self.res.is_multiple_of(2) {
+            out.push("res 须为 8..=64 内的偶数".to_owned());
         }
         if !(1..=MAX_CASCADES as u32).contains(&self.cascades) {
             out.push(format!("级联数须在 1..={MAX_CASCADES}"));

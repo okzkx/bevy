@@ -101,8 +101,8 @@ pub struct GiSetParams {
     capacity: Option<u32>,
 }
 
-/// 序列化当前 [`GiSettings`]（供 `gi_set` 与 `gi_stats` 共用）。
-pub(super) fn settings_json(s: &GiSettings) -> Value {
+/// 序列化当前 [`GiSettings`]（供 `gi_set`、`gi_stats` 与 `render_settings_get` 共用）。
+pub fn settings_json(s: &GiSettings) -> Value {
     json!({
         "enabled": s.enabled,
         "view": s.view,

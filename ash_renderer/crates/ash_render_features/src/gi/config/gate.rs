@@ -126,12 +126,13 @@ impl GiEnvKey {
 
 /// 影响 SCGI 输出的 [`GiSettings`] 按位指纹；新增影响渲染的设置项须同步登记。
 ///
-/// 槽位序：0 `estimation` / 1 `seed` / 2 `normal_source` / 3 `samples` / 4 `warmup` /
+/// 槽位序（24 槽）：0 `estimation` / 1 `seed` / 2 `normal_source` / 3 `samples` / 4 `warmup` /
 /// 5 `short_hysteresis` / 6 `multi_bounce` / 7 `bounce_alloc` / 8 `budget` /
 /// 9 `emissive_intensity` / 10 `light_samples` / 11 `spatial_filter` /
 /// 12 `spatial_radius` / 13 `temporal_filter` / 14 `temporal_smoothing` /
 /// 15 `lookup_samples` / 16 `denoise_passes` / 17 `upsample_bilinear` / 18 `scgi` /
-/// 19 `patch_seeding` / 20 `defrag_waves` / 21 `force_update`。
+/// 19 `patch_seeding` / 20 `defrag_waves` / 21 `force_update` /
+/// 22 `mask_alpha_test` / 23 `rotation_stride`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiSettingsKey {
     bits: [u32; SETTINGS_KEY_SLOTS],
@@ -196,8 +197,7 @@ pub struct GiStaticSignals {
     pub variance_mean: f32,
 }
 
-/// 门控档位：废弃脆性 `ScreenOnly` 冻估计模式，动态过程恒走 `Full`（优先级主动相位轮转），
-/// 全静态且真实收敛达标后安全切入 `Frozen`。
+/// 门控档位：动态过程恒走 `Full`（优先级主动相位轮转），全静态且真实收敛达标后安全切入 `Frozen`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GiGateTier {
     /// 主动轮转全链：新槽与剧变槽当帧必估，稳态槽按 `1/N` 平稳轮转。
@@ -425,7 +425,7 @@ pub struct GiResponseOutput {
     pub screen_temporal_alpha: f32,
 }
 
-/// 全局光照跨帧平滑响应状态机（替代一刀切 16 帧全屏核爆重置）。
+/// 全局光照跨帧平滑响应状态机：按太阳、场景与流式变动幅度连续调制估计响应与屏幕时域权重。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GiResponseState {
     prev_dir: Option<[f32; 3]>,

@@ -1,6 +1,6 @@
-//! ② 段 IBL 烘焙录制链与纯 `Copy` 录制句柄束（[`IblBakeDraw`]）。
+//! IBL 烘焙录制链与纯 `Copy` 录制句柄束（[`IblBakeDraw`]）。
 //!
-//! 烘焙链（脏帧才录，`ibl_enabled=false` 整段不录）：
+//! 烘焙链（脏帧才录，`ibl_enabled=false` 时不捕获天空，但首帧仍一次性完成布局初始化与 `brdf_lut`）：
 //! `sky_capture`（mip0）→ `sh_project`（1024 方向）→ `sh_reduce`（9 系数）→
 //! `sh_check`（两条自检）→ `prefilter`（mip1..8，逐级 dispatch）→ `global_probe`
 //! （16 组×64 线程采 mip 2 归约写 16 桶 L1）；`brdf_lut` 只在首次生成一次。
@@ -79,11 +79,11 @@ impl IblBakeDraw {
         }
     }
 
-    /// ② 段烘焙链核心录制函数（空计划直接返回，零屏障）。
+    /// IBL 烘焙链核心录制函数（空计划直接返回，零屏障）。
     ///
     /// 布局纪律（同图不同子资源）：初始化和 DFG LUT 各自一次性迁移；捕获链全程
     /// `GENERAL`（写 mip0 / 读 mip0 / 写 mip1..8），链尾一条**全子资源**屏障转
-    /// `SHADER_READ_ONLY`。`ibl_enabled=false` 的非初始化帧只留一次 `UNDEFINED` 迁移。
+    /// `SHADER_READ_ONLY`。`ibl_enabled=false` 时仅首帧执行一次布局迁移与 DFG LUT 烘焙。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         if self.plan.is_empty() {
             return;

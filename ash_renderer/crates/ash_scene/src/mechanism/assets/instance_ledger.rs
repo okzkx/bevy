@@ -211,21 +211,26 @@ impl InstanceLedger {
         s.frame_uploaded_textures = 0;
     }
 
-    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图流送与 Mip 换挡）。
-    ///
-    /// 调用方须在 `ParityDirty::take` 之前并入 `!self.parity_dirty_pending()`。
+    /// 本帧几何拓扑、网格或材质资产是否干净（仅放行纯模型矩阵移动，供自发光表精细脏判据复用）。
     #[must_use]
-    pub fn geometry_clean(&self) -> bool {
+    pub fn topology_and_materials_clean(&self) -> bool {
         let s = &self.stats;
         self.freed_slots.is_empty()
             && s.added_rows == 0
             && s.removed_rows == 0
             && s.rebound_rows == 0
-            && s.transform_updates == 0
             && s.mesh_asset_events == 0
             && s.material_asset_events == 0
             && s.frame_uploaded_meshes == 0
             && s.frame_staged_records == 0
+    }
+
+    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图流送与 Mip 换挡）。
+    ///
+    /// 调用方须在 `ParityDirty::take` 之前并入 `!self.parity_dirty_pending()`。
+    #[must_use]
+    pub fn geometry_clean(&self) -> bool {
+        self.topology_and_materials_clean() && self.stats.transform_updates == 0
     }
 
     /// 本帧影响级联阴影深度的场景状态是否干净（非镂空贴图到达与 Mip 换挡不触发重画）。
@@ -238,6 +243,33 @@ impl InstanceLedger {
     #[must_use]
     pub fn emissive_scene_clean(&self) -> bool {
         self.geometry_clean() && self.stats.frame_uploaded_emissive_textures == 0
+    }
+
+    /// 材质感知的自发光表干净判据（调用方须在 `ParityDirty::take` 之前调用）：
+    /// 仅当拓扑/网格/材质/自发光贴图变动、LOD 换槽、或任一移动实体引用了自发光材质时返 `false`；
+    /// 普通非自发光物体移动保持 `true`，免去整表自发光扫描与两级前缀和重建。
+    #[must_use]
+    pub fn emissive_scene_clean_for(
+        &self,
+        is_emissive: impl Fn(AssetId<AshMaterial>) -> bool,
+    ) -> bool {
+        if !self.topology_and_materials_clean()
+            || self.stats.frame_uploaded_emissive_textures != 0
+            || self.parity_dirty_pending_lod()
+        {
+            return false;
+        }
+        let any_model_dirty = !self.model_dirty[0].is_empty() || !self.model_dirty[1].is_empty();
+        if self.stats.transform_updates > 0 && !any_model_dirty {
+            return false;
+        }
+        !self.model_dirty.iter().any(|set| {
+            set.iter().any(|entity| {
+                self.rows
+                    .get(entity)
+                    .is_none_or(|row| is_emissive(row.material.id()))
+            })
+        })
     }
 
     /// 本帧场景是否**完全静止**（静态收敛门控的第一路信号）。

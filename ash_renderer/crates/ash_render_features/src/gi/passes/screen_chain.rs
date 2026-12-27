@@ -187,9 +187,7 @@ pub fn pack_screen_guide_push(
 #[must_use]
 pub fn pack_screen_gather_push(
     low: vk::Extent2D,
-    full: vk::Extent2D,
     frame_index: u32,
-    normal_source: u32,
     samples: u32,
     irradiance_source: u32,
 ) -> [u8; GI_SCREEN_GATHER_PUSH_SIZE as usize] {
@@ -197,16 +195,7 @@ pub fn pack_screen_gather_push(
     put_u32s(
         &mut push,
         0,
-        &[
-            low.width,
-            low.height,
-            full.width,
-            full.height,
-            frame_index,
-            normal_source,
-            samples,
-            irradiance_source,
-        ],
+        &[low.width, low.height, frame_index, samples, irradiance_source],
     );
     push
 }
@@ -215,31 +204,21 @@ pub fn pack_screen_gather_push(
 pub fn pack_screen_temporal_push(
     low: vk::Extent2D,
     history_valid: bool,
-    frame_index: u32,
     alpha: f32,
 ) -> [u8; GI_SCREEN_TEMPORAL_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_SCREEN_TEMPORAL_PUSH_SIZE as usize];
-    put_u32s(
-        &mut push,
-        0,
-        &[low.width, low.height, u32::from(history_valid), frame_index],
-    );
-    put_f32(&mut push, 16, alpha);
+    put_u32s(&mut push, 0, &[low.width, low.height, u32::from(history_valid)]);
+    put_f32(&mut push, 12, alpha);
     push
 }
 
 #[must_use]
 pub fn pack_denoise_push(
     low: vk::Extent2D,
-    full: vk::Extent2D,
     step: u32,
 ) -> [u8; GI_DENOISE_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_DENOISE_PUSH_SIZE as usize];
-    put_u32s(
-        &mut push,
-        0,
-        &[low.width, low.height, full.width, full.height, step, 0],
-    );
+    put_u32s(&mut push, 0, &[low.width, low.height, step]);
     push
 }
 
@@ -312,9 +291,7 @@ pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
         pass: pipelines.screen_gather(),
         push: pack_screen_gather_push(
             low,
-            extent,
             frame_index,
-            settings.normal_source,
             settings.lookup_samples,
             irradiance_source,
         ),
@@ -325,7 +302,7 @@ pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
     };
     let temporal = GiScreenTemporalDraw {
         pass: pipelines.screen_temporal(),
-        push: pack_screen_temporal_push(low, history_valid, frame_index, screen_temporal_alpha),
+        push: pack_screen_temporal_push(low, history_valid, screen_temporal_alpha),
         groups: low_grid,
         frame_set,
         gi_set,
@@ -344,7 +321,6 @@ pub(crate) fn build_screen_chain(ctx: ScreenChainCtx<'_>) -> ScreenChainDraws {
                 pass: pipelines.denoise(),
                 push: pack_denoise_push(
                     low,
-                    extent,
                     DENOISE_STEPS[k as usize % DENOISE_STEPS.len()],
                 ),
                 groups: low_grid,
@@ -388,24 +364,19 @@ mod tests {
 
     #[test]
     fn gather_and_temporal_push_layouts() {
-        let push = pack_screen_gather_push(
-            vk::Extent2D { width: 480, height: 270 },
-            vk::Extent2D { width: 1920, height: 1080 },
-            42,
-            1,
-            3,
-            2,
-        );
+        let push = pack_screen_gather_push(vk::Extent2D { width: 480, height: 270 }, 42, 4, 2);
         let words: Vec<u32> = push
             .as_chunks::<4>()
             .0
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
-        assert_eq!(words, vec![480, 270, 1920, 1080, 42, 1, 3, 2]);
-        let tp = pack_screen_temporal_push(vk::Extent2D { width: 400, height: 225 }, true, 7, 0.22);
+        assert_eq!(words, vec![480, 270, 42, 4, 2]);
+        let tp = pack_screen_temporal_push(vk::Extent2D { width: 400, height: 225 }, true, 0.25);
         assert_eq!(u32::from_le_bytes(tp[8..12].try_into().unwrap()), 1);
-        assert!((f32::from_le_bytes(tp[16..20].try_into().unwrap()) - 0.22).abs() < 1e-6);
+        assert!((f32::from_le_bytes(tp[12..16].try_into().unwrap()) - 0.25).abs() < 1e-6);
+        let dp = pack_denoise_push(vk::Extent2D { width: 400, height: 225 }, 2);
+        assert_eq!(u32::from_le_bytes(dp[8..12].try_into().unwrap()), 2);
         assert_eq!(
             grid_groups_8x8(vk::Extent2D { width: 400, height: 225 }),
             (50, 29)
