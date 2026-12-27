@@ -130,7 +130,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         }
         let t = (f32(i) + 0.5) * inv_steps;
         let sin_t = sqrt(max(1.0 - t * t, 0.0));
-        let r = push.radius_m * (f32(i) + 1.0) * inv_steps;
+        let frac = (f32(i) + 1.0) * inv_steps;
+        // 采样半径按二次分布向近场加密，强化 10 cm 内墙根与家具接地接触影。
+        let r = push.radius_m * mix(frac, frac * frac, 0.85);
         let clip_base = clip_origin + clip_n * (r * t);
         let du = clip_u * (r * sin_t);
         let dv = clip_v * (r * sin_t);
@@ -142,13 +144,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         i = i + 1u;
     }
 
-    // 掠射面自遮挡的收尾：屏幕空间 AO 在「视线几乎贴住表面」的区域会把同面邻点
-    // 算成遮挡，掠射角本来就不该有强遮蔽，这里按 n·V 平滑淡出，让掠射面回到 1.0。
+    // 掠射面自遮挡收尾：仅在极掠射角淡出，保留平视地面的墙根与家具接地接触影。
     let ndv = saturate(dot(n, v));
-    let fade = smoothstep(0.05, 0.30, ndv);
+    let fade = smoothstep(0.02, 0.12, ndv);
     let occ = f32(occluded) / f32(4u * steps);
     let ao = mix(1.0, saturate(1.0 - push.intensity * occ), fade);
-    // AO 下限 0.2：避免缝隙/双面几何把环境项压成纯黑斑。
-    let ao_floor = max(ao, 0.2);
+    // AO 保留温和下限 0.15：既压实深缝接触影，又避免双面薄壳出现死黑斑。
+    let ao_floor = max(ao, 0.15);
     textureStore(ao_half, vec2i(gid.xy), vec4f(ao_floor, 0.0, 0.0, 0.0));
 }

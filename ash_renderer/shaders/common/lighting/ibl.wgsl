@@ -183,7 +183,7 @@ fn ibl_local_specular_occlusion(
     occlusion: f32,
     ssao: f32,
 ) -> f32 {
-    let ao_local = mix(1.0, min(occlusion, ssao), 0.6);
+    let ao_local = min(occlusion, ssao);
     let p_rough = clamp(perceptual_roughness, 0.04, 1.0);
     return clamp(
         pow(no_v + ao_local, exp2(-16.0 * p_rough - 1.0)) - 1.0 + ao_local,
