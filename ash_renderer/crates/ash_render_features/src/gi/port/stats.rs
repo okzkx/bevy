@@ -20,11 +20,11 @@ use crate::gi::gi_feature::GiFeature;
 use crate::gi::resources::{
     unpack_surface_cache_uniforms, COUNTER_ALLOC, COUNTER_DEFRAG_MOVED, COUNTER_EST_BOUNCE_HITS,
     COUNTER_EST_BOUNCE_MISSES, COUNTER_EST_BOUNCE_REQUESTS, COUNTER_EST_HITS, COUNTER_EST_PATCHES,
-    COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED, COUNTER_SEED_ACCEPT,
-    COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
-    COUNTER_STAT_VARIANCE_Q10, COUNTER_VIEW_COVERED, COUNTER_VIEW_DEVIATION, COUNTER_VIEW_HOLES,
-    GI_EMISSIVE_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, RING_ACTIVE,
-    RING_CONFIGS, RING_FLIP, RING_WATERMARK,
+    COUNTER_EST_RAYS, COUNTER_EST_SAMPLES, COUNTER_FAILED, COUNTER_FREED,
+    COUNTER_SCREEN_SEED_ATTEMPTS, COUNTER_SEED_ACCEPT, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED,
+    COUNTER_STAT_ESTIMATED, COUNTER_STAT_VARIANCE_Q10, GI_EMISSIVE_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_UBO_SIZE, RING_ACTIVE, RING_CONFIGS,
+    RING_FLIP, RING_WATERMARK,
 };
 
 use super::commands::settings_json;
@@ -197,9 +197,6 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
             "failed": counters[COUNTER_FAILED],
             "freed": counters[COUNTER_FREED],
             "defrag_moved": counters[COUNTER_DEFRAG_MOVED],
-            "view_holes": counters[COUNTER_VIEW_HOLES],
-            "view_deviation": counters[COUNTER_VIEW_DEVIATION],
-            "view_covered": counters[COUNTER_VIEW_COVERED],
         },
         "estimation": {
             "rays": counters[COUNTER_EST_RAYS],
@@ -232,11 +229,12 @@ pub fn read_gi_stats(world: &mut World) -> Result<Value, PortError> {
         },
         "seed": {
             "accept": counters[COUNTER_SEED_ACCEPT],
-            "attempts": counters[COUNTER_ALLOC],
-            "accept_rate": if counters[COUNTER_ALLOC] == 0 {
+            "attempts": counters[COUNTER_SCREEN_SEED_ATTEMPTS],
+            "accept_rate": if counters[COUNTER_SCREEN_SEED_ATTEMPTS] == 0 {
                 0.0
             } else {
-                f64::from(counters[COUNTER_SEED_ACCEPT]) / f64::from(counters[COUNTER_ALLOC])
+                f64::from(counters[COUNTER_SEED_ACCEPT])
+                    / f64::from(counters[COUNTER_SCREEN_SEED_ATTEMPTS])
             },
             "patch_seeding": settings.patch_seeding,
         },
@@ -498,6 +496,13 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
         )
         .map_err(internal_err("1/4 目标读回失败"))
     };
+    let active_gi = res::<RenderFeatureHost>(world)?
+        .feature::<GiFeature>()
+        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
+        .gpu()
+        .tables()
+        .active_gi_frame();
+    let parity = active_gi.map(|(f, _)| f.frame_index & 1);
     let mut buffers = Vec::with_capacity(2);
     for index in 0..2 {
         let l0_raw = read(scgi.low_l0_image(index), 8)?;
@@ -509,31 +514,49 @@ pub fn read_scgi_low_probe(p: ScgiLowProbeParams, world: &mut World) -> Result<V
         for (i, slot) in rgba.iter_mut().enumerate() {
             *slot = f16_at(&l0_raw, i * 2)?;
         }
+        let l0_phys = [
+            rgba[0] * GI_INV_PRE_EXPOSURE,
+            rgba[1] * GI_INV_PRE_EXPOSURE,
+            rgba[2] * GI_INV_PRE_EXPOSURE,
+        ];
+        let role = match parity {
+            Some(p) if p as usize == index => "current_hist",
+            Some(_) => "prev_hist",
+            None => "unknown",
+        };
         buffers.push(json!({
-            "l0": [
-                rgba[0] * GI_INV_PRE_EXPOSURE,
-                rgba[1] * GI_INV_PRE_EXPOSURE,
-                rgba[2] * GI_INV_PRE_EXPOSURE,
-            ],
+            "role": role,
+            "l0": l0_phys,
             "coverage": rgba[3],
-            "l1": [l1x_raw[0], l1x_raw[1], l1x_raw[2], l1x_raw[3]],
             "l1x": [l1x_raw[0], l1x_raw[1], l1x_raw[2], l1x_raw[3]],
             "l1y": [l1y_raw[0], l1y_raw[1], l1y_raw[2], l1y_raw[3]],
             "l1z": [l1z_raw[0], l1z_raw[1], l1z_raw[2], l1z_raw[3]],
+            "l1_decoded": {
+                "x": decode_l1_axis(&l1x_raw, l0_phys),
+                "y": decode_l1_axis(&l1y_raw, l0_phys),
+                "z": decode_l1_axis(&l1z_raw, l0_phys),
+            },
         }));
     }
-    let active_gi = res::<RenderFeatureHost>(world)?
-        .feature::<GiFeature>()
-        .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
-        .gpu()
-        .tables()
-        .active_gi_frame();
     Ok(json!({
         "pixel": pixel,
         "block": [block.x, block.y],
         "low_extent": { "width": low.width, "height": low.height },
         "frozen": active_gi.is_some_and(|(_, frozen)| frozen),
-        "parity": active_gi.map(|(f, _)| f.frame_index & 1),
+        "parity": parity,
+        "current_hist": parity,
+        "prev_hist": parity.map(|p| 1 - p),
         "buffers": buffers,
     }))
+}
+
+/// 将 8-bit UNORM 编码的 L1 单轴三通道（`128/255` 零点、`0.25` 缩放）还原为物理单位 RGB 向量。
+#[must_use]
+pub(crate) fn decode_l1_axis(raw: &[u8], l0_phys: [f32; 3]) -> [f32; 3] {
+    const ZERO_CODE: f32 = 128.0 / 255.0;
+    const INV_SCALE: f32 = 4.0;
+    [0, 1, 2].map(|c| {
+        let enc = f32::from(raw.get(c).copied().unwrap_or(128)) / 255.0;
+        l0_phys[c] * ((enc - ZERO_CODE) * INV_SCALE)
+    })
 }

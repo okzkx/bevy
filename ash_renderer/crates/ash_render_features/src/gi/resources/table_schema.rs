@@ -70,9 +70,8 @@ pub const COUNTER_ALLOC: usize = 0;
 pub const COUNTER_FAILED: usize = 1;
 pub const COUNTER_FREED: usize = 2;
 pub const COUNTER_DEFRAG_MOVED: usize = 3;
-pub const COUNTER_VIEW_HOLES: usize = 4;
-pub const COUNTER_VIEW_DEVIATION: usize = 5;
-pub const COUNTER_VIEW_COVERED: usize = 6;
+/// 屏幕播种专属分配尝试计数（独立于离屏 bounce_alloc，用作 seed.accept_rate 精确分母）。
+pub const COUNTER_SCREEN_SEED_ATTEMPTS: usize = 4;
 pub const COUNTER_SEED_ACCEPT: usize = 7;
 pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
 pub const COUNTER_EST_RAYS: usize = 9;

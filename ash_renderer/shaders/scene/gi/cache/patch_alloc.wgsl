@@ -353,6 +353,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let rc = atomicLoad(&ring[4u + flip * 4u + 1u]);
     atomicMax(&dispatch_args[4], (rc + 63u) / 64u);
     atomicAdd(&counters[0], 1u);
+    // 仅统计屏幕播种新槽（排除离屏 bounce_alloc），作为 seed.accept_rate 的精确分母。
+    atomicAdd(&counters[4], 1u);
     let active_count = atomicAdd(&ring[1], 1u) + 1u;
     atomicMax(&ring[2], active_count);
 }

@@ -203,8 +203,11 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
         );
         let pos = Vec3::from_array(geo.position);
         let warped = voxel_warp_position(pos, voxel);
-        let distance = (warped - center).length();
-        let within = distance <= voxel;
+        let diff = warped - center;
+        let distance = diff.length();
+        // 按 Chebyshev 半体素界核验，精准对应体素立方体范围而非放行半格越界的欧氏球。
+        let max_axis_distance = diff.abs().max_element();
+        let within = max_axis_distance <= voxel * 0.5 + 1e-4;
         if within {
             in_voxel += 1;
         }
@@ -223,6 +226,7 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
             "mutual": mutual,
             "position": geo.position,
             "distance_to_voxel_center": distance,
+            "max_axis_distance_to_voxel_center": max_axis_distance,
             "voxel": voxel,
             "in_voxel": within,
             "normal_bucket": normal_bucket,
