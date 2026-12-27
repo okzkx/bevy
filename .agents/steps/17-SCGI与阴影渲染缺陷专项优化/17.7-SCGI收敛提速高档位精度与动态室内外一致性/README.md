@@ -4,8 +4,8 @@ kind: segment
 id: "17.7"
 step: 17
 title: SCGI收敛提速高档位精度与动态室内外一致性
-status: planned
-status_label: 待开工
+status: completed
+status_label: 收官
 summary: 修复轮转跳帧引发的准随机采样塌缩并释放中/高档稳态轮转、让高/极高档位真正升级体素分辨率、消除移动物体与室内看窗外误冻结及流送残影冻死、升级保序高吞吐碎片整理，并补齐逐像素天空开放度、透明物体局部 SCGI 与 SSAO 半分辨率双边去噪；本段不改动诊断探针或调试视图
 updated_at: "2026-12-27"
 research_docs:
@@ -15,7 +15,7 @@ research_docs:
 
 # 17.7 SCGI 收敛提速高档位精度与动态室内外一致性
 
-> 状态：**⬜ 待开工**（2026-12-27 已立案）｜ 上级：[步骤 17：SCGI 与阴影渲染缺陷专项优化](../README.md)
+> 状态：**✅ 已收官**（2026-12-27 收官合入 `step/17`）｜ 上级：[步骤 17：SCGI 与阴影渲染缺陷专项优化](../README.md)
 
 ## 计划
 
@@ -30,17 +30,22 @@ research_docs:
 
 ## 结果
 
-尚未开工（2026-12-27 已立案）。
+已于 2026-12-27 全部收官并合入 `step/17`，11 个自研 crate 全部 483 项单测（含 73 条管线 ABI、38 个描述符集与全量 `HostLayoutGate` 守卫）及 `clippy --all-targets --no-deps -- -D warnings` 零警告通过；三场景 Release（Sponza 237~242 FPS / GI 0.46~0.53 ms、Zero Day 237~242 FPS / GI 0.00~0.58 ms、Emerald 194~243 FPS / GI 0.00~1.94 ms）、日光 Sponza Medium/Ultra 对比、Zero Day 锁定曝光开/关 IBL（均值 RGB `[22.32, 27.34, 31.90]` vs `[11.51, 13.76, 15.79]`）、Emerald 6 连瞬移 Defrag 压测（全程 `failed = 0`）与 Sponza Debug 校验层（0 ERROR / 0 VUID，116 BRP 接口完好）全部通过，并经 `Gemini Carbon (High)` 代码复审与 `Claude Opus 5.5` 美术总监复审双项通过：
+
+- **轮转采样去塌缩与高档位体素升级**：连续轮次 `turn_index = frame / effective_stride` + 8×8×8 3D 蓝噪声空间相位消除 R2 漏采；中/高档稳态轮转降回 1，High/Ultra 热重建升级至 `res=48/64`（`voxel_min=0.333/0.25 m`，GI 耗时 `0.75/1.49 ms`）；1 体素滚动步长与 `C0/C1` 连续焦点消除 14 m 跳变。
+- **动态响应与稳态收敛双闭环**：双态包围球（最多 24 球）+ 温和计数回退取代 1 m 外冻结与小位移 16 帧核爆；Welford 无偏方差解锁独立于全局计时器的局部漂移；自适应短/长均值 EMA 漂移阈值使稳态收敛率达 `0.86~0.954`，静态机位正常冻结至 `0.00 ms`。
+- **室内看窗外唤醒与无 IBL 能量守恒**：补齐 `GiEnvKey` 并在冻结门控移除头顶 64 射线屏蔽，拱廊下转太阳实时更新；无 IBL 纯人工光 SCGI 与开 IBL 保持一致的 `(1 - f_env)` 漫反射能量守恒、室内低频高光基底及 SSR 同口径扣减，彻底消除亮度与饱和度倒置。
+- **保序 Blelloch Defrag、透明层 GI 与 SSAO 双边去噪**：256 元共享内存前缀和 Defrag 零空洞零写回、6 连瞬移 `failed=0`；逐像素几何 `variance.w → scgi_sky_open` 直驱宏观天空高光门控与透明前向 O(1) GI 查表（冻结态锁 `last_uniform_slot` 防乒乓）；5×5 半分辨率 `ssao_denoise` 彻底清零 Zero Day 舱壁对角线噪点并补齐 `direct_ao_strength`（默认 `0.35`）。
 
 ## 任务与记录
 
 | 编号 | 打算做什么 | 结果 |
 |---|---|---|
-| 17.7.1 | 修复 R2 轮转采样塌缩、中/高档稳态轮转降为 1、High/Ultra 升级体素分辨率并恢复 1 体素滚动与连续焦点 | 尚未开工 |
-| 17.7.2 | 废除移动物体 1m 外冻结与小位移全屏重置，解开高显著性局部方差漂移死锁、补 Welford 方差与短/长均值冻结校验 | 尚未开工 |
-| 17.7.3 | 修复室内看窗外太阳误冻结、补齐环境指纹漏检项，并解耦关闭 IBL 时合成端保留人工光 SCGI | 尚未开工 |
-| 17.7.4 | 升级工作组前缀和保序碎片整理与高水位提速，修正淘汰 `bounce_alloc` 判据与世界空间滤波半径/权重/跨级回退 | 尚未开工 |
-| 17.7.5 | 逐像素天空可见度替代相机头顶标量、透明前向接入只读 SCGI、补漫反射菲涅尔扣减与 SSAO 双边去噪并三场景终验 | 尚未开工 |
+| 17.7.1 | 修复 R2 轮转采样塌缩、中/高档稳态轮转降为 1、High/Ultra 升级体素分辨率并恢复 1 体素滚动与连续焦点 | 已完成（`eecee289e`）：连续轮次 + 8×8×8 3D 蓝噪声相位、`dynamic_rays_per_sample`、Med/High `stride=1`、High/Ultra `res=48/64` 热重建、`SCROLL_VOXEL_STEP=1` 与连续焦点 |
+| 17.7.2 | 废除移动物体 1m 外冻结与小位移全屏重置，解开高显著性局部方差漂移死锁、补 Welford 方差与短/长均值冻结校验 | 已完成（`872a4d615`）：`prev_model` 24 球 `patch_dirty` 温和回退、Welford 无偏方差、`high_sig_drift` 解锁与短/长均值一致性校验 |
+| 17.7.3 | 修复室内看窗外太阳误冻结、补齐环境指纹漏检项，并解耦关闭 IBL 时合成端保留人工光 SCGI | 已完成（`dee4b5f3e`）：`GiEnvKey` 补齐 `ibl`/`sky_uniform`、移除 `enclosed_indoor` 屏蔽、关闭 IBL 时 SCGI 替换 `ambient` |
+| 17.7.4 | 升级工作组前缀和保序碎片整理与高水位提速，修正淘汰 `bounce_alloc` 判据与世界空间滤波半径/权重/跨级回退 | 已完成（`a2fe1ec30`）：256 元 Blelloch 保序 Defrag 与高水位 16~32 波、`gi.ring.w` 淘汰与 `rank<=1` 收紧、`spatial_filter` 真实半径与跨级/跨桶回退 |
+| 17.7.5 | 逐像素天空可见度替代相机头顶标量、透明前向接入只读 SCGI、补漫反射菲涅尔扣减与 SSAO 双边去噪并三场景终验 | 已完成（`669617de8` + `88495428a`）：逐像素 `scgi_sky_open`、透明前向 set6 GI（冻结锁槽）、无 IBL 能量守恒与 SSR 扣减、`ssao_denoise` + `direct_ao_strength`、自适应收敛阈值及双审复审通过 |
 
 ## 详细材料
 
