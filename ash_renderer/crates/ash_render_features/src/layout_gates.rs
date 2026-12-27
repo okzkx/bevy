@@ -218,13 +218,14 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
     HostLayoutGate {
         stem: Some("patch_view"),
         name: "PushView",
-        wgsl_span: 16,
-        host_size: 16,
+        wgsl_span: 20,
+        host_size: 20,
         fields: &[
             ("view", 0),
             ("normal_source", 4),
             ("width", 8),
             ("height", 12),
+            ("irradiance_source", 16),
         ],
     },
     HostLayoutGate {
@@ -243,9 +244,9 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
     HostLayoutGate {
         stem: Some("emissive_plan"),
         name: "PushEmissivePlan",
-        wgsl_span: 56,
-        host_size: 56,
-        fields: &[("instance_count", 0), ("changed_count", 4), ("slots", 8)],
+        wgsl_span: 4,
+        host_size: 4,
+        fields: &[("instance_count", 0)],
     },
     HostLayoutGate {
         stem: Some("light_sampling"),

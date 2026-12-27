@@ -176,7 +176,7 @@ fn pure_texture_streaming_isolates_geometry_shadow_and_emissive_signals() {
     assert!(ledger.is_quiescent());
     assert!(ledger.geometry_clean());
     assert!(ledger.shadow_scene_clean());
-    assert!(ledger.emissive_scene_clean());
+    assert!(ledger.emissive_scene_clean_for(|_| true));
 
     // 模拟纯非镂空、非自发光贴图到达：is_quiescent 保持严格为假，但三路子信号均保持干净
     ledger.mark_dirty(e);
@@ -186,27 +186,30 @@ fn pure_texture_streaming_isolates_geometry_shadow_and_emissive_signals() {
     assert!(!ledger.is_quiescent(), "is_quiescent 必须保持严格静止语义");
     assert!(ledger.geometry_clean(), "纯贴图流送不得污染几何干净信号");
     assert!(ledger.shadow_scene_clean(), "非镂空贴图不得触发阴影全重刷");
-    assert!(ledger.emissive_scene_clean(), "非自发光贴图不得触发自发光表全重建");
+    assert!(
+        ledger.emissive_scene_clean_for(|_| true),
+        "非自发光贴图不得触发自发光表全重建"
+    );
 
     // 镂空贴图首达仅置脏阴影，不影响几何与自发光表
     ledger.stats.frame_uploaded_alpha_mask_textures = 1;
     assert!(ledger.geometry_clean());
     assert!(!ledger.shadow_scene_clean());
-    assert!(ledger.emissive_scene_clean());
+    assert!(ledger.emissive_scene_clean_for(|_| true));
 
     // 自发光贴图首达仅置脏自发光表，不影响几何
     ledger.reset_frame_upload_stats();
     ledger.stats.frame_uploaded_emissive_textures = 1;
     assert!(ledger.geometry_clean());
     assert!(ledger.shadow_scene_clean());
-    assert!(!ledger.emissive_scene_clean());
+    assert!(!ledger.emissive_scene_clean_for(|_| true));
 
     // 网格上传/对象记录写入同时置脏三路
     ledger.reset_frame_upload_stats();
     ledger.stats.frame_uploaded_meshes = 1;
     assert!(!ledger.geometry_clean());
     assert!(!ledger.shadow_scene_clean());
-    assert!(!ledger.emissive_scene_clean());
+    assert!(!ledger.emissive_scene_clean_for(|_| true));
 }
 
 #[test]

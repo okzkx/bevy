@@ -528,9 +528,14 @@ pub fn read_gi_estimate_probe(
     }
     let geo = PatchGeometryRecord::decode(&geo_raw);
     let stat = PatchStatisticsRecord::decode(&stat_raw);
-    let active_irradiance_source = if settings.temporal_filter {
+    let world_filter_ran = submitted.has_scgi || (settings.view == 13 && submitted.has_estimation);
+    let temporal_stamp_lo = (frame_index & 0xFFFF) as f32 + 1.0;
+    let temporal_stamp_hi = (frame_index >> 16) as f32 + 1.0;
+    let temporal_stamp_ok =
+        temporal.w[0] == temporal_stamp_lo && temporal.w[1] == temporal_stamp_hi;
+    let active_irradiance_source = if world_filter_ran && settings.temporal_filter && temporal_stamp_ok {
         "irradiance_temporal"
-    } else if settings.spatial_filter {
+    } else if world_filter_ran && settings.spatial_filter {
         "irradiance_spatial"
     } else if (frame_index & 1) == 1 {
         "irradiance_b"

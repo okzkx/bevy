@@ -225,13 +225,13 @@ impl IblBakeDraw {
                 1,
                 Handoff::ComputeRead,
             );
-            self.sh_check.record(
+            // sh_check 仅写 stats_buffer（下游 prefilter/global_probe 均不读），无需额外屏障，由链尾 global_probe 统一交接。
+            self.sh_check.record_no_barrier(
                 device,
                 cb,
                 &[DescSet::new(&IBL_SH_CHECK_SET_DESC, self.check_set)],
                 &[],
                 1,
-                Handoff::ComputeFragmentRead,
             );
 
             // 4) GGX 预滤波 mip1..8

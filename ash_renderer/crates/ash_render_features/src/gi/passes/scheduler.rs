@@ -382,8 +382,9 @@ pub(crate) fn prepare_gi_frame(
         // 屏幕消费链停跑时清空历史标记，防止恢复后误沿用过时的 1/4 屏时域历史。
         scgi.reset_history();
     }
-    let run_spatial = screen_chain && settings.spatial_filter;
-    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
+    let world_filter_active = screen_chain || (settings.view == 13 && estimation_ready);
+    let run_spatial = world_filter_active && settings.spatial_filter;
+    let run_temporal = world_filter_active && settings.temporal_filter && history_contiguous;
     let multi_bounce_ready = settings.estimation && settings.multi_bounce && history_contiguous;
     // 多跳仅读未空间滤波的主缓冲，不再通过 bit1 回灌 filtered_irradiance0。
     let bounce_enabled = u32::from(multi_bounce_ready);
@@ -465,7 +466,7 @@ pub(crate) fn prepare_gi_frame(
             (
                 Some(GiEmissivePlanDraw {
                     pass: plan_pass,
-                    push: pack_emissive_plan_push(req.instance_count, emissive_changed),
+                    push: pack_emissive_plan_push(req.instance_count),
                     groups: emissive_plan_groups(req.instance_count),
                     gi_set,
                     instance_set: req.instance_set,
@@ -561,7 +562,7 @@ pub(crate) fn prepare_gi_frame(
         frame_set: req.frame_set,
         gi_set,
     });
-    let irradiance_source = if screen_chain {
+    let irradiance_source = if world_filter_active || estimation_ready {
         let src = if run_temporal {
             0
         } else if run_spatial {
@@ -598,6 +599,7 @@ pub(crate) fn prepare_gi_frame(
         config: &config,
         pipelines,
         extent,
+        irradiance_source,
         frame_set: req.frame_set,
         gbuffer_set: req.gbuffer_set,
         gi_set,

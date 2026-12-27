@@ -128,9 +128,20 @@ pub fn pack_view_push(
     view: u32,
     normal_source: u32,
     extent: vk::Extent2D,
+    irradiance_source: u32,
 ) -> [u8; GI_VIEW_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_VIEW_PUSH_SIZE as usize];
-    put_u32s(&mut push, 0, &[view, normal_source, extent.width, extent.height]);
+    put_u32s(
+        &mut push,
+        0,
+        &[
+            view,
+            normal_source,
+            extent.width,
+            extent.height,
+            irradiance_source,
+        ],
+    );
     push
 }
 
@@ -153,6 +164,7 @@ pub(crate) struct ViewDrawCtx<'a> {
     pub(crate) config: &'a crate::gi::config::SurfaceCacheConfig,
     pub(crate) pipelines: &'a crate::gi::resources::GiPipelines,
     pub(crate) extent: vk::Extent2D,
+    pub(crate) irradiance_source: u32,
     pub(crate) frame_set: DescSet,
     pub(crate) gbuffer_set: DescSet,
     pub(crate) gi_set: DescSet,
@@ -189,7 +201,12 @@ pub(crate) fn build_view_draw(ctx: ViewDrawCtx<'_>) -> Option<GiViewDraw> {
             ctx.settings.voxel_wire_shrink,
         ),
         wire_edges,
-        push: pack_view_push(ctx.settings.view, ctx.settings.normal_source, ctx.extent),
+        push: pack_view_push(
+            ctx.settings.view,
+            ctx.settings.normal_source,
+            ctx.extent,
+            ctx.irradiance_source,
+        ),
         frame_set: ctx.frame_set,
         gbuffer_set: ctx.gbuffer_set,
         gi_set: ctx.gi_set,

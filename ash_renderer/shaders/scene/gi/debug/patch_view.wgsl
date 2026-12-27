@@ -17,7 +17,7 @@
 //
 // 接口：set0 帧 UBO / set1 G-buffer（b1 normal、b3 depth）/ set2 GI 表 + UBO /
 // set3 SCGI 采样集（b0 scgi_irradiance、b1 flat_normal_tex）；
-// push（var<immediate>，16B）：视图号 + 法线来源 + 屏幕宽高。
+// push（var<immediate>，20B）：视图号 + 法线来源 + 屏幕宽高 + 活跃世界辐照度源。
 // #import core/color_space
 // #import core/frame
 // #import core/fullscreen
@@ -51,6 +51,8 @@ struct PushView {
     normal_source: u32,
     width: u32,
     height: u32,
+    // 活跃世界辐照度源（与 screen_gather 同口径：0=filtered1 / 1=filtered0 / 2=raw0 / 3=raw1）。
+    irradiance_source: u32,
 }
 var<immediate> push: PushView;
 
@@ -143,14 +145,18 @@ fn status_bar(pixel_xy: vec2f) -> vec3f {
     return select(vec3f(0.18, 0.20, 0.24), vec3f(0.95, 0.20, 0.15), fill);
 }
 
-fn load_filtered_irradiance(patch_index: u32) -> PatchIrradiance {
-    let f1 = filtered_irradiance1[patch_index];
-    let stamp_lo = f32(gi.frame.x & 0xFFFFu) + 1.0;
-    let stamp_hi = f32(gi.frame.x >> 16u) + 1.0;
-    if (f1.l0.w == stamp_lo && f1.l1x.w == stamp_hi) {
-        return f1;
+// 按调度端显式传入的活跃世界辐照度源读取（与 screen_gather 同口径，Low 档/关闭空间滤波时直读最新估计）。
+fn load_active_world_irradiance(patch_index: u32) -> PatchIrradiance {
+    if (push.irradiance_source == 1u) {
+        return filtered_irradiance0[patch_index];
     }
-    return filtered_irradiance0[patch_index];
+    if (push.irradiance_source == 2u) {
+        return patch_irradiance0[patch_index];
+    }
+    if (push.irradiance_source == 3u) {
+        return patch_irradiance1[patch_index];
+    }
+    return filtered_irradiance1[patch_index];
 }
 
 // 计算未裁负的原始 L0+L1 求值并检测 NaN/Inf（早于 max(..., 0) 防止坏值被静默吞零）。
@@ -199,7 +205,7 @@ fn estimate_view_input(patch_index: u32, cell: u32) -> EstimateViewInput {
     }
     var irr: PatchIrradiance;
     if (push.view == 13u) {
-        irr = load_filtered_irradiance(patch_index);
+        irr = load_active_world_irradiance(patch_index);
     } else if ((gi.frame.x & 1u) == 1u) {
         irr = patch_irradiance1[patch_index];
     } else {
@@ -278,12 +284,12 @@ fn fs_cover(in: VsOut) -> @location(0) vec4f {
         return vec4f(display_to_linear(color), 1.0);
     }
     let patch_index = cell_patch[hit.cell];
-    // 视图 13：滤波后世界辐照度，按当前像素全分辨率着色法线求值，与视图 14 屏幕辐照度同口径对比。
+    // 视图 13：当前活跃世界辐照度（滤波或直出估计），按全分辨率着色法线求值，与视图 14 屏幕辐照度同口径对比。
     if (push.view == 13u) {
         if (patch_index == INVALID_PATCH) {
             return vec4f(display_to_linear(vec3f(0.08)), 1.0);
         }
-        let flt_irr = load_filtered_irradiance(patch_index);
+        let flt_irr = load_active_world_irradiance(patch_index);
         let nr = textureLoad(normal_tex, pixel, 0).xyz;
         var shading_n = hit.normal;
         if (dot(nr, nr) >= 1e-8) {

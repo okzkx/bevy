@@ -12,9 +12,11 @@ pub const UPDATE_MAX: u32 = 48;
 pub const STATIC_FRAMES_TO_FREEZE: u32 = 48;
 /// 进入冻结前要求的真实活跃 patch 收敛比例下限。
 pub const FREEZE_CONVERGED_THRESHOLD: f32 = 0.95;
+/// 静止超限兜底冻结要求的最低活跃收敛比：防止未估算或空转异常态误冻，同时允许含跨明暗边界体素的静态场景在兜底帧数后冻结。
+pub const FORCE_FREEZE_MIN_CONVERGED_RATIO: f32 = 0.50;
 /// 进入冻结前要求的平均相对方差上限（超过时继续积累样本，避免带着明显噪点提前锁死）。
 pub const FREEZE_MAX_VARIANCE: f32 = 1.25;
-/// 相对方差滞留时的静止强制冻结上限（帧）：约 2.5 秒（60 fps）后放行，避免极端高噪场景永不冻结。
+/// 相对方差或跨边界体素漂移滞留时的静止兜底冻结上限（帧）：约 2.5 秒（60 fps）后放行，避免静态场景永不冻结。
 pub const MAX_STATIC_FRAMES_FORCE_FREEZE: u32 = 150;
 /// 冻结后强制全量刷新的默认间隔（帧）：0 = 收敛后完全不跑。
 pub const FROZEN_REFRESH_DEFAULT: u32 = 0;
@@ -270,8 +272,10 @@ pub fn step_gi_gate(
     let variance_settled = !signals.variance_mean.is_finite()
         || signals.variance_mean <= FREEZE_MAX_VARIANCE
         || state.static_frames >= MAX_STATIC_FRAMES_FORCE_FREEZE;
-    let world_converged = signals.active_patches == 0
-        || (signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD && variance_settled);
+    let ratio_settled = signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD
+        || (state.static_frames >= MAX_STATIC_FRAMES_FORCE_FREEZE
+            && signals.converged_ratio >= FORCE_FREEZE_MIN_CONVERGED_RATIO);
+    let world_converged = signals.active_patches == 0 || (ratio_settled && variance_settled);
     let converged = state.static_frames >= STATIC_FRAMES_TO_FREEZE && world_converged;
     if world_static {
         if converged {

@@ -513,6 +513,38 @@ fn high_relative_variance_blocks_premature_freeze_until_settled_or_capped() {
         MAX_STATIC_FRAMES_FORCE_FREEZE,
     );
     assert!(forced.frozen, "达到 MAX_STATIC_FRAMES_FORCE_FREEZE 应兜底进入冻结");
+
+    // 跨明暗边界体素导致收敛比稳在 0.85（< 0.95 且 >= 0.50）时，达兜底帧数应放行冻结；
+    // 而收敛比低于 0.50（估算未就绪/异常态）即使超限也不得误冻。
+    let mut boundary_static = GiGateState::default();
+    let mut boundary_sig = still_signals();
+    boundary_sig.converged_ratio = 0.85;
+    prime(&mut boundary_static);
+    for i in 1..MAX_STATIC_FRAMES_FORCE_FREEZE {
+        let snap = step_gi_gate(&mut boundary_static, GiGateConfig::default(), boundary_sig, true, true, false, i);
+        assert!(!snap.frozen);
+    }
+    assert!(
+        step_gi_gate(
+            &mut boundary_static,
+            GiGateConfig::default(),
+            boundary_sig,
+            true,
+            true,
+            false,
+            MAX_STATIC_FRAMES_FORCE_FREEZE,
+        )
+        .frozen
+    );
+
+    let mut broken_static = GiGateState::default();
+    let mut broken_sig = still_signals();
+    broken_sig.converged_ratio = 0.30;
+    prime(&mut broken_static);
+    for i in 1..=(MAX_STATIC_FRAMES_FORCE_FREEZE + 10) {
+        let snap = step_gi_gate(&mut broken_static, GiGateConfig::default(), broken_sig, true, true, false, i);
+        assert!(!snap.frozen, "收敛比低于兜底下限时不得误冻");
+    }
 }
 
 #[test]

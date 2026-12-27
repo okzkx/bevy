@@ -350,20 +350,6 @@ fn low_to_full_matches_seeding_formula() {
 }
 
 #[test]
-fn gather_samples_stay_inside_block() {
-    for frame in 0..20u32 {
-        let (sx, sy) = seed_subsample(frame);
-        let points = gather_sample_offsets(frame);
-        assert_eq!(points[0], (sx, sy), "第一个样本必须与播种同格");
-        assert_eq!(points[1], (3 - sx, 3 - sy), "第二个样本是对角");
-        assert_eq!(points[2], (1, 1), "块心固定 (1,1)");
-        for (px, py) in points {
-            assert!(px < 4 && py < 4, "frame={frame} 样本 ({px},{py}) 越出 4×4 块");
-        }
-    }
-}
-
-#[test]
 fn ray_origin_offset_tmin_and_gautron_warp_are_thin_wall_safe() {
     // 0.25 m 紧凑室内（Zero Day）：起跳抬升严格在 [1 mm, 10 mm]，薄墙安全不漏光
     let zd_near = gi_ray_origin_offset(0.25, 2.0);

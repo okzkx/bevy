@@ -37,7 +37,7 @@ SCGI 的全称是 **Surface Cache Global Illumination（表面缓存全局光照
 | 资源层 | `crates/ash_render_features/src/gi/resources/table_schema.rs` | 21 个缓冲绑定契约（b0..b20）、计数器槽位、`SubmittedGiFrame` 冻结保活解析与显存统计 |
 | 资源层 | `crates/ash_render_features/src/gi/resources/table.rs` | `SurfaceCacheTable`：全部 `DEVICE_LOCAL` 大表、复用光源上传缓冲与 160 B 异步统计读回环 |
 | 资源层 | `crates/ash_render_features/src/gi/resources/uniforms.rs` | 320 B `GiUniforms` 及 patch 记录结构体的类型化打包与解包 |
-| 资源层 | `crates/ash_render_features/src/gi/resources/targets.rs` | `ScgiTargets`：19 绑定 1/4 屏目标、全分辨率 9-tap 平法线与双缓冲辐照度/天空开放度输出及 16 组预烘焙静态路由 |
+| 资源层 | `crates/ash_render_features/src/gi/resources/targets.rs` | `ScgiTargets`：20 绑定 1/4 屏目标、全分辨率 9-tap 平法线与双缓冲辐照度/天空开放度输出及 16 组预烘焙静态路由 |
 | 资源层 | `crates/ash_render_features/src/gi/resources/targets_io.rs` | SCGI 贴图/视图创建与只读探针回读辅助 |
 | 资源层 | `crates/ash_render_features/src/gi/resources/pipelines.rs` | 全部 23 条 GI 计算/全屏/体素线框管线配方与 push 字节长度真源 |
 | 执行层 | `crates/ash_render_features/src/gi/passes/scheduler.rs` | 帧级调度入口 `prepare_gi_frame`：尺寸对齐、门控推进、动态射线预算与录制束组装 |
@@ -98,7 +98,7 @@ SCGI 的全称是 **Surface Cache Global Illumination（表面缓存全局光照
 | 调试视图 | `shaders/scene/gi/debug/patch_view.wgsl` | 17 路覆盖图（`fs_cover`，含视图 10/13/14 `NaN/Inf` 显式告警与视图 13 滤波世界辐照度）与表面方片 |
 | 调试视图 | `shaders/scene/gi/debug/voxel_wire.wgsl` | 世界空间体素格子线框叠加绘制 |
 | 最终合成 | `shaders/scene/lighting/gbuffer_composite.wgsl` | `(1 - f_env)` 能量守恒漫反射替换、微表面 AO、逐像素 `scgi_sky_open` 高光遮蔽与无 IBL 室内基底 |
-| 透明前向 | `shaders/scene/lighting/transparent_forward.wgsl` | 透明物体只读接入 `GI_SET_DESC`（set6）表面缓存与 `(1 - f_env)` 漫反射替换 |
+| 透明前向 | `shaders/scene/transparent/transparent_forward.wgsl` | 透明物体只读接入 `GI_SET_DESC`（set6）表面缓存与 `(1 - f_env)` 漫反射替换 |
 
 ## 延伸阅读
 

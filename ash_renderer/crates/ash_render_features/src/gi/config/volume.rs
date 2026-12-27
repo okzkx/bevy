@@ -360,11 +360,10 @@ pub(crate) fn flat_normal(
     }
 }
 
-/// 播种与屏幕 gather 共用的 1/4 网格口径：本帧在 4×4 块内被播种的子像素（列, 行）。
+/// 1/4 屏播种轮转口径：本帧在 4×4 块内被 `patch_alloc` 播种的子像素（列, 行）。
 ///
 /// WGSL 同式见 `shaders/common/gi/lookup.wgsl` 的 `seed_subsample`：
-/// `sub = (frame·7) mod 16`，列 = `sub % 4`、行 = `sub / 4`。7 与 16 互质 → 16 帧走遍
-/// 整块且是双射（不是来回两点）。改动必须两边同步，否则 gather 的命中率读数不可信。
+/// `sub = (frame·7) mod 16`，列 = `sub % 4`、行 = `sub / 4`。7 与 16 互质 → 16 帧遍历整块且是双射。
 #[cfg(test)]
 pub(crate) fn seed_subsample(frame_index: u32) -> (u32, u32) {
     let sub = frame_index.wrapping_mul(7) % 16;
@@ -376,16 +375,6 @@ pub(crate) fn seed_subsample(frame_index: u32) -> (u32, u32) {
 #[cfg(test)]
 pub(crate) fn low_to_full(low: (u32, u32), sub: (u32, u32)) -> (u32, u32) {
     (low.0 * 4 + sub.0, low.1 * 4 + sub.1)
-}
-
-/// gather 的 3 个块内样本点：本帧播种点、它的对角、块心 `(1, 1)`。
-///
-/// 三点都落在同一个 4×4 块内。块心取四个中心像素的左上那个，
-/// 与 `low_to_full` 的整数算术一致。
-#[cfg(test)]
-pub(crate) fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
-    let (sx, sy) = seed_subsample(frame_index);
-    [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
 }
 
 /// 高空鸟瞰与壳外视角连续焦点保护：

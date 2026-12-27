@@ -107,6 +107,8 @@ fn debug_view_war_barrier_and_l1_decode_contracts_hold() {
     assert!(dbg.contains("fn irradiance_alert_color("));
     assert!(dbg.contains("if (patch_index == INVALID_PATCH)"));
     assert!(view.contains("fn classify_irradiance_alert("));
+    assert!(view.contains("fn load_active_world_irradiance("));
+    assert!(view.contains("if (push.irradiance_source == 1u)"));
     assert!(view.contains("if (push.view == 13u)"));
     assert!(view.contains("display_to_linear(vec3f(clamp(irr.a, 0.0, 1.0)))"));
     assert!(alloc.contains("atomicAdd(&counters[4], 1u);"));

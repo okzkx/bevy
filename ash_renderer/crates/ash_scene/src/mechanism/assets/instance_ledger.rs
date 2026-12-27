@@ -239,12 +239,6 @@ impl InstanceLedger {
         self.geometry_clean() && self.stats.frame_uploaded_alpha_mask_textures == 0
     }
 
-    /// 本帧影响 GI 自发光三角形表的场景状态是否干净（非自发光贴图到达与 Mip 换挡不触发重建）。
-    #[must_use]
-    pub fn emissive_scene_clean(&self) -> bool {
-        self.geometry_clean() && self.stats.frame_uploaded_emissive_textures == 0
-    }
-
     /// 材质感知的自发光表干净判据（调用方须在 `ParityDirty::take` 之前调用）：
     /// 仅当拓扑/网格/材质/自发光贴图变动、LOD 换槽、或任一移动实体引用了自发光材质时返 `false`；
     /// 普通非自发光物体移动保持 `true`，免去整表自发光扫描与两级前缀和重建。
