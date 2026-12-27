@@ -82,6 +82,7 @@ fn seed_irradiance(n: vec3f) -> PatchIrradiance {
 // 利用 prev_guide_pos.xyz 与 prev_guide_norm 做世界空间对称切平面反遮挡检验，通过则作为新 patch 种子。
 struct HistorySeed {
     irradiance: PatchIrradiance,
+    sky_open: f32,
     accepted: u32,
 }
 
@@ -91,6 +92,7 @@ fn history_seed(p: vec3f, n: vec3f, voxel: f32) -> HistorySeed {
     out.irradiance.l1x = vec4f(0.0);
     out.irradiance.l1y = vec4f(0.0);
     out.irradiance.l1z = vec4f(0.0);
+    out.sky_open = 0.0;
     out.accepted = 0u;
     if (push.history_valid == 0u) {
         return out;
@@ -134,13 +136,15 @@ fn history_seed(p: vec3f, n: vec3f, voxel: f32) -> HistorySeed {
     if (any(l0 != l0) || any(abs(l0) > vec3f(1e7))) {
         return out;
     }
-    let l1x_enc = textureLoad(scgi_l1x_hist, low, 0).rgb;
+    let l1x_tex = textureLoad(scgi_l1x_hist, low, 0);
+    let l1x_enc = l1x_tex.rgb;
     let l1y_enc = textureLoad(scgi_l1y_hist, low, 0).rgb;
     let l1z_enc = textureLoad(scgi_l1z_hist, low, 0).rgb;
     out.irradiance.l0 = vec4f(l0, 0.0);
     out.irradiance.l1x = vec4f(l1_decode_rgb(l1x_enc, l0), 0.0);
     out.irradiance.l1y = vec4f(l1_decode_rgb(l1y_enc, l0), 0.0);
     out.irradiance.l1z = vec4f(l1_decode_rgb(l1z_enc, l0), 0.0);
+    out.sky_open = clamp(l1x_tex.a, 0.0, 1.0);
     out.accepted = 1u;
     return out;
 }
@@ -156,6 +160,7 @@ fn select_seed(p: vec3f, n: vec3f, voxel: f32) -> HistorySeed {
     }
     var out: HistorySeed;
     out.irradiance = seed_irradiance(n);
+    out.sky_open = 0.0;
     out.accepted = 0u;
     return out;
 }
@@ -255,10 +260,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (cascade == INVALID_PATCH) {
         return;
     }
-    // 级联交界窄带 [0.88R, 1.0R] 按时空蓝噪声叠加 16 帧周期黄金分割相位以线性概率 t 播种次粗级联；
+    // 级联交界窄带 [0.93R, 1.0R] 按时空蓝噪声叠加 16 帧周期黄金分割相位以线性概率 t 播种次粗级联；
     // 坑：不可用 frame & 1 奇偶切换，否则与 seed_subsample 模 2 同相锁死奇数列子像素。
     let r_fine = cascade_radius(voxel_size(voxel_min, cascade), res);
-    let band_start = r_fine * 0.88;
+    let band_start = r_fine * 0.93;
     let dist = length(p - center);
     if (cascade + 1u < cascades && dist > band_start) {
         let t = (dist - band_start) / max(r_fine - band_start, 1e-4);
@@ -329,7 +334,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     filtered_irradiance1[slot] = irradiance;
     filtered_irradiance1[slot].l0.w = 0.0;
     patch_statistics[slot].mean = vec4f(irradiance.l0.xyz, 0.0);
-    patch_statistics[slot].variance = vec4f(0.0);
+    patch_statistics[slot].variance = vec4f(0.0, 0.0, 0.0, seed.sky_open);
     patch_statistics[slot].state = 0u;
     patch_statistics[slot].request = 0u;
     // 历史种子通过世界空间切平面反遮挡校验后赋中等初始计数（min(12, update_max/2)），防首帧 2 根裸射线冲翻新槽。

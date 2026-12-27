@@ -123,7 +123,7 @@ fn walkthrough_sample_matches_contract() {
     let p = Vec3::new(10.6, 1.7, -4.0);
     let n = Vec3::Y;
     let offsets = cascade_offsets(focus, &CONFIG);
-    assert_eq!(offsets[0], IVec3::new(20, 4, -8));
+    assert_eq!(offsets[0], IVec3::new(21, 3, -8));
     let cascade = resolve_cascade(focus, p, CONFIG.voxel_min, CONFIG.res, CONFIG.cascades)
         .expect("样本在第一级球内");
     assert_eq!(cascade, 0);
@@ -198,6 +198,19 @@ fn auto_config_for_bounds_adapts_compact_indoor_and_preserves_outdoor_halls() {
     let long_corridor = auto_config_for_bounds(CONFIG, Vec3::new(130.0, 3.5, 10.0));
     assert_eq!((long_corridor.voxel_min, long_corridor.cascades), (0.25, 6));
     assert!((long_corridor.size() - 256.0).abs() < 1e-4);
+
+    // High（res=48）与 Ultra（res=64）保持场景覆盖不变，等比细化最细体素。
+    let high_base = SurfaceCacheConfig { res: 48, ..CONFIG };
+    let high_sponza = auto_config_for_bounds(high_base, Vec3::new(29.77, 12.45, 18.31));
+    assert_eq!(high_sponza.res, 48);
+    assert!((high_sponza.size() - 128.0).abs() < 1e-3);
+    assert!((high_sponza.voxel_min - (0.5 * 32.0 / 48.0)).abs() < 1e-5);
+    let ultra_base = SurfaceCacheConfig { res: 64, ..CONFIG };
+    let ultra_zd = auto_config_for_bounds(ultra_base, zero_day_ext);
+    assert_eq!(ultra_zd.res, 64);
+    assert_eq!(ultra_zd.cascades, 5);
+    assert!((ultra_zd.size() - 128.0).abs() < 1e-3);
+    assert!((ultra_zd.voxel_min - 0.125).abs() < 1e-5);
 
     // 非有限包围盒安全回退默认档。
     let nan_cfg = auto_config_for_bounds(CONFIG, Vec3::new(f32::NAN, 3.0, 8.0));
@@ -392,7 +405,7 @@ fn ray_origin_offset_tmin_and_gautron_warp_are_thin_wall_safe() {
 
 #[test]
 fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views() {
-    // 1. Emerald 6 级（512 m，outer_r = 16 * 14.5 = 232 m）
+    // 1. Emerald 6 级（512 m，outer_r = 16 * 15.45 = 247.2 m）
     let emerald_cfg = SurfaceCacheConfig {
         voxel_min: 0.5,
         res: 32,
@@ -428,7 +441,7 @@ fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views(
         "收回后的鸟瞰焦点必须让场景中心重回最粗级联球内"
     );
 
-    // 2. Zero Day 5 级（voxel_min = 0.25，outer_r = 4 * 14.5 = 58 m）外壳 116 m 机位
+    // 2. Zero Day 5 级（voxel_min = 0.25，outer_r = 4 * 15.45 = 61.8 m）外壳 116 m 机位
     let zd_cfg = SurfaceCacheConfig {
         voxel_min: 0.25,
         res: 32,
@@ -441,6 +454,20 @@ fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views(
     let zd_outer_voxel = voxel_size(zd_cfg.voxel_min, zd_cfg.cascades - 1);
     let zd_center = (zd_aabb.0 + zd_aabb.1) * 0.5;
     assert!(is_inside_cascade(zd_focus, zd_center, zd_outer_voxel, zd_cfg.res));
+
+    // 3. C0 连续性扫频：相机沿射线从包围盒内逐步拉远至 2·outer_r，每步 0.5 m 不得出现阶跃跳变。
+    let mut prev_focus = resolve_volume_focus(center, Some(emerald_aabb), &emerald_cfg);
+    let dir = Vec3::new(1.0, 1.2, 0.8).normalize();
+    for step in 1..=900 {
+        let cam = center + dir * (step as f32 * 0.5);
+        let cur = resolve_volume_focus(cam, Some(emerald_aabb), &emerald_cfg);
+        let jump = (cur - prev_focus).length();
+        assert!(
+            jump <= 4.0,
+            "step={step} cam={cam:?} focus 跳变 {jump:.2} m 破坏 C0 连续性"
+        );
+        prev_focus = cur;
+    }
 }
 
 #[test]

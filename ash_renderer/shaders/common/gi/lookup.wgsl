@@ -42,7 +42,7 @@ fn gi_ign(pixel: vec2f, frame_index: u32) -> f32 {
     return ign_noise(p);
 }
 
-// 带边界窄带抖动的级联解析：在级联外缘 [0.88R, 1.0R] 内按蓝噪声平滑过渡至次粗级联，消同心接缝。
+// 带边界窄带抖动的级联解析：在级联外缘 [0.93R, 1.0R] 内按蓝噪声平滑过渡至次粗级联，消同心接缝。
 fn resolve_cascade_dithered(
     center: vec3f,
     p: vec3f,
@@ -56,7 +56,7 @@ fn resolve_cascade_dithered(
         let r = cascade_radius(voxel_size(voxel_min, i), res);
         if (dist < r) {
             if (i + 1u < cascades) {
-                let band_start = r * 0.88;
+                let band_start = r * 0.93;
                 if (dist > band_start) {
                     let t = (dist - band_start) / max(r - band_start, 1e-4);
                     if (dither < t) {

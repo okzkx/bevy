@@ -51,6 +51,8 @@ pub struct FrameSunInfo {
     pub light_color: [f32; 4],
     /// 线性环境光色 × 亮度（无环境光为 0）。
     pub ambient_color: [f32; 4],
+    /// 均匀天空参数 `[r, g, b, enabled]`（与主帧 UBO `sky_uniform` 同源）。
+    pub sky_uniform: [f32; 4],
 }
 
 /// 本帧槽位、分辨率与运行时间。
@@ -172,12 +174,16 @@ pub struct FeatureBlackboardOutputs {
     pub shadow_mask_set: Option<DescSet>,
     /// 表面缓存 GI（SCGI）只读采样集（供延迟合成与 SSR 消费）。
     pub scgi_set: Option<DescSet>,
+    /// 表面缓存 GI 常驻表只读描述符集（供透明前向单次 O(1) 查表消费）。
+    pub gi_set: Option<DescSet>,
     /// 写入主帧 UBO 的 16 字节 SCGI 打包摘要 `[enable, gi_intensity_bits, so_strength_bits, outdoor_factor_bits]`。
     pub gi_frame_summary: Option<[u32; 4]>,
     /// 相机处室外天空开放度（`0.0` = 封闭室内，`1.0` = 开阔室外；供昼夜校色与天气系统消费）。
     pub outdoor_sky_openness: Option<f32>,
     /// 环境光遮蔽（SSAO）采样集（含关闭态 1×1 白图兜底集，供延迟合成与 SSR 消费）。
     pub ssao_set: Option<DescSet>,
+    /// 直接局部光 SSAO 接触缝压实强度（0..1，SSAO 关闭时恒 0.0）。
+    pub ssao_direct_strength: f32,
     /// 自动曝光只读缓冲集（预留给后处理特性润色与基础呈现出口解耦）。
     pub exposure_set: Option<DescSet>,
     /// Bloom 泛光输出采样集（预留给后处理特性润色与基础呈现出口解耦）。
@@ -227,6 +233,7 @@ pub struct FrameBlackboard {
     active_lights: Vec<LightRecord>,
     light_dirty_writes_total: u64,
     dirty_model_slots: Vec<u32>,
+    dirty_model_bounds: Vec<[f32; 4]>,
 }
 
 impl FrameBlackboard {
@@ -243,6 +250,7 @@ impl FrameBlackboard {
         self.active_lights.clear();
         self.light_dirty_writes_total = 0;
         self.dirty_model_slots.clear();
+        self.dirty_model_bounds.clear();
     }
 
     /// 写入本帧活跃局部光源切片与累计变更写次数（复用内部 `Vec` 容量，稳态零堆分配）。
@@ -277,6 +285,18 @@ impl FrameBlackboard {
     #[must_use]
     pub fn dirty_model_slots(&self) -> &[u32] {
         &self.dirty_model_slots
+    }
+
+    /// 写入本帧移动物体新旧两态的世界包围球 `[cx, cy, cz, base_radius]`（供 GI 邻域温和回退）。
+    pub fn set_dirty_model_bounds(&mut self, bounds: &[[f32; 4]]) {
+        self.dirty_model_bounds.clear();
+        self.dirty_model_bounds.extend_from_slice(bounds);
+    }
+
+    /// 本帧移动物体新旧两态世界包围球切片。
+    #[must_use]
+    pub fn dirty_model_bounds(&self) -> &[[f32; 4]] {
+        &self.dirty_model_bounds
     }
 
     /// 发布或覆盖一条扩展层只读槽位（同 `key` 原地覆写，稳态零堆分配）。

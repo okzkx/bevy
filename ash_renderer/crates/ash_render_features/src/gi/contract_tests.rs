@@ -89,7 +89,7 @@ fn recent_visible_patches_survive_all_seed_phases() {
     let source = include_str!("../../../../shaders/scene/gi/cache/eviction.wgsl");
     let age_gate = source.find("if (age <= gi.frame.y)").expect("age gate");
     let demotion = source
-        .find("if ((gi.frame.z & 1u) != 0u)")
+        .find("if (gi.ring.w != 0u)")
         .expect("bounce demotion");
     assert!(age_gate < demotion, "rank changes must follow expiration");
     let evict = |frame: u32, heartbeat: u32, rank: u8, bounce: bool| {
@@ -168,7 +168,8 @@ fn screen_gather_uses_jittered_rank0_lookup_and_center_floor() {
     let gbuf = include_str!("../../../../shaders/scene/lighting/gbuffer_composite.wgsl");
     let refl = include_str!("../../../../shaders/scene/reflection/reflection_composite.wgsl");
     assert!(gbuf.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
-    assert!(refl.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
+    assert!(refl.contains("cov * max(eff_local - spec_occ, 0.0),"));
+    assert!(refl.contains("frame.ibl_enabled == 0u,"));
 }
 
 #[test]
@@ -581,4 +582,76 @@ fn emissive_near_field_mis_color_clamp_and_packing_match_contracts() {
     assert!((clamped[0] - 30_000.0).abs() < 1e-3);
     assert!((clamped[1] / clamped[0] - 0.1).abs() < 1e-6);
     assert!((clamped[2] / clamped[0] - 0.02).abs() < 1e-6);
+}
+
+#[test]
+fn r2_turn_index_and_3d_blue_noise_spatial_phase_avoid_collapse() {
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let samp = include_str!("../../../../shaders/common/gi/sampling.wgsl");
+    assert!(est.contains("gi.frame.x / effective_stride"));
+    assert!(est.contains("gi_r2_init_spatial(spatial_phase, sample_offset)"));
+    assert!(est.contains("let short_cap = clamp(short_hysteresis, 0.5, 0.99);"));
+    assert!(samp.contains("fn gi_spatial_blue_noise_phase("));
+
+    // 1. 验证 Low 档 48 帧（stride=4，共 12 次求值）内连续 turn_index = frame / 4 消除 78.5% 半球共振漏采。
+    const ALPHA0: u32 = 3_242_174_889;
+    const ALPHA1: u32 = 2_447_445_414;
+    let mut cells_fixed = [false; 16];
+    let mut cells_broken = [false; 16];
+    let mut u0_fixed_max = 0.0f64;
+    let mut u0_broken_max = 0.0f64;
+    for k in 0u32..12 {
+        let frame = k * 4;
+        for (idx, grid, u0_max) in [
+            (frame / 4, &mut cells_fixed, &mut u0_fixed_max),
+            (frame, &mut cells_broken, &mut u0_broken_max),
+        ] {
+            let u0 = ((ALPHA0.wrapping_mul(idx)) as f64) * 2.328_306_436_538_696_3e-10;
+            let u1 = ((ALPHA1.wrapping_mul(idx)) as f64) * 2.328_306_436_538_696_3e-10;
+            *u0_max = u0_max.max(u0);
+            let gx = ((u0 * 4.0) as usize).min(3);
+            let gy = ((u1 * 4.0) as usize).min(3);
+            grid[gy * 4 + gx] = true;
+        }
+    }
+    let fixed_cov = cells_fixed.iter().filter(|&&b| b).count();
+    let broken_cov = cells_broken.iter().filter(|&&b| b).count();
+    assert!(u0_broken_max < 0.25, "修复前 stride=4 跳步 12 次后 u0 塌缩在 [0, 0.22): {u0_broken_max:.3}");
+    assert!(u0_fixed_max > 0.75, "连续 turn_index 必须覆盖全部 4 个仰角分位: {u0_fixed_max:.3}");
+    assert!(
+        fixed_cov >= 10 && broken_cov <= 4,
+        "连续 turn_index 12 步象限覆盖应远优于跳步共振：fixed={fixed_cov}/16 broken={broken_cov}/16"
+    );
+
+    // 2. 验证 8×8×8 3D 蓝噪声相位在任意正交相邻体素间维持高环面距离（高频反相）。
+    let phase_high = |sx: u32, sy: u32, sz: u32| -> (f64, f64) {
+        let (mut bx, mut by) = (0u32, 0u32);
+        for b in 0..3u32 {
+            let (x, y, z) = ((sx >> b) & 1, (sy >> b) & 1, (sz >> b) & 1);
+            let p = x ^ y ^ z;
+            let shift = 29 - b * 3;
+            bx |= ((p << 2) | (x << 1) | z) << shift;
+            by |= ((p << 2) | (y << 1) | x) << shift;
+        }
+        (
+            f64::from(bx) / 4_294_967_296.0,
+            f64::from(by) / 4_294_967_296.0,
+        )
+    };
+    let torus_d = |a: (f64, f64), b: (f64, f64)| -> f64 {
+        let dx = (a.0 - b.0).abs().min(1.0 - (a.0 - b.0).abs());
+        let dy = (a.1 - b.1).abs().min(1.0 - (a.1 - b.1).abs());
+        (dx * dx + dy * dy).sqrt()
+    };
+    for x in 0..8u32 {
+        for y in 0..8u32 {
+            for z in 0..8u32 {
+                let p0 = phase_high(x, y, z);
+                for (nx, ny, nz) in [((x + 1) & 7, y, z), (x, (y + 1) & 7, z), (x, y, (z + 1) & 7)] {
+                    let d = torus_d(p0, phase_high(nx, ny, nz));
+                    assert!(d >= 0.28, "正交邻格 ({x},{y},{z})→({nx},{ny},{nz}) 相位差过小: {d:.3}");
+                }
+            }
+        }
+    }
 }

@@ -40,8 +40,9 @@
 @group(4) @binding(2) var dfg_lut: texture_2d<f32>;
 @group(4) @binding(3) var<storage, read> sh_coeffs: array<vec4f, 9>;
 @group(4) @binding(4) var<storage, read> probe_buckets: array<vec4f, 64>;
-// set5 SCGI：全分辨率上采样辐照度（按像素 textureLoad；a = 覆盖率，0 回退 IBL 基线）。
+// set5 SCGI：b0 全分辨率上采样辐照度（a = 覆盖率），b2 全分辨率逐像素纯几何天空开放度。
 @group(5) @binding(0) var scgi_irradiance: texture_2d<f32>;
+@group(5) @binding(2) var scgi_sky_open: texture_2d<f32>;
 // set6 SSAO：全分辨率环境光遮蔽（关档绑 1×1 白图，乘 1.0 恒等）。
 @group(6) @binding(0) var ssao_ao: texture_2d<f32>;
 // set7 独立全屏阴影遮罩（R8_UNORM，关档绑 1×1 白图恒 1.0）。
@@ -101,25 +102,23 @@ fn shadow_cascade_debug_color(world_pos: vec3f) -> vec3f {
     return vec3f(0.35, 0.35, 0.38);
 }
 
-// 环境光照（IBL）：复用 common/lighting/ibl.wgsl 的法线翻正、specular AA 与 ibl_compose_terms。
+// 环境光照（IBL）：复用调用方已计算的翻正面法线、NoV 与 specular AA 粗糙度，保证与高光遮蔽同口径。
 fn ibl_environmental(
     pixel: PixelParams,
-    n_in: vec3f,
+    n_ibl: vec3f,
     v: vec3f,
-    perceptual_roughness: f32,
+    no_v_ibl: f32,
+    p_ibl: f32,
 ) -> IblTerms {
     var terms: IblTerms;
     if (frame.ibl_enabled == 0u) {
         return terms;
     }
-    let n = ibl_normal(n_in, v);
-    let no_v = clampNoV(saturate(dot(n, v)));
-    let p_ibl = ibl_roughness(n, perceptual_roughness);
-    var irradiance = sh_irradiance(n, sh_coeffs);
+    var irradiance = sh_irradiance(n_ibl, sh_coeffs);
     if (frame.ibl_mode == 1u) {
-        let base = direction_to_bucket_index(n, 4u) * 4u;
+        let base = direction_to_bucket_index(n_ibl, 4u) * 4u;
         irradiance = probe16_eval(
-            n,
+            n_ibl,
             probe_buckets[base].xyz,
             probe_buckets[base + 1u].xyz,
             probe_buckets[base + 2u].xyz,
@@ -128,9 +127,9 @@ fn ibl_environmental(
     return ibl_compose_terms(
         pixel.diffuseColor,
         pixel.f0,
-        n,
+        n_ibl,
         v,
-        no_v,
+        no_v_ibl,
         p_ibl,
         irradiance,
         frame.ibl_intensity,
@@ -145,54 +144,68 @@ struct ScgiEnv {
     spec_occ: f32,
 }
 
-// SCGI 融合：以世界空间表面缓存替换 Volume 内漫反射，并结合 Lagarde 间接高光遮蔽抑制背阴泛灰；
-// `frame.scgi.x == 0` 或覆盖率为 0 时平滑回退至纯 IBL 基线，返回的环境光同时带出本像素实际施加的 `spec_occ`。
+// SCGI 融合：以世界空间表面缓存替换 Volume 内漫反射（乘 1 - f_env 保持光滑介质掠射能量守恒），
+// 并结合逐像素纯几何天空开放度与 Lagarde 局部高光遮蔽抑制背阴/室内泛灰；
+// 关闭天空 IBL（`frame.ibl_enabled == 0`）但开启 SCGI 时，仍按覆盖率 `cov` 用 SCGI 替换常量 `ambient`。
 fn apply_scgi(
     pixel: PixelParams,
     ibl: IblTerms,
+    ambient: vec3f,
     px_coord: vec2i,
-    NoV: f32,
-    perceptual_roughness: f32,
+    no_v_ibl: f32,
+    p_ibl: f32,
     occlusion: f32,
     ao: f32,
 ) -> ScgiEnv {
-    // 纯 IBL 漫反射同时受材质 AO 与屏幕 SSAO 调制；开启 SCGI 时在体积内替换为世界表面缓存。
-    var scgi_diffuse = ibl.diffuse * ao * occlusion;
-    var scgi_specular = ibl.specular;
+    let ibl_on = frame.ibl_enabled != 0u;
+    // 无 IBL 但开启 SCGI 时同样从 DFG LUT 计算 f_env，与开 IBL 室内保持一致的 (1 - f_env) 漫反射能量守恒与室内高光基底。
+    var f_env = ibl.f_env;
+    if (!ibl_on && frame.scgi.x != 0u) {
+        let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v_ibl, p_ibl);
+        f_env = pixel.f0 * ab.x + vec3f(ab.y);
+    }
+    let k_d_env = max(vec3f(1.0) - f_env, vec3f(0.0));
+    var scgi_diffuse = select(ambient, ibl.diffuse * k_d_env * ao * occlusion, ibl_on);
+    var scgi_specular = select(vec3f(0.0), ibl.specular, ibl_on);
     var spec_occ = 1.0;
-    if (frame.scgi.x != 0u && frame.ibl_enabled != 0u) {
+    if (frame.scgi.x != 0u) {
         let irr = textureLoad(scgi_irradiance, px_coord, 0);
         let cov = clamp(irr.a, 0.0, 1.0);
         let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
-        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
-        // 室外门控提前至 cov > 0 之外：极少数内部空洞（cov == 0）在封闭室内不倒灌露天晴空漫反射/高光。
-        let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
         // 烘焙材质 AO 100% 保留体素解析不到的微腔体，屏幕 SSAO 以高权重压实墙根与家具接触影。
         let micro_ao = occlusion * mix(1.0, ao, 0.90);
         let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
-        let replacement = pixel.diffuseColor * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
-        let fallback_diffuse = ibl.diffuse * ao * occlusion * outdoor_sky_gate;
+        let replacement = pixel.diffuseColor * k_d_env * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
+        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+        if (!ibl_on) {
+            scgi_diffuse = mix(ambient, replacement, cov);
+            if (cov > 0.0) {
+                let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, occlusion, ao);
+                let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
+                scgi_specular = scgi_indoor_specular(irr_raw, gi_intensity, f_env, cov * eff_local);
+            }
+            return ScgiEnv(scgi_diffuse + scgi_specular, 0.0);
+        }
+        // 未覆盖退回项按相机级天空开放度兜底，避免封闭室内极少数空洞倒灌晴空漫反射/高光。
+        let cam_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
+        let fallback_diffuse = ibl.diffuse * k_d_env * ao * occlusion * cam_sky_gate;
         scgi_diffuse = mix(fallback_diffuse, replacement, cov);
 
         if (so_strength > 0.0) {
-            let sky_base = mix(1.0, outdoor_sky_gate, so_strength);
+            let sky_base = mix(1.0, cam_sky_gate, so_strength);
             if (cov > 0.0) {
-                let scgi_luma = luma_rec709(irr_raw);
-                // 以 SH L0 球面平均辐照度作参考下界，避免朝下表面因地面半球偏暗而虚高 gi_vis。
-                let ibl_iso = sh_coeffs[0].rgb * SH_Y00 * frame.ibl_intensity;
-                let ibl_luma = max(max(luma_rec709(ibl.irradiance), luma_rec709(ibl_iso)), 1e-3);
-                let gi_vis = clamp(scgi_luma / ibl_luma, 0.0, 1.0);
-                // 宏观天空可见度：先乘纯几何相机室外权重（密闭室内=0，根治室内自发光灯被误判为露天
-                // 晴空而倒灌室外天空高光），再结合 SCGI/IBL 遮蔽比保留半室外暗拱廊压暗。
-                let sky_macro = sqrt(gi_vis) * smoothstep(0.08, 0.32, gi_vis) * outdoor_sky_gate;
-                // 局部微表面与屏幕空间高光遮蔽（Lagarde）：同时调制室外残余高光与室内低频高光基底。
-                let local_spec_occ = ibl_local_specular_occlusion(NoV, perceptual_roughness, occlusion, ao);
+                // 逐像素纯几何半球天空开放度直驱宏观高光门控：密闭室内（<=0.01）严封为 0 杜绝晴空倒灌，
+                // 站在拱廊下望向中庭及室外背阴竖直玻璃幕墙按真实可见天空比例保留清晰天光反射。
+                let pixel_sky_open = clamp(textureLoad(scgi_sky_open, px_coord, 0).r, 0.0, 1.0);
+                let sky_macro = smoothstep(0.01, 0.15, pixel_sky_open) * sqrt(pixel_sky_open);
+                // 局部微表面与屏幕空间高光遮蔽（Lagarde）：与 reflection_composite 统一使用 (no_v_ibl, p_ibl)。
+                let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, occlusion, ao);
                 let sky_mix = mix(sky_base, mix(1.0, sky_macro, so_strength), cov);
                 let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
                 spec_occ = sky_mix * eff_local;
                 // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底；乘 cov 保证 cov → 0+ C0 连续。
                 let indoor_weight = cov * max(eff_local - spec_occ, 0.0);
-                let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, ibl.f_env, indoor_weight);
+                let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
                 scgi_specular = ibl.specular * spec_occ + indoor_spec;
             } else {
                 spec_occ = sky_base;
@@ -290,11 +303,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     let world_pos = world_from_depth(in.uv, depth.r, frame.inv_view_proj);
     let V = safe_normalize(frame.camera_pos.xyz - world_pos, vec3f(0.0, 0.0, 1.0));
     let NoV = clampNoV(saturate(dot(n, V)));
+    let n_ibl = ibl_normal(n, V);
+    let no_v_ibl = clampNoV(saturate(dot(n_ibl, V)));
+    let p_ibl = ibl_roughness(n_ibl, matparam.b);
     let pixel = getStandardPixelParams(albedo.rgb, matparam.r, matparam.b, matparam.a);
     let occlusion = matparam.g;
 
     // 环境项评估与 IBL 调试早退前置：MODE_IBL_* 跳过昂贵的 cluster 点光循环、方向光 BRDF 与阴影采样。
-    let ibl = ibl_environmental(pixel, n, V, matparam.b);
+    let ibl = ibl_environmental(pixel, n_ibl, V, no_v_ibl, p_ibl);
     if frame.mode == MODE_IBL_DIFFUSE {
         return vec4f(ibl.diffuse * EXPOSURE, 1.0);
     }
@@ -302,9 +318,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
         return vec4f(ibl.specular * EXPOSURE, 1.0);
     }
 
-    // —— Shading（mode 0 及未知值）：点光源先累加、方向光后加（保持原有浮点累加顺序）
+    // —— Shading（mode 0 及未知值）：无影点/聚光柔和乘入屏幕 SSAO 压实接触缝（材质 occlusion 已在 surfaceShading 乘过一次）
+    let ao = ssao_at(px_coord);
+    let direct_ao = mix(1.0, ao, clamp(frame.direct_ao_strength, 0.0, 1.0));
     var light_sum = accumulate_cluster_lights(
-        vec3f(0.0), cluster_params, in.clip.xy, pixel, world_pos, V, n, NoV, occlusion);
+        vec3f(0.0), cluster_params, in.clip.xy, pixel, world_pos, V, n, NoV, occlusion)
+        * direct_ao;
 
     let l = safe_light_dir(frame.dir_to_light.xyz);
     let dir_NoL = saturate(dot(n, l));
@@ -315,12 +334,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             * shadow_vis;
     }
 
-    // 常量环境光与 IBL 漫反射均同时乘入 SSAO 与材质 AO。
-    let ao = ssao_at(px_coord);
+    // 常量环境光与 IBL 漫反射均同时乘入 SSAO 与材质 AO；关闭 IBL 时若开启 SCGI 仍保留人工光多跳漫反射。
     let ambient = albedo.rgb * frame.ambient_color.rgb * ao * occlusion;
-    let scgi_env = apply_scgi(pixel, ibl, px_coord, NoV, matparam.b, occlusion, ao);
-    let environment = select(ambient, scgi_env.color, frame.ibl_enabled != 0u);
-    let spec_occ = select(1.0, scgi_env.spec_occ, frame.ibl_enabled != 0u);
+    let scgi_env = apply_scgi(pixel, ibl, ambient, px_coord, no_v_ibl, p_ibl, occlusion, ao);
+    let environment = scgi_env.color;
+    let spec_occ = scgi_env.spec_occ;
     // 自发光不随相机曝光缩放，直接叠加进 HDR 供后续 Bloom 消费；
     // alpha 透传本像素实际施加到 IBL 高光的 spec_occ，供 SSR 反射合成按同口径扣减防负值死黑。
     let emissive = textureSampleLevel(emissive_tex, gbuf_sampler, in.uv, 0.0).rgb;

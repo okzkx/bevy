@@ -20,12 +20,13 @@ const COMPUTE: vk::ShaderStageFlags = vk::ShaderStageFlags::COMPUTE;
 /// AO 图格式：单通道 32 位浮点，可 storage 写、sampled 读与回读。
 const SSAO_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
 
-/// SSAO compute 写目标集：b0 = 半分辨率 AO，b1 = 全分辨率 AO（同帧槽）。
+/// SSAO compute 写目标集：b0 = 原始半分辨率 AO，b1 = 全分辨率 AO，b2 = 双边去噪后半分辨率 AO（同帧槽）。
 pub(crate) static SSAO_STORAGE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "ssao_storage",
     &[
         BindingDesc::new(0, DescKind::StorageImage, COMPUTE),
         BindingDesc::new(1, DescKind::StorageImage, COMPUTE),
+        BindingDesc::new(2, DescKind::StorageImage, COMPUTE),
     ],
 );
 
@@ -48,6 +49,7 @@ pub(crate) struct SsaoTargets {
     half_size: vk::Extent2D,
     full_size: vk::Extent2D,
     half: Vec<ColorTarget>,
+    half_denoised: Vec<ColorTarget>,
     full: Vec<ColorTarget>,
     #[expect(dead_code, reason = "RAII 持有即保活：1×1 白 dummy 供关档采样集长期引用")]
     dummy: ColorTarget,
@@ -103,6 +105,7 @@ impl SsaoTargets {
             half_size: vk::Extent2D::default(),
             full_size: vk::Extent2D::default(),
             half: Vec::new(),
+            half_denoised: Vec::new(),
             full: Vec::new(),
             dummy,
             written_slot: None,
@@ -141,6 +144,7 @@ impl SsaoTargets {
     fn rebuild_targets_inner(&mut self, ctx: &Context, full_size: vk::Extent2D) -> Result<()> {
         let device = &ctx.device;
         self.half.clear();
+        self.half_denoised.clear();
         self.full.clear();
         self.half_size = vk::Extent2D::default();
         self.full_size = vk::Extent2D::default();
@@ -155,6 +159,12 @@ impl SsaoTargets {
                 SSAO_FORMAT,
                 "SSAO 半分辨率 AO",
             )?);
+            self.half_denoised.push(ColorTarget::new_storage_sampled(
+                ctx,
+                half_size,
+                SSAO_FORMAT,
+                "SSAO 半分辨率去噪 AO",
+            )?);
             self.full.push(ColorTarget::new_storage_sampled(
                 ctx,
                 full_size,
@@ -163,10 +173,14 @@ impl SsaoTargets {
             )?);
         }
 
-        let mut ops = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT * 2);
+        let mut ops = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT * 3);
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
             ops.push(ImageInitOp::color(
                 self.half[slot].image(),
+                vk::ImageLayout::GENERAL,
+            ));
+            ops.push(ImageInitOp::color(
+                self.half_denoised[slot].image(),
                 vk::ImageLayout::GENERAL,
             ));
             ops.push(ImageInitOp::color(
@@ -181,7 +195,8 @@ impl SsaoTargets {
                 DescriptorWriter::new(&SSAO_STORAGE_SET_DESC, self.storage_group.raw_set(slot));
             writer
                 .image(0, self.half[slot].view(), vk::ImageLayout::GENERAL)
-                .image(1, self.full[slot].view(), vk::ImageLayout::GENERAL);
+                .image(1, self.full[slot].view(), vk::ImageLayout::GENERAL)
+                .image(2, self.half_denoised[slot].view(), vk::ImageLayout::GENERAL);
             writer.submit(device)?;
 
             let mut full_res = DescriptorWriter::new(
@@ -190,7 +205,8 @@ impl SsaoTargets {
             );
             full_res
                 .image(0, self.full[slot].view(), vk::ImageLayout::GENERAL)
-                .image(1, self.full[slot].view(), vk::ImageLayout::GENERAL);
+                .image(1, self.full[slot].view(), vk::ImageLayout::GENERAL)
+                .image(2, self.full[slot].view(), vk::ImageLayout::GENERAL);
             full_res.submit(device)?;
 
             let mut sample =

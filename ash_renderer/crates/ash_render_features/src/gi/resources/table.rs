@@ -74,6 +74,7 @@ pub struct SurfaceCacheTable {
     cached_counters: [u32; GI_COUNTER_WORDS],
     cached_emissive_meta: [u32; GI_EMISSIVE_META_WORDS],
     submitted_gi: Option<SubmittedGiFrame>,
+    last_uniform_slot: Option<usize>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
     gate: GiGateSnapshot,
     emissive_build: GiEmissiveBuildStat,
@@ -231,8 +232,11 @@ impl SurfaceCacheTable {
             ResidentUsage::GpuFrameRewrite,
         )?;
         let dirty_bytes = u64::from(GI_PATCH_DIRTY_CAPACITY) * GI_PATCH_DIRTY_SIZE;
-        let patch_dirty =
-            FrameRings::new(device, contract, dirty_bytes, BufferRole::DeviceStorage)?;
+        let mut patch_dirty =
+            FrameRings::new(device, contract, dirty_bytes, BufferRole::Storage)?;
+        for buffer in patch_dirty.iter_mut() {
+            buffer.write(0, &vec![0u8; dirty_bytes as usize])?;
+        }
         let request_bytes = u64::from(GI_BOUNCE_REQUEST_CAPACITY) * GI_BOUNCE_REQUEST_SIZE;
         let bounce_requests =
             FrameRings::new(device, contract, request_bytes, BufferRole::DeviceStorage)?;
@@ -285,7 +289,6 @@ impl SurfaceCacheTable {
         for frame in 0..MAX_FRAMES_IN_FLIGHT {
             fills.push((counters.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
             fills.push((light_samples.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
-            fills.push((patch_dirty.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
             fills.push((bounce_requests.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
         }
         fill_device_buffer_ranges(ctx, &fills)?;
@@ -323,6 +326,7 @@ impl SurfaceCacheTable {
             cached_counters: [0; GI_COUNTER_WORDS],
             cached_emissive_meta: [0; GI_EMISSIVE_META_WORDS],
             submitted_gi: None,
+            last_uniform_slot: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
             emissive_build: GiEmissiveBuildStat::default(),
@@ -479,6 +483,7 @@ impl SurfaceCacheTable {
         self.cached_counters = [0; GI_COUNTER_WORDS];
         self.cached_emissive_meta = [0; GI_EMISSIVE_META_WORDS];
         self.submitted_gi = None;
+        self.last_uniform_slot = None;
         self.gate = GiGateSnapshot::default();
         self.emissive_build = GiEmissiveBuildStat::default();
     }
@@ -518,10 +523,22 @@ impl SurfaceCacheTable {
         DescSet::new(Self::DESC, self.sets[frame])
     }
 
+    /// 供只读消费方（如透明前向）获取 GI 表描述符集：冻结态复用最后写入 UBO 的帧槽，消除双槽奇偶闪烁。
+    #[must_use]
+    pub fn read_set(&self, slot: usize, frozen: bool) -> DescSet {
+        let idx = if frozen {
+            self.last_uniform_slot.unwrap_or(slot)
+        } else {
+            slot
+        };
+        self.set(idx)
+    }
+
     pub fn write_uniforms(&mut self, frame: usize, data: &SurfaceCacheUniformsData) -> Result<()> {
         let bytes = pack_surface_cache_uniforms(data);
         self.ubos.slot_mut(frame).write(0, &bytes)?;
         self.prepared_frame_index[frame] = data.frame_index;
+        self.last_uniform_slot = Some(frame);
         Ok(())
     }
 
@@ -544,6 +561,31 @@ impl SurfaceCacheTable {
         }
         let active_bytes = lights.len() * LIGHT_RECORD_SIZE as usize;
         self.gi_lights.slot_mut(slot).write(0, &bytes[..active_bytes])
+    }
+
+    /// 写入本帧移动物体新旧两态世界包围球（加体素安全边距），供 estimation 温和回退邻域计数。
+    pub fn write_patch_dirty(
+        &mut self,
+        slot: usize,
+        bounds: &[[f32; 4]],
+        margin: f32,
+    ) -> Result<u32> {
+        let count = bounds.len().min(GI_PATCH_DIRTY_CAPACITY as usize);
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut bytes = [0u8; (GI_PATCH_DIRTY_CAPACITY as usize) * (GI_PATCH_DIRTY_SIZE as usize)];
+        for (i, &[cx, cy, cz, r]) in bounds.iter().take(count).enumerate() {
+            let base = i * GI_PATCH_DIRTY_SIZE as usize;
+            let vals = [cx, cy, cz, r + margin];
+            for (k, v) in vals.into_iter().enumerate() {
+                bytes[base + k * 4..base + (k + 1) * 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        self.patch_dirty
+            .slot_mut(slot)
+            .write(0, &bytes[..count * GI_PATCH_DIRTY_SIZE as usize])?;
+        Ok(count as u32)
     }
 
     pub fn ubo(&mut self, frame: usize) -> &mut GpuBuffer {

@@ -3,9 +3,8 @@
 use ash::{vk, Device};
 
 use ash_render_core::error::Result;
-use ash_render_core::core::binding::set_layout::{
-    stages, BindingDesc, DescKind, SetLayout, SetLayoutDesc,
-};
+use ash_render_core::core::binding::set_layout::SetLayout;
+pub(crate) use ash_render_core::core::binding::shared_layouts::GI_SET_DESC;
 use ash_render_core::resident::tables::light_record::LIGHT_RECORD_SIZE;
 use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
@@ -13,41 +12,6 @@ use crate::gi::config::GI_PARAM_RANGES;
 use super::uniforms::{
     GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE,
 };
-
-const GI_STAGES: vk::ShaderStageFlags = stages(&[
-    vk::ShaderStageFlags::COMPUTE,
-    vk::ShaderStageFlags::FRAGMENT,
-    vk::ShaderStageFlags::VERTEX,
-]);
-
-/// GI 描述符集：b0..b20 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、
-/// 光源/自发光/bounce 请求、滤波表、分块计划表、增量脏球、紧凑活跃表、Indirect 参数与自发光功率 CDF。
-pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "gi",
-    &[
-        BindingDesc::new(0, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(1, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(2, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(3, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(4, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(5, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(6, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(7, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(8, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(9, DescKind::UniformBuffer, GI_STAGES),
-        BindingDesc::new(10, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(11, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(12, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(13, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(14, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(15, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(16, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(17, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(18, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(19, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(20, DescKind::StorageBuffer, GI_STAGES),
-    ],
-);
 
 pub const RING_CONFIG_WORDS: usize = 12;
 pub const RING_CONFIG_SIZE: u64 = RING_CONFIG_WORDS as u64 * 4;
@@ -91,7 +55,7 @@ pub const GI_EMISSIVE_CDF_TOTAL_OFFSET: u64 =
 /// `emissive_cdf` 缓冲总字节数（131,072 前缀和 + 256 块和 + 4 尾槽 = 525,328 B）。
 pub const GI_EMISSIVE_CDF_SIZE: u64 =
     (GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT + 4) as u64 * 4;
-pub const GI_PATCH_DIRTY_CAPACITY: u32 = 12;
+pub const GI_PATCH_DIRTY_CAPACITY: u32 = 24;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
 pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096;

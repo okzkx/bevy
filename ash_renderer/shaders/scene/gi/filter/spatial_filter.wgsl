@@ -1,5 +1,5 @@
 // patch 级空间滤波（compute）：沿活跃 patch 切平面以确定性对称 8 邻核（`SYM_OFFSETS`）
-// 步进 1.0 体素，叠加法线点积、切平面距离、置信度与相对方差权重归一化混合后写 `filtered_irradiance0`（b14）。
+// 按 `voxel * clamp(radius_cells, 0, 2.5)` 等距采样，叠加法线点积、切平面距离、置信度与相对方差权重归一化混合后写 `filtered_irradiance0`（b14）。
 //
 // 三条硬口径：
 // 1. **不原地写**：读 `patch_irradiance{0,1}`（estimation 本帧输出），写独立的 filtered 表，
@@ -48,20 +48,22 @@ struct PushSpatialFilter {
 }
 var<immediate> push: PushSpatialFilter;
 
-// 确定性对称 8 邻切平面采样核（前 4 正交 + 后 4 对角）：每拍精准步进 1.0 体素，0 自命中。
+// 确定性对称 8 邻切平面单位方向核（前 4 正交 + 后 4 归一化对角）：
+// 步进距离真实乘 `clamp(push.radius_cells, 0, 2.5)`，8 邻总权重 2.0（4×0.30 + 4×0.20）使中心占比 ≥ 33%。
+const INV_SQRT2: f32 = 0.70710678;
 const SYM_OFFSETS = array<vec2f, 8>(
     vec2f(1.0, 0.0),
     vec2f(-1.0, 0.0),
     vec2f(0.0, 1.0),
     vec2f(0.0, -1.0),
-    vec2f(1.0, 1.0),
-    vec2f(-1.0, 1.0),
-    vec2f(1.0, -1.0),
-    vec2f(-1.0, -1.0),
+    vec2f(INV_SQRT2, INV_SQRT2),
+    vec2f(-INV_SQRT2, INV_SQRT2),
+    vec2f(INV_SQRT2, -INV_SQRT2),
+    vec2f(-INV_SQRT2, -INV_SQRT2),
 );
 const SYM_WEIGHTS = array<f32, 8>(
-    0.75, 0.75, 0.75, 0.75,
-    0.45, 0.45, 0.45, 0.45,
+    0.30, 0.30, 0.30, 0.30,
+    0.20, 0.20, 0.20, 0.20,
 );
 
 // 邻居样本被接受的门槛：已估计过即可（放行 rank 1 bounce patch 参与空间滤波，避免多跳抖动）。
@@ -77,9 +79,9 @@ fn patch_irradiance_at(slot: u32) -> PatchIrradiance {
     return patch_irradiance0[slot];
 }
 
-// 几何感知对称 8 邻切平面滤波：仅在同级联内沿切平面精准步进 1.0 体素搜索 8 邻，
-// 叠加法线点积（>=0.85）、对称切平面距离（<=0.30*voxel）、邻居置信度与相对方差权重，
-// 在彻底抹平平面黑白格与方块边界的同时根治薄墙/拐角跨面漏光。
+// 几何感知对称 8 邻切平面滤波：沿切平面按 `voxel * clamp(radius_cells, 0, 2.5)` 等距搜索 8 邻，
+// 越出本级外球时回退查询 `cascade + 1`，缓曲面同桶未命中补一次切向微偏跨桶试探；
+// 固定中心权 `self_weight = 1.0`（8 邻上限和 2.0 → 中心 ≥ 33%）防过糊，并用细级联平面距离防穿薄墙。
 fn spatial_filter(
     slot: u32,
     cell: u32,
@@ -95,24 +97,22 @@ fn spatial_filter(
     let normal = normal_raw / len_normal;
     let position = geometry.position.xyz;
     let res = u32(gi.volume.y);
+    let cascades = u32(gi.volume.z);
     let cascade = cell_cascade(cell, res);
     let voxel = voxel_size(gi.volume.x, cascade);
-    let strength = clamp(push.radius_cells / 1.25, 0.0, 1.25);
-    if (strength <= 0.0) {
+    let radius_cells = clamp(push.radius_cells, 0.0, 2.5);
+    if (radius_cells <= 0.0) {
         return source;
     }
+    let step_world = voxel * radius_cells;
     let basis = gi_tangent_basis(normal);
     let max_plane_dist = voxel * 0.30;
     let inv_plane_sigma = 1.0 / max(voxel * 0.14, 1e-3);
     let conf_denom = max(f32(gi.frame.w) * 0.25, 1.0);
-    // 全部邻居样本共用同一法线与级联，循环外算一次方向桶与级联偏移。
     let bucket = direction_to_bucket_index(normal, BUCKET_RESOLUTION);
-    let cascade_offset = gi.cascade_offsets[cascade].xyz;
     let res_i = i32(res);
 
-    // 自身高方差 patch 适当降低中心权重，允许已收敛邻居更快拉平离群值。
-    let self_var = (self_stats.variance.x + self_stats.variance.y + self_stats.variance.z) * (1.0 / 3.0);
-    let self_weight = max(1.0 / (1.0 + clamp(self_var, 0.0, 16.0) * 0.25), 0.5);
+    let self_weight = 1.0;
     var acc_l0 = source.l0.xyz * self_weight;
     var acc_l1x = source.l1x.xyz * self_weight;
     var acc_l1y = source.l1y.xyz * self_weight;
@@ -123,15 +123,34 @@ fn spatial_filter(
     for (var i = 0u; i < taps; i = i + 1u) {
         let dir2 = SYM_OFFSETS[i];
         let offset = basis * vec3f(dir2.x, dir2.y, 0.0);
-        let tap_position = position + offset * voxel;
+        let tap_position = position + offset * step_world;
+        var tap_cascade = cascade;
+        var tap_voxel = voxel;
         if (!is_inside_cascade(gi.target_pos.xyz, tap_position, voxel, res)) {
-            continue;
+            if (cascade + 1u < cascades
+                && is_inside_cascade(gi.target_pos.xyz, tap_position, voxel * 2.0, res))
+            {
+                tap_cascade = cascade + 1u;
+                tap_voxel = voxel * 2.0;
+            } else {
+                continue;
+            }
         }
-        let p_warped = voxel_warp_position(tap_position, voxel);
-        let pv = volume_position(p_warped, voxel, cascade_offset, res_i);
-        let storage = volume_to_storage(pv, cascade_offset, res_i);
-        let tap_cell = cell_index(cascade, storage, bucket, res);
-        let neighbor_slot = cell_patch[tap_cell];
+        let tap_offset = gi.cascade_offsets[tap_cascade].xyz;
+        let p_warped = voxel_warp_position(tap_position, tap_voxel);
+        let pv = volume_position(p_warped, tap_voxel, tap_offset, res_i);
+        let storage = volume_to_storage(pv, tap_offset, res_i);
+        let tap_cell = cell_index(tap_cascade, storage, bucket, res);
+        var neighbor_slot = cell_patch[tap_cell];
+        // 缓曲面跨越八面体方向桶边界时，沿步进方向微偏法线（~14°）补做一次跨桶试探。
+        if (neighbor_slot == INVALID_PATCH || neighbor_slot == slot) {
+            let alt_n = normalize(normal + offset * 0.25);
+            let alt_bucket = direction_to_bucket_index(alt_n, BUCKET_RESOLUTION);
+            if (alt_bucket != bucket) {
+                let alt_cell = cell_index(tap_cascade, storage, alt_bucket, res);
+                neighbor_slot = cell_patch[alt_cell];
+            }
+        }
         if (neighbor_slot == INVALID_PATCH || neighbor_slot == slot) {
             continue;
         }
@@ -155,7 +174,7 @@ fn spatial_filter(
         if (plane_dist > max_plane_dist) {
             continue;
         }
-        let w_spatial = SYM_WEIGHTS[i] * strength;
+        let w_spatial = SYM_WEIGHTS[i];
         let w_plane = exp(-plane_dist * inv_plane_sigma);
         let nd2 = n_dot * n_dot;
         let nd4 = nd2 * nd2;

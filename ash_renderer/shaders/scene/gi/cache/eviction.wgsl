@@ -4,9 +4,12 @@
 // 3. 存活 patch 经 workgroup 共享内存聚合压入 `active_patches[]`，写 `dispatch_args[0..4]`
 //    供下游 estimation / spatial_filter / temporal_filter 走 vkCmdDispatchIndirect；
 // 4. 同趟汇总全池 active / converged / estimated / variance_q10 进 `counters[16..19]`。
+// #import core/color_space
 // #import gi/cell
 
 @group(0) @binding(0) var<storage, read_write> cell_patch: array<u32>;
+@group(0) @binding(3) var<storage, read> patch_irradiance0: array<PatchIrradiance>;
+@group(0) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(0) @binding(5) var<storage, read_write> patch_statistics: array<PatchStatistics>;
 @group(0) @binding(6) var<storage, read_write> patch_cell: array<u32>;
 @group(0) @binding(7) var<storage, read_write> ring: array<atomic<u32>, 12>;
@@ -58,8 +61,8 @@ fn cs_main(
                     alive = true;
                 } else {
                     var demoted = false;
-                    // 只有过期的可见 patch 才降为 bounce；近期 rank 0 跨播种相位保持有效。
-                    if ((gi.frame.z & 1u) != 0u) {
+                    // 只有开启离屏 bounce 申请（gi.ring.w != 0）时才将过期可见 patch 降为 rank 1 续命。
+                    if (gi.ring.w != 0u) {
                         let rank = patch_statistics[slot].state & 0xFFu;
                         if (rank == 0u) {
                             patch_statistics[slot].state =
@@ -83,7 +86,27 @@ fn cs_main(
         local_rank = atomicAdd(&wg_active, 1u);
         let stats = patch_statistics[slot];
         if (stats.update_count >= gi.frame.w) {
-            atomicAdd(&wg_converged, 1u);
+            // 校验短/长均值一致性（按短时 EMA 方差缩减比例随 rel_sigma 自适应放宽，低噪区保持 0.15 下限），
+            // 既防止流送残影/跃变未稳前提前冻结，又确保稳态低样本场景正常达到收敛冻结门槛。
+            let prev_irr = select(
+                patch_irradiance0[slot].l0.xyz,
+                patch_irradiance1[slot].l0.xyz,
+                ((gi.frame.x - 1u) & 1u) == 1u,
+            );
+            let long_luma = luma_rec709(max(prev_irr, vec3f(0.0)));
+            let short_luma = luma_rec709(max(stats.mean.xyz, vec3f(0.0)));
+            let drift = abs(short_luma - long_luma) / max(max(long_luma, short_luma), 0.25);
+            let short_cap = clamp(gi.estimation_f.x, 0.5, 0.99);
+            let ema_sigma_scale = sqrt((1.0 - short_cap) / max(1.0 + short_cap, 1.0));
+            let rel_sigma = sqrt(clamp(
+                (stats.variance.x + stats.variance.y + stats.variance.z) * (1.0 / 3.0),
+                0.0,
+                16.0,
+            ));
+            let drift_limit = max(0.15, rel_sigma * ema_sigma_scale * 2.5);
+            if (drift <= drift_limit) {
+                atomicAdd(&wg_converged, 1u);
+            }
         }
         if (stats.update_count > 0u) {
             atomicAdd(&wg_estimated, 1u);

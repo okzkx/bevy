@@ -28,12 +28,14 @@ pub use self::config::{SsaoSettings, SSAO_PARAM_RANGES};
 pub use self::ssao_feature::{SsaoFeature, SSAO_FEATURE_ID};
 pub use self::ssao_gpu::SsaoStage;
 pub(crate) use self::resources::{
-    SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC, SSAO_UPSAMPLE_PIPELINE,
+    SSAO_DENOISE_PIPELINE, SSAO_PIPELINE, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC,
+    SSAO_UPSAMPLE_PIPELINE,
 };
 
 use ash_render_core::core::binding::pipeline_layout::PipelineDesc;
 use ash_render_core::core::binding::set_layout::SetLayoutDesc;
 
-pub const PIPELINES: &[&PipelineDesc] = &[&SSAO_PIPELINE, &SSAO_UPSAMPLE_PIPELINE];
+pub const PIPELINES: &[&PipelineDesc] =
+    &[&SSAO_PIPELINE, &SSAO_DENOISE_PIPELINE, &SSAO_UPSAMPLE_PIPELINE];
 pub const SET_LAYOUTS: &[&SetLayoutDesc] =
     &[&SSAO_STORAGE_SET_DESC, &SSAO_SAMPLE_SET_DESC];

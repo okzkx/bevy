@@ -47,3 +47,38 @@ fn full_color_l1_and_filtering_contracts_hold() {
     assert!(FILTER_SHADERS[1].contains("scgi_upsample_weight_scaled("));
     assert!(FILTER_SHADERS[1].contains("attempted_weight <= 1e-4 && best_score > 0.0"));
 }
+
+#[test]
+fn per_pixel_sky_openness_energy_conservation_and_ssao_denoise_contracts_hold() {
+    let est = include_str!("../../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let gather = include_str!("../../../../../shaders/scene/gi/screen/screen_gather.wgsl");
+    let temp = include_str!("../../../../../shaders/scene/gi/screen/screen_temporal.wgsl");
+    let denoise = FILTER_SHADERS[0];
+    let upsample = FILTER_SHADERS[1];
+    let composite = include_str!("../../../../../shaders/scene/lighting/gbuffer_composite.wgsl");
+    let refl = include_str!("../../../../../shaders/scene/reflection/reflection_composite.wgsl");
+    let trans = include_str!("../../../../../shaders/scene/transparent/transparent_forward.wgsl");
+    let ssao_denoise = include_str!("../../../../../shaders/scene/ssao/ssao_denoise.wgsl");
+    let ssao_up = include_str!("../../../../../shaders/scene/ssao/ssao_upsample.wgsl");
+
+    assert!(est.contains("patch_statistics[patch_idx].variance = vec4f(new_rel_var, new_sky_vis);"));
+    assert!(gather.contains("clamp(patch_statistics[patch_slot].variance.w, 0.0, 1.0)"));
+    assert!(temp.contains("final_sky_open"));
+    assert!(denoise.contains("out_sky_open"));
+    assert!(upsample.contains("@group(2) @binding(19) var scgi_sky_open_out: texture_storage_2d<r32float, write>;"));
+    assert!(composite.contains("@group(5) @binding(2) var scgi_sky_open: texture_2d<f32>;"));
+    assert!(composite.contains("let k_d_env = max(vec3f(1.0) - f_env, vec3f(0.0));"));
+    assert!(composite.contains("let sky_macro = smoothstep(0.01, 0.15, pixel_sky_open) * sqrt(pixel_sky_open);"));
+    assert!(composite.contains("let direct_ao = mix(1.0, ao, clamp(frame.direct_ao_strength, 0.0, 1.0));"));
+    assert!(composite.contains("ibl_local_specular_occlusion(no_v_ibl, p_ibl, occlusion, ao)"));
+    assert!(refl.contains("no_v,\n                    p_ibl,\n                    matparam.g,"));
+    assert!(refl.contains("frame.ibl_enabled == 0u || so_strength > 0.0"));
+    assert!(trans.contains("@group(6) @binding(0) var<storage, read> cell_patch: array<u32>;"));
+    assert!(trans.contains("scgi_indoor_specular(gi_irr, gi_intensity, ibl_f_env, indoor_weight)"));
+    assert!(ssao_denoise.contains("@group(2) @binding(2) var ao_half_out: texture_storage_2d<r32float, write>;"));
+    assert!(ssao_up.contains("@group(2) @binding(2) var ao_half_tex: texture_storage_2d<r32float, read>;"));
+    let alloc = include_str!("../../../../../shaders/scene/gi/cache/patch_alloc.wgsl");
+    assert!(alloc.contains("patch_statistics[slot].variance = vec4f(0.0, 0.0, 0.0, seed.sky_open);"));
+    let evict = include_str!("../../../../../shaders/scene/gi/cache/eviction.wgsl");
+    assert!(evict.contains("let drift_limit = max(0.15, rel_sigma * ema_sigma_scale * 2.5);"));
+}

@@ -147,9 +147,14 @@ fn cache_evaluate(
             let coarse_voxel = voxel_size(gi.volume.x, c);
             let delta = c_geo.position.xyz - p;
             let plane_dist = max(abs(dot(delta, n)), abs(dot(delta, c_n)));
-            // 细级联（c0 == 0）严格按 0.5·fine_voxel 阻断薄墙漏光；中远级联相邻回退（c == c0 + 1）
-            // 容忍拱券/曲面的 0.40·coarse_voxel 弦高，同时切向半径按粗体素尺度收口防跨室串光。
-            let plane_limit = select(max_plane, 0.40 * coarse_voxel, c0 >= 1u && c == c0 + 1u);
+            // 细级联严控平面距离防薄墙穿光；高分辨率下 c0==0 回退至次粗级联（coarse_voxel <= 1.0m）
+            // 与中远级联相邻回退适度放宽弦高容差，降低 Ultra/High 离屏多跳未命中掉黑。
+            let fine_next = c0 == 0u && c == 1u && coarse_voxel <= 1.0;
+            let plane_limit = select(
+                select(max_plane, 0.35 * coarse_voxel, fine_next),
+                0.40 * coarse_voxel,
+                c0 >= 1u && c == c0 + 1u,
+            );
             let max_dist = 1.5 * coarse_voxel;
             let coplanar_near = plane_dist <= plane_limit && dot(delta, delta) <= max_dist * max_dist;
             let band_match = in_transition_band
@@ -482,7 +487,7 @@ fn emissive_area_sample(
 }
 
 fn is_near_dirty_box(p: vec3f) -> bool {
-    let count = min(gi.scene_gate.z, 12u);
+    let count = min(gi.scene_gate.z, 24u);
     for (var i = 0u; i < count; i = i + 1u) {
         let sphere = patch_dirty[i];
         let d = p - sphere.xyz;
@@ -524,14 +529,14 @@ fn estimate_patch(gid_x: u32) {
         return;
     }
     let normal = normal_raw / len_normal;
-    if (gi.scene_gate.x != 0u && rank == 0u) {
-        if (is_near_dirty_box(position)) {
-            old_count = 0u;
-        } else if (old_count >= gi.scene_gate.y) {
-            return;
-        }
+    // 动态物体移动邻域（含移动前后两态包围球）：温和回退至 min(old_count, 8) 兼顾响应与无沸腾，
+    // 脏球外继续正常轮转更新，不硬冻结 1m 外投射阴影与多跳反弹。
+    var in_dirty_box = false;
+    if (gi.scene_gate.x != 0u && is_near_dirty_box(position)) {
+        old_count = min(old_count, 8u);
+        in_dirty_box = true;
     }
-    // 优先级主动相位轮转：新分配槽或强瞬态响应窗口内每帧必估；温和变动期对受影响格仅将步长减半，
+    // 优先级主动相位轮转：新分配槽、移动邻域或强瞬态响应窗口内每帧必估；温和变动期对受影响格将步长减半，
     // 稳态与不受影响的密闭室内格严格按 1/stride 轮转。
     let strong_boost = gi.scene_gate.w != 0u;
     let strong_t = saturate(f32(gi.scene_gate.w) / 16.0);
@@ -539,7 +544,7 @@ fn estimate_patch(gid_x: u32) {
     let scene_resp = saturate(gi.estimation_f.w);
     let patch_sun_w = select(clamp(stats.mean.w, 0.0, 1.0), 1.0, old_count < 4u);
     let patch_global_drive = max(scene_resp, sun_resp * patch_sun_w);
-    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || strong_boost;
+    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || strong_boost || in_dirty_box;
     let cell_seed = low_bias_hash_32(cell);
     let stride = max(gi.estimation_l.z, 1u);
     let effective_stride = select(
@@ -553,25 +558,41 @@ fn estimate_patch(gid_x: u32) {
         }
     }
 
+    // 轮转期用连续轮次 `frame / effective_stride` 驱动 R2 下标，防止跳帧采样与 R2 常量发生数论共振塌缩。
+    let turn_index = select(
+        gi.frame.x,
+        gi.frame.x / effective_stride,
+        !is_priority && effective_stride > 1u,
+    );
     let samples = max(gi.estimation.x, 1u);
     let warmup = max(gi.estimation.y, 1u);
     let warm = old_count == 0u && rank == 0u;
     var sample_count = samples;
-    var sample_offset = samples * (gi.frame.x + warmup);
+    var sample_offset = samples * (turn_index + warmup);
     if (warm) {
         sample_count = samples * warmup;
-        sample_offset = (gi.frame.x + 1u) * samples;
+        sample_offset = (turn_index + 1u) * samples;
     }
 
-    var rng = gi_r2_init(cell_seed, sample_offset);
+    let res_u = u32(gi.volume.y);
+    let cells_per_cascade = res_u * res_u * res_u * BUCKETS_PER_CELL;
+    let cell_c = cell / cells_per_cascade;
+    let cell_rem = cell % cells_per_cascade;
+    let cell_plane = cell_rem / BUCKETS_PER_CELL;
+    let cell_b = cell_rem % BUCKETS_PER_CELL;
+    let cell_sx = cell_plane / (res_u * res_u);
+    let cell_sy = (cell_plane / res_u) % res_u;
+    let cell_sz = cell_plane % res_u;
+    let spatial_phase = gi_spatial_blue_noise_phase(cell_sx, cell_sy, cell_sz, cell_c, cell_b, cell);
+    var rng = gi_r2_init_spatial(spatial_phase, sample_offset);
     let normal_basis = gi_tangent_basis(normal);
     let cam_dist = length(frame.camera_pos.xyz - position);
     let ray_offset = gi_ray_origin_offset(gi.volume.x, cam_dist);
     let ray_tmin = GI_RAY_TMIN;
     let origin = position + normal * ray_offset;
     let light_dir = safe_light_dir(frame.dir_to_light.xyz);
-    let can_allocate = (gi.frame.z & 1u) != 0u && gi.ring.w != 0u && rank <= 1u;
-    let next_rank = min(rank + 1u, 2u);
+    let can_allocate = (gi.frame.z & 1u) != 0u && gi.ring.w != 0u && rank == 0u;
+    let next_rank = 1u;
     let emissive_count = min(dispatch_args[12], GI_EMISSIVE_CAPACITY);
     var total_flux = 0.0;
     if (emissive_count > 0u) {
@@ -584,6 +605,7 @@ fn estimate_patch(gid_x: u32) {
     var accumulator = gi_rgbl1_zero();
     var local_hits = 0u;
     var valid_samples = 0u;
+    var sky_misses = 0u;
     var sun_sample_luma = 0.0;
     var total_sample_luma = 0.0;
     for (var i = 0u; i < sample_count; i = i + 1u) {
@@ -610,6 +632,7 @@ fn estimate_patch(gid_x: u32) {
             }
             local_hits = local_hits + 1u;
         } else {
+            sky_misses = sky_misses + 1u;
             let sky = environment_radiance(dir);
             let sky_l = luma_rec709(sky);
             gi_project_uniform_hemi(&accumulator, sky, dir);
@@ -728,13 +751,14 @@ fn estimate_patch(gid_x: u32) {
     old_estimate.l1z = previous.l1z.xyz;
 
     let short_hysteresis = gi.estimation_f.x;
-    let short_cap = min(short_hysteresis, 0.75);
+    let short_cap = clamp(short_hysteresis, 0.5, 0.99);
     let update_max = gi.frame.w;
     let new_estimate_update_count = max((valid_samples + samples - 1u) / samples, 1u);
     let new_count = min(old_count + new_estimate_update_count, update_max);
     let old_mean = stats.mean.xyz;
     let old_sun_exp = clamp(stats.mean.w, 0.0, 1.0);
     let old_rel_var = clamp(stats.variance.xyz, vec3f(0.0), vec3f(16.0));
+    let old_sky_vis = clamp(stats.variance.w, 0.0, 1.0);
     var short_weight = 0.0;
     if (old_count != 0u) {
         short_weight = min(
@@ -745,6 +769,12 @@ fn estimate_patch(gid_x: u32) {
     let new_l0_short = mix(estimate.l0, old_mean, vec3f(short_weight));
     // 太阳/天空占比在统一 L0 辐照度口径下纳入局部光与自发光 NEE 亮度，避免室内人造光区误判高太阳权重。
     let inv_valid = 1.0 / f32(valid_samples);
+    let instant_sky_vis = clamp(f32(sky_misses) * inv_valid, 0.0, 1.0);
+    let new_sky_vis = select(
+        mix(old_sky_vis, instant_sky_vis, 0.15),
+        instant_sky_vis,
+        old_count == 0u,
+    );
     let sun_l0_luma = sun_sample_luma * inv_valid * GI_SH_L0_HEMI;
     let hemi_l0_luma = total_sample_luma * inv_valid * GI_SH_L0_HEMI;
     let nee_l0_luma = luma_rec709(max(nee_l0_sum, vec3f(0.0)));
@@ -755,10 +785,12 @@ fn estimate_patch(gid_x: u32) {
         old_count == 0u,
     );
 
-    // 相对方差（CV²）归一化：跨 10 lx 室内与 100,000 lx 户外保持无量纲一致，彻底消除 Q10 上限饱和。
+    // Welford 无偏相对方差（(x - old_mean) * (x - new_mean) / ref_scale²）：
+    // 跨室内外保持无量纲一致且消除单边差值平方低估，并用当帧新方差计算 rel_sigma。
     let ref_scale = max(max(abs(old_mean), abs(new_l0_short)), vec3f(0.25));
-    let rel_diff = (estimate.l0 - new_l0_short) / ref_scale;
-    let rel_var_sample = clamp(rel_diff * rel_diff, vec3f(0.0), vec3f(16.0));
+    let delta_old = (estimate.l0 - old_mean) / ref_scale;
+    let delta_new = (estimate.l0 - new_l0_short) / ref_scale;
+    let rel_var_sample = clamp(max(delta_old * delta_new, vec3f(0.0)), vec3f(0.0), vec3f(16.0));
     let new_rel_var = select(
         mix(rel_var_sample, old_rel_var, vec3f(short_cap)),
         vec3f(0.0),
@@ -768,8 +800,9 @@ fn estimate_patch(gid_x: u32) {
     let long_luma = luma_rec709(max(old_estimate.l0, vec3f(0.0)));
     let short_luma = luma_rec709(max(new_l0_short, vec3f(0.0)));
     let rel_drift = abs(short_luma - long_luma) / max(max(long_luma, short_luma), 0.25);
-    let rel_sigma = sqrt(clamp((old_rel_var.x + old_rel_var.y + old_rel_var.z) * (1.0 / 3.0), 0.0, 16.0));
+    let rel_sigma = sqrt(clamp((new_rel_var.x + new_rel_var.y + new_rel_var.z) * (1.0 / 3.0), 0.0, 16.0));
     let local_change = smoothstep(max(0.20, rel_sigma * 0.65), max(0.75, rel_sigma * 1.80), rel_drift);
+    let high_sig_drift = smoothstep(max(0.35, rel_sigma * 2.5), max(0.85, rel_sigma * 4.0), rel_drift);
     let strong_boost_w = strong_t * max(scene_resp, patch_sun_w);
 
     let blended = filter_temporally_variance_guided(
@@ -782,6 +815,7 @@ fn estimate_patch(gid_x: u32) {
         strong_boost_w,
         patch_global_drive,
         local_change,
+        high_sig_drift,
     );
 
     var out: PatchIrradiance;
@@ -795,9 +829,9 @@ fn estimate_patch(gid_x: u32) {
         patch_irradiance0[patch_idx] = out;
     }
 
-    // 只写归属于估计的字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳。
+    // 只写归属于估计的字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳；variance.w 存纯几何天空可见度。
     patch_statistics[patch_idx].mean = vec4f(new_l0_short, new_sun_exp);
-    patch_statistics[patch_idx].variance = vec4f(new_rel_var, 0.0);
+    patch_statistics[patch_idx].variance = vec4f(new_rel_var, new_sky_vis);
     patch_statistics[patch_idx].request = select(0u, 1u, strong_boost);
     patch_statistics[patch_idx].update_count = new_count;
 }

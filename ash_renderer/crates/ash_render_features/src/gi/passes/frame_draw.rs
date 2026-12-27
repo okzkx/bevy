@@ -80,10 +80,12 @@ impl GiFrameDraw {
     /// 跨帧 WAR 屏障 + GPU 侧 `vkCmdFillBuffer` 清零本帧计数器与活跃/自发光 indirect 头。
     fn record_clear_counters(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe {
-            // 跨帧共享单份 dispatch_args / active_patches，清零前先闭合上一帧 compute/indirect 读写。
+            // 跨帧共享单份 GI 表与 dispatch_args，清零前先闭合上一帧 compute/indirect 以及透明前向/调试视图的读写。
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::COMPUTE_SHADER
-                    | vk::PipelineStageFlags::DRAW_INDIRECT,
+                    | vk::PipelineStageFlags::DRAW_INDIRECT
+                    | vk::PipelineStageFlags::VERTEX_SHADER
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
                 src_access: vk::AccessFlags::SHADER_READ
                     | vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::INDIRECT_COMMAND_READ,

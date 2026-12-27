@@ -3,5 +3,7 @@
 pub(crate) mod pipelines;
 pub(crate) mod targets;
 
-pub(crate) use pipelines::{SsaoPipelines, SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE};
+pub(crate) use pipelines::{
+    SsaoPipelines, SSAO_DENOISE_PIPELINE, SSAO_PIPELINE, SSAO_UPSAMPLE_PIPELINE,
+};
 pub(crate) use targets::{SsaoTargets, SSAO_SAMPLE_SET_DESC, SSAO_STORAGE_SET_DESC};

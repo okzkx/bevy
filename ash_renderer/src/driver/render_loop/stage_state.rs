@@ -36,6 +36,7 @@ pub(super) struct ScenePrepared {
     pub(super) lod_pending: bool,
     pub(super) dirty_models: Vec<Entity>,
     pub(super) emissive_changed_slots: Vec<u32>,
+    pub(super) dirty_model_bounds: Vec<[f32; 4]>,
     pub(super) pending_rows: usize,
     pub(super) indirect_count: u32,
     pub(super) has_transparent_material: bool,

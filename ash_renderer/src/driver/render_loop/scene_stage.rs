@@ -10,6 +10,7 @@ use crate::{
         drawlist::{self, DrawabilitySources, ParityDirty},
         view::{FrameLight, FrameView},
     },
+    render::instance_abi::conservative_world_aabb,
     scene::{InstanceLedger, SceneResetEpoch},
 };
 
@@ -67,6 +68,13 @@ pub(super) fn run_scene_stage(
     let lod_pending = core.scene.ledger.parity_dirty_pending_lod();
     let dirty = ParityDirty::take(&mut core.scene.ledger, slot);
     let emissive_changed_slots = core.scene.ledger.model_dirty_slots(&dirty.model);
+    let dirty_model_bounds = collect_dirty_model_bounds(
+        &core.scene.ledger,
+        &core.scene.pool,
+        &core.scene.lod_groups,
+        &dirty.model,
+        model_only && !lod_pending,
+    );
 
     let ledger: &InstanceLedger = &core.scene.ledger;
     let assembly = ledger.assembly_view();
@@ -178,9 +186,48 @@ pub(super) fn run_scene_stage(
         lod_pending,
         dirty_models: dirty.model,
         emissive_changed_slots,
+        dirty_model_bounds,
         pending_rows,
         indirect_count,
         has_transparent_material,
         clear_lod_slots,
     })
+}
+
+/// 收集少量移动物体（≤ 12 实体）当前与移动前双态世界包围球（最多 24 球），供 GI 邻域温和回退。
+fn collect_dirty_model_bounds(
+    ledger: &InstanceLedger,
+    pool: &crate::render::MeshPool,
+    lod_groups: &crate::scene::LodGroups,
+    dirty_models: &[Entity],
+    enabled: bool,
+) -> Vec<[f32; 4]> {
+    if !enabled || dirty_models.is_empty() || dirty_models.len() > 12 {
+        return Vec::new();
+    }
+    let sphere_of = |model: &Mat4, aabb: ([f32; 3], [f32; 3])| -> [f32; 4] {
+        let (wmin, wmax) = conservative_world_aabb(model, aabb.0, aabb.1);
+        let mn = Vec3::from_array(wmin);
+        let mx = Vec3::from_array(wmax);
+        let center = (mn + mx) * 0.5;
+        let radius = (mx - mn).length() * 0.5;
+        [center.x, center.y, center.z, radius]
+    };
+    let mut out = Vec::with_capacity(dirty_models.len() * 2);
+    for &entity in dirty_models {
+        let Some(row) = ledger.row(entity) else {
+            continue;
+        };
+        if row.instance_slot.is_none() {
+            continue;
+        }
+        let Some(mesh_slot) = drawlist::resident_mesh_slot(pool, lod_groups, row.mesh.id()) else {
+            continue;
+        };
+        out.push(sphere_of(&row.model, mesh_slot.local_aabb));
+        if row.prev_model != row.model {
+            out.push(sphere_of(&row.prev_model, mesh_slot.local_aabb));
+        }
+    }
+    out
 }

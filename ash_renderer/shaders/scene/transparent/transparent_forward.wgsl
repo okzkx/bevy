@@ -9,11 +9,13 @@
 // LOAD、只测不写——被不透明覆盖的透明片元被 depth test 剔除）。
 //
 // 接口：set0/set1/set2 与 G-buffer 写入管线相同；set3 = 光源分簇集
-//（b0 ClusterParams / b1 lights / b2 cluster 列表）；set4 = IBL 集（透明层接 IBL 基线，
-// 不接不透明专用 SCGI）。
+//（b0 ClusterParams / b1 lights / b2 cluster 列表）；set4 = IBL 集；set5 = 阴影集；
+// set6 = 只读 GI 表面缓存集（供透明层 O(1) 级联查表获取漫反射 GI 与室内天空高光门控）。
 enable wgpu_binding_array;
 // #import core/mesh
 // #import core/octahedral
+// #import gi/cell
+// #import gi/lookup
 // #import lighting/cluster_lighting
 // #import lighting/ibl
 // #import lighting/shadow_ubo
@@ -39,6 +41,12 @@ enable wgpu_binding_array;
 @group(5) @binding(0) var<uniform> shadow: ShadowUniforms;
 @group(5) @binding(1) var shadow_map_array: texture_depth_2d_array;
 @group(5) @binding(2) var shadow_cmp_sampler: sampler_comparison;
+// set6 只读 GI 表面缓存：透明物体 O(1) 查表消费世界空间辐照度与纯几何天空开放度。
+@group(6) @binding(0) var<storage, read> cell_patch: array<u32>;
+@group(6) @binding(3) var<storage, read> patch_irradiance0: array<PatchIrradiance>;
+@group(6) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
+@group(6) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
+@group(6) @binding(9) var<uniform> gi: GiUniforms;
 
 @vertex
 fn vs_main(
@@ -100,12 +108,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let pixel = getStandardPixelParams(albedo.rgb, surf.metallic, surf.perceptual_roughness, mat.reflectance);
     let NoV = clampNoV(saturate(dot(n, V)));
 
-    // 环境项评估：IBL 与常量环境光统一乘入材质 AO 贴图（surf.occlusion）。
+    // 环境项评估：IBL 与常量环境光统一乘入材质 AO 贴图（surf.occlusion），并在 SCGI 开启时接入 O(1) 表面缓存。
+    let no_v_ibl = clampNoV(saturate(dot(n_ibl, V)));
     var ibl_diffuse = vec3f(0.0);
     var ibl_specular = vec3f(0.0);
+    var ibl_f_env = vec3f(0.0);
     var environment = albedo.rgb * frame.ambient_color.rgb * surf.occlusion;
     if (frame.ibl_enabled != 0u) {
-        let no_v = clampNoV(saturate(dot(n_ibl, V)));
         var e: vec3f;
         if (frame.ibl_mode == 1u) {
             let base = direction_to_bucket_index(n_ibl, 4u) * 4u;
@@ -123,7 +132,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
             pixel.f0,
             n_ibl,
             V,
-            no_v,
+            no_v_ibl,
             p_ibl,
             e,
             frame.ibl_intensity,
@@ -133,13 +142,86 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         );
         ibl_diffuse = ibl.diffuse * surf.occlusion;
         ibl_specular = ibl.specular;
-        environment = ibl_diffuse + ibl_specular;
+        ibl_f_env = ibl.f_env;
+        let k_d_env = max(vec3f(1.0) - ibl_f_env, vec3f(0.0));
+        environment = ibl_diffuse * k_d_env + ibl_specular;
     }
     if (frame.mode == 9u) {
         return vec4f(ibl_diffuse * EXPOSURE, albedo.a);
     }
     if (frame.mode == 10u) {
         return vec4f(ibl_specular * EXPOSURE, albedo.a);
+    }
+
+    // 透明层 O(1) 表面缓存查询：室外保留晴空反射，室内玻璃/窗纱按面片几何天空开放度压暗晴空倒灌并补室内低频高光。
+    if (frame.scgi.x != 0u && gi.volume.y > 0.0 && gi.volume.z > 0.0) {
+        let res = u32(gi.volume.y);
+        let cascades = u32(gi.volume.z);
+        let c0 = resolve_cascade(gi.target_pos.xyz, in.world_pos, gi.volume.x, res, cascades);
+        var patch_slot = INVALID_PATCH;
+        if (c0 != INVALID_PATCH) {
+            let max_c = min(c0 + 2u, cascades);
+            for (var c = c0; c < max_c; c = c + 1u) {
+                let key = lookup_cell_key_at_cascade(
+                    in.world_pos,
+                    n_ibl,
+                    c,
+                    gi.volume.x,
+                    res,
+                    gi.cascade_offsets,
+                );
+                let candidate = cell_patch[key.cell];
+                if (candidate != INVALID_PATCH && patch_statistics[candidate].update_count >= 1u) {
+                    patch_slot = candidate;
+                    break;
+                }
+            }
+        }
+        if (frame.ibl_enabled == 0u) {
+            let ab = ibl_dfg(dfg_lut, ibl_sampler, no_v_ibl, p_ibl);
+            ibl_f_env = pixel.f0 * ab.x + vec3f(ab.y);
+        }
+        let k_d_env = max(vec3f(1.0) - ibl_f_env, vec3f(0.0));
+        let cam_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
+        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+        if (patch_slot != INVALID_PATCH) {
+            var irr: PatchIrradiance;
+            if ((gi.frame.x & 1u) == 1u) {
+                irr = patch_irradiance1[patch_slot];
+            } else {
+                irr = patch_irradiance0[patch_slot];
+            }
+            let gi_irr = max(lookup_eval(irr, n_ibl), vec3f(0.0));
+            let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
+            let edge_fade = outer_volume_fade(gi.target_pos.xyz, in.world_pos, gi.volume.x, res, cascades);
+            let scgi_diff = pixel.diffuseColor * k_d_env * Fd_Lambert() * (gi_irr * gi_intensity) * surf.occlusion;
+            if (frame.ibl_enabled == 0u) {
+                let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, surf.occlusion, 1.0);
+                let eff_local = mix(1.0, local_spec_occ, edge_fade * so_strength);
+                let indoor_spec = scgi_indoor_specular(gi_irr, gi_intensity, ibl_f_env, edge_fade * eff_local);
+                environment = mix(environment, scgi_diff, edge_fade) + indoor_spec;
+            } else {
+                let fallback_diff = ibl_diffuse * k_d_env * cam_sky_gate;
+                let final_diff = mix(fallback_diff, scgi_diff, edge_fade);
+                var final_spec = ibl_specular;
+                if (so_strength > 0.0) {
+                    let sky_base = mix(1.0, cam_sky_gate, so_strength);
+                    let pixel_sky_open = clamp(patch_statistics[patch_slot].variance.w, 0.0, 1.0);
+                    let sky_macro = smoothstep(0.01, 0.15, pixel_sky_open) * sqrt(pixel_sky_open);
+                    let local_spec_occ = ibl_local_specular_occlusion(no_v_ibl, p_ibl, surf.occlusion, 1.0);
+                    let sky_mix = mix(sky_base, mix(1.0, sky_macro, so_strength), edge_fade);
+                    let eff_local = mix(1.0, local_spec_occ, edge_fade * so_strength);
+                    let spec_occ = sky_mix * eff_local;
+                    let indoor_weight = edge_fade * max(eff_local - spec_occ, 0.0);
+                    final_spec = ibl_specular * spec_occ
+                        + scgi_indoor_specular(gi_irr, gi_intensity, ibl_f_env, indoor_weight);
+                }
+                environment = final_diff + final_spec;
+            }
+        } else if (frame.ibl_enabled != 0u) {
+            let sky_base = mix(1.0, cam_sky_gate, so_strength);
+            environment = ibl_diffuse * k_d_env * cam_sky_gate + ibl_specular * sky_base;
+        }
     }
 
     // 方向光先加、点光源后累加（保持浮点累加顺序稳定）。

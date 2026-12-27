@@ -26,6 +26,7 @@ impl Fixture {
             mesh: self.meshes.add(Mesh::from(Sphere::new(0.5))),
             material: mat,
             model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
             instance_slot: slot,
             bound: None,
         }

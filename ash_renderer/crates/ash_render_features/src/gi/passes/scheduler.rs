@@ -7,6 +7,7 @@ use bevy::math::{IVec3, Mat4, Vec3};
 use ash_render_core::error::Result;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::device::context::Context;
+use crate::gi::config::gate::luma_rec709;
 use crate::gi::config::volume::{cascade_offsets, resolve_volume_focus, MAX_CASCADES};
 use crate::gi::config::{
     emissive_incremental_enabled, gi_gate_config, patch_incremental_enabled, step_gi_gate,
@@ -15,9 +16,9 @@ use crate::gi::config::{
 };
 use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
-    COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
-    COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY,
-    GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
+    COUNTER_ALLOC, COUNTER_FREED, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED,
+    COUNTER_STAT_ESTIMATED, COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY,
+    GI_EMISSIVE_CAPACITY, GI_LIGHT_SAMPLE_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use ash_render_core::resident::tables::light_record::LightRecord;
 use ash_render_core::stats::prepared::Prepared;
@@ -29,7 +30,8 @@ use super::emissive::{
     GI_EMISSIVE_CHANGED_CAPACITY,
 };
 use super::estimation::{
-    bounce_alloc_groups, plan_estimation_budget, GiBounceAllocDraw, GiEstimationDraw,
+    bounce_alloc_groups, dynamic_rays_per_sample, plan_estimation_budget, GiBounceAllocDraw,
+    GiEstimationDraw,
 };
 use super::frame_draw::GiFrameDraw;
 use super::screen_chain::{build_screen_chain, grid_groups_8x8, ScreenChainDraws};
@@ -124,6 +126,8 @@ pub struct GiPrepareContext<'a> {
     pub dir_to_light: [f32; 4],
     pub light_color: [f32; 4],
     pub ambient_color: [f32; 4],
+    pub ibl_summary: (u32, u32, f32),
+    pub sky_uniform: [f32; 4],
     pub frame_set: DescSet,
     pub gbuffer_set: DescSet,
     pub ibl_set: DescSet,
@@ -135,12 +139,14 @@ pub struct GiPrepareContext<'a> {
     pub active_lights: &'a [LightRecord],
     pub light_dirty_writes_total: u64,
     pub emissive_increment: GiEmissiveIncrement<'a>,
+    pub dirty_model_bounds: &'a [[f32; 4]],
 }
 
-/// 帧准备输出：录制束 + 本帧合成 pass 应绑的辐照度采样集 + 消费开关。
+/// 帧准备输出：录制束 + 合成采样集 + 只读 GI 表集（冻结态锁最后有效 UBO 槽）+ 消费开关。
 pub struct GiPreparedFrame {
     pub prepared: Prepared<GiFrameDraw>,
     pub scgi_set: DescSet,
+    pub gi_set: DescSet,
     pub scgi_consumer: bool,
 }
 
@@ -174,6 +180,7 @@ pub(crate) fn prepare_gi_frame(
         return Ok(GiPreparedFrame {
             prepared: Prepared::disabled("GiSettings.enabled=false"),
             scgi_set: scgi.sample_set(slot, false),
+            gi_set: tables.read_set(slot, false),
             scgi_consumer: false,
         });
     }
@@ -182,6 +189,7 @@ pub(crate) fn prepare_gi_frame(
         return Ok(GiPreparedFrame {
             prepared: Prepared::skipped("无相机"),
             scgi_set: scgi.sample_set(slot, false),
+            gi_set: tables.read_set(slot, false),
             scgi_consumer: false,
         });
     };
@@ -204,15 +212,16 @@ pub(crate) fn prepare_gi_frame(
     };
 
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
-    // 全密闭室内（outdoor_factor <= 0.005）屏蔽室外太阳与天空重烘对静态冻结门控的误唤醒，
-    // 保留环境光、局部光源、几何/材质、相机与设置变动对门控的即时唤醒。
-    let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;
-    let gate_env_key = if enclosed_indoor {
-        GiEnvKey::new([0.0; 4], [0.0; 4], req.ambient_color)
-    } else {
-        GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color)
-    };
-    let gate_env_bake = !enclosed_indoor && req.env_bake;
+    // 冻结门控如实感知太阳、IBL 与均匀天空变化（禁止用相机头顶 64 射线屏蔽，防室内看窗外误冻结），
+    // 真正全密闭暗室格由着色器内逐格 `stats.mean.w` 保护不闪烁。
+    let gate_env_key = GiEnvKey::new(
+        req.dir_to_light,
+        req.light_color,
+        req.ambient_color,
+        req.ibl_summary,
+        req.sky_uniform,
+    );
+    let gate_env_bake = req.env_bake;
     let signals = GiStaticSignals {
         scene_clean: req.scene_clean,
         light_writes_total: req.light_dirty_writes_total,
@@ -238,7 +247,8 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
-    // 按太阳变化幅度、场景流式态与密闭室内保护计算连续平滑响应。
+    // 按太阳变化幅度、场景流式态、小位移与密闭室内保护计算连续平滑响应。
+    let model_only_small_move = req.emissive_increment.incremental();
     let response_out = state.response.step(GiResponseInput {
         dir_to_light: req.dir_to_light,
         light_color: req.light_color,
@@ -246,6 +256,7 @@ pub(crate) fn prepare_gi_frame(
         outdoor_factor: req.outdoor_factor,
         geometry_clean: req.geometry_clean,
         streaming_active: req.streaming_active,
+        model_only_small_move,
         light_static: gate.light_static,
         env_bake: gate.env_bake,
         env_bake_sun_only: req.env_bake_sun_only,
@@ -259,6 +270,7 @@ pub(crate) fn prepare_gi_frame(
         return Ok(GiPreparedFrame {
             prepared: Prepared::skipped("静态收敛冻结"),
             scgi_set: scgi.sample_set(slot, true),
+            gi_set: tables.read_set(slot, true),
             scgi_consumer,
         });
     }
@@ -283,17 +295,37 @@ pub(crate) fn prepare_gi_frame(
     let ring_count = ring_words[RING_CONFIGS + ring_flip * 4 + 1];
     let ring_scan = ring_words[RING_CONFIGS + ring_flip * 4 + 2];
     let holes = ring_count.saturating_sub(active_patches);
+    let capacity_safe = config.capacity.max(1);
     let ring_holey = ring_count > 0
         && (holes * 100 >= ring_count * DEFRAG_HOLE_PERCENT
-            || ring_count * 2 >= config.capacity.max(1));
+            || ring_count * 2 >= capacity_safe);
     let defrag_needed = ring_holey || ring_scan > 0;
+    let high_watermark = ring_count * 4 >= capacity_safe * 3;
+    let big_scroll_free = counter_words[COUNTER_FREED] >= 1024
+        || (offsets_changed && ring_count * 2 >= capacity_safe);
+    let waves = if !defrag_needed || settings.defrag_waves == 0 {
+        0
+    } else if high_watermark {
+        32
+    } else if big_scroll_free {
+        settings.defrag_waves.clamp(16, 32)
+    } else {
+        settings.defrag_waves.min(16)
+    };
     let recent_allocs = counter_words[COUNTER_ALLOC];
+    let has_sun = luma_rec709(req.light_color) > 1e-3;
+    let has_lights = light_sample_count > 0 && light_count > 0;
+    let emissive_tris = tables.cached_emissive_meta()[0].min(GI_EMISSIVE_CAPACITY);
+    let has_emissive =
+        settings.emissive_intensity > 0.0 && (emissive_tris > 0 || !state.emissive_built);
+    let rays_per_sample = dynamic_rays_per_sample(has_sun, has_lights, has_emissive);
     let budget_plan = plan_estimation_budget(
         active_patches,
         recent_allocs,
         settings.samples.max(1),
         settings.warmup.max(1),
         settings.rotation_stride.max(1),
+        rays_per_sample,
         settings.budget,
     );
 
@@ -324,14 +356,16 @@ pub(crate) fn prepare_gi_frame(
     } else {
         None
     };
-    let can_rebuild_emissive = emissive_tools.is_some();
     let patch_gate_allowed = *state
         .patch_incremental
         .get_or_insert_with(patch_incremental_enabled);
-    let patch_gate_on = patch_gate_allowed
-        && can_rebuild_emissive
-        && !emissive_changed.is_empty()
-        && emissive_changed.len() <= GI_PATCH_DIRTY_CAPACITY as usize;
+    let dirty_sphere_count = if patch_gate_allowed && !req.dirty_model_bounds.is_empty() {
+        let margin = (config.voxel_min * 2.0).max(0.5);
+        tables.write_patch_dirty(slot, req.dirty_model_bounds, margin)?
+    } else {
+        0
+    };
+    let patch_gate_on = dirty_sphere_count > 0;
 
     let estimation_ready = settings.estimation
         && req.instance_count > 0
@@ -356,7 +390,7 @@ pub(crate) fn prepare_gi_frame(
         cascades: config.cascades,
         capacity: config.capacity,
         cascade_offsets: offsets,
-        defrag_waves: settings.defrag_waves.min(16),
+        defrag_waves: waves,
         normal_source: settings.normal_source,
         seed_enabled: u32::from(settings.seed) | (u32::from(settings.patch_seeding) << 1),
         bounce_alloc: u32::from(settings.estimation && settings.bounce_alloc),
@@ -379,11 +413,7 @@ pub(crate) fn prepare_gi_frame(
         scene_gate: [
             u32::from(patch_gate_on),
             UPDATE_MAX,
-            if patch_gate_on {
-                emissive_changed.len() as u32
-            } else {
-                0
-            },
+            dirty_sphere_count,
             response_out.strong_boost_frames,
         ],
     };
@@ -398,11 +428,6 @@ pub(crate) fn prepare_gi_frame(
     let (ring_buf, counters_buf, stats_readback_buf) = tables.stats_copy_handles(slot);
     let dispatch_args_buf = tables.dispatch_args_buf();
     let emissive_cdf_buf = tables.emissive_cdf_buf();
-    let waves = if defrag_needed {
-        settings.defrag_waves.min(16)
-    } else {
-        0
-    };
     let history_set = scgi.route_set(slot, frame_index, ScgiRoute::Tmp0ToHist);
     let history_valid = screen_chain && history_contiguous && scgi.initialized();
     let alloc = settings.seed.then(|| {
@@ -624,6 +649,7 @@ pub(crate) fn prepare_gi_frame(
     Ok(GiPreparedFrame {
         prepared: Prepared::recorded(draw),
         scgi_set,
+        gi_set,
         scgi_consumer: scgi_consumer_enabled(settings.scgi, has_upsample, false),
     })
 }
@@ -650,34 +676,5 @@ fn reset_inactive_state(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scgi_consumer_requires_current_frame_upsample_or_valid_frozen_history() {
-        assert!(!scgi_consumer_enabled(false, false, false));
-        assert!(!scgi_consumer_enabled(false, true, false));
-        assert!(!scgi_consumer_enabled(true, false, false));
-        assert!(scgi_consumer_enabled(true, true, false));
-        assert!(scgi_consumer_enabled(true, false, true));
-        assert!(scgi_consumer_enabled(true, true, true));
-        assert!(!scgi_consumer_enabled(false, false, true));
-    }
-
-    #[test]
-    fn ensure_runs_before_gate_and_re_enable_clears_history() {
-        let src = include_str!("scheduler.rs");
-        let ensure_pos = src.find("scgi.ensure(req.ctx, req.extent)?;").unwrap();
-        let gate_pos = src.find("step_gi_gate(").unwrap();
-        assert!(ensure_pos < gate_pos, "scgi.ensure 必须早于 step_gi_gate");
-        assert!(src.contains("scgi.reset_history();"));
-        assert!(src.contains("state.gate.world_settled = false;"));
-    }
-
-    #[test]
-    fn enclosed_indoor_masks_outdoor_sun_and_sky_bake_from_freeze_gate() {
-        let src = include_str!("scheduler.rs");
-        assert!(src.contains("let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;"));
-        assert!(src.contains("let gate_env_bake = !enclosed_indoor && req.env_bake;"));
-    }
-}
+#[path = "scheduler_tests.rs"]
+mod tests;

@@ -24,8 +24,8 @@ pub const VOXEL_WARP_AMPLITUDE: f32 = 0.01;
 /// 半球主射线最小前进距离（与 `shaders/common/gi/sampling.wgsl::GI_RAY_TMIN` 严格一致）。
 #[cfg(test)]
 pub const GI_RAY_TMIN: f32 = 0.0005;
-/// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
-pub const SCROLL_VOXEL_STEP: i32 = 2;
+/// 级联偏移滚动对齐步长（1 个体素格，配合 `res/2 - 0.55` 球半径最大化有效近场体积）。
+pub const SCROLL_VOXEL_STEP: i32 = 1;
 /// 屏幕 RGBA16F 目标预曝光缩放与反缩放（与 `shaders/common/gi/cell.wgsl::GI_PRE_EXPOSURE` 严格一致）。
 pub const GI_PRE_EXPOSURE: f32 = 0.01;
 pub const GI_INV_PRE_EXPOSURE: f32 = 1.0 / GI_PRE_EXPOSURE;
@@ -152,10 +152,11 @@ pub fn auto_config_for_diagonal(base: SurfaceCacheConfig, scene_diag: f32) -> Su
 }
 
 /// 按场景世界包围盒三轴尺寸自适应选择最细体素与级联数（幂等，保留 `res`/`capacity`）：
+/// - 保持各场景档位覆盖范围恒定，按 `32 / base.res` 等比细化 `voxel_min`（如 High `48`、Ultra `64`）；
 /// - 紧凑低矮室内（`0.5 < extents.y < 6.0` 且 `diag <= 160 m`，如 `zero_day` `76.8×3.43×8.28 m`）：
-///   收缩 `voxel_min = 0.25 m` 并补 1 级级联（`5` 级仍覆盖 `128 m`）；
+///   基准体素收缩至 `0.25 m`（`res = 32`）并补 1 级级联（`5` 级仍覆盖 `128 m`）；
 /// - 常规大厅与户外场景（如 Sponza `29.8×12.5×18.3 m`、Emerald Square `230×113×230 m`）：
-///   保持默认 `voxel_min = 0.5 m` 与原对角线级联档位（4 级 128 m / 6 级 512 m）。
+///   基准体素保持 `0.5 m`（`res = 32`）与原对角线级联档位（4 级 128 m / 6 级 512 m）。
 #[must_use]
 pub fn auto_config_for_bounds(base: SurfaceCacheConfig, extents: Vec3) -> SurfaceCacheConfig {
     let scene_diag = if extents.is_finite() {
@@ -167,12 +168,14 @@ pub fn auto_config_for_bounds(base: SurfaceCacheConfig, extents: Vec3) -> Surfac
         && extents.y > COMPACT_INDOOR_MIN_HEIGHT
         && extents.y < COMPACT_INDOOR_MAX_HEIGHT
         && scene_diag <= COMPACT_INDOOR_MAX_DIAG;
-    let default_voxel = SurfaceCacheConfig::default().voxel_min;
-    let voxel_min = if compact_indoor {
+    let default_cfg = SurfaceCacheConfig::default();
+    let base_voxel = if compact_indoor {
         COMPACT_INDOOR_VOXEL_MIN
     } else {
-        default_voxel
+        default_cfg.voxel_min
     };
+    let res_scale = default_cfg.res as f32 / base.res.max(8) as f32;
+    let voxel_min = (base_voxel * res_scale).clamp(0.05, 64.0);
     let base_cascades = auto_config_for_diagonal(base, scene_diag).cascades;
     let cascades = if compact_indoor {
         (base_cascades + 1).min(MAX_CASCADES as u32)
@@ -186,10 +189,10 @@ pub fn auto_config_for_bounds(base: SurfaceCacheConfig, extents: Vec3) -> Surfac
     }
 }
 
-/// 级联球判据半径：配合 2-体素对齐滚动步长与体素微扰，留足 1.5 体素余量。
+/// 级联球判据半径：配合 1-体素对齐滚动步长（±0.5·v）与体素微扰（±0.01·v），留足 0.55 体素余量。
 #[must_use]
 pub fn cascade_radius(voxel: f32, res: u32) -> f32 {
-    voxel * (res as f32 * 0.5 - 1.5).max(0.5)
+    voxel * (res as f32 * 0.5 - 0.55).max(0.5)
 }
 
 /// 球判据：位置落在该级内 = 到 Volume 中心距离 < [`cascade_radius`]。
@@ -386,9 +389,10 @@ pub(crate) fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
     [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
 }
 
-/// 高空鸟瞰与壳外视角焦点保护：
-/// - 常规机位（相机在场景包围盒内，或距包围盒最近点 `<= 0.55 · outer_r`）原样返回 `camera_pos`；
-/// - 相机远出包围盒时，将 Volume 焦点收回包围盒中心沿相机方向 `0.35 · outer_r` 处，避免场景落出最粗级联球。
+/// 高空鸟瞰与壳外视角连续焦点保护：
+/// - 常规机位（相机在包围盒内，或距包围盒最近点 `<= 0.55 · outer_r`）原样返回 `camera_pos`；
+/// - 在 `[0.55 · outer_r, 0.95 · outer_r]` 区间按三次平滑插值连续收回至包围盒中心沿相机方向
+///   `0.35 · outer_r` 处，消除越界阶跃跳变同时防止高空视角把场景甩出最粗级联球。
 #[must_use]
 pub fn resolve_volume_focus(
     camera_pos: Vec3,
@@ -413,20 +417,26 @@ pub fn resolve_volume_focus(
     }
     let clamped = camera_pos.clamp(bmin, bmax);
     let dist_to_box = (camera_pos - clamped).length();
-    if dist_to_box <= outer_r * 0.55 {
+    let inner_thresh = outer_r * 0.55;
+    if dist_to_box <= inner_thresh {
         return camera_pos;
     }
     let box_center = (bmin + bmax) * 0.5;
     let to_cam = camera_pos - box_center;
     let len = to_cam.length();
-    if len <= 1e-4 {
-        return box_center;
-    }
-    box_center + (to_cam / len) * (outer_r * 0.35)
+    let far_target = if len <= 1e-4 {
+        box_center
+    } else {
+        box_center + (to_cam / len) * (outer_r * 0.35)
+    };
+    let outer_thresh = outer_r * 0.95;
+    let t = ((dist_to_box - inner_thresh) / (outer_thresh - inner_thresh).max(1e-4)).clamp(0.0, 1.0);
+    let smooth = t * t * (3.0 - 2.0 * t);
+    camera_pos.lerp(far_target, smooth)
 }
 
-/// 各级整数体素偏移：按 2 个体素步长对齐（`floor(focus / (2v) + 0.5) * 2`），
-/// 降低相机小幅游移引发的高频全池滚动，同时保持世界对齐环形瓦片不变式。
+/// 各级整数体素偏移：按 1 个体素步长对齐（`floor(focus / v + 0.5)`），
+/// 最大化近场有效球体积并保持世界对齐环形瓦片不变式。
 pub fn cascade_offsets(focus: Vec3, config: &SurfaceCacheConfig) -> [IVec3; MAX_CASCADES] {
     let mut out = [IVec3::ZERO; MAX_CASCADES];
     let step_f = SCROLL_VOXEL_STEP as f32;
