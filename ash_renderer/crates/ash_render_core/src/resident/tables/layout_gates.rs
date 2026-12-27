@@ -98,6 +98,7 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
             ("ibl_enabled", 304),
             ("ibl_mode", 308),
             ("ibl_intensity", 312),
+            ("direct_ao_strength", 316),
             ("sky_uniform", 320),
             ("scgi", 336),
         ],

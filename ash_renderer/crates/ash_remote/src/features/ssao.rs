@@ -27,6 +27,7 @@ struct SetParams {
     steps: Option<u32>,
     full_res: Option<bool>,
     freeze_rotation: Option<bool>,
+    direct_ao_strength: Option<f32>,
 }
 
 /// `ssao_stats` 的可省字段。
@@ -55,6 +56,7 @@ pub(crate) fn ssao_set(In(params): In<Option<Value>>, world: &mut World) -> BrpR
         steps: p.steps,
         full_res: p.full_res,
         freeze_rotation: p.freeze_rotation,
+        direct_ao_strength: p.direct_ao_strength,
     };
     let settings = apply_ssao_settings(world, patch).map_err(port_err)?;
     Ok(json!({
@@ -65,6 +67,7 @@ pub(crate) fn ssao_set(In(params): In<Option<Value>>, world: &mut World) -> BrpR
         "steps": settings.steps,
         "full_res": settings.full_res,
         "freeze_rotation": settings.freeze_rotation,
+        "direct_ao_strength": settings.direct_ao_strength,
     }))
 }
 
@@ -81,6 +84,7 @@ pub(crate) fn ssao_stats(In(params): In<Option<Value>>, world: &mut World) -> Br
         "steps": s.settings.steps,
         "full_res": s.settings.full_res,
         "freeze_rotation": s.settings.freeze_rotation,
+        "direct_ao_strength": s.settings.direct_ao_strength,
         "ssao_ms": s.ssao_ms,
         "mean_ao": s.mean_ao,
         "min_ao": s.min_ao,

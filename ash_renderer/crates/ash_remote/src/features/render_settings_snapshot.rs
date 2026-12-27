@@ -217,6 +217,7 @@ pub(crate) fn render_settings_json(world: &World) -> Value {
             "steps": ssao.steps,
             "full_res": ssao.full_res,
             "freeze_rotation": ssao.freeze_rotation,
+            "direct_ao_strength": ssao.direct_ao_strength,
         },
         "ssr": {
             "enabled": ssr.enabled,

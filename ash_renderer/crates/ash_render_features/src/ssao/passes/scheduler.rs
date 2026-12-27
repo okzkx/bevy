@@ -50,6 +50,7 @@ pub(crate) fn prepare_ssao_draw(
     };
     let draw = SsaoFrameDraw {
         ssao: pipelines.ssao(),
+        denoise: pipelines.denoise(),
         upsample: pipelines.upsample(),
         frame_set: input.frame_set,
         gbuffer_set: input.gbuffer_set,

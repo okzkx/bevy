@@ -45,6 +45,7 @@ const GATHER_DISK_RADIUS_VOXELS: f32 = 0.65;
 
 struct CacheLookup {
     usable: bool,
+    sky_open: f32,
     l0: vec3f,
     l1x: vec3f,
     l1y: vec3f,
@@ -68,6 +69,7 @@ fn load_patch_irradiance(slot: u32) -> PatchIrradiance {
 fn lookup_world_cache(p: vec3f, n: vec3f, c0: u32, res: u32, cascades: u32) -> CacheLookup {
     var out: CacheLookup;
     out.usable = false;
+    out.sky_open = 0.0;
     out.l0 = vec3f(0.0);
     out.l1x = vec3f(0.0);
     out.l1y = vec3f(0.0);
@@ -90,6 +92,7 @@ fn lookup_world_cache(p: vec3f, n: vec3f, c0: u32, res: u32, cascades: u32) -> C
     }
     let irr = load_patch_irradiance(patch_slot);
     out.usable = true;
+    out.sky_open = clamp(patch_statistics[patch_slot].variance.w, 0.0, 1.0);
     out.l0 = irr.l0.xyz;
     out.l1x = irr.l1x.xyz;
     out.l1y = irr.l1y.xyz;
@@ -99,6 +102,7 @@ fn lookup_world_cache(p: vec3f, n: vec3f, c0: u32, res: u32, cascades: u32) -> C
 
 struct JitterLookup {
     weight: f32,
+    sky_open: f32,
     l0: vec3f,
     l1x: vec3f,
     l1y: vec3f,
@@ -118,6 +122,7 @@ fn lookup_jittered_sample(
 ) -> JitterLookup {
     var out: JitterLookup;
     out.weight = 0.0;
+    out.sky_open = 0.0;
     out.l0 = vec3f(0.0);
     out.l1x = vec3f(0.0);
     out.l1y = vec3f(0.0);
@@ -171,6 +176,7 @@ fn lookup_jittered_sample(
 
     let irr = load_patch_irradiance(patch_slot);
     out.weight = geom_w;
+    out.sky_open = clamp(patch_statistics[patch_slot].variance.w, 0.0, 1.0);
     out.l0 = irr.l0.xyz;
     out.l1x = irr.l1x.xyz;
     out.l1y = irr.l1y.xyz;
@@ -233,7 +239,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         let out_l1y = l1_encode_rgb(reference.l1y, reference.l0);
         let out_l1z = l1_encode_rgb(reference.l1z, reference.l0);
         textureStore(scgi_l0_out, coord, vec4f(reference.l0 * GI_PRE_EXPOSURE, edge_fade));
-        textureStore(scgi_l1x_out, coord, vec4f(out_l1x, 0.0));
+        textureStore(scgi_l1x_out, coord, vec4f(out_l1x, reference.sky_open));
         textureStore(scgi_l1y_out, coord, vec4f(out_l1y, 0.0));
         textureStore(scgi_l1z_out, coord, vec4f(out_l1z, 0.0));
         return;
@@ -244,12 +250,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var acc_l1x = vec3f(0.0);
     var acc_l1y = vec3f(0.0);
     var acc_l1z = vec3f(0.0);
+    var acc_sky_open = 0.0;
     var weight_sum = 0.0;
     if (reference.usable) {
         acc_l0 = reference.l0 * GATHER_CENTER_FLOOR_WEIGHT;
         acc_l1x = reference.l1x * GATHER_CENTER_FLOOR_WEIGHT;
         acc_l1y = reference.l1y * GATHER_CENTER_FLOOR_WEIGHT;
         acc_l1z = reference.l1z * GATHER_CENTER_FLOOR_WEIGHT;
+        acc_sky_open = reference.sky_open * GATHER_CENTER_FLOOR_WEIGHT;
         weight_sum = GATHER_CENTER_FLOOR_WEIGHT;
     }
 
@@ -292,6 +300,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             acc_l1x = acc_l1x + hit.l1x * hit.weight;
             acc_l1y = acc_l1y + hit.l1y * hit.weight;
             acc_l1z = acc_l1z + hit.l1z * hit.weight;
+            acc_sky_open = acc_sky_open + hit.sky_open * hit.weight;
             weight_sum = weight_sum + hit.weight;
         }
     }
@@ -306,9 +315,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let out_l1x = l1_encode_rgb(acc_l1x * inv_w, out_l0);
     let out_l1y = l1_encode_rgb(acc_l1y * inv_w, out_l0);
     let out_l1z = l1_encode_rgb(acc_l1z * inv_w, out_l0);
+    let out_sky_open = clamp(acc_sky_open * inv_w, 0.0, 1.0);
 
     textureStore(scgi_l0_out, coord, vec4f(out_l0 * GI_PRE_EXPOSURE, edge_fade));
-    textureStore(scgi_l1x_out, coord, vec4f(out_l1x, 0.0));
+    textureStore(scgi_l1x_out, coord, vec4f(out_l1x, out_sky_open));
     textureStore(scgi_l1y_out, coord, vec4f(out_l1y, 0.0));
     textureStore(scgi_l1z_out, coord, vec4f(out_l1z, 0.0));
 }

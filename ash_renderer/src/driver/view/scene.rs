@@ -160,6 +160,7 @@ pub(in crate::driver) struct FrameUboWriteArgs<'a> {
     pub(in crate::driver) sky: &'a SkySettings,
     /// `(ibl_enabled, ibl_mode, ibl_intensity)`（由 `IblFeature` 发布至帧资源板）。
     pub(in crate::driver) ibl_summary: (u32, u32, f32),
+    pub(in crate::driver) direct_ao_strength: f32,
     pub(in crate::driver) scgi: [u32; 4],
 }
 
@@ -175,6 +176,7 @@ pub(in crate::driver) fn write_frame_ubo(
         render_mode,
         sky,
         ibl_summary: (ibl_enabled, ibl_mode, ibl_intensity),
+        direct_ao_strength,
         scgi,
     } = args;
     table
@@ -228,6 +230,7 @@ pub(in crate::driver) fn write_frame_ubo(
                 ibl_enabled,
                 ibl_mode,
                 ibl_intensity,
+                direct_ao_strength,
                 // 常量天空：w 是开关。关时 rgb 保留原值也无妨（着色器先看 w）
                 sky_uniform: [
                     sky.uniform_radiance[0],

@@ -13,6 +13,8 @@ pub const SSAO_BIAS_RANGE: RangeInclusive<f32> = 0.0..=1.0;
 pub const SSAO_INTENSITY_RANGE: RangeInclusive<f32> = 0.0..=4.0;
 /// `steps` 合法范围（每方向步数）。
 pub const SSAO_STEPS_RANGE: RangeInclusive<u32> = 1..=16;
+/// `direct_ao_strength` 合法范围（直接局部光接触缝压实强度）。
+pub const SSAO_DIRECT_STRENGTH_RANGE: RangeInclusive<f32> = 0.0..=1.0;
 
 /// UI 滑杆常用区间（合法域的显式子集，供 egui 滑杆与 BRP 共用同一真源）。
 pub const SSAO_UI_RADIUS_RANGE: RangeInclusive<f32> = 0.05..=2.0;
@@ -28,6 +30,7 @@ pub struct SsaoParamRanges {
     pub intensity_valid: RangeInclusive<f32>,
     pub intensity_ui: RangeInclusive<f32>,
     pub steps: RangeInclusive<u32>,
+    pub direct_ao_strength: RangeInclusive<f32>,
 }
 
 /// SSAO 参数范围常量表。
@@ -39,6 +42,7 @@ pub const SSAO_PARAM_RANGES: SsaoParamRanges = SsaoParamRanges {
     intensity_valid: SSAO_INTENSITY_RANGE,
     intensity_ui: SSAO_UI_INTENSITY_RANGE,
     steps: SSAO_STEPS_RANGE,
+    direct_ao_strength: SSAO_DIRECT_STRENGTH_RANGE,
 };
 
 /// SSAO 设置（BRP `ssao_set` 与 overlay 面板共用同一份）。
@@ -58,6 +62,8 @@ pub struct SsaoSettings {
     pub full_res: bool,
     /// 冻结旋转核（诊断）：所有像素用同一相位，把上采样误差与 IGN 抖动分开。
     pub freeze_rotation: bool,
+    /// 直接局部光 SSAO 接触缝压实强度（0 = 关，默认 0.35 柔和压实无影点光接触缝）。
+    pub direct_ao_strength: f32,
 }
 
 impl Default for SsaoSettings {
@@ -70,6 +76,7 @@ impl Default for SsaoSettings {
             steps: 3,
             full_res: false,
             freeze_rotation: false,
+            direct_ao_strength: 0.35,
         }
     }
 }
@@ -84,6 +91,7 @@ pub struct SsaoSettingsPatch {
     pub steps: Option<u32>,
     pub full_res: Option<bool>,
     pub freeze_rotation: Option<bool>,
+    pub direct_ao_strength: Option<f32>,
 }
 
 impl SsaoSettingsPatch {
@@ -96,6 +104,7 @@ impl SsaoSettingsPatch {
             && self.steps.is_none()
             && self.full_res.is_none()
             && self.freeze_rotation.is_none()
+            && self.direct_ao_strength.is_none()
     }
 }
 
@@ -107,7 +116,7 @@ impl SsaoSettings {
     pub fn apply_patch(&mut self, patch: SsaoSettingsPatch) -> Result<(), &'static str> {
         if patch.is_empty() {
             return Err(
-                "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation 之一",
+                "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation / direct_ao_strength 之一",
             );
         }
         let r = &SSAO_PARAM_RANGES;
@@ -131,6 +140,11 @@ impl SsaoSettings {
         {
             return Err("steps 需在 [1, 16] 内");
         }
+        if let Some(v) = patch.direct_ao_strength
+            && !(v.is_finite() && r.direct_ao_strength.contains(&v))
+        {
+            return Err("direct_ao_strength 需在 [0, 1] 内");
+        }
         if let Some(v) = patch.enabled {
             self.enabled = v;
         }
@@ -151,6 +165,9 @@ impl SsaoSettings {
         }
         if let Some(v) = patch.freeze_rotation {
             self.freeze_rotation = v;
+        }
+        if let Some(v) = patch.direct_ao_strength {
+            self.direct_ao_strength = v;
         }
         Ok(())
     }
@@ -183,5 +200,28 @@ mod tests {
         assert!(r.bias_valid.contains(r.bias_ui.end()));
         assert!(r.intensity_valid.contains(r.intensity_ui.start()));
         assert!(r.intensity_valid.contains(r.intensity_ui.end()));
+    }
+
+    #[test]
+    fn direct_ao_strength_defaults_updates_and_rejects_out_of_range() {
+        let mut settings = SsaoSettings::default();
+        assert!((settings.direct_ao_strength - 0.35).abs() < 1e-6);
+        settings
+            .apply_patch(SsaoSettingsPatch {
+                direct_ao_strength: Some(0.5),
+                ..Default::default()
+            })
+            .expect("合法范围应通过");
+        assert!((settings.direct_ao_strength - 0.5).abs() < 1e-6);
+        for bad in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            let err = settings
+                .apply_patch(SsaoSettingsPatch {
+                    direct_ao_strength: Some(bad),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(err.contains("direct_ao_strength"));
+        }
+        assert!((settings.direct_ao_strength - 0.5).abs() < 1e-6);
     }
 }

@@ -53,6 +53,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var acc_l1x = vec3f(0.0);
     var acc_l1y = vec3f(0.0);
     var acc_l1z = vec3f(0.0);
+    var acc_sky_open = 0.0;
     var valid_weight_sum = 0.0;
     var attempted_weight = 0.0;
     let step = i32(max(push.step, 1u));
@@ -93,13 +94,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             if (weight <= 0.0) {
                 continue;
             }
-            let sample_l1x = textureLoad(scgi_l1x_in, coord, 0).xyz;
+            let sample_l1x_tex = textureLoad(scgi_l1x_in, coord, 0);
+            let sample_l1x = sample_l1x_tex.xyz;
             let sample_l1y = textureLoad(scgi_l1y_in, coord, 0).xyz;
             let sample_l1z = textureLoad(scgi_l1z_in, coord, 0).xyz;
             acc_l0 = acc_l0 + sample_l0.xyz * weight;
             acc_l1x = acc_l1x + l1_decode_rgb(sample_l1x, sample_l0.xyz) * weight;
             acc_l1y = acc_l1y + l1_decode_rgb(sample_l1y, sample_l0.xyz) * weight;
             acc_l1z = acc_l1z + l1_decode_rgb(sample_l1z, sample_l0.xyz) * weight;
+            acc_sky_open = acc_sky_open + clamp(sample_l1x_tex.a, 0.0, 1.0) * weight;
             valid_weight_sum = valid_weight_sum + weight;
         }
     }
@@ -108,16 +111,18 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var out_l1x = vec3f(L1_ZERO_CODE);
     var out_l1y = vec3f(L1_ZERO_CODE);
     var out_l1z = vec3f(L1_ZERO_CODE);
+    var out_sky_open = 0.0;
     var coverage = select(0.0, SCGI_INTERNAL_MISS_COV, center_l0.w < 0.0);
     if (valid_weight_sum > 0.0) {
         out_l0 = acc_l0 / valid_weight_sum;
         out_l1x = l1_encode_rgb(acc_l1x / valid_weight_sum, out_l0);
         out_l1y = l1_encode_rgb(acc_l1y / valid_weight_sum, out_l0);
         out_l1z = l1_encode_rgb(acc_l1z / valid_weight_sum, out_l0);
+        out_sky_open = clamp(acc_sky_open / valid_weight_sum, 0.0, 1.0);
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
     }
     textureStore(scgi_l0_out, low, vec4f(out_l0, coverage));
-    textureStore(scgi_l1x_out, low, vec4f(out_l1x, 0.0));
+    textureStore(scgi_l1x_out, low, vec4f(out_l1x, out_sky_open));
     textureStore(scgi_l1y_out, low, vec4f(out_l1y, 0.0));
     textureStore(scgi_l1z_out, low, vec4f(out_l1z, 0.0));
 }

@@ -600,6 +600,7 @@ fn estimate_patch(gid_x: u32) {
     var accumulator = gi_rgbl1_zero();
     var local_hits = 0u;
     var valid_samples = 0u;
+    var sky_misses = 0u;
     var sun_sample_luma = 0.0;
     var total_sample_luma = 0.0;
     for (var i = 0u; i < sample_count; i = i + 1u) {
@@ -626,6 +627,7 @@ fn estimate_patch(gid_x: u32) {
             }
             local_hits = local_hits + 1u;
         } else {
+            sky_misses = sky_misses + 1u;
             let sky = environment_radiance(dir);
             let sky_l = luma_rec709(sky);
             gi_project_uniform_hemi(&accumulator, sky, dir);
@@ -751,6 +753,7 @@ fn estimate_patch(gid_x: u32) {
     let old_mean = stats.mean.xyz;
     let old_sun_exp = clamp(stats.mean.w, 0.0, 1.0);
     let old_rel_var = clamp(stats.variance.xyz, vec3f(0.0), vec3f(16.0));
+    let old_sky_vis = clamp(stats.variance.w, 0.0, 1.0);
     var short_weight = 0.0;
     if (old_count != 0u) {
         short_weight = min(
@@ -761,6 +764,12 @@ fn estimate_patch(gid_x: u32) {
     let new_l0_short = mix(estimate.l0, old_mean, vec3f(short_weight));
     // 太阳/天空占比在统一 L0 辐照度口径下纳入局部光与自发光 NEE 亮度，避免室内人造光区误判高太阳权重。
     let inv_valid = 1.0 / f32(valid_samples);
+    let instant_sky_vis = clamp(f32(sky_misses) * inv_valid, 0.0, 1.0);
+    let new_sky_vis = select(
+        mix(old_sky_vis, instant_sky_vis, 0.15),
+        instant_sky_vis,
+        old_count == 0u,
+    );
     let sun_l0_luma = sun_sample_luma * inv_valid * GI_SH_L0_HEMI;
     let hemi_l0_luma = total_sample_luma * inv_valid * GI_SH_L0_HEMI;
     let nee_l0_luma = luma_rec709(max(nee_l0_sum, vec3f(0.0)));
@@ -815,9 +824,9 @@ fn estimate_patch(gid_x: u32) {
         patch_irradiance0[patch_idx] = out;
     }
 
-    // 只写归属于估计的字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳。
+    // 只写归属于估计的字段，禁止整结构体覆写以免踩掉并发多跳刷新的 rank 1 心跳；variance.w 存纯几何天空可见度。
     patch_statistics[patch_idx].mean = vec4f(new_l0_short, new_sun_exp);
-    patch_statistics[patch_idx].variance = vec4f(new_rel_var, 0.0);
+    patch_statistics[patch_idx].variance = vec4f(new_rel_var, new_sky_vis);
     patch_statistics[patch_idx].request = select(0u, 1u, strong_boost);
     patch_statistics[patch_idx].update_count = new_count;
 }

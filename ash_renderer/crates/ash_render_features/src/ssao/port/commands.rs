@@ -15,7 +15,7 @@ pub fn apply_ssao_settings(
 ) -> Result<SsaoSettings, PortError> {
     if patch.is_empty() {
         return Err(PortError::invalid_params(
-            "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation 之一",
+            "params 缺失：需要 enabled / radius_m / bias / intensity / steps / full_res / freeze_rotation / direct_ao_strength 之一",
         ));
     }
     let mut settings = port_res_mut::<SsaoSettings>(world)?;

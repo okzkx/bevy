@@ -27,7 +27,7 @@ struct FrameUniforms {
     ibl_enabled: u32,    // 0 关 / 1 开（关 = albedo · ambient_color 常量环境光）
     ibl_mode: u32,       // 漫反射编码：0 = SH-L2 / 1 = 16 方向桶
     ibl_intensity: f32,  // IBL 强度倍数
-    _pad2: u32,
+    direct_ao_strength: f32, // 直接局部光 SSAO 接触缝压实强度（0..1，SSAO 关闭时恒 0）
     // 常量天空（物理自检开关）：xyz = 辐亮度；w = 1 开 / 0 关。
     // 开时 sky_radiance 直接返回 rgb（不受 sky_intensity 影响，自检锚点须精确）。
     sky_uniform: vec4f,

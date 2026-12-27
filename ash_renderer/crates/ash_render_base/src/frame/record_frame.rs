@@ -349,13 +349,19 @@ unsafe fn record_transparent_forward(
     let Some(t) = feature.transparent.as_ref() else {
         return Ok(());
     };
-    let (Some(ibl_set), Some(shadow_set)) = feature
+    let (Some(ibl_set), Some(shadow_set), Some(gi_set)) = feature
         .feature_host
-        .map(|h| (h.blackboard().feature.ibl_set, h.blackboard().feature.shadow_set))
-        .unwrap_or((None, None))
+        .map(|h| {
+            (
+                h.blackboard().feature.ibl_set,
+                h.blackboard().feature.shadow_set,
+                h.blackboard().feature.gi_set,
+            )
+        })
+        .unwrap_or((None, None, None))
     else {
         return Err(VulkanError::Init(
-            "透明前向缺少特性层标准描述符集（ibl/shadow）".to_owned(),
+            "透明前向缺少特性层标准描述符集（ibl/shadow/gi）".to_owned(),
         ));
     };
     let (vertex_buffer, index_buffer) = res.pool_buffers()?;
@@ -379,6 +385,7 @@ unsafe fn record_transparent_forward(
                     feature.cluster.set,
                     ibl_set,
                     shadow_set,
+                    gi_set,
                 ],
             },
         );

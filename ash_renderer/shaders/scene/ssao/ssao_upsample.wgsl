@@ -10,7 +10,7 @@
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
-@group(2) @binding(0) var ao_half_tex: texture_storage_2d<r32float, read>;
+@group(2) @binding(2) var ao_half_tex: texture_storage_2d<r32float, read>;
 @group(2) @binding(1) var ao_full: texture_storage_2d<r32float, write>;
 
 struct PushUpsample {

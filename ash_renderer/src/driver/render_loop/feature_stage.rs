@@ -191,8 +191,8 @@ pub(super) fn run_feature_stage<'rt, 't>(
         .prepare_features(&core.gpu.ctx)
         .or_fatal("特性独立通道备料失败，渲染链无法继续")?;
 
-    // 3. 消费黑板发布的极简 IBL/SCGI 摘要写入 352B 主帧 UBO（保持跨端布局零改动）。
-    let (ibl_summary, scgi_pack, display_mode) = {
+    // 3. 消费黑板发布的极简 IBL/SCGI/SSAO 摘要写入 352B 主帧 UBO（保持跨端布局零改动）。
+    let (ibl_summary, scgi_pack, direct_ao_strength, display_mode) = {
         let bb = core.aux.feature_host.blackboard();
         let ibl_summary = bb
             .feature
@@ -202,7 +202,12 @@ pub(super) fn run_feature_stage<'rt, 't>(
             .feature
             .gi_frame_summary
             .ok_or_fatal("写主帧 UBO 缺少黑板 GI 摘要，渲染链无法继续")?;
-        (ibl_summary, scgi_pack, bb.scene.display_mode)
+        (
+            ibl_summary,
+            scgi_pack,
+            bb.feature.ssao_direct_strength,
+            bb.scene.display_mode,
+        )
     };
     write_frame_ubo(
         &mut core.gpu.frame_uniform_table,
@@ -213,6 +218,7 @@ pub(super) fn run_feature_stage<'rt, 't>(
             render_mode: sc.render_mode,
             sky: &core.scene.sky,
             ibl_summary,
+            direct_ao_strength,
             scgi: scgi_pack,
         },
     )?;

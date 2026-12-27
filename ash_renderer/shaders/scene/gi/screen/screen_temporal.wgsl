@@ -100,6 +100,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var h_l1x = vec3f(0.0);
     var h_l1y = vec3f(0.0);
     var h_l1z = vec3f(0.0);
+    var h_sky_open = 0.0;
     var h_weight = 0.0;
     for (var i = 0u; i < 4u; i = i + 1u) {
         let tc = clamp(base + offs[i], vec2i(0), low_dims - vec2i(1));
@@ -124,13 +125,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if (w <= 0.0) {
             continue;
         }
-        let hl1x = textureLoad(hist_l1x, tc, 0).xyz;
+        let hl1x_tex = textureLoad(hist_l1x, tc, 0);
+        let hl1x = hl1x_tex.xyz;
         let hl1y = textureLoad(hist_l1y, tc, 0).xyz;
         let hl1z = textureLoad(hist_l1z, tc, 0).xyz;
         h_l0 = h_l0 + hl0.xyz * w;
         h_l1x = h_l1x + l1_decode_rgb(hl1x, hl0.xyz) * w;
         h_l1y = h_l1y + l1_decode_rgb(hl1y, hl0.xyz) * w;
         h_l1z = h_l1z + l1_decode_rgb(hl1z, hl0.xyz) * w;
+        h_sky_open = h_sky_open + clamp(hl1x_tex.a, 0.0, 1.0) * w;
         h_weight = h_weight + w;
     }
 
@@ -146,6 +149,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     h_l1x = h_l1x / h_weight;
     h_l1y = h_l1y / h_weight;
     h_l1z = h_l1z / h_weight;
+    h_sky_open = clamp(h_sky_open / h_weight, 0.0, 1.0);
 
     // 3×3 同表面邻域一二阶矩 → 1.5σ 方差盒钳位历史（保低噪同时消灭动态残影）。
     var m1 = curr_l0.xyz;
@@ -205,9 +209,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let final_l1x = mix(h_l1x, c_l1x, alpha);
     let final_l1y = mix(h_l1y, c_l1y, alpha);
     let final_l1z = mix(h_l1z, c_l1z, alpha);
+    let final_sky_open = clamp(mix(h_sky_open, clamp(curr_l1x.a, 0.0, 1.0), alpha), 0.0, 1.0);
 
     textureStore(out_l0, coord, vec4f(final_l0, curr_l0.w));
-    textureStore(out_l1x, coord, vec4f(l1_encode_rgb(final_l1x, final_l0), 0.0));
+    textureStore(out_l1x, coord, vec4f(l1_encode_rgb(final_l1x, final_l0), final_sky_open));
     textureStore(out_l1y, coord, vec4f(l1_encode_rgb(final_l1y, final_l0), 0.0));
     textureStore(out_l1z, coord, vec4f(l1_encode_rgb(final_l1z, final_l0), 0.0));
 }

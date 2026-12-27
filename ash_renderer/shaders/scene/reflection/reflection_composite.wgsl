@@ -146,10 +146,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                 if (cov > 0.0) {
                     let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
                     let ao = ssao_at(px_coord);
-                    let no_v_raw = clampNoV(saturate(dot(n_raw, v)));
+                    // 与 gbuffer_composite 统一使用翻正面 no_v 与 specular AA 粗糙度 p_ibl，消除局部遮蔽扣减口径偏差。
                     let local_spec_occ = ibl_local_specular_occlusion(
-                        no_v_raw,
-                        matparam.b,
+                        no_v,
+                        p_ibl,
                         matparam.g,
                         ao,
                     );

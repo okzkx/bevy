@@ -373,6 +373,7 @@ impl RenderFeature for GiFeature {
         }
 
         ctx.blackboard.feature.scgi_set = Some(prepared.scgi_set);
+        ctx.blackboard.feature.gi_set = Some(self.gpu.tables().set(slot));
         ctx.blackboard.feature.gi_frame_summary = Some(scgi_pack);
         ctx.blackboard.feature.outdoor_sky_openness = self.camera_sky_openness();
 

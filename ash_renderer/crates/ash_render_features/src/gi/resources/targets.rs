@@ -31,6 +31,7 @@ pub const SCGI_GUIDE_POS_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
 pub const SCGI_GUIDE_NORM_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_IRRADIANCE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_FLAT_NORMAL_FORMAT: vk::Format = vk::Format::R8G8B8A8_SNORM;
+pub const SCGI_SKY_OPEN_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
 pub const SCGI_IRRADIANCE_BYTES: u64 = 8;
 
 /// 4 组 1/4 辐照度包下标：0/1 = 帧奇偶持久历史 `hist[0/1]`，2/3 = 临时工作 `tmp0/tmp1`。
@@ -62,6 +63,7 @@ pub enum ScgiRoute {
 /// - `b16`: `scgi_irradiance_out`（`StorageImage`，本帧槽全分辨率辐照度）
 /// - `b17`: `flat_normal_out`（`StorageImage`，本帧槽全分辨率 9-tap 几何平法线只写）
 /// - `b18`: `flat_normal_in`（`SampledImage`，本帧槽全分辨率 9-tap 几何平法线只读）
+/// - `b19`: `scgi_sky_open_out`（`StorageImage`，本帧槽全分辨率逐像素天空开放度）
 pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "scgi_targets",
     &[
@@ -84,6 +86,7 @@ pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(16, DescKind::StorageImage, CS),
         BindingDesc::new(17, DescKind::StorageImage, CS),
         BindingDesc::new(18, DescKind::SampledImage, CS),
+        BindingDesc::new(19, DescKind::StorageImage, CS),
     ],
 );
 
@@ -146,6 +149,7 @@ pub struct ScgiTargets {
     guides: Vec<GuideBundle>,
     irradiance: Vec<ScgiImage>,
     flat_normal: Vec<ScgiImage>,
+    sky_open: Vec<ScgiImage>,
     /// 静态预烘焙集：`sets[slot][parity][route]`。
     sets: [[[vk::DescriptorSet; ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
     sample_layout: vk::DescriptorSetLayout,
@@ -167,6 +171,7 @@ impl ScgiTargets {
             guides: Vec::new(),
             irradiance: Vec::new(),
             flat_normal: Vec::new(),
+            sky_open: Vec::new(),
             sets: [[[vk::DescriptorSet::null(); ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
             sample_layout: vk::DescriptorSetLayout::null(),
             sample_pool: vk::DescriptorPool::null(),
@@ -259,6 +264,8 @@ impl ScgiTargets {
                 .push(create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?);
             self.flat_normal
                 .push(create_target(ctx, full, SCGI_FLAT_NORMAL_FORMAT)?);
+            self.sky_open
+                .push(create_target(ctx, full, SCGI_SKY_OPEN_FORMAT)?);
         }
         let general = vk::ImageLayout::GENERAL;
         for (slot, (slot_sets, &sample_set)) in
@@ -266,6 +273,7 @@ impl ScgiTargets {
         {
             let irr_view = self.irradiance[slot].view;
             let flat_view = self.flat_normal[slot].view;
+            let sky_view = self.sky_open[slot].view;
             for (parity, parity_sets) in slot_sets.iter().enumerate() {
                 let curr = parity;
                 let prev = 1 - parity;
@@ -300,14 +308,16 @@ impl ScgiTargets {
                         .image(15, g_prev.norm.view, general)
                         .image(16, irr_view, general)
                         .image(17, flat_view, general)
-                        .image(18, flat_view, general);
+                        .image(18, flat_view, general)
+                        .image(19, sky_view, general);
                     w.submit(device)?;
                 }
             }
             let mut sample_writer = DescriptorWriter::new(&SCGI_SAMPLE_SET_DESC, sample_set);
             sample_writer
                 .image(0, irr_view, general)
-                .image(1, flat_view, general);
+                .image(1, flat_view, general)
+                .image(2, sky_view, general);
             sample_writer.submit(device)?;
         }
         self.transition_all(ctx)?;
@@ -406,6 +416,7 @@ impl ScgiTargets {
         }
         images.extend(self.irradiance.iter().map(|i| i.image));
         images.extend(self.flat_normal.iter().map(|i| i.image));
+        images.extend(self.sky_open.iter().map(|i| i.image));
         let ops: Vec<ImageInitOp> = images
             .into_iter()
             .map(|image| ImageInitOp::color(image, vk::ImageLayout::GENERAL))
@@ -418,6 +429,7 @@ impl ScgiTargets {
         self.guides.clear();
         self.irradiance.clear();
         self.flat_normal.clear();
+        self.sky_open.clear();
         self.extent = vk::Extent2D::default();
         self.full_extent = vk::Extent2D::default();
         self.last_written_slot = None;

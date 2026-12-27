@@ -19,6 +19,7 @@
 @group(2) @binding(13) var guide_norm_in: texture_storage_2d<rgba16float, read>;
 @group(2) @binding(16) var scgi_irradiance_out: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(18) var flat_normal_tex: texture_2d<f32>;
+@group(2) @binding(19) var scgi_sky_open_out: texture_storage_2d<r32float, write>;
 
 struct PushUpsample {
     low_w: u32,
@@ -37,6 +38,7 @@ var<workgroup> lds_l0: array<vec4f, 16>;
 var<workgroup> lds_l1x: array<vec3f, 16>;
 var<workgroup> lds_l1y: array<vec3f, 16>;
 var<workgroup> lds_l1z: array<vec3f, 16>;
+var<workgroup> lds_sky_open: array<f32, 16>;
 
 fn low_texel_coord(low: vec2i) -> vec2i {
     return clamp(low, vec2i(0), vec2i(i32(push.low_w) - 1, i32(push.low_h) - 1));
@@ -63,16 +65,19 @@ fn cs_main(
             lds_gnorm[lid_idx] = gn;
             lds_l0[lid_idx] = vec4f(sample_l0.xyz, cov_signed);
             if (cov_signed > 0.0) {
-                let sample_l1x = textureLoad(scgi_l1x_in, low, 0).xyz;
+                let sample_l1x_tex = textureLoad(scgi_l1x_in, low, 0);
+                let sample_l1x = sample_l1x_tex.xyz;
                 let sample_l1y = textureLoad(scgi_l1y_in, low, 0).xyz;
                 let sample_l1z = textureLoad(scgi_l1z_in, low, 0).xyz;
                 lds_l1x[lid_idx] = l1_decode_rgb(sample_l1x, sample_l0.xyz);
                 lds_l1y[lid_idx] = l1_decode_rgb(sample_l1y, sample_l0.xyz);
                 lds_l1z[lid_idx] = l1_decode_rgb(sample_l1z, sample_l0.xyz);
+                lds_sky_open[lid_idx] = clamp(sample_l1x_tex.a, 0.0, 1.0);
             } else {
                 lds_l1x[lid_idx] = vec3f(0.0);
                 lds_l1y[lid_idx] = vec3f(0.0);
                 lds_l1z[lid_idx] = vec3f(0.0);
+                lds_sky_open[lid_idx] = 0.0;
             }
         } else {
             lds_gnorm[lid_idx] = vec3f(0.0);
@@ -80,6 +85,7 @@ fn cs_main(
             lds_l1x[lid_idx] = vec3f(0.0);
             lds_l1y[lid_idx] = vec3f(0.0);
             lds_l1z[lid_idx] = vec3f(0.0);
+            lds_sky_open[lid_idx] = 0.0;
         }
     }
     workgroupBarrier();
@@ -92,6 +98,7 @@ fn cs_main(
     let normal_raw = textureLoad(normal_tex, pixel, 0).xyz;
     if (depth <= 0.0 || dot(normal_raw, normal_raw) < 1e-8) {
         textureStore(scgi_irradiance_out, pixel, vec4f(0.0));
+        textureStore(scgi_sky_open_out, pixel, vec4f(1.0, 0.0, 0.0, 0.0));
         return;
     }
     let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(f32(push.full_w), f32(push.full_h));
@@ -125,6 +132,7 @@ fn cs_main(
     var acc_l1x = vec3f(0.0);
     var acc_l1y = vec3f(0.0);
     var acc_l1z = vec3f(0.0);
+    var acc_sky_open = 0.0;
     var valid_weight_sum = 0.0;
     var attempted_weight = 0.0;
 
@@ -188,11 +196,13 @@ fn cs_main(
         acc_l1x = acc_l1x + lds_l1x[idx] * weight;
         acc_l1y = acc_l1y + lds_l1y[idx] * weight;
         acc_l1z = acc_l1z + lds_l1z[idx] * weight;
+        acc_sky_open = acc_sky_open + lds_sky_open[idx] * weight;
         valid_weight_sum = valid_weight_sum + weight;
     }
 
     var irradiance = vec3f(0.0);
     var coverage = 0.0;
+    var sky_open = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
     if (valid_weight_sum > 1e-4) {
         let inv_w = 1.0 / valid_weight_sum;
         let l0 = acc_l0 * inv_w;
@@ -201,6 +211,7 @@ fn cs_main(
         let l1z = acc_l1z * inv_w;
         irradiance = max(scgi_evaluate(l0, l1x, l1y, l1z, shading_normal), vec3f(0.0));
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
+        sky_open = clamp(acc_sky_open * inv_w, 0.0, 1.0);
     } else if (attempted_weight <= 1e-4 && best_score > 0.0) {
         let bl0 = lds_l0[best_idx];
         irradiance = max(
@@ -208,6 +219,8 @@ fn cs_main(
             vec3f(0.0),
         );
         coverage = clamp(bl0.w, 0.0, 1.0);
+        sky_open = clamp(lds_sky_open[best_idx], 0.0, 1.0);
     }
     textureStore(scgi_irradiance_out, pixel, vec4f(irradiance, coverage));
+    textureStore(scgi_sky_open_out, pixel, vec4f(sky_open, 0.0, 0.0, 0.0));
 }

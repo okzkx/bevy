@@ -174,12 +174,16 @@ pub struct FeatureBlackboardOutputs {
     pub shadow_mask_set: Option<DescSet>,
     /// 表面缓存 GI（SCGI）只读采样集（供延迟合成与 SSR 消费）。
     pub scgi_set: Option<DescSet>,
+    /// 表面缓存 GI 常驻表只读描述符集（供透明前向单次 O(1) 查表消费）。
+    pub gi_set: Option<DescSet>,
     /// 写入主帧 UBO 的 16 字节 SCGI 打包摘要 `[enable, gi_intensity_bits, so_strength_bits, outdoor_factor_bits]`。
     pub gi_frame_summary: Option<[u32; 4]>,
     /// 相机处室外天空开放度（`0.0` = 封闭室内，`1.0` = 开阔室外；供昼夜校色与天气系统消费）。
     pub outdoor_sky_openness: Option<f32>,
     /// 环境光遮蔽（SSAO）采样集（含关闭态 1×1 白图兜底集，供延迟合成与 SSR 消费）。
     pub ssao_set: Option<DescSet>,
+    /// 直接局部光 SSAO 接触缝压实强度（0..1，SSAO 关闭时恒 0.0）。
+    pub ssao_direct_strength: f32,
     /// 自动曝光只读缓冲集（预留给后处理特性润色与基础呈现出口解耦）。
     pub exposure_set: Option<DescSet>,
     /// Bloom 泛光输出采样集（预留给后处理特性润色与基础呈现出口解耦）。
