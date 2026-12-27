@@ -28,16 +28,16 @@ use ash::vk;
 /// 各 GI pass 的 push constant 字节长度真源（集中落于资源层，消除 `resources ↔ passes` 双向依赖）。
 pub const GI_ALLOC_PUSH_SIZE: u32 = 32;
 pub const GI_FLAT_NORMAL_PUSH_SIZE: u32 = 8;
-pub const GI_EMISSIVE_PLAN_PUSH_SIZE: u32 = 56;
+pub const GI_EMISSIVE_PLAN_PUSH_SIZE: u32 = 4;
 pub const GI_LIGHT_SAMPLING_PUSH_SIZE: u32 = 8;
-pub const GI_SPATIAL_FILTER_PUSH_SIZE: u32 = 24;
-pub const GI_TEMPORAL_FILTER_PUSH_SIZE: u32 = 24;
+pub const GI_SPATIAL_FILTER_PUSH_SIZE: u32 = 12;
+pub const GI_TEMPORAL_FILTER_PUSH_SIZE: u32 = 16;
 pub const GI_SCREEN_GUIDE_PUSH_SIZE: u32 = 24;
-pub const GI_SCREEN_GATHER_PUSH_SIZE: u32 = 32;
-pub const GI_SCREEN_TEMPORAL_PUSH_SIZE: u32 = 24;
-pub const GI_DENOISE_PUSH_SIZE: u32 = 24;
+pub const GI_SCREEN_GATHER_PUSH_SIZE: u32 = 20;
+pub const GI_SCREEN_TEMPORAL_PUSH_SIZE: u32 = 16;
+pub const GI_DENOISE_PUSH_SIZE: u32 = 12;
 pub const GI_UPSAMPLE_PUSH_SIZE: u32 = 24;
-pub const GI_VIEW_PUSH_SIZE: u32 = 16;
+pub const GI_VIEW_PUSH_SIZE: u32 = 20;
 pub const VOXEL_WIRE_PUSH_SIZE: u32 = 32;
 
 const VERT_FRAG: vk::ShaderStageFlags =

@@ -10,7 +10,7 @@ pub mod estimate_probe;
 pub mod stats;
 
 pub use census::{read_gi_census, GiCensusParams};
-pub use commands::{apply_gi_settings, GiSetParams};
+pub use commands::{apply_gi_settings, settings_json, GiSetParams};
 pub use estimate_probe::{read_gi_estimate_probe, GiEstimateProbeParams};
 pub use stats::{
     camera_sky_openness, read_gi_stats, read_scgi_low_probe, read_scgi_stats, ui_snapshot,

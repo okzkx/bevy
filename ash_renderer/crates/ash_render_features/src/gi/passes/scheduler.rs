@@ -212,12 +212,18 @@ pub(crate) fn prepare_gi_frame(
     };
 
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
+    // IBL 开启时合成与估算均不消费常量 `ambient_color`，屏蔽其输入避免未用全局环境光误唤醒冻结门控。
+    let effective_ambient = if req.ibl_summary.0 != 0 {
+        [0.0; 4]
+    } else {
+        req.ambient_color
+    };
     // 冻结门控如实感知太阳、IBL 与均匀天空变化（禁止用相机头顶 64 射线屏蔽，防室内看窗外误冻结），
     // 真正全密闭暗室格由着色器内逐格 `stats.mean.w` 保护不闪烁。
     let gate_env_key = GiEnvKey::new(
         req.dir_to_light,
         req.light_color,
-        req.ambient_color,
+        effective_ambient,
         req.ibl_summary,
         req.sky_uniform,
     );
@@ -252,7 +258,7 @@ pub(crate) fn prepare_gi_frame(
     let response_out = state.response.step(GiResponseInput {
         dir_to_light: req.dir_to_light,
         light_color: req.light_color,
-        ambient_color: req.ambient_color,
+        ambient_color: effective_ambient,
         outdoor_factor: req.outdoor_factor,
         geometry_clean: req.geometry_clean,
         streaming_active: req.streaming_active,
@@ -376,8 +382,9 @@ pub(crate) fn prepare_gi_frame(
         // 屏幕消费链停跑时清空历史标记，防止恢复后误沿用过时的 1/4 屏时域历史。
         scgi.reset_history();
     }
-    let run_spatial = screen_chain && settings.spatial_filter;
-    let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
+    let world_filter_active = screen_chain || (settings.view == 13 && estimation_ready);
+    let run_spatial = world_filter_active && settings.spatial_filter;
+    let run_temporal = world_filter_active && settings.temporal_filter && history_contiguous;
     let multi_bounce_ready = settings.estimation && settings.multi_bounce && history_contiguous;
     // 多跳仅读未空间滤波的主缓冲，不再通过 bit1 回灌 filtered_irradiance0。
     let bounce_enabled = u32::from(multi_bounce_ready);
@@ -401,7 +408,6 @@ pub(crate) fn prepare_gi_frame(
         samples: budget_plan.samples,
         warmup: budget_plan.warmup,
         multi_bounce: u32::from(multi_bounce_ready),
-        light_samples: settings.light_samples,
         short_hysteresis: settings.short_hysteresis,
         emissive_intensity: settings.emissive_intensity,
         sun_response: response_out.sun_response,
@@ -460,7 +466,7 @@ pub(crate) fn prepare_gi_frame(
             (
                 Some(GiEmissivePlanDraw {
                     pass: plan_pass,
-                    push: pack_emissive_plan_push(req.instance_count, emissive_changed),
+                    push: pack_emissive_plan_push(req.instance_count),
                     groups: emissive_plan_groups(req.instance_count),
                     gi_set,
                     instance_set: req.instance_set,
@@ -536,9 +542,7 @@ pub(crate) fn prepare_gi_frame(
     let spatial_filter = run_spatial.then(|| GiSpatialFilterDraw {
         pass: pipelines.spatial_filter(),
         push: pack_spatial_filter_push(
-            true,
             SPATIAL_FILTER_TAPS,
-            frame_index,
             config.capacity,
             settings.spatial_radius,
         ),
@@ -549,7 +553,6 @@ pub(crate) fn prepare_gi_frame(
     let temporal_filter = run_temporal.then(|| GiTemporalFilterDraw {
         pass: pipelines.temporal_filter(),
         push: pack_temporal_filter_push(
-            true,
             config.capacity,
             frame_index,
             !run_spatial,
@@ -559,7 +562,7 @@ pub(crate) fn prepare_gi_frame(
         frame_set: req.frame_set,
         gi_set,
     });
-    let irradiance_source = if screen_chain {
+    let irradiance_source = if world_filter_active || estimation_ready {
         let src = if run_temporal {
             0
         } else if run_spatial {
@@ -596,6 +599,7 @@ pub(crate) fn prepare_gi_frame(
         config: &config,
         pipelines,
         extent,
+        irradiance_source,
         frame_set: req.frame_set,
         gbuffer_set: req.gbuffer_set,
         gi_set,
@@ -672,6 +676,7 @@ fn reset_inactive_state(
     state.gate.static_frames = 0;
     state.gate.frozen = false;
     scgi.reset_history();
+    tables.clear_last_full_gi();
     tables.publish_gate(GiGateSnapshot::default());
 }
 

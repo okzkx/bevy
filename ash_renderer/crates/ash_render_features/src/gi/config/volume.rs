@@ -1,9 +1,8 @@
 //! 格子系统 CPU 镜像：与 `shaders/common/gi/cell.wgsl` 同一组公式——体素尺寸、
-//! 球判据、级联归属、体积坐标、存储槽、cell 线性化与心跳距离。宿主侧只做两件事：
-//! 每帧算各级整数体素偏移（决定滚动是否触发）、给单元测试与 BRP 对账当参照。
+//! 球判据、级联归属、体积坐标、存储槽、cell 线性化与 9-tap 几何平法线。宿主侧只做两件事：
+//! 每帧算各级整数体素偏移（决定滚动是否触发）、给单元测试与 BRP 普查对账当参照。
 //!
 //! 两份实现必须逐式一致（同一取整语义、同一有符号正模）；改一处必须同步另一处。
-//! 口径推导见讲解《patch 池与格子系统讲解》。
 
 use bevy::math::{IVec3, Mat4, Vec2, Vec3, Vec4};
 
@@ -87,8 +86,8 @@ impl SurfaceCacheConfig {
         if !(self.voxel_min.is_finite() && (0.05..=64.0).contains(&self.voxel_min)) {
             out.push("voxel_min 须为有限值且落在 0.05..=64.0".to_owned());
         }
-        if !(8..=64).contains(&self.res) {
-            out.push("res 须落在 8..=64".to_owned());
+        if !(8..=64).contains(&self.res) || !self.res.is_multiple_of(2) {
+            out.push("res 须为 8..=64 内的偶数".to_owned());
         }
         if !(1..=MAX_CASCADES as u32).contains(&self.cascades) {
             out.push(format!("级联数须在 1..={MAX_CASCADES}"));
@@ -361,11 +360,10 @@ pub(crate) fn flat_normal(
     }
 }
 
-/// 播种与屏幕 gather 共用的 1/4 网格口径：本帧在 4×4 块内被播种的子像素（列, 行）。
+/// 1/4 屏播种轮转口径：本帧在 4×4 块内被 `patch_alloc` 播种的子像素（列, 行）。
 ///
 /// WGSL 同式见 `shaders/common/gi/lookup.wgsl` 的 `seed_subsample`：
-/// `sub = (frame·7) mod 16`，列 = `sub % 4`、行 = `sub / 4`。7 与 16 互质 → 16 帧走遍
-/// 整块且是双射（不是来回两点）。改动必须两边同步，否则 gather 的命中率读数不可信。
+/// `sub = (frame·7) mod 16`，列 = `sub % 4`、行 = `sub / 4`。7 与 16 互质 → 16 帧遍历整块且是双射。
 #[cfg(test)]
 pub(crate) fn seed_subsample(frame_index: u32) -> (u32, u32) {
     let sub = frame_index.wrapping_mul(7) % 16;
@@ -377,16 +375,6 @@ pub(crate) fn seed_subsample(frame_index: u32) -> (u32, u32) {
 #[cfg(test)]
 pub(crate) fn low_to_full(low: (u32, u32), sub: (u32, u32)) -> (u32, u32) {
     (low.0 * 4 + sub.0, low.1 * 4 + sub.1)
-}
-
-/// gather 的 3 个块内样本点：本帧播种点、它的对角、块心 `(1, 1)`。
-///
-/// 三点都落在同一个 4×4 块内。块心取四个中心像素的左上那个，
-/// 与 `low_to_full` 的整数算术一致。
-#[cfg(test)]
-pub(crate) fn gather_sample_offsets(frame_index: u32) -> [(u32, u32); 3] {
-    let (sx, sy) = seed_subsample(frame_index);
-    [(sx, sy), (3 - sx, 3 - sy), (1, 1)]
 }
 
 /// 高空鸟瞰与壳外视角连续焦点保护：

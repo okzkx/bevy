@@ -88,8 +88,10 @@ fn config_size_and_cell_count() {
     }
     .problems()
     .is_empty());
-    // 规格上下界守卫：防越界配置引起显存溢出或极小网格失效。
+    // 规格上下界与偶数 res 守卫：防越界配置引起显存溢出或奇 res 半体素不对称。
     assert!(!SurfaceCacheConfig { res: 4, ..CONFIG }.problems().is_empty());
+    assert!(!SurfaceCacheConfig { res: 33, ..CONFIG }.problems().is_empty());
+    assert!(SurfaceCacheConfig { res: 48, ..CONFIG }.problems().is_empty());
     assert!(!SurfaceCacheConfig { res: 128, ..CONFIG }.problems().is_empty());
     assert!(!SurfaceCacheConfig {
         capacity: 512,
@@ -343,20 +345,6 @@ fn low_to_full_matches_seeding_formula() {
             let expected = (low.0 * 4 + sub_index % 4, low.1 * 4 + sub_index / 4);
             let actual = low_to_full(low, seed_subsample(frame));
             assert_eq!(actual, expected, "frame={frame} low={low:?}");
-        }
-    }
-}
-
-#[test]
-fn gather_samples_stay_inside_block() {
-    for frame in 0..20u32 {
-        let (sx, sy) = seed_subsample(frame);
-        let points = gather_sample_offsets(frame);
-        assert_eq!(points[0], (sx, sy), "第一个样本必须与播种同格");
-        assert_eq!(points[1], (3 - sx, 3 - sy), "第二个样本是对角");
-        assert_eq!(points[2], (1, 1), "块心固定 (1,1)");
-        for (px, py) in points {
-            assert!(px < 4 && py < 4, "frame={frame} 样本 ({px},{py}) 越出 4×4 块");
         }
     }
 }

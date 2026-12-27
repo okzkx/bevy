@@ -21,10 +21,7 @@
 struct PushDenoise {
     low_w: u32,
     low_h: u32,
-    full_w: u32,
-    full_h: u32,
     step: u32,
-    reserved: u32,
 }
 var<immediate> push: PushDenoise;
 

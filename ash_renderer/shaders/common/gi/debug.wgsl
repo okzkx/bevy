@@ -69,6 +69,8 @@ struct EstimateViewInput {
     variance: f32,
     // 沿 patch 法线求值的辐照度 E(n)（l0 + l1·n）。
     irradiance: f32,
+    // 数值告警状态：0 = 正常，1 = NaN（品红告警），2 = Inf/越界（纯绿告警）。
+    irradiance_alert: u32,
     // 本帧样本档、帧稀释步长与本帧是否被跳过。
     samples: u32,
     stride: u32,
@@ -123,6 +125,16 @@ fn rank_color(rank: u32) -> vec3f {
     return vec3f(0.90, 0.15, 0.12);
 }
 
+fn irradiance_alert_color(alert: u32, e: f32) -> vec3f {
+    if (alert == 1u) {
+        return vec3f(1.0, 0.0, 1.0);
+    }
+    if (alert == 2u) {
+        return vec3f(0.0, 1.0, 0.0);
+    }
+    return irradiance_color(e);
+}
+
 fn estimate_view_color(view: u32, input: EstimateViewInput) -> vec3f {
     switch view {
         case 9u: {
@@ -131,19 +143,31 @@ fn estimate_view_color(view: u32, input: EstimateViewInput) -> vec3f {
             }
             return estimate_sample_color(input.samples, input.stride, input.skipped);
         }
-        case 10u: { return select(vec3f(0.08), irradiance_color(input.irradiance), input.has_patch); }
+        case 10u: {
+            return select(
+                vec3f(0.08),
+                irradiance_alert_color(input.irradiance_alert, input.irradiance),
+                input.has_patch,
+            );
+        }
         case 11u: { return select(vec3f(0.08), variance_color(input.variance), input.has_patch); }
         case 12u: {
             return select(vec3f(0.08), convergence_color(input.update_count, input.update_max), input.has_patch);
         }
-        case 13u: { return select(vec3f(0.08), rank_color(input.rank), input.has_patch); }
+        case 13u: {
+            return select(
+                vec3f(0.08),
+                irradiance_alert_color(input.irradiance_alert, input.irradiance),
+                input.has_patch,
+            );
+        }
         default: { return vec3f(0.0); }
     }
 }
 
 // 子视图统一调色（覆盖图与方片共用；视图 6 的顶部条只在覆盖图里另画）。
 // 编号：0 关 / 1 覆盖 / 2 级联 / 3 桶 / 4 rank / 5 心跳 / 6 池水位 / 7 位置偏离 /
-// 8 cell 归属 / 9 样本档与稀释 / 10 辐照度 / 11 方差 / 12 更新次数 / 13 rank 分布。
+// 8 cell 归属 / 9 样本档与稀释 / 10 原始辐照度 / 11 方差 / 12 更新次数 / 13 滤波后世界辐照度。
 fn view_color(
     view: u32,
     cell: u32,
@@ -162,9 +186,24 @@ fn view_color(
         case 1u: { return coverage_color(patch_index); }
         case 2u: { return cascade_color(cascade); }
         case 3u: { return bucket_color(bucket); }
-        case 4u: { return select(vec3f(0.95, 0.80, 0.20), vec3f(0.15, 0.85, 0.25), estimate.rank == 0u); }
-        case 5u: { return age_color(age, evict_age); }
-        case 7u: { return deviation_color(deviation); }
+        case 4u: {
+            if (patch_index == INVALID_PATCH) {
+                return vec3f(0.08);
+            }
+            return rank_color(estimate.rank);
+        }
+        case 5u: {
+            if (patch_index == INVALID_PATCH) {
+                return vec3f(0.08);
+            }
+            return age_color(age, evict_age);
+        }
+        case 7u: {
+            if (patch_index == INVALID_PATCH) {
+                return vec3f(0.08);
+            }
+            return deviation_color(deviation);
+        }
         case 8u: { return hash_color(cell / BUCKETS_PER_CELL); }
         default: { return hash_color(cell); }
     }

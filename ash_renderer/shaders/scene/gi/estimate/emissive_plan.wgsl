@@ -14,8 +14,6 @@
 var<immediate> push: PushEmissivePlan;
 struct PushEmissivePlan {
     instance_count: u32,
-    changed_count: u32,
-    slots: array<u32, 12>,
 }
 
 @compute @workgroup_size(64)

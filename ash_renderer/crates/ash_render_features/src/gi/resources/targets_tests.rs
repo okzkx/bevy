@@ -82,3 +82,36 @@ fn per_pixel_sky_openness_energy_conservation_and_ssao_denoise_contracts_hold() 
     let evict = include_str!("../../../../../shaders/scene/gi/cache/eviction.wgsl");
     assert!(evict.contains("let drift_limit = max(0.15, rel_sigma * ema_sigma_scale * 2.5);"));
 }
+
+#[test]
+fn debug_view_war_barrier_and_l1_decode_contracts_hold() {
+    use crate::gi::port::stats::decode_l1_axis;
+    use crate::gi::resources::{GI_LIGHT_SAMPLE_CAPACITY, COUNTER_SCREEN_SEED_ATTEMPTS};
+    use crate::gi::config::GI_PARAM_RANGES;
+
+    assert!(*GI_PARAM_RANGES.light_samples.end() <= GI_LIGHT_SAMPLE_CAPACITY);
+    assert_eq!(COUNTER_SCREEN_SEED_ATTEMPTS, 4);
+
+    // 验证 L1 8-bit UNORM 物理还原往返：128 码点严格归零，偏置线性映射 [-2, 2] * l0。
+    let l0 = [100.0_f32, 200.0, 50.0];
+    assert_eq!(decode_l1_axis(&[128, 128, 128, 0], l0), [0.0, 0.0, 0.0]);
+    let pos = decode_l1_axis(&[192, 64, 128, 0], l0);
+    assert!((pos[0] - 100.0 * (64.0 / 255.0) * 4.0).abs() < 1e-3);
+    assert!((pos[1] + 200.0 * (64.0 / 255.0) * 4.0).abs() < 1e-3);
+    assert_eq!(pos[2], 0.0);
+
+    let dbg = include_str!("../../../../../shaders/common/gi/debug.wgsl");
+    let view = include_str!("../../../../../shaders/scene/gi/debug/patch_view.wgsl");
+    let frame_draw = include_str!("../passes/frame_draw.rs");
+    let alloc = include_str!("../../../../../shaders/scene/gi/cache/patch_alloc.wgsl");
+    assert!(dbg.contains("fn irradiance_alert_color("));
+    assert!(dbg.contains("if (patch_index == INVALID_PATCH)"));
+    assert!(view.contains("fn classify_irradiance_alert("));
+    assert!(view.contains("fn load_active_world_irradiance("));
+    assert!(view.contains("if (push.irradiance_source == 1u)"));
+    assert!(view.contains("if (push.view == 13u)"));
+    assert!(view.contains("display_to_linear(vec3f(clamp(irr.a, 0.0, 1.0)))"));
+    assert!(alloc.contains("atomicAdd(&counters[4], 1u);"));
+    assert!(frame_draw.contains("vk::PipelineStageFlags::VERTEX_SHADER"));
+    assert!(frame_draw.contains("vk::PipelineStageFlags::FRAGMENT_SHADER"));
+}

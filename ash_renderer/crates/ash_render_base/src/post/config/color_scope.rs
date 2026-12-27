@@ -36,7 +36,7 @@ pub const COLOR_SCOPE_HEADER_WIDTH: usize = 2;
 pub const COLOR_SCOPE_HEADER_HEIGHT: usize = 3;
 pub const COLOR_SCOPE_HEADER_FRAME: usize = 4;
 
-/// 颜色校验开关（egui「颜色」页与 BRP `color_scope_set` 写同一份）。
+/// 颜色校验开关（外置编辑器与 BRP `color_scope_set` 写同一份）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Resource)]
 pub struct ColorScopeSettings {
     /// 显式总开关，默认关：关时整段录制跳过，命令序列与没有本模块时相同。

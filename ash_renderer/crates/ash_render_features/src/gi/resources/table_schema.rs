@@ -58,7 +58,7 @@ pub const GI_EMISSIVE_CDF_SIZE: u64 =
 pub const GI_PATCH_DIRTY_CAPACITY: u32 = 24;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
-pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096;
+pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 1024;
 pub const GI_BOUNCE_REQUEST_SIZE: u64 = 48;
 
 pub const RING_FLIP: usize = 0;
@@ -70,9 +70,8 @@ pub const COUNTER_ALLOC: usize = 0;
 pub const COUNTER_FAILED: usize = 1;
 pub const COUNTER_FREED: usize = 2;
 pub const COUNTER_DEFRAG_MOVED: usize = 3;
-pub const COUNTER_VIEW_HOLES: usize = 4;
-pub const COUNTER_VIEW_DEVIATION: usize = 5;
-pub const COUNTER_VIEW_COVERED: usize = 6;
+/// 屏幕播种专属分配尝试计数（独立于离屏 bounce_alloc，用作 seed.accept_rate 精确分母）。
+pub const COUNTER_SCREEN_SEED_ATTEMPTS: usize = 4;
 pub const COUNTER_SEED_ACCEPT: usize = 7;
 pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
 pub const COUNTER_EST_RAYS: usize = 9;
@@ -128,6 +127,22 @@ pub(super) fn gi_frame_after_submission(
     has_gi.then_some(frame)
 }
 
+/// 解析诊断探针可读取的 GI 帧元数据：活跃帧优先返回当帧，冻结态回退最近一次完整 GI 提交并标 `frozen = true`。
+#[must_use]
+pub fn resolve_probe_gi_frame(
+    submitted: Option<SubmittedGiFrame>,
+    last_full: Option<SubmittedGiFrame>,
+    frozen: bool,
+) -> Option<(SubmittedGiFrame, bool)> {
+    if let Some(frame) = submitted {
+        Some((frame, false))
+    } else if frozen {
+        last_full.map(|frame| (frame, true))
+    } else {
+        None
+    }
+}
+
 /// 显存读数（BRP 出账）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SurfaceCacheMemory {
@@ -153,14 +168,12 @@ pub struct GiEmissiveBuildStat {
 }
 
 impl GiEmissiveBuildStat {
+    /// 记录一次自发光三角形全表重排构建：`emissive_plan.wgsl` 恒扫全部在场实例并重算两级 CDF，
+    /// `changed` 仅保留触发本次重建的模型脏槽数供诊断，`full_frames` 如实累加。
     pub fn note(&mut self, changed: u32) {
-        self.incremental = changed > 0;
+        self.incremental = false;
         self.changed = changed;
-        if changed > 0 {
-            self.incremental_frames += 1;
-        } else {
-            self.full_frames += 1;
-        }
+        self.full_frames += 1;
     }
 }
 
@@ -212,6 +225,10 @@ mod tests {
         };
         assert_eq!(gi_frame_after_submission(frame, true), Some(frame));
         assert_eq!(gi_frame_after_submission(frame, false), None);
+        assert_eq!(resolve_probe_gi_frame(Some(frame), Some(frame), false), Some((frame, false)));
+        assert_eq!(resolve_probe_gi_frame(None, Some(frame), true), Some((frame, true)));
+        assert_eq!(resolve_probe_gi_frame(None, Some(frame), false), None);
+        assert_eq!(resolve_probe_gi_frame(None, None, true), None);
     }
 
     #[test]

@@ -28,4 +28,5 @@ fn freeze_gate_does_not_mask_sun_or_env_changes_when_camera_is_indoors() {
     let src = include_str!("scheduler.rs");
     assert!(!src.contains("enclosed_indoor"));
     assert!(src.contains("let gate_env_bake = req.env_bake;"));
+    assert!(src.contains("let effective_ambient = if req.ibl_summary.0 != 0"));
 }

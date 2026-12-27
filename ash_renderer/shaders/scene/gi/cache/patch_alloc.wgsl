@@ -329,10 +329,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     patch_geometry[slot].normal = vec4f(n, 0.0);
     patch_irradiance0[slot] = irradiance;
     patch_irradiance1[slot] = irradiance;
-    // b14/b15 跟着 patch 身份复用，首次估计不能继承此槽上一条 patch 的历史。
+    // b14/b15 随 patch 槽位复用，新身份清零完整 32-bit 帧戳（l0.w 与 l1x.w），防继承旧历史。
     filtered_irradiance0[slot] = irradiance;
     filtered_irradiance1[slot] = irradiance;
     filtered_irradiance1[slot].l0.w = 0.0;
+    filtered_irradiance1[slot].l1x.w = 0.0;
     patch_statistics[slot].mean = vec4f(irradiance.l0.xyz, 0.0);
     patch_statistics[slot].variance = vec4f(0.0, 0.0, 0.0, seed.sky_open);
     patch_statistics[slot].state = 0u;
@@ -353,6 +354,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let rc = atomicLoad(&ring[4u + flip * 4u + 1u]);
     atomicMax(&dispatch_args[4], (rc + 63u) / 64u);
     atomicAdd(&counters[0], 1u);
+    // 仅统计屏幕播种新槽（排除离屏 bounce_alloc），作为 seed.accept_rate 的精确分母。
+    atomicAdd(&counters[4], 1u);
     let active_count = atomicAdd(&ring[1], 1u) + 1u;
     atomicMax(&ring[2], active_count);
 }

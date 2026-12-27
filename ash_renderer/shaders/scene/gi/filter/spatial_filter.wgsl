@@ -13,7 +13,7 @@
 // - set0 b0：帧 UBO（只保证与其它 compute 的集序一致，本文件不读它的字段）。
 // - set1：GI 表（b0 cell→patch / b2 几何 / b3+b4 辐照度双份 / b5 统计 / b6 patch→cell /
 //   b9 GI UBO / b14 输出）。
-// - push（`var<immediate>`，24B）：开关 / 样本数 / 帧号 / 池容量 / 半径倍数。
+// - push（`var<immediate>`，12B）：样本数 / 池容量 / 半径倍数。
 // #import core/frame
 // #import gi/cell
 // #import gi/lookup
@@ -33,18 +33,12 @@
 
 // push 布局与 `ash_render_features::gi::passes::world_filter::pack_spatial_filter_push` 一一对应。
 struct PushSpatialFilter {
-    // 0 = 直拷（A 与源逐位一致）；1 = 滤波。
-    enabled: u32,
-    // 每 patch 的抖动样本数（1..8）。
+    // 对称 8 邻切平面采样点数（1..=8）。
     taps: u32,
-    // 帧号：抖动序列的样本起点偏移（同帧同 patch 确定）。
-    frame_index: u32,
     // 池容量（`gi.volume.w` 的冗余副本，防越界读写）。
     capacity: u32,
     // 切平面采样半径（体素边长的倍数）。
     radius_cells: f32,
-    // 对齐填充（保持 24B）。
-    reserved: f32,
 }
 var<immediate> push: PushSpatialFilter;
 
@@ -219,7 +213,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let source = patch_irradiance_at(slot);
     var out: PatchIrradiance = source;
     let statistics = patch_statistics[slot];
-    if (push.enabled != 0u && neighbor_usable(statistics)) {
+    if (neighbor_usable(statistics)) {
         out = spatial_filter(slot, cell, source, statistics);
     }
     filtered_irradiance0[slot] = out;

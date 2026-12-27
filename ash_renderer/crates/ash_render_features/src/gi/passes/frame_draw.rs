@@ -1,4 +1,4 @@
-//! ⑤ 屏幕前光照 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
+//! 屏幕前光照（`PreLighting`）GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
 //! 世界准备/分配/估计/滤波（GPU-driven Indirect Dispatch）→ 屏幕消费链 →
 //! 160B 异步统计回读拷贝 + 末段屏障。
 
@@ -24,7 +24,7 @@ use super::screen_chain::{
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
 use super::world_prep::{GiAllocDraw, GiFlatNormalDraw};
 
-/// ⑤ 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
+/// 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
 pub struct GiFrameDraw {
     pub scrolling: Option<ComputeHandles>,
     pub scrolling_groups: u32,

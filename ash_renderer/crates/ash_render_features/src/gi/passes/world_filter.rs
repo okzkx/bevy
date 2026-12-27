@@ -33,15 +33,13 @@ impl GiSpatialFilterDraw {
 
 #[must_use]
 pub fn pack_spatial_filter_push(
-    enabled: bool,
     taps: u32,
-    frame_index: u32,
     capacity: u32,
     radius_cells: f32,
 ) -> [u8; GI_SPATIAL_FILTER_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_SPATIAL_FILTER_PUSH_SIZE as usize];
-    put_u32s(&mut push, 0, &[u32::from(enabled), taps, frame_index, capacity]);
-    put_f32(&mut push, 16, radius_cells);
+    put_u32s(&mut push, 0, &[taps, capacity]);
+    put_f32(&mut push, 8, radius_cells);
     push
 }
 
@@ -71,19 +69,14 @@ impl GiTemporalFilterDraw {
 
 #[must_use]
 pub fn pack_temporal_filter_push(
-    enabled: bool,
     capacity: u32,
     frame_index: u32,
     read_raw: bool,
     smoothing: f32,
 ) -> [u8; GI_TEMPORAL_FILTER_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_TEMPORAL_FILTER_PUSH_SIZE as usize];
-    put_u32s(
-        &mut push,
-        0,
-        &[u32::from(enabled), capacity, frame_index, u32::from(read_raw)],
-    );
-    put_f32(&mut push, 16, smoothing);
+    put_u32s(&mut push, 0, &[capacity, frame_index, u32::from(read_raw)]);
+    put_f32(&mut push, 12, smoothing);
     push
 }
 
@@ -93,14 +86,15 @@ mod tests {
 
     #[test]
     fn filter_push_layouts() {
-        let sp = pack_spatial_filter_push(true, 4, 77, 65_536, 1.5);
-        assert_eq!(u32::from_le_bytes(sp[0..4].try_into().unwrap()), 1);
-        assert!((f32::from_le_bytes(sp[16..20].try_into().unwrap()) - 1.5).abs() < f32::EPSILON);
-        let off = pack_spatial_filter_push(false, 4, 3, 1024, 2.0);
-        assert_eq!(u32::from_le_bytes(off[0..4].try_into().unwrap()), 0);
-        let tp = pack_temporal_filter_push(true, 65_536, 9, true, 0.75);
-        assert_eq!(u32::from_le_bytes(tp[12..16].try_into().unwrap()), 1);
-        assert!((f32::from_le_bytes(tp[16..20].try_into().unwrap()) - 0.75).abs() < f32::EPSILON);
+        let sp = pack_spatial_filter_push(8, 65_536, 1.5);
+        assert_eq!(u32::from_le_bytes(sp[0..4].try_into().unwrap()), 8);
+        assert_eq!(u32::from_le_bytes(sp[4..8].try_into().unwrap()), 65_536);
+        assert!((f32::from_le_bytes(sp[8..12].try_into().unwrap()) - 1.5).abs() < f32::EPSILON);
+        let tp = pack_temporal_filter_push(65_536, 9, true, 0.75);
+        assert_eq!(u32::from_le_bytes(tp[0..4].try_into().unwrap()), 65_536);
+        assert_eq!(u32::from_le_bytes(tp[4..8].try_into().unwrap()), 9);
+        assert_eq!(u32::from_le_bytes(tp[8..12].try_into().unwrap()), 1);
+        assert!((f32::from_le_bytes(tp[12..16].try_into().unwrap()) - 0.75).abs() < f32::EPSILON);
     }
 
     #[test]

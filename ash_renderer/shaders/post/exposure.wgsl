@@ -7,8 +7,8 @@
 //   ① cs_measure：把 HDR 按 EXPOSURE_TILES 网格切成 tile，每 tile 采 4×4 个点，
 //      写入 log2(luma) 的 tile 均值到 measures[]（长度 = tile 数）。
 //      取对数是为了让"少数很亮的窗/灯"不会把整帧曝光压死（几何平均的口径）。
-//   ② cs_adapt：单线程读满 measures[]，得到本帧 avg_log2；与上一帧的适应值做
-//      指数逼近（亮适应快、暗适应慢，与人眼一致），再由 key 反解曝光倍数：
+//   ② cs_adapt：单线程经 256 桶 EV 直方图剔除最低 10% 与最高 5% 极端块求截尾均值 avg_log2，
+//      与上一帧的适应值做指数逼近（亮适应快、暗适应慢，与人眼一致），再由 key 反解曝光倍数：
 //          scale = clamp(key / 2^adapted, min_scale, max_scale)
 //      结果写 state[0] = (adapted_log2, scale, avg_log2, 1.0)。w = 1 表示已初始化。
 //

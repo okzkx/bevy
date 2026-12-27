@@ -103,6 +103,16 @@ impl GiFeature {
         Ok(())
     }
 
+    /// 若上一帧自适应调整了表面缓存规格，且用户仍开启 `auto_volume`，则同步回写到 ECS `GiSettings`。
+    fn flush_adapted_config(&mut self, world: &mut World) {
+        if let Some(adapted) = self.pending_adapted_config.take()
+            && let Some(mut s) = world.get_resource_mut::<GiSettings>()
+            && s.auto_volume
+        {
+            s.config = adapted;
+        }
+    }
+
     /// 供昼夜校色读取的相机上半球纯几何天空开放度（GI 关闭或无样本时返回 `None`）。
     #[must_use]
     pub fn camera_sky_openness(&self) -> Option<f32> {
@@ -160,24 +170,14 @@ impl RenderFeature for GiFeature {
     }
 
     fn extract_settings(&mut self, world: &mut World) {
-        if let Some(adapted) = self.pending_adapted_config.take()
-            && let Some(mut s) = world.get_resource_mut::<GiSettings>()
-            && s.auto_volume
-        {
-            s.config = adapted;
-        }
+        self.flush_adapted_config(world);
         if let Some(&s) = world.get_resource::<GiSettings>() {
             self.settings = s;
         }
     }
 
     fn flush_world_updates(&mut self, world: &mut World) {
-        if let Some(adapted) = self.pending_adapted_config.take()
-            && let Some(mut s) = world.get_resource_mut::<GiSettings>()
-            && s.auto_volume
-        {
-            s.config = adapted;
-        }
+        self.flush_adapted_config(world);
     }
 
     fn on_frame_begin(&mut self) {
