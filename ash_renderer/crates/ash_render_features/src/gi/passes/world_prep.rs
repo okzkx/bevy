@@ -1,7 +1,7 @@
-//! 世界侧前置准备 pass：滚动 / 淘汰 / 整理组数计算与屏幕播种录制束。
+//! 世界侧前置准备 pass：滚动 / 淘汰 / 整理组数计算、全分辨率 9-tap 几何平法线重建与屏幕播种录制束。
 //!
-//! `GiAllocDraw::record` 尾部发 `Handoff::ComputeIndirectReadWrite`，
-//! 闭合播种写表与下游计算读写及间接派发之间的同步依赖。
+//! `GiFlatNormalDraw::record` 尾屏障闭合平法线共享图写后计算读；`GiAllocDraw::record` 尾部发
+//! `Handoff::ComputeIndirectReadWrite`，闭合播种写表与下游计算读写及间接派发之间的同步依赖。
 
 use ash::{vk, Device};
 

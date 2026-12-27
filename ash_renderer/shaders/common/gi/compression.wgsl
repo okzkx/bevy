@@ -9,32 +9,12 @@
 const L1_ENCODE_SCALE: f32 = 0.25;
 // 8-bit UNORM 精确可表示零点（128/255），保证零方向编解码往返零误差。
 const L1_ZERO_CODE: f32 = 128.0 / 255.0;
+// 有符号 RGBA16F `scgi_l0.w` 哨兵：负值专表体积内查表全未命中空洞，0.0 专表天空或体积外。
+const SCGI_INTERNAL_MISS_COV: f32 = -1.0;
 
 // 将法线安全归一化并翻转到面向相机侧，阻断零法线退化产生 NaN。
 fn scgi_face_normal(n: vec3f, p: vec3f, camera: vec3f) -> vec3f {
     return face_forward(safe_normalize(n, vec3f(0.0, 1.0, 0.0)), camera - p);
-}
-
-// 几何引导使用深度差分平面法线，避免法线贴图高频微凹凸破坏切平面连续性。
-fn scgi_stable_guide_normal(
-    depths: texture_2d<f32>, pixel: vec2i, full: vec2u, p: vec3f, depth: f32,
-    fallback: vec3f, inv_view_proj: mat4x4f, camera: vec3f,
-) -> vec3f {
-    let last = vec2i(full) - vec2i(1);
-    let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(full);
-    let texel = vec2f(1.0) / vec2f(full);
-    let n = flat_normal(
-        p, uv, texel, depth,
-        textureLoad(depths, clamp(pixel + vec2i(-1, 0), vec2i(0), last), 0).r,
-        textureLoad(depths, clamp(pixel + vec2i(1, 0), vec2i(0), last), 0).r,
-        textureLoad(depths, clamp(pixel + vec2i(0, 1), vec2i(0), last), 0).r,
-        textureLoad(depths, clamp(pixel + vec2i(0, -1), vec2i(0), last), 0).r,
-        inv_view_proj, camera,
-    );
-    if (dot(n, n) < 1e-8) {
-        return scgi_face_normal(fallback, p, camera);
-    }
-    return n;
 }
 
 // 按真实世界位置到两侧切平面的距离拒绝跨层样本（高斯平方停边权，对齐 Unity 双边核）。

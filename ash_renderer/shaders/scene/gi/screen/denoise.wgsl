@@ -1,7 +1,7 @@
-// 1/4 屏幕 À-Trous 双边去噪 v2（2D 8×8 workgroup）：
-// - 直接读取 screen_guide 预计算的 FP32 世界位置与稳定平面法线，零 G-buffer 读取与零 mat4 乘法；
+// 1/4 屏幕 À-Trous 双边去噪（2D 8×8 workgroup）：
+// - 直接读取 screen_guide 预计算的 FP32 世界位置与 9-tap 几何平法线，零 G-buffer 读取与零 mat4 乘法；
 // - 全彩 3×RGBA8_UNORM L1 先按各自像素 L0 解码成 RGB 向量再按双边权重加权，避免跨色域失真；
-// - RGB 为有效覆盖上的条件辐照度，alpha 独立表示有效覆盖率。
+// - 严格区分体积外 0.0（早退并参与外缘淡出）与体积内未命中 -1.0（跳过 attempted_weight 防暗室漏天光）。
 // #import core/frame
 // #import gi/cell
 // #import gi/compression
@@ -35,14 +35,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let low = vec2i(gid.xy);
     let center_gpos = textureLoad(guide_pos_in, low);
-    let center_gnorm = textureLoad(guide_norm_in, low);
-    if (!(center_gpos.w > 0.0)) {
+    let center_l0 = textureLoad(scgi_l0_in, low, 0);
+    // 天空或体积外像素（center_l0.w == 0.0）立即写零早退，禁止 À-Trous 将体积内辐照度向外膨胀。
+    if (!(center_gpos.w > 0.0) || center_l0.w == 0.0) {
         textureStore(scgi_l0_out, low, vec4f(0.0));
         textureStore(scgi_l1x_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         textureStore(scgi_l1y_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         textureStore(scgi_l1z_out, low, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
         return;
     }
+    let center_gnorm = textureLoad(guide_norm_in, low);
 
     let center_position = center_gpos.xyz;
     let center_normal = center_gnorm.xyz;
@@ -80,14 +82,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                     inv_geom_scale,
                 );
             }
-            // 内部未命中空洞（sample_l0.w == 0）直接跳过不计入 attempted_weight，
-            // 仅将 outer_volume_fade 传递给覆盖率通道，杜绝室内空邻域把 cov 拖低漏进露天晴空。
-            let sample_l0 = textureLoad(scgi_l0_in, coord, 0);
-            let sample_cov = clamp(sample_l0.w, 0.0, 1.0);
-            if (sample_cov <= 0.0) {
+            // 仅跳过体积内查表未命中空洞（sample_l0.w < 0.0）；体积外零覆盖（0.0）正常计入 attempted_weight 维持外缘平滑淡出。
+            let sample_l0 = select(textureLoad(scgi_l0_in, coord, 0), center_l0, dx == 0 && dy == 0);
+            if (sample_l0.w < 0.0) {
                 continue;
             }
             attempted_weight = attempted_weight + geometry_weight;
+            let sample_cov = clamp(sample_l0.w, 0.0, 1.0);
             let weight = geometry_weight * sample_cov;
             if (weight <= 0.0) {
                 continue;
@@ -107,7 +108,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var out_l1x = vec3f(L1_ZERO_CODE);
     var out_l1y = vec3f(L1_ZERO_CODE);
     var out_l1z = vec3f(L1_ZERO_CODE);
-    var coverage = 0.0;
+    var coverage = select(0.0, SCGI_INTERNAL_MISS_COV, center_l0.w < 0.0);
     if (valid_weight_sum > 0.0) {
         out_l0 = acc_l0 / valid_weight_sum;
         out_l1x = l1_encode_rgb(acc_l1x / valid_weight_sum, out_l0);

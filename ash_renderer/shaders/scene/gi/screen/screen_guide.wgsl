@@ -67,9 +67,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         n = scgi_face_normal(normal_raw, p, frame.camera_pos.xyz);
     } else {
         let fn_raw = textureLoad(flat_normal_tex, vec2i(guide_pixel), 0).xyz;
+        // flat_normal_tex 已在 FP32 下完成朝相机翻正，仅归一化不二次翻面。
         n = select(
             scgi_face_normal(normal_raw, p, frame.camera_pos.xyz),
-            scgi_face_normal(fn_raw, p, frame.camera_pos.xyz),
+            normalize(fn_raw),
             dot(fn_raw, fn_raw) >= 1e-8,
         );
     }

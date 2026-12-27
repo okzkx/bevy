@@ -60,19 +60,18 @@ fn gi_restart_cannot_reuse_frozen_counter_history() {
 }
 
 #[test]
-fn viewport_border_normals_use_valid_inward_differences() {
-    let source = include_str!("../../../../shaders/common/gi/cell.wgsl");
+fn nine_tap_flat_normal_guards_discontinuities_and_degeneracy() {
+    let source = include_str!("../../../../shaders/scene/gi/screen/flat_normal_resolve.wgsl");
     for guard in [
-        "uv.x >= texel.x && uv.x <= 1.0 - texel.x",
-        "uv.x < texel.x",
-        "uv.x > 1.0 - texel.x",
-        "uv.y < texel.y",
-        "uv.y > 1.0 - texel.y",
-        "dot(cross_normal, cross_normal) < 1e-24",
+        "const FLAT_NORMAL_REL_TOL: f32 = 0.005;",
+        "fn side_extrap_error(",
+        "fn side_is_continuous(",
+        "min(abs(2.0 * d1 - d2 - d_c), e1)",
+        "dot(cross_n, cross_n) >= 1e-24",
     ] {
         assert!(
             source.contains(guard),
-            "missing border/degeneracy guard: {guard}"
+            "missing 9-tap flat_normal guard: {guard}"
         );
     }
     for (t, b) in [
@@ -163,8 +162,13 @@ fn screen_gather_uses_jittered_rank0_lookup_and_center_floor() {
     assert!(source.contains("(st.state & 0xFFu) == 0u"));
     assert!(source.contains("gi_tangent_basis("));
     assert!(source.contains("for (var i = 0u; i < n_samples; i = i + 1u)"));
+    assert!(source.contains("store_internal_miss("));
     assert!(source.contains("l1_encode_rgb("));
     assert!(!source.contains("let coverage = 1.0;"));
+    let gbuf = include_str!("../../../../shaders/scene/lighting/gbuffer_composite.wgsl");
+    let refl = include_str!("../../../../shaders/scene/reflection/reflection_composite.wgsl");
+    assert!(gbuf.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
+    assert!(refl.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
 }
 
 #[test]

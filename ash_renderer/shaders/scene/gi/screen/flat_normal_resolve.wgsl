@@ -25,25 +25,24 @@ fn load_depth_checked(coord: vec2i, dims: vec2i) -> f32 {
     return textureLoad(depth_tex, coord, 0).r;
 }
 
-// 计算单侧二阶 NDC 外推误差：d1 为天空或越界返回极大惩罚；缺 d2 时以一阶差加微惩罚兜底。
+// 计算单侧二阶 NDC 外推误差：d1 为天空或越界返回极大惩罚；d2 有效时取二阶外推与带微偏置一阶差的较小值，
+// 保证 3px 以上共面斜墙优先二阶外推，同时避免 2px 窄框因 d2 跌落背景而反选邻侧深度断层。
+const FLAT_NORMAL_REL_TOL: f32 = 0.005;
+
 fn side_extrap_error(d_c: f32, d1: f32, d2: f32) -> f32 {
     if (d1 <= 0.0) {
         return 1e30;
     }
+    let e1 = abs(d1 - d_c) + 1e-4 * d_c;
     if (d2 > 0.0) {
-        return abs(2.0 * d1 - d2 - d_c);
+        return min(abs(2.0 * d1 - d2 - d_c), e1);
     }
-    return abs(d1 - d_c) + 1e-4 * d_c;
+    return e1;
 }
 
-// 校验胜出侧是否属于连续几何表面（兼容极掠射共面与 2px 细台阶，拦截 1px 细丝跨背景拉伸）。
+// 校验胜出侧是否属于连续几何表面（0.5% Reverse-Z 相对容差，阻断 1px 细丝与高浮雕跨深度断层差分）。
 fn side_is_continuous(d_c: f32, d1: f32, err: f32) -> bool {
-    if (d1 <= 0.0) {
-        return false;
-    }
-    let second_order_ok = err <= max(d_c * 0.15, 1e-4);
-    let first_order_ok = abs(d1 - d_c) <= max(d_c * 0.05, 1e-4);
-    return second_order_ok || first_order_ok;
+    return d1 > 0.0 && err <= max(d_c * FLAT_NORMAL_REL_TOL, 1e-7);
 }
 
 @compute @workgroup_size(8, 8)

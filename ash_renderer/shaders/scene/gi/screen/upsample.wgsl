@@ -1,9 +1,9 @@
-// 全分辨率双边上采样 v3（2D 8×8 workgroup + 4×4 共享内存预取与预解码）：
+// 全分辨率双边上采样（2D 8×8 workgroup + 4×4 共享内存预取与预解码）：
 // - 工作组前 16 线程一次性把覆盖 8×8 全分辨率块所需的全部 4×4 低分邻域（含 L0/L1 解码与 guide_pos/norm）
-//   预取进 var<workgroup> 共享内存，将每组 1536 次全局纹理读压缩至 96 次（16× 带宽降幅）；
+//   预取进 var<workgroup> 共享内存，降低每组全局纹理读带宽；
 // - 亚像素坐标严格对齐 screen_guide 的 (1,1) 代表点中心（(pixel - 1.0) * 0.25，零 0.5px 偏移）；
-// - 使用线性法线权重（nd^1）配高斯平方平面距离停边权与同曲面 +0.01·bilinear 平滑兜底，
-//   消除圆柱/拱门 4×4 马赛克台阶同时绝不跨深度悬崖漏光，边缘极端坍缩零额外纹理读直取共享内存最佳邻域。
+// - 使用线性法线权重（nd^1）配高斯平方平面距离停边权与同曲面 +0.01 平滑兜底，
+//   仅跳过体积内查表未命中（w < 0.0）并保留体积外零覆盖平滑淡出，剪影权重坍缩零全局读直取共享内存最佳邻域。
 // #import core/frame
 // #import gi/cell
 // #import gi/compression
@@ -58,10 +58,11 @@ fn cs_main(
         if (gp.w > 0.0) {
             let gn = textureLoad(guide_norm_in, low).xyz;
             let sample_l0 = textureLoad(scgi_l0_in, low, 0);
-            let cov = clamp(sample_l0.w, 0.0, 1.0);
+            // 保留负值内部空洞哨兵（SCGI_INTERNAL_MISS_COV），正覆盖率钳制至 1.0。
+            let cov_signed = min(sample_l0.w, 1.0);
             lds_gnorm[lid_idx] = gn;
-            lds_l0[lid_idx] = vec4f(sample_l0.xyz, cov);
-            if (cov > 0.0) {
+            lds_l0[lid_idx] = vec4f(sample_l0.xyz, cov_signed);
+            if (cov_signed > 0.0) {
                 let sample_l1x = textureLoad(scgi_l1x_in, low, 0).xyz;
                 let sample_l1y = textureLoad(scgi_l1y_in, low, 0).xyz;
                 let sample_l1z = textureLoad(scgi_l1z_in, low, 0).xyz;
@@ -101,8 +102,9 @@ fn cs_main(
     var guide_normal = shading_normal;
     if (push.normal_source == 0u) {
         let fn_raw = textureLoad(flat_normal_tex, pixel, 0).xyz;
+        // flat_normal_tex 已在 FP32 下完成朝相机翻正，仅归一化不二次翻面。
         if (dot(fn_raw, fn_raw) >= 1e-8) {
-            guide_normal = scgi_face_normal(fn_raw, position, frame.camera_pos.xyz);
+            guide_normal = normalize(fn_raw);
         }
     }
     let cam_dist = length(frame.camera_pos.xyz - position);
@@ -141,11 +143,11 @@ fn cs_main(
             continue;
         }
         let sample_l0 = lds_l0[idx];
-        let cov = sample_l0.w;
-        // 内部未命中空洞（cov == 0）直接跳过不计入 attempted_weight，只向覆盖率传递 outer_volume_fade。
-        if (cov <= 0.0) {
+        // 仅跳过体积内查表未命中空洞（w < 0.0）；体积外零覆盖（0.0）正常计入 attempted_weight 以平滑过渡回 IBL。
+        if (sample_l0.w < 0.0) {
             continue;
         }
+        let cov = clamp(sample_l0.w, 0.0, 1.0);
         let nb_norm = lds_gnorm[idx];
         let delta = nb_gpos.xyz - position;
         let n_dot = dot(guide_normal, nb_norm);
@@ -199,13 +201,13 @@ fn cs_main(
         let l1z = acc_l1z * inv_w;
         irradiance = max(scgi_evaluate(l0, l1x, l1y, l1z, shading_normal), vec3f(0.0));
         coverage = clamp(valid_weight_sum / attempted_weight, 0.0, 1.0);
-    } else if (best_score > 0.0) {
+    } else if (attempted_weight <= 1e-4 && best_score > 0.0) {
         let bl0 = lds_l0[best_idx];
         irradiance = max(
             scgi_evaluate(bl0.xyz, lds_l1x[best_idx], lds_l1y[best_idx], lds_l1z[best_idx], shading_normal),
             vec3f(0.0),
         );
-        coverage = bl0.w;
+        coverage = clamp(bl0.w, 0.0, 1.0);
     }
     textureStore(scgi_irradiance_out, pixel, vec4f(irradiance, coverage));
 }

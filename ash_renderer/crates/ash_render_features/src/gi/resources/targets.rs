@@ -1,12 +1,12 @@
 //! 1/4 屏幕目标（全彩 3×`RGBA8` L1 + L0 + 双帧 FP32/FP16 几何引导 + 独立持久时域历史）
-//! 与帧槽双缓冲全分辨率辐照度目标（`scgi_irradiance`）。
+//! 与帧槽双缓冲全分辨率目标（`scgi_irradiance` 与 9-tap 几何平法线共享图 `flat_normal`）。
 //!
 //! 静态预烘焙 16 组描述符集（`2 帧槽 × 2 帧奇偶 × 4 路由`），零运行期描述符写：
 //! - 4 组 1/4 L0+L1x/y/z 缓冲：`hist[0]`, `hist[1]`（独立时域历史，永不被空间去噪污染）+
 //!   `tmp0`, `tmp1`（查表/去噪 ping-pong）；
 //! - 2 组 1/4 几何引导：`guide_pos[2]`（`RGBA32F`：`world_pos.xyz + depth.w`）与
-//!   `guide_norm[2]`（`RGBA16F`：`normal.xyz + guide_phase.w`）；
-//! - 2 组全分辨率 `irradiance[MAX_FRAMES_IN_FLIGHT]`（`RGBA16F`）。
+//!   `guide_norm[2]`（`RGBA16F`：`normal.xyz + 0.0`）；
+//! - 2 组全分辨率 `irradiance[MAX_FRAMES_IN_FLIGHT]`（`RGBA16F`）与 `flat_normal[MAX_FRAMES_IN_FLIGHT]`（`RGBA8_SNORM`）。
 
 #[path = "targets_io.rs"]
 mod targets_io;
@@ -135,7 +135,7 @@ impl GuideBundle {
     }
 }
 
-/// 1/4 全彩屏幕中间目标 + 双帧几何引导 + 帧槽双缓冲全分辨率辐照度目标 + 静态路由集。
+/// 1/4 全彩屏幕中间目标 + 双帧几何引导 + 帧槽双缓冲全分辨率辐照度与 9-tap 几何平法线目标 + 静态路由集。
 pub struct ScgiTargets {
     device: Device,
     layout: vk::DescriptorSetLayout,

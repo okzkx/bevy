@@ -11,7 +11,7 @@ fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
     let n = flat_normal(
         Vec2::splat(0.5),
         Vec2::splat(0.05),
-        [0.4; 5],
+        [0.4; 9],
         Mat4::IDENTITY,
         Vec3::Z,
     );
@@ -19,7 +19,7 @@ fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
     let n = flat_normal(
         Vec2::splat(0.5),
         Vec2::splat(0.05),
-        [0.4; 5],
+        [0.4; 9],
         Mat4::IDENTITY,
         -Vec3::Z,
     );
@@ -27,46 +27,37 @@ fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
 }
 
 #[test]
-fn depth_stencil_rejects_interior_edges_but_preserves_viewport_boundary() {
-    let depth = [0.4, 0.0, 0.4, 0.4, 0.4];
+fn nine_tap_flat_normal_handles_grazing_silhouette_two_px_and_thin_wire() {
+    let uv = Vec2::splat(0.5);
+    let texel = Vec2::splat(0.05);
+
+    // 1. 轮廓边：左侧是天空（0.0），右侧共面（0.4, 0.4），单边择优仍精确重建 +Z。
+    let silhouette = [0.4, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4];
+    let n_sil = flat_normal(uv, texel, silhouette, Mat4::IDENTITY, Vec3::Z);
+    assert!((n_sil - Vec3::Z).length() < 1e-6);
+
+    // 2. 极掠射斜墙（每像素深度斜率 10% >> 0.5%）：二阶外推 2*d1 - d2 - d_c == 0 严格连续，不退回零。
+    let grazing = [0.4, 0.0, 0.0, 0.44, 0.48, 0.4, 0.4, 0.4, 0.4];
+    let n_graze = flat_normal(uv, texel, grazing, Mat4::IDENTITY, Vec3::Z);
+    assert!(n_graze.length() > 0.99 && n_graze.z > 0.0);
+
+    // 3. 2px 窄饰条（右侧 d_r1 共面、d_r2 跌落远背景 0.02；左侧为略深 10% 的背墙 0.045）：
+    // 带偏置一阶差 min(e2, e1) 选中右侧共面 d_r1，拒绝跨左侧深度断层。
+    let two_px = [0.05, 0.045, 0.045, 0.05, 0.02, 0.05, 0.05, 0.05, 0.05];
+    let n_2px = flat_normal(uv, texel, two_px, Mat4::IDENTITY, Vec3::Z);
+    assert!((n_2px - Vec3::Z).length() < 1e-6);
+
+    // 4. 1px 孤立细丝/高浮雕尖脊（左右均跨 10% 深度断层落在平坦背景上）：两测均 > 0.5% 容差，返零交着色法线回退。
+    let thin_wire = [0.0054, 0.0045, 0.0045, 0.0045, 0.0045, 0.0054, 0.0054, 0.0054, 0.0054];
     assert_eq!(
-        flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            depth,
-            Mat4::IDENTITY,
-            Vec3::Z
-        ),
+        flat_normal(uv, texel, thin_wire, Mat4::IDENTITY, Vec3::Z),
         Vec3::ZERO
     );
-    let edge = flat_normal(
-        Vec2::new(0.025, 0.5),
-        Vec2::splat(0.05),
-        depth,
-        Mat4::IDENTITY,
-        Vec3::Z,
-    );
-    assert!((edge - Vec3::Z).length() < 1e-6);
-    let jump = [0.4, 0.6, 0.4, 0.4, 0.4];
-    assert_eq!(
-        flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            jump,
-            Mat4::IDENTITY,
-            Vec3::Z
-        ),
-        Vec3::ZERO
-    );
+
+    // 5. 退化矩阵返零。
     let collapsed = Mat4::from_scale(Vec3::new(0.0, 1.0, 1.0));
     assert_eq!(
-        flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            [0.4; 5],
-            collapsed,
-            Vec3::Z
-        ),
+        flat_normal(uv, texel, [0.4; 9], collapsed, Vec3::Z),
         Vec3::ZERO
     );
 }
@@ -153,10 +144,12 @@ fn walkthrough_sample_matches_contract() {
 }
 
 #[test]
-fn depth_edge_relative_and_auto_volume_match_contracts() {
+fn flat_normal_tol_and_auto_volume_match_contracts() {
     let cell_wgsl = include_str!("../../../../../shaders/common/gi/cell.wgsl");
+    let fn_wgsl = include_str!("../../../../../shaders/scene/gi/screen/flat_normal_resolve.wgsl");
     let math_wgsl = include_str!("../../../../../shaders/common/core/math.wgsl");
-    assert!(cell_wgsl.contains("const DEPTH_EDGE_RELATIVE: f32 = 0.015;"));
+    assert!(fn_wgsl.contains("const FLAT_NORMAL_REL_TOL: f32 = 0.005;"));
+    assert!(!cell_wgsl.contains("fn flat_normal("));
     assert!(cell_wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
     assert!(math_wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));
     assert!(math_wgsl.contains("const GI_INV_PRE_EXPOSURE: f32 = 100.0;"));

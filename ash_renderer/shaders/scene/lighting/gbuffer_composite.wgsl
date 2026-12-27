@@ -190,8 +190,8 @@ fn apply_scgi(
                 let sky_mix = mix(sky_base, mix(1.0, sky_macro, so_strength), cov);
                 let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
                 spec_occ = sky_mix * eff_local;
-                // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底，保住暗部金属轮廓。
-                let indoor_weight = max(eff_local - spec_occ, 0.0);
+                // 在室外天空高光被压低的补权区间用本地 SCGI 辐照度构建低频室内高光基底；乘 cov 保证 cov → 0+ C0 连续。
+                let indoor_weight = cov * max(eff_local - spec_occ, 0.0);
                 let indoor_spec = scgi_indoor_specular(irr_raw, gi_intensity, ibl.f_env, indoor_weight);
                 scgi_specular = ibl.specular * spec_occ + indoor_spec;
             } else {

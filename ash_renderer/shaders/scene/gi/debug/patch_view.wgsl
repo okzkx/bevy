@@ -14,7 +14,8 @@
 // 视图 16 逐像素四色直读（rank0 / rank1 / Volume 内空洞 / Volume 外），不占计数器，直接定位未注入区。
 // 只读不写：调试件不得改变被测状态（不刷心跳、不分配）。
 //
-// 接口：set0 帧 UBO / set1 G-buffer（b1 normal、b3 depth）/ set2 GI 表 + UBO；
+// 接口：set0 帧 UBO / set1 G-buffer（b1 normal、b3 depth）/ set2 GI 表 + UBO /
+// set3 SCGI 采样集（b0 scgi_irradiance、b1 flat_normal_tex）；
 // push（var<immediate>，16B）：视图号 + 法线来源 + 屏幕宽高。
 // #import core/color_space
 // #import core/frame
@@ -33,7 +34,8 @@
 @group(2) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(2) @binding(2) var<storage, read> patch_geometry: array<PatchGeometry>;
 @group(2) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
-// 视图 14/15：SCGI 全分辨率辐照度（rgb = E(n)，a = 覆盖率）与 9-tap 几何平法线共享图。
+// b0：SCGI 全分辨率辐照度（rgb = E(n)，a = 覆盖率，供视图 14/15）；
+// b1：9-tap 全分辨率几何平法线共享图（供表面视图 1..13、16 的 cell 定位）。
 @group(3) @binding(0) var scgi_irradiance: texture_2d<f32>;
 @group(3) @binding(1) var flat_normal_tex: texture_2d<f32>;
 @group(2) @binding(6) var<storage, read> patch_cell: array<u32>;
@@ -81,19 +83,27 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
     var n = vec3f(0.0);
     if (push.normal_source == 1u) {
-        n = textureLoad(normal_tex, pixel, 0).xyz;
+        let nr = textureLoad(normal_tex, pixel, 0).xyz;
+        if (dot(nr, nr) >= 1e-8) {
+            n = face_forward(normalize(nr), frame.camera_pos.xyz - p);
+        }
     } else {
-        n = textureLoad(flat_normal_tex, pixel, 0).xyz;
-        if (dot(n, n) < 1e-8) {
-            n = textureLoad(normal_tex, pixel, 0).xyz;
+        // flat_normal_tex 已在 FP32 下完成朝相机翻正，仅归一化不二次翻面。
+        let fn_raw = textureLoad(flat_normal_tex, pixel, 0).xyz;
+        if (dot(fn_raw, fn_raw) >= 1e-8) {
+            n = normalize(fn_raw);
+        } else {
+            let nr = textureLoad(normal_tex, pixel, 0).xyz;
+            if (dot(nr, nr) >= 1e-8) {
+                n = face_forward(normalize(nr), frame.camera_pos.xyz - p);
+            }
         }
     }
     if (dot(n, n) < 1e-8) {
         return hit;
     }
     hit.world = p;
-    // 与播种、查表同口径：法线统一朝相机半球翻正，确保双面几何背面落入可见侧方向桶。
-    hit.normal = face_forward(normalize(n), frame.camera_pos.xyz - p);
+    hit.normal = n;
 
     let center = gi.target_pos.xyz;
     let res = u32(gi.volume.y);

@@ -1,7 +1,8 @@
-// 1/4 屏幕查表 v3（2D 8×8 workgroup）：
-// - 直接消费 screen_guide 预计算的 FP32 世界位置与 9-tap 几何平法线，体积外直接写 coverage = 0 退回 IBL；
+// 1/4 屏幕查表（2D 8×8 workgroup）：
+// - 直接消费 screen_guide 预计算的 FP32 世界位置与 9-tap 几何平法线，天空与体积外写 coverage = 0 退回 IBL，
+//   体积内查表全未命中写 SCGI_INTERNAL_MISS_COV（-1.0）与体积外严格区分；
 // - 中心查表仅作 0.01 保底权且中心 miss 不早退，按真实 push.samples（Low 2 / Med 4 / High 8 / Ultra 16）
-//   执行切平面圆盘蓝噪声抖动 + 小锥角法线抖动（cos_spread = 0.92），同步抹除体素马赛克、45° 斜面阶跃与曲面 16 桶折面带；
+//   执行切平面圆盘蓝噪声抖动 + 小锥角法线抖动（cos_spread = 0.92），消除体素马赛克、45° 斜面阶跃与曲面 16 桶折面带；
 // - 强制过滤 rank == 0（可见面屏幕播种槽）与共面几何检验，防止薄墙背面 bounce 槽漏光；
 // - 输出预曝光缩放 L0（×0.01）与全彩 RGB 3×RGBA8_UNORM L1（l1x/l1y/l1z）。
 // #import core/frame
@@ -184,6 +185,13 @@ fn store_empty(coord: vec2i) {
     textureStore(scgi_l1z_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
 }
 
+fn store_internal_miss(coord: vec2i) {
+    textureStore(scgi_l0_out, coord, vec4f(0.0, 0.0, 0.0, SCGI_INTERNAL_MISS_COV));
+    textureStore(scgi_l1x_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+    textureStore(scgi_l1y_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+    textureStore(scgi_l1z_out, coord, vec4f(L1_ZERO_CODE, L1_ZERO_CODE, L1_ZERO_CODE, 0.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= push.low_w || gid.y >= push.low_h) {
@@ -209,12 +217,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     let edge_fade = outer_volume_fade(gi.target_pos.xyz, ref_pos, gi.volume.x, res, cascades);
+    if (edge_fade <= 0.0) {
+        store_empty(coord);
+        return;
+    }
     let reference = lookup_world_cache(ref_pos, ref_norm, c0, res, cascades);
 
     // samples == 1 保留单点确定性参考查表 A/B 开关。
     if (push.samples <= 1u) {
         if (!reference.usable) {
-            store_empty(coord);
+            store_internal_miss(coord);
             return;
         }
         let out_l1x = l1_encode_rgb(reference.l1x, reference.l0);
@@ -285,7 +297,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
 
     if (weight_sum <= 1e-6) {
-        store_empty(coord);
+        store_internal_miss(coord);
         return;
     }
 
