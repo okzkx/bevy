@@ -133,6 +133,7 @@ pub fn apply_exposure_settings(
     }
     if let Some(v) = p.key {
         settings.key = v;
+        settings.key_user_override = true;
     }
     if let Some(v) = p.min_scale {
         settings.min_scale = v;

@@ -94,6 +94,7 @@ impl PostStage {
             color_scope: self.color_scope,
             grading: self.grading,
             smaa: self.smaa,
+            auto_wb_meter_last: None,
         })
     }
 }
@@ -145,6 +146,8 @@ pub struct PostGpu {
     color_scope: ColorScopeTargets,
     grading: ColorGradingTargets,
     smaa: SmaaTargets,
+    /// AutoWB 内部 8 Hz 节流测光时钟（不篡改用户 `ColorScopeSettings.enabled`）。
+    auto_wb_meter_last: Option<std::time::Instant>,
 }
 
 impl RenderPackLifecycle for PostGpu {
@@ -211,7 +214,6 @@ impl PostGpu {
         let smaa_info = pack_smaa_info(ldr_extent, input.smaa.enabled);
         self.smaa.info_mut(slot).write(0, &smaa_info)?;
 
-        self.exposure.clear_state_if_reset_pending(slot)?;
         self.exposure.write_params(
             slot,
             &super::config::ExposureParamsData::from_settings(*input.exposure, input.dt),
@@ -227,6 +229,9 @@ impl PostGpu {
                     measure: self.exposure_pipelines.measure(),
                     adapt: self.exposure_pipelines.adapt(),
                     set: self.exposure.set(slot),
+                    state_gpu: self.exposure.state_buffer(),
+                    state_readback: self.exposure.readback_buffer(slot),
+                    reset_state: self.exposure.is_reset_pending(),
                 }),
                 SegmentOutcome::Recorded,
             )
@@ -330,7 +335,24 @@ impl PostGpu {
     ) -> Result<(Option<ColorScopeDraw>, SegmentOutcome)> {
         let chain_active = input.display_mode == RenderMode::Lambert && input.bloom.tonemap;
         let request_once = input.color_scope.once;
-        if !(input.color_scope.enabled || request_once) {
+        // 室外开启 AutoWB 时以内部 8 Hz 节流触发只读测光，绝不改写用户 `ColorScopeSettings.enabled`。
+        let auto_wb_needs_meter = chain_active
+            && input.grading.enabled
+            && input.grading.auto_wb.enabled
+            && input.tod.outdoor_factor > 0.05;
+        let auto_wb_due = if auto_wb_needs_meter && !input.color_scope.enabled && !request_once {
+            let now = std::time::Instant::now();
+            let due = self.auto_wb_meter_last.is_none_or(|last| {
+                now.duration_since(last) >= std::time::Duration::from_millis(125)
+            });
+            if due {
+                self.auto_wb_meter_last = Some(now);
+            }
+            due
+        } else {
+            false
+        };
+        if !(input.color_scope.enabled || request_once || auto_wb_due) {
             return Ok((
                 None,
                 SegmentOutcome::Disabled("ColorScopeSettings.enabled=false"),
@@ -350,7 +372,7 @@ impl PostGpu {
             bloom: self.bloom.up_view(0),
             bloom_sampler: self.bloom.sampler(),
             bloom_params: self.bloom.params_buffer(slot),
-            exposure_state: self.exposure.state_buffer(slot),
+            exposure_state: self.exposure.state_buffer(),
             ldr: self.smaa.ldr_view(slot),
         };
         self.color_scope.bind_resources(ctx, slot, &bindings)?;

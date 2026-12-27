@@ -226,7 +226,9 @@ pub(super) fn auto_frame_scene(
     apply_orbit_command(&mut transform, &mut orbit, &cmd);
     if diagonal >= OUTDOOR_DIAGONAL_M {
         apply_outdoor_sun(&mut suns);
-        if let Some(mut exposure) = exposure {
+        if let Some(mut exposure) = exposure
+            && !exposure.key_user_override
+        {
             exposure.key = OUTDOOR_EXPOSURE_KEY;
             info!("户外场景曝光预设：自动曝光中灰 key = {OUTDOOR_EXPOSURE_KEY:.3}（室内默认 0.01305）");
         }

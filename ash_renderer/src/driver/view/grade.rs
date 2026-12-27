@@ -85,21 +85,20 @@ pub(in crate::driver) fn update_tod_grade(
 }
 
 /// 自动白平衡：读颜色校验最近一次快照的 CbCr 直方图，委托 [`AutoWbState::update`]
-/// 完成氛围门控、限幅与时域平滑；总开关或自动开关关闭时复位。
+/// 完成仰角与室外双门控、限幅与时域平滑；不改写用户 `ColorScopeSettings`，总开关或自动开关关闭时复位。
 #[system]
 pub(in crate::driver) fn update_auto_wb(
     mut auto_wb: ResMut<AutoWbState>,
     settings: Res<ColorGradingSettings>,
-    mut scope: ResMut<ColorScopeSettings>,
     reader: Res<ColorScopeReader>,
     tod: Res<TodGradeState>,
     time: Res<Time>,
 ) {
     auto_wb.update(
         &settings,
-        &mut scope,
         reader.snapshot(),
         tod.elevation_deg,
+        tod.outdoor_factor,
         time.delta_secs(),
     );
 }

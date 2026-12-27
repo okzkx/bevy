@@ -18,7 +18,7 @@ pub(in crate::driver) struct PostInput<'w> {
     pub(in crate::driver) gpu: ResMut<'w, PostGpu>,
     pub(in crate::driver) bloom_settings: Res<'w, BloomSettings>,
     pub(in crate::driver) smaa_settings: Res<'w, SmaaSettings>,
-    pub(in crate::driver) exposure_settings: Res<'w, ExposureSettings>,
+    pub(in crate::driver) exposure_settings: ResMut<'w, ExposureSettings>,
     pub(in crate::driver) color_scope_settings: ResMut<'w, ColorScopeSettings>,
     pub(in crate::driver) grading_settings: ResMut<'w, ColorGradingSettings>,
     pub(in crate::driver) tod: ResMut<'w, TodGradeState>,
