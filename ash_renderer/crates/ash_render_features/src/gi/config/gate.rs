@@ -390,6 +390,7 @@ pub struct GiResponseInput {
     pub outdoor_factor: f32,
     pub geometry_clean: bool,
     pub streaming_active: bool,
+    pub model_only_small_move: bool,
     pub light_static: bool,
     pub env_bake: bool,
     pub env_bake_sun_only: bool,
@@ -506,8 +507,10 @@ impl GiResponseState {
             }
         }
 
+        let strong_geometry =
+            !input.geometry_clean && !input.streaming_active && !input.model_only_small_move;
         let strong_global = !input.light_static
-            || (!input.geometry_clean && !input.streaming_active)
+            || strong_geometry
             || !input.settings_static
             || ambient_delta >= 0.40
             || strong_env_bake;
@@ -525,6 +528,8 @@ impl GiResponseState {
         }
         if !input.geometry_clean && input.streaming_active {
             self.scene_response = self.scene_response.max(0.15);
+        } else if !input.geometry_clean && input.model_only_small_move {
+            self.scene_response = self.scene_response.max(0.25);
         }
         if ambient_delta > 0.0 && ambient_delta < 0.40 {
             self.scene_response = self.scene_response.max(ambient_delta.clamp(0.0, 0.60));

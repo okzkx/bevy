@@ -49,6 +49,8 @@ pub struct InstanceRow {
     pub material: Handle<AshMaterial>,
     /// [`GlobalTransform`] 终值矩阵（PostUpdate 传播后直读，含父链）。
     pub model: Mat4,
+    /// 上一次矩阵更新前的世界变换矩阵（用于动态移动时同步覆盖离场旧位置包围球）。
+    pub prev_model: Mat4,
     /// GPU 对象表实例槽（对象表下标）；None = 该行未驻留成表（不参与绘制）。
     pub instance_slot: Option<u32>,
     /// 记录身份：(mesh 身份, mesh 内容票据, 材质身份)——三者不变 = 对象表
@@ -509,10 +511,12 @@ pub fn update_ledger(
     // —— ② 新增/换绑：行不存在 = 入账，柄变化 = 换绑；两处都置脏等上传盘点。
     // 行的实例槽/记录身份由 flush_uploads 分配（None = 未驻留成表）。
     for (entity, mesh3d, material3d, global) in &assets {
+        let model = global.to_matrix();
         let mut new_row = InstanceRow {
             mesh: mesh3d.0.clone(),
             material: material3d.0.clone(),
-            model: global.to_matrix(),
+            model,
+            prev_model: model,
             instance_slot: None,
             bound: None,
         };
@@ -543,6 +547,7 @@ pub fn update_ledger(
             // 实例槽与记录身份必须原样保留——重置成 None 会让上传链另分一个新槽，
             // 旧槽既没进 freed_slots 也不再被任何行引用，每重插一次泄漏一个对象表槽。
             Some(old) => {
+                new_row.prev_model = old.model;
                 new_row.instance_slot = old.instance_slot;
                 new_row.bound = old.bound;
             }
@@ -559,6 +564,7 @@ pub fn update_ledger(
         if let Some(row) = ledger.rows.get_mut(&entity) {
             let model = global.to_matrix();
             if row.model != model {
+                row.prev_model = row.model;
                 row.model = model;
                 ledger.mark_model_dirty(entity);
                 transform_updates += 1;

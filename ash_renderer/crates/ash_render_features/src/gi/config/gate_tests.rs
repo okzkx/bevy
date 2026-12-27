@@ -327,6 +327,7 @@ fn calm_response_input(deg: f32, outdoor_factor: f32) -> GiResponseInput {
         outdoor_factor,
         geometry_clean: true,
         streaming_active: false,
+        model_only_small_move: false,
         light_static: true,
         env_bake: false,
         env_bake_sun_only: false,
@@ -426,6 +427,17 @@ fn streaming_texture_is_zero_boost_and_streaming_geometry_is_gentle() {
     assert_eq!(geo_out.strong_boost_frames, 0);
     assert!((geo_out.scene_response - 0.15).abs() < 1e-6);
     assert!(geo_out.screen_temporal_alpha < 0.29);
+
+    // 少量物体纯变换位移（model_only_small_move = true）仅温和响应 0.25，不触发全屏 16 帧核爆闪烁
+    let mut st_move = GiResponseState::default();
+    let _ = st_move.step(calm_response_input(30.0, 1.0));
+    let mut small_move = calm_response_input(30.0, 1.0);
+    small_move.geometry_clean = false;
+    small_move.model_only_small_move = true;
+    let move_out = st_move.step(small_move);
+    assert_eq!(move_out.strong_boost_frames, 0);
+    assert!((move_out.scene_response - 0.25).abs() < 1e-6);
+    assert!(move_out.screen_temporal_alpha < 0.30);
 }
 
 #[test]
@@ -475,4 +487,15 @@ fn high_relative_variance_blocks_premature_freeze_until_settled_or_capped() {
         MAX_STATIC_FRAMES_FORCE_FREEZE,
     );
     assert!(forced.frozen, "达到 MAX_STATIC_FRAMES_FORCE_FREEZE 应兜底进入冻结");
+}
+
+#[test]
+fn dynamic_dirty_box_welford_and_drift_eviction_contracts() {
+    let est = include_str!("../../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let ev = include_str!("../../../../../shaders/scene/gi/cache/eviction.wgsl");
+    assert!(!est.contains("else if (old_count >= gi.scene_gate.y)"));
+    assert!(est.contains("old_count = min(old_count, 8u);"));
+    assert!(est.contains("let high_sig_drift = smoothstep(max(0.35, rel_sigma * 2.5)"));
+    assert!(est.contains("let rel_var_sample = clamp(max(delta_old * delta_new"));
+    assert!(ev.contains("if (drift <= 0.15)"));
 }

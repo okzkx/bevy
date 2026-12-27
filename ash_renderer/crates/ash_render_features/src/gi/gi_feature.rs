@@ -338,6 +338,7 @@ impl RenderFeature for GiFeature {
                 model_only: bb.scene.model_only,
                 lod_pending: bb.scene.lod_pending,
             },
+            dirty_model_bounds: bb.dirty_model_bounds(),
         })?;
 
         let scgi_pack = compute_scgi_pack(&self.settings, prepared.scgi_consumer, outdoor_factor);

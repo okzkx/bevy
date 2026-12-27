@@ -91,7 +91,7 @@ pub const GI_EMISSIVE_CDF_TOTAL_OFFSET: u64 =
 /// `emissive_cdf` 缓冲总字节数（131,072 前缀和 + 256 块和 + 4 尾槽 = 525,328 B）。
 pub const GI_EMISSIVE_CDF_SIZE: u64 =
     (GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT + 4) as u64 * 4;
-pub const GI_PATCH_DIRTY_CAPACITY: u32 = 12;
+pub const GI_PATCH_DIRTY_CAPACITY: u32 = 24;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
 pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096;

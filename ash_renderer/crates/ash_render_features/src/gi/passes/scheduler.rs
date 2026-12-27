@@ -18,7 +18,7 @@ use crate::gi::resources::{
     GiPipelines, ScgiRoute, ScgiTargets, SurfaceCacheTable, SurfaceCacheUniformsData,
     COUNTER_ALLOC, COUNTER_STAT_ACTIVE, COUNTER_STAT_CONVERGED, COUNTER_STAT_ESTIMATED,
     COUNTER_STAT_VARIANCE_Q10, GI_BOUNCE_REQUEST_CAPACITY, GI_EMISSIVE_CAPACITY,
-    GI_LIGHT_SAMPLE_CAPACITY, GI_PATCH_DIRTY_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
+    GI_LIGHT_SAMPLE_CAPACITY, RING_ACTIVE, RING_CONFIGS, RING_FLIP,
 };
 use ash_render_core::resident::tables::light_record::LightRecord;
 use ash_render_core::stats::prepared::Prepared;
@@ -137,6 +137,7 @@ pub struct GiPrepareContext<'a> {
     pub active_lights: &'a [LightRecord],
     pub light_dirty_writes_total: u64,
     pub emissive_increment: GiEmissiveIncrement<'a>,
+    pub dirty_model_bounds: &'a [[f32; 4]],
 }
 
 /// 帧准备输出：录制束 + 本帧合成 pass 应绑的辐照度采样集 + 消费开关。
@@ -240,7 +241,8 @@ pub(crate) fn prepare_gi_frame(
     );
     tables.publish_gate(gate);
 
-    // 按太阳变化幅度、场景流式态与密闭室内保护计算连续平滑响应。
+    // 按太阳变化幅度、场景流式态、小位移与密闭室内保护计算连续平滑响应。
+    let model_only_small_move = req.emissive_increment.incremental();
     let response_out = state.response.step(GiResponseInput {
         dir_to_light: req.dir_to_light,
         light_color: req.light_color,
@@ -248,6 +250,7 @@ pub(crate) fn prepare_gi_frame(
         outdoor_factor: req.outdoor_factor,
         geometry_clean: req.geometry_clean,
         streaming_active: req.streaming_active,
+        model_only_small_move,
         light_static: gate.light_static,
         env_bake: gate.env_bake,
         env_bake_sun_only: req.env_bake_sun_only,
@@ -333,14 +336,16 @@ pub(crate) fn prepare_gi_frame(
     } else {
         None
     };
-    let can_rebuild_emissive = emissive_tools.is_some();
     let patch_gate_allowed = *state
         .patch_incremental
         .get_or_insert_with(patch_incremental_enabled);
-    let patch_gate_on = patch_gate_allowed
-        && can_rebuild_emissive
-        && !emissive_changed.is_empty()
-        && emissive_changed.len() <= GI_PATCH_DIRTY_CAPACITY as usize;
+    let dirty_sphere_count = if patch_gate_allowed && !req.dirty_model_bounds.is_empty() {
+        let margin = (config.voxel_min * 2.0).max(0.5);
+        tables.write_patch_dirty(slot, req.dirty_model_bounds, margin)?
+    } else {
+        0
+    };
+    let patch_gate_on = dirty_sphere_count > 0;
 
     let estimation_ready = settings.estimation
         && req.instance_count > 0
@@ -388,11 +393,7 @@ pub(crate) fn prepare_gi_frame(
         scene_gate: [
             u32::from(patch_gate_on),
             UPDATE_MAX,
-            if patch_gate_on {
-                emissive_changed.len() as u32
-            } else {
-                0
-            },
+            dirty_sphere_count,
             response_out.strong_boost_frames,
         ],
     };

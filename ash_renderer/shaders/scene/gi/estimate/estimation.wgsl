@@ -482,7 +482,7 @@ fn emissive_area_sample(
 }
 
 fn is_near_dirty_box(p: vec3f) -> bool {
-    let count = min(gi.scene_gate.z, 12u);
+    let count = min(gi.scene_gate.z, 24u);
     for (var i = 0u; i < count; i = i + 1u) {
         let sphere = patch_dirty[i];
         let d = p - sphere.xyz;
@@ -524,14 +524,14 @@ fn estimate_patch(gid_x: u32) {
         return;
     }
     let normal = normal_raw / len_normal;
-    if (gi.scene_gate.x != 0u && rank == 0u) {
-        if (is_near_dirty_box(position)) {
-            old_count = 0u;
-        } else if (old_count >= gi.scene_gate.y) {
-            return;
-        }
+    // 动态物体移动邻域（含移动前后两态包围球）：温和回退至 min(old_count, 8) 兼顾响应与无沸腾，
+    // 脏球外继续正常轮转更新，不硬冻结 1m 外投射阴影与多跳反弹。
+    var in_dirty_box = false;
+    if (gi.scene_gate.x != 0u && is_near_dirty_box(position)) {
+        old_count = min(old_count, 8u);
+        in_dirty_box = true;
     }
-    // 优先级主动相位轮转：新分配槽或强瞬态响应窗口内每帧必估；温和变动期对受影响格仅将步长减半，
+    // 优先级主动相位轮转：新分配槽、移动邻域或强瞬态响应窗口内每帧必估；温和变动期对受影响格将步长减半，
     // 稳态与不受影响的密闭室内格严格按 1/stride 轮转。
     let strong_boost = gi.scene_gate.w != 0u;
     let strong_t = saturate(f32(gi.scene_gate.w) / 16.0);
@@ -539,7 +539,7 @@ fn estimate_patch(gid_x: u32) {
     let scene_resp = saturate(gi.estimation_f.w);
     let patch_sun_w = select(clamp(stats.mean.w, 0.0, 1.0), 1.0, old_count < 4u);
     let patch_global_drive = max(scene_resp, sun_resp * patch_sun_w);
-    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || strong_boost;
+    let is_priority = old_count < GI_PRIORITY_WARM_UPDATES || strong_boost || in_dirty_box;
     let cell_seed = low_bias_hash_32(cell);
     let stride = max(gi.estimation_l.z, 1u);
     let effective_stride = select(
@@ -771,10 +771,12 @@ fn estimate_patch(gid_x: u32) {
         old_count == 0u,
     );
 
-    // 相对方差（CV²）归一化：跨 10 lx 室内与 100,000 lx 户外保持无量纲一致，彻底消除 Q10 上限饱和。
+    // Welford 无偏相对方差（(x - old_mean) * (x - new_mean) / ref_scale²）：
+    // 跨室内外保持无量纲一致且消除单边差值平方低估，并用当帧新方差计算 rel_sigma。
     let ref_scale = max(max(abs(old_mean), abs(new_l0_short)), vec3f(0.25));
-    let rel_diff = (estimate.l0 - new_l0_short) / ref_scale;
-    let rel_var_sample = clamp(rel_diff * rel_diff, vec3f(0.0), vec3f(16.0));
+    let delta_old = (estimate.l0 - old_mean) / ref_scale;
+    let delta_new = (estimate.l0 - new_l0_short) / ref_scale;
+    let rel_var_sample = clamp(max(delta_old * delta_new, vec3f(0.0)), vec3f(0.0), vec3f(16.0));
     let new_rel_var = select(
         mix(rel_var_sample, old_rel_var, vec3f(short_cap)),
         vec3f(0.0),
@@ -784,8 +786,9 @@ fn estimate_patch(gid_x: u32) {
     let long_luma = luma_rec709(max(old_estimate.l0, vec3f(0.0)));
     let short_luma = luma_rec709(max(new_l0_short, vec3f(0.0)));
     let rel_drift = abs(short_luma - long_luma) / max(max(long_luma, short_luma), 0.25);
-    let rel_sigma = sqrt(clamp((old_rel_var.x + old_rel_var.y + old_rel_var.z) * (1.0 / 3.0), 0.0, 16.0));
+    let rel_sigma = sqrt(clamp((new_rel_var.x + new_rel_var.y + new_rel_var.z) * (1.0 / 3.0), 0.0, 16.0));
     let local_change = smoothstep(max(0.20, rel_sigma * 0.65), max(0.75, rel_sigma * 1.80), rel_drift);
+    let high_sig_drift = smoothstep(max(0.35, rel_sigma * 2.5), max(0.85, rel_sigma * 4.0), rel_drift);
     let strong_boost_w = strong_t * max(scene_resp, patch_sun_w);
 
     let blended = filter_temporally_variance_guided(
@@ -798,6 +801,7 @@ fn estimate_patch(gid_x: u32) {
         strong_boost_w,
         patch_global_drive,
         local_change,
+        high_sig_drift,
     );
 
     var out: PatchIrradiance;

@@ -227,6 +227,7 @@ pub struct FrameBlackboard {
     active_lights: Vec<LightRecord>,
     light_dirty_writes_total: u64,
     dirty_model_slots: Vec<u32>,
+    dirty_model_bounds: Vec<[f32; 4]>,
 }
 
 impl FrameBlackboard {
@@ -243,6 +244,7 @@ impl FrameBlackboard {
         self.active_lights.clear();
         self.light_dirty_writes_total = 0;
         self.dirty_model_slots.clear();
+        self.dirty_model_bounds.clear();
     }
 
     /// 写入本帧活跃局部光源切片与累计变更写次数（复用内部 `Vec` 容量，稳态零堆分配）。
@@ -277,6 +279,18 @@ impl FrameBlackboard {
     #[must_use]
     pub fn dirty_model_slots(&self) -> &[u32] {
         &self.dirty_model_slots
+    }
+
+    /// 写入本帧移动物体新旧两态的世界包围球 `[cx, cy, cz, base_radius]`（供 GI 邻域温和回退）。
+    pub fn set_dirty_model_bounds(&mut self, bounds: &[[f32; 4]]) {
+        self.dirty_model_bounds.clear();
+        self.dirty_model_bounds.extend_from_slice(bounds);
+    }
+
+    /// 本帧移动物体新旧两态世界包围球切片。
+    #[must_use]
+    pub fn dirty_model_bounds(&self) -> &[[f32; 4]] {
+        &self.dirty_model_bounds
     }
 
     /// 发布或覆盖一条扩展层只读槽位（同 `key` 原地覆写，稳态零堆分配）。

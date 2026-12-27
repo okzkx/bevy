@@ -171,6 +171,10 @@ pub(super) fn run_feature_stage<'rt, 't>(
         .feature_host
         .blackboard_mut()
         .set_dirty_model_slots(&sc.emissive_changed_slots);
+    core.aux
+        .feature_host
+        .blackboard_mut()
+        .set_dirty_model_bounds(&sc.dirty_model_bounds);
 
     core.aux
         .feature_host

@@ -253,11 +253,11 @@ struct NeeSample {
     pdf_nee: f32,
 };
 
-// 单层亮度标量时域混合（相对方差局部自适应 + 密闭室内保护）：
+// 单层亮度标量时域混合（Welford 相对方差局部自适应 + 密闭室内保护）：
 // - 样本累积期（old < update_max）采用精确均值平滑爬坡；
 // - 剧烈跳变期（strong_boost_w > 0）切向 fast_hysteresis 实现快速收敛；
 // - 温和变化期（patch_global_drive > 0）保持高滞后，仅当局部真实漂移超出常规方差时温和加速；
-// - 稳态期与密闭室内无外源驱动（patch_global_drive == 0）锁定 GI_CALM_HYSTERESIS；
+// - 高显著性局部真实漂移（high_sig_drift > 0）独立于全局计时器放行，避免动态遮挡/流送新墙滞留拖尾；
 // - RGB 三通道共享同一标量权重，消除逐通道步调错位造成的偏色。
 fn filter_temporally_variance_guided(
     short_hysteresis: f32,
@@ -269,10 +269,12 @@ fn filter_temporally_variance_guided(
     strong_boost_w: f32,
     patch_global_drive: f32,
     local_change: f32,
+    high_sig_drift: f32,
 ) -> GiRgbl1 {
     let fast_hysteresis = clamp(short_hysteresis - 0.35, 0.30, 0.55);
     let gentle_hyst = mix(GI_CALM_HYSTERESIS, 0.90, patch_global_drive);
-    let local_hyst = mix(gentle_hyst, 0.78, local_change * saturate(patch_global_drive * 3.0));
+    let local_drive = max(local_change * saturate(patch_global_drive * 3.0), high_sig_drift);
+    let local_hyst = mix(gentle_hyst, 0.78, local_drive);
     var update_weight = mix(local_hyst, fast_hysteresis, strong_boost_w);
     if (old_sample_count < update_max) {
         let ramp = f32(old_sample_count) / f32(old_sample_count + new_sample_count);
