@@ -26,7 +26,7 @@ fn lookup_cell_key_at_cascade(
     key.cascade = cascade;
     let voxel = voxel_size(voxel_min, cascade);
     let offset = offsets[cascade].xyz;
-    let p_warped = voxel_warp_position(p, n, voxel);
+    let p_warped = voxel_warp_position(p, voxel);
     let pv = volume_position(p_warped, voxel, offset, i32(res));
     let storage = volume_to_storage(pv, offset, i32(res));
     let bucket = direction_to_bucket_index(n, BUCKET_RESOLUTION);
@@ -42,7 +42,7 @@ fn gi_ign(pixel: vec2f, frame_index: u32) -> f32 {
     return ign_noise(p);
 }
 
-// 带边界窄带抖动的级联解析：在级联外缘 [0.88R, 1.0R] 内按蓝噪声平滑过渡至次粗级联，消同心接缝。
+// 带边界窄带抖动的级联解析：在级联外缘 [0.93R, 1.0R] 内按蓝噪声平滑过渡至次粗级联，消同心接缝。
 fn resolve_cascade_dithered(
     center: vec3f,
     p: vec3f,
@@ -56,7 +56,7 @@ fn resolve_cascade_dithered(
         let r = cascade_radius(voxel_size(voxel_min, i), res);
         if (dist < r) {
             if (i + 1u < cascades) {
-                let band_start = r * 0.88;
+                let band_start = r * 0.93;
                 if (dist > band_start) {
                     let t = (dist - band_start) / max(r - band_start, 1e-4);
                     if (dither < t) {
@@ -80,13 +80,16 @@ fn outer_volume_fade(center: vec3f, p: vec3f, voxel_min: f32, res: u32, cascades
     return 1.0 - smoothstep(outer_r * 0.90, outer_r, dist);
 }
 
-// 查到的 patch 辐照度按法线求值：E(n) = l0 + l1·n。
-// 基常数与余弦卷积已折入存储值，反射端仅另乘 `albedo / π`。
+// 查到的 patch 辐照度按法线求值：E(n) = max(l0 + l1·n, 0)。
+// 基常数与余弦卷积已折入存储值，求值后裁负阻断低阶 SH 负瓣，反射端仅另乘 `albedo / π`。
 fn lookup_eval(irr: PatchIrradiance, n: vec3f) -> vec3f {
-    return irr.l0.xyz
-        + irr.l1x.xyz * n.x
-        + irr.l1y.xyz * n.y
-        + irr.l1z.xyz * n.z;
+    return max(
+        irr.l0.xyz
+            + irr.l1x.xyz * n.x
+            + irr.l1y.xyz * n.y
+            + irr.l1z.xyz * n.z,
+        vec3f(0.0),
+    );
 }
 
 // ---- 1/4 屏幕网格映射（播种与屏幕引导共享同一子像素双射）----

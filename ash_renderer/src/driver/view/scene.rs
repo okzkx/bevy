@@ -18,7 +18,7 @@ use crate::{
         SkySettings,
     },
     scene::{
-        DrawListVerify, InstanceLedger, LodGroups, ResidencySettings, SceneResetEpoch,
+        DrawListVerify, InstanceLedger, LodDemand, LodGroups, SceneResetEpoch,
         StreamingLoadProgress,
     },
 };
@@ -50,8 +50,8 @@ pub(in crate::driver) struct SceneInput<'w, 's> {
     pub(in crate::driver) instance_table: ResMut<'w, InstanceTable>,
     /// LOD 组登记处（只读——可绘锚解析与 LOD 表环写入的变体柄来源）。
     pub(in crate::driver) lod_groups: Res<'w, LodGroups>,
-    /// 驻留管理器设置（DrawList 可绘锚解析读 floor_anchor 开关）。
-    pub(in crate::driver) residency_settings: Res<'w, ResidencySettings>,
+    /// 驻留保底锚生效态唯一真源（`residency_tick` 每帧发布，供 DrawList 与光追 BLAS 共用）。
+    pub(in crate::driver) lod_demand: Res<'w, LodDemand>,
     /// 组装对照账面（BRP 开关；关闭时零成本）。
     pub(in crate::driver) verify: ResMut<'w, DrawListVerify>,
     pub(in crate::driver) cameras: CameraQuery<'w, 's>,
@@ -160,6 +160,7 @@ pub(in crate::driver) struct FrameUboWriteArgs<'a> {
     pub(in crate::driver) sky: &'a SkySettings,
     /// `(ibl_enabled, ibl_mode, ibl_intensity)`（由 `IblFeature` 发布至帧资源板）。
     pub(in crate::driver) ibl_summary: (u32, u32, f32),
+    pub(in crate::driver) direct_ao_strength: f32,
     pub(in crate::driver) scgi: [u32; 4],
 }
 
@@ -175,6 +176,7 @@ pub(in crate::driver) fn write_frame_ubo(
         render_mode,
         sky,
         ibl_summary: (ibl_enabled, ibl_mode, ibl_intensity),
+        direct_ao_strength,
         scgi,
     } = args;
     table
@@ -228,6 +230,7 @@ pub(in crate::driver) fn write_frame_ubo(
                 ibl_enabled,
                 ibl_mode,
                 ibl_intensity,
+                direct_ao_strength,
                 // 常量天空：w 是开关。关时 rgb 保留原值也无妨（着色器先看 w）
                 sky_uniform: [
                     sky.uniform_radiance[0],

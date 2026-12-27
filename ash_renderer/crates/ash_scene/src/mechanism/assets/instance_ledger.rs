@@ -49,6 +49,8 @@ pub struct InstanceRow {
     pub material: Handle<AshMaterial>,
     /// [`GlobalTransform`] 终值矩阵（PostUpdate 传播后直读，含父链）。
     pub model: Mat4,
+    /// 上一次矩阵更新前的世界变换矩阵（用于动态移动时同步覆盖离场旧位置包围球）。
+    pub prev_model: Mat4,
     /// GPU 对象表实例槽（对象表下标）；None = 该行未驻留成表（不参与绘制）。
     pub instance_slot: Option<u32>,
     /// 记录身份：(mesh 身份, mesh 内容票据, 材质身份)——三者不变 = 对象表
@@ -209,21 +211,26 @@ impl InstanceLedger {
         s.frame_uploaded_textures = 0;
     }
 
-    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图流送与 Mip 换挡）。
-    ///
-    /// 调用方须在 `ParityDirty::take` 之前并入 `!self.parity_dirty_pending()`。
+    /// 本帧几何拓扑、网格或材质资产是否干净（仅放行纯模型矩阵移动，供自发光表精细脏判据复用）。
     #[must_use]
-    pub fn geometry_clean(&self) -> bool {
+    pub fn topology_and_materials_clean(&self) -> bool {
         let s = &self.stats;
         self.freed_slots.is_empty()
             && s.added_rows == 0
             && s.removed_rows == 0
             && s.rebound_rows == 0
-            && s.transform_updates == 0
             && s.mesh_asset_events == 0
             && s.material_asset_events == 0
             && s.frame_uploaded_meshes == 0
             && s.frame_staged_records == 0
+    }
+
+    /// 本帧几何拓扑、实例变换、网格或材质资产是否干净（不含纯贴图流送与 Mip 换挡）。
+    ///
+    /// 调用方须在 `ParityDirty::take` 之前并入 `!self.parity_dirty_pending()`。
+    #[must_use]
+    pub fn geometry_clean(&self) -> bool {
+        self.topology_and_materials_clean() && self.stats.transform_updates == 0
     }
 
     /// 本帧影响级联阴影深度的场景状态是否干净（非镂空贴图到达与 Mip 换挡不触发重画）。
@@ -232,10 +239,31 @@ impl InstanceLedger {
         self.geometry_clean() && self.stats.frame_uploaded_alpha_mask_textures == 0
     }
 
-    /// 本帧影响 GI 自发光三角形表的场景状态是否干净（非自发光贴图到达与 Mip 换挡不触发重建）。
+    /// 材质感知的自发光表干净判据（调用方须在 `ParityDirty::take` 之前调用）：
+    /// 仅当拓扑/网格/材质/自发光贴图变动、LOD 换槽、或任一移动实体引用了自发光材质时返 `false`；
+    /// 普通非自发光物体移动保持 `true`，免去整表自发光扫描与两级前缀和重建。
     #[must_use]
-    pub fn emissive_scene_clean(&self) -> bool {
-        self.geometry_clean() && self.stats.frame_uploaded_emissive_textures == 0
+    pub fn emissive_scene_clean_for(
+        &self,
+        is_emissive: impl Fn(AssetId<AshMaterial>) -> bool,
+    ) -> bool {
+        if !self.topology_and_materials_clean()
+            || self.stats.frame_uploaded_emissive_textures != 0
+            || self.parity_dirty_pending_lod()
+        {
+            return false;
+        }
+        let any_model_dirty = !self.model_dirty[0].is_empty() || !self.model_dirty[1].is_empty();
+        if self.stats.transform_updates > 0 && !any_model_dirty {
+            return false;
+        }
+        !self.model_dirty.iter().any(|set| {
+            set.iter().any(|entity| {
+                self.rows
+                    .get(entity)
+                    .is_none_or(|row| is_emissive(row.material.id()))
+            })
+        })
     }
 
     /// 本帧场景是否**完全静止**（静态收敛门控的第一路信号）。
@@ -509,10 +537,12 @@ pub fn update_ledger(
     // —— ② 新增/换绑：行不存在 = 入账，柄变化 = 换绑；两处都置脏等上传盘点。
     // 行的实例槽/记录身份由 flush_uploads 分配（None = 未驻留成表）。
     for (entity, mesh3d, material3d, global) in &assets {
+        let model = global.to_matrix();
         let mut new_row = InstanceRow {
             mesh: mesh3d.0.clone(),
             material: material3d.0.clone(),
-            model: global.to_matrix(),
+            model,
+            prev_model: model,
             instance_slot: None,
             bound: None,
         };
@@ -543,6 +573,7 @@ pub fn update_ledger(
             // 实例槽与记录身份必须原样保留——重置成 None 会让上传链另分一个新槽，
             // 旧槽既没进 freed_slots 也不再被任何行引用，每重插一次泄漏一个对象表槽。
             Some(old) => {
+                new_row.prev_model = old.model;
                 new_row.instance_slot = old.instance_slot;
                 new_row.bound = old.bound;
             }
@@ -559,6 +590,7 @@ pub fn update_ledger(
         if let Some(row) = ledger.rows.get_mut(&entity) {
             let model = global.to_matrix();
             if row.model != model {
+                row.prev_model = row.model;
                 row.model = model;
                 ledger.mark_model_dirty(entity);
                 transform_updates += 1;

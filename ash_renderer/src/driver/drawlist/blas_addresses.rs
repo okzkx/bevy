@@ -12,21 +12,36 @@ use bevy::prelude::*;
 
 use crate::common::error_syntax::ResultTierExt;
 use crate::render::{instance_abi::BLAS_ADDRESS_SIZE, InstanceTable, MeshPool, RayScene};
-use crate::scene::{InstanceLedger, LodGroups};
+use crate::scene::{InstanceLedger, InstanceRow, LodGroups};
 
 use super::row_with_slot;
 
-/// 一个 LOD 组里"最粗的已驻留变体"的身份（无组 = 自身），委托 [`LodGroups::blas_asset_id`]。
+/// 解析 LOD 组的光追 BLAS 资产身份（与 `objects[slot]` 同源），委托 [`LodGroups::blas_asset_id`]。
 pub(crate) fn blas_asset_id(
     pool: &MeshPool,
     lod_groups: &LodGroups,
     mesh_id: AssetId<Mesh>,
+    floor_anchor: bool,
 ) -> AssetId<Mesh> {
-    lod_groups.blas_asset_id(pool, mesh_id)
+    lod_groups.blas_asset_id(pool, mesh_id, floor_anchor)
+}
+
+/// 解析账本行在 `objects[slot]` 上实际绑定的网格身份，确保 TLAS BLAS 与几何索引/顶点区 100% 同源。
+fn row_blas_asset_id(
+    pool: &MeshPool,
+    lod_groups: &LodGroups,
+    row: &InstanceRow,
+    floor_anchor: bool,
+) -> AssetId<Mesh> {
+    if let Some((bound_mesh_id, _, _)) = row.bound {
+        return bound_mesh_id;
+    }
+    blas_asset_id(pool, lod_groups, row.mesh.id(), floor_anchor)
 }
 
 /// 写本帧槽 BLAS 地址表（增量）：行的锚档资产地址；未建成/未驻留写 0（实例引用 0 合法）。
 /// 光线求交关（或行不在 dirty 集）零写入。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_blas_address_rows(
     table: &mut InstanceTable,
     ledger: &InstanceLedger,
@@ -34,24 +49,24 @@ pub(crate) fn write_blas_address_rows(
     lod_groups: &LodGroups,
     ray: &RayScene,
     entities: &[Entity],
-    frame: usize,
+    slot_frame: usize,
+    floor_anchor: bool,
 ) -> Result<(), BevyError> {
     if entities.is_empty() {
         return Ok(());
     }
-    // 先取槽号序列，避免与 ring 的可变借用同域
+    // 先取 (槽号, 实际绑定网格) 序列，避免与 ring 的可变借用同域
     let rows: Vec<(u32, AssetId<Mesh>)> = entities
         .iter()
         .filter_map(|e| {
             let (row, slot) = row_with_slot(ledger, *e)?;
-            Some((slot, row.mesh.id()))
+            Some((slot, row_blas_asset_id(pool, lod_groups, row, floor_anchor)))
         })
         .collect();
-    let Some(ring) = table.blas_address_ring(frame) else {
+    let Some(ring) = table.blas_address_ring(slot_frame) else {
         return Ok(());
     };
-    for (slot, mesh_id) in rows {
-        let id = blas_asset_id(pool, lod_groups, mesh_id);
+    for (slot, id) in rows {
         let address = ray.blas_address(id).unwrap_or(0);
         ring.write(u64::from(slot) * BLAS_ADDRESS_SIZE, &address.to_le_bytes())
             .or_fatal("BLAS 地址表写失败，渲染链无法继续")?;
@@ -69,6 +84,7 @@ pub(crate) fn write_blas_addresses_slot(
     lod_groups: &LodGroups,
     ray: &RayScene,
     frame: usize,
+    floor_anchor: bool,
 ) -> Result<(), BevyError> {
     let Some(ring) = table.blas_address_ring(frame) else {
         return Ok(());
@@ -77,7 +93,7 @@ pub(crate) fn write_blas_addresses_slot(
         let Some(slot) = row.instance_slot else {
             continue;
         };
-        let id = blas_asset_id(pool, lod_groups, row.mesh.id());
+        let id = row_blas_asset_id(pool, lod_groups, row, floor_anchor);
         let address = ray.blas_address(id).unwrap_or(0);
         ring.write(u64::from(slot) * BLAS_ADDRESS_SIZE, &address.to_le_bytes())
             .or_fatal("BLAS 地址表整表重写失败，渲染链无法继续")?;

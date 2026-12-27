@@ -128,6 +128,11 @@ impl RenderFeature for SsaoFeature {
         )?;
         // 无论内部算法开关是否启用，必向帧资源板发布合法 AO 采样集（关档为 1×1 白图兜底集）
         ctx.blackboard.feature.ssao_set = Some(ao_set);
+        ctx.blackboard.feature.ssao_direct_strength = if self.settings.enabled {
+            self.settings.direct_ao_strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         self.pass.set_draw(prep.draw);
         if self.pass.has_draw() {

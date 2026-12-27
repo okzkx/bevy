@@ -3,50 +3,15 @@
 use ash::{vk, Device};
 
 use ash_render_core::error::Result;
-use ash_render_core::core::binding::set_layout::{
-    stages, BindingDesc, DescKind, SetLayout, SetLayoutDesc,
-};
+use ash_render_core::core::binding::set_layout::SetLayout;
+pub(crate) use ash_render_core::core::binding::shared_layouts::GI_SET_DESC;
 use ash_render_core::resident::tables::light_record::LIGHT_RECORD_SIZE;
 use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
+use crate::gi::config::GI_PARAM_RANGES;
 use super::uniforms::{
     GI_UBO_SIZE, PATCH_GEOMETRY_SIZE, PATCH_IRRADIANCE_SIZE, PATCH_STATISTICS_SIZE,
 };
-
-const GI_STAGES: vk::ShaderStageFlags = stages(&[
-    vk::ShaderStageFlags::COMPUTE,
-    vk::ShaderStageFlags::FRAGMENT,
-    vk::ShaderStageFlags::VERTEX,
-]);
-
-/// GI 描述符集：b0..b20 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、
-/// 光源/自发光/bounce 请求、滤波表、分块计划表、增量脏球、紧凑活跃表、Indirect 参数与自发光功率 CDF。
-pub(crate) static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
-    "gi",
-    &[
-        BindingDesc::new(0, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(1, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(2, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(3, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(4, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(5, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(6, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(7, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(8, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(9, DescKind::UniformBuffer, GI_STAGES),
-        BindingDesc::new(10, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(11, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(12, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(13, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(14, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(15, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(16, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(17, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(18, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(19, DescKind::StorageBuffer, GI_STAGES),
-        BindingDesc::new(20, DescKind::StorageBuffer, GI_STAGES),
-    ],
-);
 
 pub const RING_CONFIG_WORDS: usize = 12;
 pub const RING_CONFIG_SIZE: u64 = RING_CONFIG_WORDS as u64 * 4;
@@ -68,6 +33,10 @@ const _: () = assert!(
 pub const GI_LIGHT_SAMPLE_CAPACITY: u32 = 256;
 pub const GI_LIGHT_SAMPLE_SIZE: u64 = 64;
 const _: () = assert!(GI_LIGHT_SAMPLE_SIZE == LIGHT_RECORD_SIZE);
+const _: () = assert!(
+    *GI_PARAM_RANGES.light_samples.end() == GI_LIGHT_SAMPLE_CAPACITY,
+    "GI_PARAM_RANGES.light_samples 上限必须与光源采样缓冲容量一致"
+);
 
 pub const GI_EMISSIVE_CAPACITY: u32 = 131_072;
 pub const GI_EMISSIVE_CHUNK_CAPACITY: u32 = 131_072;
@@ -86,10 +55,10 @@ pub const GI_EMISSIVE_CDF_TOTAL_OFFSET: u64 =
 /// `emissive_cdf` 缓冲总字节数（131,072 前缀和 + 256 块和 + 4 尾槽 = 525,328 B）。
 pub const GI_EMISSIVE_CDF_SIZE: u64 =
     (GI_EMISSIVE_CAPACITY + GI_EMISSIVE_CDF_BLOCK_COUNT + 4) as u64 * 4;
-pub const GI_PATCH_DIRTY_CAPACITY: u32 = 12;
+pub const GI_PATCH_DIRTY_CAPACITY: u32 = 24;
 pub const GI_PATCH_DIRTY_SIZE: u64 = 16;
 pub const GI_EMISSIVE_TRIANGLE_SIZE: u64 = 64;
-pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 4096;
+pub const GI_BOUNCE_REQUEST_CAPACITY: u32 = 1024;
 pub const GI_BOUNCE_REQUEST_SIZE: u64 = 48;
 
 pub const RING_FLIP: usize = 0;
@@ -101,9 +70,8 @@ pub const COUNTER_ALLOC: usize = 0;
 pub const COUNTER_FAILED: usize = 1;
 pub const COUNTER_FREED: usize = 2;
 pub const COUNTER_DEFRAG_MOVED: usize = 3;
-pub const COUNTER_VIEW_HOLES: usize = 4;
-pub const COUNTER_VIEW_DEVIATION: usize = 5;
-pub const COUNTER_VIEW_COVERED: usize = 6;
+/// 屏幕播种专属分配尝试计数（独立于离屏 bounce_alloc，用作 seed.accept_rate 精确分母）。
+pub const COUNTER_SCREEN_SEED_ATTEMPTS: usize = 4;
 pub const COUNTER_SEED_ACCEPT: usize = 7;
 pub const COUNTER_EST_BOUNCE_HITS: usize = 8;
 pub const COUNTER_EST_RAYS: usize = 9;
@@ -133,7 +101,8 @@ pub(super) const fn misc_table_bytes(capacity: u64) -> u64 {
         + GI_EMISSIVE_CDF_SIZE;
     let per_frame = GI_COUNTERS_SIZE
         + GI_UBO_SIZE
-        + GI_LIGHT_CAPACITY as u64 * GI_LIGHT_SAMPLE_SIZE * 2
+        + GI_LIGHT_CAPACITY as u64 * LIGHT_RECORD_SIZE
+        + GI_LIGHT_SAMPLE_CAPACITY as u64 * GI_LIGHT_SAMPLE_SIZE
         + GI_PATCH_DIRTY_CAPACITY as u64 * GI_PATCH_DIRTY_SIZE
         + GI_BOUNCE_REQUEST_CAPACITY as u64 * GI_BOUNCE_REQUEST_SIZE
         + STATS_READBACK_SIZE;
@@ -156,6 +125,22 @@ pub(super) fn gi_frame_after_submission(
     has_gi: bool,
 ) -> Option<SubmittedGiFrame> {
     has_gi.then_some(frame)
+}
+
+/// 解析诊断探针可读取的 GI 帧元数据：活跃帧优先返回当帧，冻结态回退最近一次完整 GI 提交并标 `frozen = true`。
+#[must_use]
+pub fn resolve_probe_gi_frame(
+    submitted: Option<SubmittedGiFrame>,
+    last_full: Option<SubmittedGiFrame>,
+    frozen: bool,
+) -> Option<(SubmittedGiFrame, bool)> {
+    if let Some(frame) = submitted {
+        Some((frame, false))
+    } else if frozen {
+        last_full.map(|frame| (frame, true))
+    } else {
+        None
+    }
 }
 
 /// 显存读数（BRP 出账）。
@@ -183,14 +168,12 @@ pub struct GiEmissiveBuildStat {
 }
 
 impl GiEmissiveBuildStat {
+    /// 记录一次自发光三角形全表重排构建：`emissive_plan.wgsl` 恒扫全部在场实例并重算两级 CDF，
+    /// `changed` 仅保留触发本次重建的模型脏槽数供诊断，`full_frames` 如实累加。
     pub fn note(&mut self, changed: u32) {
-        self.incremental = changed > 0;
+        self.incremental = false;
         self.changed = changed;
-        if changed > 0 {
-            self.incremental_frames += 1;
-        } else {
-            self.full_frames += 1;
-        }
+        self.full_frames += 1;
     }
 }
 
@@ -242,6 +225,10 @@ mod tests {
         };
         assert_eq!(gi_frame_after_submission(frame, true), Some(frame));
         assert_eq!(gi_frame_after_submission(frame, false), None);
+        assert_eq!(resolve_probe_gi_frame(Some(frame), Some(frame), false), Some((frame, false)));
+        assert_eq!(resolve_probe_gi_frame(None, Some(frame), true), Some((frame, true)));
+        assert_eq!(resolve_probe_gi_frame(None, Some(frame), false), None);
+        assert_eq!(resolve_probe_gi_frame(None, None, true), None);
     }
 
     #[test]

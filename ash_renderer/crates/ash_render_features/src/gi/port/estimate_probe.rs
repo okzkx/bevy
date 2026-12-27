@@ -35,12 +35,14 @@ fn invalid_params(msg: impl Into<String>) -> PortError {
 
 struct PixelInput {
     surface: Option<(Vec3, Vec3)>,
+    shading_normal: Option<Vec3>,
     value: Value,
 }
 
 fn pixel_input(
     world: &mut World,
     slot: usize,
+    frozen: bool,
     pixel: [u32; 2],
     normal_source: u32,
     targets: ProbeGBufferTargets,
@@ -72,13 +74,14 @@ fn pixel_input(
     if screen_current && (!scgi.initialized() || scgi.full_extent() != extent) {
         return Ok(PixelInput {
             surface: None,
+            shading_normal: None,
             value: json!({ "pixel": pixel, "reason": "screen_not_ready" }),
         });
     }
-    let origin = [pixel[0].saturating_sub(1), pixel[1].saturating_sub(1)];
+    let origin = [pixel[0].saturating_sub(2), pixel[1].saturating_sub(2)];
     let last = [
-        pixel[0].saturating_add(1).min(extent.width - 1),
-        pixel[1].saturating_add(1).min(extent.height - 1),
+        pixel[0].saturating_add(2).min(extent.width - 1),
+        pixel[1].saturating_add(2).min(extent.height - 1),
     ];
     let region = vk::Extent2D {
         width: last[0] - origin[0] + 1,
@@ -121,11 +124,12 @@ fn pixel_input(
     let material = read_color(targets.matparam, sampled, 4)?;
     let hdr = read_color(targets.hdr, sampled, 8)?;
     let irradiance = if screen_current {
-        Some(read_color(
-            scgi.irradiance_image_for(slot),
-            vk::ImageLayout::GENERAL,
-            8,
-        )?)
+        let irr_img = if frozen {
+            scgi.irradiance_image()
+        } else {
+            scgi.irradiance_image_for(slot)
+        };
+        Some(read_color(irr_img, vk::ImageLayout::GENERAL, 8)?)
     } else {
         None
     };
@@ -151,22 +155,44 @@ fn pixel_input(
         frame.dir_to_light[1],
         frame.dir_to_light[2],
     );
-    let neighbors = [
-        pixel,
-        [pixel[0].saturating_sub(1), pixel[1]],
-        [pixel[0].saturating_add(1).min(extent.width - 1), pixel[1]],
-        [pixel[0], pixel[1].saturating_add(1).min(extent.height - 1)],
-        [pixel[0], pixel[1].saturating_sub(1)],
+    let read_depth_checked = |dx: i32, dy: i32| -> Result<f32, PortError> {
+        let nx = pixel[0] as i32 + dx;
+        let ny = pixel[1] as i32 + dy;
+        if nx < 0 || ny < 0 || nx >= extent.width as i32 || ny >= extent.height as i32 {
+            return Ok(0.0);
+        }
+        let index = (ny as u32 - origin[1]) * region.width + (nx as u32 - origin[0]);
+        f32_at(&depth, index as usize * 4)
+    };
+    let depths9 = [
+        read_depth_checked(0, 0)?,
+        read_depth_checked(-1, 0)?,
+        read_depth_checked(-2, 0)?,
+        read_depth_checked(1, 0)?,
+        read_depth_checked(2, 0)?,
+        read_depth_checked(0, -1)?,
+        read_depth_checked(0, -2)?,
+        read_depth_checked(0, 1)?,
+        read_depth_checked(0, 2)?,
     ];
-    let mut depths = [0.0; 5];
+    let neighbors = [
+        (pixel, depths9[0]),
+        ([pixel[0].saturating_sub(1), pixel[1]], depths9[1]),
+        (
+            [pixel[0].saturating_add(1).min(extent.width - 1), pixel[1]],
+            depths9[3],
+        ),
+        (
+            [pixel[0], pixel[1].saturating_add(1).min(extent.height - 1)],
+            depths9[7],
+        ),
+        ([pixel[0], pixel[1].saturating_sub(1)], depths9[5]),
+    ];
     let mut stencil = Vec::with_capacity(5);
-    for (i, xy) in neighbors.into_iter().enumerate() {
-        let index = (xy[1] - origin[1]) * region.width + xy[0] - origin[0];
-        depths[i] = f32_at(&depth, index as usize * 4)?;
+    for (xy, d) in neighbors {
         let neighbor_uv = (Vec2::new(xy[0] as f32, xy[1] as f32) + Vec2::splat(0.5)) / size;
-        let position =
-            (depths[i] > 0.0).then(|| world_from_depth(neighbor_uv, depths[i], inv).to_array());
-        stencil.push(json!({ "pixel": xy, "depth": depths[i], "position": position }));
+        let position = (d > 0.0).then(|| world_from_depth(neighbor_uv, d, inv).to_array());
+        stencil.push(json!({ "pixel": xy, "depth": d, "position": position }));
     }
     let mut value = json!({
         "pixel": pixel, "ubo_slot": slot, "extent": [extent.width, extent.height],
@@ -197,21 +223,27 @@ fn pixel_input(
             .transpose()?,
         "frame_mode": frame.mode,
     });
-    if depths[0] <= 0.0 {
+    if depths9[0] <= 0.0 {
         return Ok(PixelInput {
             surface: None,
+            shading_normal: None,
             value,
         });
     }
-    let position = world_from_depth(uv, depths[0], inv);
+    let position = world_from_depth(uv, depths9[0], inv);
     let encoded_normal = rgba_half(&normal_bytes)?;
     let mut shading =
         Vec3::new(encoded_normal[0], encoded_normal[1], encoded_normal[2]).normalize_or_zero();
     if shading.dot(camera - position) < 0.0 {
         shading = -shading;
     }
-    let flat = flat_normal(uv, Vec2::ONE / size, depths, inv, camera);
-    let selected = if normal_source == 0 { flat } else { shading };
+    let flat = flat_normal(uv, Vec2::ONE / size, depths9, inv, camera);
+    // 与 flat_normal_resolve.wgsl / patch_alloc.wgsl 一致：9-tap 平法线退化时回退着色法线。
+    let selected = if normal_source == 0 && flat.length_squared() >= 1e-8 {
+        flat
+    } else {
+        shading
+    };
     value["position"] = json!(position.to_array());
     value["flat_normal"] = json!(flat.to_array());
     value["shading_normal"] = json!(shading.to_array());
@@ -220,6 +252,7 @@ fn pixel_input(
     let valid = position.is_finite() && selected.is_finite() && selected.length_squared() >= 1e-8;
     Ok(PixelInput {
         surface: valid.then_some((position, selected)),
+        shading_normal: valid.then_some(shading),
         value,
     })
 }
@@ -263,18 +296,19 @@ pub fn read_gi_estimate_probe(
         let ctx = res::<Context>(world)?;
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("估计对账前排空失败"))?;
     }
-    let Some(submitted) = res::<RenderFeatureHost>(world)?
+    let Some((submitted, frozen)) = res::<RenderFeatureHost>(world)?
         .feature::<GiFeature>()
         .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
         .gpu()
         .tables()
-        .submitted_gi_frame()
+        .active_gi_frame()
     else {
         return Ok(json!({ "enabled": true, "alive": false, "reason": "not_ready" }));
     };
     let slot = submitted.slot;
     let submission = json!({
         "slot": slot,
+        "frozen": frozen,
         "gi_frame_index": submitted.frame_index,
         "normal_source": submitted.normal_source,
         "estimation": submitted.has_estimation,
@@ -283,6 +317,7 @@ pub fn read_gi_estimate_probe(
         "requested_normal_source": settings.normal_source,
     });
     let mut input = json!(null);
+    let mut pixel_shading_normal: Option<Vec3> = None;
     if let Some(pixel) = p.pixel {
         if !settings.estimation || !submitted.has_estimation {
             return Ok(json!({
@@ -298,8 +333,11 @@ pub fn read_gi_estimate_probe(
                 "submission": submission
             }));
         }
-        let PixelInput { surface, value } =
-            pixel_input(world, slot, pixel, submitted.normal_source, targets)?;
+        let PixelInput {
+            surface,
+            shading_normal,
+            value,
+        } = pixel_input(world, slot, frozen, pixel, submitted.normal_source, targets)?;
         input = value;
         input["submission"] = submission.clone();
         let Some((position, normal)) = surface else {
@@ -307,6 +345,7 @@ pub fn read_gi_estimate_probe(
                 "enabled": true, "alive": false, "reason": "invalid_surface", "input": input
             }));
         };
+        pixel_shading_normal = shading_normal;
         p.position = Some(position.to_array());
         p.normal = Some(normal.to_array());
     }
@@ -382,11 +421,12 @@ pub fn read_gi_estimate_probe(
         let n_unit = normal.normalize();
         let bucket = direction_bucket(n_unit.to_array());
         let mut found = None;
+        let mut unestimated_fallback = None;
         let mut first_cell = 0u32;
         for cascade in c0..config.cascades {
             let offset = ubo_data.cascade_offsets[cascade as usize];
             let voxel = voxel_size(config.voxel_min, cascade);
-            let warped = voxel_warp_position(position, n_unit, voxel);
+            let warped = voxel_warp_position(position, voxel);
             let pv = volume_position(warped, voxel, offset, config.res as i32);
             let storage = volume_to_storage(pv, offset, config.res as i32);
             let cell = cell_index(cascade, storage, bucket, config.res);
@@ -395,11 +435,26 @@ pub fn read_gi_estimate_probe(
             }
             let candidate = read_device_u32(ctx, cell_patch_h, cell, "cell→patch 读失败")?;
             if candidate != INVALID_PATCH {
-                found = Some(candidate);
-                break;
+                // 对齐 screen_gather：优先选择 update_count >= 1 的已估计 patch，仅全部未估计时回退首槽。
+                let mut st_raw = [0u8; PATCH_STATISTICS_SIZE as usize];
+                read_device_bytes(
+                    ctx,
+                    patch_stat_h,
+                    u64::from(candidate) * PATCH_STATISTICS_SIZE,
+                    &mut st_raw,
+                    "候选 patch 统计读失败",
+                )?;
+                let st = PatchStatisticsRecord::decode(&st_raw);
+                if st.update_count >= 1 {
+                    found = Some(candidate);
+                    break;
+                }
+                if unestimated_fallback.is_none() {
+                    unestimated_fallback = Some(candidate);
+                }
             }
         }
-        let Some(patch) = found else {
+        let Some(patch) = found.or(unestimated_fallback) else {
             return Ok(json!({
                 "enabled": true, "alive": false, "cell": first_cell, "reason": "cache_miss",
                 "lookup": lookup, "input": input
@@ -473,6 +528,21 @@ pub fn read_gi_estimate_probe(
     }
     let geo = PatchGeometryRecord::decode(&geo_raw);
     let stat = PatchStatisticsRecord::decode(&stat_raw);
+    let world_filter_ran = submitted.has_scgi || (settings.view == 13 && submitted.has_estimation);
+    let temporal_stamp_lo = (frame_index & 0xFFFF) as f32 + 1.0;
+    let temporal_stamp_hi = (frame_index >> 16) as f32 + 1.0;
+    let temporal_stamp_ok =
+        temporal.w[0] == temporal_stamp_lo && temporal.w[1] == temporal_stamp_hi;
+    let active_irradiance_source = if world_filter_ran && settings.temporal_filter && temporal_stamp_ok {
+        "irradiance_temporal"
+    } else if world_filter_ran && settings.spatial_filter {
+        "irradiance_spatial"
+    } else if (frame_index & 1) == 1 {
+        "irradiance_b"
+    } else {
+        "irradiance_a"
+    };
+    let shading_arr = pixel_shading_normal.map(|n| n.to_array());
     let irradiance_json = |rec: PatchIrradianceRecord| -> Value {
         json!({
             "l0": rec.l0,
@@ -481,11 +551,14 @@ pub fn read_gi_estimate_probe(
             "l1z": rec.l1z,
             "evaluated": rec.evaluate(geo.normal),
             "evaluated_normal": geo.normal,
+            "evaluated_shading": shading_arr.map(|n| rec.evaluate(n)),
+            "evaluated_shading_normal": shading_arr,
             "reserved": rec.w,
         })
     };
     Ok(json!({
         "enabled": true,
+        "frozen": frozen,
         "patch": patch,
         "alive": cell != INVALID_PATCH,
         "cell": if cell == INVALID_PATCH { json!(null) } else { json!(cell) },
@@ -507,6 +580,7 @@ pub fn read_gi_estimate_probe(
         "submission": submission,
         "raw_current": submitted.has_estimation,
         "parity_hint": frame_index & 1,
+        "active_irradiance_source": active_irradiance_source,
         "irradiance_a": irradiance_json(irr0),
         "irradiance_b": irradiance_json(irr1),
         "irradiance_spatial": irradiance_json(spatial),

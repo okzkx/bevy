@@ -11,14 +11,21 @@ use super::super::config::{
     color_scope_groups, COLOR_SCOPE_BINS_BYTES, COLOR_SCOPE_PUSH_BYTES,
 };
 
+/// 颜色校验采样推送参数（帧号 + 线性域校色 EV 与白平衡增益）。
+#[derive(Clone, Copy)]
+pub(crate) struct ColorScopePushParams {
+    pub frame_index: u32,
+    pub ev: f32,
+    pub wb: [f32; 3],
+}
+
 /// 采样 dispatch 与异步回读拷贝的录制输入。
 #[derive(Clone, Copy)]
 pub(crate) struct ColorScopeDraw {
     handles: ComputeHandles,
     set: DescSet,
     groups: (u32, u32),
-    frame_index: u32,
-    ev: f32,
+    params: ColorScopePushParams,
     bins: BufferHandle,
     readback: BufferHandle,
 }
@@ -29,8 +36,7 @@ impl ColorScopeDraw {
         handles: ComputeHandles,
         set: DescSet,
         extent: vk::Extent2D,
-        frame_index: u32,
-        ev: f32,
+        params: ColorScopePushParams,
         bins: BufferHandle,
         readback: BufferHandle,
     ) -> Self {
@@ -38,8 +44,7 @@ impl ColorScopeDraw {
             handles,
             set,
             groups: color_scope_groups(extent),
-            frame_index,
-            ev,
+            params,
             bins,
             readback,
         }
@@ -48,8 +53,11 @@ impl ColorScopeDraw {
     /// 清零 bins → 采样 dispatch → 异步拷贝到帧槽 Readback 缓冲，并同步下游 LDR 写入。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         let mut push = [0u8; COLOR_SCOPE_PUSH_BYTES as usize];
-        push[..4].copy_from_slice(&self.frame_index.to_le_bytes());
-        push[4..8].copy_from_slice(&self.ev.to_le_bytes());
+        push[..4].copy_from_slice(&self.params.frame_index.to_le_bytes());
+        push[4..8].copy_from_slice(&self.params.ev.to_le_bytes());
+        push[8..12].copy_from_slice(&self.params.wb[0].to_le_bytes());
+        push[12..16].copy_from_slice(&self.params.wb[1].to_le_bytes());
+        push[16..20].copy_from_slice(&self.params.wb[2].to_le_bytes());
         let region = vk::BufferCopy::default()
             .src_offset(0)
             .dst_offset(0)

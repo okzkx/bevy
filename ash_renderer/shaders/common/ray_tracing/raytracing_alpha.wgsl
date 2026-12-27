@@ -9,7 +9,8 @@ const RAY_FLAG_NONE: u32 = 0u;
 const RAY_FLAG_TERMINATE_ON_FIRST_HIT: u32 = 4u;
 const RAY_INTERSECTION_TRIANGLE: u32 = 1u;
 
-// 带指定 mip 级别 alpha test 的硬件射线求交（拾取传 mip 0.0，GI/光追阴影传 mip 2.0）。
+// 带距离自适应 mip 上限（0..mip_lod）alpha test 的硬件射线求交：
+// 拾取传 mip_lod = 0.0 恒采 mip 0；GI/阴影传 mip_lod = 2.0，近距细铁丝网/树叶落 mip 0 防糊穿，远距平滑升至 mip 2。
 fn trace_scene_masked_lod(
     origin: vec3f,
     dir: vec3f,
@@ -28,11 +29,12 @@ fn trace_scene_masked_lod(
             let mat = materials[sample.material_index];
             var alpha = mat.base_color.a * sample.alpha;
             if (mat.tex_base_color != NO_TEXTURE) {
+                let adaptive_mip = clamp(log2(max(cand.t * 0.25, 1.0)), 0.0, mip_lod);
                 alpha = alpha * textureSampleLevel(
                     textures[mat.tex_base_color],
                     samplers[mat.sampler_index],
                     sample.uv,
-                    mip_lod,
+                    adaptive_mip,
                 ).a;
             }
             if (alpha >= mat.alpha_cutoff) {

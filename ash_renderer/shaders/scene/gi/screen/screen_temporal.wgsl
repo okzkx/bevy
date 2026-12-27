@@ -2,7 +2,7 @@
 // - 消费 screen_gather 的原始 1/4 查表输出（in）与上一帧时域稳像历史（hist），写入本帧持久历史（out）；
 // - 置于空间去噪之前，保证历史纹理始终保持锐利、零跨帧空间模糊累积；
 // - 用 gi.prev_view_proj 重投影结合上一帧 FP32 世界坐标与法线（prev_guide）做严格反遮挡拒止，
-//   并用 3×3 同表面邻域 3.0σ 色彩盒钳位历史，消除动态物体/光照切换拖影同时压平低样本闪烁。
+//   并用 3×3 同表面邻域 1.5σ 色彩盒钳位历史，消除动态物体/光照切换拖影同时压平低样本闪烁。
 // #import core/frame
 // #import gi/cell
 // #import gi/compression
@@ -30,9 +30,7 @@ struct PushScreenTemporal {
     low_w: u32,
     low_h: u32,
     history_valid: u32,
-    frame_index: u32,
     alpha: f32,
-    reserved: u32,
 }
 var<immediate> push: PushScreenTemporal;
 
@@ -81,8 +79,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    // 2×2 双线性重投影 + 世界空间平面距离与法线双重反遮挡校验。
-    let prev_f = prev_uv * vec2f(f32(push.low_w), f32(push.low_h)) - vec2f(0.5);
+    // 2×2 双线性重投影（对齐 screen_guide 的 (1,1) 代表点中心 4*low + 1.5 → 偏置 0.375）
+    // + 世界空间平面距离与法线双重反遮挡校验。
+    let prev_f = prev_uv * vec2f(f32(push.low_w), f32(push.low_h)) - vec2f(0.375);
     let base = vec2i(floor(prev_f));
     let frac = clamp(prev_f - vec2f(base), vec2f(0.0), vec2f(1.0));
     let offs = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(1, 1));
@@ -99,6 +98,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     var h_l1x = vec3f(0.0);
     var h_l1y = vec3f(0.0);
     var h_l1z = vec3f(0.0);
+    var h_sky_open = 0.0;
     var h_weight = 0.0;
     for (var i = 0u; i < 4u; i = i + 1u) {
         let tc = clamp(base + offs[i], vec2i(0), low_dims - vec2i(1));
@@ -123,13 +123,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         if (w <= 0.0) {
             continue;
         }
-        let hl1x = textureLoad(hist_l1x, tc, 0).xyz;
+        let hl1x_tex = textureLoad(hist_l1x, tc, 0);
+        let hl1x = hl1x_tex.xyz;
         let hl1y = textureLoad(hist_l1y, tc, 0).xyz;
         let hl1z = textureLoad(hist_l1z, tc, 0).xyz;
         h_l0 = h_l0 + hl0.xyz * w;
         h_l1x = h_l1x + l1_decode_rgb(hl1x, hl0.xyz) * w;
         h_l1y = h_l1y + l1_decode_rgb(hl1y, hl0.xyz) * w;
         h_l1z = h_l1z + l1_decode_rgb(hl1z, hl0.xyz) * w;
+        h_sky_open = h_sky_open + clamp(hl1x_tex.a, 0.0, 1.0) * w;
         h_weight = h_weight + w;
     }
 
@@ -145,6 +147,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     h_l1x = h_l1x / h_weight;
     h_l1y = h_l1y / h_weight;
     h_l1z = h_l1z / h_weight;
+    h_sky_open = clamp(h_sky_open / h_weight, 0.0, 1.0);
 
     // 3×3 同表面邻域一二阶矩 → 1.5σ 方差盒钳位历史（保低噪同时消灭动态残影）。
     var m1 = curr_l0.xyz;
@@ -183,11 +186,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let mean = m1 / n_valid;
     let sigma = sqrt(max(m2 / n_valid - mean * mean, vec3f(0.0)));
-    let pad = max(mean * 0.05, vec3f(1e-4));
-    let clamp_min = max(mean - sigma * 3.0 - pad, vec3f(0.0));
-    let clamp_max = mean + sigma * 3.0 + pad;
+    // 暗部容差按 GI_PRE_EXPOSURE 对齐物理量纲，1.5σ 收紧色彩盒抑制 1/4 屏拖影，放宽 l1_scale 保方向对比。
+    let pad = max(mean * 0.05, vec3f(1e-4 * GI_PRE_EXPOSURE));
+    let clamp_min = max(mean - sigma * 1.5 - pad, vec3f(0.0));
+    let clamp_max = mean + sigma * 1.5 + pad;
     let clamped_l0 = clamp(h_l0, clamp_min, clamp_max);
-    let l1_scale = clamp(clamped_l0 / max(h_l0, vec3f(1e-5)), vec3f(0.0), vec3f(1.0));
+    let l1_scale = clamp(clamped_l0 / max(h_l0, vec3f(1e-5 * GI_PRE_EXPOSURE)), vec3f(0.0), vec3f(2.0));
     h_l0 = clamped_l0;
     h_l1x = h_l1x * l1_scale;
     h_l1y = h_l1y * l1_scale;
@@ -203,9 +207,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let final_l1x = mix(h_l1x, c_l1x, alpha);
     let final_l1y = mix(h_l1y, c_l1y, alpha);
     let final_l1z = mix(h_l1z, c_l1z, alpha);
+    let final_sky_open = clamp(mix(h_sky_open, clamp(curr_l1x.a, 0.0, 1.0), alpha), 0.0, 1.0);
 
     textureStore(out_l0, coord, vec4f(final_l0, curr_l0.w));
-    textureStore(out_l1x, coord, vec4f(l1_encode_rgb(final_l1x, final_l0), curr_l1x.w));
+    textureStore(out_l1x, coord, vec4f(l1_encode_rgb(final_l1x, final_l0), final_sky_open));
     textureStore(out_l1y, coord, vec4f(l1_encode_rgb(final_l1y, final_l0), 0.0));
     textureStore(out_l1z, coord, vec4f(l1_encode_rgb(final_l1z, final_l0), 0.0));
 }

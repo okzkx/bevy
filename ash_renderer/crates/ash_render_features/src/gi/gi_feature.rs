@@ -103,6 +103,16 @@ impl GiFeature {
         Ok(())
     }
 
+    /// 若上一帧自适应调整了表面缓存规格，且用户仍开启 `auto_volume`，则同步回写到 ECS `GiSettings`。
+    fn flush_adapted_config(&mut self, world: &mut World) {
+        if let Some(adapted) = self.pending_adapted_config.take()
+            && let Some(mut s) = world.get_resource_mut::<GiSettings>()
+            && s.auto_volume
+        {
+            s.config = adapted;
+        }
+    }
+
     /// 供昼夜校色读取的相机上半球纯几何天空开放度（GI 关闭或无样本时返回 `None`）。
     #[must_use]
     pub fn camera_sky_openness(&self) -> Option<f32> {
@@ -160,24 +170,14 @@ impl RenderFeature for GiFeature {
     }
 
     fn extract_settings(&mut self, world: &mut World) {
-        if let Some(adapted) = self.pending_adapted_config.take()
-            && let Some(mut s) = world.get_resource_mut::<GiSettings>()
-            && s.auto_volume
-        {
-            s.config = adapted;
-        }
+        self.flush_adapted_config(world);
         if let Some(&s) = world.get_resource::<GiSettings>() {
             self.settings = s;
         }
     }
 
     fn flush_world_updates(&mut self, world: &mut World) {
-        if let Some(adapted) = self.pending_adapted_config.take()
-            && let Some(mut s) = world.get_resource_mut::<GiSettings>()
-            && s.auto_volume
-        {
-            s.config = adapted;
-        }
+        self.flush_adapted_config(world);
     }
 
     fn on_frame_begin(&mut self) {
@@ -257,11 +257,17 @@ impl RenderFeature for GiFeature {
         let volume_aabb_ready = bb.scene.volume_aabb_ready;
         let outdoor_factor = bb.scene.outdoor_factor;
 
-        // 场景卸载后的表重建与自适应 Volume 收敛在单次排空内，避免同帧双重建。
+        // 场景卸载后的表重建与自适应 Volume 收敛在单次排空内，避免同帧双重建；保留当前画质档位 res。
         if self.pending_scene_reset {
             self.pending_scene_reset = false;
             let mut cfg = if self.settings.auto_volume {
-                SurfaceCacheConfig::default()
+                let default_cfg = SurfaceCacheConfig::default();
+                SurfaceCacheConfig::from_size(
+                    default_cfg.size(),
+                    self.settings.config.res,
+                    default_cfg.cascades,
+                    self.settings.config.capacity,
+                )
             } else {
                 self.settings.config
             };
@@ -288,7 +294,9 @@ impl RenderFeature for GiFeature {
             volume_aabb_ready,
         )? {
             self.state.on_table_rebuilt();
-            self.pending_adapted_config = Some(self.settings.config);
+            if self.settings.auto_volume {
+                self.pending_adapted_config = Some(self.settings.config);
+            }
         }
 
         let mut prepared = self.gpu.prepare(GiPrepareContext {
@@ -311,6 +319,8 @@ impl RenderFeature for GiFeature {
             dir_to_light: bb.sun.dir_to_light,
             light_color: bb.sun.light_color,
             ambient_color: bb.sun.ambient_color,
+            ibl_summary: bb.feature.ibl_frame_summary.unwrap_or((0, 0, 0.0)),
+            sky_uniform: bb.sun.sky_uniform,
             frame_set,
             gbuffer_set,
             ibl_set,
@@ -330,6 +340,7 @@ impl RenderFeature for GiFeature {
                 model_only: bb.scene.model_only,
                 lod_pending: bb.scene.lod_pending,
             },
+            dirty_model_bounds: bb.dirty_model_bounds(),
         })?;
 
         let scgi_pack = compute_scgi_pack(&self.settings, prepared.scgi_consumer, outdoor_factor);
@@ -362,6 +373,7 @@ impl RenderFeature for GiFeature {
         }
 
         ctx.blackboard.feature.scgi_set = Some(prepared.scgi_set);
+        ctx.blackboard.feature.gi_set = Some(prepared.gi_set);
         ctx.blackboard.feature.gi_frame_summary = Some(scgi_pack);
         ctx.blackboard.feature.outdoor_sky_openness = self.camera_sky_openness();
 

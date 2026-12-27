@@ -17,8 +17,8 @@ use ash_render_base::{
 };
 use ash_render_core::{Context, ExposureSettings, LodSettings, RenderMode};
 use ash_render_features::{
-    ibl_port::IblSettingsSnapshot, sky_port::SkySettingsSnapshot, GiQuality, GiSettings,
-    IblSettings, ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings,
+    gi_port, ibl_port::IblSettingsSnapshot, sky_port::SkySettingsSnapshot, GiSettings, IblSettings,
+    ReflectionSettings, ShadowSettings, SkySettings, SsaoSettings,
 };
 use ash_scene::{AxisGizmoSettings, GltfStreamConfig, UploadBudgetSettings};
 
@@ -30,63 +30,6 @@ use crate::features::{
     shadow::shadow_settings_json,
     sky::sky_snapshot_json,
 };
-
-fn gi_quality_name(q: GiQuality) -> &'static str {
-    match q {
-        GiQuality::Low => "low",
-        GiQuality::Medium => "medium",
-        GiQuality::High => "high",
-        GiQuality::Ultra => "ultra",
-        GiQuality::Custom => "custom",
-    }
-}
-
-fn gi_json(s: &GiSettings) -> Value {
-    json!({
-        "enabled": s.enabled,
-        "quality": gi_quality_name(s.quality),
-        "view": s.view,
-        "form": s.form,
-        "normal_source": s.normal_source,
-        "seed": s.seed,
-        "defrag_waves": s.defrag_waves,
-        "estimation": s.estimation,
-        "samples": s.samples,
-        "warmup": s.warmup,
-        "short_hysteresis": s.short_hysteresis,
-        "multi_bounce": s.multi_bounce,
-        "budget": s.budget,
-        "emissive_intensity": s.emissive_intensity,
-        "light_samples": s.light_samples,
-        "spatial_filter": s.spatial_filter,
-        "spatial_radius": s.spatial_radius,
-        "temporal_filter": s.temporal_filter,
-        "temporal_smoothing": s.temporal_smoothing,
-        "rotation_stride": s.rotation_stride,
-        "lookup_samples": s.lookup_samples,
-        "denoise_passes": s.denoise_passes,
-        "upsample_bilinear": s.upsample_bilinear,
-        "scgi": s.scgi,
-        "gi_intensity": s.gi_intensity,
-        "specular_occlusion": s.specular_occlusion,
-        "specular_occlusion_strength": s.specular_occlusion_strength,
-        "patch_seeding": s.patch_seeding,
-        "bounce_alloc": s.bounce_alloc,
-        "mask_alpha_test": s.mask_alpha_test,
-        "force_update": s.force_update,
-        "auto_volume": s.auto_volume,
-        "voxel_wire": s.voxel_wire,
-        "voxel_wire_finest_only": s.voxel_wire_finest_only,
-        "voxel_wire_shrink": s.voxel_wire_shrink,
-        "config": {
-            "voxel_min": s.config.voxel_min,
-            "res": s.config.res,
-            "cascades": s.config.cascades,
-            "capacity": s.config.capacity,
-            "size": s.config.size(),
-        },
-    })
-}
 
 /// 组装全量渲染设置只读快照（供 `render_settings_get` 与 `editor_snapshot` 共用，零 GPU 同步阻塞）。
 pub(crate) fn render_settings_json(world: &World) -> Value {
@@ -208,7 +151,7 @@ pub(crate) fn render_settings_json(world: &World) -> Value {
         },
         "shadow": shadow_settings_json(&shadow),
         "ibl": ibl_settings_json(IblSettingsSnapshot::from_settings(&ibl)),
-        "gi": gi_json(&gi),
+        "gi": gi_port::settings_json(&gi),
         "ssao": {
             "enabled": ssao.enabled,
             "radius_m": ssao.radius_m,
@@ -217,6 +160,7 @@ pub(crate) fn render_settings_json(world: &World) -> Value {
             "steps": ssao.steps,
             "full_res": ssao.full_res,
             "freeze_rotation": ssao.freeze_rotation,
+            "direct_ao_strength": ssao.direct_ao_strength,
         },
         "ssr": {
             "enabled": ssr.enabled,

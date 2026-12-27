@@ -123,10 +123,11 @@ impl BakeState {
             input.dir_to_light[2],
         ];
         let sun_luma = sun_luma_rec709(input.light_color);
+        let dfg_missing = !self.dfg_baked;
         let mut plan = IblBakePlan {
             init,
             capture: false,
-            dfg: false,
+            dfg: dfg_missing,
             hash: None,
             non_sun_hash: None,
             sun_dir,
@@ -140,7 +141,6 @@ impl BakeState {
         let hash = sky_hash(input);
         let non_sun_hash = sky_non_sun_hash(input);
         let stale = self.captured_hash != Some(hash);
-        let dfg_missing = !self.dfg_baked;
         let non_sun_changed = self.captured_non_sun_hash != Some(non_sun_hash);
         let sun_delta = sun_delta_between(
             self.captured_sun_dir,
@@ -156,7 +156,6 @@ impl BakeState {
                 .is_some_and(|t| t.elapsed().as_secs_f32() < MIN_CAPTURE_INTERVAL_SECS);
         if (stale || dfg_missing) && !throttled {
             plan.capture = true;
-            plan.dfg = dfg_missing;
             plan.hash = Some(hash);
             plan.non_sun_hash = Some(non_sun_hash);
             plan.sun_only_change =
@@ -202,7 +201,15 @@ impl BakeState {
     }
 }
 
-/// 仅对非太阳天空参数与量化海拔滚动 FNV-1a（穷尽解构 `SkySettings`，排除太阳方向/颜色）。
+fn fnv1a_f32(h: &mut u64, v: f32) {
+    for b in v.to_bits().to_le_bytes() {
+        *h ^= u64::from(b);
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+/// 仅对非太阳天空参数与量化海拔滚动 FNV-1a（穷尽解构 `SkySettings`，排除太阳方向/颜色；
+/// `sky_capture.wgsl` 传 `include_sun = false` 不绘太阳盘，故同步排除 `sun_gain` / `sun_radius`）。
 pub(crate) fn sky_non_sun_hash(input: &IblBakeInput<'_>) -> u64 {
     let SkySettings {
         enabled: _,
@@ -218,44 +225,36 @@ pub(crate) fn sky_non_sun_hash(input: &IblBakeInput<'_>) -> u64 {
         ozone_center,
         ozone_width,
         ground_albedo,
-        sun_gain,
-        sun_radius,
+        sun_gain: _,
+        sun_radius: _,
         uniform_enabled,
         uniform_radiance,
     } = *input.sky;
 
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut eat = |v: f32| {
-        for b in v.to_bits().to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    eat(intensity);
-    eat(planet_radius);
-    eat(atmosphere_height);
+    fnv1a_f32(&mut h, intensity);
+    fnv1a_f32(&mut h, planet_radius);
+    fnv1a_f32(&mut h, atmosphere_height);
     for c in rayleigh_scattering {
-        eat(c);
+        fnv1a_f32(&mut h, c);
     }
-    eat(rayleigh_scale_height);
-    eat(mie_scattering);
-    eat(mie_scale_height);
-    eat(mie_anisotropy);
+    fnv1a_f32(&mut h, rayleigh_scale_height);
+    fnv1a_f32(&mut h, mie_scattering);
+    fnv1a_f32(&mut h, mie_scale_height);
+    fnv1a_f32(&mut h, mie_anisotropy);
     for c in ozone_absorption {
-        eat(c);
+        fnv1a_f32(&mut h, c);
     }
-    eat(ozone_center);
-    eat(ozone_width);
+    fnv1a_f32(&mut h, ozone_center);
+    fnv1a_f32(&mut h, ozone_width);
     for c in ground_albedo {
-        eat(c);
+        fnv1a_f32(&mut h, c);
     }
-    eat(sun_gain);
-    eat(sun_radius);
-    eat(if uniform_enabled { 1.0 } else { 0.0 });
+    fnv1a_f32(&mut h, if uniform_enabled { 1.0 } else { 0.0 });
     for c in uniform_radiance {
-        eat(c);
+        fnv1a_f32(&mut h, c);
     }
-    eat((input.altitude / ALTITUDE_HASH_STEP).floor());
+    fnv1a_f32(&mut h, (input.altitude / ALTITUDE_HASH_STEP).floor());
     h
 }
 
@@ -265,17 +264,11 @@ pub(crate) fn sky_non_sun_hash(input: &IblBakeInput<'_>) -> u64 {
 /// 编译器会强制在本函数里明确决定是否纳入哈希，杜绝静音漏算。
 pub(crate) fn sky_hash(input: &IblBakeInput<'_>) -> u64 {
     let mut h = sky_non_sun_hash(input);
-    let mut eat = |v: f32| {
-        for b in v.to_bits().to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
     for c in input.dir_to_light {
-        eat(c);
+        fnv1a_f32(&mut h, c);
     }
     for c in input.light_color {
-        eat(c);
+        fnv1a_f32(&mut h, c);
     }
     h
 }
@@ -299,10 +292,15 @@ mod tests {
         let base_sky = SkySettings::default();
         let base = sky_hash(&sample_input(&base_sky));
 
-        // enabled 不影响烘焙内容哈希
+        // enabled 与太阳圆盘外观（sun_gain / sun_radius，sky_capture 排除太阳盘）不影响烘焙哈希
         let mut s = SkySettings::default();
         s.enabled = !s.enabled;
         assert_eq!(sky_hash(&sample_input(&s)), base);
+        let mut sun_disk = SkySettings::default();
+        sun_disk.sun_gain += 0.5;
+        sun_disk.sun_radius += 0.01;
+        assert_eq!(sky_non_sun_hash(&sample_input(&sun_disk)), sky_non_sun_hash(&sample_input(&base_sky)));
+        assert_eq!(sky_hash(&sample_input(&sun_disk)), base);
 
         // 同一 100 m 海拔档内不变，跨 100 m 档即变
         let mut same_bucket = sample_input(&base_sky);
@@ -312,7 +310,7 @@ mod tests {
         next_bucket.altitude = 100.5;
         assert_ne!(sky_hash(&next_bucket), base);
 
-        // 逐一扰动每个物理/常量天空字段，均须改变哈希
+        // 逐一扰动每个影响 cubemap 的物理/常量天空字段，均须改变哈希
         let mutators: &[fn(&mut SkySettings)] = &[
             |s| s.intensity += 0.5,
             |s| s.planet_radius += 1000.0,
@@ -326,8 +324,6 @@ mod tests {
             |s| s.ozone_center += 1000.0,
             |s| s.ozone_width += 1000.0,
             |s| s.ground_albedo[2] += 0.05,
-            |s| s.sun_gain += 0.2,
-            |s| s.sun_radius += 0.005,
             |s| s.uniform_enabled = true,
             |s| s.uniform_radiance = [1.0, 2.0, 3.0],
         ];
@@ -370,6 +366,17 @@ mod tests {
 
         let p3 = state.plan(&input);
         assert!(p3.is_empty());
+
+        // ibl_enabled=false 启动时仍须一次性烘焙 DFG LUT（供关闭 IBL 时的 SCGI f_env 使用），不触发天空捕获
+        let mut disabled_state = BakeState::default();
+        let disabled_input = IblBakeInput {
+            enabled: false,
+            ..input
+        };
+        let pd1 = disabled_state.plan(&disabled_input);
+        assert!(pd1.init && pd1.dfg && !pd1.capture);
+        disabled_state.commit(pd1);
+        assert!(disabled_state.plan(&disabled_input).is_empty());
     }
 
     #[test]

@@ -20,13 +20,13 @@ use ash_render_core::resident::tables::light_record::{LightRecord, LIGHT_RECORD_
 use ash_render_core::{core::device::context::Context, core::device::context::MAX_FRAMES_IN_FLIGHT};
 
 use super::table_schema::{
-    gi_frame_after_submission, misc_table_bytes, patch_table_bytes, GiEmissiveBuildStat,
-    SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_SIZE,
-    GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE, GI_EMISSIVE_CAPACITY,
-    GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY, GI_EMISSIVE_CHUNK_SIZE,
-    GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY, GI_LIGHT_SAMPLE_SIZE,
-    GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE, GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS,
-    STATS_READBACK_SIZE,
+    gi_frame_after_submission, misc_table_bytes, patch_table_bytes, resolve_probe_gi_frame,
+    GiEmissiveBuildStat, SubmittedGiFrame, SurfaceCacheMemory, GI_BOUNCE_REQUEST_CAPACITY,
+    GI_BOUNCE_REQUEST_SIZE, GI_COUNTERS_SIZE, GI_COUNTER_WORDS, GI_DISPATCH_ARGS_SIZE,
+    GI_EMISSIVE_CAPACITY, GI_EMISSIVE_CDF_SIZE, GI_EMISSIVE_CHUNK_CAPACITY,
+    GI_EMISSIVE_CHUNK_SIZE, GI_EMISSIVE_META_WORDS, GI_EMISSIVE_TRIANGLE_SIZE, GI_LIGHT_CAPACITY,
+    GI_LIGHT_SAMPLE_CAPACITY, GI_LIGHT_SAMPLE_SIZE, GI_PATCH_DIRTY_CAPACITY, GI_PATCH_DIRTY_SIZE,
+    GI_SET_DESC, RING_CONFIG_SIZE, RING_CONFIG_WORDS, STATS_READBACK_SIZE,
 };
 use super::uniforms::{
     initial_uniforms_for, pack_surface_cache_uniforms, SurfaceCacheUniformsData, GI_UBO_SIZE,
@@ -73,9 +73,14 @@ pub struct SurfaceCacheTable {
     cached_counters: [u32; GI_COUNTER_WORDS],
     cached_emissive_meta: [u32; GI_EMISSIVE_META_WORDS],
     submitted_gi: Option<SubmittedGiFrame>,
+    /// 最近一次完整提交的 GI 帧（冻结态保活，仅在关档/重建/卸载时清空，供稳态诊断探针复用）。
+    last_full_gi: Option<SubmittedGiFrame>,
+    last_uniform_slot: Option<usize>,
     prepared_frame_index: [u32; MAX_FRAMES_IN_FLIGHT],
     gate: GiGateSnapshot,
     emissive_build: GiEmissiveBuildStat,
+    /// 复用的光源打包暂存字节缓冲（按当帧活跃灯数增长，消除每帧 16 KiB 固定栈清零）。
+    light_upload_scratch: Vec<u8>,
     memory: SurfaceCacheMemory,
 }
 
@@ -197,13 +202,15 @@ impl SurfaceCacheTable {
             GI_COUNTERS_SIZE,
             BufferRole::DeviceStorage,
         )?;
-        let light_bytes = u64::from(GI_LIGHT_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
-        let mut gi_lights = FrameRings::new(device, contract, light_bytes, BufferRole::Storage)?;
+        let gi_lights_bytes = u64::from(GI_LIGHT_CAPACITY) * LIGHT_RECORD_SIZE;
+        let mut gi_lights =
+            FrameRings::new(device, contract, gi_lights_bytes, BufferRole::Storage)?;
         for buffer in gi_lights.iter_mut() {
-            buffer.write(0, &vec![0u8; light_bytes as usize])?;
+            buffer.write(0, &vec![0u8; gi_lights_bytes as usize])?;
         }
+        let light_sample_bytes = u64::from(GI_LIGHT_SAMPLE_CAPACITY) * GI_LIGHT_SAMPLE_SIZE;
         let light_samples =
-            FrameRings::new(device, contract, light_bytes, BufferRole::DeviceStorage)?;
+            FrameRings::new(device, contract, light_sample_bytes, BufferRole::DeviceStorage)?;
         let emissive_bytes = u64::from(GI_EMISSIVE_CAPACITY) * GI_EMISSIVE_TRIANGLE_SIZE;
         let emissive_triangles = ResidentBuffer::create(
             device,
@@ -228,8 +235,11 @@ impl SurfaceCacheTable {
             ResidentUsage::GpuFrameRewrite,
         )?;
         let dirty_bytes = u64::from(GI_PATCH_DIRTY_CAPACITY) * GI_PATCH_DIRTY_SIZE;
-        let patch_dirty =
-            FrameRings::new(device, contract, dirty_bytes, BufferRole::DeviceStorage)?;
+        let mut patch_dirty =
+            FrameRings::new(device, contract, dirty_bytes, BufferRole::Storage)?;
+        for buffer in patch_dirty.iter_mut() {
+            buffer.write(0, &vec![0u8; dirty_bytes as usize])?;
+        }
         let request_bytes = u64::from(GI_BOUNCE_REQUEST_CAPACITY) * GI_BOUNCE_REQUEST_SIZE;
         let bounce_requests =
             FrameRings::new(device, contract, request_bytes, BufferRole::DeviceStorage)?;
@@ -282,7 +292,6 @@ impl SurfaceCacheTable {
         for frame in 0..MAX_FRAMES_IN_FLIGHT {
             fills.push((counters.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
             fills.push((light_samples.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
-            fills.push((patch_dirty.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
             fills.push((bounce_requests.raw(frame).raw(), 0, vk::WHOLE_SIZE, 0));
         }
         fill_device_buffer_ranges(ctx, &fills)?;
@@ -320,9 +329,12 @@ impl SurfaceCacheTable {
             cached_counters: [0; GI_COUNTER_WORDS],
             cached_emissive_meta: [0; GI_EMISSIVE_META_WORDS],
             submitted_gi: None,
+            last_full_gi: None,
+            last_uniform_slot: None,
             prepared_frame_index: [0; MAX_FRAMES_IN_FLIGHT],
             gate: GiGateSnapshot::default(),
             emissive_build: GiEmissiveBuildStat::default(),
+            light_upload_scratch: Vec::new(),
             memory: SurfaceCacheMemory {
                 cell_bytes: cell_bytes * 2,
                 patch_bytes,
@@ -416,8 +428,19 @@ impl SurfaceCacheTable {
         self.submitted_gi
     }
 
+    /// 供诊断探针读取的活跃 GI 帧元数据：活跃帧直返当帧，静态冻结态回退 `last_full_gi` 并标 `frozen = true`。
+    #[must_use]
+    pub fn active_gi_frame(&self) -> Option<(SubmittedGiFrame, bool)> {
+        resolve_probe_gi_frame(self.submitted_gi, self.last_full_gi, self.gate.frozen)
+    }
+
     pub fn invalidate_frame_submission(&mut self) {
         self.submitted_gi = None;
+    }
+
+    /// GI 关档或无相机重置时清空历史完整帧记录，禁止探针在非激活态读旧数据。
+    pub fn clear_last_full_gi(&mut self) {
+        self.last_full_gi = None;
     }
 
     pub fn mark_frame_submitted(
@@ -432,7 +455,7 @@ impl SurfaceCacheTable {
         if has_gi {
             self.stats_recorded[slot] = true;
         }
-        self.submitted_gi = gi_frame_after_submission(
+        let next = gi_frame_after_submission(
             SubmittedGiFrame {
                 slot,
                 frame_index: self.prepared_frame_index[slot],
@@ -443,6 +466,10 @@ impl SurfaceCacheTable {
             },
             has_gi,
         );
+        self.submitted_gi = next;
+        if let Some(full) = next {
+            self.last_full_gi = Some(full);
+        }
     }
 
     /// 帧槽 fence 等完后调用：消费并清位该槽的 160B 异步统计拷贝，防止关态/冻结帧重复收割旧值。
@@ -476,6 +503,8 @@ impl SurfaceCacheTable {
         self.cached_counters = [0; GI_COUNTER_WORDS];
         self.cached_emissive_meta = [0; GI_EMISSIVE_META_WORDS];
         self.submitted_gi = None;
+        self.last_full_gi = None;
+        self.last_uniform_slot = None;
         self.gate = GiGateSnapshot::default();
         self.emissive_build = GiEmissiveBuildStat::default();
     }
@@ -515,14 +544,26 @@ impl SurfaceCacheTable {
         DescSet::new(Self::DESC, self.sets[frame])
     }
 
+    /// 供只读消费方（如透明前向）获取 GI 表描述符集：冻结态复用最后写入 UBO 的帧槽，消除双槽奇偶闪烁。
+    #[must_use]
+    pub fn read_set(&self, slot: usize, frozen: bool) -> DescSet {
+        let idx = if frozen {
+            self.last_uniform_slot.unwrap_or(slot)
+        } else {
+            slot
+        };
+        self.set(idx)
+    }
+
     pub fn write_uniforms(&mut self, frame: usize, data: &SurfaceCacheUniformsData) -> Result<()> {
         let bytes = pack_surface_cache_uniforms(data);
         self.ubos.slot_mut(frame).write(0, &bytes)?;
         self.prepared_frame_index[frame] = data.frame_index;
+        self.last_uniform_slot = Some(frame);
         Ok(())
     }
 
-    /// 按当帧活跃光源数量零堆分配写入紧凑光源表（着色器仅按 `light_count` 读取前缀）。
+    /// 按当帧活跃光源数量复用暂存缓冲写入紧凑光源表（着色器仅按 `light_count` 读取前缀，免去每帧 16 KiB 栈清零）。
     pub fn write_gi_lights(&mut self, slot: usize, lights: &[LightRecord]) -> Result<()> {
         if lights.len() > GI_LIGHT_CAPACITY as usize {
             return Err(VulkanError::Init(format!(
@@ -534,13 +575,40 @@ impl SurfaceCacheTable {
         if lights.is_empty() {
             return Ok(());
         }
-        let mut bytes = [0u8; (GI_LIGHT_CAPACITY as usize) * (GI_LIGHT_SAMPLE_SIZE as usize)];
-        for (i, record) in lights.iter().enumerate() {
-            let base = i * GI_LIGHT_SAMPLE_SIZE as usize;
-            bytes[base..base + LIGHT_RECORD_SIZE as usize].copy_from_slice(&record.pack());
+        let active_bytes = lights.len() * LIGHT_RECORD_SIZE as usize;
+        self.light_upload_scratch.clear();
+        self.light_upload_scratch.reserve(active_bytes);
+        for record in lights {
+            self.light_upload_scratch.extend_from_slice(&record.pack());
         }
-        let active_bytes = lights.len() * GI_LIGHT_SAMPLE_SIZE as usize;
-        self.gi_lights.slot_mut(slot).write(0, &bytes[..active_bytes])
+        self.gi_lights
+            .slot_mut(slot)
+            .write(0, &self.light_upload_scratch)
+    }
+
+    /// 写入本帧移动物体新旧两态世界包围球（加体素安全边距），供 estimation 温和回退邻域计数。
+    pub fn write_patch_dirty(
+        &mut self,
+        slot: usize,
+        bounds: &[[f32; 4]],
+        margin: f32,
+    ) -> Result<u32> {
+        let count = bounds.len().min(GI_PATCH_DIRTY_CAPACITY as usize);
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut bytes = [0u8; (GI_PATCH_DIRTY_CAPACITY as usize) * (GI_PATCH_DIRTY_SIZE as usize)];
+        for (i, &[cx, cy, cz, r]) in bounds.iter().take(count).enumerate() {
+            let base = i * GI_PATCH_DIRTY_SIZE as usize;
+            let vals = [cx, cy, cz, r + margin];
+            for (k, v) in vals.into_iter().enumerate() {
+                bytes[base + k * 4..base + (k + 1) * 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        self.patch_dirty
+            .slot_mut(slot)
+            .write(0, &bytes[..count * GI_PATCH_DIRTY_SIZE as usize])?;
+        Ok(count as u32)
     }
 
     pub fn ubo(&mut self, frame: usize) -> &mut GpuBuffer {

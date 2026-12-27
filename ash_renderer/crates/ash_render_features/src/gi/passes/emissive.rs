@@ -160,14 +160,9 @@ impl GiEmissiveCdfDraw {
 #[must_use]
 pub fn pack_emissive_plan_push(
     instance_count: u32,
-    changed: &[u32],
 ) -> [u8; GI_EMISSIVE_PLAN_PUSH_SIZE as usize] {
     let mut push = [0u8; GI_EMISSIVE_PLAN_PUSH_SIZE as usize];
-    let slot_count = changed.len().min(GI_EMISSIVE_CHANGED_CAPACITY);
-    put_u32s(&mut push, 0, &[instance_count, slot_count as u32]);
-    if slot_count > 0 {
-        put_u32s(&mut push, 8, &changed[..slot_count]);
-    }
+    put_u32s(&mut push, 0, &[instance_count]);
     push
 }
 
@@ -242,12 +237,8 @@ mod tests {
 
     #[test]
     fn emissive_and_light_push_layouts() {
-        let full = pack_emissive_plan_push(2452, &[]);
+        let full = pack_emissive_plan_push(2452);
         assert_eq!(u32::from_le_bytes(full[0..4].try_into().unwrap()), 2452);
-        assert_eq!(u32::from_le_bytes(full[4..8].try_into().unwrap()), 0);
-        let inc = pack_emissive_plan_push(2452, &[7, 9]);
-        assert_eq!(u32::from_le_bytes(inc[4..8].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(inc[8..12].try_into().unwrap()), 7);
         assert_eq!(emissive_plan_groups(2452), 39);
         assert_eq!(emissive_plan_groups(0), 1);
         let lp = pack_light_sampling_push(128, 3);

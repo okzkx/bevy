@@ -1,4 +1,4 @@
-//! ⑤ 屏幕前光照 GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
+//! 屏幕前光照（`PreLighting`）GI 帧录制束（[`GiFrameDraw`]）：跨帧 WAR 屏障与 GPU 计数/Indirect 清零 →
 //! 世界准备/分配/估计/滤波（GPU-driven Indirect Dispatch）→ 屏幕消费链 →
 //! 160B 异步统计回读拷贝 + 末段屏障。
 
@@ -22,15 +22,16 @@ use super::screen_chain::{
     GiDenoiseDraw, GiScreenGatherDraw, GiScreenGuideDraw, GiScreenTemporalDraw, GiUpsampleDraw,
 };
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
-use super::world_prep::GiAllocDraw;
+use super::world_prep::{GiAllocDraw, GiFlatNormalDraw};
 
-/// ⑤ 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
+/// 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
 pub struct GiFrameDraw {
     pub scrolling: Option<ComputeHandles>,
     pub scrolling_groups: u32,
     pub eviction: ComputeHandles,
     pub defrag: ComputeHandles,
     pub defrag_waves: u32,
+    pub flat_normal: Option<GiFlatNormalDraw>,
     pub alloc: Option<GiAllocDraw>,
     pub emissive_plan: Option<GiEmissivePlanDraw>,
     pub emissive_build: Option<GiEmissiveBuildDraw>,
@@ -65,6 +66,9 @@ impl GiFrameDraw {
     ) {
         self.record_clear_counters(device, cb);
         self.record_meta_passes(device, cb);
+        if let Some(flat_normal) = &self.flat_normal {
+            flat_normal.record(device, cb);
+        }
         if let Some(alloc) = &self.alloc {
             alloc.record(device, cb, self.gi_set);
         }
@@ -76,10 +80,12 @@ impl GiFrameDraw {
     /// 跨帧 WAR 屏障 + GPU 侧 `vkCmdFillBuffer` 清零本帧计数器与活跃/自发光 indirect 头。
     fn record_clear_counters(&self, device: &Device, cb: vk::CommandBuffer) {
         unsafe {
-            // 跨帧共享单份 dispatch_args / active_patches，清零前先闭合上一帧 compute/indirect 读写。
+            // 跨帧共享单份 GI 表与 dispatch_args，清零前先闭合上一帧 compute/indirect 以及透明前向/调试视图的读写。
             MemoryBarrierDesc {
                 src_stage: vk::PipelineStageFlags::COMPUTE_SHADER
-                    | vk::PipelineStageFlags::DRAW_INDIRECT,
+                    | vk::PipelineStageFlags::DRAW_INDIRECT
+                    | vk::PipelineStageFlags::VERTEX_SHADER
+                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
                 src_access: vk::AccessFlags::SHADER_READ
                     | vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::INDIRECT_COMMAND_READ,

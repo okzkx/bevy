@@ -9,11 +9,11 @@
 struct EmissiveTriangle {
     // xyz = 世界空间第一个顶点；w = 三角形面积（平方米）。
     p0: vec4f,
-    // xyz = v1 - v0。
+    // xyz = v1 - v0；w = emissive_pack_u23(object_slot)。
     e1: vec4f,
-    // xyz = v2 - v0。
+    // xyz = v2 - v0；w = emissive_pack_u23((tri_idx << 2u) | (flip_winding << 1u) | double_sided)。
     e2: vec4f,
-    // rgb = 物理域自发光辐亮度（与主合成 pass 曝光域对齐）；
+    // rgb = 物理域自发光平均辐亮度（与主合成 pass 曝光域对齐）；
     // w = 发光功率 Φ_i = area · max(luma(emissive.rgb), GI_EMISSIVE_FLUX_LUMA_MIN)。
     emissive: vec4f,
 }
@@ -38,6 +38,33 @@ const EMISSIVE_TO_PHYSICAL: f32 = 1.0 / EXPOSURE;
 const EMISSIVE_MAX_RADIANCE: f32 = 30000.0;
 const EMISSIVE_MIN_AREA: f32 = 1e-6;
 const EMISSIVE_MIN_LUMA: f32 = 1e-4;
+// 自发光近场防除零平方距离下限（1 cm²），保留 <0.5 m 真实物理衰减与无偏 MIS。
+const EMISSIVE_DIST_SQ_EPS: f32 = 1e-4;
+// 用 [1.0, 2.0) 规格化浮点尾数（23 位）承载无符号整数，规避次正规数 FTZ 与 NaN 规约丢失位。
+const EMISSIVE_PACK_BIAS: u32 = 0x3F800000u;
+const EMISSIVE_PACK_MASK: u32 = 0x007FFFFFu;
+
+fn emissive_pack_u23(v: u32) -> f32 {
+    return bitcast<f32>(EMISSIVE_PACK_BIAS | (v & EMISSIVE_PACK_MASK));
+}
+
+fn emissive_unpack_u23(v: f32) -> u32 {
+    return bitcast<u32>(v) & EMISSIVE_PACK_MASK;
+}
+
+// 材质自发光转物理辐射域并按最大分量等比保色削顶（拦截 NaN/+Inf，不褪色变白）。
+fn emissive_clamp_physical(raw: vec3f) -> vec3f {
+    if (any(raw != raw)) {
+        return vec3f(0.0);
+    }
+    let safe = max(select(vec3f(1e30), raw, raw <= vec3f(1e30)), vec3f(0.0));
+    let scaled = safe * EMISSIVE_TO_PHYSICAL;
+    let peak = max(scaled.r, max(scaled.g, scaled.b));
+    if (peak > EMISSIVE_MAX_RADIANCE) {
+        return scaled * (EMISSIVE_MAX_RADIANCE / peak);
+    }
+    return scaled;
+}
 
 fn is_emissive_material(material: MaterialRecord) -> bool {
     return any(material.emissive.rgb > vec3f(0.0)) || material.tex_emissive != NO_TEXTURE;

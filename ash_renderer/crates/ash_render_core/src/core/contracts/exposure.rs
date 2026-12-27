@@ -42,6 +42,13 @@ impl ExposureMode {
     }
 }
 
+/// 室内默认自动曝光中灰（线性亮度口径）。
+pub const DEFAULT_INDOOR_EXPOSURE_KEY: f32 = 0.01305;
+/// 户外大场景默认自动曝光中灰（线性亮度口径）。
+pub const DEFAULT_OUTDOOR_EXPOSURE_KEY: f32 = 0.028;
+/// 判定户外大场景的包围盒对角线阈值（米，场景自动框景与切场曝光同步单一真源）。
+pub const DEFAULT_OUTDOOR_DIAGONAL_M: f32 = 150.0;
+
 /// 自动曝光参数（BRP `exposure_set` 与场景构图共写，`PostGpu::prepare` 读取）。
 #[derive(Clone, Copy, Debug, PartialEq, Resource)]
 pub struct ExposureSettings {
@@ -49,6 +56,8 @@ pub struct ExposureSettings {
     pub mode: ExposureMode,
     /// 目标中灰（线性亮度口径）：帧平均亮度等于它时倍数 = 1。
     pub key: f32,
+    /// 是否由用户或远程协议显式设定过 `key`（为真时切场景不自动覆盖）。
+    pub key_user_override: bool,
     /// 曝光倍数下限（避免强光场景把画面压死或过度降噪）。
     pub min_scale: f32,
     /// 曝光倍数上限（避免全黑场景把噪声放大到满屏）。
@@ -65,7 +74,8 @@ impl Default for ExposureSettings {
         // max_scale=12.0 覆盖纯自发光暗室并在全黑场景保持有界。
         Self {
             mode: ExposureMode::Auto,
-            key: 0.01305,
+            key: DEFAULT_INDOOR_EXPOSURE_KEY,
+            key_user_override: false,
             min_scale: 0.05,
             max_scale: 12.0,
             rate_brighten: 0.7,

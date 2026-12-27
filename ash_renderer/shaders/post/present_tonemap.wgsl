@@ -49,21 +49,26 @@ fn contrast_scurve(c_in: vec3f, pivot: f32, contrast: f32) -> vec3f {
     return select(curved, x, (x <= vec3f(0.0)) | (x >= vec3f(1.0)));
 }
 
-// 显示域校色：白平衡 → 对比 → 饱和 → Lift/Gamma/Gain；默认关闭时原样旁路。
+// 显示域校色：对比 → 饱和 → Lift/Gamma/Gain（白平衡已前置至色调映射前线性域）；全中性时整段旁路。
 fn apply_color_grading(px: vec3f, g: ColorGradingParams) -> vec3f {
     if (g.active_mix <= 0.5) {
         return px;
     }
+    let has_contrast = abs(g.contrast - 1.0) > 1e-6;
+    let has_saturation = abs(g.saturation - 1.0) > 1e-6;
+    let has_lgg = g.lgg_active > 0.5;
+    if (!has_contrast && !has_saturation && !has_lgg) {
+        return px;
+    }
     var c = srgb_encode(clamp(px, vec3f(0.0), vec3f(1.0)));
-    c = c * g.wb_gain.rgb;
-    if (abs(g.contrast - 1.0) > 1e-6) {
+    if (has_contrast) {
         c = contrast_scurve(c, g.pivot, g.contrast);
     }
-    if (abs(g.saturation - 1.0) > 1e-6) {
+    if (has_saturation) {
         let y = luma_rec709(c);
         c = vec3f(y) + (c - vec3f(y)) * g.saturation;
     }
-    if (g.lgg_active > 0.5) {
+    if (has_lgg) {
         let base = max(c * g.gain.rgb + g.lift.rgb, vec3f(0.0));
         let inv_gamma = 1.0 / max(g.gamma.rgb, vec3f(1e-4));
         c = pow(base, inv_gamma);
@@ -275,13 +280,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     // 曝光偏移 EV 只在校色开启时生效（关时恒 0，exp2(0)=1 逐位恒等）
     let ev = select(0.0, grade.ev_log2, grade.active_mix > 0.5);
     // 自动曝光倍数 + Bloom 叠加 + EV 走公共片段，并与 color_scope B 域同式；再次清洗防极端 EV 溢出。
-    let color = sanitize_hdr(tonemap_input_color(
+    var color = sanitize_hdr(tonemap_input_color(
         hdr,
         bloom,
         bloom_params,
         exposure_scale_of(exposure_state[0]),
         ev,
     ));
+    // 白平衡在色调映射前的线性 HDR 域施加，避免 ACES 压缩后再调色温造成色相漂移与暗部洗灰。
+    if (grade.active_mix > 0.5) {
+        let wb = mix(vec3f(1.0), grade.wb_gain.rgb, clamp(grade.strength, 0.0, 1.0));
+        color = sanitize_hdr(color * wb);
+    }
     var mapped: vec3f;
     if (bloom_params.curve < 0.5) {
         mapped = aces_narkowicz(color);

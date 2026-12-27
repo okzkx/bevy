@@ -26,6 +26,7 @@ impl Fixture {
             mesh: self.meshes.add(Mesh::from(Sphere::new(0.5))),
             material: mat,
             model: Mat4::IDENTITY,
+            prev_model: Mat4::IDENTITY,
             instance_slot: slot,
             bound: None,
         }
@@ -175,7 +176,7 @@ fn pure_texture_streaming_isolates_geometry_shadow_and_emissive_signals() {
     assert!(ledger.is_quiescent());
     assert!(ledger.geometry_clean());
     assert!(ledger.shadow_scene_clean());
-    assert!(ledger.emissive_scene_clean());
+    assert!(ledger.emissive_scene_clean_for(|_| true));
 
     // 模拟纯非镂空、非自发光贴图到达：is_quiescent 保持严格为假，但三路子信号均保持干净
     ledger.mark_dirty(e);
@@ -185,25 +186,76 @@ fn pure_texture_streaming_isolates_geometry_shadow_and_emissive_signals() {
     assert!(!ledger.is_quiescent(), "is_quiescent 必须保持严格静止语义");
     assert!(ledger.geometry_clean(), "纯贴图流送不得污染几何干净信号");
     assert!(ledger.shadow_scene_clean(), "非镂空贴图不得触发阴影全重刷");
-    assert!(ledger.emissive_scene_clean(), "非自发光贴图不得触发自发光表全重建");
+    assert!(
+        ledger.emissive_scene_clean_for(|_| true),
+        "非自发光贴图不得触发自发光表全重建"
+    );
 
     // 镂空贴图首达仅置脏阴影，不影响几何与自发光表
     ledger.stats.frame_uploaded_alpha_mask_textures = 1;
     assert!(ledger.geometry_clean());
     assert!(!ledger.shadow_scene_clean());
-    assert!(ledger.emissive_scene_clean());
+    assert!(ledger.emissive_scene_clean_for(|_| true));
 
     // 自发光贴图首达仅置脏自发光表，不影响几何
     ledger.reset_frame_upload_stats();
     ledger.stats.frame_uploaded_emissive_textures = 1;
     assert!(ledger.geometry_clean());
     assert!(ledger.shadow_scene_clean());
-    assert!(!ledger.emissive_scene_clean());
+    assert!(!ledger.emissive_scene_clean_for(|_| true));
 
     // 网格上传/对象记录写入同时置脏三路
     ledger.reset_frame_upload_stats();
     ledger.stats.frame_uploaded_meshes = 1;
     assert!(!ledger.geometry_clean());
     assert!(!ledger.shadow_scene_clean());
-    assert!(!ledger.emissive_scene_clean());
+    assert!(!ledger.emissive_scene_clean_for(|_| true));
+}
+
+#[test]
+fn non_emissive_transform_move_keeps_emissive_scene_clean() {
+    let mut fx = Fixture::new();
+    let plain_mat = fx.materials.add(AshMaterial::default());
+    let glow_mat = fx.materials.add(AshMaterial {
+        emissive: LinearRgba::rgb(4.0, 2.0, 1.0),
+        ..AshMaterial::default()
+    });
+    let [e_plain, e_glow] = {
+        let mut es = fx.entities(2);
+        [es.remove(0), es.remove(0)]
+    };
+    let mut ledger = InstanceLedger::default();
+    insert_row(&mut ledger, e_plain, fx.row(plain_mat.clone(), Some(1)));
+    insert_row(&mut ledger, e_glow, fx.row(glow_mat.clone(), Some(2)));
+    ledger.assembly_update(&mut eval, false, 0);
+
+    let is_emissive = |id: AssetId<AshMaterial>| {
+        fx.materials.get(id).is_none_or(|m| {
+            m.emissive.red > 0.0
+                || m.emissive.green > 0.0
+                || m.emissive.blue > 0.0
+                || m.emissive_texture.is_some()
+        })
+    };
+
+    // 仅移动非自发光物体：geometry_clean 为假，但 emissive_scene_clean_for 保持为真
+    ledger.mark_model_dirty(e_plain);
+    ledger.stats.transform_updates = 1;
+    assert!(!ledger.geometry_clean());
+    assert!(
+        ledger.emissive_scene_clean_for(is_emissive),
+        "移动非自发光物体不得触发自发光表整表重建"
+    );
+
+    // 移动自发光物体：立刻置脏自发光表
+    ledger.mark_model_dirty(e_glow);
+    assert!(!ledger.emissive_scene_clean_for(is_emissive));
+
+    // 清空奇偶脏集后恢复干净，但 LOD 换槽必须置脏
+    let _ = ledger.take_model_dirty(0);
+    let _ = ledger.take_model_dirty(1);
+    ledger.stats.transform_updates = 0;
+    assert!(ledger.emissive_scene_clean_for(is_emissive));
+    ledger.mark_lod_dirty(e_plain);
+    assert!(!ledger.emissive_scene_clean_for(is_emissive));
 }

@@ -95,15 +95,16 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
         let ctx = res::<Context>(world)?;
         unsafe { ctx.device.device_wait_idle() }.map_err(internal_err("GI 对账前排空失败"))?;
     }
-    let Some(slot) = res::<RenderFeatureHost>(world)?
+    let Some((submitted, frozen)) = res::<RenderFeatureHost>(world)?
         .feature::<GiFeature>()
         .ok_or_else(|| PortError::internal("RenderFeatureHost 中缺少 GiFeature"))?
         .gpu()
         .tables()
-        .submitted_gi_slot()
+        .active_gi_frame()
     else {
         return Ok(json!({ "enabled": true, "reason": "not_ready" }));
     };
+    let slot = submitted.slot;
     let (config, ring_h, patch_cell_h, patch_geo_h, patch_stat_h, cell_patch_h, ubo_data) = {
         let mut host = res_mut::<RenderFeatureHost>(world)?;
         let gi_gpu = host
@@ -201,9 +202,12 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
             res_value as i32,
         );
         let pos = Vec3::from_array(geo.position);
-        let warped = voxel_warp_position(pos, Vec3::from_array(geo.normal), voxel);
-        let distance = (warped - center).length();
-        let within = distance <= voxel;
+        let warped = voxel_warp_position(pos, voxel);
+        let diff = warped - center;
+        let distance = diff.length();
+        // 按 Chebyshev 半体素界核验，精准对应体素立方体范围而非放行半格越界的欧氏球。
+        let max_axis_distance = diff.abs().max_element();
+        let within = max_axis_distance <= voxel * 0.5 + 1e-4;
         if within {
             in_voxel += 1;
         }
@@ -222,6 +226,7 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
             "mutual": mutual,
             "position": geo.position,
             "distance_to_voxel_center": distance,
+            "max_axis_distance_to_voxel_center": max_axis_distance,
             "voxel": voxel,
             "in_voxel": within,
             "normal_bucket": normal_bucket,
@@ -232,6 +237,7 @@ pub fn read_gi_census(p: GiCensusParams, world: &mut World) -> Result<Value, Por
     }
     Ok(json!({
         "enabled": true,
+        "frozen": frozen,
         "slot": slot,
         "checked": checked,
         "ring_count": count,

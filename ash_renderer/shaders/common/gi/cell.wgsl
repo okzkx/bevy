@@ -1,10 +1,10 @@
-// 表面缓存格子系统公共片段：Volume/cell 换算与平面法线重建。
+// 表面缓存格子系统公共片段：Volume/cell 换算与跨端结构定义。
 // 只放纯函数与跨端结构定义，不声明任何 @group/@binding；播种（patch_alloc）、
 // 回收三件（scrolling/eviction/defrag）与调试视图（patch_view）共用同一份算术。
 //
 // 表面缓存格子/体素定位口径：
 // - 一条 patch 的身份 = (级联, 世界体素, 方向桶)；世界体素 → 存储槽的映射与相机位置无关。
-// - 级联归属用球判据（距离 < voxel·(res/2−1.5)），存储是立方体，角落 cell 判出界不分配。
+// - 级联归属用球判据（距离 < voxel·(res/2−0.55)），存储是立方体，角落 cell 判出界不分配。
 // - 方向桶复用 core/octahedral.wgsl 的 4×4 八面体映射（16 桶），不另写一份。
 // #import core/frame
 // #import core/math
@@ -17,10 +17,8 @@ const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 // 级联数上限（GI UBO 的级联偏移数组长度）。
 const MAX_CASCADES: u32 = 8u;
-// 深度不连续剔除门限：与宿主镜像 `ash_render_features::gi::config::volume::DEPTH_EDGE_RELATIVE` 严格一致。
-const DEPTH_EDGE_RELATIVE: f32 = 0.015;
-// 体素微偏置比例：沿表面法线推出 0.1 个体素边长，消除整数坐标建筑墙/地面的体素 Z-fighting。
-const VOXEL_WARP_SCALE: f32 = 0.1;
+// Gautron 位置准周期微扰振幅：每轴 ±0.01 个体素边长（不依赖法线，避免薄墙两侧互相跨体素推挤）。
+const VOXEL_WARP_AMPLITUDE: f32 = 0.01;
 
 // ---- 跨端记录结构（宿主镜像见 `ash_render_features::gi::resources::table_schema`）----
 
@@ -56,7 +54,7 @@ struct PatchStatistics {
 struct GiUniforms {
     // 上一帧 view_proj（历史种子重投影用）。
     prev_view_proj: mat4x4f,
-    // xyz = Volume 焦点（= 主相机世界位置）。
+    // xyz = Volume 焦点（常规为相机位置，高空远距时平滑收向场景包围盒）。
     target_pos: vec4f,
     // x = 最细级体素边长（米）；y = res；z = 级联数；w = patch 池容量。
     volume: vec4f,
@@ -68,14 +66,14 @@ struct GiUniforms {
     ring: vec4u,
     // x = 帧号；y = 淘汰年龄门限（帧）；z = bounce 开关；w = updateMax。
     frame: vec4u,
-    // 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w = 光源清单长度。
+    // 估计参数（u32 组）：x = 样本档；y = 预热倍率；z = 多跳开关；w 保留。
     estimation: vec4u,
     // 估计参数（f32 组）：x = 短时滞后；y = 自发光强度倍数；z = 太阳变化响应 [0..1]；w = 场景变化响应 [0..1]。
     estimation_f: vec4f,
-    // 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；z = 轮转步长；w 保留。
+    // 光源侧清单：x = 光源紧凑表活灯数；y = 本帧清单条数；z = 轮转步长；w = 预算参考活跃槽数（供诊断回读）。
     estimation_l: vec4u,
-    // 场景增量重估与光照响应门控：x = 开关（1 = 只重估脏盒邻域）；y = 收敛门限；
-    // z = 本帧脏盒条数（读 `patch_dirty[0..z]`，最多 12 条）；w 保留。
+    // 场景增量重估与光照响应门控：x = 脏球邻域开关（1 = 脏球内温和回退计数并每帧优先估）；y = 收敛门限；
+    // z = 本帧脏球条数（读 `patch_dirty[0..z]`，最多 24 条）；w = 强瞬态加速剩余帧数。
     scene_gate: vec4u,
 }
 
@@ -92,9 +90,9 @@ fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     return voxel_min * exp2(f32(cascade));
 }
 
-// 级联球判据半径：配合 2-体素对齐滚动步长与 0.1 体素法线偏置，留足 1.5 体素安全余量防越界钳位。
+// 级联球判据半径：配合 1-体素对齐滚动步长（±0.5·v）与体素微扰（±0.01·v），留足 0.55 体素余量防越界钳位。
 fn cascade_radius(voxel: f32, res: u32) -> f32 {
-    return voxel * max(f32(res) * 0.5 - 1.5, 0.5);
+    return voxel * max(f32(res) * 0.5 - 0.55, 0.5);
 }
 
 // 球判据：位置落在该级内 = 到 Volume 中心距离 < cascade_radius。
@@ -104,9 +102,15 @@ fn is_inside_cascade(center: vec3f, p: vec3f, voxel: f32, res: u32) -> bool {
     return dot(d, d) < radius * radius;
 }
 
-// 表面法线微偏置（GetVoxelWarpOffset）：避免位于整数/半米网格面上的墙/地面在相邻体素间抖动。
-fn voxel_warp_position(p: vec3f, n: vec3f, voxel: f32) -> vec3f {
-    return p + n * (voxel * VOXEL_WARP_SCALE);
+// Gautron 仅依赖位置的准周期正弦微扰（±0.01·voxel）：
+// 错开整数/半米建筑墙面与体素网格边界的重合，且独立于表面法线，防止薄墙正反面互推入对方体素。
+fn voxel_warp_position(p: vec3f, voxel: f32) -> vec3f {
+    let k = 1.0 / max(voxel, 1e-4);
+    let phase_x = p.y * (1.713917 * k) + p.z * (2.371493 * k) + 0.37;
+    let phase_y = p.z * (1.937151 * k) + p.x * (2.617389 * k) + 1.13;
+    let phase_z = p.x * (1.531873 * k) + p.y * (2.839287 * k) + 2.09;
+    let jitter = vec3f(sin(phase_x), sin(phase_y), sin(phase_z));
+    return p + jitter * (voxel * VOXEL_WARP_AMPLITUDE);
 }
 
 // 从最细级起找第一个满足球判据的级联；都不满足返回 INVALID_PATCH。
@@ -137,7 +141,7 @@ fn volume_to_storage(pos_volume: vec3i, offset: vec3i, res: i32) -> vec3i {
 }
 
 // 存储槽 + 当前偏移 → 该槽代表的体积坐标：pv = (storage − offset) mod res。
-// 滚动用它把槽换回世界位置做球判据。
+// 体素线框调试视图与普查工具用它把环形存储槽还原为体积坐标。
 fn storage_to_volume(storage: vec3i, offset: vec3i, res: i32) -> vec3i {
     return vec3i(
         pos_mod(storage.x - offset.x, res),
@@ -169,58 +173,4 @@ fn cell_bucket(cell: u32) -> u32 {
 // 心跳/帧号回绕：16 位模距离（直接相减会在约 18 分钟处把全场同时判为超龄）。
 fn heartbeat_age(frame_index: u32, heartbeat: u32) -> u32 {
     return (frame_index - heartbeat) & 0xFFFFu;
-}
-
-// ---- 深度重建（world_from_depth 复用 core/frame.wgsl）----
-
-// 相邻深度是否可参与差分：0 = 背景，相对差超过门限 = 不连续（前景/背景交界）。
-fn depth_neighbor_ok(d0: f32, d: f32) -> bool {
-    return d > 0.0 && abs(d - d0) <= DEPTH_EDGE_RELATIVE * d0;
-}
-
-// 深度差分重建平面法线：内部仍要求两侧 tap 有效；仅视口边缘用有效内侧的单边差分。
-// 不能把视口外 tap 当作背景导致边列永远无缓存，也不能把 clamped 深度当成真实外侧 tap。
-// 几何断层仍拒绝；差分退化返回零，法线统一翻到视向侧。
-fn flat_normal(
-    p: vec3f,
-    uv: vec2f,
-    texel: vec2f,
-    d0: f32,
-    d_left: f32,
-    d_right: f32,
-    d_down: f32,
-    d_up: f32,
-    inv_view_proj: mat4x4f,
-    camera_pos: vec3f,
-) -> vec3f {
-    var t = vec3f(0.0);
-    var b = vec3f(0.0);
-    if (uv.x >= texel.x && uv.x <= 1.0 - texel.x
-        && depth_neighbor_ok(d0, d_left) && depth_neighbor_ok(d0, d_right)) {
-        let p_left = world_from_depth(uv - vec2f(texel.x, 0.0), d_left, inv_view_proj);
-        let p_right = world_from_depth(uv + vec2f(texel.x, 0.0), d_right, inv_view_proj);
-        t = p_right - p_left;
-    } else if (uv.x < texel.x && uv.x + texel.x <= 1.0 && depth_neighbor_ok(d0, d_right)) {
-        t = world_from_depth(uv + vec2f(texel.x, 0.0), d_right, inv_view_proj) - p;
-    } else if (uv.x > 1.0 - texel.x && uv.x - texel.x >= 0.0 && depth_neighbor_ok(d0, d_left)) {
-        t = p - world_from_depth(uv - vec2f(texel.x, 0.0), d_left, inv_view_proj);
-    }
-    if (uv.y >= texel.y && uv.y <= 1.0 - texel.y
-        && depth_neighbor_ok(d0, d_up) && depth_neighbor_ok(d0, d_down)) {
-        let p_up = world_from_depth(uv - vec2f(0.0, texel.y), d_up, inv_view_proj);
-        let p_down = world_from_depth(uv + vec2f(0.0, texel.y), d_down, inv_view_proj);
-        b = p_down - p_up;
-    } else if (uv.y < texel.y && uv.y + texel.y <= 1.0 && depth_neighbor_ok(d0, d_down)) {
-        b = world_from_depth(uv + vec2f(0.0, texel.y), d_down, inv_view_proj) - p;
-    } else if (uv.y > 1.0 - texel.y && uv.y - texel.y >= 0.0 && depth_neighbor_ok(d0, d_up)) {
-        b = p - world_from_depth(uv - vec2f(0.0, texel.y), d_up, inv_view_proj);
-    }
-    if (dot(t, t) < 1e-12 || dot(b, b) < 1e-12) {
-        return vec3f(0.0);
-    }
-    let cross_normal = cross(t, b);
-    if (dot(cross_normal, cross_normal) < 1e-24) {
-        return vec3f(0.0);
-    }
-    return face_forward(normalize(cross_normal), camera_pos - p);
 }

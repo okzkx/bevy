@@ -284,6 +284,15 @@ impl FramePool {
         Ok(())
     }
 
+    /// 非阻塞查询指定帧槽的上一轮提交是否已完成（`true` 表示 fence 已 signaled）。
+    ///
+    /// # Errors
+    /// fence 状态查询失败（如设备丢失）。
+    pub fn is_slot_fence_signaled(&self, slot: usize) -> Result<bool> {
+        let frame = &self.frames[slot];
+        Ok(unsafe { self.device.get_fence_status(frame.in_flight) }?)
+    }
+
     /// 等指定帧槽的上一轮提交完成（只等不重置 fence，不重置命令缓冲），供只读/BRP 回读同步。
     ///
     /// # Errors

@@ -37,7 +37,7 @@ pub struct TransparentFrame<'a> {
     pub command_count: u32,
 }
 
-/// ⑦ 透明前向绘制所需的目标附件、几何缓冲与 6 套描述符集。
+/// ⑦ 透明前向绘制所需的目标附件、几何缓冲与 7 套描述符集（含只读 GI 表面缓存集）。
 pub(crate) struct TransparentForwardTargets {
     pub(crate) extent: vk::Extent2D,
     pub(crate) hdr_view: vk::ImageView,
@@ -45,7 +45,7 @@ pub(crate) struct TransparentForwardTargets {
     pub(crate) depth_view: vk::ImageView,
     pub(crate) vertex_buffer: BufferHandle,
     pub(crate) index_buffer: BufferHandle,
-    pub(crate) sets: [DescSet; 6],
+    pub(crate) sets: [DescSet; 7],
 }
 
 impl TransparentFrame<'_> {

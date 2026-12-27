@@ -50,6 +50,7 @@ pub struct FrameUniformsData {
     pub ibl_enabled: u32,
     pub ibl_mode: u32,
     pub ibl_intensity: f32,
+    pub direct_ao_strength: f32,
     pub sky_uniform: [f32; 4],
     pub scgi: [u32; 4],
 }
@@ -75,7 +76,7 @@ struct FrameUniformTableLayout {
     ibl_enabled: u32,
     ibl_mode: u32,
     ibl_intensity: f32,
-    _pad2: u32,
+    direct_ao_strength: f32,
     sky_uniform: [f32; 4],
     scgi: [u32; 4],
 }
@@ -99,6 +100,7 @@ const _: () = {
     assert!(std::mem::offset_of!(FrameUniformTableLayout, ibl_enabled) == 304);
     assert!(std::mem::offset_of!(FrameUniformTableLayout, ibl_mode) == 308);
     assert!(std::mem::offset_of!(FrameUniformTableLayout, ibl_intensity) == 312);
+    assert!(std::mem::offset_of!(FrameUniformTableLayout, direct_ao_strength) == 316);
     assert!(std::mem::offset_of!(FrameUniformTableLayout, sky_uniform) == 320);
     assert!(std::mem::offset_of!(FrameUniformTableLayout, scgi) == 336);
     assert!(std::mem::size_of::<FrameUniformTableLayout>() == 352);
@@ -127,6 +129,7 @@ pub fn pack_frame_uniforms(d: &FrameUniformsData) -> [u8; FRAME_UBO_SIZE as usiz
     put_u32(&mut out, 304, d.ibl_enabled);
     put_u32(&mut out, 308, d.ibl_mode);
     put_f32(&mut out, 312, d.ibl_intensity);
+    put_f32(&mut out, 316, d.direct_ao_strength);
     put_vec4(&mut out, 320, &d.sky_uniform);
     put_u32s(&mut out, 336, &d.scgi);
     out
@@ -184,6 +187,7 @@ pub fn unpack_frame_uniforms(bytes: &[u8]) -> Result<FrameUniformsData> {
         ibl_enabled: read_u32(304)?,
         ibl_mode: read_u32(308)?,
         ibl_intensity: read_f32(312)?,
+        direct_ao_strength: read_f32(316)?,
         sky_uniform: read_vec4(320)?,
         scgi: [
             read_u32(336)?,
@@ -215,6 +219,7 @@ pub(super) fn identity_frame_uniforms() -> FrameUniformsData {
         ibl_enabled: 0,
         ibl_mode: 0,
         ibl_intensity: 0.0,
+        direct_ao_strength: 0.0,
         sky_uniform: [0.0; 4],
         scgi: [0, 1.0_f32.to_bits(), 1.0_f32.to_bits(), 1.0_f32.to_bits()],
     }
@@ -246,6 +251,7 @@ mod tests {
             ibl_enabled: 1,
             ibl_mode: 1,
             ibl_intensity: 0.9,
+            direct_ao_strength: 0.35,
             sky_uniform: [0.5, 0.6, 0.7, 1.0],
             scgi: [1, 1.25f32.to_bits(), 0.75f32.to_bits(), 0],
         };

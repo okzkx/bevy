@@ -7,13 +7,13 @@
 //   ① cs_measure：把 HDR 按 EXPOSURE_TILES 网格切成 tile，每 tile 采 4×4 个点，
 //      写入 log2(luma) 的 tile 均值到 measures[]（长度 = tile 数）。
 //      取对数是为了让"少数很亮的窗/灯"不会把整帧曝光压死（几何平均的口径）。
-//   ② cs_adapt：单线程读满 measures[]，得到本帧 avg_log2；与上一帧的适应值做
-//      指数逼近（亮适应快、暗适应慢，与人眼一致），再由 key 反解曝光倍数：
+//   ② cs_adapt：单线程经 256 桶 EV 直方图剔除最低 10% 与最高 5% 极端块求截尾均值 avg_log2，
+//      与上一帧的适应值做指数逼近（亮适应快、暗适应慢，与人眼一致），再由 key 反解曝光倍数：
 //          scale = clamp(key / 2^adapted, min_scale, max_scale)
 //      结果写 state[0] = (adapted_log2, scale, avg_log2, 1.0)。w = 1 表示已初始化。
 //
-// 时域：state 按帧槽各一份（与 UBO 同一 slot），所以相邻两帧不会同时读改写同一份；
-// 代价是同一 slot 的值两帧才更新一次，`rate_*` 已按这个节奏取值，不需要外部补偿。
+// 时域：全帧共享唯一一份 DeviceStorage `state[0]`（经跨帧管线屏障串行读写，并拷贝至帧槽
+// Readback 镜像供主机无锁读回），彻底消除双帧槽独立状态引发的半速适应与 30Hz 奇偶闪烁。
 //
 // 采样数固定为 64×36 tile × 4×4 = 36864 个点（1600×900 的 2.6%），与分辨率无关；
 // 平均量本来就不需要全像素，且固定采样数让 cost 与窗口大小脱钩。
@@ -24,6 +24,11 @@
 // 已经远低于 8-bit 显示下限，不会影响可观察画面。
 const LUMINANCE_FLOOR: f32 = 1.0e-6;
 const TILE_SAMPLES: f32 = 16.0;
+// 截尾均值直方图范围与桶数：覆盖 [-20, +16] EV（0.14 EV/桶），剔除最低 10% 与最高 5% 极端块防亮窗压黑。
+const HIST_BINS: u32 = 256u;
+const HIST_MIN_EV: f32 = -20.0;
+const HIST_MAX_EV: f32 = 16.0;
+const HIST_INV_SPAN: f32 = 1.0 / (HIST_MAX_EV - HIST_MIN_EV);
 
 struct ExposureParams {
     // 0 = 手动（scale 恒 1，本模块只旁路不改画面）/ 1 = 自动。
@@ -47,6 +52,9 @@ struct ExposureParams {
 @group(0) @binding(1) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> measures: array<f32>;
 @group(0) @binding(3) var<storage, read_write> state: array<vec4f>;
+
+var<workgroup> adapt_hist_count: array<u32, 256>;
+var<workgroup> adapt_hist_sum: array<f32, 256>;
 
 /// 逐 tile 的 log2 亮度均值。线程数 = tile 数（不足一个 workgroup 也照发）。
 @compute @workgroup_size(64)
@@ -80,15 +88,44 @@ fn cs_measure(@builtin(global_invocation_id) gid: vec3u) {
     measures[index] = acc / TILE_SAMPLES;
 }
 
-/// 全帧适应 + 求曝光倍数。单线程：tile 数固定 2304，一次循环的开销可以忽略。
+/// 全帧截尾均值适应 + 求曝光倍数：经 256 桶 EV 直方图剔除最低 10% / 最高 5% 极端块防亮窗压黑。
 @compute @workgroup_size(1)
 fn cs_adapt() {
     let tiles = params.tiles_x * params.tiles_y;
-    var sum = 0.0;
-    for (var i = 0u; i < tiles; i = i + 1u) {
-        sum = sum + measures[i];
+    for (var b = 0u; b < HIST_BINS; b = b + 1u) {
+        adapt_hist_count[b] = 0u;
+        adapt_hist_sum[b] = 0.0;
     }
-    let avg_log = sum / f32(max(tiles, 1u));
+    for (var i = 0u; i < tiles; i = i + 1u) {
+        let v = measures[i];
+        let t = clamp((v - HIST_MIN_EV) * HIST_INV_SPAN, 0.0, 0.999999);
+        let bin = min(u32(t * f32(HIST_BINS)), HIST_BINS - 1u);
+        adapt_hist_count[bin] = adapt_hist_count[bin] + 1u;
+        adapt_hist_sum[bin] = adapt_hist_sum[bin] + v;
+    }
+    let low_cut = (tiles * 10u) / 100u;
+    let high_cut = (tiles * 5u) / 100u;
+    let keep_end = max(tiles - high_cut, low_cut + 1u);
+
+    var seen = 0u;
+    var kept = 0u;
+    var trimmed_sum = 0.0;
+    for (var b = 0u; b < HIST_BINS; b = b + 1u) {
+        let cnt = adapt_hist_count[b];
+        if (cnt == 0u) {
+            continue;
+        }
+        let lo = max(seen, low_cut);
+        let hi = min(seen + cnt, keep_end);
+        if (hi > lo) {
+            let take = hi - lo;
+            let bin_mean = adapt_hist_sum[b] / f32(cnt);
+            trimmed_sum = trimmed_sum + bin_mean * f32(take);
+            kept = kept + take;
+        }
+        seen = seen + cnt;
+    }
+    let avg_log = trimmed_sum / f32(max(kept, 1u));
 
     let previous = state[0];
     var adapted = avg_log;

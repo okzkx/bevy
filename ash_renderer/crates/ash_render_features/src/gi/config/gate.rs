@@ -12,9 +12,11 @@ pub const UPDATE_MAX: u32 = 48;
 pub const STATIC_FRAMES_TO_FREEZE: u32 = 48;
 /// 进入冻结前要求的真实活跃 patch 收敛比例下限。
 pub const FREEZE_CONVERGED_THRESHOLD: f32 = 0.95;
+/// 静止超限兜底冻结要求的最低活跃收敛比：防止未估算或空转异常态误冻，同时允许含跨明暗边界体素的静态场景在兜底帧数后冻结。
+pub const FORCE_FREEZE_MIN_CONVERGED_RATIO: f32 = 0.50;
 /// 进入冻结前要求的平均相对方差上限（超过时继续积累样本，避免带着明显噪点提前锁死）。
 pub const FREEZE_MAX_VARIANCE: f32 = 1.25;
-/// 相对方差滞留时的静止强制冻结上限（帧）：约 2.5 秒（60 fps）后放行，避免极端高噪场景永不冻结。
+/// 相对方差或跨边界体素漂移滞留时的静止兜底冻结上限（帧）：约 2.5 秒（60 fps）后放行，避免静态场景永不冻结。
 pub const MAX_STATIC_FRAMES_FORCE_FREEZE: u32 = 150;
 /// 冻结后强制全量刷新的默认间隔（帧）：0 = 收敛后完全不跑。
 pub const FROZEN_REFRESH_DEFAULT: u32 = 0;
@@ -82,17 +84,27 @@ pub fn patch_incremental_enabled() -> bool {
         .is_none_or(|raw| !matches!(raw.trim(), "0" | "false" | "off"))
 }
 
-/// 环境指纹：方向光与环境项按位比较，任一 bit 变化即视为环境脏。
+/// 环境指纹：方向光、环境光、IBL 摘要与均匀天空按位比较，任一 bit 变化即视为环境脏。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiEnvKey {
     dir: [u32; 3],
     color: [u32; 4],
     ambient: [u32; 4],
+    ibl_enabled: u32,
+    ibl_mode: u32,
+    ibl_intensity: u32,
+    sky_uniform: [u32; 4],
 }
 
 impl GiEnvKey {
     #[must_use]
-    pub fn new(dir_to_light: [f32; 4], light_color: [f32; 4], ambient_color: [f32; 4]) -> Self {
+    pub fn new(
+        dir_to_light: [f32; 4],
+        light_color: [f32; 4],
+        ambient_color: [f32; 4],
+        ibl_summary: (u32, u32, f32),
+        sky_uniform: [f32; 4],
+    ) -> Self {
         let low = |v: [f32; 4]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
         let full = |v: [f32; 4]| {
             [
@@ -106,18 +118,23 @@ impl GiEnvKey {
             dir: low(dir_to_light),
             color: full(light_color),
             ambient: full(ambient_color),
+            ibl_enabled: ibl_summary.0,
+            ibl_mode: ibl_summary.1,
+            ibl_intensity: ibl_summary.2.to_bits(),
+            sky_uniform: full(sky_uniform),
         }
     }
 }
 
 /// 影响 SCGI 输出的 [`GiSettings`] 按位指纹；新增影响渲染的设置项须同步登记。
 ///
-/// 槽位序：0 `estimation` / 1 `seed` / 2 `normal_source` / 3 `samples` / 4 `warmup` /
+/// 槽位序（24 槽）：0 `estimation` / 1 `seed` / 2 `normal_source` / 3 `samples` / 4 `warmup` /
 /// 5 `short_hysteresis` / 6 `multi_bounce` / 7 `bounce_alloc` / 8 `budget` /
 /// 9 `emissive_intensity` / 10 `light_samples` / 11 `spatial_filter` /
 /// 12 `spatial_radius` / 13 `temporal_filter` / 14 `temporal_smoothing` /
 /// 15 `lookup_samples` / 16 `denoise_passes` / 17 `upsample_bilinear` / 18 `scgi` /
-/// 19 `patch_seeding` / 20 `defrag_waves` / 21 `force_update`。
+/// 19 `patch_seeding` / 20 `defrag_waves` / 21 `force_update` /
+/// 22 `mask_alpha_test` / 23 `rotation_stride`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiSettingsKey {
     bits: [u32; SETTINGS_KEY_SLOTS],
@@ -182,8 +199,7 @@ pub struct GiStaticSignals {
     pub variance_mean: f32,
 }
 
-/// 门控档位：废弃脆性 `ScreenOnly` 冻估计模式，动态过程恒走 `Full`（优先级主动相位轮转），
-/// 全静态且真实收敛达标后安全切入 `Frozen`。
+/// 门控档位：动态过程恒走 `Full`（优先级主动相位轮转），全静态且真实收敛达标后安全切入 `Frozen`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GiGateTier {
     /// 主动轮转全链：新槽与剧变槽当帧必估，稳态槽按 `1/N` 平稳轮转。
@@ -256,8 +272,10 @@ pub fn step_gi_gate(
     let variance_settled = !signals.variance_mean.is_finite()
         || signals.variance_mean <= FREEZE_MAX_VARIANCE
         || state.static_frames >= MAX_STATIC_FRAMES_FORCE_FREEZE;
-    let world_converged = signals.active_patches == 0
-        || (signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD && variance_settled);
+    let ratio_settled = signals.converged_ratio >= FREEZE_CONVERGED_THRESHOLD
+        || (state.static_frames >= MAX_STATIC_FRAMES_FORCE_FREEZE
+            && signals.converged_ratio >= FORCE_FREEZE_MIN_CONVERGED_RATIO);
+    let world_converged = signals.active_patches == 0 || (ratio_settled && variance_settled);
     let converged = state.static_frames >= STATIC_FRAMES_TO_FREEZE && world_converged;
     if world_static {
         if converged {
@@ -309,8 +327,8 @@ pub fn step_gi_gate(
 
 /// 强瞬态加速窗口总帧数（仅开关太阳、大幅角度跳变、局部光源/非流式几何变动触发）。
 pub const STRONG_BOOST_FRAMES: u32 = 16;
-/// 屏幕时域稳像基准新帧权重（稳态与纯贴图流送锁定此值）。
-pub const BASE_SCREEN_TEMPORAL_ALPHA: f32 = 0.10;
+/// 屏幕时域稳像基准新帧权重（稳态与纯贴图流送锁定此值，避免 1/4 屏长期递归糊化）。
+pub const BASE_SCREEN_TEMPORAL_ALPHA: f32 = 0.25;
 /// 剧烈跳变时的屏幕时域稳像新帧权重上限。
 pub const MAX_SCREEN_TEMPORAL_ALPHA: f32 = 0.50;
 /// 连续响应系数每帧指数衰减因子。
@@ -390,6 +408,7 @@ pub struct GiResponseInput {
     pub outdoor_factor: f32,
     pub geometry_clean: bool,
     pub streaming_active: bool,
+    pub model_only_small_move: bool,
     pub light_static: bool,
     pub env_bake: bool,
     pub env_bake_sun_only: bool,
@@ -406,11 +425,11 @@ pub struct GiResponseOutput {
     pub sun_response: f32,
     /// 全局场景/局部光源变化响应强度（`[0.0, 1.0]`），对室内外所有格子生效。
     pub scene_response: f32,
-    /// 1/4 屏幕时域稳像新帧权重（`[0.10, 0.50]`）。
+    /// 1/4 屏幕时域稳像新帧权重（`[0.25, 0.50]`）。
     pub screen_temporal_alpha: f32,
 }
 
-/// 全局光照跨帧平滑响应状态机（替代一刀切 16 帧全屏核爆重置）。
+/// 全局光照跨帧平滑响应状态机：按太阳、场景与流式变动幅度连续调制估计响应与屏幕时域权重。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GiResponseState {
     prev_dir: Option<[f32; 3]>,
@@ -506,8 +525,10 @@ impl GiResponseState {
             }
         }
 
+        let strong_geometry =
+            !input.geometry_clean && !input.streaming_active && !input.model_only_small_move;
         let strong_global = !input.light_static
-            || (!input.geometry_clean && !input.streaming_active)
+            || strong_geometry
             || !input.settings_static
             || ambient_delta >= 0.40
             || strong_env_bake;
@@ -525,6 +546,8 @@ impl GiResponseState {
         }
         if !input.geometry_clean && input.streaming_active {
             self.scene_response = self.scene_response.max(0.15);
+        } else if !input.geometry_clean && input.model_only_small_move {
+            self.scene_response = self.scene_response.max(0.25);
         }
         if ambient_delta > 0.0 && ambient_delta < 0.40 {
             self.scene_response = self.scene_response.max(ambient_delta.clamp(0.0, 0.60));

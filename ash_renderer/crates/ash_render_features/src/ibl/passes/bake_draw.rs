@@ -1,9 +1,9 @@
-//! ② 段 IBL 烘焙录制链与纯 `Copy` 录制句柄束（[`IblBakeDraw`]）。
+//! IBL 烘焙录制链与纯 `Copy` 录制句柄束（[`IblBakeDraw`]）。
 //!
-//! 烘焙链（脏帧才录，`ibl_enabled=false` 整段不录）：
+//! 烘焙链（脏帧才录，`ibl_enabled=false` 时不捕获天空，但首帧仍一次性完成布局初始化与 `brdf_lut`）：
 //! `sky_capture`（mip0）→ `sh_project`（1024 方向）→ `sh_reduce`（9 系数）→
-//! `sh_check`（两条自检）→ `global_probe`（16 桶 L1）→ `prefilter`（mip1..8，逐级
-//! dispatch）；`brdf_lut` 只在首次生成一次。
+//! `sh_check`（两条自检）→ `prefilter`（mip1..8，逐级 dispatch）→ `global_probe`
+//! （16 组×64 线程采 mip 2 归约写 16 桶 L1）；`brdf_lut` 只在首次生成一次。
 
 use ash::{vk, Device};
 
@@ -79,11 +79,11 @@ impl IblBakeDraw {
         }
     }
 
-    /// ② 段烘焙链核心录制函数（空计划直接返回，零屏障）。
+    /// IBL 烘焙链核心录制函数（空计划直接返回，零屏障）。
     ///
     /// 布局纪律（同图不同子资源）：初始化和 DFG LUT 各自一次性迁移；捕获链全程
     /// `GENERAL`（写 mip0 / 读 mip0 / 写 mip1..8），链尾一条**全子资源**屏障转
-    /// `SHADER_READ_ONLY`。`ibl_enabled=false` 的非初始化帧只留一次 `UNDEFINED` 迁移。
+    /// `SHADER_READ_ONLY`。`ibl_enabled=false` 时仅首帧执行一次布局迁移与 DFG LUT 烘焙。
     pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
         if self.plan.is_empty() {
             return;
@@ -208,7 +208,7 @@ impl IblBakeDraw {
             .with_range(0, 1, 0, CUBE_LAYERS)
             .record(device, cb);
 
-            // 3) SH 投影 → 归约 → 自检 → GlobalProbe 16 桶
+            // 3) SH 投影 → 归约 → 自检
             self.sh_project.record(
                 device,
                 cb,
@@ -225,21 +225,13 @@ impl IblBakeDraw {
                 1,
                 Handoff::ComputeRead,
             );
-            self.sh_check.record(
+            // sh_check 仅写 stats_buffer（下游 prefilter/global_probe 均不读），无需额外屏障，由链尾 global_probe 统一交接。
+            self.sh_check.record_no_barrier(
                 device,
                 cb,
                 &[DescSet::new(&IBL_SH_CHECK_SET_DESC, self.check_set)],
                 &[],
                 1,
-                Handoff::ComputeFragmentRead,
-            );
-            self.global_probe.record(
-                device,
-                cb,
-                &[DescSet::new(&IBL_GLOBAL_PROBE_SET_DESC, self.probe_set)],
-                &[],
-                1,
-                Handoff::ComputeRead,
             );
 
             // 4) GGX 预滤波 mip1..8
@@ -268,8 +260,8 @@ impl IblBakeDraw {
                 device.cmd_dispatch(cb, size.div_ceil(8), size.div_ceil(8), CUBE_LAYERS);
             }
 
-            // 缓冲写（SH/stats/probe）→ 采样读收口；图像全子资源转回 SHADER_READ_ONLY
-            Handoff::ComputeFragmentRead.barrier().record(device, cb);
+            // 5) 图像全子资源转 SHADER_READ_ONLY 并同步全 mip 链（mip 0..=8），
+            // 再执行 GlobalProbe 16 组×64 线程归约（三线性采 mip 2 零 RAW 且免去冗余二次屏障）。
             ImageBarrier::transition(
                 self.cube_image,
                 color,
@@ -282,6 +274,14 @@ impl IblBakeDraw {
             )
             .with_range(0, IBL_CUBE_MIPS, 0, CUBE_LAYERS)
             .record(device, cb);
+            self.global_probe.record(
+                device,
+                cb,
+                &[DescSet::new(&IBL_GLOBAL_PROBE_SET_DESC, self.probe_set)],
+                &[],
+                16,
+                Handoff::ComputeFragmentRead,
+            );
         }
     }
 }

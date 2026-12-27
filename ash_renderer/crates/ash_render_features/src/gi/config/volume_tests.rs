@@ -11,7 +11,7 @@ fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
     let n = flat_normal(
         Vec2::splat(0.5),
         Vec2::splat(0.05),
-        [0.4; 5],
+        [0.4; 9],
         Mat4::IDENTITY,
         Vec3::Z,
     );
@@ -19,7 +19,7 @@ fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
     let n = flat_normal(
         Vec2::splat(0.5),
         Vec2::splat(0.05),
-        [0.4; 5],
+        [0.4; 9],
         Mat4::IDENTITY,
         -Vec3::Z,
     );
@@ -27,46 +27,37 @@ fn depth_reconstruction_uses_vulkan_uv_y_and_faces_camera() {
 }
 
 #[test]
-fn depth_stencil_rejects_interior_edges_but_preserves_viewport_boundary() {
-    let depth = [0.4, 0.0, 0.4, 0.4, 0.4];
+fn nine_tap_flat_normal_handles_grazing_silhouette_two_px_and_thin_wire() {
+    let uv = Vec2::splat(0.5);
+    let texel = Vec2::splat(0.05);
+
+    // 1. 轮廓边：左侧是天空（0.0），右侧共面（0.4, 0.4），单边择优仍精确重建 +Z。
+    let silhouette = [0.4, 0.0, 0.0, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4];
+    let n_sil = flat_normal(uv, texel, silhouette, Mat4::IDENTITY, Vec3::Z);
+    assert!((n_sil - Vec3::Z).length() < 1e-6);
+
+    // 2. 极掠射斜墙（每像素深度斜率 10% >> 0.5%）：二阶外推 2*d1 - d2 - d_c == 0 严格连续，不退回零。
+    let grazing = [0.4, 0.0, 0.0, 0.44, 0.48, 0.4, 0.4, 0.4, 0.4];
+    let n_graze = flat_normal(uv, texel, grazing, Mat4::IDENTITY, Vec3::Z);
+    assert!(n_graze.length() > 0.99 && n_graze.z > 0.0);
+
+    // 3. 2px 窄饰条（右侧 d_r1 共面、d_r2 跌落远背景 0.02；左侧为略深 10% 的背墙 0.045）：
+    // 带偏置一阶差 min(e2, e1) 选中右侧共面 d_r1，拒绝跨左侧深度断层。
+    let two_px = [0.05, 0.045, 0.045, 0.05, 0.02, 0.05, 0.05, 0.05, 0.05];
+    let n_2px = flat_normal(uv, texel, two_px, Mat4::IDENTITY, Vec3::Z);
+    assert!((n_2px - Vec3::Z).length() < 1e-6);
+
+    // 4. 1px 孤立细丝/高浮雕尖脊（左右均跨 10% 深度断层落在平坦背景上）：两测均 > 0.5% 容差，返零交着色法线回退。
+    let thin_wire = [0.0054, 0.0045, 0.0045, 0.0045, 0.0045, 0.0054, 0.0054, 0.0054, 0.0054];
     assert_eq!(
-        flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            depth,
-            Mat4::IDENTITY,
-            Vec3::Z
-        ),
+        flat_normal(uv, texel, thin_wire, Mat4::IDENTITY, Vec3::Z),
         Vec3::ZERO
     );
-    let edge = flat_normal(
-        Vec2::new(0.025, 0.5),
-        Vec2::splat(0.05),
-        depth,
-        Mat4::IDENTITY,
-        Vec3::Z,
-    );
-    assert!((edge - Vec3::Z).length() < 1e-6);
-    let jump = [0.4, 0.6, 0.4, 0.4, 0.4];
-    assert_eq!(
-        flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            jump,
-            Mat4::IDENTITY,
-            Vec3::Z
-        ),
-        Vec3::ZERO
-    );
+
+    // 5. 退化矩阵返零。
     let collapsed = Mat4::from_scale(Vec3::new(0.0, 1.0, 1.0));
     assert_eq!(
-        flat_normal(
-            Vec2::splat(0.5),
-            Vec2::splat(0.05),
-            [0.4; 5],
-            collapsed,
-            Vec3::Z
-        ),
+        flat_normal(uv, texel, [0.4; 9], collapsed, Vec3::Z),
         Vec3::ZERO
     );
 }
@@ -97,8 +88,10 @@ fn config_size_and_cell_count() {
     }
     .problems()
     .is_empty());
-    // 规格上下界守卫：防越界配置引起显存溢出或极小网格失效。
+    // 规格上下界与偶数 res 守卫：防越界配置引起显存溢出或奇 res 半体素不对称。
     assert!(!SurfaceCacheConfig { res: 4, ..CONFIG }.problems().is_empty());
+    assert!(!SurfaceCacheConfig { res: 33, ..CONFIG }.problems().is_empty());
+    assert!(SurfaceCacheConfig { res: 48, ..CONFIG }.problems().is_empty());
     assert!(!SurfaceCacheConfig { res: 128, ..CONFIG }.problems().is_empty());
     assert!(!SurfaceCacheConfig {
         capacity: 512,
@@ -132,13 +125,13 @@ fn walkthrough_sample_matches_contract() {
     let p = Vec3::new(10.6, 1.7, -4.0);
     let n = Vec3::Y;
     let offsets = cascade_offsets(focus, &CONFIG);
-    assert_eq!(offsets[0], IVec3::new(20, 4, -8));
+    assert_eq!(offsets[0], IVec3::new(21, 3, -8));
     let cascade = resolve_cascade(focus, p, CONFIG.voxel_min, CONFIG.res, CONFIG.cascades)
         .expect("样本在第一级球内");
     assert_eq!(cascade, 0);
     let voxel = voxel_size(CONFIG.voxel_min, cascade);
     let pv = volume_position(
-        voxel_warp_position(p, n, voxel),
+        voxel_warp_position(p, voxel),
         voxel,
         offsets[0],
         CONFIG.res as i32,
@@ -153,11 +146,14 @@ fn walkthrough_sample_matches_contract() {
 }
 
 #[test]
-fn depth_edge_relative_and_auto_volume_match_contracts() {
+fn flat_normal_tol_and_auto_volume_match_contracts() {
     let cell_wgsl = include_str!("../../../../../shaders/common/gi/cell.wgsl");
+    let fn_wgsl = include_str!("../../../../../shaders/scene/gi/screen/flat_normal_resolve.wgsl");
     let math_wgsl = include_str!("../../../../../shaders/common/core/math.wgsl");
-    assert!(cell_wgsl.contains("const DEPTH_EDGE_RELATIVE: f32 = 0.015;"));
-    assert!(cell_wgsl.contains("const VOXEL_WARP_SCALE: f32 = 0.1;"));
+    assert!(fn_wgsl.contains("const FLAT_NORMAL_REL_TOL: f32 = 0.005;"));
+    assert!(!cell_wgsl.contains("fn flat_normal("));
+    assert!(cell_wgsl.contains("const VOXEL_WARP_AMPLITUDE: f32 = 0.01;"));
+    assert!(!cell_wgsl.contains("VOXEL_WARP_SCALE"));
     assert!(math_wgsl.contains("const GI_PRE_EXPOSURE: f32 = 0.01;"));
     assert!(math_wgsl.contains("const GI_INV_PRE_EXPOSURE: f32 = 100.0;"));
     assert!((GI_PRE_EXPOSURE * GI_INV_PRE_EXPOSURE - 1.0).abs() < 1e-6);
@@ -204,6 +200,19 @@ fn auto_config_for_bounds_adapts_compact_indoor_and_preserves_outdoor_halls() {
     let long_corridor = auto_config_for_bounds(CONFIG, Vec3::new(130.0, 3.5, 10.0));
     assert_eq!((long_corridor.voxel_min, long_corridor.cascades), (0.25, 6));
     assert!((long_corridor.size() - 256.0).abs() < 1e-4);
+
+    // High（res=48）与 Ultra（res=64）保持场景覆盖不变，等比细化最细体素。
+    let high_base = SurfaceCacheConfig { res: 48, ..CONFIG };
+    let high_sponza = auto_config_for_bounds(high_base, Vec3::new(29.77, 12.45, 18.31));
+    assert_eq!(high_sponza.res, 48);
+    assert!((high_sponza.size() - 128.0).abs() < 1e-3);
+    assert!((high_sponza.voxel_min - (0.5 * 32.0 / 48.0)).abs() < 1e-5);
+    let ultra_base = SurfaceCacheConfig { res: 64, ..CONFIG };
+    let ultra_zd = auto_config_for_bounds(ultra_base, zero_day_ext);
+    assert_eq!(ultra_zd.res, 64);
+    assert_eq!(ultra_zd.cascades, 5);
+    assert!((ultra_zd.size() - 128.0).abs() < 1e-3);
+    assert!((ultra_zd.voxel_min - 0.125).abs() < 1e-5);
 
     // 非有限包围盒安全回退默认档。
     let nan_cfg = auto_config_for_bounds(CONFIG, Vec3::new(f32::NAN, 3.0, 8.0));
@@ -304,7 +313,7 @@ fn inside_samples_map_inside_volume() {
         assert!(cascade.is_some());
         let voxel = voxel_size(CONFIG.voxel_min, cascade.unwrap());
         let pv = volume_position(
-            voxel_warp_position(p, Vec3::Y, voxel),
+            voxel_warp_position(p, voxel),
             voxel,
             offsets[cascade.unwrap() as usize],
             res,
@@ -341,46 +350,50 @@ fn low_to_full_matches_seeding_formula() {
 }
 
 #[test]
-fn gather_samples_stay_inside_block() {
-    for frame in 0..20u32 {
-        let (sx, sy) = seed_subsample(frame);
-        let points = gather_sample_offsets(frame);
-        assert_eq!(points[0], (sx, sy), "第一个样本必须与播种同格");
-        assert_eq!(points[1], (3 - sx, 3 - sy), "第二个样本是对角");
-        assert_eq!(points[2], (1, 1), "块心固定 (1,1)");
-        for (px, py) in points {
-            assert!(px < 4 && py < 4, "frame={frame} 样本 ({px},{py}) 越出 4×4 块");
+fn ray_origin_offset_tmin_and_gautron_warp_are_thin_wall_safe() {
+    // 0.25 m 紧凑室内（Zero Day）：起跳抬升严格在 [1 mm, 10 mm]，薄墙安全不漏光
+    let zd_near = gi_ray_origin_offset(0.25, 2.0);
+    let zd_mid = gi_ray_origin_offset(0.25, 10.0);
+    let zd_far = gi_ray_origin_offset(0.25, 100.0);
+    assert!((zd_near - 0.0015).abs() < 1e-6);
+    assert!((zd_mid - 0.0055).abs() < 1e-6);
+    assert!((zd_far - 0.01).abs() < 1e-6);
+
+    // 0.5 m 常规场景：近距 1 mm ~ 10 mm 单调递增且硬顶 10 mm
+    let em_near = gi_ray_origin_offset(0.5, 0.0);
+    let em_mid = gi_ray_origin_offset(0.5, 10.0);
+    let em_far = gi_ray_origin_offset(0.5, 40.0);
+    assert!((em_near - 0.001).abs() < 1e-6);
+    assert!((em_mid - 0.006).abs() < 1e-6);
+    assert!((em_far - 0.01).abs() < 1e-6);
+
+    // 半球主射线最小前进距离固定 0.5 mm，与 WGSL 常量严格一致
+    assert!((GI_RAY_TMIN - 0.0005).abs() < 1e-7);
+    let sampling_wgsl = include_str!("../../../../../shaders/common/gi/sampling.wgsl");
+    assert!(sampling_wgsl.contains("const GI_RAY_TMIN: f32 = 0.0005;"));
+
+    // Gautron 位置微扰：每轴偏移严格落在 ±0.01·voxel，且对整数网格墙面打破重合
+    for voxel in [0.25f32, 0.5, 2.0] {
+        let limit = voxel * VOXEL_WARP_AMPLITUDE + 1e-6;
+        let mut nonzero = 0u32;
+        for i in 0..32 {
+            let p = Vec3::new(1.0, i as f32 * 0.37, -(i as f32) * 0.53);
+            let delta = voxel_warp_position(p, voxel) - p;
+            assert!(
+                delta.x.abs() <= limit && delta.y.abs() <= limit && delta.z.abs() <= limit,
+                "voxel={voxel} delta={delta:?} 超出 ±0.01·voxel"
+            );
+            if delta.x.abs() > 1e-5 {
+                nonzero += 1;
+            }
         }
+        assert!(nonzero >= 28, "整数坐标墙面应被准周期波有效错开");
     }
 }
 
 #[test]
-fn ray_origin_offset_and_tmin_are_monotonic_and_thin_wall_safe() {
-    // 0.25 m 紧凑室内（Zero Day）：起跳抬升 ≥ 6.25 mm 且硬顶 ≤ 20 mm，不穿透薄墙
-    let zd_near = gi_ray_origin_offset(0.25, 2.0);
-    let zd_mid = gi_ray_origin_offset(0.25, 5.0);
-    let zd_far = gi_ray_origin_offset(0.25, 100.0);
-    assert!(zd_near >= 0.006 && zd_mid >= zd_near && zd_far <= 0.02 + 1e-6);
-
-    // 0.5 m 与 2.0 m 户外级联：随体素边长与距离单调递增，总上限 ≤ 60 mm
-    let em_c0 = gi_ray_origin_offset(0.5, 15.0);
-    let em_c2 = gi_ray_origin_offset(2.0, 40.0);
-    assert!((0.0125..=0.04 + 1e-6).contains(&em_c0));
-    assert!(em_c2 >= em_c0 && em_c2 <= 0.06 + 1e-6);
-
-    // 半球主射线最小前进距离严格落在 [2 mm, 15 mm] 且单调
-    let t0 = gi_ray_tmin(0.25);
-    let t1 = gi_ray_tmin(0.5);
-    let t2 = gi_ray_tmin(2.0);
-    assert!((t0 - 0.0025).abs() < 1e-6);
-    assert!((t1 - 0.005).abs() < 1e-6);
-    assert!((t2 - 0.015).abs() < 1e-6);
-    assert!(t0 <= t1 && t1 <= t2);
-}
-
-#[test]
 fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views() {
-    // 1. Emerald 6 级（512 m，outer_r = 16 * 14.5 = 232 m）
+    // 1. Emerald 6 级（512 m，outer_r = 16 * 15.45 = 247.2 m）
     let emerald_cfg = SurfaceCacheConfig {
         voxel_min: 0.5,
         res: 32,
@@ -416,7 +429,7 @@ fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views(
         "收回后的鸟瞰焦点必须让场景中心重回最粗级联球内"
     );
 
-    // 2. Zero Day 5 级（voxel_min = 0.25，outer_r = 4 * 14.5 = 58 m）外壳 116 m 机位
+    // 2. Zero Day 5 级（voxel_min = 0.25，outer_r = 4 * 15.45 = 61.8 m）外壳 116 m 机位
     let zd_cfg = SurfaceCacheConfig {
         voxel_min: 0.25,
         res: 32,
@@ -429,4 +442,60 @@ fn resolve_volume_focus_preserves_normal_cameras_and_clamps_high_altitude_views(
     let zd_outer_voxel = voxel_size(zd_cfg.voxel_min, zd_cfg.cascades - 1);
     let zd_center = (zd_aabb.0 + zd_aabb.1) * 0.5;
     assert!(is_inside_cascade(zd_focus, zd_center, zd_outer_voxel, zd_cfg.res));
+
+    // 3. C0 连续性扫频：相机沿射线从包围盒内逐步拉远至 2·outer_r，每步 0.5 m 不得出现阶跃跳变。
+    let mut prev_focus = resolve_volume_focus(center, Some(emerald_aabb), &emerald_cfg);
+    let dir = Vec3::new(1.0, 1.2, 0.8).normalize();
+    for step in 1..=900 {
+        let cam = center + dir * (step as f32 * 0.5);
+        let cur = resolve_volume_focus(cam, Some(emerald_aabb), &emerald_cfg);
+        let jump = (cur - prev_focus).length();
+        assert!(
+            jump <= 4.0,
+            "step={step} cam={cam:?} focus 跳变 {jump:.2} m 破坏 C0 连续性"
+        );
+        prev_focus = cur;
+    }
+}
+
+#[test]
+fn cascade_transition_seeding_covers_both_sides_for_all_16_subpixels() {
+    let alloc_wgsl = include_str!("../../../../../shaders/scene/gi/cache/patch_alloc.wgsl");
+    assert!(!alloc_wgsl.contains("(push.frame_index & 1u) == 1u"));
+    assert!(alloc_wgsl.contains("let cycle = (push.frame_index >> 4u) & 255u;"));
+
+    let ign_noise = |px: f32, py: f32| -> f32 {
+        let d = (px * 0.06711056 + py * 0.00583715).fract();
+        (52.982_918 * d).fract()
+    };
+    let gi_ign = |lx: u32, ly: u32, frame: u32| -> f32 {
+        let shift = (frame & 63) as f32 * 5.588238;
+        ign_noise(lx as f32 + shift, ly as f32 + shift * 0.618034)
+    };
+
+    // 验证过渡带中点（t = 0.5）在任意低分坐标下，全部 16 个子像素（含奇数列 (1,1)）在 16 轮内
+    // 均能稳定命中细/粗双侧级联且比例逼近 t。
+    for low in [(0u32, 0u32), (17, 29), (123, 88)] {
+        let mut fine_hits = [0u32; 16];
+        let mut coarse_hits = [0u32; 16];
+        for frame in 0u32..256 {
+            let (sx, sy) = seed_subsample(frame);
+            let sub = (sy * 4 + sx) as usize;
+            let cycle = (frame >> 4) & 255;
+            let dither = (gi_ign(low.0, low.1, frame & 15) + cycle as f32 * 0.618_034).fract();
+            if dither < 0.5 {
+                coarse_hits[sub] += 1;
+            } else {
+                fine_hits[sub] += 1;
+            }
+        }
+        for sub in 0..16 {
+            assert!(
+                fine_hits[sub] >= 7 && coarse_hits[sub] >= 7,
+                "low={low:?} sub={sub} 细/粗命中失衡：fine={} coarse={}",
+                fine_hits[sub],
+                coarse_hits[sub]
+            );
+        }
+    }
 }

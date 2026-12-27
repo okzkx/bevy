@@ -124,10 +124,45 @@ pub static SHADOW_MASK_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     &[BindingDesc::new(0, DescKind::SampledImage, FS)],
 );
 
-/// 合成 pass 侧 SCGI 采样集：b0 = 对应帧槽全分辨率辐照度（片元读）。
+/// 合成 pass 与 GI 调试视图共享的 SCGI 采样集：
+/// b0 = 全分辨率辐照度，b1 = 全分辨率 9-tap 几何平法线，b2 = 全分辨率逐像素天空开放度（片元读）。
 pub static SCGI_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "scgi_sample",
-    &[BindingDesc::new(0, DescKind::SampledImage, FS)],
+    &[
+        BindingDesc::new(0, DescKind::SampledImage, FS),
+        BindingDesc::new(1, DescKind::SampledImage, FS),
+        BindingDesc::new(2, DescKind::SampledImage, FS),
+    ],
+);
+
+/// GI 常驻表描述符集（底座共享声明，供 GI 通道与透明前向只读 O(1) 查表共用）：
+/// b0..b20 覆盖 cell 双表、patch 几何/辐照度/统计/反向指针、ring/计数/UBO、光源/自发光/bounce、
+/// 滤波表、分块计划表、增量脏球、紧凑活跃表、Indirect 参数与自发光功率 CDF。
+pub static GI_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
+    "gi",
+    &[
+        BindingDesc::new(0, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(1, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(2, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(3, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(4, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(5, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(6, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(7, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(8, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(9, DescKind::UniformBuffer, VS_FS_CS),
+        BindingDesc::new(10, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(11, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(12, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(13, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(14, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(15, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(16, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(17, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(18, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(19, DescKind::StorageBuffer, VS_FS_CS),
+        BindingDesc::new(20, DescKind::StorageBuffer, VS_FS_CS),
+    ],
 );
 
 /// 合成 pass 侧 SSAO 采样集：b0 = 全分辨率 AO（关档绑 1×1 白 dummy）。

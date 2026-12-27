@@ -60,19 +60,18 @@ fn gi_restart_cannot_reuse_frozen_counter_history() {
 }
 
 #[test]
-fn viewport_border_normals_use_valid_inward_differences() {
-    let source = include_str!("../../../../shaders/common/gi/cell.wgsl");
+fn nine_tap_flat_normal_guards_discontinuities_and_degeneracy() {
+    let source = include_str!("../../../../shaders/scene/gi/screen/flat_normal_resolve.wgsl");
     for guard in [
-        "uv.x >= texel.x && uv.x <= 1.0 - texel.x",
-        "uv.x < texel.x",
-        "uv.x > 1.0 - texel.x",
-        "uv.y < texel.y",
-        "uv.y > 1.0 - texel.y",
-        "dot(cross_normal, cross_normal) < 1e-24",
+        "const FLAT_NORMAL_REL_TOL: f32 = 0.005;",
+        "fn side_extrap_error(",
+        "fn side_is_continuous(",
+        "min(abs(2.0 * d1 - d2 - d_c), e1)",
+        "dot(cross_n, cross_n) >= 1e-24",
     ] {
         assert!(
             source.contains(guard),
-            "missing border/degeneracy guard: {guard}"
+            "missing 9-tap flat_normal guard: {guard}"
         );
     }
     for (t, b) in [
@@ -90,7 +89,7 @@ fn recent_visible_patches_survive_all_seed_phases() {
     let source = include_str!("../../../../shaders/scene/gi/cache/eviction.wgsl");
     let age_gate = source.find("if (age <= gi.frame.y)").expect("age gate");
     let demotion = source
-        .find("if ((gi.frame.z & 1u) != 0u)")
+        .find("if (gi.ring.w != 0u)")
         .expect("bounce demotion");
     assert!(age_gate < demotion, "rank changes must follow expiration");
     let evict = |frame: u32, heartbeat: u32, rank: u8, bounce: bool| {
@@ -123,7 +122,7 @@ fn screen_guide_identity_is_independent_of_sample_phase() {
     let guide = include_str!("../../../../shaders/scene/gi/screen/screen_guide.wgsl");
     let gather = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
     assert!(guide.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);"));
-    assert!(guide.contains("guide_offset = pixel - low * 4u;"));
+    assert!(!guide.contains("guide_phase"));
     assert!(guide.contains("@compute @workgroup_size(8, 8)"));
     assert!(gather.contains("@compute @workgroup_size(8, 8)"));
     assert!(!gather.contains("for (var phase = 0u; phase < 16u;"));
@@ -155,15 +154,22 @@ fn screen_guide_identity_is_independent_of_sample_phase() {
 }
 
 #[test]
-fn screen_gather_color_does_not_depend_on_sample_phase() {
+fn screen_gather_uses_jittered_rank0_lookup_and_center_floor() {
     let source = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
-    assert!(source.contains("var out_l0 = reference.l0;"));
-    assert!(source.contains("if (weight_sum > 1e-4)"));
-    assert!(source.contains("fn lookup_coplanar_corner("));
-    assert!(!source.contains("gi_tangent_basis("));
-    assert!(source.contains("let coverage = select(0.0, edge_fade, reference.usable);"));
+    assert!(source.contains("GATHER_CENTER_FLOOR_WEIGHT: f32 = 0.01;"));
+    assert!(source.contains("GATHER_NORMAL_CONE_COS: f32 = 0.92;"));
+    assert!(source.contains("fn lookup_jittered_sample("));
+    assert!(source.contains("(st.state & 0xFFu) == 0u"));
+    assert!(source.contains("gi_tangent_basis("));
+    assert!(source.contains("for (var i = 0u; i < n_samples; i = i + 1u)"));
+    assert!(source.contains("store_internal_miss("));
     assert!(source.contains("l1_encode_rgb("));
     assert!(!source.contains("let coverage = 1.0;"));
+    let gbuf = include_str!("../../../../shaders/scene/lighting/gbuffer_composite.wgsl");
+    let refl = include_str!("../../../../shaders/scene/reflection/reflection_composite.wgsl");
+    assert!(gbuf.contains("let indoor_weight = cov * max(eff_local - spec_occ, 0.0);"));
+    assert!(refl.contains("cov * max(eff_local - spec_occ, 0.0),"));
+    assert!(refl.contains("frame.ibl_enabled == 0u,"));
 }
 
 #[test]
@@ -174,6 +180,54 @@ fn patch_allocation_epoch_is_unique_per_frame() {
     assert!(!bounce.contains("gi.frame.x | 1u"));
     assert!(seed.contains("let epoch = push.frame_index * 2u + 1u;"));
     assert!(bounce.contains("let epoch = gi.frame.x * 2u + 1u;"));
+    assert!(seed.contains("fn random_permute("));
+    assert!(seed.contains("plane_shift > voxel * 0.20"));
+    assert!(seed.contains("plane_dist > voxel * 0.5"));
+    assert!(seed.contains("min(12u, max(u32(gi.frame.w) / 2u, 1u))"));
+    // 校验 Kensler 周期游走 2D 随机置换在任意非 2 的幂网格尺寸上严格双射（无漏点无撞点）。
+    let permute = |idx: u32, len: u32, seed_v: u32| -> u32 {
+        let mut w = len - 1;
+        w |= w >> 1;
+        w |= w >> 2;
+        w |= w >> 4;
+        w |= w >> 8;
+        w |= w >> 16;
+        let seed_mod = seed_v % len;
+        let mut i = idx;
+        for _ in 0..32 {
+            i ^= seed_v;
+            i = i.wrapping_mul(0xe170_893d);
+            i ^= seed_v >> 16;
+            i ^= (i & w) >> 4;
+            i ^= seed_v >> 8;
+            i = i.wrapping_mul(0x0929_eb3f);
+            i ^= seed_v >> 23;
+            i ^= (i & w) >> 1;
+            i = i.wrapping_mul(1 | (seed_v >> 27));
+            i = i.wrapping_mul(0x6935_fa69);
+            i ^= (i & w) >> 11;
+            i = i.wrapping_mul(0x74dc_b303);
+            i ^= (i & w) >> 2;
+            i = i.wrapping_mul(0x9e50_1cc3);
+            i ^= (i & w) >> 2;
+            i = i.wrapping_mul(0xc860_a3df);
+            i &= w;
+            i ^= i >> 5;
+            if i < len {
+                return (i + seed_mod) % len;
+            }
+        }
+        panic!("random_permute 未在 32 步内收敛 (idx={idx}, len={len})");
+    };
+    for len in [17u32, 255, 256, 1023, 400 * 225] {
+        let mut seen = vec![false; len as usize];
+        for idx in 0..len {
+            let out = permute(idx, len, 0x1234_5678);
+            assert!(!seen[out as usize], "len={len} 重复输出 {out}");
+            seen[out as usize] = true;
+        }
+        assert!(seen.into_iter().all(|v| v));
+    }
     let mut previous = 0u32;
     for frame in 0u32..4096 {
         let epoch = frame.wrapping_mul(2).wrapping_add(1);
@@ -324,4 +378,280 @@ fn emissive_power_importance_sampling_conserves_energy_and_eliminates_clamp_loss
     let mc_mean = mc_sum / num_samples as f64;
     let mc_err = (mc_mean - exact_irradiance).abs() / exact_irradiance;
     assert!(mc_err < 1e-4, "分层二分抽样误差 {mc_err:.3e}");
+}
+
+#[test]
+fn punctual_light_sampling_rotation_and_ris_are_unbiased() {
+    use crate::gi::config::GI_PARAM_RANGES;
+    use crate::gi::resources::GI_LIGHT_SAMPLE_CAPACITY;
+
+    assert_eq!(
+        *GI_PARAM_RANGES.light_samples.end(),
+        GI_LIGHT_SAMPLE_CAPACITY
+    );
+    let ls = include_str!("../../../../shaders/scene/gi/estimate/light_sampling.wgsl");
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    assert!(ls.contains("let base = ((gi.frame.x % light_count) * (sample_count % light_count)) % light_count;"));
+    assert!(ls.contains("let per_light_stride = (sample_count + light_count - 1u) / light_count;"));
+    assert!(est.contains("let to_hit = record.hit_pos.xyz - origin;"));
+    assert!(est.contains("let tmax = win.distance * 0.999 - 0.002;"));
+    assert!(est.contains("let ris_m = min(select(4u, 8u, samples >= 4u), light_sample_count);"));
+
+    // 1. 验证多灯轮转与无偏权重在 sample_count < light_count（128 vs 200）、非整除（128 vs 100）
+    //    与整除（128 vs 4）三种场景下每盏灯期望贡献严格等于 1.0，零丢灯、零取模偏置。
+    let eval_case = |sample_count: u32, light_count: u32, frames: u32| {
+        let mut expected_per_light = vec![0.0f64; light_count as usize];
+        for frame in 0..frames {
+            let base = ((frame % light_count) * (sample_count % light_count)) % light_count;
+            let q = sample_count / light_count;
+            let r = sample_count % light_count;
+            for idx in 0..sample_count {
+                let light_index = ((base + idx) % light_count) as usize;
+                let slots_for_light = if idx % light_count < r { q + 1 } else { q };
+                let light_weight = if sample_count >= light_count {
+                    f64::from(sample_count) / f64::from(slots_for_light)
+                } else {
+                    f64::from(light_count)
+                };
+                // estimation 每帧按 1/sample_count 均匀抽取槽位。
+                expected_per_light[light_index] += light_weight / f64::from(sample_count);
+            }
+        }
+        for (k, &sum) in expected_per_light.iter().enumerate() {
+            let avg = sum / f64::from(frames);
+            assert!(
+                (avg - 1.0).abs() < 1e-9,
+                "N={sample_count} L={light_count} light {k} 均值偏移：{avg}"
+            );
+        }
+    };
+    // 128 vs 200：25 帧构成完整旋转周期，200 盏灯零丢灯且均值严格 1.0。
+    eval_case(128, 200, 25);
+    // 128 vs 100：单帧即严格无偏（无需跨帧平均）。
+    eval_case(128, 100, 1);
+    // 128 vs 4：整除情形单帧严格无偏。
+    eval_case(128, 4, 1);
+
+    assert!(est.contains("let u_pick = gi_r2_float(light_rng, 0u);"));
+    assert!(est.contains("let u_coin = gi_uint_to_float01(low_bias_hash_32(coin_seed));"));
+    assert!(est.contains("let p_tri_mis = select("));
+
+    // 2. 用着色器同款「R2 抽候选 + low_bias_hash_32 独立替换阈值」在含被遮挡高权重候选的
+    //    VPL 列表上验证 M=4 / M=8 RIS 蓄水池严格无偏且方差显著低于单样本均匀抽样。
+    let low_bias_hash_32 = |mut x: u32| -> u32 {
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x21F0_AAAD);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0xD35A_2D97);
+        x ^= x >> 15;
+        x
+    };
+    let uint_to_f01 = |x: u32| -> f64 { (f64::from(x) * 2.328_306_436_538_696_3e-10).min(0.999_999_94) };
+    // (p_hat 能量, visible) —— 前 4 条高亮可见，次 4 条高亮被墙遮挡，再 12 条中亮可见。
+    let mut vpls = vec![(0.0f64, true); 128];
+    for slot in vpls.iter_mut().take(4) {
+        *slot = (50.0, true);
+    }
+    for slot in vpls.iter_mut().skip(4).take(4) {
+        *slot = (80.0, false);
+    }
+    for slot in vpls.iter_mut().skip(8).take(12) {
+        *slot = (2.0, true);
+    }
+    let exact: f64 = vpls.iter().map(|&(v, vis)| if vis { v } else { 0.0 }).sum::<f64>() / vpls.len() as f64;
+    let trials = 64_000u32;
+    let mut uni_sum = 0.0;
+    let mut uni_sq = 0.0;
+    for t in 0..trials {
+        let pick = ((uint_to_f01(low_bias_hash_32(t.wrapping_mul(0x9E37_79B9))) * vpls.len() as f64) as usize)
+            .min(vpls.len() - 1);
+        let u_val = if vpls[pick].1 { vpls[pick].0 } else { 0.0 };
+        uni_sum += u_val;
+        uni_sq += u_val * u_val;
+    }
+    let uni_var = uni_sq / f64::from(trials) - (uni_sum / f64::from(trials)).powi(2);
+
+    for ris_m in [4u32, 8u32] {
+        let mut ris_sum = 0.0;
+        let mut ris_sq = 0.0;
+        for t in 0..trials {
+            let cell_seed = low_bias_hash_32(t ^ 0x517C_C1B7);
+            let mut r2_idx = ((t.wrapping_mul(ris_m)).wrapping_add(cell_seed)) % 1_048_576;
+            let mut w_sum = 0.0;
+            let mut win_val = 0.0;
+            let mut win_vis = false;
+            let mut win_w = 0.0;
+            for m in 0..ris_m {
+                let u_pick = uint_to_f01(cell_seed.wrapping_add(3_242_174_889u32.wrapping_mul(r2_idx)));
+                r2_idx = (r2_idx + 1) % 1_048_576;
+                let pick = ((u_pick * vpls.len() as f64) as usize).min(vpls.len() - 1);
+                let (val, vis) = vpls[pick];
+                let p_hat = val * 0.75;
+                if p_hat > 0.0 {
+                    w_sum += p_hat;
+                    let coin_seed = (cell_seed ^ 0x9E37_79B9)
+                        .wrapping_add((t.wrapping_mul(ris_m) + m).wrapping_mul(0x85EB_CA6B));
+                    let u_coin = uint_to_f01(low_bias_hash_32(coin_seed));
+                    if u_coin * w_sum < p_hat {
+                        win_val = val;
+                        win_vis = vis;
+                        win_w = p_hat;
+                    }
+                }
+            }
+            let est_val = if w_sum > 0.0 && win_w > 0.0 && win_vis {
+                win_val * (w_sum / (f64::from(ris_m) * win_w))
+            } else {
+                0.0
+            };
+            ris_sum += est_val;
+            ris_sq += est_val * est_val;
+        }
+        let ris_mean = ris_sum / f64::from(trials);
+        let ris_var = ris_sq / f64::from(trials) - ris_mean * ris_mean;
+        assert!(
+            (ris_mean - exact).abs() / exact < 0.02,
+            "M={ris_m} RIS 均值偏离精确值：ris={ris_mean:.4}, exact={exact:.4}"
+        );
+        assert!(
+            ris_var < uni_var * 0.65,
+            "M={ris_m} RIS 方差应显著低于单样本均匀抽样：ris_var={ris_var:.2}, uni_var={uni_var:.2}"
+        );
+    }
+}
+
+#[test]
+fn backface_rejection_and_coplanar_bounce_fallback_match_contracts() {
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let ls = include_str!("../../../../shaders/scene/gi/estimate/light_sampling.wgsl");
+    assert!(est.contains("let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);"));
+    assert!(ls.contains("let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);"));
+    assert!(est.contains("if (valid_samples == 0u) {"));
+    assert!(est.contains("gi_rgbl1_scale(accumulator, 1.0 / f32(valid_samples))"));
+    assert!(est.contains("let coplanar_near = plane_dist <= plane_limit && dot(delta, delta) <= max_dist * max_dist;"));
+    assert!(est.contains("if (fine_patch != INVALID_PATCH && patch_statistics[fine_patch].update_count >= 1u)"));
+}
+
+#[test]
+fn emissive_near_field_mis_color_clamp_and_packing_match_contracts() {
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let build = include_str!("../../../../shaders/scene/gi/estimate/emissive_build.wgsl");
+    let alpha = include_str!("../../../../shaders/common/ray_tracing/raytracing_alpha.wgsl");
+    assert!(!est.contains("EMISSIVE_MIN_DIST_SQ"));
+    assert!(est.contains("max(distance_squared, EMISSIVE_DIST_SQ_EPS)"));
+    assert!(est.contains("max(hit.t * hit.t, EMISSIVE_DIST_SQ_EPS)"));
+    assert!(est.contains("textureSampleLevel(env_cube, ibl_sampler, dir, 0.0)"));
+    assert!(est.contains("clamp(2.0 + log2(max(hit.t, 0.25)), 1.5, 6.0)"));
+    assert!(est.contains("min(albedo * (1.0 - saturate(metallic)), vec3f(0.97))"));
+    assert!(est.contains("dot(face_normal, light_dir) > 0.0"));
+    assert!(est.contains("let nee_l0_luma = luma_rec709(max(nee_l0_sum, vec3f(0.0)));"));
+    assert!(build.contains("emissive_clamp_physical(clean)"));
+    assert!(build.contains("emissive_pack_u23(object_slot)"));
+    assert!(alpha.contains("clamp(log2(max(cand.t * 0.25, 1.0)), 0.0, mip_lod)"));
+
+    // 1. 验证 u23 规格化浮点位打包对所有槽号与三角形下标无损往返且绝非次正规/NaN。
+    const PACK_BIAS: u32 = 0x3F80_0000;
+    const PACK_MASK: u32 = 0x007F_FFFF;
+    for v in [0u32, 1, 7, 65_535, (1_048_575 << 2) | 3, PACK_MASK] {
+        let f = f32::from_bits(PACK_BIAS | (v & PACK_MASK));
+        assert!(f.is_normal() && (1.0..2.0).contains(&f));
+        assert_eq!(f.to_bits() & PACK_MASK, v & PACK_MASK);
+    }
+
+    // 2. 验证 <0.5 m 近场（d = 0.1 m）真实 d² MIS 两路权重之和精确等于 1.0。
+    let area = 0.04f64;
+    let cos_tri = 1.0f64;
+    let pdf_hemi = 1.0 / (2.0 * std::f64::consts::PI);
+    let power_h = |a: f64, b: f64| (a * a) / (a * a + b * b);
+    for d in [0.05f64, 0.10, 0.25, 0.50, 2.0] {
+        let d2 = (d * d).max(1e-4);
+        let pdf_nee = d2 / (area * cos_tri);
+        let w_nee = power_h(pdf_nee, pdf_hemi);
+        let w_hemi = power_h(pdf_hemi, pdf_nee);
+        // 真实 d² 下两路无偏估算值相同，加权总贡献恒等于精确立体角积分 L * (area * cos_tri / d²)。
+        let combined = w_nee + w_hemi;
+        assert!((combined - 1.0).abs() < 1e-12, "d={d} MIS 不守恒: {combined}");
+    }
+
+    // 3. 验证保色削顶严格保持高亮彩色自发光色相比例，不褪色变白。
+    let raw = [10.0f32, 1.0, 0.2];
+    let scale = 1.0 / 0.00016;
+    let scaled = raw.map(|c| c * scale);
+    let peak = scaled[0].max(scaled[1]).max(scaled[2]);
+    let clamped = scaled.map(|c| c * (30_000.0 / peak));
+    assert!((clamped[0] - 30_000.0).abs() < 1e-3);
+    assert!((clamped[1] / clamped[0] - 0.1).abs() < 1e-6);
+    assert!((clamped[2] / clamped[0] - 0.02).abs() < 1e-6);
+}
+
+#[test]
+fn r2_turn_index_and_3d_blue_noise_spatial_phase_avoid_collapse() {
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let samp = include_str!("../../../../shaders/common/gi/sampling.wgsl");
+    assert!(est.contains("gi.frame.x / effective_stride"));
+    assert!(est.contains("gi_r2_init_spatial(spatial_phase, sample_offset)"));
+    assert!(est.contains("let short_cap = clamp(short_hysteresis, 0.5, 0.99);"));
+    assert!(samp.contains("fn gi_spatial_blue_noise_phase("));
+
+    // 1. 验证 Low 档 48 帧（stride=4，共 12 次求值）内连续 turn_index = frame / 4 消除 78.5% 半球共振漏采。
+    const ALPHA0: u32 = 3_242_174_889;
+    const ALPHA1: u32 = 2_447_445_414;
+    let mut cells_fixed = [false; 16];
+    let mut cells_broken = [false; 16];
+    let mut u0_fixed_max = 0.0f64;
+    let mut u0_broken_max = 0.0f64;
+    for k in 0u32..12 {
+        let frame = k * 4;
+        for (idx, grid, u0_max) in [
+            (frame / 4, &mut cells_fixed, &mut u0_fixed_max),
+            (frame, &mut cells_broken, &mut u0_broken_max),
+        ] {
+            let u0 = ((ALPHA0.wrapping_mul(idx)) as f64) * 2.328_306_436_538_696_3e-10;
+            let u1 = ((ALPHA1.wrapping_mul(idx)) as f64) * 2.328_306_436_538_696_3e-10;
+            *u0_max = u0_max.max(u0);
+            let gx = ((u0 * 4.0) as usize).min(3);
+            let gy = ((u1 * 4.0) as usize).min(3);
+            grid[gy * 4 + gx] = true;
+        }
+    }
+    let fixed_cov = cells_fixed.iter().filter(|&&b| b).count();
+    let broken_cov = cells_broken.iter().filter(|&&b| b).count();
+    assert!(u0_broken_max < 0.25, "修复前 stride=4 跳步 12 次后 u0 塌缩在 [0, 0.22): {u0_broken_max:.3}");
+    assert!(u0_fixed_max > 0.75, "连续 turn_index 必须覆盖全部 4 个仰角分位: {u0_fixed_max:.3}");
+    assert!(
+        fixed_cov >= 10 && broken_cov <= 4,
+        "连续 turn_index 12 步象限覆盖应远优于跳步共振：fixed={fixed_cov}/16 broken={broken_cov}/16"
+    );
+
+    // 2. 验证 8×8×8 3D 蓝噪声相位在任意正交相邻体素间维持高环面距离（高频反相）。
+    let phase_high = |sx: u32, sy: u32, sz: u32| -> (f64, f64) {
+        let (mut bx, mut by) = (0u32, 0u32);
+        for b in 0..3u32 {
+            let (x, y, z) = ((sx >> b) & 1, (sy >> b) & 1, (sz >> b) & 1);
+            let p = x ^ y ^ z;
+            let shift = 29 - b * 3;
+            bx |= ((p << 2) | (x << 1) | z) << shift;
+            by |= ((p << 2) | (y << 1) | x) << shift;
+        }
+        (
+            f64::from(bx) / 4_294_967_296.0,
+            f64::from(by) / 4_294_967_296.0,
+        )
+    };
+    let torus_d = |a: (f64, f64), b: (f64, f64)| -> f64 {
+        let dx = (a.0 - b.0).abs().min(1.0 - (a.0 - b.0).abs());
+        let dy = (a.1 - b.1).abs().min(1.0 - (a.1 - b.1).abs());
+        (dx * dx + dy * dy).sqrt()
+    };
+    for x in 0..8u32 {
+        for y in 0..8u32 {
+            for z in 0..8u32 {
+                let p0 = phase_high(x, y, z);
+                for (nx, ny, nz) in [((x + 1) & 7, y, z), (x, (y + 1) & 7, z), (x, y, (z + 1) & 7)] {
+                    let d = torus_d(p0, phase_high(nx, ny, nz));
+                    assert!(d >= 0.28, "正交邻格 ({x},{y},{z})→({nx},{ny},{nz}) 相位差过小: {d:.3}");
+                }
+            }
+        }
+    }
 }
