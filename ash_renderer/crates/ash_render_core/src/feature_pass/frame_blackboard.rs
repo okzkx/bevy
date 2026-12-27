@@ -51,6 +51,8 @@ pub struct FrameSunInfo {
     pub light_color: [f32; 4],
     /// 线性环境光色 × 亮度（无环境光为 0）。
     pub ambient_color: [f32; 4],
+    /// 均匀天空参数 `[r, g, b, enabled]`（与主帧 UBO `sky_uniform` 同源）。
+    pub sky_uniform: [f32; 4],
 }
 
 /// 本帧槽位、分辨率与运行时间。

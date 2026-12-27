@@ -319,6 +319,8 @@ impl RenderFeature for GiFeature {
             dir_to_light: bb.sun.dir_to_light,
             light_color: bb.sun.light_color,
             ambient_color: bb.sun.ambient_color,
+            ibl_summary: bb.feature.ibl_frame_summary.unwrap_or((0, 0, 0.0)),
+            sky_uniform: bb.sun.sky_uniform,
             frame_set,
             gbuffer_set,
             ibl_set,

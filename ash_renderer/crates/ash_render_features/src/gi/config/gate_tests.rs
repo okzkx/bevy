@@ -15,6 +15,8 @@ fn still_signals() -> GiStaticSignals {
             [0.0, 1.0, 0.0, 0.0],
             [1.0, 0.9, 0.8, 1.0],
             [0.1, 0.1, 0.1, 1.0],
+            (1, 0, 1.0),
+            [0.0; 4],
         ),
         env_bake: false,
         settings_key: GiSettingsKey::new(&still_settings()),
@@ -106,7 +108,13 @@ fn every_signal_blocks_freezing_and_resets_the_run() {
                 true
             }
             3 => {
-                signals.env_key = GiEnvKey::new([0.0, -1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]);
+                signals.env_key = GiEnvKey::new(
+                    [0.0, -1.0, 0.0, 0.0],
+                    [1.0; 4],
+                    [0.1; 4],
+                    (1, 0, 1.0),
+                    [0.0; 4],
+                );
                 true
             }
             4 => {
@@ -309,9 +317,27 @@ fn gate_config_and_env_key_helpers() {
     assert_eq!(parse_gate_config(None, None), GiGateConfig::default());
     assert!(!parse_gate_config(Some("0"), Some("8")).enabled);
     assert_eq!(parse_gate_config(Some("0"), Some("8")).refresh_interval, 8);
-    let a = GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4]);
-    let b = GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 2.0], [0.1; 4]);
-    assert_ne!(a, b);
+    let base = GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4], (1, 0, 1.0), [0.0; 4]);
+    assert_ne!(
+        base,
+        GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 2.0], [0.1; 4], (1, 0, 1.0), [0.0; 4])
+    );
+    assert_ne!(
+        base,
+        GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4], (0, 0, 1.0), [0.0; 4])
+    );
+    assert_ne!(
+        base,
+        GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4], (1, 1, 1.0), [0.0; 4])
+    );
+    assert_ne!(
+        base,
+        GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4], (1, 0, 2.0), [0.0; 4])
+    );
+    assert_ne!(
+        base,
+        GiEnvKey::new([0.0, 1.0, 0.0, 0.0], [1.0; 4], [0.1; 4], (1, 0, 1.0), [1.0, 1.0, 1.0, 1.0])
+    );
 }
 
 fn dir_at_deg(deg: f32) -> [f32; 4] {

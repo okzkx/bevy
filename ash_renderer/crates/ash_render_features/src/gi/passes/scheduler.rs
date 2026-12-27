@@ -126,6 +126,8 @@ pub struct GiPrepareContext<'a> {
     pub dir_to_light: [f32; 4],
     pub light_color: [f32; 4],
     pub ambient_color: [f32; 4],
+    pub ibl_summary: (u32, u32, f32),
+    pub sky_uniform: [f32; 4],
     pub frame_set: DescSet,
     pub gbuffer_set: DescSet,
     pub ibl_set: DescSet,
@@ -207,15 +209,16 @@ pub(crate) fn prepare_gi_frame(
     };
 
     let gate_config = *state.gate_config.get_or_insert_with(gi_gate_config);
-    // 全密闭室内（outdoor_factor <= 0.005）屏蔽室外太阳与天空重烘对静态冻结门控的误唤醒，
-    // 保留环境光、局部光源、几何/材质、相机与设置变动对门控的即时唤醒。
-    let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;
-    let gate_env_key = if enclosed_indoor {
-        GiEnvKey::new([0.0; 4], [0.0; 4], req.ambient_color)
-    } else {
-        GiEnvKey::new(req.dir_to_light, req.light_color, req.ambient_color)
-    };
-    let gate_env_bake = !enclosed_indoor && req.env_bake;
+    // 冻结门控如实感知太阳、IBL 与均匀天空变化（禁止用相机头顶 64 射线屏蔽，防室内看窗外误冻结），
+    // 真正全密闭暗室格由着色器内逐格 `stats.mean.w` 保护不闪烁。
+    let gate_env_key = GiEnvKey::new(
+        req.dir_to_light,
+        req.light_color,
+        req.ambient_color,
+        req.ibl_summary,
+        req.sky_uniform,
+    );
+    let gate_env_bake = req.env_bake;
     let signals = GiStaticSignals {
         scene_clean: req.scene_clean,
         light_writes_total: req.light_dirty_writes_total,
@@ -685,9 +688,10 @@ mod tests {
     }
 
     #[test]
-    fn enclosed_indoor_masks_outdoor_sun_and_sky_bake_from_freeze_gate() {
+    fn freeze_gate_does_not_mask_sun_or_env_changes_when_camera_is_indoors() {
         let src = include_str!("scheduler.rs");
-        assert!(src.contains("let enclosed_indoor = req.outdoor_factor.is_finite() && req.outdoor_factor <= 0.005;"));
-        assert!(src.contains("let gate_env_bake = !enclosed_indoor && req.env_bake;"));
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(!prod.contains("enclosed_indoor"));
+        assert!(prod.contains("let gate_env_bake = req.env_bake;"));
     }
 }

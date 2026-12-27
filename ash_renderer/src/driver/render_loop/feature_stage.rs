@@ -118,6 +118,16 @@ pub(super) fn run_feature_stage<'rt, 't>(
             dir_to_light: sc.light.dir_to_light,
             light_color: sc.light.light_color,
             ambient_color: sc.light.ambient_color,
+            sky_uniform: [
+                core.scene.sky.uniform_radiance[0],
+                core.scene.sky.uniform_radiance[1],
+                core.scene.sky.uniform_radiance[2],
+                if core.scene.sky.uniform_enabled {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
         },
         scene: FrameSceneInfo {
             render_mode: sc.render_mode,

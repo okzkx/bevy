@@ -82,17 +82,27 @@ pub fn patch_incremental_enabled() -> bool {
         .is_none_or(|raw| !matches!(raw.trim(), "0" | "false" | "off"))
 }
 
-/// 环境指纹：方向光与环境项按位比较，任一 bit 变化即视为环境脏。
+/// 环境指纹：方向光、环境光、IBL 摘要与均匀天空按位比较，任一 bit 变化即视为环境脏。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiEnvKey {
     dir: [u32; 3],
     color: [u32; 4],
     ambient: [u32; 4],
+    ibl_enabled: u32,
+    ibl_mode: u32,
+    ibl_intensity: u32,
+    sky_uniform: [u32; 4],
 }
 
 impl GiEnvKey {
     #[must_use]
-    pub fn new(dir_to_light: [f32; 4], light_color: [f32; 4], ambient_color: [f32; 4]) -> Self {
+    pub fn new(
+        dir_to_light: [f32; 4],
+        light_color: [f32; 4],
+        ambient_color: [f32; 4],
+        ibl_summary: (u32, u32, f32),
+        sky_uniform: [f32; 4],
+    ) -> Self {
         let low = |v: [f32; 4]| [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()];
         let full = |v: [f32; 4]| {
             [
@@ -106,6 +116,10 @@ impl GiEnvKey {
             dir: low(dir_to_light),
             color: full(light_color),
             ambient: full(ambient_color),
+            ibl_enabled: ibl_summary.0,
+            ibl_mode: ibl_summary.1,
+            ibl_intensity: ibl_summary.2.to_bits(),
+            sky_uniform: full(sky_uniform),
         }
     }
 }

@@ -146,31 +146,37 @@ struct ScgiEnv {
 }
 
 // SCGI 融合：以世界空间表面缓存替换 Volume 内漫反射，并结合 Lagarde 间接高光遮蔽抑制背阴泛灰；
-// `frame.scgi.x == 0` 或覆盖率为 0 时平滑回退至纯 IBL 基线，返回的环境光同时带出本像素实际施加的 `spec_occ`。
+// 关闭天空 IBL（`frame.ibl_enabled == 0`）但开启 SCGI 时，仍按覆盖率 `cov` 用 SCGI 替换常量 `ambient`，
+// 使纯人工光室内同样享受太阳/点光/自发光多跳全局光照；`frame.scgi.x == 0` 或覆盖率为 0 时平滑回退基线。
 fn apply_scgi(
     pixel: PixelParams,
     ibl: IblTerms,
+    ambient: vec3f,
     px_coord: vec2i,
     NoV: f32,
     perceptual_roughness: f32,
     occlusion: f32,
     ao: f32,
 ) -> ScgiEnv {
-    // 纯 IBL 漫反射同时受材质 AO 与屏幕 SSAO 调制；开启 SCGI 时在体积内替换为世界表面缓存。
-    var scgi_diffuse = ibl.diffuse * ao * occlusion;
-    var scgi_specular = ibl.specular;
+    let ibl_on = frame.ibl_enabled != 0u;
+    var scgi_diffuse = select(ambient, ibl.diffuse * ao * occlusion, ibl_on);
+    var scgi_specular = select(vec3f(0.0), ibl.specular, ibl_on);
     var spec_occ = 1.0;
-    if (frame.scgi.x != 0u && frame.ibl_enabled != 0u) {
+    if (frame.scgi.x != 0u) {
         let irr = textureLoad(scgi_irradiance, px_coord, 0);
         let cov = clamp(irr.a, 0.0, 1.0);
         let gi_intensity = max(bitcast<f32>(frame.scgi.y), 0.0);
-        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
-        // 室外门控提前至 cov > 0 之外：极少数内部空洞（cov == 0）在封闭室内不倒灌露天晴空漫反射/高光。
-        let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
         // 烘焙材质 AO 100% 保留体素解析不到的微腔体，屏幕 SSAO 以高权重压实墙根与家具接触影。
         let micro_ao = occlusion * mix(1.0, ao, 0.90);
         let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
         let replacement = pixel.diffuseColor * Fd_Lambert() * (irr_raw * gi_intensity) * micro_ao;
+        if (!ibl_on) {
+            scgi_diffuse = mix(ambient, replacement, cov);
+            return ScgiEnv(scgi_diffuse, 1.0);
+        }
+        let so_strength = clamp(bitcast<f32>(frame.scgi.z), 0.0, 1.0);
+        // 室外门控提前至 cov > 0 之外：极少数内部空洞（cov == 0）在封闭室内不倒灌露天晴空漫反射/高光。
+        let outdoor_sky_gate = clamp(bitcast<f32>(frame.scgi.w), 0.0, 1.0);
         let fallback_diffuse = ibl.diffuse * ao * occlusion * outdoor_sky_gate;
         scgi_diffuse = mix(fallback_diffuse, replacement, cov);
 
@@ -315,12 +321,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
             * shadow_vis;
     }
 
-    // 常量环境光与 IBL 漫反射均同时乘入 SSAO 与材质 AO。
+    // 常量环境光与 IBL 漫反射均同时乘入 SSAO 与材质 AO；关闭 IBL 时若开启 SCGI 仍保留人工光多跳漫反射。
     let ao = ssao_at(px_coord);
     let ambient = albedo.rgb * frame.ambient_color.rgb * ao * occlusion;
-    let scgi_env = apply_scgi(pixel, ibl, px_coord, NoV, matparam.b, occlusion, ao);
-    let environment = select(ambient, scgi_env.color, frame.ibl_enabled != 0u);
-    let spec_occ = select(1.0, scgi_env.spec_occ, frame.ibl_enabled != 0u);
+    let scgi_env = apply_scgi(pixel, ibl, ambient, px_coord, NoV, matparam.b, occlusion, ao);
+    let environment = scgi_env.color;
+    let spec_occ = scgi_env.spec_occ;
     // 自发光不随相机曝光缩放，直接叠加进 HDR 供后续 Bloom 消费；
     // alpha 透传本像素实际施加到 IBL 高光的 spec_occ，供 SSR 反射合成按同口径扣减防负值死黑。
     let emissive = textureSampleLevel(emissive_tex, gbuf_sampler, in.uv, 0.0).rgb;
