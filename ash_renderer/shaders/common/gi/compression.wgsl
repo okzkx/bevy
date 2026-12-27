@@ -49,6 +49,16 @@ fn scgi_geometry_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale
     return normal_weight * exp(-0.6931472 * d_norm * d_norm);
 }
 
+// 全分辨率双边上采样专用权重：线性法线权重（nd^1）消除圆柱/拱门等曲面 4×4 台阶，
+// 同时保留高斯平方切平面距离停边权防跨墙漏光。
+fn scgi_upsample_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale: f32) -> f32 {
+    let normal_weight = clamp(dot(n, m), 0.0, 1.0);
+    let delta = q - p;
+    let plane_distance = max(abs(dot(delta, n)), abs(dot(delta, m)));
+    let d_norm = plane_distance * inv_scale;
+    return normal_weight * exp(-0.6931472 * d_norm * d_norm);
+}
+
 // L0 判零门限：比它小的通道按"没有方向性"编码（避免除零放大噪声）。
 const L1_ZERO_EPSILON: f32 = 1e-6;
 

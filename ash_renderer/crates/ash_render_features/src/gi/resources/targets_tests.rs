@@ -35,7 +35,10 @@ fn full_color_l1_and_filtering_contracts_hold() {
     assert_eq!(q - zero_code, 0.0);
     for s in FILTER_SHADERS {
         assert!(s.contains("@compute @workgroup_size(8, 8)"));
-        assert!(s.contains("l1_decode_rgb(sample_l1x, sample_l0.xyz) * weight"));
+        assert!(s.contains("l1_decode_rgb(sample_l1x, sample_l0.xyz)"));
         assert!(s.contains("valid_weight_sum / attempted_weight"));
     }
+    assert!(FILTER_SHADERS[1].contains("var<workgroup> lds_gpos: array<vec4f, 16>;"));
+    assert!(FILTER_SHADERS[1].contains("let low_pos = (vec2f(pixel) - vec2f(1.0)) * 0.25;"));
+    assert!(FILTER_SHADERS[1].contains("scgi_upsample_weight_scaled("));
 }

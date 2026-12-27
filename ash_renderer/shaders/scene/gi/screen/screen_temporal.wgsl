@@ -81,8 +81,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
 
-    // 2×2 双线性重投影 + 世界空间平面距离与法线双重反遮挡校验。
-    let prev_f = prev_uv * vec2f(f32(push.low_w), f32(push.low_h)) - vec2f(0.5);
+    // 2×2 双线性重投影（对齐 screen_guide 的 (1,1) 代表点中心 4*low + 1.5 → 偏置 0.375）
+    // + 世界空间平面距离与法线双重反遮挡校验。
+    let prev_f = prev_uv * vec2f(f32(push.low_w), f32(push.low_h)) - vec2f(0.375);
     let base = vec2i(floor(prev_f));
     let frac = clamp(prev_f - vec2f(base), vec2f(0.0), vec2f(1.0));
     let offs = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(1, 1));
@@ -206,7 +207,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let final_l1z = mix(h_l1z, c_l1z, alpha);
 
     textureStore(out_l0, coord, vec4f(final_l0, curr_l0.w));
-    textureStore(out_l1x, coord, vec4f(l1_encode_rgb(final_l1x, final_l0), curr_l1x.w));
+    textureStore(out_l1x, coord, vec4f(l1_encode_rgb(final_l1x, final_l0), 0.0));
     textureStore(out_l1y, coord, vec4f(l1_encode_rgb(final_l1y, final_l0), 0.0));
     textureStore(out_l1z, coord, vec4f(l1_encode_rgb(final_l1z, final_l0), 0.0));
 }

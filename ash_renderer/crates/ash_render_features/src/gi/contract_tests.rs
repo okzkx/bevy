@@ -123,7 +123,7 @@ fn screen_guide_identity_is_independent_of_sample_phase() {
     let guide = include_str!("../../../../shaders/scene/gi/screen/screen_guide.wgsl");
     let gather = include_str!("../../../../shaders/scene/gi/screen/screen_gather.wgsl");
     assert!(guide.contains("var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);"));
-    assert!(guide.contains("guide_offset = pixel - low * 4u;"));
+    assert!(!guide.contains("guide_phase"));
     assert!(guide.contains("@compute @workgroup_size(8, 8)"));
     assert!(gather.contains("@compute @workgroup_size(8, 8)"));
     assert!(!gather.contains("for (var phase = 0u; phase < 16u;"));

@@ -439,7 +439,7 @@ fn cascade_transition_seeding_covers_both_sides_for_all_16_subpixels() {
 
     let ign_noise = |px: f32, py: f32| -> f32 {
         let d = (px * 0.06711056 + py * 0.00583715).fract();
-        (52.9829189 * d).fract()
+        (52.982_918 * d).fract()
     };
     let gi_ign = |lx: u32, ly: u32, frame: u32| -> f32 {
         let shift = (frame & 63) as f32 * 5.588238;
@@ -455,7 +455,7 @@ fn cascade_transition_seeding_covers_both_sides_for_all_16_subpixels() {
             let (sx, sy) = seed_subsample(frame);
             let sub = (sy * 4 + sx) as usize;
             let cycle = (frame >> 4) & 255;
-            let dither = (gi_ign(low.0, low.1, frame & 15) + cycle as f32 * 0.61803399).fract();
+            let dither = (gi_ign(low.0, low.1, frame & 15) + cycle as f32 * 0.618_034).fract();
             if dither < 0.5 {
                 coarse_hits[sub] += 1;
             } else {

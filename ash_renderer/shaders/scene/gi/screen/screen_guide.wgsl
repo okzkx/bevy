@@ -1,8 +1,7 @@
 // 1/4 分辨率几何引导预计算 pass（2D 8×8 workgroup）：
 // 每 4×4 屏幕块一次性确定参考子像素（中心 (1,1)，天空时固定序回退首条有效不透明像素），
-// 计算并落盘 FP32 世界位置+深度（guide_pos）与稳定平面法线+子像素相位（guide_norm），
-// 供下游 screen_gather / screen_temporal / denoise / upsample 与下帧 patch_alloc 共用，
-// 彻底消灭全分辨率 25× mat4 重复反投影与体积外 16× 盲扫。
+// 计算并落盘 FP32 世界位置+深度（guide_pos）与 9-tap 几何平法线（guide_norm），
+// 供下游 screen_gather / screen_temporal / denoise / upsample 与下帧 patch_alloc 共用。
 // #import core/frame
 // #import gi/cell
 // #import gi/lookup
@@ -33,7 +32,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let low = gid.xy;
     let last_pixel = vec2u(push.full_w - 1u, push.full_h - 1u);
     var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);
-    var guide_offset = guide_pixel - low * 4u;
     var depth = textureLoad(depth_tex, vec2i(guide_pixel), 0).r;
     var normal_raw = textureLoad(normal_tex, vec2i(guide_pixel), 0).xyz;
 
@@ -46,7 +44,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 let nr = textureLoad(normal_tex, vec2i(pixel), 0).xyz;
                 if (dot(nr, nr) >= 1e-8) {
                     guide_pixel = pixel;
-                    guide_offset = pixel - low * 4u;
                     depth = d;
                     normal_raw = nr;
                     break;
@@ -76,7 +73,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
             dot(fn_raw, fn_raw) >= 1e-8,
         );
     }
-    let guide_phase = f32(guide_offset.y * 4u + guide_offset.x) / 15.0;
     textureStore(guide_pos_out, coord, vec4f(p, depth));
-    textureStore(guide_norm_out, coord, vec4f(n, guide_phase));
+    textureStore(guide_norm_out, coord, vec4f(n, 0.0));
 }
