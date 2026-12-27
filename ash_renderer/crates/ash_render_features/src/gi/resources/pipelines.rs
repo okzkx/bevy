@@ -1,4 +1,4 @@
-//! 表面缓存全部 22 条管线配方、push 字节常量、体素线框图形管线与 [`GiPipelines`] 聚合容器。
+//! 表面缓存全部 23 条管线配方、push 字节常量、体素线框图形管线与 [`GiPipelines`] 聚合容器。
 
 use ash_render_core::core::binding::pipeline_layout::{PipelineDesc, PushRange};
 use ash_render_core::core::binding::set_layout::{stages, SetLayouts};
@@ -27,6 +27,7 @@ use ash::vk;
 
 /// 各 GI pass 的 push constant 字节长度真源（集中落于资源层，消除 `resources ↔ passes` 双向依赖）。
 pub const GI_ALLOC_PUSH_SIZE: u32 = 32;
+pub const GI_FLAT_NORMAL_PUSH_SIZE: u32 = 8;
 pub const GI_EMISSIVE_PLAN_PUSH_SIZE: u32 = 56;
 pub const GI_LIGHT_SAMPLING_PUSH_SIZE: u32 = 8;
 pub const GI_SPATIAL_FILTER_PUSH_SIZE: u32 = 24;
@@ -48,6 +49,17 @@ pub(crate) static EVICTION_PIPELINE: PipelineDesc =
     PipelineDesc::compute("gi_eviction", "eviction", &[&GI_SET_DESC], 0);
 pub(crate) static DEFRAG_PIPELINE: PipelineDesc =
     PipelineDesc::compute("gi_defrag", "defrag", &[&GI_SET_DESC], 0);
+
+pub(crate) static FLAT_NORMAL_RESOLVE_PIPELINE: PipelineDesc = PipelineDesc::compute(
+    "gi_flat_normal_resolve",
+    "flat_normal_resolve",
+    &[
+        &FRAME_UNIFORM_SET_DESC,
+        &GBUFFER_SAMPLED_SET_DESC,
+        &SCGI_TARGET_SET_DESC,
+    ],
+    GI_FLAT_NORMAL_PUSH_SIZE,
+);
 
 pub(crate) static PATCH_ALLOC_PIPELINE: PipelineDesc = PipelineDesc::compute(
     "gi_patch_alloc",
@@ -294,11 +306,12 @@ impl VoxelWirePipeline {
     }
 }
 
-/// 表面缓存 22 条管线（其中 8 条光追相关计算管线按硬件能力门控创建）。
+/// 表面缓存 23 条管线（其中 8 条光追相关计算管线按硬件能力门控创建）。
 pub struct GiPipelines {
     scrolling: ComputePipeline,
     eviction: ComputePipeline,
     defrag: ComputePipeline,
+    flat_normal_resolve: ComputePipeline,
     alloc: ComputePipeline,
     estimation: Option<ComputePipeline>,
     light_sampling: Option<ComputePipeline>,
@@ -336,6 +349,12 @@ impl GiPipelines {
             scrolling: ComputePipeline::new(ctx, &SCROLLING_PIPELINE, layouts, shaders)?,
             eviction: ComputePipeline::new(ctx, &EVICTION_PIPELINE, layouts, shaders)?,
             defrag: ComputePipeline::new(ctx, &DEFRAG_PIPELINE, layouts, shaders)?,
+            flat_normal_resolve: ComputePipeline::new(
+                ctx,
+                &FLAT_NORMAL_RESOLVE_PIPELINE,
+                layouts,
+                shaders,
+            )?,
             alloc: ComputePipeline::new(ctx, &PATCH_ALLOC_PIPELINE, layouts, shaders)?,
             estimation: rt(&ESTIMATION_PIPELINE)?,
             light_sampling: rt(&LIGHT_SAMPLING_PIPELINE)?,
@@ -373,6 +392,7 @@ impl GiPipelines {
         r.compute(&mut self.scrolling, &SCROLLING_PIPELINE)?;
         r.compute(&mut self.eviction, &EVICTION_PIPELINE)?;
         r.compute(&mut self.defrag, &DEFRAG_PIPELINE)?;
+        r.compute(&mut self.flat_normal_resolve, &FLAT_NORMAL_RESOLVE_PIPELINE)?;
         r.compute(&mut self.alloc, &PATCH_ALLOC_PIPELINE)?;
         r.opt_compute(&mut self.estimation, &ESTIMATION_PIPELINE)?;
         r.opt_compute(&mut self.light_sampling, &LIGHT_SAMPLING_PIPELINE)?;
@@ -415,6 +435,10 @@ impl GiPipelines {
     #[must_use]
     pub fn defrag(&self) -> ComputeHandles {
         self.defrag.handles()
+    }
+    #[must_use]
+    pub fn flat_normal_resolve(&self) -> ComputeHandles {
+        self.flat_normal_resolve.handles()
     }
     #[must_use]
     pub fn alloc(&self) -> ComputeHandles {

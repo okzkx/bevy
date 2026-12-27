@@ -124,10 +124,13 @@ pub static SHADOW_MASK_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     &[BindingDesc::new(0, DescKind::SampledImage, FS)],
 );
 
-/// 合成 pass 侧 SCGI 采样集：b0 = 对应帧槽全分辨率辐照度（片元读）。
+/// 合成 pass 与 GI 调试视图共享的 SCGI 采样集：b0 = 全分辨率辐照度，b1 = 全分辨率 9-tap 几何平法线（片元读）。
 pub static SCGI_SAMPLE_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "scgi_sample",
-    &[BindingDesc::new(0, DescKind::SampledImage, FS)],
+    &[
+        BindingDesc::new(0, DescKind::SampledImage, FS),
+        BindingDesc::new(1, DescKind::SampledImage, FS),
+    ],
 );
 
 /// 合成 pass 侧 SSAO 采样集：b0 = 全分辨率 AO（关档绑 1×1 白 dummy）。

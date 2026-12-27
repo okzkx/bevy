@@ -13,6 +13,7 @@
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
 @group(2) @binding(12) var guide_pos_out: texture_storage_2d<rgba32float, write>;
 @group(2) @binding(13) var guide_norm_out: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(18) var flat_normal_tex: texture_2d<f32>;
 
 struct PushScreenGuide {
     low_w: u32,
@@ -68,15 +69,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (push.normal_source == 1u) {
         n = scgi_face_normal(normal_raw, p, frame.camera_pos.xyz);
     } else {
-        n = scgi_stable_guide_normal(
-            depth_tex,
-            vec2i(guide_pixel),
-            vec2u(push.full_w, push.full_h),
-            p,
-            depth,
-            normal_raw,
-            frame.inv_view_proj,
-            frame.camera_pos.xyz,
+        let fn_raw = textureLoad(flat_normal_tex, vec2i(guide_pixel), 0).xyz;
+        n = select(
+            scgi_face_normal(normal_raw, p, frame.camera_pos.xyz),
+            scgi_face_normal(fn_raw, p, frame.camera_pos.xyz),
+            dot(fn_raw, fn_raw) >= 1e-8,
         );
     }
     let guide_phase = f32(guide_offset.y * 4u + guide_offset.x) / 15.0;

@@ -30,6 +30,7 @@ pub const SCGI_L1_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 pub const SCGI_GUIDE_POS_FORMAT: vk::Format = vk::Format::R32G32B32A32_SFLOAT;
 pub const SCGI_GUIDE_NORM_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub const SCGI_IRRADIANCE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+pub const SCGI_FLAT_NORMAL_FORMAT: vk::Format = vk::Format::R8G8B8A8_SNORM;
 pub const SCGI_IRRADIANCE_BYTES: u64 = 8;
 
 /// 4 组 1/4 辐照度包下标：0/1 = 帧奇偶持久历史 `hist[0/1]`，2/3 = 临时工作 `tmp0/tmp1`。
@@ -52,13 +53,15 @@ pub enum ScgiRoute {
     Tmp0ToTmp1 = 3,
 }
 
-/// 1/4 屏幕目标集（17 个绑定）：
+/// 1/4 屏幕目标集（19 个绑定）：
 /// - `b0..b3`: `in_{l0,l1x,l1y,l1z}`（`SampledImage`，只读）
 /// - `b4..b7`: `out_{l0,l1x,l1y,l1z}`（`StorageImage`，只写）
 /// - `b8..b11`: `hist_{l0,l1x,l1y,l1z}`（`SampledImage`，上一帧持久历史）
 /// - `b12..b13`: `guide_{pos,norm}`（`StorageImage`，本帧引导写/读）
 /// - `b14..b15`: `prev_guide_{pos,norm}`（`SampledImage`，上一帧引导只读）
 /// - `b16`: `scgi_irradiance_out`（`StorageImage`，本帧槽全分辨率辐照度）
+/// - `b17`: `flat_normal_out`（`StorageImage`，本帧槽全分辨率 9-tap 几何平法线只写）
+/// - `b18`: `flat_normal_in`（`SampledImage`，本帧槽全分辨率 9-tap 几何平法线只读）
 pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
     "scgi_targets",
     &[
@@ -79,6 +82,8 @@ pub(crate) static SCGI_TARGET_SET_DESC: SetLayoutDesc = SetLayoutDesc::new(
         BindingDesc::new(14, DescKind::SampledImage, CS),
         BindingDesc::new(15, DescKind::SampledImage, CS),
         BindingDesc::new(16, DescKind::StorageImage, CS),
+        BindingDesc::new(17, DescKind::StorageImage, CS),
+        BindingDesc::new(18, DescKind::SampledImage, CS),
     ],
 );
 
@@ -140,6 +145,7 @@ pub struct ScgiTargets {
     bundles: Vec<LowBundle>,
     guides: Vec<GuideBundle>,
     irradiance: Vec<ScgiImage>,
+    flat_normal: Vec<ScgiImage>,
     /// 静态预烘焙集：`sets[slot][parity][route]`。
     sets: [[[vk::DescriptorSet; ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
     sample_layout: vk::DescriptorSetLayout,
@@ -160,6 +166,7 @@ impl ScgiTargets {
             bundles: Vec::new(),
             guides: Vec::new(),
             irradiance: Vec::new(),
+            flat_normal: Vec::new(),
             sets: [[[vk::DescriptorSet::null(); ROUTE_COUNT]; PARITIES]; MAX_FRAMES_IN_FLIGHT],
             sample_layout: vk::DescriptorSetLayout::null(),
             sample_pool: vk::DescriptorPool::null(),
@@ -250,12 +257,15 @@ impl ScgiTargets {
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
             self.irradiance
                 .push(create_target(ctx, full, SCGI_IRRADIANCE_FORMAT)?);
+            self.flat_normal
+                .push(create_target(ctx, full, SCGI_FLAT_NORMAL_FORMAT)?);
         }
         let general = vk::ImageLayout::GENERAL;
         for (slot, (slot_sets, &sample_set)) in
             self.sets.iter().zip(self.sample_sets.iter()).enumerate()
         {
             let irr_view = self.irradiance[slot].view;
+            let flat_view = self.flat_normal[slot].view;
             for (parity, parity_sets) in slot_sets.iter().enumerate() {
                 let curr = parity;
                 let prev = 1 - parity;
@@ -288,12 +298,16 @@ impl ScgiTargets {
                         .image(13, g_curr.norm.view, general)
                         .image(14, g_prev.pos.view, general)
                         .image(15, g_prev.norm.view, general)
-                        .image(16, irr_view, general);
+                        .image(16, irr_view, general)
+                        .image(17, flat_view, general)
+                        .image(18, flat_view, general);
                     w.submit(device)?;
                 }
             }
             let mut sample_writer = DescriptorWriter::new(&SCGI_SAMPLE_SET_DESC, sample_set);
-            sample_writer.image(0, irr_view, general);
+            sample_writer
+                .image(0, irr_view, general)
+                .image(1, flat_view, general);
             sample_writer.submit(device)?;
         }
         self.transition_all(ctx)?;
@@ -391,6 +405,7 @@ impl ScgiTargets {
             g.push_images(&mut images);
         }
         images.extend(self.irradiance.iter().map(|i| i.image));
+        images.extend(self.flat_normal.iter().map(|i| i.image));
         let ops: Vec<ImageInitOp> = images
             .into_iter()
             .map(|image| ImageInitOp::color(image, vk::ImageLayout::GENERAL))
@@ -402,6 +417,7 @@ impl ScgiTargets {
         self.bundles.clear();
         self.guides.clear();
         self.irradiance.clear();
+        self.flat_normal.clear();
         self.extent = vk::Extent2D::default();
         self.full_extent = vk::Extent2D::default();
         self.last_written_slot = None;

@@ -8,7 +8,42 @@ use ash::{vk, Device};
 use ash_common::bytes::put_u32s;
 use ash_render_core::core::binding::set_layout::DescSet;
 use ash_render_core::core::record::compute::{ComputeHandles, Handoff};
-use crate::gi::resources::GI_ALLOC_PUSH_SIZE;
+use crate::gi::resources::{GI_ALLOC_PUSH_SIZE, GI_FLAT_NORMAL_PUSH_SIZE};
+
+/// 全分辨率 9-tap 几何平法线重建 dispatch 的录制输入。
+#[derive(Clone, Copy)]
+pub struct GiFlatNormalDraw {
+    pub pass: ComputeHandles,
+    pub push: [u8; GI_FLAT_NORMAL_PUSH_SIZE as usize],
+    pub groups: (u32, u32),
+    pub frame_set: DescSet,
+    pub gbuffer_set: DescSet,
+    pub target_set: DescSet,
+}
+
+impl GiFlatNormalDraw {
+    /// 录一次全分辨率几何平法线重建；尾屏障闭合到下游播种/屏幕引导/上采样的计算读写依赖。
+    pub(crate) fn record(&self, device: &Device, cb: vk::CommandBuffer) {
+        unsafe {
+            self.pass.record_grid(
+                device,
+                cb,
+                &[self.frame_set, self.gbuffer_set, self.target_set],
+                &self.push,
+                self.groups,
+                Handoff::ComputeReadWrite,
+            );
+        }
+    }
+}
+
+/// 打包全分辨率平法线重建 push（全分辨率宽/高）。
+#[must_use]
+pub fn pack_flat_normal_push(extent: vk::Extent2D) -> [u8; GI_FLAT_NORMAL_PUSH_SIZE as usize] {
+    let mut push = [0u8; GI_FLAT_NORMAL_PUSH_SIZE as usize];
+    put_u32s(&mut push, 0, &[extent.width, extent.height]);
+    push
+}
 
 /// 屏幕播种 dispatch 的录制输入。
 #[derive(Clone, Copy)]

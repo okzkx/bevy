@@ -33,8 +33,9 @@
 @group(2) @binding(4) var<storage, read> patch_irradiance1: array<PatchIrradiance>;
 @group(2) @binding(2) var<storage, read> patch_geometry: array<PatchGeometry>;
 @group(2) @binding(5) var<storage, read> patch_statistics: array<PatchStatistics>;
-// 视图 14/15：SCGI 全分辨率辐照度（rgb = E(n)，a = 覆盖率）。与合成 pass 同一个集。
+// 视图 14/15：SCGI 全分辨率辐照度（rgb = E(n)，a = 覆盖率）与 9-tap 几何平法线共享图。
 @group(3) @binding(0) var scgi_irradiance: texture_2d<f32>;
+@group(3) @binding(1) var flat_normal_tex: texture_2d<f32>;
 @group(2) @binding(6) var<storage, read> patch_cell: array<u32>;
 @group(2) @binding(7) var<storage, read> ring: array<u32, 12>;
 @group(2) @binding(8) var<storage, read> counters: array<u32, 24>;
@@ -77,21 +78,12 @@ fn resolve_surface(pixel: vec2i, uv: vec2f) -> SurfaceHit {
     if (depth <= 0.0) {
         return hit;
     }
-    let full = vec2f(f32(push.width), f32(push.height));
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
     var n = vec3f(0.0);
     if (push.normal_source == 1u) {
         n = textureLoad(normal_tex, pixel, 0).xyz;
     } else {
-        let texel = vec2f(1.0) / full;
-        let d_left = textureLoad(depth_tex, pixel + vec2i(-1, 0), 0).r;
-        let d_right = textureLoad(depth_tex, pixel + vec2i(1, 0), 0).r;
-        let d_up = textureLoad(depth_tex, pixel + vec2i(0, -1), 0).r;
-        let d_down = textureLoad(depth_tex, pixel + vec2i(0, 1), 0).r;
-        n = flat_normal(
-            p, uv, texel, depth, d_left, d_right, d_down, d_up,
-            frame.inv_view_proj, frame.camera_pos.xyz,
-        );
+        n = textureLoad(flat_normal_tex, pixel, 0).xyz;
         if (dot(n, n) < 1e-8) {
             n = textureLoad(normal_tex, pixel, 0).xyz;
         }

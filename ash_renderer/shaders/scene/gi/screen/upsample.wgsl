@@ -18,6 +18,7 @@
 @group(2) @binding(12) var guide_pos_in: texture_storage_2d<rgba32float, read>;
 @group(2) @binding(13) var guide_norm_in: texture_storage_2d<rgba16float, read>;
 @group(2) @binding(16) var scgi_irradiance_out: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(18) var flat_normal_tex: texture_2d<f32>;
 
 struct PushUpsample {
     low_w: u32,
@@ -48,20 +49,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(f32(push.full_w), f32(push.full_h));
     let position = world_from_depth(uv, depth, frame.inv_view_proj);
     let shading_normal = scgi_face_normal(normal_raw, position, frame.camera_pos.xyz);
-    // 几何双边权重与 1/4 guide_norm 同口径（默认深度差分平面法线），杜绝法线贴图高频起伏击穿双边权产生 4×4 像素马赛克；
+    // 几何双边权重直读前置 9-tap 全分辨率几何平法线，免去全屏 4× 深度反投影并避免法线贴图击穿双边权；
     // SH 辐照度求值仍使用全分辨率着色法线，保留砖缝/凹凸材质的微表面方向阴影细节。
     var guide_normal = shading_normal;
     if (push.normal_source == 0u) {
-        guide_normal = scgi_stable_guide_normal(
-            depth_tex,
-            pixel,
-            vec2u(push.full_w, push.full_h),
-            position,
-            depth,
-            normal_raw,
-            frame.inv_view_proj,
-            frame.camera_pos.xyz,
-        );
+        let fn_raw = textureLoad(flat_normal_tex, pixel, 0).xyz;
+        if (dot(fn_raw, fn_raw) >= 1e-8) {
+            guide_normal = scgi_face_normal(fn_raw, position, frame.camera_pos.xyz);
+        }
     }
     let cam_dist = length(frame.camera_pos.xyz - position);
 

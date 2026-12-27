@@ -40,6 +40,7 @@
 @group(4) @binding(11) var scgi_l1z_hist: texture_2d<f32>;
 @group(4) @binding(14) var scgi_prev_guide_pos: texture_2d<f32>;
 @group(4) @binding(15) var scgi_prev_guide_norm: texture_2d<f32>;
+@group(4) @binding(18) var flat_normal_tex: texture_2d<f32>;
 
 var<immediate> push: PushAlloc;
 struct PushAlloc {
@@ -181,21 +182,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // 1/4 像素中心 → 全分辨率像素中心 → uv（+0.5 不能省：直接拿整数坐标当 uv 会偏半像素）
     let uv = (vec2f(f32(full_x), f32(full_y)) + vec2f(0.5)) / full;
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
-    let texel = vec2f(1.0) / full;
 
     var n = vec3f(0.0);
     if (push.normal_source == 1u) {
         n = textureLoad(normal_tex, pixel, 0).xyz;
     } else {
-        let d_left = textureLoad(depth_tex, pixel + vec2i(-1, 0), 0).r;
-        let d_right = textureLoad(depth_tex, pixel + vec2i(1, 0), 0).r;
-        let d_up = textureLoad(depth_tex, pixel + vec2i(0, -1), 0).r;
-        let d_down = textureLoad(depth_tex, pixel + vec2i(0, 1), 0).r;
-        n = flat_normal(
-            p, uv, texel, depth, d_left, d_right, d_down, d_up,
-            frame.inv_view_proj, frame.camera_pos.xyz,
-        );
-        // 深度断层/薄轮廓处回退 G-buffer 着色法线，不丢弃边缘像素。
+        // 直读前置 9-tap 全分辨率几何平法线共享图，缺值时回退 G-buffer 着色法线。
+        n = textureLoad(flat_normal_tex, pixel, 0).xyz;
         if (dot(n, n) < 1e-8) {
             n = textureLoad(normal_tex, pixel, 0).xyz;
         }
