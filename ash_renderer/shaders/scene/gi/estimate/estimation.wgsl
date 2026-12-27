@@ -89,8 +89,9 @@ fn environment_radiance(dir: vec3f) -> vec3f {
     return max(sampled, vec3f(0.0)) * frame.ibl_intensity;
 }
 
-// 多跳自查询：细级联命中直接读上一帧辐照度；未建槽时在近/中级联提交有界 bounce 分配请求，
-// 并向上回退查更粗级联已有估计，保证室内/街区多跳命中率与能量连续性。
+// 多跳自查询：细级联已有收敛估计时直接读取；细级联缺失或新槽（update_count == 0）时，
+// 仅在级联交界窄带（相邻粗级联）或经真实几何切平面距离验证的同墙近邻粗槽回退，
+// 防止 4m~16m 粗体素把室外强阳光跨薄墙倒灌进室内，同时消除细级新槽 1 帧闪黑。
 fn cache_evaluate(
     p: vec3f,
     n: vec3f,
@@ -104,11 +105,15 @@ fn cache_evaluate(
     if (c0 == INVALID_PATCH) {
         return vec3f(0.0);
     }
+    let fine_voxel = voxel_size(gi.volume.x, c0);
     let key0 = lookup_cell_key_at_cascade(p, n, c0, gi.volume.x, res, gi.cascade_offsets);
     let cell = key0.cell;
-    var patch_index = cell_patch[cell];
-    if (patch_index == INVALID_PATCH) {
-        if (can_allocate) {
+    let fine_patch = cell_patch[cell];
+    var patch_index = INVALID_PATCH;
+    if (fine_patch != INVALID_PATCH && patch_statistics[fine_patch].update_count >= 1u) {
+        patch_index = fine_patch;
+    } else {
+        if (fine_patch == INVALID_PATCH && can_allocate) {
             let cap = min(GI_BOUNCE_REQUEST_CAPACITY, GI_BOUNCE_REQUEST_FRAME_CAP);
             if (atomicLoad(&counters[GI_COUNTER_BOUNCE_REQUESTS]) < cap) {
                 let request_slot = atomicAdd(&counters[GI_COUNTER_BOUNCE_REQUESTS], 1u);
@@ -121,17 +126,45 @@ fn cache_evaluate(
                 }
             }
         }
+        let r0 = cascade_radius(fine_voxel, res);
+        let in_transition_band = length(p - gi.target_pos.xyz) >= r0 * 0.88;
+        let max_plane = 0.5 * fine_voxel;
+        let max_dist_sq = (1.5 * fine_voxel) * (1.5 * fine_voxel);
         for (var c = c0 + 1u; c < cascades; c = c + 1u) {
             let k = lookup_cell_key_at_cascade(p, n, c, gi.volume.x, res, gi.cascade_offsets);
             let candidate = cell_patch[k.cell];
-            if (candidate != INVALID_PATCH && patch_statistics[candidate].update_count >= 1u) {
+            if (candidate == INVALID_PATCH || patch_statistics[candidate].update_count < 1u) {
+                continue;
+            }
+            let c_geo = patch_geometry[candidate];
+            let c_n_raw = c_geo.normal.xyz;
+            let c_n_len = length(c_n_raw);
+            if (c_n_len <= 0.0) {
+                continue;
+            }
+            let c_n = c_n_raw / c_n_len;
+            if (dot(n, c_n) < 0.72) {
+                continue;
+            }
+            let delta = c_geo.position.xyz - p;
+            let plane_dist = max(abs(dot(delta, n)), abs(dot(delta, c_n)));
+            let coplanar_near = plane_dist <= max_plane && dot(delta, delta) <= max_dist_sq;
+            let band_match = in_transition_band
+                && c == c0 + 1u
+                && plane_dist <= 0.5 * voxel_size(gi.volume.x, c);
+            if (coplanar_near || band_match) {
                 patch_index = candidate;
                 break;
             }
         }
         if (patch_index == INVALID_PATCH) {
-            atomicAdd(&wg_bounce_misses, 1u);
-            return vec3f(0.0);
+            if (fine_patch != INVALID_PATCH) {
+                // 细级联已有待首帧估计的新槽且无更优粗槽时，退回读取其种子避免漏刷新心跳。
+                patch_index = fine_patch;
+            } else {
+                atomicAdd(&wg_bounce_misses, 1u);
+                return vec3f(0.0);
+            }
         }
     }
     atomicAdd(&wg_bounce_hits, 1u);
@@ -165,6 +198,12 @@ fn hit_radiance(
     next_rank: u32,
 ) -> HitRadiance {
     let geo = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
+    let material = materials[geo.material_index];
+    // 单面网格命中背面（例如射穿闭合柱根或薄墙内部）判为无效样本，不计入采样分母，杜绝死黑格。
+    let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);
+    if (!valid_face) {
+        return HitRadiance(vec3f(0.0), 0.0, false);
+    }
     let world_pos = (hit.object_to_world * vec4f(geo.position, 1.0)).xyz;
     let cof = ray_cofactor_matrix(hit.object_to_world);
     var world_normal = safe_normalize(cof * geo.normal, -incident_dir);
@@ -179,7 +218,6 @@ fn hit_radiance(
     }
 
     let mip = clamp(log2(max(hit.t * 0.5, 1.0)), 0.0, 6.0);
-    let material = materials[geo.material_index];
     var albedo = material.base_color.rgb * geo.color.rgb;
     if (material.tex_base_color != NO_TEXTURE) {
         albedo = albedo * textureSampleLevel(
@@ -250,6 +288,7 @@ fn hit_radiance(
     return HitRadiance(
         gi_clamp_radiance(radiance, HIT_RADIANCE_MAX),
         luma_rec709(min(sun_radiance, vec3f(HIT_RADIANCE_MAX))),
+        true,
     );
 }
 
@@ -465,11 +504,9 @@ fn estimate_patch(gid_x: u32) {
 
     var rng = gi_r2_init(cell_seed, sample_offset);
     let normal_basis = gi_tangent_basis(normal);
-    let patch_cascade = cell_cascade(cell, u32(gi.volume.y));
-    let patch_voxel = voxel_size(gi.volume.x, patch_cascade);
     let cam_dist = length(frame.camera_pos.xyz - position);
-    let ray_offset = gi_ray_origin_offset(patch_voxel, cam_dist);
-    let ray_tmin = gi_ray_tmin(patch_voxel);
+    let ray_offset = gi_ray_origin_offset(gi.volume.x, cam_dist);
+    let ray_tmin = GI_RAY_TMIN;
     let origin = position + normal * ray_offset;
     let light_dir = safe_light_dir(frame.dir_to_light.xyz);
     let can_allocate = (gi.frame.z & 1u) != 0u && gi.ring.w != 0u && rank <= 1u;
@@ -485,6 +522,7 @@ fn estimate_patch(gid_x: u32) {
 
     var accumulator = gi_rgbl1_zero();
     var local_hits = 0u;
+    var valid_samples = 0u;
     var sun_sample_luma = 0.0;
     var total_sample_luma = 0.0;
     for (var i = 0u; i < sample_count; i = i + 1u) {
@@ -503,9 +541,12 @@ fn estimate_patch(gid_x: u32) {
                 can_allocate,
                 next_rank,
             );
-            gi_project_uniform_hemi(&accumulator, hr.total, dir);
-            sun_sample_luma = sun_sample_luma + hr.sun_luma;
-            total_sample_luma = total_sample_luma + luma_rec709(hr.total);
+            if (hr.valid) {
+                gi_project_uniform_hemi(&accumulator, hr.total, dir);
+                sun_sample_luma = sun_sample_luma + hr.sun_luma;
+                total_sample_luma = total_sample_luma + luma_rec709(hr.total);
+                valid_samples = valid_samples + 1u;
+            }
             local_hits = local_hits + 1u;
         } else {
             let sky = environment_radiance(dir);
@@ -513,17 +554,22 @@ fn estimate_patch(gid_x: u32) {
             gi_project_uniform_hemi(&accumulator, sky, dir);
             sun_sample_luma = sun_sample_luma + sky_l;
             total_sample_luma = total_sample_luma + sky_l;
+            valid_samples = valid_samples + 1u;
         }
     }
     atomicAdd(&wg_rays, sample_count);
     if (local_hits > 0u) {
         atomicAdd(&wg_hits, local_hits);
     }
+    // 全部半球样本皆命中单面背面时保留历史估计，不写入 0 污染缓存。
+    if (valid_samples == 0u) {
+        return;
+    }
     atomicAdd(&wg_patches, 1u);
-    atomicAdd(&wg_samples, sample_count);
+    atomicAdd(&wg_samples, valid_samples);
 
-    // 均匀半球路已完成标准 Ramamoorthi 系数折叠，此处仅需除样本数（sample_count 恒 ≥ 1）。
-    var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(sample_count));
+    // 均匀半球路已完成标准 Ramamoorthi 系数折叠，按有效样本数归一化（排除单面背面无效命中）。
+    var estimate = gi_rgbl1_scale(accumulator, 1.0 / f32(valid_samples));
 
     // 第二路（点光/聚光间接反弹 NEE + 纯算术 RIS 蓄水池重采样）：
     // 每个样本纯算术筛选 M=4（High/Ultra M=8）个 VPL，仅对胜出 1 个高贡献 VPL 发射重连接遮挡射线，
@@ -614,7 +660,7 @@ fn estimate_patch(gid_x: u32) {
     let short_hysteresis = gi.estimation_f.x;
     let short_cap = min(short_hysteresis, 0.75);
     let update_max = gi.frame.w;
-    let new_estimate_update_count = max(sample_count / samples, 1u);
+    let new_estimate_update_count = max((valid_samples + samples - 1u) / samples, 1u);
     let new_count = min(old_count + new_estimate_update_count, update_max);
     let old_mean = stats.mean.xyz;
     let old_sun_exp = clamp(stats.mean.w, 0.0, 1.0);

@@ -111,6 +111,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let geo = hit_geometry(hit.instance_slot, hit.primitive, hit.bary);
+    let material = materials[geo.material_index];
+    // 命中单面网格背面时判为无效样本（record.info.y 保持 0），避免灯穿墙在墙内生成虚假 VPL。
+    let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);
+    if (!valid_face) {
+        light_samples[idx] = record;
+        return;
+    }
     let world_pos = (hit.object_to_world * vec4f(geo.position, 1.0)).xyz;
     let cof = ray_cofactor_matrix(hit.object_to_world);
     var world_normal = cof * geo.normal;
@@ -123,7 +130,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (dot(direction, world_normal) >= 0.0) {
         world_normal = -world_normal;
     }
-    let material = materials[geo.material_index];
     var albedo = material.base_color.rgb * geo.color.rgb;
     if (material.tex_base_color != NO_TEXTURE) {
         albedo = albedo * textureSampleLevel(

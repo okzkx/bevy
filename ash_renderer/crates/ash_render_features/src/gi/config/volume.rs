@@ -19,8 +19,11 @@ pub const MAX_CASCADES: usize = 8;
 pub const INVALID_PATCH: u32 = u32::MAX;
 /// 9-tap 二阶 NDC 外推平法线相对连续性容差（与 `flat_normal_resolve.wgsl::FLAT_NORMAL_REL_TOL` 严格一致）。
 pub const FLAT_NORMAL_REL_TOL: f32 = 0.005;
-/// 法线体素微偏置比例（与 `shaders/common/gi/cell.wgsl::VOXEL_WARP_SCALE` 严格一致）。
-pub const VOXEL_WARP_SCALE: f32 = 0.1;
+/// Gautron 位置准周期微扰振幅（与 `shaders/common/gi/cell.wgsl::VOXEL_WARP_AMPLITUDE` 严格一致）。
+pub const VOXEL_WARP_AMPLITUDE: f32 = 0.01;
+/// 半球主射线最小前进距离（与 `shaders/common/gi/sampling.wgsl::GI_RAY_TMIN` 严格一致）。
+#[cfg(test)]
+pub const GI_RAY_TMIN: f32 = 0.0005;
 /// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
 pub const SCROLL_VOXEL_STEP: i32 = 2;
 /// 屏幕 RGBA16F 目标预曝光缩放与反缩放（与 `shaders/common/gi/cell.wgsl::GI_PRE_EXPOSURE` 严格一致）。
@@ -113,21 +116,12 @@ pub fn voxel_size(voxel_min: f32, cascade: u32) -> f32 {
     voxel_min * (1u64 << cascade.min(63)) as f32
 }
 
-/// 辐射估计射线起点的自适应法线抬升（与 `estimation.wgsl::gi_ray_origin_offset` 逐式一致）：
-/// - 贴合当前级联体素尺度（`0.025·voxel`）与相机距离（`0.0015·dist`），下限 `4 mm`；
-/// - 硬上限 `min(0.08·voxel, 0.06 m)`，在 `0.25 m` 细体素室内 ≤ 2 cm，杜绝穿透薄墙。
+/// 辐射估计射线起点的毫米级法线抬升（与 `sampling.wgsl::gi_ray_origin_offset` 逐式一致）：
+/// - 下限 `1 mm`、上限 `10 mm`，贴合 reverse-Z 深度精度同时防止穿透薄墙。
 #[cfg(test)]
 #[must_use]
-pub fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
-    let raw = 0.004_f32.max((patch_voxel * 0.025).max(cam_dist * 0.0015));
-    raw.min((patch_voxel * 0.08).min(0.06))
-}
-
-/// 辐射估计半球主射线最小前进距离（与 `estimation.wgsl::gi_ray_tmin` 逐式一致）。
-#[cfg(test)]
-#[must_use]
-pub fn gi_ray_tmin(patch_voxel: f32) -> f32 {
-    (patch_voxel * 0.01).clamp(0.002, 0.015)
+pub fn gi_ray_origin_offset(voxel_min: f32, cam_dist: f32) -> f32 {
+    (voxel_min * 0.002 + cam_dist * 0.0005).clamp(0.001, 0.01)
 }
 
 /// 紧凑低矮室内自动收缩最细体素的判定边界（单位：米）：
@@ -204,10 +198,19 @@ pub fn is_inside_cascade(center: Vec3, p: Vec3, voxel: f32, res: u32) -> bool {
     (p - center).length_squared() < radius * radius
 }
 
-/// 表面法线微偏置：与 `shaders/common/gi/cell.wgsl::voxel_warp_position` 同式。
+/// Gautron 仅依赖位置的准周期正弦微扰（±0.01·voxel）：与 `shaders/common/gi/cell.wgsl::voxel_warp_position` 同式。
 #[must_use]
-pub fn voxel_warp_position(p: Vec3, n: Vec3, voxel: f32) -> Vec3 {
-    p + n * (voxel * VOXEL_WARP_SCALE)
+pub fn voxel_warp_position(p: Vec3, voxel: f32) -> Vec3 {
+    let k = 1.0 / voxel.max(1e-4);
+    let phase_x = p.y * (1.713_917 * k) + p.z * (2.371_493 * k) + 0.37;
+    let phase_y = p.z * (1.937_151 * k) + p.x * (2.617_389 * k) + 1.13;
+    let phase_z = p.x * (1.531_873 * k) + p.y * (2.839_287 * k) + 2.09;
+    let jitter = Vec3::new(
+        bevy::math::ops::sin(phase_x),
+        bevy::math::ops::sin(phase_y),
+        bevy::math::ops::sin(phase_z),
+    );
+    p + jitter * (voxel * VOXEL_WARP_AMPLITUDE)
 }
 
 /// 从最细级起找第一个满足球判据的级联；都不满足返回 None。

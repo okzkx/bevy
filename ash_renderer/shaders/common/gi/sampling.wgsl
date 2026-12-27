@@ -190,22 +190,19 @@ fn gi_rgbl1_lerp(a: GiRgbl1, b: GiRgbl1, s: vec3f) -> GiRgbl1 {
 
 const GI_CALM_HYSTERESIS: f32 = 0.988;
 
-// 按当前级联体素边长与距相机距离自适应计算射线起点法线抬升（CPU 镜像见 gi/config/volume.rs）：
-// - 兼顾 reverse-Z 深度反投影误差（0.0015·dist）与粗 LOD 几何偏差（0.025·voxel），下限 4 mm；
-// - 硬上限 min(0.08·voxel, 0.06 m)，在 0.25 m 细体素室内 ≤ 2 cm，杜绝穿透薄墙漏光。
-fn gi_ray_origin_offset(patch_voxel: f32, cam_dist: f32) -> f32 {
-    let raw = max(0.004, max(patch_voxel * 0.025, cam_dist * 0.0015));
-    return min(raw, min(patch_voxel * 0.08, 0.06));
+// 按最细级体素边长与距相机距离自适应计算毫米级射线起点法线抬升（CPU 镜像见 gi/config/volume.rs）：
+// - 下限 1 mm、上限 10 mm，贴合 reverse-Z 深度精度同时彻底避免穿透薄墙漏光。
+fn gi_ray_origin_offset(voxel_min: f32, cam_dist: f32) -> f32 {
+    return min(max(0.001, voxel_min * 0.002 + cam_dist * 0.0005), 0.01);
 }
 
-// 半球主射线最小前进距离（2 mm ～ 15 mm），杜绝刚出射即撞回自家背面产生孤立死黑格。
-fn gi_ray_tmin(patch_voxel: f32) -> f32 {
-    return clamp(patch_voxel * 0.01, 0.002, 0.015);
-}
+// 半球主射线最小前进距离（0.5 mm），配合背面剔除与毫米级法线抬升防止薄墙漏光与贴面自交。
+const GI_RAY_TMIN: f32 = 0.0005;
 
 struct HitRadiance {
     total: vec3f,
     sun_luma: f32,
+    valid: bool,
 };
 
 struct NeeSample {

@@ -413,7 +413,7 @@ pub fn read_gi_estimate_probe(
         for cascade in c0..config.cascades {
             let offset = ubo_data.cascade_offsets[cascade as usize];
             let voxel = voxel_size(config.voxel_min, cascade);
-            let warped = voxel_warp_position(position, n_unit, voxel);
+            let warped = voxel_warp_position(position, voxel);
             let pv = volume_position(warped, voxel, offset, config.res as i32);
             let storage = volume_to_storage(pv, offset, config.res as i32);
             let cell = cell_index(cascade, storage, bucket, config.res);

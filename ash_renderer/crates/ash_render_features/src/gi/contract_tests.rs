@@ -494,3 +494,15 @@ fn punctual_light_sampling_rotation_and_ris_are_unbiased() {
         "RIS 方差应显著低于单样本均匀抽样：ris_var={ris_var:.2}, uni_var={uni_var:.2}"
     );
 }
+
+#[test]
+fn backface_rejection_and_coplanar_bounce_fallback_match_contracts() {
+    let est = include_str!("../../../../shaders/scene/gi/estimate/estimation.wgsl");
+    let ls = include_str!("../../../../shaders/scene/gi/estimate/light_sampling.wgsl");
+    assert!(est.contains("let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);"));
+    assert!(ls.contains("let valid_face = hit.front_face || ((material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0u);"));
+    assert!(est.contains("if (valid_samples == 0u) {"));
+    assert!(est.contains("gi_rgbl1_scale(accumulator, 1.0 / f32(valid_samples))"));
+    assert!(est.contains("let coplanar_near = plane_dist <= max_plane && dot(delta, delta) <= max_dist_sq;"));
+    assert!(est.contains("if (fine_patch != INVALID_PATCH && patch_statistics[fine_patch].update_count >= 1u)"));
+}
