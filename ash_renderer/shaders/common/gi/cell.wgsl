@@ -1,4 +1,4 @@
-// 表面缓存格子系统公共片段：Volume/cell 换算与平面法线重建。
+// 表面缓存格子系统公共片段：Volume/cell 换算与跨端结构定义。
 // 只放纯函数与跨端结构定义，不声明任何 @group/@binding；播种（patch_alloc）、
 // 回收三件（scrolling/eviction/defrag）与调试视图（patch_view）共用同一份算术。
 //
@@ -17,8 +17,6 @@ const BUCKET_RESOLUTION: u32 = 4u;
 const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 // 级联数上限（GI UBO 的级联偏移数组长度）。
 const MAX_CASCADES: u32 = 8u;
-// 深度不连续剔除门限：与宿主镜像 `ash_render_features::gi::config::volume::DEPTH_EDGE_RELATIVE` 严格一致。
-const DEPTH_EDGE_RELATIVE: f32 = 0.015;
 // 体素微偏置比例：沿表面法线推出 0.1 个体素边长，消除整数坐标建筑墙/地面的体素 Z-fighting。
 const VOXEL_WARP_SCALE: f32 = 0.1;
 
@@ -169,58 +167,4 @@ fn cell_bucket(cell: u32) -> u32 {
 // 心跳/帧号回绕：16 位模距离（直接相减会在约 18 分钟处把全场同时判为超龄）。
 fn heartbeat_age(frame_index: u32, heartbeat: u32) -> u32 {
     return (frame_index - heartbeat) & 0xFFFFu;
-}
-
-// ---- 深度重建（world_from_depth 复用 core/frame.wgsl）----
-
-// 相邻深度是否可参与差分：0 = 背景，相对差超过门限 = 不连续（前景/背景交界）。
-fn depth_neighbor_ok(d0: f32, d: f32) -> bool {
-    return d > 0.0 && abs(d - d0) <= DEPTH_EDGE_RELATIVE * d0;
-}
-
-// 深度差分重建平面法线：内部仍要求两侧 tap 有效；仅视口边缘用有效内侧的单边差分。
-// 不能把视口外 tap 当作背景导致边列永远无缓存，也不能把 clamped 深度当成真实外侧 tap。
-// 几何断层仍拒绝；差分退化返回零，法线统一翻到视向侧。
-fn flat_normal(
-    p: vec3f,
-    uv: vec2f,
-    texel: vec2f,
-    d0: f32,
-    d_left: f32,
-    d_right: f32,
-    d_down: f32,
-    d_up: f32,
-    inv_view_proj: mat4x4f,
-    camera_pos: vec3f,
-) -> vec3f {
-    var t = vec3f(0.0);
-    var b = vec3f(0.0);
-    if (uv.x >= texel.x && uv.x <= 1.0 - texel.x
-        && depth_neighbor_ok(d0, d_left) && depth_neighbor_ok(d0, d_right)) {
-        let p_left = world_from_depth(uv - vec2f(texel.x, 0.0), d_left, inv_view_proj);
-        let p_right = world_from_depth(uv + vec2f(texel.x, 0.0), d_right, inv_view_proj);
-        t = p_right - p_left;
-    } else if (uv.x < texel.x && uv.x + texel.x <= 1.0 && depth_neighbor_ok(d0, d_right)) {
-        t = world_from_depth(uv + vec2f(texel.x, 0.0), d_right, inv_view_proj) - p;
-    } else if (uv.x > 1.0 - texel.x && uv.x - texel.x >= 0.0 && depth_neighbor_ok(d0, d_left)) {
-        t = p - world_from_depth(uv - vec2f(texel.x, 0.0), d_left, inv_view_proj);
-    }
-    if (uv.y >= texel.y && uv.y <= 1.0 - texel.y
-        && depth_neighbor_ok(d0, d_up) && depth_neighbor_ok(d0, d_down)) {
-        let p_up = world_from_depth(uv - vec2f(0.0, texel.y), d_up, inv_view_proj);
-        let p_down = world_from_depth(uv + vec2f(0.0, texel.y), d_down, inv_view_proj);
-        b = p_down - p_up;
-    } else if (uv.y < texel.y && uv.y + texel.y <= 1.0 && depth_neighbor_ok(d0, d_down)) {
-        b = world_from_depth(uv + vec2f(0.0, texel.y), d_down, inv_view_proj) - p;
-    } else if (uv.y > 1.0 - texel.y && uv.y - texel.y >= 0.0 && depth_neighbor_ok(d0, d_up)) {
-        b = p - world_from_depth(uv - vec2f(0.0, texel.y), d_up, inv_view_proj);
-    }
-    if (dot(t, t) < 1e-12 || dot(b, b) < 1e-12) {
-        return vec3f(0.0);
-    }
-    let cross_normal = cross(t, b);
-    if (dot(cross_normal, cross_normal) < 1e-24) {
-        return vec3f(0.0);
-    }
-    return face_forward(normalize(cross_normal), camera_pos - p);
 }

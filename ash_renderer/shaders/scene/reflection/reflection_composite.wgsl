@@ -154,7 +154,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
                         ao,
                     );
                     let eff_local = mix(1.0, local_spec_occ, cov * so_strength);
-                    let indoor_weight = max(eff_local - spec_occ, 0.0);
+                    let indoor_weight = cov * max(eff_local - spec_occ, 0.0);
                     let irr_raw = irr.rgb * GI_INV_PRE_EXPOSURE;
                     spec = spec + scgi_indoor_specular(irr_raw, gi_intensity, f_env, indoor_weight);
                 }

@@ -22,7 +22,7 @@ use super::screen_chain::{
     GiDenoiseDraw, GiScreenGatherDraw, GiScreenGuideDraw, GiScreenTemporalDraw, GiUpsampleDraw,
 };
 use super::world_filter::{GiSpatialFilterDraw, GiTemporalFilterDraw};
-use super::world_prep::GiAllocDraw;
+use super::world_prep::{GiAllocDraw, GiFlatNormalDraw};
 
 /// ⑤ 屏幕前光照 GI 帧录制束（GI 关或冻结时为 None）。
 pub struct GiFrameDraw {
@@ -31,6 +31,7 @@ pub struct GiFrameDraw {
     pub eviction: ComputeHandles,
     pub defrag: ComputeHandles,
     pub defrag_waves: u32,
+    pub flat_normal: Option<GiFlatNormalDraw>,
     pub alloc: Option<GiAllocDraw>,
     pub emissive_plan: Option<GiEmissivePlanDraw>,
     pub emissive_build: Option<GiEmissiveBuildDraw>,
@@ -65,6 +66,9 @@ impl GiFrameDraw {
     ) {
         self.record_clear_counters(device, cb);
         self.record_meta_passes(device, cb);
+        if let Some(flat_normal) = &self.flat_normal {
+            flat_normal.record(device, cb);
+        }
         if let Some(alloc) = &self.alloc {
             alloc.record(device, cb, self.gi_set);
         }

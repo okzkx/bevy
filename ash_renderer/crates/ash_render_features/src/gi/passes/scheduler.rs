@@ -32,11 +32,14 @@ use super::estimation::{
     bounce_alloc_groups, plan_estimation_budget, GiBounceAllocDraw, GiEstimationDraw,
 };
 use super::frame_draw::GiFrameDraw;
-use super::screen_chain::{build_screen_chain, ScreenChainDraws};
+use super::screen_chain::{build_screen_chain, grid_groups_8x8, ScreenChainDraws};
 use super::world_filter::{
     pack_spatial_filter_push, pack_temporal_filter_push, GiSpatialFilterDraw, GiTemporalFilterDraw,
 };
-use super::world_prep::{alloc_grid, pack_alloc_push, scrolling_groups, GiAllocDraw};
+use super::world_prep::{
+    alloc_grid, pack_alloc_push, pack_flat_normal_push, scrolling_groups, GiAllocDraw,
+    GiFlatNormalDraw,
+};
 
 /// 空间滤波的切平面样本数（对称 8 邻环：4 正交 + 4 对角）。
 const SPATIAL_FILTER_TAPS: u32 = 8;
@@ -575,12 +578,26 @@ pub(crate) fn prepare_gi_frame(
         ldr: req.ldr,
     });
     let has_upsample = screen_draws.upsample.is_some();
+    let needs_flat_normal = settings.normal_source == 0
+        && (alloc.is_some()
+            || screen_draws.guide.is_some()
+            || has_upsample
+            || view_draw.is_some());
+    let flat_normal = needs_flat_normal.then(|| GiFlatNormalDraw {
+        pass: pipelines.flat_normal_resolve(),
+        push: pack_flat_normal_push(extent),
+        groups: grid_groups_8x8(extent),
+        frame_set: req.frame_set,
+        gbuffer_set: req.gbuffer_set,
+        target_set: scgi.route_set(slot, frame_index, ScgiRoute::Tmp1ToTmp0),
+    });
     let draw = GiFrameDraw {
         scrolling: offsets_changed.then(|| pipelines.scrolling()),
         scrolling_groups: scrolling_groups(config.cascades, config.res),
         eviction: pipelines.eviction(),
         defrag: pipelines.defrag(),
         defrag_waves: waves,
+        flat_normal,
         alloc,
         emissive_plan,
         emissive_build,

@@ -25,6 +25,8 @@ fn low_extent_and_resize_extents_match() {
 fn full_color_l1_and_filtering_contracts_hold() {
     let shader = include_str!("../../../../../shaders/common/gi/compression.wgsl");
     assert!(shader.contains("const L1_ZERO_CODE: f32 = 128.0 / 255.0;"));
+    assert!(shader.contains("const SCGI_INTERNAL_MISS_COV: f32 = -1.0;"));
+    assert!(!shader.contains("fn scgi_stable_guide_normal("));
     assert!(shader.contains("fn l1_encode_rgb("));
     assert!(shader.contains("fn l1_decode_rgb("));
     assert!(shader.contains("ratio * L1_ENCODE_SCALE + vec3f(L1_ZERO_CODE)"));
@@ -35,7 +37,13 @@ fn full_color_l1_and_filtering_contracts_hold() {
     assert_eq!(q - zero_code, 0.0);
     for s in FILTER_SHADERS {
         assert!(s.contains("@compute @workgroup_size(8, 8)"));
-        assert!(s.contains("l1_decode_rgb(sample_l1x, sample_l0.xyz) * weight"));
+        assert!(s.contains("l1_decode_rgb(sample_l1x, sample_l0.xyz)"));
         assert!(s.contains("valid_weight_sum / attempted_weight"));
     }
+    assert!(FILTER_SHADERS[0].contains("center_l0.w == 0.0"));
+    assert!(FILTER_SHADERS[0].contains("sample_l0.w < 0.0"));
+    assert!(FILTER_SHADERS[1].contains("var<workgroup> lds_gpos: array<vec4f, 16>;"));
+    assert!(FILTER_SHADERS[1].contains("let low_pos = (vec2f(pixel) - vec2f(1.0)) * 0.25;"));
+    assert!(FILTER_SHADERS[1].contains("scgi_upsample_weight_scaled("));
+    assert!(FILTER_SHADERS[1].contains("attempted_weight <= 1e-4 && best_score > 0.0"));
 }

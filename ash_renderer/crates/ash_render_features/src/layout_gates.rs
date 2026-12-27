@@ -185,7 +185,14 @@ pub const LAYOUT_GATES: &[HostLayoutGate] = &[
             ("backface_culling", 20),
         ],
     },
-    // ---- GI 全部 11 个多字段 Push ----
+    // ---- GI 全部 12 个多字段 Push ----
+    HostLayoutGate {
+        stem: Some("flat_normal_resolve"),
+        name: "PushFlatNormal",
+        wgsl_span: 8,
+        host_size: 8,
+        fields: &[("full_w", 0), ("full_h", 4)],
+    },
     HostLayoutGate {
         stem: Some("patch_alloc"),
         name: "PushAlloc",

@@ -1,8 +1,7 @@
 // 1/4 分辨率几何引导预计算 pass（2D 8×8 workgroup）：
 // 每 4×4 屏幕块一次性确定参考子像素（中心 (1,1)，天空时固定序回退首条有效不透明像素），
-// 计算并落盘 FP32 世界位置+深度（guide_pos）与稳定平面法线+子像素相位（guide_norm），
-// 供下游 screen_gather / screen_temporal / denoise / upsample 与下帧 patch_alloc 共用，
-// 彻底消灭全分辨率 25× mat4 重复反投影与体积外 16× 盲扫。
+// 计算并落盘 FP32 世界位置+深度（guide_pos）与 9-tap 几何平法线（guide_norm），
+// 供下游 screen_gather / screen_temporal / denoise / upsample 与下帧 patch_alloc 共用。
 // #import core/frame
 // #import gi/cell
 // #import gi/lookup
@@ -13,6 +12,7 @@
 @group(1) @binding(3) var depth_tex: texture_2d<f32>;
 @group(2) @binding(12) var guide_pos_out: texture_storage_2d<rgba32float, write>;
 @group(2) @binding(13) var guide_norm_out: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(18) var flat_normal_tex: texture_2d<f32>;
 
 struct PushScreenGuide {
     low_w: u32,
@@ -32,7 +32,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     let low = gid.xy;
     let last_pixel = vec2u(push.full_w - 1u, push.full_h - 1u);
     var guide_pixel = min(low_to_full(low, vec2u(1u, 1u)), last_pixel);
-    var guide_offset = guide_pixel - low * 4u;
     var depth = textureLoad(depth_tex, vec2i(guide_pixel), 0).r;
     var normal_raw = textureLoad(normal_tex, vec2i(guide_pixel), 0).xyz;
 
@@ -45,7 +44,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
                 let nr = textureLoad(normal_tex, vec2i(pixel), 0).xyz;
                 if (dot(nr, nr) >= 1e-8) {
                     guide_pixel = pixel;
-                    guide_offset = pixel - low * 4u;
                     depth = d;
                     normal_raw = nr;
                     break;
@@ -68,18 +66,14 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (push.normal_source == 1u) {
         n = scgi_face_normal(normal_raw, p, frame.camera_pos.xyz);
     } else {
-        n = scgi_stable_guide_normal(
-            depth_tex,
-            vec2i(guide_pixel),
-            vec2u(push.full_w, push.full_h),
-            p,
-            depth,
-            normal_raw,
-            frame.inv_view_proj,
-            frame.camera_pos.xyz,
+        let fn_raw = textureLoad(flat_normal_tex, vec2i(guide_pixel), 0).xyz;
+        // flat_normal_tex 已在 FP32 下完成朝相机翻正，仅归一化不二次翻面。
+        n = select(
+            scgi_face_normal(normal_raw, p, frame.camera_pos.xyz),
+            normalize(fn_raw),
+            dot(fn_raw, fn_raw) >= 1e-8,
         );
     }
-    let guide_phase = f32(guide_offset.y * 4u + guide_offset.x) / 15.0;
     textureStore(guide_pos_out, coord, vec4f(p, depth));
-    textureStore(guide_norm_out, coord, vec4f(n, guide_phase));
+    textureStore(guide_norm_out, coord, vec4f(n, 0.0));
 }

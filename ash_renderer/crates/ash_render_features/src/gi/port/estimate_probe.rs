@@ -75,10 +75,10 @@ fn pixel_input(
             value: json!({ "pixel": pixel, "reason": "screen_not_ready" }),
         });
     }
-    let origin = [pixel[0].saturating_sub(1), pixel[1].saturating_sub(1)];
+    let origin = [pixel[0].saturating_sub(2), pixel[1].saturating_sub(2)];
     let last = [
-        pixel[0].saturating_add(1).min(extent.width - 1),
-        pixel[1].saturating_add(1).min(extent.height - 1),
+        pixel[0].saturating_add(2).min(extent.width - 1),
+        pixel[1].saturating_add(2).min(extent.height - 1),
     ];
     let region = vk::Extent2D {
         width: last[0] - origin[0] + 1,
@@ -151,22 +151,44 @@ fn pixel_input(
         frame.dir_to_light[1],
         frame.dir_to_light[2],
     );
-    let neighbors = [
-        pixel,
-        [pixel[0].saturating_sub(1), pixel[1]],
-        [pixel[0].saturating_add(1).min(extent.width - 1), pixel[1]],
-        [pixel[0], pixel[1].saturating_add(1).min(extent.height - 1)],
-        [pixel[0], pixel[1].saturating_sub(1)],
+    let read_depth_checked = |dx: i32, dy: i32| -> Result<f32, PortError> {
+        let nx = pixel[0] as i32 + dx;
+        let ny = pixel[1] as i32 + dy;
+        if nx < 0 || ny < 0 || nx >= extent.width as i32 || ny >= extent.height as i32 {
+            return Ok(0.0);
+        }
+        let index = (ny as u32 - origin[1]) * region.width + (nx as u32 - origin[0]);
+        f32_at(&depth, index as usize * 4)
+    };
+    let depths9 = [
+        read_depth_checked(0, 0)?,
+        read_depth_checked(-1, 0)?,
+        read_depth_checked(-2, 0)?,
+        read_depth_checked(1, 0)?,
+        read_depth_checked(2, 0)?,
+        read_depth_checked(0, -1)?,
+        read_depth_checked(0, -2)?,
+        read_depth_checked(0, 1)?,
+        read_depth_checked(0, 2)?,
     ];
-    let mut depths = [0.0; 5];
+    let neighbors = [
+        (pixel, depths9[0]),
+        ([pixel[0].saturating_sub(1), pixel[1]], depths9[1]),
+        (
+            [pixel[0].saturating_add(1).min(extent.width - 1), pixel[1]],
+            depths9[3],
+        ),
+        (
+            [pixel[0], pixel[1].saturating_add(1).min(extent.height - 1)],
+            depths9[7],
+        ),
+        ([pixel[0], pixel[1].saturating_sub(1)], depths9[5]),
+    ];
     let mut stencil = Vec::with_capacity(5);
-    for (i, xy) in neighbors.into_iter().enumerate() {
-        let index = (xy[1] - origin[1]) * region.width + xy[0] - origin[0];
-        depths[i] = f32_at(&depth, index as usize * 4)?;
+    for (xy, d) in neighbors {
         let neighbor_uv = (Vec2::new(xy[0] as f32, xy[1] as f32) + Vec2::splat(0.5)) / size;
-        let position =
-            (depths[i] > 0.0).then(|| world_from_depth(neighbor_uv, depths[i], inv).to_array());
-        stencil.push(json!({ "pixel": xy, "depth": depths[i], "position": position }));
+        let position = (d > 0.0).then(|| world_from_depth(neighbor_uv, d, inv).to_array());
+        stencil.push(json!({ "pixel": xy, "depth": d, "position": position }));
     }
     let mut value = json!({
         "pixel": pixel, "ubo_slot": slot, "extent": [extent.width, extent.height],
@@ -197,21 +219,26 @@ fn pixel_input(
             .transpose()?,
         "frame_mode": frame.mode,
     });
-    if depths[0] <= 0.0 {
+    if depths9[0] <= 0.0 {
         return Ok(PixelInput {
             surface: None,
             value,
         });
     }
-    let position = world_from_depth(uv, depths[0], inv);
+    let position = world_from_depth(uv, depths9[0], inv);
     let encoded_normal = rgba_half(&normal_bytes)?;
     let mut shading =
         Vec3::new(encoded_normal[0], encoded_normal[1], encoded_normal[2]).normalize_or_zero();
     if shading.dot(camera - position) < 0.0 {
         shading = -shading;
     }
-    let flat = flat_normal(uv, Vec2::ONE / size, depths, inv, camera);
-    let selected = if normal_source == 0 { flat } else { shading };
+    let flat = flat_normal(uv, Vec2::ONE / size, depths9, inv, camera);
+    // 与 flat_normal_resolve.wgsl / patch_alloc.wgsl 一致：9-tap 平法线退化时回退着色法线。
+    let selected = if normal_source == 0 && flat.length_squared() >= 1e-8 {
+        flat
+    } else {
+        shading
+    };
     value["position"] = json!(position.to_array());
     value["flat_normal"] = json!(flat.to_array());
     value["shading_normal"] = json!(shading.to_array());

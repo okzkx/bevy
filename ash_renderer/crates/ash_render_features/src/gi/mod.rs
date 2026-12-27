@@ -37,6 +37,7 @@ pub const PIPELINES: &[&PipelineDesc] = &[
     &resources::SCROLLING_PIPELINE,
     &resources::EVICTION_PIPELINE,
     &resources::DEFRAG_PIPELINE,
+    &resources::FLAT_NORMAL_RESOLVE_PIPELINE,
     &resources::PATCH_ALLOC_PIPELINE,
     &resources::PATCH_VIEW_PIPELINE,
     &resources::PATCH_MARKER_PIPELINE,

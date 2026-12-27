@@ -7,7 +7,7 @@
 //   D32 线性过滤不可依赖，平均后的深度反投影是错的几何）。
 // - set2 b4：GlobalProbe 16 桶（种子基线；与 patch 的 RGBL1 同格式）。
 // - set3 b0..b9：cell/patch 表、ring 配置、计数、GI UBO（布局见 common/gi/cell.wgsl）。
-// - set4 b8..b15：上一帧 1/4 时域稳像辐照度与上一帧几何引导图（历史屏幕种子来源）。
+// - set4 b8..b15, b18：上一帧 1/4 时域稳像辐照度与几何引导图（历史屏幕种子），以及本帧全分辨率 9-tap 平法线图。
 // - push（var<immediate>，32B）：低/全分辨率尺寸 + 帧号 + 法线来源 + 历史有效性。
 // #import core/frame
 // #import gi/cell
@@ -40,6 +40,7 @@
 @group(4) @binding(11) var scgi_l1z_hist: texture_2d<f32>;
 @group(4) @binding(14) var scgi_prev_guide_pos: texture_2d<f32>;
 @group(4) @binding(15) var scgi_prev_guide_norm: texture_2d<f32>;
+@group(4) @binding(18) var flat_normal_tex: texture_2d<f32>;
 
 var<immediate> push: PushAlloc;
 struct PushAlloc {
@@ -181,32 +182,27 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     // 1/4 像素中心 → 全分辨率像素中心 → uv（+0.5 不能省：直接拿整数坐标当 uv 会偏半像素）
     let uv = (vec2f(f32(full_x), f32(full_y)) + vec2f(0.5)) / full;
     let p = world_from_depth(uv, depth, frame.inv_view_proj);
-    let texel = vec2f(1.0) / full;
 
     var n = vec3f(0.0);
     if (push.normal_source == 1u) {
-        n = textureLoad(normal_tex, pixel, 0).xyz;
+        let nr = textureLoad(normal_tex, pixel, 0).xyz;
+        if (dot(nr, nr) >= 1e-8) {
+            n = face_forward(normalize(nr), frame.camera_pos.xyz - p);
+        }
     } else {
-        let d_left = textureLoad(depth_tex, pixel + vec2i(-1, 0), 0).r;
-        let d_right = textureLoad(depth_tex, pixel + vec2i(1, 0), 0).r;
-        let d_up = textureLoad(depth_tex, pixel + vec2i(0, -1), 0).r;
-        let d_down = textureLoad(depth_tex, pixel + vec2i(0, 1), 0).r;
-        n = flat_normal(
-            p, uv, texel, depth, d_left, d_right, d_down, d_up,
-            frame.inv_view_proj, frame.camera_pos.xyz,
-        );
-        // 深度断层/薄轮廓处回退 G-buffer 着色法线，不丢弃边缘像素。
-        if (dot(n, n) < 1e-8) {
-            n = textureLoad(normal_tex, pixel, 0).xyz;
+        // flat_normal_tex 已在 FP32 下完成朝相机翻正；仅归一化不二次翻面，避免 SNORM 量化令极掠射面反向。
+        let fn_raw = textureLoad(flat_normal_tex, pixel, 0).xyz;
+        if (dot(fn_raw, fn_raw) >= 1e-8) {
+            n = normalize(fn_raw);
+        } else {
+            let nr = textureLoad(normal_tex, pixel, 0).xyz;
+            if (dot(nr, nr) >= 1e-8) {
+                n = face_forward(normalize(nr), frame.camera_pos.xyz - p);
+            }
         }
     }
     if (dot(n, n) < 1e-8) {
         return;
-    }
-    n = normalize(n);
-    // 与平面法线、IBL 与屏幕求值同一半球：双面几何背面也要朝可见侧播种。
-    if (dot(n, frame.camera_pos.xyz - p) < 0.0) {
-        n = -n;
     }
 
     let center = gi.target_pos.xyz;
@@ -217,10 +213,20 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     if (cascade == INVALID_PATCH) {
         return;
     }
-    // 级联交界窄带 [0.88R, 1.0R] 奇帧兼顾次粗级联播种，保证边界平滑抖动双侧均有缓存。
+    // 级联交界窄带 [0.88R, 1.0R] 按时空蓝噪声叠加 16 帧周期黄金分割相位以线性概率 t 播种次粗级联；
+    // 坑：不可用 frame & 1 奇偶切换，否则与 seed_subsample 模 2 同相锁死奇数列子像素。
     let r_fine = cascade_radius(voxel_size(voxel_min, cascade), res);
-    if (cascade + 1u < cascades && (push.frame_index & 1u) == 1u && length(p - center) > r_fine * 0.88) {
-        cascade = cascade + 1u;
+    let band_start = r_fine * 0.88;
+    let dist = length(p - center);
+    if (cascade + 1u < cascades && dist > band_start) {
+        let t = (dist - band_start) / max(r_fine - band_start, 1e-4);
+        let cycle = (push.frame_index >> 4u) & 255u;
+        let dither = fract(
+            gi_ign(vec2f(low_coord), push.frame_index & 15u) + f32(cycle) * 0.61803399,
+        );
+        if (dither < t) {
+            cascade = cascade + 1u;
+        }
     }
     let key = lookup_cell_key_at_cascade(p, n, cascade, voxel_min, res, gi.cascade_offsets);
     let cell = key.cell;

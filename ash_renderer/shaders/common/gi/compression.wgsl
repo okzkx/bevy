@@ -9,32 +9,12 @@
 const L1_ENCODE_SCALE: f32 = 0.25;
 // 8-bit UNORM 精确可表示零点（128/255），保证零方向编解码往返零误差。
 const L1_ZERO_CODE: f32 = 128.0 / 255.0;
+// 有符号 RGBA16F `scgi_l0.w` 哨兵：负值专表体积内查表全未命中空洞，0.0 专表天空或体积外。
+const SCGI_INTERNAL_MISS_COV: f32 = -1.0;
 
 // 将法线安全归一化并翻转到面向相机侧，阻断零法线退化产生 NaN。
 fn scgi_face_normal(n: vec3f, p: vec3f, camera: vec3f) -> vec3f {
     return face_forward(safe_normalize(n, vec3f(0.0, 1.0, 0.0)), camera - p);
-}
-
-// 几何引导使用深度差分平面法线，避免法线贴图高频微凹凸破坏切平面连续性。
-fn scgi_stable_guide_normal(
-    depths: texture_2d<f32>, pixel: vec2i, full: vec2u, p: vec3f, depth: f32,
-    fallback: vec3f, inv_view_proj: mat4x4f, camera: vec3f,
-) -> vec3f {
-    let last = vec2i(full) - vec2i(1);
-    let uv = (vec2f(pixel) + vec2f(0.5)) / vec2f(full);
-    let texel = vec2f(1.0) / vec2f(full);
-    let n = flat_normal(
-        p, uv, texel, depth,
-        textureLoad(depths, clamp(pixel + vec2i(-1, 0), vec2i(0), last), 0).r,
-        textureLoad(depths, clamp(pixel + vec2i(1, 0), vec2i(0), last), 0).r,
-        textureLoad(depths, clamp(pixel + vec2i(0, 1), vec2i(0), last), 0).r,
-        textureLoad(depths, clamp(pixel + vec2i(0, -1), vec2i(0), last), 0).r,
-        inv_view_proj, camera,
-    );
-    if (dot(n, n) < 1e-8) {
-        return scgi_face_normal(fallback, p, camera);
-    }
-    return n;
 }
 
 // 按真实世界位置到两侧切平面的距离拒绝跨层样本（高斯平方停边权，对齐 Unity 双边核）。
@@ -43,6 +23,16 @@ fn scgi_geometry_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale
     let nd2 = nd * nd;
     let nd4 = nd2 * nd2;
     let normal_weight = nd4 * nd4;
+    let delta = q - p;
+    let plane_distance = max(abs(dot(delta, n)), abs(dot(delta, m)));
+    let d_norm = plane_distance * inv_scale;
+    return normal_weight * exp(-0.6931472 * d_norm * d_norm);
+}
+
+// 全分辨率双边上采样专用权重：线性法线权重（nd^1）消除圆柱/拱门等曲面 4×4 台阶，
+// 同时保留高斯平方切平面距离停边权防跨墙漏光。
+fn scgi_upsample_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale: f32) -> f32 {
+    let normal_weight = clamp(dot(n, m), 0.0, 1.0);
     let delta = q - p;
     let plane_distance = max(abs(dot(delta, n)), abs(dot(delta, m)));
     let d_norm = plane_distance * inv_scale;

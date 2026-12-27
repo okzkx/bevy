@@ -17,8 +17,8 @@ pub const BUCKETS_PER_CELL: u32 = BUCKET_RESOLUTION * BUCKET_RESOLUTION;
 pub const MAX_CASCADES: usize = 8;
 /// 空 patch 哨兵（cell→patch 与 patch→cell 双向同值）。
 pub const INVALID_PATCH: u32 = u32::MAX;
-/// 深度边相对阈值（与 `shaders/common/gi/cell.wgsl::DEPTH_EDGE_RELATIVE` 严格一致）。
-pub const DEPTH_EDGE_RELATIVE: f32 = 0.015;
+/// 9-tap 二阶 NDC 外推平法线相对连续性容差（与 `flat_normal_resolve.wgsl::FLAT_NORMAL_REL_TOL` 严格一致）。
+pub const FLAT_NORMAL_REL_TOL: f32 = 0.005;
 /// 法线体素微偏置比例（与 `shaders/common/gi/cell.wgsl::VOXEL_WARP_SCALE` 严格一致）。
 pub const VOXEL_WARP_SCALE: f32 = 0.1;
 /// 级联偏移滚动对齐步长（2 个体素格，降低小幅抖动触发高频滚动）。
@@ -288,41 +288,63 @@ pub(crate) fn world_from_depth(uv: Vec2, depth: f32, inv_view_proj: Mat4) -> Vec
     world.truncate() / world.w
 }
 
-/// 深度法线 CPU 镜像；depth 顺序为 center/left/right/down/up。
-/// 仅视口边缘允许内侧单边差分，内部断层与退化平面返回零。
+/// 单侧二阶 NDC 外推误差：与 `flat_normal_resolve.wgsl::side_extrap_error` 逐式一致。
+fn side_extrap_error(d_c: f32, d1: f32, d2: f32) -> f32 {
+    if d1 <= 0.0 {
+        return 1e30;
+    }
+    let e1 = (d1 - d_c).abs() + 1e-4 * d_c;
+    if d2 > 0.0 {
+        return (2.0 * d1 - d2 - d_c).abs().min(e1);
+    }
+    e1
+}
+
+/// 9-tap 二阶 NDC 外推几何平法线 CPU 镜像（与 `flat_normal_resolve.wgsl` 逐式一致）。
+///
+/// `depth` 顺序为 `[c, l1, l2, r1, r2, u1, u2, d1, d2]`（越界或天空传 `0.0`）；
+/// 1px 孤立细丝、高浮雕断层或退化叉积返回零向量（调用方按需回退着色法线）。
 pub(crate) fn flat_normal(
     uv: Vec2,
     texel: Vec2,
-    depth: [f32; 5],
+    depth: [f32; 9],
     inv_view_proj: Mat4,
     camera_pos: Vec3,
 ) -> Vec3 {
-    let [d0, left, right, down, up] = depth;
-    let ok = |d: f32| d > 0.0 && (d - d0).abs() <= DEPTH_EDGE_RELATIVE * d0;
-    let world = |uv: Vec2, d: f32| world_from_depth(uv, d, inv_view_proj);
-    let p = world(uv, d0);
-    let dx = Vec2::new(texel.x, 0.0);
-    let dy = Vec2::new(0.0, texel.y);
-    let t = if uv.x >= texel.x && uv.x <= 1.0 - texel.x && ok(left) && ok(right) {
-        world(uv + dx, right) - world(uv - dx, left)
-    } else if uv.x < texel.x && uv.x + texel.x <= 1.0 && ok(right) {
-        world(uv + dx, right) - p
-    } else if uv.x > 1.0 - texel.x && uv.x - texel.x >= 0.0 && ok(left) {
-        p - world(uv - dx, left)
-    } else {
-        Vec3::ZERO
-    };
-    let b = if uv.y >= texel.y && uv.y <= 1.0 - texel.y && ok(up) && ok(down) {
-        world(uv + dy, down) - world(uv - dy, up)
-    } else if uv.y < texel.y && uv.y + texel.y <= 1.0 && ok(down) {
-        world(uv + dy, down) - p
-    } else if uv.y > 1.0 - texel.y && uv.y - texel.y >= 0.0 && ok(up) {
-        p - world(uv - dy, up)
-    } else {
-        Vec3::ZERO
-    };
+    let [d_c, d_l1, d_l2, d_r1, d_r2, d_u1, d_u2, d_d1, d_d2] = depth;
+    if d_c <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let err_l = side_extrap_error(d_c, d_l1, d_l2);
+    let err_r = side_extrap_error(d_c, d_r1, d_r2);
+    let err_u = side_extrap_error(d_c, d_u1, d_u2);
+    let err_d = side_extrap_error(d_c, d_d1, d_d2);
+
+    let choose_r = err_r < err_l;
+    let (h_d1, h_err) = if choose_r { (d_r1, err_r) } else { (d_l1, err_l) };
+    let choose_d = err_d < err_u;
+    let (v_d1, v_err) = if choose_d { (d_d1, err_d) } else { (d_u1, err_u) };
+
+    let tol = (d_c * FLAT_NORMAL_REL_TOL).max(1e-7);
+    if !(h_d1 > 0.0 && h_err <= tol && v_d1 > 0.0 && v_err <= tol) {
+        return Vec3::ZERO;
+    }
+
+    let p = world_from_depth(uv, d_c, inv_view_proj);
+    let p_h = world_from_depth(
+        uv + Vec2::new(if choose_r { texel.x } else { -texel.x }, 0.0),
+        h_d1,
+        inv_view_proj,
+    );
+    let p_v = world_from_depth(
+        uv + Vec2::new(0.0, if choose_d { texel.y } else { -texel.y }),
+        v_d1,
+        inv_view_proj,
+    );
+    let t = if choose_r { p_h - p } else { p - p_h };
+    let b = if choose_d { p_v - p } else { p - p_v };
     let cross = t.cross(b);
-    if t.length_squared() < 1e-12 || b.length_squared() < 1e-12 || cross.length_squared() < 1e-24 {
+    if cross.length_squared() < 1e-24 {
         return Vec3::ZERO;
     }
     let n = cross.normalize();
