@@ -37,7 +37,7 @@ fn scgi_stable_guide_normal(
     return n;
 }
 
-// 按真实世界位置到两侧切平面的距离拒绝跨层样本，而非拿窗口 reverse-Z 差冒充平面距离。
+// 按真实世界位置到两侧切平面的距离拒绝跨层样本（高斯平方停边权，对齐 Unity 双边核）。
 fn scgi_geometry_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale: f32) -> f32 {
     let nd = clamp(dot(n, m), 0.0, 1.0);
     let nd2 = nd * nd;
@@ -45,7 +45,8 @@ fn scgi_geometry_weight_scaled(p: vec3f, n: vec3f, q: vec3f, m: vec3f, inv_scale
     let normal_weight = nd4 * nd4;
     let delta = q - p;
     let plane_distance = max(abs(dot(delta, n)), abs(dot(delta, m)));
-    return normal_weight * exp(-plane_distance * inv_scale);
+    let d_norm = plane_distance * inv_scale;
+    return normal_weight * exp(-0.6931472 * d_norm * d_norm);
 }
 
 // L0 判零门限：比它小的通道按"没有方向性"编码（避免除零放大噪声）。

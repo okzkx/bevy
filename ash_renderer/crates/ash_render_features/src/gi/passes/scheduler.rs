@@ -342,8 +342,8 @@ pub(crate) fn prepare_gi_frame(
     let run_spatial = screen_chain && settings.spatial_filter;
     let run_temporal = screen_chain && settings.temporal_filter && history_contiguous;
     let multi_bounce_ready = settings.estimation && settings.multi_bounce && history_contiguous;
-    let bounce_enabled = u32::from(multi_bounce_ready)
-        | (u32::from(run_spatial && history_contiguous) << 1);
+    // 多跳仅读未空间滤波的主缓冲，不再通过 bit1 回灌 filtered_irradiance0。
+    let bounce_enabled = u32::from(multi_bounce_ready);
 
     let data = SurfaceCacheUniformsData {
         prev_view_proj: state.prev_view_proj,

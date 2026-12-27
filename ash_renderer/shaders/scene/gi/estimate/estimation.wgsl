@@ -42,7 +42,6 @@ enable wgpu_binding_array;
 @group(1) @binding(11) var<storage, read> light_samples: array<LightSample>;
 @group(1) @binding(12) var<storage, read> emissive_triangles: array<EmissiveTriangle>;
 @group(1) @binding(13) var<storage, read_write> bounce_requests: array<BounceRequest>;
-@group(1) @binding(14) var<storage, read> filtered_irradiance0: array<PatchIrradiance>;
 @group(1) @binding(17) var<storage, read> patch_dirty: array<vec4f>;
 @group(1) @binding(18) var<storage, read> active_patches: array<u32>;
 @group(1) @binding(19) var<storage, read> dispatch_args: array<u32, 16>;
@@ -155,10 +154,9 @@ fn cache_evaluate(
         && patch_statistics[patch_index].heartbeat != hb) {
         patch_statistics[patch_index].heartbeat = hb;
     }
+    // 多跳严格读取未空间滤波的乒乓主缓冲（b3/b4），阻断世界空间滤波回灌造成的跨跳递归糊化。
     var previous: PatchIrradiance;
-    if ((gi.frame.z & 2u) != 0u && patch_statistics[patch_index].update_count >= 2u) {
-        previous = filtered_irradiance0[patch_index];
-    } else if (write_second) {
+    if (write_second) {
         previous = patch_irradiance0[patch_index];
     } else {
         previous = patch_irradiance1[patch_index];

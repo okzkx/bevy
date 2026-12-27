@@ -2,7 +2,7 @@
 // - 消费 screen_gather 的原始 1/4 查表输出（in）与上一帧时域稳像历史（hist），写入本帧持久历史（out）；
 // - 置于空间去噪之前，保证历史纹理始终保持锐利、零跨帧空间模糊累积；
 // - 用 gi.prev_view_proj 重投影结合上一帧 FP32 世界坐标与法线（prev_guide）做严格反遮挡拒止，
-//   并用 3×3 同表面邻域 3.0σ 色彩盒钳位历史，消除动态物体/光照切换拖影同时压平低样本闪烁。
+//   并用 3×3 同表面邻域 1.5σ 色彩盒钳位历史，消除动态物体/光照切换拖影同时压平低样本闪烁。
 // #import core/frame
 // #import gi/cell
 // #import gi/compression
@@ -183,11 +183,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let mean = m1 / n_valid;
     let sigma = sqrt(max(m2 / n_valid - mean * mean, vec3f(0.0)));
-    let pad = max(mean * 0.05, vec3f(1e-4));
-    let clamp_min = max(mean - sigma * 3.0 - pad, vec3f(0.0));
-    let clamp_max = mean + sigma * 3.0 + pad;
+    // 暗部容差按 GI_PRE_EXPOSURE 对齐物理量纲，1.5σ 收紧色彩盒抑制 1/4 屏拖影，放宽 l1_scale 保方向对比。
+    let pad = max(mean * 0.05, vec3f(1e-4 * GI_PRE_EXPOSURE));
+    let clamp_min = max(mean - sigma * 1.5 - pad, vec3f(0.0));
+    let clamp_max = mean + sigma * 1.5 + pad;
     let clamped_l0 = clamp(h_l0, clamp_min, clamp_max);
-    let l1_scale = clamp(clamped_l0 / max(h_l0, vec3f(1e-5)), vec3f(0.0), vec3f(1.0));
+    let l1_scale = clamp(clamped_l0 / max(h_l0, vec3f(1e-5 * GI_PRE_EXPOSURE)), vec3f(0.0), vec3f(2.0));
     h_l0 = clamped_l0;
     h_l1x = h_l1x * l1_scale;
     h_l1y = h_l1y * l1_scale;

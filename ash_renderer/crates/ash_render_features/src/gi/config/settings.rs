@@ -152,7 +152,7 @@ impl Default for GiSettings {
             temporal_smoothing: 0.25,
             rotation_stride: 3,
             lookup_samples: 4,
-            denoise_passes: 3,
+            denoise_passes: 2,
             upsample_bilinear: false,
             scgi: true,
             gi_intensity: 1.0,
