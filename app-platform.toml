@@ -1,0 +1,36 @@
+schema = "app-platform/v1"
+name = "灰烬渲染器"
+group = "源码工程"
+tech = "Rust / Cargo"
+
+[[profiles]]
+id = "release"
+name = "Release 默认"
+command = "./target/release/ash_renderer.exe"
+hide_console = false
+
+[[profiles]]
+id = "debug"
+name = "Debug 调试版"
+command = "./target/debug/ash_renderer.exe"
+hide_console = false
+
+[[builds]]
+id = "release"
+label = "Release 构建（默认）"
+description = "编译 ash_renderer Release 主程序"
+command = "cargo"
+args = ["build", "--release", "--bin", "ash_renderer"]
+default = true
+
+[[builds]]
+id = "debug"
+label = "Debug 快速构建"
+description = "编译 ash_renderer Debug 调试版"
+command = "cargo"
+args = ["build", "--bin", "ash_renderer"]
+
+[[artifacts]]
+label = "Release 主程序"
+path = "target/release/ash_renderer.exe"
+watch = ["ash_renderer", "ash_shader_compiler", "ash_macros", "Cargo.toml", "Cargo.lock"]
